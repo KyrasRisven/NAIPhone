@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: chat-simulator-v3
 name: Chat Simulator (Phone) - Codex Fork
 createdAt: 1770950000000
-updatedAt: 1796856360000
-version: 9.2.0
+updatedAt: 1796833975529
+version: 9.1.0
 author: Shizuku
 description: Based on Chat Simulator script by Davits1, built on NAIPhone V8 by Myrmex. NAIPhone is a living phone experience for your story, built around messenger chat. Talk in private and group threads, switch POV between characters, and let lore, memory, and story context shape every reply. Enjoy image generation without leaving the conversation as contact send their photos right into the chat. Explore a social network, games and dating app while characters attend to their background activities.
 memoryLimit: 16
@@ -257,13 +257,33 @@ const _corruptStorageWarnedKeys = new Set<string>();
 const _corruptStoryStorageWarnedKeys = new Set<string>();
 const _corruptHistoryStorageWarnedKeys = new Set<string>();
 
-function _serializeStorageValue(value: any): any {
-    if (value && typeof value === "object") {
+// Self-healingkeys (such as contacts_data) attempt silent recovery first; only toast if unrecoverable.
+const _selfHealingStoryStorageKeys = new Set<string>([STORAGE_KEY_CONTACTS]);
+
+function _serializeStorageValue(value: any, key = ""): any {
+    if (value !== null && value !== undefined && typeof value === "object") {
+        let json: string;
         try {
-            return JSON.stringify(value);
-        } catch {
-            return value;
+            json = JSON.stringify(value);
+        } catch (err) {
+            // Never fall back to returning the raw object — the host coerces objects to literal "[object Object]".
+            const seen = new WeakSet<object>();
+            json = JSON.stringify(value, (_k, v) => {
+                if (typeof v === "bigint") return v.toString();
+                if (v !== null && typeof v === "object") {
+                    if (seen.has(v)) return undefined;
+                    seen.add(v);
+                }
+                return v;
+            });
         }
+        if (typeof json !== "string" || json === "[object Object]") {
+            throw new Error(`[Storage] Refused to write non-serialized object to key "${key || "unknown"}".`);
+        }
+        return json;
+    }
+    if (value === "[object Object]") {
+        throw new Error(`[Storage] Refused to write literal "[object Object]" to key "${key || "unknown"}".`);
     }
     return value;
 }
@@ -276,18 +296,31 @@ function _tryParseObjectLikeStorageValue(raw: any): any {
     const looksLikeArray = trimmed.startsWith("[") && trimmed.endsWith("]");
     if (!looksLikeObject && !looksLikeArray) return raw;
     try {
-        return JSON.parse(trimmed);
+        const once = JSON.parse(trimmed);
+        // Unwrap double-encoded JSON strings if encountered
+        if (typeof once === "string") {
+            const inner = once.trim();
+            if ((inner.startsWith("{") && inner.endsWith("}")) || (inner.startsWith("[") && inner.endsWith("]"))) {
+                try { return JSON.parse(inner); } catch { return once; }
+            }
+        }
+        return once;
     } catch {
         return raw;
     }
 }
 
-function _makeGuardedGetter(rawGet: (k: string) => Promise<any>, warned: Set<string>, label: string) {
+function _makeGuardedGetter(
+    rawGet: (k: string) => Promise<any>,
+    warned: Set<string>,
+    label: string,
+    suppressToastKeys?: Set<string>
+) {
     return async function <T = any>(key: string): Promise<T | null> {
         const raw = await rawGet(key);
         const parsed = _tryParseObjectLikeStorageValue(raw);
         if (raw === "[object Object]") {
-            if (!warned.has(key)) {
+            if (!(suppressToastKeys && suppressToastKeys.has(key)) && !warned.has(key)) {
                 warned.add(key);
                 api.v1.ui.toast(`DATA CORRUPTION DETECTED IN ${label} KEY: ${key}.`, { type: "error" });
             }
@@ -298,7 +331,7 @@ function _makeGuardedGetter(rawGet: (k: string) => Promise<any>, warned: Set<str
 }
 function _makeGuardedSetter(rawSet: (k: string, v: any) => Promise<void>) {
     return async (key: string, value: any): Promise<void> => {
-        await rawSet(key, _serializeStorageValue(value));
+        await rawSet(key, _serializeStorageValue(value, key));
     };
 }
 
@@ -308,22 +341,33 @@ async function guardedStorageGetOrDefault<T = any>(key: string, defaultValue: T)
     const value = await guardedStorageGet<T>(key);
     return value === null || value === undefined ? defaultValue : value;
 }
-const guardedStoryStorageGet = _makeGuardedGetter(_rawStoryStorageGet, _corruptStoryStorageWarnedKeys, "STORY STORAGE");
+const guardedStoryStorageGet = _makeGuardedGetter(_rawStoryStorageGet, _corruptStoryStorageWarnedKeys, "STORY STORAGE", _selfHealingStoryStorageKeys);
 const guardedStoryStorageSet = _makeGuardedSetter(_rawStoryStorageSet);
 const guardedHistoryStorageGet = _makeGuardedGetter(_rawHistoryStorageGet, _corruptHistoryStorageWarnedKeys, "HISTORY STORAGE");
 const guardedHistoryStorageSet = _makeGuardedSetter(_rawHistoryStorageSet);
 
-(api.v1.storage as any).get = guardedStorageGet;
-(api.v1.storage as any).set = guardedStorageSet;
-(api.v1.storage as any).getOrDefault = guardedStorageGetOrDefault;
-(api.v1.storyStorage as any).get = guardedStoryStorageGet;
-(api.v1.storyStorage as any).set = guardedStoryStorageSet;
-(api.v1.historyStorage as any).get = guardedHistoryStorageGet;
-(api.v1.historyStorage as any).set = guardedHistoryStorageSet;
+function _installGuardedMethod(target: any, prop: string, fn: any): void {
+    if (!target) return;
+    try {
+        target[prop] = fn;
+        if (target[prop] === fn) return;
+    } catch {}
+    try {
+        Object.defineProperty(target, prop, { value: fn, configurable: true, writable: true });
+    } catch {}
+}
+
+_installGuardedMethod(api.v1.storage, "get", guardedStorageGet);
+_installGuardedMethod(api.v1.storage, "set", guardedStorageSet);
+_installGuardedMethod(api.v1.storage, "getOrDefault", guardedStorageGetOrDefault);
+_installGuardedMethod(api.v1.storyStorage, "get", guardedStoryStorageGet);
+_installGuardedMethod(api.v1.storyStorage, "set", guardedStoryStorageSet);
+_installGuardedMethod(api.v1.historyStorage, "get", guardedHistoryStorageGet);
+_installGuardedMethod(api.v1.historyStorage, "set", guardedHistoryStorageSet);
 
 // Loads transient UI state (draft text, typing indicator) from api.v1.storage with safe defaults.
 async function getAppCache(): Promise<AppCache> {
-    const stored = await api.v1.storage.getOrDefault(STORAGE_KEY_CACHE, DEFAULT_CACHE) as AppCache;
+    const stored = await guardedStorageGetOrDefault(STORAGE_KEY_CACHE, DEFAULT_CACHE) as AppCache;
     let _cacheDirty = false;
     if (!stored.chat_sim_draft_msg)         stored.chat_sim_draft_msg = {};
     if (!Array.isArray(stored.recentChats)) stored.recentChats = [];
@@ -354,13 +398,13 @@ async function getAppCache(): Promise<AppCache> {
         stored.tokensOutputUsage = _out;
         _cacheDirty = true;
     }
-    if (_cacheDirty) await api.v1.storage.set(STORAGE_KEY_CACHE, stored);
+    if (_cacheDirty) await guardedStorageSet(STORAGE_KEY_CACHE, stored);
     return stored;
 }
 
 // Persists transient UI state to api.v1.storage.
 async function saveAppCache(cache: AppCache): Promise<void> {
-    await api.v1.storage.set(STORAGE_KEY_CACHE, cache);
+    await guardedStorageSet(STORAGE_KEY_CACHE, cache);
 }
 
 async function setNewMessageNotice(contactId: string, label: string = "New Message"): Promise<void> {
@@ -552,7 +596,7 @@ function scanTierSeal(k: string, raw: unknown): number {
 }
 
 async function getClickrData(): Promise<ClickrData> {
-    const rawStored = await api.v1.storyStorage.get(STORAGE_KEY_CLICKR);
+    const rawStored = await guardedStoryStorageGet(STORAGE_KEY_CLICKR);
     const raw = _tryParseObjectLikeStorageValue(rawStored) as ClickrData | null;
     return {
         clickrScore: cashOutPons(raw?.clickrScore),
@@ -572,7 +616,7 @@ async function getClickrData(): Promise<ClickrData> {
 }
 
 async function saveClickrData(data: ClickrData): Promise<void> {
-    await api.v1.storyStorage.set(STORAGE_KEY_CLICKR, {
+    await guardedStoryStorageSet(STORAGE_KEY_CLICKR, {
         clickrScore: depositPons(data.clickrScore || 0),
         clickrScoreTotal: depositPons(data.clickrScoreTotal || 0),
         hardcoreGems: Math.max(0, Math.trunc(data.hardcoreGems || 0)),
@@ -782,12 +826,12 @@ function hasAnyImageRequests(storage: ImageRequestsStorage): boolean {
 }
 
 async function getImageRequestsByCategory(): Promise<ImageRequestsStorage> {
-    let raw = await api.v1.storyStorage.get(STORAGE_KEY_IMAGE);
+    let raw = await guardedStoryStorageGet(STORAGE_KEY_IMAGE);
     if (!raw) {
-        raw = await api.v1.storyStorage.get("nai_img_requests");
+        raw = await guardedStoryStorageGet("nai_img_requests");
     }
     if (!raw) {
-        raw = await api.v1.storage.get("nai_img_requests");
+        raw = await guardedStorageGet("nai_img_requests");
     }
     const normalized = normalizeImageRequestsStorage(raw).storage;
     rebuildImageRequestCategoryIndex(normalized);
@@ -802,7 +846,7 @@ async function saveImageRequestsByCategory(storage: ImageRequestsStorage): Promi
         lustron: sanitizeImageRequestBucket(storage?.lustron),
         various: sanitizeImageRequestBucket(storage?.various)
     };
-    await api.v1.storyStorage.set(STORAGE_KEY_IMAGE, safe);
+    await guardedStoryStorageSet(STORAGE_KEY_IMAGE, safe);
     rebuildImageRequestCategoryIndex(safe);
 }
 
@@ -903,13 +947,13 @@ async function collectLiveImageSourceIds(): Promise<{ messenger: Set<string>; sc
     const bloomrIds = new Set<string>();
     const lustronIds = new Set<string>();
 
-    const messengerRaw = await api.v1.historyStorage.get(STORAGE_KEY_DATA);
+    const messengerRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
     for (const id of collectMessengerMessageIdsFromStorage(messengerRaw)) {
         messengerIds.add(id);
     }
     for (const id of await archivedSceneImageIds()) messengerIds.add(id);   // 8.67.0
 
-    const scrollrRaw = await api.v1.historyStorage.get(STORAGE_KEY_SCROLLR);
+    const scrollrRaw = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR);
     if (scrollrRaw && typeof scrollrRaw === "object" && !Array.isArray(scrollrRaw)) {
         const posts = Array.isArray((scrollrRaw as any).posts) ? (scrollrRaw as any).posts : [];
         for (const post of posts) {
@@ -925,7 +969,7 @@ async function collectLiveImageSourceIds(): Promise<{ messenger: Set<string>; sc
         if (imageId) bloomrIds.add(imageId);
     }
 
-    const lustronRaw = await api.v1.storyStorage.get("lustron_data");
+    const lustronRaw = await guardedStoryStorageGet("lustron_data");
     const lustronParsed = _tryParseObjectLikeStorageValue(lustronRaw);
     if (lustronParsed && typeof lustronParsed === "object" && !Array.isArray(lustronParsed)) {
         const creators = (lustronParsed as any).creators;
@@ -1944,7 +1988,7 @@ function normalizeGenSettings(raw: any): { v5: GenModelSettings; v45: GenModelSe
 }
 
 async function getPrefs(): Promise<UserPrefs> {
-    const stored = await api.v1.storage.get(STORAGE_KEY_PREFS) as Partial<UserPrefs> | null;
+    const stored = await guardedStorageGet(STORAGE_KEY_PREFS) as Partial<UserPrefs> | null;
     const merged = { ...DEFAULT_PREFS, ...(stored || {}) } as UserPrefs;
     _genSettingsCache = normalizeGenSettings((merged as any).imageGen);
     merged.imageQualityPresets = {
@@ -1976,7 +2020,7 @@ var _llmInstructionsSynced = false;
 async function savePrefs(prefs: UserPrefs): Promise<void> {
     _genSettingsCache = normalizeGenSettings((prefs as any).imageGen);
     _llmInstructionsSynced = false;
-    await api.v1.storage.set(STORAGE_KEY_PREFS, prefs);
+    await guardedStorageSet(STORAGE_KEY_PREFS, prefs);
 }
 
 function mapModelDisplayNameToCode(modelName: string | undefined): string {
@@ -3984,7 +4028,7 @@ async function assertContactsRosterNotStaleWiped(state: ChatStorage): Promise<vo
     const threadCount = Object.keys(state.threads || {}).length;
     if (threadCount === 0) return;
 
-    const rawStored = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
+    const rawStored = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
     const stored = tryParseContactsStorage(rawStored);
     if (!stored) return;
     const storedTotal = (stored.contacts || []).length;
@@ -4137,7 +4181,7 @@ async function maybeBackupContacts(cd: ContactsStorage | null | undefined, force
         if (!force) {
             // A list that suddenly lost more than half of a healthy backup is
             // more likely damaged than edited: keep the backup (8.71.0).
-            const prev = tryParseContactsStorage(await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS_BACKUP));
+            const prev = tryParseContactsStorage(await guardedStoryStorageGet(STORAGE_KEY_CONTACTS_BACKUP));
             const had = countRealContacts(prev), now = countRealContacts(cd);
             if (had >= 3 && now < had * 0.5) {
                 api.v1.log(`[Storage] contact backup kept: the list went from ${had} to ${now} contacts`);
@@ -4146,13 +4190,297 @@ async function maybeBackupContacts(cd: ContactsStorage | null | undefined, force
             }
         }
         _contactsBackupAt = Date.now();
-        await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS_BACKUP, cd);
+        await guardedStoryStorageSet(STORAGE_KEY_CONTACTS_BACKUP, cd);
     } catch {}
 }
 function describeUnreadableStorage(raw: any): string {
     const t = typeof raw;
     if (t !== "string") return `type=${Array.isArray(raw) ? "array" : t}` + (raw && t === "object" ? ` keys=${Object.keys(raw).slice(0, 8).join(",")}` : "");
     return `type=string length=${raw.length} starts="${raw.slice(0, 40)}" ends="${raw.slice(-40)}"`;
+}
+
+// Reconstructs a lost contacts_data roster from surviving story/history keys when both
+// contacts_data and contacts_data_backup are corrupted or missing.
+async function reconstructContactsFromSurvivingSources(
+    messenger: MessengerStorage | null
+): Promise<ContactsStorage | null> {
+    try {
+        const entries = await api.v1.lorebook.entries();
+        const entryById = new Map<string, any>();
+        for (const e of entries || []) {
+            const id = String((e as any)?.id || "").trim();
+            if (id) entryById.set(id, e);
+        }
+
+        const candidateIds = new Set<string>();
+        const fallbackNameById = new Map<string, string>();
+        const groupThreads = new Map<string, { name: string; members: Set<string> }>();
+
+        const addId = (rawId: unknown, fallbackName?: unknown) => {
+            const id = typeof rawId === "string" ? rawId.trim() : "";
+            if (!id || id === PROTAGONIST_ID || id === SYSTEM_ID || id === "system" || id === "unknown" || id.startsWith("public_user_")) return;
+            candidateIds.add(id);
+            const fn = typeof fallbackName === "string" ? fallbackName.trim() : "";
+            if (fn && !fallbackNameById.has(id)) fallbackNameById.set(id, fn);
+        };
+
+        // 1. Messenger threads: senderIds, fallback names, DM thread keys, and group join/leave system logs
+        const threads = (messenger && messenger.threads && typeof messenger.threads === "object") ? messenger.threads : {};
+        for (const [tid, msgs] of Object.entries(threads)) {
+            if (!Array.isArray(msgs)) continue;
+            // Parse DM key "__PROTAGONIST___<id>" or "<idA>_<idB>" against known lorebook IDs
+            if (tid.startsWith(`${PROTAGONIST_ID}_`)) {
+                addId(tid.slice(PROTAGONIST_ID.length + 1));
+            } else if (tid.endsWith(`_${PROTAGONIST_ID}`)) {
+                addId(tid.slice(0, tid.length - PROTAGONIST_ID.length - 1));
+            } else {
+                for (const eid of entryById.keys()) {
+                    if (tid.startsWith(`${eid}_`)) {
+                        const rest = tid.slice(eid.length + 1);
+                        if (rest === PROTAGONIST_ID || entryById.has(rest)) {
+                            addId(eid);
+                            addId(rest);
+                        }
+                    }
+                }
+            }
+
+            const nonSystemSenders = new Set<string>();
+            let inferredGroupName = "";
+            for (const m of msgs) {
+                if (!m || typeof m !== "object") continue;
+                const sid = typeof m.senderId === "string" ? m.senderId.trim() : "";
+                if (sid && sid !== SYSTEM_ID && sid !== "system") {
+                    nonSystemSenders.add(sid);
+                    addId(sid, m.senderNameFallback);
+                } else if (typeof m.text === "string") {
+                    const gm = m.text.match(/«([^»]{1,60})»/);
+                    if (gm && gm[1]) inferredGroupName = gm[1].trim();
+                }
+            }
+
+            // Detect group thread: threadId is not a 2-party sorted pair (or has >2 senders / «GroupName» log)
+            const isLikelyDmKey = tid.includes("_") && (
+                tid.includes(PROTAGONIST_ID) ||
+                Array.from(nonSystemSenders).some(s => tid.startsWith(`${s}_`) || tid.endsWith(`_${s}`))
+            );
+            if (!isLikelyDmKey && (inferredGroupName || nonSystemSenders.size > 2 || (!entryById.has(tid) && msgs.length > 0 && !tid.includes("_")))) {
+                const members = new Set<string>([PROTAGONIST_ID]);
+                for (const s of nonSystemSenders) members.add(s);
+                groupThreads.set(tid, { name: inferredGroupName || "Recovered Group", members });
+            }
+        }
+
+        // 2. Relationships
+        const rawRel = await guardedStoryStorageGet<any>(STORAGE_KEY_RELATIONSHIPS);
+        if (rawRel && Array.isArray(rawRel.relationships)) {
+            for (const r of rawRel.relationships) {
+                addId(r?.from);
+                addId(r?.to);
+            }
+        }
+
+        // 3. Character Sheets
+        const rawSheets = await guardedStoryStorageGet<any>(STORAGE_KEY_SHEETS);
+        if (rawSheets && typeof rawSheets === "object" && !Array.isArray(rawSheets)) {
+            for (const [id, sh] of Object.entries(rawSheets)) {
+                addId(id, (sh as any)?.fields?.fullName);
+            }
+        }
+
+        // 4. Precise References
+        const rawRefs = await guardedStoryStorageGet<any>(STORAGE_KEY_IMAGE_REFERENCES);
+        const refsObj = rawRefs && typeof rawRefs === "object" ? (rawRefs.references || rawRefs) : null;
+        if (refsObj && typeof refsObj === "object" && !Array.isArray(refsObj)) {
+            for (const id of Object.keys(refsObj)) {
+                if (id !== "__style__") addId(id);
+            }
+        }
+
+        // 5. Bloomr profiles
+        const bloomr = await getBloomrData();
+        const bloomrSexById = new Map<string, "male" | "female" | "">();
+        for (const [id, prof] of Object.entries(bloomr || {})) {
+            addId(id, (prof as any)?.name);
+            const g = bloomrSexToGender((prof as any)?.sex);
+            if (g) bloomrSexById.set(id, g);
+        }
+
+        // 6. Lustron creators
+        const rawLus = await guardedStoryStorageGet<any>("lustron_data");
+        if (rawLus && typeof rawLus === "object" && rawLus.creators && typeof rawLus.creators === "object") {
+            for (const [id, cr] of Object.entries(rawLus.creators)) {
+                addId(id, (cr as any)?.name);
+            }
+        }
+
+        // 7. Scrollr posts & comments
+        const rawScrollr = await guardedHistoryStorageGet<any>(STORAGE_KEY_SCROLLR);
+        if (rawScrollr && Array.isArray(rawScrollr.posts)) {
+            for (const p of rawScrollr.posts) {
+                addId(p?.authorId);
+                if (Array.isArray(p?.comments)) {
+                    for (const c of p.comments) addId(c?.authorId, c?.authorName);
+                }
+            }
+        }
+
+        const contacts: ChatContact[] = [];
+        const prefs = await getPrefs();
+        const protagName = (prefs.protagonistName || "Player").trim() || "Player";
+        contacts.push({
+            lorebookId: PROTAGONIST_ID,
+            displayName: protagName,
+            charId: cleanNameForContext(protagName),
+            isGroup: false,
+            avatarPrompt: "",
+            banWords: "",
+            banTags: "",
+            forceTags: ""
+        });
+
+        for (const id of candidateIds) {
+            if (groupThreads.has(id)) continue;
+            const entry = entryById.get(id);
+            let built: ChatContact;
+            if (entry) {
+                built = buildNewContactFromLorebookEntry(entry);
+            } else {
+                const dName = fallbackNameById.get(id) || id;
+                built = {
+                    lorebookId: id,
+                    displayName: dName,
+                    charId: cleanNameForContext(dName),
+                    isGroup: false,
+                    inContacts: true,
+                    emojiFrequency: -1,
+                    replyVerbosity: 32,
+                    banWords: "",
+                    banTags: "",
+                    forceTags: ""
+                };
+            }
+            if (!built.gender && bloomrSexById.get(id)) {
+                built.gender = bloomrSexById.get(id);
+            }
+            contacts.push(built);
+        }
+
+        for (const [gid, ginfo] of groupThreads.entries()) {
+            const memberIds = Array.from(ginfo.members);
+            contacts.push({
+                lorebookId: gid,
+                displayName: ginfo.name,
+                isGroup: true,
+                memberIds,
+                groupMemberOfflineStates: Object.fromEntries(memberIds.filter(m => m !== PROTAGONIST_ID).map(m => [m, false])),
+                avatarPrompt: "",
+                banWords: "",
+                banTags: "",
+                forceTags: ""
+            });
+        }
+
+        if (countRealContacts({ contacts, virtualClock: { hour: 9, minute: 0, enabled: true }, currentPersonaId: PROTAGONIST_ID }) < 1) {
+            return null;
+        }
+
+        return {
+            contacts: contacts.map(orderContactRecordForStorage),
+            virtualClock: { hour: 9, minute: 0, enabled: true },
+            currentPersonaId: PROTAGONIST_ID
+        };
+    } catch (e) {
+        api.v1.error("[Storage] Emergency contact reconstruction failed:", e);
+        return null;
+    }
+}
+
+// Repairs a corrupted contacts_data key (e.g. "[object Object]" or truncated JSON) in-place
+// using contacts_data_backup -> tempStorage last_good -> emergency reconstruction.
+async function healContactsStorageIfNeeded(): Promise<ContactsStorage | null> {
+    const rawUnguarded = await _rawStoryStorageGet(STORAGE_KEY_CONTACTS);
+    const isPresent = rawUnguarded !== null && rawUnguarded !== undefined && rawUnguarded !== "";
+    if (!isPresent) return null;
+
+    const parsed = tryParseContactsStorage(rawUnguarded);
+    if (parsed) return parsed;
+
+    if (!_contactsUnreadableLogged) {
+        _contactsUnreadableLogged = true;
+        api.v1.error(`[Storage] contacts_data unreadable: ${describeUnreadableStorage(rawUnguarded)}`);
+    }
+
+    // Tier 1: contacts_data_backup in storyStorage
+    let recovered: ContactsStorage | null = null;
+    let sourceLabel = "";
+    const bk = tryParseContactsStorage(await guardedStoryStorageGet(STORAGE_KEY_CONTACTS_BACKUP));
+    if (bk && countRealContacts(bk) > 0) {
+        recovered = bk;
+        sourceLabel = "automatic backup";
+    }
+
+    // Tier 2: tempStorage last-good snapshot
+    if (!recovered) {
+        const tempGood = await readLastGoodChatStateFromTemp();
+        if (tempGood && hasRealChatStateData(tempGood)) {
+            const split = splitChatState(tempGood);
+            if (countRealContacts(split.contactsData) > 0) {
+                recovered = split.contactsData;
+                sourceLabel = "session snapshot";
+            }
+        }
+    }
+
+    // Tier 3: reconstruct from surviving messenger_data threads, lorebook, relationships, sheets, refs, Bloomr & Lustron
+    if (!recovered) {
+        const rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+        const splitMessenger = tryParseMessengerStorage(rawMessenger);
+        const rebuilt = await reconstructContactsFromSurvivingSources(splitMessenger);
+        if (rebuilt && countRealContacts(rebuilt) > 0) {
+            recovered = rebuilt;
+            sourceLabel = "chat history & lorebook";
+        }
+    }
+
+    if (recovered) {
+        try {
+            invalidateChatStateSnap();
+            await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, recovered);
+            await guardedStoryStorageSet(STORAGE_KEY_CONTACTS_BACKUP, recovered);
+            _corruptStoryStorageWarnedKeys.delete(STORAGE_KEY_CONTACTS);
+        } catch (e) {
+            api.v1.error("[Storage] Failed writing healed contacts_data:", e);
+        }
+        if (!_contactsRestoredWarned) {
+            _contactsRestoredWarned = true;
+            api.v1.ui.toast(
+                `Repaired corrupted contacts_data (${countRealContacts(recovered)} contacts restored from ${sourceLabel}).`,
+                { type: "warning" }
+            );
+        }
+        return recovered;
+    }
+
+    // Unrecoverable and no surviving data anywhere: reset the corrupted "[object Object]" marker
+    // to a clean minimal ContactsStorage so future saves aren't deadlocked, and notify once.
+    const cleanFallback: ContactsStorage = {
+        contacts: [],
+        virtualClock: { hour: 9, minute: 0, enabled: true },
+        currentPersonaId: PROTAGONIST_ID
+    };
+    try {
+        invalidateChatStateSnap();
+        await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, cleanFallback);
+    } catch {}
+    if (!_corruptStoryStorageWarnedKeys.has(STORAGE_KEY_CONTACTS)) {
+        _corruptStoryStorageWarnedKeys.add(STORAGE_KEY_CONTACTS);
+        api.v1.ui.toast(
+            "contacts_data was corrupted and no backup was found. Reset to a clean contact list (restore a backup in Settings > Data if you have one).",
+            { type: "error" }
+        );
+    }
+    return cleanFallback;
 }
 
 async function getChatState(): Promise<ChatStorage> {
@@ -4168,34 +4496,21 @@ async function getChatState(): Promise<ChatStorage> {
         currentPersonaId: PROTAGONIST_ID
     };
 
-    const rawContacts = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
+    const rawContacts = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
     let splitContacts = tryParseContactsStorage(rawContacts);
-    const rawMessenger = await api.v1.historyStorage.get(STORAGE_KEY_DATA);
+    const rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
     const splitMessenger = tryParseMessengerStorage(rawMessenger);
 
     let stored: ChatStorage | null = null;
     let shouldPersistSplit = false;
 
-    // 8.65.0: the contact list is there but cannot be read. Say what it looks
-    // like (for the console), and put the backup copy back.
-    const _rawContactsUnguarded = await _rawStoryStorageGet(STORAGE_KEY_CONTACTS);
-    const _contactsPresent = (x: any) => x !== null && x !== undefined && x !== "";
-    if (!splitContacts && (_contactsPresent(rawContacts) || _contactsPresent(_rawContactsUnguarded))) {
-        if (!_contactsUnreadableLogged) {
-            _contactsUnreadableLogged = true;
-            api.v1.error(`[Storage] contact list unreadable: ${describeUnreadableStorage(_contactsPresent(rawContacts) ? rawContacts : _rawContactsUnguarded)}`);
-        }
-        const _bk = tryParseContactsStorage(await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS_BACKUP));
-        if (_bk && countRealContacts(_bk) > 0) {
-            splitContacts = _bk;
+    if (!splitContacts) {
+        const healed = await healContactsStorageIfNeeded();
+        if (healed) {
+            splitContacts = healed;
             shouldPersistSplit = true;
-            try { invalidateChatStateSnap(); await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, _bk); } catch {}
-            if (!_contactsRestoredWarned) {
-                _contactsRestoredWarned = true;
-                api.v1.ui.toast(`Contact list was unreadable. Restored ${countRealContacts(_bk)} contacts from the automatic backup.`, { type: "warning" });
-            }
         }
-    } else if (splitContacts) {
+    } else {
         await maybeBackupContacts(splitContacts);
     }
 
@@ -4206,12 +4521,12 @@ async function getChatState(): Promise<ChatStorage> {
     } else if (splitContacts && splitMessenger) {
         stored = combineSplitChatState(splitContacts, splitMessenger);
     } else {
-        const legacyStored = await api.v1.historyStorage.get("chat_sim_data_v3");
+        const legacyStored = await guardedHistoryStorageGet("chat_sim_data_v3");
         const legacyCombined = tryParseChatState(legacyStored);
         if (legacyCombined) {
             stored = legacyCombined;
             shouldPersistSplit = true;
-            try { await api.v1.historyStorage.set("chat_sim_data_v3", "[DELETE]"); } catch (e) {}
+            try { await guardedHistoryStorageSet("chat_sim_data_v3", "[DELETE]"); } catch (e) {}
         }
     }
 
@@ -4309,8 +4624,8 @@ async function getChatState(): Promise<ChatStorage> {
 
     if (shouldPersistSplit) {
         const split = splitChatState(stored);
-        await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, split.contactsData);
-        await api.v1.historyStorage.set(STORAGE_KEY_DATA, split.messengerData);
+        await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
+        await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
     }
 
     // 8.37.0: this rewrote the entire chat state on EVERY read. With many
@@ -4360,9 +4675,15 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
         const realContacts = (state.contacts || []).filter(c => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID);
         const realThreads  = Object.keys(state.threads || {}).length;
         if (realContacts.length === 0 && realThreads === 0) {
-            const rawStored = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
+            let rawStored = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+            if (!rawStored) {
+                rawStored = await healContactsStorageIfNeeded();
+            }
             if (rawStored) {
-                const ex = tryParseContactsStorage(rawStored);
+                let ex = tryParseContactsStorage(rawStored);
+                if (!ex) {
+                    ex = await healContactsStorageIfNeeded();
+                }
                 if (!ex) {
                     api.v1.error(`[Storage] save blocked, stored contact list unreadable: ${describeUnreadableStorage(rawStored)}`);
                     api.v1.ui.toast("SAVE BLOCKED: STORED CONTACT DATA IS CORRUPTED. RESTORE OR REFRESH FIRST.", { type: "error" });
@@ -4386,7 +4707,7 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
                 // Last-resort guard: re-read stored contacts and block if incoming would silently
                 // erase all non-player contacts (symptom of stale-state overwrite / transient-null race).
                 // Threshold >=2 stored: user deleting their single remaining contact is still allowed.
-                const _preWriteRaw = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
+                const _preWriteRaw = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
                 const _preWrite = tryParseContactsStorage(_preWriteRaw);
                 if (_preWrite) {
                     const _storedReal = (_preWrite.contacts || []).filter(
@@ -4405,24 +4726,24 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
                 }
             }
             const split = splitChatState(state);
-            await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, split.contactsData);
-            await api.v1.historyStorage.set(STORAGE_KEY_DATA, split.messengerData);
+            await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
+            await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
             if (fastPath || skipSafety) {
                 if (!skipSafety) {
                     await writeLastGoodChatStateToTemp(state);
                 }
                 return;
             }
-            const verifyContactsRaw = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
-            const verifyMessengerRaw = await api.v1.historyStorage.get(STORAGE_KEY_DATA);
+            const verifyContactsRaw = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+            const verifyMessengerRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
             const verifiedContacts = tryParseContactsStorage(verifyContactsRaw);
             const verifiedMessenger = tryParseMessengerStorage(verifyMessengerRaw);
             if (!verifiedContacts || !verifiedMessenger) {
                 const rollback = await readLastGoodChatStateFromTemp();
                 if (rollback) {
                     const rollbackSplit = splitChatState(rollback);
-                    await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, rollbackSplit.contactsData);
-                    await api.v1.historyStorage.set(STORAGE_KEY_DATA, rollbackSplit.messengerData);
+                    await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, rollbackSplit.contactsData);
+                    await guardedHistoryStorageSet(STORAGE_KEY_DATA, rollbackSplit.messengerData);
                 }
                 if (!_chatStateWriteCorruptionWarned) {
                     _chatStateWriteCorruptionWarned = true;
@@ -4439,10 +4760,10 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
 // One-time migration from v2 "chat_sim_data" format to v3 thread-keyed format.
 // Runs at most once; sets "chat_sim_data_migrated" flag after completion.
 async function checkAndMigrateLegacyData() {
-    const alreadyMigrated = await api.v1.historyStorage.get("chat_sim_data_migrated");
+    const alreadyMigrated = await guardedHistoryStorageGet("chat_sim_data_migrated");
     if (alreadyMigrated) return;
 
-    const legacyData = await api.v1.historyStorage.get("chat_sim_data");
+    const legacyData = await guardedHistoryStorageGet("chat_sim_data");
     if (!legacyData) return;
 
     let parsedLegacy: any = legacyData;
@@ -4514,7 +4835,7 @@ async function checkAndMigrateLegacyData() {
         await saveChatState(currentState);
         api.v1.ui.toast(`Migrated ${migratedCount} legacy messages to v3 format!`, { type: 'success' });
     }
-    await api.v1.historyStorage.set("chat_sim_data_migrated", true);
+    await guardedHistoryStorageSet("chat_sim_data_migrated", true);
 }
 
 async function promptStorageMigrationApproval(): Promise<boolean> {
@@ -4611,17 +4932,17 @@ async function smartCategorizeImageRequests(legacyFlat: Record<string, any>, mes
 }
 
 async function runStorageDataMigrationIfNeeded(): Promise<boolean> {
-    const contactsExists = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
-    const messengerExists = await api.v1.historyStorage.get(STORAGE_KEY_DATA);
-    const imageExists = await api.v1.storyStorage.get(STORAGE_KEY_IMAGE);
+    const contactsExists = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+    const messengerExists = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+    const imageExists = await guardedStoryStorageGet(STORAGE_KEY_IMAGE);
     const hasNewFormat = !!contactsExists || !!messengerExists || !!imageExists;
     if (hasNewFormat) return true;
 
-    const legacyCombinedRaw = await api.v1.historyStorage.get("chat_sim_data_v3");
+    const legacyCombinedRaw = await guardedHistoryStorageGet("chat_sim_data_v3");
     const legacyCombined = tryParseChatState(legacyCombinedRaw);
 
-    const legacyImageStoryRaw = await api.v1.storyStorage.get("nai_img_requests");
-    const legacyImageStorageRaw = await api.v1.storage.get("nai_img_requests");
+    const legacyImageStoryRaw = await guardedStoryStorageGet("nai_img_requests");
+    const legacyImageStorageRaw = await guardedStorageGet("nai_img_requests");
     const legacyImageFlat: Record<string, any> = {};
     if (legacyImageStoryRaw) {
         const parsed = _tryParseObjectLikeStorageValue(legacyImageStoryRaw);
@@ -4651,17 +4972,17 @@ async function runStorageDataMigrationIfNeeded(): Promise<boolean> {
     try {
         if (legacyCombined) {
             const split = splitChatState(legacyCombined);
-            invalidateChatStateSnap(); await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, split.contactsData); invalidateChatStateSnap();
-            invalidateChatStateSnap(); await api.v1.historyStorage.set(STORAGE_KEY_DATA, split.messengerData); invalidateChatStateSnap();
-            try { await api.v1.historyStorage.set("chat_sim_data_v3", "[DELETE]"); } catch {}
+            invalidateChatStateSnap(); await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData); invalidateChatStateSnap();
+            invalidateChatStateSnap(); await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData); invalidateChatStateSnap();
+            try { await guardedHistoryStorageSet("chat_sim_data_v3", "[DELETE]"); } catch {}
         }
 
         if (Object.keys(legacyImageFlat).length > 0) {
-            const scrollrRaw = await api.v1.historyStorage.get(STORAGE_KEY_SCROLLR);
+            const scrollrRaw = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR);
             const scrollrState = (scrollrRaw && typeof scrollrRaw === "object" && !Array.isArray(scrollrRaw)) ? (scrollrRaw as ScrollrStorage) : null;
-            const bloomrRaw = await api.v1.storyStorage.get(STORAGE_KEY_BLOOMR);
+            const bloomrRaw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
             const bloomrData = (bloomrRaw && typeof bloomrRaw === "object" && !Array.isArray(bloomrRaw)) ? (bloomrRaw as Record<string, any>) : {};
-            const messengerRaw = legacyCombined ? legacyCombined : (await api.v1.historyStorage.get(STORAGE_KEY_DATA));
+            const messengerRaw = legacyCombined ? legacyCombined : (await guardedHistoryStorageGet(STORAGE_KEY_DATA));
             const messengerData = messengerRaw ? tryParseMessengerStorage(messengerRaw) : null;
 
             const smartCategorized = await smartCategorizeImageRequests(legacyImageFlat, messengerData, scrollrState, bloomrData);
@@ -4669,8 +4990,8 @@ async function runStorageDataMigrationIfNeeded(): Promise<boolean> {
                 await saveImageRequestsByCategory(smartCategorized);
             }
         }
-        try { await api.v1.storyStorage.set("nai_img_requests", "[DELETE]"); } catch {}
-        try { await api.v1.storage.set("nai_img_requests", "[DELETE]"); } catch {}
+        try { await guardedStoryStorageSet("nai_img_requests", "[DELETE]"); } catch {}
+        try { await guardedStorageSet("nai_img_requests", "[DELETE]"); } catch {}
 
         api.v1.ui.toast("Storage migration completed.", { type: "success" });
         return true;
@@ -7546,7 +7867,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         }
         if (method === "saveBloomrMyProfiles") {
             const myProfiles = (params.myProfiles && typeof params.myProfiles === "object" && !Array.isArray(params.myProfiles)) ? params.myProfiles : {};
-            await api.v1.storyStorage.set(STORAGE_KEY_BLOOMR_MINE, myProfiles);
+            await guardedStoryStorageSet(STORAGE_KEY_BLOOMR_MINE, myProfiles);
             await reply(true, { saved: true });
             return;
         }
@@ -7946,7 +8267,7 @@ initExternalPluginHostMessaging();
 
 (async () => {
     try {
-        const _savedPrefs = await api.v1.storage.get("user_preferences") as any;
+        const _savedPrefs = await guardedStorageGet("user_preferences") as any;
         const _savedPool = _savedPrefs?.timeIntervals;
         if (Array.isArray(_savedPool) && _savedPool.length > 0) {
             CLOCK_ADVANCE_POOL.length = 0;
@@ -8954,14 +9275,14 @@ type PreciseReferencePayload = {
 };
 
 async function getImageReferencesStore(): Promise<Record<string, ImageReferenceEntry>> {
-    const raw = await api.v1.storyStorage.get(STORAGE_KEY_IMAGE_REFERENCES);
+    const raw = await guardedStoryStorageGet(STORAGE_KEY_IMAGE_REFERENCES);
     const parsed = _tryParseObjectLikeStorageValue(raw) as { references?: Record<string, ImageReferenceEntry> } | null;
     const refs = parsed?.references;
     return refs && typeof refs === "object" && !Array.isArray(refs) ? refs : {};
 }
 
 async function saveImageReferencesStore(refs: Record<string, ImageReferenceEntry>): Promise<void> {
-    await api.v1.storyStorage.set(STORAGE_KEY_IMAGE_REFERENCES, { references: refs });
+    await guardedStoryStorageSet(STORAGE_KEY_IMAGE_REFERENCES, { references: refs });
 }
 
 function buildImageReferencesBridgeHiddenPart(refs?: Record<string, ImageReferenceEntry>): UIPart {
@@ -9977,7 +10298,7 @@ const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; mul
 ];
 
 async function getCharacterSheets(): Promise<Record<string, CharacterSheet>> {
-    const v = await api.v1.storyStorage.get(STORAGE_KEY_SHEETS);
+    const v = await guardedStoryStorageGet(STORAGE_KEY_SHEETS);
     return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, CharacterSheet> : {};
 }
 async function getCharacterSheet(lorebookId: string): Promise<CharacterSheet | null> {
@@ -9988,7 +10309,7 @@ async function getCharacterSheet(lorebookId: string): Promise<CharacterSheet | n
 async function saveCharacterSheet(lorebookId: string, sheet: CharacterSheet | null): Promise<void> {
     const all = await getCharacterSheets();
     if (sheet) all[lorebookId] = sheet; else delete all[lorebookId];
-    await api.v1.storyStorage.set(STORAGE_KEY_SHEETS, all);
+    await guardedStoryStorageSet(STORAGE_KEY_SHEETS, all);
 }
 function sheetHasContent(sh: CharacterSheet | null | undefined): boolean {
     if (!sh) return false;
@@ -11556,7 +11877,7 @@ async function openSettingsModal(
     const _currentScreen = _settingsScreenFor();
     const cur = await getPrefs();
     const tempHomeWallpaper = _currentScreen === "home"
-        ? (((await api.v1.storage.get("home_wallpaper")) as string) || "")
+        ? (((await guardedStorageGet("home_wallpaper")) as string) || "")
         : "";
     let tempAppColumns = cur.app_columns === 4 ? 4 : 3;
     let tempAppOrder = mergeRegisteredExtAppOrder(cur.app_order || DEFAULT_HOME_APP_ORDER);
@@ -11919,7 +12240,7 @@ async function openSettingsModal(
                         const fd = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
                         if (!fd) return;
                         if (fd.length * 0.75 > 1024 * 1024) { api.v1.ui.toast("Max 1 MB.", { type: "error" }); return; }
-                        await api.v1.storage.set("home_wallpaper", fd);
+                        await guardedStorageSet("home_wallpaper", fd);
                         if (_currentScreen === "home") await renderPhoneHome();
                         api.v1.ui.toast("Wallpaper set!", { type: "success" });
                     }
@@ -11955,7 +12276,7 @@ async function openSettingsModal(
                     }
                 }),
                 api.v1.ui.part.button({ text: "♻️ Reset", style: { flexGrow: 1, marginTop: "0", marginBottom: "0", padding: "8px", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
-                    callback: async () => { await api.v1.storage.set("home_wallpaper", null); if (_currentScreen === "home") await renderPhoneHome(); api.v1.ui.toast("Wallpaper removed.", { type: "success" }); }
+                    callback: async () => { await guardedStorageSet("home_wallpaper", null); if (_currentScreen === "home") await renderPhoneHome(); api.v1.ui.toast("Wallpaper removed.", { type: "success" }); }
                 })
             ]})
         ]
@@ -13742,9 +14063,9 @@ async function openSettingsModal(
         };
 
         const _buildChatBackupPayload = async (): Promise<Record<string, any>> => {
-            const rawContacts = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
-            const rawMessenger = await api.v1.historyStorage.get(STORAGE_KEY_DATA);
-            const rawRelationships = await api.v1.storyStorage.get(STORAGE_KEY_RELATIONSHIPS);
+            const rawContacts = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+            const rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+            const rawRelationships = await guardedStoryStorageGet(STORAGE_KEY_RELATIONSHIPS);
             const stateFallback = await getChatState();
             const splitFallback = splitChatState(stateFallback);
 
@@ -13783,10 +14104,10 @@ async function openSettingsModal(
         };
 
         const _buildUnifiedBackupPayload = async (): Promise<Record<string, any>> => {
-            const rawContacts = await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS);
-            const rawMessenger = await api.v1.historyStorage.get(STORAGE_KEY_DATA);
-            const rawRelationships = await api.v1.storyStorage.get(STORAGE_KEY_RELATIONSHIPS);
-            const rawLegacyCombined = await api.v1.historyStorage.get("chat_sim_data_v3");
+            const rawContacts = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+            const rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+            const rawRelationships = await guardedStoryStorageGet(STORAGE_KEY_RELATIONSHIPS);
+            const rawLegacyCombined = await guardedHistoryStorageGet("chat_sim_data_v3");
             const legacyCombined = tryParseChatState(rawLegacyCombined);
             const stateFallback = await getChatState();
             const splitFallback = splitChatState(stateFallback);
@@ -13814,7 +14135,7 @@ async function openSettingsModal(
 
         const _doPurge = async () => {
             if (_isScrollr) {
-                await api.v1.historyStorage.set(STORAGE_KEY_SCROLLR, { posts: [] });
+                await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, { posts: [] });
                 await pruneOrphanImageRequests();
                 api.v1.ui.toast("Scrollr posts purged.", { type: "success" });
                 refreshCallback();
@@ -13905,12 +14226,12 @@ async function openSettingsModal(
                                         currentPersonaId: PROTAGONIST_ID,
                                         threadThoughts: {}
                                     };
-                                    invalidateChatStateSnap(); await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, contactsPayload); invalidateChatStateSnap();
+                                    invalidateChatStateSnap(); await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, contactsPayload); invalidateChatStateSnap();
                                     await saveRelationships([]);
-                                    invalidateChatStateSnap(); await api.v1.historyStorage.set(STORAGE_KEY_DATA, { threads: {} }); invalidateChatStateSnap();
+                                    invalidateChatStateSnap(); await guardedHistoryStorageSet(STORAGE_KEY_DATA, { threads: {} }); invalidateChatStateSnap();
                                     // 8.65.0: purged means gone, including what used to come back
                                     // when the same lorebook entry was added again.
-                                    try { await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS_BACKUP, ""); _contactsBackupAt = 0; } catch {}
+                                    try { await guardedStoryStorageSet(STORAGE_KEY_CONTACTS_BACKUP, ""); _contactsBackupAt = 0; } catch {}
                                     try { await saveSceneArchive({}); } catch {}
                                     try { await tryTempStorageSet(STORAGE_KEY_DATA_TEMP_LAST_GOOD, ""); } catch {}
                                     try {
@@ -13919,7 +14240,7 @@ async function openSettingsModal(
                                         await saveAppCache(_pc);
                                         const _sheets = await getCharacterSheets();
                                         for (const k of Object.keys(_sheets)) { if (_sheets[k] && _sheets[k].auto === true) delete _sheets[k]; }
-                                        await api.v1.storyStorage.set(STORAGE_KEY_SHEETS, _sheets);
+                                        await guardedStoryStorageSet(STORAGE_KEY_SHEETS, _sheets);
                                     } catch {}
                                     await pruneOrphanImageRequests();
                                     api.v1.ui.toast("Contacts and chat logs purged.", { type: "success" });
@@ -13939,12 +14260,12 @@ async function openSettingsModal(
 
         const _backup = async () => {
             if (_isScrollr) {
-                const raw = await api.v1.historyStorage.get(STORAGE_KEY_SCROLLR);
+                const raw = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR);
                 await _saveJson("scrollr-backup", raw || { posts: [] });
                 return;
             }
             if (_isBloomr) {
-                const raw = await api.v1.storyStorage.get(STORAGE_KEY_BLOOMR);
+                const raw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
                 await _saveJson("bloomr-backup", raw || { profiles: [] });
                 return;
             }
@@ -13970,7 +14291,7 @@ async function openSettingsModal(
                     api.v1.ui.toast("Restore failed: JSON must contain key \"posts\".", { type: "error" });
                     return;
                 }
-                await api.v1.historyStorage.set(STORAGE_KEY_SCROLLR, parsed);
+                await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, parsed);
                 api.v1.ui.toast("Scrollr data restored.", { type: "success" });
                 refreshCallback();
                 return;
@@ -13980,7 +14301,7 @@ async function openSettingsModal(
                     api.v1.ui.toast("Restore failed: JSON must contain key \"profiles\".", { type: "error" });
                     return;
                 }
-                await api.v1.storyStorage.set(STORAGE_KEY_BLOOMR, parsed);
+                await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, parsed);
                 api.v1.ui.toast("Bloomr data restored.", { type: "success" });
                 refreshCallback();
                 return;
@@ -13993,7 +14314,7 @@ async function openSettingsModal(
                     return;
                 }
 
-                const _existingContacts = tryParseContactsStorage(await api.v1.storyStorage.get(STORAGE_KEY_CONTACTS));
+                const _existingContacts = tryParseContactsStorage(await guardedStoryStorageGet(STORAGE_KEY_CONTACTS));
                 if (!(_contacts as any).currentPersonaId && _existingContacts?.currentPersonaId) {
                     (_contacts as any).currentPersonaId = _existingContacts.currentPersonaId;
                 }
@@ -14005,8 +14326,8 @@ async function openSettingsModal(
                     await mergeImageReferencesFromBackup(parseImageReferencesImportPayload((parsed as any).image_references));
                 }
                 (_contacts as any).contacts = _contactList.map(contactWithoutReference);
-                invalidateChatStateSnap(); await api.v1.storyStorage.set(STORAGE_KEY_CONTACTS, _contacts); invalidateChatStateSnap();
-                await api.v1.storyStorage.set(STORAGE_KEY_RELATIONSHIPS, _relationships);
+                invalidateChatStateSnap(); await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, _contacts); invalidateChatStateSnap();
+                await guardedStoryStorageSet(STORAGE_KEY_RELATIONSHIPS, _relationships);
                 try { await maybeBackupContacts(tryParseContactsStorage(_contacts), true); } catch {}
                 if ((parsed as any).hex && typeof (parsed as any).hex === "object" && !Array.isArray((parsed as any).hex)) {
                     const _hc = await getAppCache() as any;
@@ -14020,7 +14341,7 @@ async function openSettingsModal(
                 if (Object.prototype.hasOwnProperty.call(parsed as any, "messenger_data")) {
                     const _messenger = tryParseMessengerStorage((parsed as any).messenger_data);
                     if (_messenger) {
-                        invalidateChatStateSnap(); await api.v1.historyStorage.set(STORAGE_KEY_DATA, _messenger); invalidateChatStateSnap();
+                        invalidateChatStateSnap(); await guardedHistoryStorageSet(STORAGE_KEY_DATA, _messenger); invalidateChatStateSnap();
                     }
                 }
 
@@ -14039,7 +14360,7 @@ async function openSettingsModal(
 
         const _buildHomeScreenBackupPayload = async (): Promise<Record<string, unknown>> => {
             const prefs = normalizeHomeAppPrefs(await getPrefs());
-            const wallpaper = (await api.v1.storage.get("home_wallpaper")) as string | null;
+            const wallpaper = (await guardedStorageGet("home_wallpaper")) as string | null;
             return {
                 home_screen: {
                     app_order: prefs.app_order,
@@ -14069,9 +14390,9 @@ async function openSettingsModal(
             if (src.app_columns === 3 || src.app_columns === 4) patch.app_columns = src.app_columns;
             await savePrefs(normalizeHomeAppPrefs({ ...(await getPrefs()), ...patch }));
             if (typeof src.home_wallpaper === "string" && src.home_wallpaper) {
-                await api.v1.storage.set("home_wallpaper", src.home_wallpaper);
+                await guardedStorageSet("home_wallpaper", src.home_wallpaper);
             } else if (src.home_wallpaper === null) {
-                await api.v1.storage.set("home_wallpaper", null);
+                await guardedStorageSet("home_wallpaper", null);
             }
             api.v1.ui.toast("Home screen restored.", { type: "success" });
             refreshCallback();
@@ -14816,7 +15137,7 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
     const csNow = typeof p.contextSize === "number" ? p.contextSize : 0;
     const cs = CONTEXT_SIZE_CHOICES.find(c => c.tokens === csNow) || CONTEXT_SIZE_CHOICES[0];
     const mb = MEMORY_BALANCE_CHOICES[typeof p.memoryBalance === "number" ? p.memoryBalance : 0] || MEMORY_BALANCE_CHOICES[0];
-    const wallpaper = !!(await api.v1.storage.get("home_wallpaper"));
+    const wallpaper = !!(await guardedStorageGet("home_wallpaper"));
     const meName = st.contacts.find(x => x.lorebookId === st.currentPersonaId)?.displayName || String(p.protagonistName || "Player");
     const appHere = SETTINGS_APP_SCREENS[_currentScreen];
     const rows: UIPart[] = [];
@@ -15552,14 +15873,14 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
     await saveAppCache(cache);
 
     // 2. Migrate relationships (from/to fields)
-    const rawRel = await api.v1.storyStorage.get(STORAGE_KEY_RELATIONSHIPS) as RelationshipsStorage | null;
+    const rawRel = await guardedStoryStorageGet(STORAGE_KEY_RELATIONSHIPS) as RelationshipsStorage | null;
     if (rawRel && Array.isArray(rawRel.relationships)) {
         let relChanged = false;
         for (const rel of rawRel.relationships) {
             if (rel.from === oldId) { rel.from = newId; relChanged = true; }
             if (rel.to   === oldId) { rel.to   = newId; relChanged = true; }
         }
-        if (relChanged) await api.v1.storyStorage.set(STORAGE_KEY_RELATIONSHIPS, rawRel);
+        if (relChanged) await guardedStoryStorageSet(STORAGE_KEY_RELATIONSHIPS, rawRel);
     }
 
     // 3. Migrate scrollr (post authorIds + comment authorIds)
@@ -15571,7 +15892,7 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
             if (comment.authorId === oldId) { comment.authorId = newId; scrollrChanged = true; }
         }
     }
-    if (scrollrChanged) await api.v1.historyStorage.set(STORAGE_KEY_SCROLLR, scrollr);
+    if (scrollrChanged) await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, scrollr);
 
     // 4. Migrate Bloomr profile keys (profile id is lorebook id)
     const bloomr = await getBloomrData();
@@ -16464,7 +16785,7 @@ async function openPlayerPage(): Promise<void> {
     const refs = await getImageReferencesStore();
     const hx = await getHex(id);
     const conds = await getConditions(id);
-    const bloomrMine = await api.v1.storyStorage.get(STORAGE_KEY_BLOOMR_MINE);
+    const bloomrMine = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR_MINE);
     const row = (icon: string, title: string, summary: string, cb: () => Promise<void>) => api.v1.ui.part.button({
         text: `${icon}  ${title}  \u203a\n${summary}`,
         style: { width: "100%", padding: "8px 10px", margin: "3px 0", textAlign: "left", whiteSpace: "pre-line", lineHeight: "1.35", fontSize: "0.86em", display: "block" },
@@ -20017,11 +20338,11 @@ async function openConditionsModal(lorebookId: string, name: string, onClose?: (
 type ArchivedScene = { id: string; title: string; summary: string; endedAt: number; messages: ChatMessage[] };
 const STORAGE_KEY_SCENE_ARCHIVE = "scene_archive";
 async function getSceneArchive(): Promise<Record<string, ArchivedScene[]>> {
-    const v = _tryParseObjectLikeStorageValue(await api.v1.historyStorage.get(STORAGE_KEY_SCENE_ARCHIVE));
+    const v = _tryParseObjectLikeStorageValue(await guardedHistoryStorageGet(STORAGE_KEY_SCENE_ARCHIVE));
     return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, ArchivedScene[]> : {};
 }
 async function saveSceneArchive(all: Record<string, ArchivedScene[]>): Promise<void> {
-    await api.v1.historyStorage.set(STORAGE_KEY_SCENE_ARCHIVE, all);
+    await guardedHistoryStorageSet(STORAGE_KEY_SCENE_ARCHIVE, all);
 }
 // A wiped or deleted chat also forgets its scene card and where its snapshots
 // were taken (8.71.0: those leaked into the next chat's photos).
@@ -26021,7 +26342,7 @@ type BloomrMyProfile = { name: string; age: number; sex: string; location: strin
 const STORAGE_KEY_BLOOMR_MINE = "bloomr_my_profiles";
 async function getBloomrMyProfiles(): Promise<Record<string, BloomrMyProfile>> {
     try {
-        const raw = _tryParseObjectLikeStorageValue(await api.v1.storyStorage.get(STORAGE_KEY_BLOOMR_MINE));
+        const raw = _tryParseObjectLikeStorageValue(await guardedStoryStorageGet(STORAGE_KEY_BLOOMR_MINE));
         return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as any : {};
     } catch { return {}; }
 }
@@ -26068,7 +26389,7 @@ async function openBloomrMyProfileModal(): Promise<void> {
                 content: [
                     api.v1.ui.part.button({ text: "Delete", style: { flex: "1", padding: "8px" }, callback: async () => {
                         const fresh = await getBloomrMyProfiles(); delete fresh[pid];
-                        await api.v1.storyStorage.set(STORAGE_KEY_BLOOMR_MINE, fresh); handle?.close();
+                        await guardedStoryStorageSet(STORAGE_KEY_BLOOMR_MINE, fresh); handle?.close();
                     } }),
                     api.v1.ui.part.button({ text: "Save", style: { flex: "2", padding: "8px", fontWeight: "bold" }, callback: async () => {
                         const _myAge = parseAdultAgeInput(d.age, { defaultAge: 0, extractDigits: true });
@@ -26079,7 +26400,7 @@ async function openBloomrMyProfileModal(): Promise<void> {
                             interests: d.interests.split(",").map((x: string) => x.trim()).filter(Boolean).slice(0, 20),
                             bio: d.bio.trim().slice(0, 1200), lookingFor: d.lookingFor.trim().slice(0, 300)
                         };
-                        await api.v1.storyStorage.set(STORAGE_KEY_BLOOMR_MINE, fresh);
+                        await guardedStoryStorageSet(STORAGE_KEY_BLOOMR_MINE, fresh);
                         api.v1.ui.toast("Profile saved.", { type: "success" });
                         handle?.close();
                     } })
@@ -29015,7 +29336,7 @@ async function openUpdateNoteModal(): Promise<void> {
 async function renderPhoneHome(): Promise<void> {
     await notifyActiveExternalAppOnLeave(_currentScreen);
     const clockState = await getChatState();
-    const homeWallpaper = (await api.v1.storage.get("home_wallpaper") as string) || "";
+    const homeWallpaper = (await guardedStorageGet("home_wallpaper") as string) || "";
     let timeStr: string;
     if (clockState.virtualClock.enabled) {
         timeStr = formatClockTime(clockState.virtualClock);
@@ -34377,14 +34698,14 @@ const STORAGE_KEY_SCROLLR = "scrollr_data";
 
 // Loads Scrollr state from historyStorage, returning a safe default on first run.
 async function getScrollrState(): Promise<ScrollrStorage> {
-    let stored = await api.v1.historyStorage.get(STORAGE_KEY_SCROLLR) as ScrollrStorage;
+    let stored = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR) as ScrollrStorage;
     // Fallback to legacy key if new key is empty
     if (!stored) {
-        stored = await api.v1.historyStorage.get("chat_sim_scrollr_data_v1") as ScrollrStorage;
+        stored = await guardedHistoryStorageGet("chat_sim_scrollr_data_v1") as ScrollrStorage;
         // If we found data in legacy key, migrate it to new key and mark old key as deleted
         if (stored) {
-            await api.v1.historyStorage.set(STORAGE_KEY_SCROLLR, stored);
-            try { await api.v1.historyStorage.set("chat_sim_scrollr_data_v1", "[DELETE]"); } catch(e) {}
+            await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, stored);
+            try { await guardedHistoryStorageSet("chat_sim_scrollr_data_v1", "[DELETE]"); } catch(e) {}
         }
     }
     if (!stored)       stored = { posts: [] };
@@ -34397,13 +34718,13 @@ async function getScrollrState(): Promise<ScrollrStorage> {
 const STORAGE_KEY_RELATIONSHIPS = "relationships";
 
 async function getRelationships(): Promise<Relationship[]> {
-    const stored = await api.v1.storyStorage.get(STORAGE_KEY_RELATIONSHIPS) as RelationshipsStorage | null;
+    const stored = await guardedStoryStorageGet(STORAGE_KEY_RELATIONSHIPS) as RelationshipsStorage | null;
     if (!stored || !Array.isArray(stored.relationships)) return [];
     return stored.relationships;
 }
 
 async function saveRelationships(relationships: Relationship[]): Promise<void> {
-    await api.v1.storyStorage.set(STORAGE_KEY_RELATIONSHIPS, { relationships });
+    await guardedStoryStorageSet(STORAGE_KEY_RELATIONSHIPS, { relationships });
 }
 
 function findRelationship(from: string, to: string, relationships: Relationship[]): Relationship | undefined {
@@ -34504,7 +34825,7 @@ async function updateRelationship(from: string, to: string, value: string | null
 
 // Persists Scrollr state to historyStorage.
 async function saveScrollrState(state: ScrollrStorage): Promise<void> {
-    await api.v1.historyStorage.set(STORAGE_KEY_SCROLLR, state);
+    await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, state);
 }
 
 // ── Bloomr storage ────────────────────────────────────────────────────────────
@@ -34513,11 +34834,11 @@ const STORAGE_KEY_BLOOMR = "bloomr_data";
 const STORAGE_KEY_BLOOMR_LEGACY = "chat_sim_bloomr_data_v1";
 
 async function getBloomrData(): Promise<Record<string, any>> {
-    let raw = await api.v1.storyStorage.get(STORAGE_KEY_BLOOMR);
+    let raw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
     if (raw == null) {
-        const legacyRaw = await api.v1.historyStorage.get(STORAGE_KEY_BLOOMR_LEGACY);
+        const legacyRaw = await guardedHistoryStorageGet(STORAGE_KEY_BLOOMR_LEGACY);
         if (legacyRaw != null) {
-            await api.v1.storyStorage.set(STORAGE_KEY_BLOOMR, legacyRaw);
+            await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, legacyRaw);
             raw = legacyRaw;
         }
     }
@@ -34554,7 +34875,7 @@ async function saveBloomrData(data: Record<string, any>): Promise<void> {
         id,
         ...(profile && typeof profile === "object" && !Array.isArray(profile) ? profile : {})
     }));
-    await api.v1.storyStorage.set(STORAGE_KEY_BLOOMR, { profiles });
+    await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, { profiles });
 }
 
 // ── Generation lock ───────────────────────────────────────────────────────────
@@ -36291,9 +36612,9 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
     let _commentDraft = "";   // 8.71.0: what was typed, in case the stored copy is empty
 
     const submitComment = async (v?: any) => {
-        const commentText = String((typeof v === "string" && v) || _commentDraft || (await api.v1.storage.get(DRAFT_KEY) as string) || "").trim();
+        const commentText = String((typeof v === "string" && v) || _commentDraft || (await guardedStorageGet(DRAFT_KEY) as string) || "").trim();
         if (!commentText) return;
-        await api.v1.storage.set(DRAFT_KEY, "");
+        await guardedStorageSet(DRAFT_KEY, "");
         const sState    = await getScrollrState();
         const post      = sState.posts.find(p => p.id === postId);
         const chatState = await getChatState();
@@ -37836,7 +38157,7 @@ function buildLustronAvatarButton(id: string, avatarSrc: string, border: string,
 }
 
 async function getLustronData(): Promise<LustronData> {
-    const raw = _tryParseObjectLikeStorageValue(await api.v1.storyStorage.get(STORAGE_KEY_LUSTRON));
+    const raw = _tryParseObjectLikeStorageValue(await guardedStoryStorageGet(STORAGE_KEY_LUSTRON));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { creators: {} };
     const creators = (raw as any).creators;
     if (!creators || typeof creators !== "object" || Array.isArray(creators)) return { creators: {} };
@@ -37848,7 +38169,7 @@ async function getLustronData(): Promise<LustronData> {
 }
 
 async function saveLustronData(data: LustronData): Promise<void> {
-    await api.v1.storyStorage.set(STORAGE_KEY_LUSTRON, { creators: data.creators || {} });
+    await guardedStoryStorageSet(STORAGE_KEY_LUSTRON, { creators: data.creators || {} });
 }
 
 /** Bump feed views on fresh storage so concurrent unlocks are not overwritten. */
@@ -40380,7 +40701,7 @@ async function prepareChatPhotoPrompt(raw: string, senderName: string, msgText: 
 // Camera shots hang their adjustments off a CameraAnchor. A texted photo has no
 // anchor, so these are keyed by image id instead and live in the same store.
 async function getPhotoAdjustAll(): Promise<Record<string, CameraAdjust>> {
-    const raw = await api.v1.storyStorage.get("photo_adjustments");
+    const raw = await guardedStoryStorageGet("photo_adjustments");
     return (raw && typeof raw === "object") ? raw as Record<string, CameraAdjust> : {};
 }
 
@@ -40391,7 +40712,7 @@ async function getPhotoAdjust(imageId: string): Promise<CameraAdjust | undefined
 async function setPhotoAdjust(imageId: string, adj: CameraAdjust | undefined): Promise<void> {
     const all = await getPhotoAdjustAll();
     if (!adj) delete all[imageId]; else all[imageId] = adj;
-    await api.v1.storyStorage.set("photo_adjustments", all);
+    await guardedStoryStorageSet("photo_adjustments", all);
 }
 
 // Re-runs a chat photo. basePrompt is always the ORIGINAL, so removing a tag
@@ -40635,14 +40956,14 @@ async function reshootChatPhoto(imageId: string, contactId: string, msgText: str
 type StampWatermarks = Record<string, string>;   // threadId -> last stamped message id
 
 async function getStampWatermarks(): Promise<StampWatermarks> {
-    const raw = await api.v1.storyStorage.get("chat_stamp_watermarks");
+    const raw = await guardedStoryStorageGet("chat_stamp_watermarks");
     return (raw && typeof raw === "object") ? raw as StampWatermarks : {};
 }
 
 async function setStampWatermark(threadId: string, messageId: string): Promise<void> {
     const marks = await getStampWatermarks();
     marks[threadId] = messageId;
-    await api.v1.storyStorage.set("chat_stamp_watermarks", marks);
+    await guardedStoryStorageSet("chat_stamp_watermarks", marks);
 }
 
 // Messages after the last stamp. Falls back to a recent slice the first time,
@@ -41366,7 +41687,7 @@ function sanitizeCameraAnchor(raw: any): CameraAnchor | null {
 }
 
 async function getCameraAnchors(): Promise<CameraAnchor[]> {
-    const raw = await api.v1.storyStorage.get(STORAGE_KEY_CAMERA);
+    const raw = await guardedStoryStorageGet(STORAGE_KEY_CAMERA);
     if (!Array.isArray(raw)) return [];
     const out: CameraAnchor[] = [];
     for (const r of raw) {
@@ -41385,7 +41706,7 @@ async function saveCameraAnchors(list: CameraAnchor[]): Promise<void> {
         const drop = new Set(done.slice(0, next.length - CAMERA_MAX_ANCHORS).map(a => a.id));
         next = next.filter(a => !drop.has(a.id));
     }
-    await api.v1.storyStorage.set(STORAGE_KEY_CAMERA, next);
+    await guardedStoryStorageSet(STORAGE_KEY_CAMERA, next);
 }
 
 async function upsertCameraAnchor(anchor: CameraAnchor): Promise<void> {
@@ -41479,7 +41800,7 @@ async function clearAllCameraWidgets(): Promise<void> {
     }
     _camWidgets.clear();
     try { api.v1.editor.decorations.clearWidgets(); } catch (e) {}
-    await api.v1.storyStorage.set(STORAGE_KEY_CAMERA, []);
+    await guardedStoryStorageSet(STORAGE_KEY_CAMERA, []);
     api.v1.ui.toast("Camera widgets cleared from the story.", { type: "info" });
 }
 
@@ -41560,7 +41881,7 @@ function sanitizeCameraDocPos(raw: any): CameraDocPos | null {
 }
 
 async function getCameraPin(): Promise<CameraPin | null> {
-    const raw = await api.v1.storyStorage.get(STORAGE_KEY_CAMERA_PIN);
+    const raw = await guardedStoryStorageGet(STORAGE_KEY_CAMERA_PIN);
     if (!raw || typeof raw !== "object") return null;
     const from = sanitizeCameraDocPos((raw as any).from);
     const to   = sanitizeCameraDocPos((raw as any).to);
@@ -41647,7 +41968,7 @@ async function pinCameraSelection(): Promise<boolean> {
     if (truncated) text = text.slice(0, CAMERA_PIN_MAX_CHARS);
 
     const pin: CameraPin = { from, to, text, truncated, createdAt: Date.now() };
-    await api.v1.storyStorage.set(STORAGE_KEY_CAMERA_PIN, pin);
+    await guardedStoryStorageSet(STORAGE_KEY_CAMERA_PIN, pin);
     await drawCameraPinMarker(pin);
     if (truncated) {
         api.v1.ui.toast("Passage pinned (trimmed \u2014 that selection was very long).", { type: "info" });
@@ -42602,7 +42923,7 @@ const STORAGE_KEY_V5_BUDGET = "v5_image_budget";
 type V5BudgetState = { used: number; since: number };
 
 async function getV5Budget(): Promise<V5BudgetState> {
-    const raw = await api.v1.storyStorage.get(STORAGE_KEY_V5_BUDGET);
+    const raw = await guardedStoryStorageGet(STORAGE_KEY_V5_BUDGET);
     if (!raw || typeof raw !== "object") return { used: 0, since: Date.now() };
     const d = raw as any;
     return {
@@ -42626,7 +42947,7 @@ async function v5BudgetRemaining(): Promise<{ used: number; limit: number; remai
 async function noteV5ImageSpent(): Promise<void> {
     const st = await getV5Budget();
     st.used += 1;
-    await api.v1.storyStorage.set(STORAGE_KEY_V5_BUDGET, st);
+    await guardedStoryStorageSet(STORAGE_KEY_V5_BUDGET, st);
     const { limit } = await v5BudgetRemaining();
     if (limit > 0 && st.used === limit) {
         api.v1.ui.toast("V5 budget used up \u2014 further images will use 4.5.", { type: "info" });
@@ -42634,7 +42955,7 @@ async function noteV5ImageSpent(): Promise<void> {
 }
 
 async function resetV5Budget(): Promise<void> {
-    await api.v1.storyStorage.set(STORAGE_KEY_V5_BUDGET, { used: 0, since: Date.now() });
+    await guardedStoryStorageSet(STORAGE_KEY_V5_BUDGET, { used: 0, since: Date.now() });
     api.v1.ui.toast("V5 budget reset.", { type: "success" });
 }
 
@@ -44227,7 +44548,7 @@ function sanitizeCameraSet(raw: any): CameraSet | null {
 }
 
 async function getCameraSets(): Promise<CameraSet[]> {
-    const raw = await api.v1.storyStorage.get(STORAGE_KEY_CAMERA_SETS);
+    const raw = await guardedStoryStorageGet(STORAGE_KEY_CAMERA_SETS);
     if (!Array.isArray(raw)) return [];
     const out: CameraSet[] = [];
     for (const r of raw) { const s = sanitizeCameraSet(r); if (s) out.push(s); }
@@ -44235,7 +44556,7 @@ async function getCameraSets(): Promise<CameraSet[]> {
 }
 
 async function saveCameraSets(list: CameraSet[]): Promise<void> {
-    await api.v1.storyStorage.set(STORAGE_KEY_CAMERA_SETS, list.slice(-CAMERA_MAX_SETS));
+    await guardedStoryStorageSet(STORAGE_KEY_CAMERA_SETS, list.slice(-CAMERA_MAX_SETS));
 }
 
 async function getActiveCameraSet(): Promise<CameraSet | null> {
@@ -46015,12 +46336,12 @@ async function loadUiStripIds(): Promise<void> {
     try {
         // Forgotten on every new script version: a refusal last version says
         // nothing about this one, and old entries could hide bridge hooks.
-        const ver = await api.v1.storyStorage.get("ui_strip_ids_ver");
+        const ver = await guardedStoryStorageGet("ui_strip_ids_ver");
         if (ver !== SCRIPT_VERSION) {
-            await api.v1.storyStorage.set("ui_strip_ids", []);
-            await api.v1.storyStorage.set("ui_strip_ids_ver", SCRIPT_VERSION);
+            await guardedStoryStorageSet("ui_strip_ids", []);
+            await guardedStoryStorageSet("ui_strip_ids_ver", SCRIPT_VERSION);
         } else {
-            const v = await api.v1.storyStorage.get("ui_strip_ids");
+            const v = await guardedStoryStorageGet("ui_strip_ids");
             if (Array.isArray(v)) v.forEach((x: any) => { if (typeof x === "string" && !UI_BRIDGE_ID_RE.test(x)) _uiStripIds.add(x); });
         }
     } catch {}
@@ -46031,7 +46352,7 @@ const UI_BRIDGE_ID_RE = /^(chat-sim-|chat-scroll-area|chat-force|nai-|msg-|scrol
 async function rememberUiStripId(id: string): Promise<void> {
     if (UI_BRIDGE_ID_RE.test(id)) return;
     _uiStripIds.add(id);
-    try { await api.v1.storyStorage.set("ui_strip_ids", Array.from(_uiStripIds).slice(-200)); } catch {}
+    try { await guardedStoryStorageSet("ui_strip_ids", Array.from(_uiStripIds).slice(-200)); } catch {}
 }
 function dedupeUiIds(root: any, fixes: string[]): void {
     const seen = new Map<string, number>();
@@ -46890,6 +47211,7 @@ async function openStoryHubModal(contact: ChatContact): Promise<void> {
 const enableDebug = false;
 
 (async () => {
+    try { await healContactsStorageIfNeeded(); } catch (e) { api.v1.error("[Storage] Boot heal check failed:", e); }
     const _migrationAllowed = await runStorageDataMigrationIfNeeded();
     if (!_migrationAllowed) return;
     await pruneTokenCounter();
