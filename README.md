@@ -36,6 +36,6 @@ npm run check
 
 - Davits1, original Chat Simulator
 - Myrmex, NAIPhone V8
-- Shizuku / MPotts, NAIPhone (Codex fork)
+- MPotts, NAIPhone (Codex fork)
 - Kyras, the external app API and the Discard app port
 - Everyone in the Discord who sends bug reports and ideas
