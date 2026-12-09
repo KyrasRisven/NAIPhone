@@ -1,0 +1,13 @@
+{
+  "name": "naiphone",
+  "private": true,
+  "description": "NAIPhone: a phone simulator naiscript for NovelAI, its bridge userscript, and external apps.",
+  "scripts": {
+    "build": "node tools/slim.js src/NAIPhone.naiscript dist/NAIPhone.naiscript",
+    "check": "node tools/check.mjs"
+  },
+  "devDependencies": {
+    "sucrase": "^3.35.0",
+    "typescript": "^5.9.3"
+  }
+}
