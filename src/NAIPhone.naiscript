@@ -4730,6 +4730,33 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
                     }
                 }
             }
+            // 9.1.2: messages guard. The checks above only protect contacts, so a
+            // state that loaded with no messages (the message store failed to read)
+            // could be saved over every chat. Block a save that would empty two or
+            // more chats at once, or that writes over a message store that is
+            // there but unreadable. Deleting a single chat is still allowed, and
+            // the purge in Settings does not go through here.
+            if (!skipSafety) {
+                const _countMsgs = (threads: any): { msgs: number; chats: number } => {
+                    let msgs = 0, chats = 0;
+                    for (const v of Object.values(threads || {})) {
+                        if (Array.isArray(v) && v.length) { msgs += v.length; chats++; }
+                    }
+                    return { msgs, chats };
+                };
+                const _incoming = _countMsgs(state.threads);
+                if (_incoming.msgs === 0) {
+                    const _storedRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+                    const _storedPresent = _storedRaw !== null && _storedRaw !== undefined && _storedRaw !== "";
+                    const _storedParsed = tryParseMessengerStorage(_storedRaw);
+                    const _stored = _storedParsed ? _countMsgs(_storedParsed.threads) : { msgs: 0, chats: 0 };
+                    if ((_storedPresent && !_storedParsed && _storedRaw !== "[DELETE]") || _stored.chats >= 2) {
+                        api.v1.error(`[Storage] save blocked: would erase ${_stored.msgs} messages in ${_stored.chats} chats (stored readable: ${!!_storedParsed}).`);
+                        api.v1.ui.toast("SAVE BLOCKED: this would erase your messages. Refresh the page; if they are still missing, restore a backup in Settings > Data.", { type: "error" });
+                        throw new Error("saveChatState blocked: would erase all messages.");
+                    }
+                }
+            }
             const split = splitChatState(state);
             await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
             await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
