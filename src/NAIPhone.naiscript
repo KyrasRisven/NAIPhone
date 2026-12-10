@@ -4464,6 +4464,13 @@ async function healContactsStorageIfNeeded(): Promise<ContactsStorage | null> {
 
     // Unrecoverable and no surviving data anywhere: reset the corrupted "[object Object]" marker
     // to a clean minimal ContactsStorage so future saves aren't deadlocked, and notify once.
+    // 9.1.1: keep the unreadable value before resetting, in case the parser
+    // rejected something that was not actually garbage.
+    try {
+        if (rawUnguarded !== "[object Object]") {
+            await _rawStoryStorageSet("contacts_data_quarantine", typeof rawUnguarded === "string" ? rawUnguarded : JSON.stringify(rawUnguarded));
+        }
+    } catch { }
     const cleanFallback: ContactsStorage = {
         contacts: [],
         virtualClock: { hour: 9, minute: 0, enabled: true },
