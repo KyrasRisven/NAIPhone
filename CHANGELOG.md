@@ -2,6 +2,15 @@
 
 Newest first. The same notes show in the phone after an update.
 
+## 9.1.2
+
+SAFETY FIX. Please update. Bridge 8.4.20 recommended
+
+- Fixed: saved data is written the way 9.1.0 wrote it again. 9.1.1 turned every saved value into text and replaced NovelAI's storage functions for all callers; after that, players reported Scrollr stalling and messages vanishing. Only the contact list (and its backup) stays as text, since that is the key that was getting corrupted. Data saved by 9.1.1 still loads
+- New: a save that would empty two or more chats whose contact still exists, or overwrite a message store that exists but cannot be read, is blocked with a warning
+- Fixed: a failed background reply re-drew the contact list, which rolled for background activity again, so failures could chain until a reload. Background rolls are now at least 15 seconds apart
+- Unread badges only write when something new was seen, and a failure in them can no longer stop Scrollr, a chat or the contact list from opening
+
 ## 9.1.1
 
 FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended
