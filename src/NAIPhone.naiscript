@@ -329,9 +329,22 @@ function _makeGuardedGetter(
         return parsed as T;
     };
 }
+// 9.1.2: only the contact list (and its backup) is written as text. 9.1.1 wrote
+// every key as text, which changed the format of all saved data at once; after
+// that players saw Scrollr stall and messages vanish. Everything else goes back
+// to being written as an object, as in 9.1.0. Reads accept either form, so data
+// saved by 9.1.1 still loads. A literal "[object Object]" is still refused.
+const _textStorageKeys = new Set<string>([STORAGE_KEY_CONTACTS, STORAGE_KEY_CONTACTS_BACKUP]);
 function _makeGuardedSetter(rawSet: (k: string, v: any) => Promise<void>) {
     return async (key: string, value: any): Promise<void> => {
-        await rawSet(key, _serializeStorageValue(value, key));
+        if (_textStorageKeys.has(key)) {
+            await rawSet(key, _serializeStorageValue(value, key));
+            return;
+        }
+        if (value === "[object Object]") {
+            throw new Error(`[Storage] Refused to write literal "[object Object]" to key "${key || "unknown"}".`);
+        }
+        await rawSet(key, value);
     };
 }
 
@@ -346,24 +359,9 @@ const guardedStoryStorageSet = _makeGuardedSetter(_rawStoryStorageSet);
 const guardedHistoryStorageGet = _makeGuardedGetter(_rawHistoryStorageGet, _corruptHistoryStorageWarnedKeys, "HISTORY STORAGE");
 const guardedHistoryStorageSet = _makeGuardedSetter(_rawHistoryStorageSet);
 
-function _installGuardedMethod(target: any, prop: string, fn: any): void {
-    if (!target) return;
-    try {
-        target[prop] = fn;
-        if (target[prop] === fn) return;
-    } catch {}
-    try {
-        Object.defineProperty(target, prop, { value: fn, configurable: true, writable: true });
-    } catch {}
-}
-
-_installGuardedMethod(api.v1.storage, "get", guardedStorageGet);
-_installGuardedMethod(api.v1.storage, "set", guardedStorageSet);
-_installGuardedMethod(api.v1.storage, "getOrDefault", guardedStorageGetOrDefault);
-_installGuardedMethod(api.v1.storyStorage, "get", guardedStoryStorageGet);
-_installGuardedMethod(api.v1.storyStorage, "set", guardedStoryStorageSet);
-_installGuardedMethod(api.v1.historyStorage, "get", guardedHistoryStorageGet);
-_installGuardedMethod(api.v1.historyStorage, "set", guardedHistoryStorageSet);
+// 9.1.2: 9.1.1 replaced NovelAI's own storage functions with these wrappers for
+// every caller. That is removed; the script's own code already calls the
+// guarded functions directly.
 
 // Loads transient UI state (draft text, typing indicator) from api.v1.storage with safe defaults.
 async function getAppCache(): Promise<AppCache> {
