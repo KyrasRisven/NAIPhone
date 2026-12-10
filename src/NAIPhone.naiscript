@@ -29495,12 +29495,20 @@ async function renderPhoneHome(): Promise<void> {
     // Builds a single app icon cell: rounded button + label below.
     // Styling matches v4.4.1 (gradient background per app, box-shadow glow).
     // iconBg / iconShadow let each app keep its own colour identity.
-    const appIcon = (id: string, emoji: string, label: string, iconBg: string, iconShadow: string, cb: () => void, iconSize = 70, disabled = false): UIPart => {
+    const appIcon = (id: string, emoji: string, label: string, iconBg: string, iconShadow: string, cb: () => void, iconSize = 70, disabled = false, badge = 0): UIPart => {
         const radius = Math.max(12, Math.round(iconSize * 0.257));
         const labelSize = iconSize <= 64 ? "0.78em" : "0.85em";
+        // 9.1.1: red unread count on the icon's corner.
+        const _badgePart: UIPart[] = badge > 0 && !disabled ? [api.v1.ui.part.text({
+            text: unreadBadgeText(badge),
+            style: { position: "absolute", top: "-5px", right: "-5px", zIndex: "2", minWidth: "20px", height: "20px", lineHeight: "20px", padding: "0 6px", borderRadius: "10px", background: "#ef4444", color: "#ffffff", fontSize: "0.75em", fontWeight: "bold", textAlign: "center", boxShadow: "0 1px 3px rgba(0,0,0,0.6)", pointerEvents: "none", margin: "0" }
+        })] : [];
         return api.v1.ui.part.column({
             style: { alignItems: "center", margin: "0", height: iconSize <= 64 ? "92px" : "100px", opacity: disabled ? "0.55" : "1" },
             content: [
+                api.v1.ui.part.box({
+                    style: { position: "relative", margin: "0", padding: "0", border: "none", background: "transparent", overflow: "visible" },
+                    content: [
                 api.v1.ui.part.button({
                     id,
                     text: emoji,
@@ -29518,6 +29526,9 @@ async function renderPhoneHome(): Promise<void> {
                         cursor: disabled ? "default" : undefined
                     },
                     callback: disabled ? () => {} : cb
+                }),
+                        ..._badgePart
+                    ]
                 }),
                 api.v1.ui.part.text({
                     text: label,
@@ -29543,11 +29554,29 @@ async function renderPhoneHome(): Promise<void> {
     const _homeColSize = _homeColumns === 4 ? 64 : 72;
     const _homeIconSize = _homeColSize - 2;
     const _homeGridCols = `repeat(${_homeColumns}, ${_homeColSize}px)`;
+    // 9.1.1: unread counts for the icons. A failure here only hides the badges.
+    const _homeBadges: Record<string, number> = {};
+    try {
+        const _bState = await getChatState();
+        const _bSeen = await getUnreadSeen();
+        if (baselineUnreadSeen(_bSeen, _bState)) await saveUnreadSeen(_bSeen);
+        const _visible = (n: string) => !_homeAppHide.has(n) && _homeAppOrder.includes(n as any);
+        if (_visible("Messenger")) _homeBadges.Messenger = countMessengerUnread(_bState, _bSeen);
+        if (_visible("Scrollr")) _homeBadges.Scrollr = countScrollrUnread((await getScrollrState()).posts, _bSeen, _bState.currentPersonaId);
+        if (_visible("Lustron") && _lustronAdultEnabled) {
+            const _lus = await getLustronData();
+            let _ln = 0;
+            for (const [cid, cr] of Object.entries(_lus.creators || {})) {
+                if (cid !== _bState.currentPersonaId) _ln += lustronCountUnviewedPosts(cr);
+            }
+            _homeBadges.Lustron = _ln;
+        }
+    } catch (e) { api.v1.log("[Badges] skipped:", e); }
     const _homeAppIcons = _homeAppOrder
         .filter(name => !_homeAppHide.has(name) && !!_homeAppDefs[name])
         .map(name => {
             const def = _homeAppDefs[name];
-            return appIcon(def.partId, def.emoji, def.label, def.iconBg, def.iconShadow, () => { void def.launch(); }, _homeIconSize, def.disabled === true);
+            return appIcon(def.partId, def.emoji, def.label, def.iconBg, def.iconShadow, () => { void def.launch(); }, _homeIconSize, def.disabled === true, _homeBadges[name] || 0);
         });
     const _homeCache = await getAppCache();
     const _modelWarningViewed = _homePrefs.modelWarningViewed === true;
@@ -30256,6 +30285,88 @@ function isContactShownInList(c: ChatContact, personaId: string): boolean {
     return true;
 }
 
+// ── 9.1.1: UNREAD BADGES ──────────────────────────────────────────────────────
+// A red count on the Messenger, Scrollr and Lustron icons and on each chat in the
+// contact list. What has been seen is kept per story: the last message id seen in
+// each thread, and when Scrollr was last opened. The first time this runs every
+// existing chat is marked read, so updating does not light up old conversations;
+// after that, a thread with no entry is new and all of it counts.
+type UnreadSeen = { init: boolean; threads: Record<string, string>; scrollrAt: number };
+const STORAGE_KEY_UNREAD = "unread_seen";
+
+async function getUnreadSeen(): Promise<UnreadSeen> {
+    const raw = await guardedStoryStorageGet<any>(STORAGE_KEY_UNREAD);
+    const threads = raw && raw.threads && typeof raw.threads === "object" && !Array.isArray(raw.threads) ? raw.threads : {};
+    return { init: !!(raw && raw.init === true), threads, scrollrAt: raw && typeof raw.scrollrAt === "number" ? raw.scrollrAt : 0 };
+}
+
+async function saveUnreadSeen(seen: UnreadSeen): Promise<void> {
+    try { await guardedStoryStorageSet(STORAGE_KEY_UNREAD, seen); } catch { }
+}
+
+// First run: everything that exists now counts as read. Returns true if it changed anything.
+function baselineUnreadSeen(seen: UnreadSeen, state: ChatStorage): boolean {
+    if (seen.init) return false;
+    for (const [tid, msgs] of Object.entries(state.threads || {})) {
+        if (Array.isArray(msgs) && msgs.length) seen.threads[tid] = String(msgs[msgs.length - 1]?.id || "");
+    }
+    if (!seen.scrollrAt) seen.scrollrAt = Date.now();
+    seen.init = true;
+    return true;
+}
+
+function countUnreadInThread(msgs: ChatMessage[] | undefined, seenId: string | undefined, personaId: string): number {
+    if (!Array.isArray(msgs) || !msgs.length) return 0;
+    let from = 0;
+    if (seenId !== undefined) {
+        const idx = msgs.findIndex(m => m && m.id === seenId);
+        if (idx < 0) return 0;   // the seen message was deleted: do not guess
+        from = idx + 1;
+    }
+    let n = 0;
+    for (let i = from; i < msgs.length; i++) {
+        const sid = msgs[i]?.senderId;
+        if (sid && sid !== personaId && sid !== SYSTEM_ID && sid !== "system") n++;
+    }
+    return n;
+}
+
+function countMessengerUnread(state: ChatStorage, seen: UnreadSeen): number {
+    let total = 0;
+    for (const c of state.contacts) {
+        if (c.lorebookId === state.currentPersonaId || c.lorebookId === PROTAGONIST_ID && !c.isGroup) continue;
+        if (c.inContacts === false || c.contactVisible === false) continue;
+        const tid = getThreadId(state.currentPersonaId, c.lorebookId, !!c.isGroup);
+        total += countUnreadInThread(state.threads[tid], seen.threads[tid], state.currentPersonaId);
+    }
+    return total;
+}
+
+function countScrollrUnread(posts: ScrollrPost[], seen: UnreadSeen, personaId: string): number {
+    const at = seen.scrollrAt || 0;
+    let n = 0;
+    for (const p of posts || []) {
+        if (!p || p.isArchived) continue;
+        if (p.authorId !== personaId && (p.timestamp || 0) > at) n++;
+        for (const cm of p.comments || []) {
+            if (cm && cm.authorId !== personaId && (cm.timestamp || 0) > at) n++;
+        }
+    }
+    return n;
+}
+
+async function markThreadSeen(threadId: string, msgs: ChatMessage[] | undefined): Promise<void> {
+    const seen = await getUnreadSeen();
+    const lastId = Array.isArray(msgs) && msgs.length ? String(msgs[msgs.length - 1]?.id || "") : undefined;
+    if (lastId === undefined || seen.threads[threadId] === lastId) return;
+    seen.threads[threadId] = lastId;
+    await saveUnreadSeen(seen);
+}
+
+function unreadBadgeText(n: number): string {
+    return n > 99 ? "99+" : String(n);
+}
+
 async function getContactListView(): Promise<UIPart[]> {
     const state = await getChatState();
     const currentPersonaName = await resolveDisplayName(state.currentPersonaId);
@@ -30395,6 +30506,9 @@ async function getContactListView(): Promise<UIPart[]> {
     // Paged. Every row carries an avatar image and a dozen parts, and all of it
     // is rebuilt and sent to the page on each redraw. With a long contact list
     // that was most of the wait. The header count still shows the full total.
+    // 9.1.1: unread counts.
+    const _unreadSeen = await getUnreadSeen();
+    if (baselineUnreadSeen(_unreadSeen, state)) await saveUnreadSeen(_unreadSeen);
     const _pagedContacts = visibleContacts.slice(0, _contactListShown);
     for (const contact of _pagedContacts) {
         const threadId = getThreadId(state.currentPersonaId, contact.lorebookId, !!contact.isGroup);
@@ -30403,6 +30517,7 @@ async function getContactListView(): Promise<UIPart[]> {
         // Count messages that have an image request entry
         const imgCount = threadMsgs.filter(m => !!_allImgRequests[m.id]).length;
         const _msgBadgeColor = getMessageCountBadgeColor(msgCount);
+        const _unread = countUnreadInThread(threadMsgs, _unreadSeen.threads[threadId], state.currentPersonaId);
 
         // buildAvatarImg: original v5.3.32 approach — api.v1.ui.part.image with SVG src.
         const buildAvatarImg = (src: string, last: boolean, borderColor?: string): UIPart =>
@@ -30518,7 +30633,10 @@ async function getContactListView(): Promise<UIPart[]> {
                         api.v1.ui.part.row({
                             style: { alignItems: "center", gap: "6px", justifyContent: "flex-end", pointerEvents: "none", marginTop: "0", marginBottom: "0" },
                             content: [
-                                api.v1.ui.part.text({ text: msgCount > 0 ? `${msgCount}` : "", style: { fontSize: "0.6em", opacity: msgCount > 0 ? "0.75" : "0", lineHeight: "1", color: _msgBadgeColor || "inherit", pointerEvents: "none", margin: "0" } }),
+                                // 9.1.1: unread messages show as a red count in place of the total.
+                                _unread > 0
+                                    ? api.v1.ui.part.text({ text: unreadBadgeText(_unread), style: { fontSize: "0.65em", fontWeight: "bold", lineHeight: "14px", minWidth: "14px", height: "14px", padding: "0 4px", borderRadius: "7px", background: "#ef4444", color: "#ffffff", textAlign: "center", pointerEvents: "none", margin: "0" } })
+                                    : api.v1.ui.part.text({ text: msgCount > 0 ? `${msgCount}` : "", style: { fontSize: "0.6em", opacity: msgCount > 0 ? "0.75" : "0", lineHeight: "1", color: _msgBadgeColor || "inherit", pointerEvents: "none", margin: "0" } }),
                                 api.v1.ui.part.button({ iconId: "mail", text: "", style: { width: "10px", minWidth: "10px", height: "10px", padding: "0", margin: "0", background: "transparent", border: "none", opacity: msgCount > 0 ? "0.6" : "0", pointerEvents: "none", fontSize: "0.5em" }, callback: async () => {} })
                             ]
                         }),
@@ -31709,6 +31827,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return [api.v1.ui.part.text({ text: "Error: Contact not found." })];
     const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
+    // 9.1.1: opening a chat marks it read.
+    await markThreadSeen(threadId, state.threads[threadId]);
     if (!isThreadRealismEnabled(state, threadId) && clearThreadRealismIfEmpty(state, threadId)) {
         await saveChatState(state);
     }
@@ -37122,6 +37242,19 @@ async function openScrollrGenPostModal(
 //   • Action rows: AI comment buttons, user comment, export, delete.
 async function renderScrollrWindow(): Promise<void> {
     const sState    = await getScrollrState();
+    // 9.1.1: opening Scrollr clears its badge. The newest post or comment
+    // counts too, in case a clock put it slightly ahead.
+    {
+        const _seen = await getUnreadSeen();
+        let _newest = Date.now();
+        for (const _p of sState.posts || []) {
+            _newest = Math.max(_newest, Number(_p?.timestamp) || 0);
+            for (const _c of _p?.comments || []) _newest = Math.max(_newest, Number(_c?.timestamp) || 0);
+        }
+        _seen.scrollrAt = _newest;
+        if (!_seen.init) baselineUnreadSeen(_seen, await getChatState());
+        await saveUnreadSeen(_seen);
+    }
     const chatState = await getChatState();
     const prefs = await getPrefs();
     const _socialEdit = (prefs as any).socialEditMode === true;
