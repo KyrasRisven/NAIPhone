@@ -10,6 +10,8 @@ SAFETY FIX. Please update. Bridge 8.4.20 recommended
 - New: a save that would empty two or more chats whose contact still exists, or overwrite a message store that exists but cannot be read, is blocked with a warning
 - Fixed: a failed background reply re-drew the contact list, which rolled for background activity again, so failures could chain until a reload. Background rolls are now at least 15 seconds apart
 - Unread badges only write when something new was seen, and a failure in them can no longer stop Scrollr, a chat or the contact list from opening
+- Changed: characters under 18 can no longer be added to Bloomr or Lustron. The age is read from the character sheet, the Bloomr profile or the lorebook entry ("Age: 16", "16 years old"). Character sheets no longer require an adult age (Kyras)
+- New app: OurSpace (`apps/ourspace/`), an all-ages retro social network that runs as its own script (Kyras)
 
 ## 9.1.1
 
