@@ -36528,7 +36528,17 @@ async function triggerBackgroundMessengerActivity(probabilityFactor: number): Pr
 }
 
 // Background method to probabilistically generate Scrollr posts and comments without UI feedback
+// 9.1.2: at most one background roll every 15 seconds. A background reply that
+// failed re-drew the contact list, and drawing the contact list rolls for
+// background activity again, so a failing generation could start the next one
+// straight away, over and over, until the page was reloaded.
+let _lastBackgroundRollAt = 0;
+const BACKGROUND_ROLL_MIN_GAP_MS = 15000;
+
 async function triggerBackgroundScrollrActivity(probabilityFactor: number): Promise<void> {
+    const _rollNow = Date.now();
+    if (_rollNow - _lastBackgroundRollAt < BACKGROUND_ROLL_MIN_GAP_MS) return;
+    _lastBackgroundRollAt = _rollNow;
     const prefs = await getPrefs();
     const adultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
     const scrollrOn = (prefs as any).enableScrollrActivity !== false;
