@@ -10267,7 +10267,7 @@ const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; mul
     { title: "Basic information", fields: [
         { key: "fullName", label: "Full name" },
         { key: "gender", label: "Gender" },
-        { key: "age", label: "Age", ph: "18 or older" },
+        { key: "age", label: "Age" },
         { key: "occupation", label: "Occupation" }
     ] },
     { title: "Physical appearance", fields: [
@@ -10578,11 +10578,6 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 callback: async () => { await saveCharacterSheet(lorebookId, null); try { await handle?.close(); } catch {} if (parentReopen) await parentReopen(); } }),
             api.v1.ui.part.button({ text: "Save", style: { flex: "1", padding: "8px", fontWeight: "bold" },
                 callback: async () => {
-                    const _sheetAge = parseAdultAgeInput(draft.fields.age, { extractDigits: true });
-                    if (!_sheetAge.empty && !_sheetAge.valid) {
-                        api.v1.ui.toast("Characters must be adults (18 or older).", { type: "error" });
-                        return;
-                    }
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
                     api.v1.ui.toast(draft.replace ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved.", { type: "success" });
