@@ -22870,6 +22870,13 @@ async function openGroupNextSpeakerModal(contactId: string): Promise<void> {
     handle = await navModalOpen({ title: "Who talks next?", size: "small", content });
 }
 
+// 9.1.1: the player signing off: bed, leaving, talk later.
+const SIGN_OFF_RE = /\b(?:good\s*night|g'?night|gn|nighty?[\s-]*night|night night|sleep (?:well|tight)|sweet dreams|(?:going|off|heading|headed|gotta go) to (?:bed|sleep)|bed\s*time|time (?:for|to) (?:bed|sleep)|ttyl|talk (?:to (?:you|ya|u) )?(?:later|tomorrow|tmrw|soon)|see (?:you|ya|u) (?:tomorrow|tmrw|later|in the morning)|brb|gotta go|g2g|gtg|logging off|signing off)\b/i;
+function isSignOffMessage(text: string): boolean {
+    const t = String(text || "").trim();
+    return t.length > 0 && t.length <= 240 && SIGN_OFF_RE.test(t);
+}
+
 async function generateChatReply(contactId: string, userMessage: string | null, skipAI: boolean = false, isRetry: boolean = false, idleToken?: number, onSuccess?: (contactId: string, messageText: string) => Promise<void> | void, transientInstruction?: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, contextOptions?: ChatContextBuildOptions) {
     if (isGeneratingChat) return;
     isGeneratingChat = true;
@@ -23151,6 +23158,26 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 if (_blk) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_blk}` : _blk;
             }
         } catch (e) { /* rules are a preference, never a blocker */ }
+
+        // 9.1.1: when the player signs off ("good night", "brb", "ttyl"), the
+        // character answers in the same moment instead of jumping ahead to
+        // "good morning". Checks the message just sent, or for an idle reply the
+        // last message in the chat if it was the player's.
+        if (!replyAsPersona) {
+            try {
+                let _soText = userMessage || "";
+                if (!_soText) {
+                    const _soState = await getChatState();
+                    const _soThread = _soState.threads[getThreadId(_soState.currentPersonaId, contactId, !!contact.isGroup)] || [];
+                    const _soLast = _soThread[_soThread.length - 1];
+                    if (_soLast && _soLast.senderId === _soState.currentPersonaId) _soText = String(_soLast.text || "");
+                }
+                if (_soText && isSignOffMessage(_soText)) {
+                    const _so = `[ The player's last message signs off for now. ${contactName} answers, if at all, with a short goodbye in this same moment. Do not skip ahead in time: no "good morning", no next day, no new topic. ]`;
+                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_so}` : _so;
+                }
+            } catch (e) { }
+        }
 
         if (_personaDirectiveHint) {
             const _hintBlock = `[ Persona direction: ${_personaDirectiveHint} ]`;
