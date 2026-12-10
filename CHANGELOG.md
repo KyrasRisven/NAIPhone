@@ -2,6 +2,27 @@
 
 Newest first. The same notes show in the phone after an update.
 
+## 9.1.2
+
+SAFETY FIX. Please update. Bridge 8.4.20 recommended
+
+- Fixed: saved data is written the way 9.1.0 wrote it again. 9.1.1 turned every saved value into text and replaced NovelAI's storage functions for all callers; after that, players reported Scrollr stalling and messages vanishing. Only the contact list (and its backup) stays as text, since that is the key that was getting corrupted. Data saved by 9.1.1 still loads
+- New: a save that would empty two or more chats whose contact still exists, or overwrite a message store that exists but cannot be read, is blocked with a warning
+- Fixed: a failed background reply re-drew the contact list, which rolled for background activity again, so failures could chain until a reload. Background rolls are now at least 15 seconds apart
+- Unread badges only write when something new was seen, and a failure in them can no longer stop Scrollr, a chat or the contact list from opening
+
+## 9.1.1
+
+FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended
+
+- Fixed: a message ending in ":)" (or with "me:" / "re:" anywhere in it, like "I'm here :)" or "score: 5") was swallowed and your persona replied instead. me: and re: now only work at the start of a message
+- Fixed: "DATA CORRUPTION DETECTED IN STORY STORAGE KEY: contacts_data" coming back every few messages. Nothing can write a broken value to storage now, and a broken contact list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras). If none of those work, the unreadable value is kept under contacts_data_quarantine before the list is reset
+- Fixed: "ACTIVITY_VALS is not defined" on some settings pages (Kyras)
+- New: red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list. Existing chats start as read
+- New: when you say good night, brb or talk later, the character answers in the same moment instead of jumping ahead to "good morning"
+- From Kyras's fork: story passage tools, shared photo adjust, colour picker, one shared window for the contact on/off lists, and removal of unused code
+- Repo: tools/check.mjs now pins TypeScript 5.9 settings, so the check gives the same result after a fresh npm install
+
 ## 9.1.0
 
 APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended
