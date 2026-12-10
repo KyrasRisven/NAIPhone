@@ -13754,6 +13754,68 @@ async function openSettingsModal(
                     MAX: "rgba(252, 165, 165, 0.70)"
                 };
 
+                const ACTIVITY_VALS: number[] = [0, 10, 30, 50, 70, 90, 100];
+
+                const _activeBtnStyle = (isActive: boolean): Record<string, string> => (
+                    isActive
+                        ? {
+                            backgroundColor: "var(--loader-color, #6366f1)",
+                            color: "var(--background-color, #111)",
+                            borderColor: "var(--loader-color, #6366f1)"
+                        }
+                        : {}
+                );
+
+                const _makeFilterRow = (
+                    label: string,
+                    currentVal: number,
+                    prefKey: keyof UserPrefs,
+                    setLocal: (v: number) => void
+                ): UIPart => api.v1.ui.part.row({
+                    style: { alignItems: "center", gap: "4px", margin: "0 0 4px 0" },
+                    content: [
+                        api.v1.ui.part.text({
+                            text: label,
+                            style: { fontSize: "0.78em", width: "68px", minWidth: "68px", margin: "0", opacity: "0.85" }
+                        }),
+                        ...FILTER_LEVELS.map(([lvlLabel, lvlVal]) => {
+                            const isActive = currentVal === lvlVal;
+                            const borderCol = FILTER_BORDER[lvlLabel] || "rgba(255,255,255,0.25)";
+                            return api.v1.ui.part.button({
+                                text: lvlLabel,
+                                style: {
+                                    flexGrow: 1,
+                                    height: "22px",
+                                    padding: "0",
+                                    margin: "0",
+                                    fontSize: "0.74em",
+                                    textAlign: "center",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    ...(isActive
+                                        ? {
+                                            backgroundColor: borderCol,
+                                            color: "#111111",
+                                            borderColor: borderCol,
+                                            fontWeight: "bold"
+                                        }
+                                        : {
+                                            borderColor: borderCol
+                                        })
+                                },
+                                callback: async () => {
+                                    setLocal(lvlVal);
+                                    await _sSave({ [prefKey]: lvlVal } as Partial<UserPrefs>);
+                                    if (modalHandle) modalHandle.close();
+                                    await _persistDraft();
+                                    await openSettingsModal(refreshCallback);
+                                }
+                            });
+                        })
+                    ]
+                });
+
                 return [
                     api.v1.ui.part.row({
                         style: { alignItems: "center", gap: "10px", margin: "0 0 4px 0" },
