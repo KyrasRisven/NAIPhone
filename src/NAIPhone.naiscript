@@ -10267,7 +10267,7 @@ const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; mul
     { title: "Basic information", fields: [
         { key: "fullName", label: "Full name" },
         { key: "gender", label: "Gender" },
-        { key: "age", label: "Age", ph: "18 or older" },
+        { key: "age", label: "Age" },
         { key: "occupation", label: "Occupation" }
     ] },
     { title: "Physical appearance", fields: [
@@ -10578,11 +10578,6 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 callback: async () => { await saveCharacterSheet(lorebookId, null); try { await handle?.close(); } catch {} if (parentReopen) await parentReopen(); } }),
             api.v1.ui.part.button({ text: "Save", style: { flex: "1", padding: "8px", fontWeight: "bold" },
                 callback: async () => {
-                    const _sheetAge = parseAdultAgeInput(draft.fields.age, { extractDigits: true });
-                    if (!_sheetAge.empty && !_sheetAge.valid) {
-                        api.v1.ui.toast("Characters must be adults (18 or older).", { type: "error" });
-                        return;
-                    }
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
                     api.v1.ui.toast(draft.replace ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved.", { type: "success" });
@@ -25683,6 +25678,36 @@ const BLOOMR_SLOGANS = [
     "I'm not like other girls... said every girl here."
 ];
 
+function isBloomrCandidateUnder18(
+    entry: any,
+    sheet?: CharacterSheet | null,
+    existingProfile?: any
+): boolean {
+    if (existingProfile?.age != null && parseAdultAgeInput(existingProfile.age, { extractDigits: true }).under18) {
+        return true;
+    }
+    if (sheet?.fields?.age && parseAdultAgeInput(sheet.fields.age, { extractDigits: true }).under18) {
+        return true;
+    }
+    const text = String(entry?.text || "");
+    if (!text) return false;
+
+    const ageLabelMatch = text.match(/(?:^|\n|\b)age\s*[:\-]\s*([^\n,;]+)/i);
+    if (ageLabelMatch && parseAdultAgeInput(ageLabelMatch[1], { extractDigits: true }).under18) {
+        return true;
+    }
+
+    const phraseMatches = text.matchAll(/\b(\d{1,2})\s*(?:-\s*)?(?:years?\s*old|yrs?\s*old|y\/o|yo)\b|\baged?\s+(\d{1,2})\b/gi);
+    for (const m of phraseMatches) {
+        const rawNum = m[1] || m[2];
+        if (rawNum && parseAdultAgeInput(rawNum).under18) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Opens the "Update Database" modal for Bloomr profile generation.
 async function openBloomrUpdateDatabaseModal(): Promise<void> {
     const allEntries = await loreEntriesForContext();
@@ -25698,6 +25723,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
         return !alwaysOn || _udContactIds.has(e.id);
     });
     const existingBloomrData = await getBloomrData();
+    const characterSheets = await getCharacterSheets();
 
     let selectedIds: string[] = [];
     let searchText = "";
@@ -25736,9 +25762,19 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     label: e.displayName || "Unknown",
                     initialValue: selectedIds.includes(e.id),
                     style: { margin: "0" },
-                    onChange: (checked) => {
-                        if (checked) { if (!selectedIds.includes(e.id)) selectedIds.push(e.id); }
-                        else selectedIds = selectedIds.filter(id => id !== e.id);
+                    onChange: async (checked) => {
+                        if (checked) {
+                            if (isBloomrCandidateUnder18(e, characterSheets[e.id], existingBloomrData[e.id])) {
+                                selectedIds = selectedIds.filter(id => id !== e.id);
+                                api.v1.ui.toast(`${e.displayName || "Unknown"} is under 18 and cannot be added to Bloomr.`, { type: "warning" });
+                                if (modalHandle) modalHandle.close();
+                                modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
+                                return;
+                            }
+                            if (!selectedIds.includes(e.id)) selectedIds.push(e.id);
+                        } else {
+                            selectedIds = selectedIds.filter(id => id !== e.id);
+                        }
                     }
                 })]
             })
@@ -25806,7 +25842,12 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         text: "Select ALL",
                         style: { height: "24px", fontSize: "0.78em", flexGrow: 1, padding: "0", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
                         callback: async () => {
-                            selectedIds = visible.map(e => e.id);
+                            const eligible = visible.filter(e => !isBloomrCandidateUnder18(e, characterSheets[e.id], existingBloomrData[e.id]));
+                            const skipped = visible.length - eligible.length;
+                            selectedIds = eligible.map(e => e.id);
+                            if (skipped > 0) {
+                                api.v1.ui.toast(`Skipped ${skipped} under-18 ${skipped === 1 ? "entry" : "entries"}.`, { type: "warning" });
+                            }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
                         }
@@ -25815,9 +25856,13 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         text: "Select Missing",
                         style: { height: "24px", fontSize: "0.78em", flexGrow: 1, padding: "0", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
                         callback: async () => {
-                            selectedIds = visible
-                                .filter(e => !existingBloomrData[e.id])
-                                .map(e => e.id);
+                            const missing = visible.filter(e => !existingBloomrData[e.id]);
+                            const eligible = missing.filter(e => !isBloomrCandidateUnder18(e, characterSheets[e.id], existingBloomrData[e.id]));
+                            const skipped = missing.length - eligible.length;
+                            selectedIds = eligible.map(e => e.id);
+                            if (skipped > 0) {
+                                api.v1.ui.toast(`Skipped ${skipped} under-18 ${skipped === 1 ? "entry" : "entries"}.`, { type: "warning" });
+                            }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
                         }
@@ -26415,7 +26460,8 @@ async function getBloomrMyProfile(personaId: string): Promise<BloomrMyProfile | 
 }
 function formatBloomrMyProfile(personaName: string, p: BloomrMyProfile): string {
     const lines = [`[ ${personaName}'s Bloomr Dating App Profile ]`];
-    const id = [p.name, p.age >= 18 ? String(p.age) : "", p.sex, p.location].map(x => String(x || "").trim()).filter(Boolean);
+    const parsedAge = parseAdultAgeInput(p.age, { extractDigits: true });
+    const id = [p.name, (!parsedAge.empty && parsedAge.valid) ? String(parsedAge.age) : "", p.sex, p.location].map(x => String(x || "").trim()).filter(Boolean);
     if (id.length) lines.push(id.join(", "));
     if (p.bio.trim()) lines.push(`\u201e${p.bio.trim()}\u201c`);
     if (p.interests.length) lines.push(`Interests: ${p.interests.join(", ")}`);
@@ -27741,9 +27787,7 @@ function _bloomrProfileToMatchTuple(profile: any, displayNameFallback: string): 
     const name = String(profile?.name || displayNameFallback || "").trim();
     if (!name) return null;
     const rawNum = Math.trunc(Number(profile?.age) || 0);
-    const parsedAge = rawNum === 0
-        ? { under18: false, age: 25 }
-        : parseAdultAgeInput(rawNum, { defaultAge: 25, maxAge: 99 });
+    const parsedAge = parseAdultAgeInput(rawNum || "", { defaultAge: 25, maxAge: 99 });
     if (parsedAge.under18) return null;
     return [name, parsedAge.age, _normalizeBloomrSexCode(profile?.sex, 2)];
 }
@@ -39248,6 +39292,14 @@ function lustronParsePollPost(text: string, pollKind: LustronPollKind): { text: 
 }
 
 async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void> {
+    const allEntries = await loreEntriesForContext();
+    const characterSheets = await getCharacterSheets();
+    const bloomrData = await getBloomrData();
+    const candidateEntry = allEntries.find(e => e.id === contact.lorebookId);
+    if (isBloomrCandidateUnder18(candidateEntry, characterSheets[contact.lorebookId], bloomrData[contact.lorebookId])) {
+        api.v1.ui.toast(`${contact.displayName || contact.lorebookId} is under 18 and cannot be added to Lustron.`, { type: "warning" });
+        return;
+    }
     const chatState = await getChatState();
     const loreSection = await lustronCollectLoreSection(contact.lorebookId);
     const bloomrBlock = await buildBloomrProfileContextBlock(contact);
@@ -40179,6 +40231,9 @@ async function openLustronSearchProfileModal(): Promise<void> {
     if (anyGenerationInProgress() || _lustronPendingCreatorId) return;
     const selectState = await getChatState();
     const lustronData = await getLustronData();
+    const allEntries = await loreEntriesForContext();
+    const characterSheets = await getCharacterSheets();
+    const bloomrData = await getBloomrData();
     const selectableContacts = selectState.contacts.filter(c =>
         !c.isGroup &&
         c.lorebookId !== selectState.currentPersonaId &&
@@ -40197,6 +40252,11 @@ async function openLustronSearchProfileModal(): Promise<void> {
         style: { width: "100%", border: "1px solid rgba(200,200,200,0.4)", borderRadius: "6px", margin: "0", padding: "4px 10px", textAlign: "left" },
         callback: async () => {
             if (anyGenerationInProgress()) return;
+            const candidateEntry = allEntries.find(e => e.id === targetContact.lorebookId);
+            if (isBloomrCandidateUnder18(candidateEntry, characterSheets[targetContact.lorebookId], bloomrData[targetContact.lorebookId])) {
+                api.v1.ui.toast(`${targetContact.displayName || targetContact.lorebookId} is under 18 and cannot be added to Lustron.`, { type: "warning" });
+                return;
+            }
             _isLustronBusy = true;
             _lustronPendingCreatorId = targetContact.lorebookId;
             selModal?.close();
