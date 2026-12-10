@@ -26460,7 +26460,8 @@ async function getBloomrMyProfile(personaId: string): Promise<BloomrMyProfile | 
 }
 function formatBloomrMyProfile(personaName: string, p: BloomrMyProfile): string {
     const lines = [`[ ${personaName}'s Bloomr Dating App Profile ]`];
-    const id = [p.name, p.age >= 18 ? String(p.age) : "", p.sex, p.location].map(x => String(x || "").trim()).filter(Boolean);
+    const parsedAge = parseAdultAgeInput(p.age, { extractDigits: true });
+    const id = [p.name, (!parsedAge.empty && parsedAge.valid) ? String(parsedAge.age) : "", p.sex, p.location].map(x => String(x || "").trim()).filter(Boolean);
     if (id.length) lines.push(id.join(", "));
     if (p.bio.trim()) lines.push(`\u201e${p.bio.trim()}\u201c`);
     if (p.interests.length) lines.push(`Interests: ${p.interests.join(", ")}`);
@@ -27786,9 +27787,7 @@ function _bloomrProfileToMatchTuple(profile: any, displayNameFallback: string): 
     const name = String(profile?.name || displayNameFallback || "").trim();
     if (!name) return null;
     const rawNum = Math.trunc(Number(profile?.age) || 0);
-    const parsedAge = rawNum === 0
-        ? { under18: false, age: 25 }
-        : parseAdultAgeInput(rawNum, { defaultAge: 25, maxAge: 99 });
+    const parsedAge = parseAdultAgeInput(rawNum || "", { defaultAge: 25, maxAge: 99 });
     if (parsedAge.under18) return null;
     return [name, parsedAge.age, _normalizeBloomrSexCode(profile?.sex, 2)];
 }
