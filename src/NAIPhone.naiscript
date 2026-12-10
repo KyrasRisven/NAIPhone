@@ -39293,6 +39293,14 @@ function lustronParsePollPost(text: string, pollKind: LustronPollKind): { text: 
 }
 
 async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void> {
+    const allEntries = await loreEntriesForContext();
+    const characterSheets = await getCharacterSheets();
+    const bloomrData = await getBloomrData();
+    const candidateEntry = allEntries.find(e => e.id === contact.lorebookId);
+    if (isBloomrCandidateUnder18(candidateEntry, characterSheets[contact.lorebookId], bloomrData[contact.lorebookId])) {
+        api.v1.ui.toast(`${contact.displayName || contact.lorebookId} is under 18 and cannot be added to Lustron.`, { type: "warning" });
+        return;
+    }
     const chatState = await getChatState();
     const loreSection = await lustronCollectLoreSection(contact.lorebookId);
     const bloomrBlock = await buildBloomrProfileContextBlock(contact);
@@ -40224,6 +40232,9 @@ async function openLustronSearchProfileModal(): Promise<void> {
     if (anyGenerationInProgress() || _lustronPendingCreatorId) return;
     const selectState = await getChatState();
     const lustronData = await getLustronData();
+    const allEntries = await loreEntriesForContext();
+    const characterSheets = await getCharacterSheets();
+    const bloomrData = await getBloomrData();
     const selectableContacts = selectState.contacts.filter(c =>
         !c.isGroup &&
         c.lorebookId !== selectState.currentPersonaId &&
@@ -40242,6 +40253,11 @@ async function openLustronSearchProfileModal(): Promise<void> {
         style: { width: "100%", border: "1px solid rgba(200,200,200,0.4)", borderRadius: "6px", margin: "0", padding: "4px 10px", textAlign: "left" },
         callback: async () => {
             if (anyGenerationInProgress()) return;
+            const candidateEntry = allEntries.find(e => e.id === targetContact.lorebookId);
+            if (isBloomrCandidateUnder18(candidateEntry, characterSheets[targetContact.lorebookId], bloomrData[targetContact.lorebookId])) {
+                api.v1.ui.toast(`${targetContact.displayName || targetContact.lorebookId} is under 18 and cannot be added to Lustron.`, { type: "warning" });
+                return;
+            }
             _isLustronBusy = true;
             _lustronPendingCreatorId = targetContact.lorebookId;
             selModal?.close();
