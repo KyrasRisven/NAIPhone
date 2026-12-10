@@ -18490,19 +18490,22 @@ type ChatContextBuildOptions = {
     backgroundActivity?: boolean;
 };
 
+// 9.1.1: me: and re: are anchored to the start of the message. Unanchored, they
+// matched inside ordinary text ("I'm here :)" contains "re :", "score: 5"), so the
+// message was swallowed and the persona replied instead.
 function userMessageRequestsPersonaReply(userMessage: string | null | undefined): boolean {
-    return !!(userMessage && /me\s*:/i.test(userMessage));
+    return !!(userMessage && /^\s*me\s*:/i.test(userMessage));
 }
 
 function userMessageRequestsPersonaRegen(userMessage: string | null | undefined): boolean {
-    return !!(userMessage && /re\s*:/i.test(userMessage));
+    return !!(userMessage && /^\s*re\s*:/i.test(userMessage));
 }
 
 
 function extractPersonaDirectiveHint(userMessage: string): string {
-    const reMatch = userMessage.match(/re\s*:\s*([\s\S]*)/i);
+    const reMatch = userMessage.match(/^\s*re\s*:\s*([\s\S]*)/i);
     if (reMatch) return (reMatch[1] || "").trim();
-    const meMatch = userMessage.match(/me\s*:\s*([\s\S]*)/i);
+    const meMatch = userMessage.match(/^\s*me\s*:\s*([\s\S]*)/i);
     if (meMatch) return (meMatch[1] || "").trim();
     return "";
 }
