@@ -4732,29 +4732,31 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
             }
             // 9.1.2: messages guard. The checks above only protect contacts, so a
             // state that loaded with no messages (the message store failed to read)
-            // could be saved over every chat. Block a save that would empty two or
-            // more chats at once, or that writes over a message store that is
-            // there but unreadable. Deleting a single chat is still allowed, and
-            // the purge in Settings does not go through here.
+            // could be saved over every chat, even after the player sent a new one.
+            // Block a save that empties two or more chats whose contact still
+            // exists, or that writes over a message store that is there but
+            // unreadable. Deleting a contact (and with it the chat) is still
+            // allowed, and the purge in Settings does not go through here.
             if (!skipSafety) {
-                const _countMsgs = (threads: any): { msgs: number; chats: number } => {
-                    let msgs = 0, chats = 0;
-                    for (const v of Object.values(threads || {})) {
-                        if (Array.isArray(v) && v.length) { msgs += v.length; chats++; }
+                const _storedRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+                const _storedPresent = _storedRaw !== null && _storedRaw !== undefined && _storedRaw !== "";
+                const _storedParsed = tryParseMessengerStorage(_storedRaw);
+                let _lost = 0, _lostMsgs = 0;
+                if (_storedParsed) {
+                    const _liveIds = (state.contacts || [])
+                        .map(c => String(c.lorebookId || ""))
+                        .filter(id => id && id !== PROTAGONIST_ID && id !== SYSTEM_ID);
+                    for (const [tid, msgs] of Object.entries(_storedParsed.threads || {})) {
+                        if (!Array.isArray(msgs) || !msgs.length) continue;
+                        const now = (state.threads || {})[tid];
+                        if (Array.isArray(now) && now.length) continue;
+                        if (_liveIds.some(id => tid === id || tid.includes(id))) { _lost++; _lostMsgs += msgs.length; }
                     }
-                    return { msgs, chats };
-                };
-                const _incoming = _countMsgs(state.threads);
-                if (_incoming.msgs === 0) {
-                    const _storedRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
-                    const _storedPresent = _storedRaw !== null && _storedRaw !== undefined && _storedRaw !== "";
-                    const _storedParsed = tryParseMessengerStorage(_storedRaw);
-                    const _stored = _storedParsed ? _countMsgs(_storedParsed.threads) : { msgs: 0, chats: 0 };
-                    if ((_storedPresent && !_storedParsed && _storedRaw !== "[DELETE]") || _stored.chats >= 2) {
-                        api.v1.error(`[Storage] save blocked: would erase ${_stored.msgs} messages in ${_stored.chats} chats (stored readable: ${!!_storedParsed}).`);
-                        api.v1.ui.toast("SAVE BLOCKED: this would erase your messages. Refresh the page; if they are still missing, restore a backup in Settings > Data.", { type: "error" });
-                        throw new Error("saveChatState blocked: would erase all messages.");
-                    }
+                }
+                if ((_storedPresent && !_storedParsed) || _lost >= 2) {
+                    api.v1.error(`[Storage] save blocked: would erase ${_lostMsgs} messages in ${_lost} chats (stored readable: ${!!_storedParsed}).`);
+                    api.v1.ui.toast("SAVE BLOCKED: this would erase your messages. Refresh the page; if they are still missing, restore a backup in Settings > Data.", { type: "error" });
+                    throw new Error("saveChatState blocked: would erase messages.");
                 }
             }
             const split = splitChatState(state);
@@ -30532,8 +30534,13 @@ async function getContactListView(): Promise<UIPart[]> {
     // is rebuilt and sent to the page on each redraw. With a long contact list
     // that was most of the wait. The header count still shows the full total.
     // 9.1.1: unread counts.
-    const _unreadSeen = await getUnreadSeen();
-    if (baselineUnreadSeen(_unreadSeen, state)) await saveUnreadSeen(_unreadSeen);
+    let _unreadSeen: UnreadSeen = { init: true, threads: {}, scrollrAt: 0 };
+    let _unreadOk = false;
+    try {
+        _unreadSeen = await getUnreadSeen();
+        _unreadOk = true;
+        if (baselineUnreadSeen(_unreadSeen, state)) await saveUnreadSeen(_unreadSeen);
+    } catch { }
     const _pagedContacts = visibleContacts.slice(0, _contactListShown);
     for (const contact of _pagedContacts) {
         const threadId = getThreadId(state.currentPersonaId, contact.lorebookId, !!contact.isGroup);
@@ -30542,7 +30549,7 @@ async function getContactListView(): Promise<UIPart[]> {
         // Count messages that have an image request entry
         const imgCount = threadMsgs.filter(m => !!_allImgRequests[m.id]).length;
         const _msgBadgeColor = getMessageCountBadgeColor(msgCount);
-        const _unread = countUnreadInThread(threadMsgs, _unreadSeen.threads[threadId], state.currentPersonaId);
+        const _unread = !_unreadOk ? 0 : countUnreadInThread(threadMsgs, _unreadSeen.threads[threadId], state.currentPersonaId);
 
         // buildAvatarImg: original v5.3.32 approach — api.v1.ui.part.image with SVG src.
         const buildAvatarImg = (src: string, last: boolean, borderColor?: string): UIPart =>
@@ -31853,7 +31860,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     if (!contact) return [api.v1.ui.part.text({ text: "Error: Contact not found." })];
     const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
     // 9.1.1: opening a chat marks it read.
-    await markThreadSeen(threadId, state.threads[threadId]);
+    try { await markThreadSeen(threadId, state.threads[threadId]); } catch { }
     if (!isThreadRealismEnabled(state, threadId) && clearThreadRealismIfEmpty(state, threadId)) {
         await saveChatState(state);
     }
@@ -37268,18 +37275,21 @@ async function openScrollrGenPostModal(
 async function renderScrollrWindow(): Promise<void> {
     const sState    = await getScrollrState();
     // 9.1.1: opening Scrollr clears its badge. The newest post or comment
-    // counts too, in case a clock put it slightly ahead.
-    {
+    // counts too, in case a clock put it slightly ahead. 9.1.2: only writes when
+    // something new was seen, and can never stop Scrollr from opening.
+    try {
         const _seen = await getUnreadSeen();
-        let _newest = Date.now();
+        let _newest = 0;
         for (const _p of sState.posts || []) {
             _newest = Math.max(_newest, Number(_p?.timestamp) || 0);
             for (const _c of _p?.comments || []) _newest = Math.max(_newest, Number(_c?.timestamp) || 0);
         }
-        _seen.scrollrAt = _newest;
-        if (!_seen.init) baselineUnreadSeen(_seen, await getChatState());
-        await saveUnreadSeen(_seen);
-    }
+        if (!_seen.init || _newest > (_seen.scrollrAt || 0)) {
+            _seen.scrollrAt = Math.max(_newest, Date.now());
+            if (!_seen.init) baselineUnreadSeen(_seen, await getChatState());
+            await saveUnreadSeen(_seen);
+        }
+    } catch (e) { api.v1.log("[Badges] Scrollr seen skipped:", e); }
     const chatState = await getChatState();
     const prefs = await getPrefs();
     const _socialEdit = (prefs as any).socialEditMode === true;
