@@ -1,0 +1,40 @@
+// Release gate: build dist/, then check it. Run with `npm run check`.
+import fs from "fs"; import { execFileSync } from "child_process"; import path from "path";
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const src = path.join(root, "src/NAIPhone.naiscript"), dist = path.join(root, "dist/NAIPhone.naiscript");
+const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: root, encoding: "utf8", stdio: opts.quiet ? "pipe" : "inherit", ...opts });
+let failed = false; const fail = (m) => { console.log("FAIL: " + m); failed = true; };
+fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+run("node", ["tools/slim.js", src, dist], { quiet: true });
+
+// 1. The built file must be the same program as the source.
+const v = run("node", ["tools/verify.js", src, dist], { quiet: true }); process.stdout.write(v);
+if (!/token streams identical\s*:\s*true/.test(v)) fail("build is not the same program as the source");
+
+// 2. Header YAML: the parts NovelAI reads.
+const s = fs.readFileSync(src, "utf8"); const hdr = s.slice(5, s.indexOf("---*/"));
+const ver = (hdr.match(/^version:\s*(\S+)/m) || [])[1], sv = (s.match(/const SCRIPT_VERSION = "([^"]+)"/) || [])[1];
+console.log(`header version ${ver}, SCRIPT_VERSION ${sv}`);
+if (!ver || ver !== sv) fail("header version and SCRIPT_VERSION differ");
+
+// 3. Types (NovelAI's api globals are not declared here, so those errors are ignored).
+fs.writeFileSync(path.join(root, "dist/body.ts"), s.slice(s.indexOf("---*/") + 5));
+let tsc = ""; try { tsc = run("npx", ["tsc", "--noEmit", "--target", "es2020", "--lib", "es2020", "--skipLibCheck", "--strict", "false", "--noImplicitAny", "false", "dist/body.ts"], { quiet: true }); } catch (e) { tsc = String(e.stdout || ""); }
+const errs = tsc.split("\n").filter(l => /error TS/.test(l) && !/TS2550|WindowOptions/.test(l) && !/TS2304.*'(api|UIPart|IconId|Message|GenerationParams|OnBeforeContextBuild)'/.test(l));
+console.log(`type errors: ${errs.length}`); errs.slice(0, 20).forEach(l => console.log("  " + l)); if (errs.length) fail("type errors");
+
+// 4. QuickJS rejects some escapes in u-flag regexes.
+const d = fs.readFileSync(dist, "utf8"); fs.writeFileSync(path.join(root, "dist/slimbody.ts"), d.slice(d.indexOf("---*/") + 5));
+const rl = run("node", ["tools/regex-lint.mjs", "dist/slimbody.ts"], { quiet: true }); process.stdout.write(rl);
+if (!/, 0 risky/.test(rl)) fail("risky regexes");
+
+// 5. NovelAI's TypeScript step.
+try { process.stdout.write(run("node", ["tools/check-transpile.js", dist], { quiet: true })); } catch (e) { process.stdout.write(String(e.stdout || "")); fail("transpile check"); }
+
+// 6. NovelAI's 2 MB script limit (2 MiB).
+const size = fs.statSync(dist).size, LIMIT = 2 * 1024 * 1024;
+console.log(`size ${(size / 1048576).toFixed(3)} MB of 2 MB (${LIMIT - size} bytes left)`);
+if (size > LIMIT) fail("over the 2 MB limit"); else if (size > LIMIT * 0.95) console.log("WARNING: within 5% of the limit");
+
+console.log(failed ? "\nCHECKS FAILED" : "\nall checks passed");
+process.exit(failed ? 1 : 0);
