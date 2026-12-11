@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.11
+version: 1.0.12
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
@@ -10,12 +10,12 @@ memoryLimit: 16
 
 // =============================================================================
 // NAIPhone External App: WishBox (v1.0.11)
-// Protocol: naiphone-ext/1.0 | Hook API: 1.3
+// Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
-const NAIPHONE_EXT_API_VERSION = "1.3";
+const NAIPHONE_EXT_API_VERSION = "1.5";
 const WISHBOX_APP_ID = "wishbox";
 const WISHBOX_PROVIDER_ID = "wishbox";
 const WISHBOX_PROVIDER_PRIORITY = 60;
@@ -134,6 +134,15 @@ interface WishBoxSettings {
     showImagePromptEditor: boolean;
     storyContextSyncEnabled: boolean;
     notifyOnDelivery: boolean;
+    autoMatchLocationOutfits: boolean;
+}
+
+interface ExternalOutfitOverrideInfo {
+    providerId: string;
+    mode: "override" | "patch";
+    proseSummary: string;
+    v5Tags: string;
+    updatedAt: number;
 }
 
 interface SavedOutfit {
@@ -398,7 +407,8 @@ const DEFAULT_SETTINGS: WishBoxSettings = {
     allowIntimateTier: true,
     showImagePromptEditor: false,
     storyContextSyncEnabled: true,
-    notifyOnDelivery: true
+    notifyOnDelivery: true,
+    autoMatchLocationOutfits: false
 };
 
 const DEFAULT_PROMPTS: Record<WishBoxPromptKey, { label: string; description: string; template: string }> = {
@@ -581,6 +591,7 @@ let _isOpen = false;
 let _expandedPromptEditors: Record<string, boolean> = {};
 let _bridgeCardMetaCache: Record<string, BridgeImageCardMeta> = {};
 let _slotValidationCache: Record<string, OutfitSlotValidationResult> = {};
+let _externalOverrideByChar: Record<string, ExternalOutfitOverrideInfo> = {};
 
 // Custom Gift Modal Draft State
 let _customDraft = {
@@ -1739,10 +1750,15 @@ function assembleOutfitSnapshot(
     };
 }
 
-function buildCorePushSnapshotPayload(snap: ReturnType<typeof assembleOutfitSnapshot>): Record<string, any> {
+function buildCorePushSnapshotPayload(
+    snap: ReturnType<typeof assembleOutfitSnapshot>,
+    reason: string = "sync"
+): Record<string, any> {
     return {
         providerId: snap.providerId,
         characterId: snap.characterId,
+        priority: WISHBOX_PROVIDER_PRIORITY,
+        reason,
         mode: snap.mode,
         v5Tags: snap.v5Tags,
         suppressTags: snap.suppressTags,
@@ -1838,26 +1854,90 @@ async function validateCharacterOutfitSlots(state: WishBoxState, characterId: st
     return normalized;
 }
 
-async function pushOutfitSnapshotForCharacter(state: WishBoxState, characterId: string): Promise<void> {
+async function pushOutfitSnapshotForCharacter(
+    state: WishBoxState,
+    characterId: string,
+    reason: string = "user_action"
+): Promise<void> {
     const snap = assembleOutfitSnapshot(state, characterId);
+    if (reason === "user_action") {
+        delete _externalOverrideByChar[characterId];
+    }
     await sendToHost({
         type: "naiphone:outfit:pushSnapshot",
-        ...buildCorePushSnapshotPayload(snap)
+        ...buildCorePushSnapshotPayload(snap, reason)
     });
     await syncWishBoxStoryContext(state);
 }
 
-async function pushAllActiveOutfitSnapshots(state: WishBoxState): Promise<void> {
+async function pushAllActiveOutfitSnapshots(
+    state: WishBoxState,
+    reason: string = "sync"
+): Promise<void> {
     for (const cid of Object.keys(state.wardrobes)) {
         const snap = assembleOutfitSnapshot(state, cid);
         if (snap.mode !== "default") {
             await sendToHost({
                 type: "naiphone:outfit:pushSnapshot",
-                ...buildCorePushSnapshotPayload(snap)
+                ...buildCorePushSnapshotPayload(snap, reason)
             });
         }
     }
     await syncWishBoxStoryContext(state);
+}
+
+async function hydrateExternalOverridesFromCore(state: WishBoxState): Promise<void> {
+    const candidateIds = new Set<string>(Object.keys(state.wardrobes || {}));
+    if (_selectedCharacterId) candidateIds.add(_selectedCharacterId);
+    for (const c of _contacts) {
+        if (c && c.lorebookId) candidateIds.add(c.lorebookId);
+    }
+    const allowInt = isIntimateAllowed(state);
+    for (const cid of candidateIds) {
+        if (!cid) continue;
+        try {
+            const stack = await callHostRpc("getOutfitStack", {
+                characterId: cid,
+                appId: WISHBOX_APP_ID,
+                allowIntimate: allowInt,
+                allowLiveQuery: false
+            }, 4000);
+            if (stack && Array.isArray(stack.layers)) {
+                const topOther = stack.layers.find((l: any) =>
+                    l && l.providerId && l.providerId !== WISHBOX_PROVIDER_ID && l.mode !== "default"
+                );
+                const eff = stack.effective;
+                if (topOther && eff && eff.source === "provider" && eff.providerId && eff.providerId !== WISHBOX_PROVIDER_ID) {
+                    const applied = Array.isArray(eff.appliedProviders) ? eff.appliedProviders : [];
+                    _externalOverrideByChar[cid] = {
+                        providerId: String(topOther.providerId),
+                        mode: (topOther.mode === "patch" || applied.includes(WISHBOX_PROVIDER_ID)) ? "patch" : "override",
+                        proseSummary: String(topOther.proseSummary || topOther.v5Tags || "Active external uniform"),
+                        v5Tags: String(topOther.v5Tags || ""),
+                        updatedAt: Number(topOther.updatedAt) || nowMs()
+                    };
+                } else {
+                    delete _externalOverrideByChar[cid];
+                }
+            }
+        } catch {
+            // Core may be older or busy; fall back silently to live invalidation events
+        }
+    }
+}
+
+function mapSuggestedLocationCategory(raw: string): OutfitCategory | null {
+    const s = String(raw || "").trim().toLowerCase();
+    if (!s) return null;
+    if ((OUTFIT_CATEGORY_ORDER as string[]).includes(s)) return s as OutfitCategory;
+    if (s === "outdoor" || s === "winter" || s === "autumn" || s === "rain") return "seasonal";
+    if (s === "swimwear" || s === "beach" || s === "swim") return "pool";
+    if (s === "work" || s === "workwear" || s === "business" || s === "school") return "office";
+    if (s === "gym" || s === "athletic" || s === "sport" || s === "sports") return "activewear";
+    if (s === "sleep" || s === "pajamas" || s === "nightwear") return "sleepwear";
+    if (s === "home" || s === "lounge") return "loungewear";
+    if (s === "dressy" || s === "party" || s === "evening" || s === "date") return "formal";
+    return null;
 }
 
 function equipItemInWardrobe(state: WishBoxState, characterId: string, itemId: string): boolean {
@@ -2630,7 +2710,8 @@ async function saveCurrentOutfitForCharacter(
 async function loadSavedOutfitForCharacter(
     state: WishBoxState,
     characterId: string,
-    outfitId: string
+    outfitId: string,
+    reason: string = "user_action"
 ): Promise<{ ok: boolean; outfit?: SavedOutfit; error?: string }> {
     const list = getSavedOutfitsForCharacter(state, characterId);
     const outfit = list.find(o => o.id === outfitId);
@@ -2667,7 +2748,7 @@ async function loadSavedOutfitForCharacter(
     w.updatedAt = nowMs();
     delete _slotValidationCache[characterId];
     await saveState(state);
-    await pushOutfitSnapshotForCharacter(state, characterId);
+    await pushOutfitSnapshotForCharacter(state, characterId, reason);
     return { ok: true, outfit };
 }
 
@@ -3013,13 +3094,17 @@ async function syncWishBoxStoryContext(state: WishBoxState): Promise<void> {
         const { wearable, props } = getEquippedItemsForCharacter(state, cid);
         const charName = getContactName(cid);
         const snap = assembleOutfitSnapshot(state, cid);
+        const extOv = _externalOverrideByChar[cid];
+        const suppressedByExternalOverride = !!(extOv && extOv.mode === "override");
         const giftedWearable = wearable.filter(it => !it.isBaseItem);
         const stateNoteStr = snap.emptySlotProseNotes.length > 0 ? ` (${snap.emptySlotProseNotes.join(", ")})` : "";
-        if (giftedWearable.length > 0) {
-            const desc = giftedWearable.map(it => it.proseSummary || it.name).join(", ");
-            lines.push(`${charName} is currently wearing gifted WishBox items: ${desc}${stateNoteStr}.`);
-        } else if (snap.mode !== "default" && snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")) {
-            lines.push(`${charName} is currently wearing: ${snap.proseSummary}.`);
+        if (!suppressedByExternalOverride) {
+            if (giftedWearable.length > 0) {
+                const desc = giftedWearable.map(it => it.proseSummary || it.name).join(", ");
+                lines.push(`${charName} is currently wearing gifted WishBox items: ${desc}${stateNoteStr}.`);
+            } else if (snap.mode !== "default" && snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")) {
+                lines.push(`${charName} is currently wearing: ${snap.proseSummary}.`);
+            }
         }
         if (props.length > 0) {
             const propDesc = props.map(it => it.proseSummary || it.name).join(", ");
@@ -4699,10 +4784,54 @@ function buildClosetScreen(state: WishBoxState): ExternalUiNode[] {
             kind: "text",
             text: snap.mode === "default"
                 ? "Using default character outfit from Lorebook / NAIPhone Core. Generate Base Outfit items below to prevent clothing duplication."
-                : `Wearing: ${snap.proseSummary}`,
+                : `Closet Outfit: ${snap.proseSummary}`,
             style: UI_STYLES.mutedText
         }
     ];
+
+    const extUniform = _externalOverrideByChar[_selectedCharacterId];
+    if (extUniform) {
+        const provLabel = extUniform.providerId === "mapr" ? "Mapr" : extUniform.providerId;
+        const modeTag = extUniform.mode === "patch" ? "Layered Over Closet" : "Active Override";
+        summaryChildren.push({
+            kind: "row",
+            style: {
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                padding: "7px 8px",
+                borderRadius: "8px",
+                background: "rgba(99,102,241,0.16)",
+                border: "1px solid rgba(129,140,248,0.45)"
+            },
+            content: [
+                {
+                    kind: "column",
+                    style: { gap: "2px", flex: "1" },
+                    content: [
+                        {
+                            kind: "text",
+                            text: `👔 Active Uniform (${provLabel} • ${modeTag})`,
+                            style: { fontSize: "11px", fontWeight: "700", color: "#c7d2fe" }
+                        },
+                        {
+                            kind: "text",
+                            text: extUniform.proseSummary || extUniform.v5Tags,
+                            style: { fontSize: "10px", color: "#e0e7ff", opacity: "0.9" }
+                        }
+                    ]
+                },
+                {
+                    kind: "button",
+                    text: "Remove Uniform",
+                    actionId: "clear_external_uniform",
+                    payload: { characterId: _selectedCharacterId, providerId: extUniform.providerId },
+                    disabled: !!_busyMessage,
+                    style: { ...UI_STYLES.dangerBtn, padding: "4px 7px", fontSize: "10px", whiteSpace: "nowrap" }
+                }
+            ]
+        });
+    }
 
     // Base Outfit Sync Coverage Badge (shown only after syncing from base outfit)
     if (validation && snap.mode !== "default") {
@@ -4789,13 +4918,13 @@ function buildClosetScreen(state: WishBoxState): ExternalUiNode[] {
                 text: "📸 Closet Try-On Photo",
                 actionId: "gen_closet_tryon_photo",
                 payload: { characterId: _selectedCharacterId },
-                disabled: !!_busyMessage || !hasEquippedWearable,
+                disabled: !!_busyMessage || (!hasEquippedWearable && !extUniform),
                 style: {
                     ...UI_STYLES.primaryBtn,
                     flex: "1",
                     fontSize: "11px",
                     padding: "6px 8px",
-                    ...(!hasEquippedWearable ? { opacity: "0.45" } : {})
+                    ...(!hasEquippedWearable && !extUniform ? { opacity: "0.45" } : {})
                 }
             },
             {
@@ -5498,6 +5627,14 @@ function buildOptionsScreen(state: WishBoxState): ExternalUiNode[] {
                     initialValue: s.storyContextSyncEnabled,
                     changeActionId: "toggle_setting",
                     payload: { key: "storyContextSyncEnabled" }
+                },
+                {
+                    kind: "checkboxInput",
+                    fieldKey: "opt_autoMatchLocationOutfits",
+                    label: "Auto-equip matching Saved Outfit on Mapr location arrival (when no uniform is active)",
+                    initialValue: s.autoMatchLocationOutfits,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "autoMatchLocationOutfits" }
                 },
                 {
                     kind: "checkboxInput",
@@ -6311,7 +6448,27 @@ async function handleUiEvent(data: any): Promise<void> {
         w.stickyAcrossApps = !!value;
         w.updatedAt = nowMs();
         await saveState(state);
-        await pushOutfitSnapshotForCharacter(state, cid);
+        await pushOutfitSnapshotForCharacter(state, cid, "sync");
+        await renderCurrentScreen();
+        return;
+    }
+
+    if (actionId === "clear_external_uniform") {
+        const cid = String(payload.characterId || _selectedCharacterId);
+        const targetPid = String(payload.providerId || "mapr").trim();
+        if (cid) {
+            delete _externalOverrideByChar[cid];
+            try {
+                await callHostRpc("clearOutfitSnapshot", {
+                    characterId: cid,
+                    providerId: targetPid,
+                    reason: "user_action"
+                }, 6000);
+            } catch { }
+            // Also push WishBox's state with reason "user_action" so Mapr clears its local uniform presence
+            await pushOutfitSnapshotForCharacter(state, cid, "user_action");
+            _statusToast = `Removed active uniform from ${getContactName(cid)}.`;
+        }
         await renderCurrentScreen();
         return;
     }
@@ -6727,8 +6884,9 @@ async function handleUiEvent(data: any): Promise<void> {
         if (!cid || _busyMessage) return;
         const w = ensureWardrobe(state, cid);
         const snap = assembleOutfitSnapshot(state, cid);
+        const extUniform = _externalOverrideByChar[cid] || null;
         const silentRefresh = payload.silentRefresh === true;
-        if (snap.activeItemIds.length === 0) {
+        if (snap.activeItemIds.length === 0 && !extUniform) {
             if (!silentRefresh) {
                 _statusToast = "Equip at least one wearable item before generating a Closet Try-On photo.";
                 await renderCurrentScreen();
@@ -6746,7 +6904,20 @@ async function handleUiEvent(data: any): Promise<void> {
         }
         try {
             const charName = getContactName(cid);
-            const effectiveTags = snap.v5Tags || w.baseOutfitTags || "casual outfit";
+            let effectiveTags = snap.v5Tags || w.baseOutfitTags || "casual outfit";
+            let effectiveCaptionProse = snap.proseSummary || "Outfit";
+            try {
+                const eff = await callHostRpc("getEffectiveOutfit", {
+                    characterId: cid,
+                    appId: WISHBOX_APP_ID,
+                    allowIntimate: isIntimateAllowed(state),
+                    allowLiveQuery: false
+                }, 5000);
+                if (eff && eff.source === "provider" && (eff.v5Tags || eff.proseSummary)) {
+                    effectiveTags = String(eff.v5Tags || eff.proseSummary).trim();
+                    effectiveCaptionProse = String(eff.proseSummary || eff.v5Tags).trim();
+                }
+            } catch { }
             const prompt = customPrompt || (silentRefresh && w.lastTryOnPrompt) || await buildTryOnPhotoPrompt(
                 state,
                 cid,
@@ -6761,7 +6932,7 @@ async function handleUiEvent(data: any): Promise<void> {
                 characterId: cid,
                 visibility: "gallery",
                 category: "closet_tryon",
-                caption: `${charName} Closet Try-On (${snap.proseSummary || "Outfit"})`,
+                caption: `${charName} Closet Try-On (${effectiveCaptionProse})`,
                 forceNewSeed: true
             });
             if (card) {
@@ -7001,8 +7172,63 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         await sendToHost({
             type: "naiphone:outfit:result",
             requestId: reqId,
-            snapshot: buildCorePushSnapshotPayload(snap)
+            snapshot: buildCorePushSnapshotPayload(snap, "sync")
         });
+        return;
+    }
+
+    // Hook A: Outfit Invalidated (track external overrides like Mapr uniforms cleanly)
+    if (msgType === "naiphone:outfit:invalidated") {
+        const cid = String(data.characterId || "").trim();
+        if (!cid) return;
+        const effPid = String(data.effectiveProviderId || "").trim();
+        const effMode = String(data.effectiveMode || "").trim();
+        const effProse = String(data.effectiveProse || "").trim();
+        const effV5 = String(data.effectiveV5Tags || "").trim();
+        const applied = Array.isArray(data.appliedProviders) ? data.appliedProviders : [];
+        if (effPid && effPid !== WISHBOX_PROVIDER_ID && effMode !== "default" && (effProse || effV5)) {
+            _externalOverrideByChar[cid] = {
+                providerId: effPid,
+                mode: (effMode === "patch" || applied.includes(WISHBOX_PROVIDER_ID)) ? "patch" : "override",
+                proseSummary: effProse || effV5,
+                v5Tags: effV5,
+                updatedAt: Number(data.updatedAt) || nowMs()
+            };
+        } else {
+            delete _externalOverrideByChar[cid];
+        }
+        const state = await loadState();
+        await syncWishBoxStoryContext(state);
+        if (_isOpen && _activeScreen === "closet" && _selectedCharacterId === cid) {
+            await renderCurrentScreen(false);
+        }
+        return;
+    }
+
+    // Hook D: Location Invalidated (optional auto-match saved outfit by venue category)
+    if (msgType === "naiphone:location:invalidated") {
+        const cid = String(data.characterId || "").trim();
+        const suggestedRaw = String(data.suggestedOutfitCategory || "").trim();
+        if (!cid || cid === "*" || !suggestedRaw) return;
+        const state = await loadState();
+        if (!state.settings.autoMatchLocationOutfits) return;
+        if (_externalOverrideByChar[cid]) return;
+        const cat = mapSuggestedLocationCategory(suggestedRaw);
+        if (!cat) return;
+        if (cat === "intimate" && !isIntimateAllowed(state)) return;
+        const saved = getSavedOutfitsForCharacter(state, cid);
+        const match = saved.find(o => o.category === cat);
+        if (!match) return;
+        // Avoid redundant re-equip if all slots already match
+        const w = ensureWardrobe(state, cid);
+        const matchSlots = Object.keys(match.slotItemIds || {}).filter(k => k !== "room_prop") as WishBoxSlot[];
+        const alreadyEquipped = matchSlots.length > 0 && matchSlots.every(sl => w.equippedBySlot[sl] === match.slotItemIds[sl]);
+        if (!alreadyEquipped) {
+            await loadSavedOutfitForCharacter(state, cid, match.id, "location_match");
+            if (_isOpen && _selectedCharacterId === cid) {
+                await renderCurrentScreen(false);
+            }
+        }
         return;
     }
 
@@ -7027,7 +7253,9 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         }
         await refreshHostData();
         const state = await loadState();
-        await pushAllActiveOutfitSnapshots(state);
+        await pushAllActiveOutfitSnapshots(state, "sync");
+        await hydrateExternalOverridesFromCore(state);
+        await syncWishBoxStoryContext(state);
         if (data.reason === "settings") {
             _activeScreen = "options";
         }
