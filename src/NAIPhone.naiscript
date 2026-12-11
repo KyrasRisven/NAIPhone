@@ -1764,6 +1764,8 @@ type UserPrefs = {
     llm_instructions_filter_category?: string;
     /** Active model codes in Instructions Manager */
     llm_instructions_filter_models?: string[];
+    /** Per-app opt-out for Hook A external outfit/clothing providers (appId -> true when disabled) */
+    hookADisabledApps?:      Record<string, boolean>;
     /** Per-app opt-out for Hook D external location providers (appId -> true when disabled) */
     hookDDisabledApps?:      Record<string, boolean>;
 };
@@ -1966,6 +1968,7 @@ const DEFAULT_PREFS: UserPrefs = {
     app_hide:                  [],
     llm_instructions_filter_category: "global",
     llm_instructions_filter_models:      ["glm-4-6"],
+    hookADisabledApps:                   {},
     hookDDisabledApps:                   {},
 };
 
@@ -7517,6 +7520,31 @@ async function _queryLiveOutfitProvider(
  * Resolves the active outfit for a character with cache-first lookup,
  * optional 300ms live query fallback, and age/tier gating.
  */
+async function isHookAOutfitDisabledForApp(appId?: string): Promise<boolean> {
+    try {
+        const prefs = await getPrefs();
+        const map = prefs.hookADisabledApps;
+        if (!map || typeof map !== "object") return false;
+        const key = normalizeHookDAppKey(appId);
+        if (map[key] === true) return true;
+        if (key !== "core" && key !== "external" && !HOOK_D_BUILTIN_APPS.some(a => a.id === key)) {
+            if (map["external"] === true) return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+async function setHookAOutfitDisabledForApp(appId: string, disabled: boolean): Promise<void> {
+    const key = normalizeHookDAppKey(appId);
+    const prefs = await getPrefs();
+    const nextMap: Record<string, boolean> = { ...(prefs.hookADisabledApps || {}) };
+    if (disabled) nextMap[key] = true;
+    else delete nextMap[key];
+    await savePrefs({ ...prefs, hookADisabledApps: nextMap });
+}
+
 async function resolveEffectiveOutfit(
     characterId: string,
     opts?: ResolveEffectiveOutfitOptions
@@ -7575,6 +7603,7 @@ async function resolveEffectiveOutfit(
     }
 
     if (!cid || ignoreProviders) return await finalizeResolved(baseResult);
+    if (await isHookAOutfitDisabledForApp(appId)) return await finalizeResolved(baseResult);
 
     try {
         await _hydrateOutfitSnapshotCache();
@@ -11281,9 +11310,10 @@ async function upsertImgRequest(
                 const _charIdForOutfit = _charContact ? _charContact.lorebookId : undefined;
                 const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
                 const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
+                const _outfitAppId = msgId.startsWith("cam_") ? "camera" : reqCategory;
                 const _resolvedOutfit = _charIdForOutfit
                     ? await resolveEffectiveOutfit(_charIdForOutfit, {
-                        appId: reqCategory,
+                        appId: _outfitAppId,
                         allowIntimate: _allowIntimateOutfit,
                         allowLiveQuery: false
                     })
@@ -11316,7 +11346,7 @@ async function upsertImgRequest(
                         _charNeg = _negCur.join(", ");
                     }
                 } else {
-                    const _wear = await outfitFor(_charIdForOutfit, _charLabelForOutfit, _castE);
+                    const _wear = await outfitFor(_charIdForOutfit, _charLabelForOutfit, _castE, _outfitAppId);
                     if (_wear) {
                         const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _wear);
                         charPromptFinal = _o.prompt; _charNeg = _o.negative;
@@ -17584,6 +17614,10 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
         app("\u26C5", "app_tempest", "story context"),
         app("\u{1F5B1}\uFE0F", "app_clickr", "hardcore mode for chats Clickr starts"),
         ...buildExternalAppsSettingsRows(go),
+        _settingsRowButton("\u{1F457}", "Clothing providers (Hook A)", (() => {
+            const disabledCount = Object.values((p.hookADisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
+            return disabledCount > 0 ? `${disabledCount} app${disabledCount === 1 ? "" : "s"} disabled` : "enabled for all apps";
+        })(), () => go(() => openHookAOutfitSettingsModal(refresh))),
         _settingsRowButton("\u{1F4CD}", "Location providers (Hook D)", (() => {
             const disabledCount = Object.values((p.hookDDisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
             return disabledCount > 0 ? `${disabledCount} app${disabledCount === 1 ? "" : "s"} disabled` : "enabled for all apps";
@@ -17594,6 +17628,68 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
             await go(() => openSettingsApps(refresh));
         })
     ] }, () => openSettingsApps(refresh));
+}
+
+async function openHookAOutfitSettingsModal(refresh: () => void): Promise<void> {
+    let handle: any = null;
+    const reopen = async () => {
+        try { await handle?.close(); } catch {}
+        await openHookAOutfitSettingsModal(refresh);
+    };
+    const p = await getPrefs();
+    const disabledMap: Record<string, boolean> = { ...(p.hookADisabledApps || {}) };
+    const extApps = Array.from(_externalApps.values()).map(m => ({
+        id: m.appId,
+        label: `${m.emoji || "\u{1F9E9}"} ${m.label} (ext)`
+    }));
+    const allTargets = [
+        ...HOOK_D_BUILTIN_APPS,
+        ...extApps,
+        { id: "external", label: "Other external apps" }
+    ];
+    const rows: UIPart[] = [
+        api.v1.ui.part.text({
+            text: "Choose which apps can use clothing overrides from an external wardrobe/outfit app (Hook A). Turning an app off makes it ignore external outfit snapshots even while an outfit app is active.",
+            style: { fontSize: "0.78em", opacity: "0.75", margin: "0 0 8px", lineHeight: "1.4" }
+        }),
+        ...allTargets.map(item => api.v1.ui.part.checkboxInput({
+            label: item.label,
+            initialValue: disabledMap[item.id] !== true,
+            style: { background: "transparent", border: "none", margin: "2px 0" },
+            onChange: async (val) => {
+                await setHookAOutfitDisabledForApp(item.id, !val);
+            }
+        })),
+        api.v1.ui.part.row({
+            style: { gap: "6px", margin: "10px 0 0", width: "100%" },
+            content: [
+                api.v1.ui.part.button({
+                    text: "Enable all",
+                    style: { flex: "1", padding: "6px", fontSize: "0.82em" },
+                    callback: async () => {
+                        const fresh = await getPrefs();
+                        await savePrefs({ ...fresh, hookADisabledApps: {} });
+                        await reopen();
+                    }
+                }),
+                api.v1.ui.part.button({
+                    text: "Disable all",
+                    style: { flex: "1", padding: "6px", fontSize: "0.82em" },
+                    callback: async () => {
+                        const fresh = await getPrefs();
+                        const allOff: Record<string, boolean> = {};
+                        for (const t of allTargets) allOff[t.id] = true;
+                        await savePrefs({ ...fresh, hookADisabledApps: allOff });
+                        await reopen();
+                    }
+                })
+            ]
+        })
+    ];
+    handle = await navModalOpen(
+        { title: "\u{1F457} Clothing providers (Hook A)", size: "small", content: rows },
+        () => openHookAOutfitSettingsModal(refresh)
+    );
 }
 
 async function openHookDLocationSettingsModal(refresh: () => void): Promise<void> {
@@ -22378,7 +22474,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             const _c = state.contacts.find(x => x.lorebookId === _id);
             const _nm = String(_c?.displayName || "").trim();
             if (!_nm) continue;
-            const _w = await outfitFor(_id, _nm, _castW[_nm.toLowerCase()]);
+            const _w = await outfitFor(_id, _nm, _castW[_nm.toLowerCase()], "messenger");
             if (_w) _bits.push(`${_nm} is wearing ${_w}`);
         }
         if (_bits.length) _wearLine = `[ Today: ${_bits.join("; ")}. ]\n\n`;
@@ -23186,7 +23282,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         let _castWear = "";
         try {
             const _castAll = (await getCastEverywhere()) ? await getCameraCast() : {};
-            _castWear = await outfitFor(subject.lorebookId, subjectName, _castAll[subjectName.toLowerCase()]);
+            _castWear = await outfitFor(subject.lorebookId, subjectName, _castAll[subjectName.toLowerCase()], "messenger");
         } catch {}
         // What they are wearing going in: the last snapshot's clothes in this chat,
         // else a set outfit (Cast / daily), else nothing fixed (only a style).
@@ -46835,12 +46931,12 @@ async function ensureDailyOutfit(lorebookId: string, name: string, reroll = fals
 }
 // What a character wears in photos and chat context: a Cast Outfit if one is set,
 // else an active external outfit provider snapshot, else today's daily outfit.
-async function outfitFor(lorebookId: string | undefined, name: string, castE: CameraCastEntry | undefined): Promise<string> {
+async function outfitFor(lorebookId: string | undefined, name: string, castE: CameraCastEntry | undefined, appId: string = "core"): Promise<string> {
     if (castE && (castE.outfit || "").trim()) return (castE.outfit as string).trim();
     if (!lorebookId) return "";
     try {
         const resolved = await resolveEffectiveOutfit(lorebookId, {
-            appId: "core",
+            appId,
             allowIntimate: false,
             allowLiveQuery: false
         });
