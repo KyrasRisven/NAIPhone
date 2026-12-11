@@ -1,18 +1,18 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version 1.3, wire protocol `naiphone-ext/1.0`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.3`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.5`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
 ## Lifecycle
 
-1. NAIPhone broadcasts `host:ready` at start-up. An app that starts later broadcasts `host:discover` and gets the same answer.
+1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.5"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back.
 2. The app sends `app:register` with its manifest. The host answers `app:registered`. The icon now shows on the home screen.
 3. Tapping the icon sends `app:open` (reason `launch`, `rerender` or a deep link with `params`). The app answers with `app:render`.
 4. Taps and typing in the app's UI come back as `app:event`.
 5. Leaving the app sends `app:leave`. The status-bar gear sends `app:open-settings`, background ticks send `app:background-tick`, and other host commands send `app:command`.
 
-Every message carries `protocol: "naiphone-ext/1.0"`, `type`, `senderScriptId` and, when addressed, `targetScriptId`.
+Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`, `senderScriptId` and, when addressed, `targetScriptId`. Direct cross-app hook messages prefixed with `naiphone:` are also accepted by the host without requiring the `protocol` field.
 
 ## Manifest (`app:register`)
 
@@ -44,23 +44,99 @@ Every message carries `protocol: "naiphone-ext/1.0"`, `type`, `senderScriptId` a
 
 Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
 
+## Cross-App Hooks (`extHooksVersion: "1.5"`)
+
+NAIPhone exposes four additive cross-app hooks so external apps can share clothing state, world time, gallery images, and character locations with core apps and with each other. All hooks are optional; when no provider is registered, core apps behave identically to stock NAIPhone.
+
+### Discovery & Provider Registration
+
+- **Core → Broadcast:** `naiphone:core:ready` `{ coreScriptId, hostVersion, extHooksVersion: "1.5", capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"] }`
+- **Provider → Core:** `naiphone:provider:register` `{ scriptId?, providerId, capability: "outfit_provider" | "location_provider", priority?, apiVersion? }` (default `priority: 60`)
+- **Core → Provider:** `naiphone:provider:ack` `{ ok: true, coreScriptId, extHooksVersion, providerId, capability, priority }`
+
+---
+
+### Hook A: Effective Outfit Providers (`outfit_provider`)
+
+Lets external wardrobe/outfit apps override or patch what a character is wearing across Messenger, Camera, Scrollr, Lustron, Bloomr, and other external apps.
+
+- **Layered registry:** Snapshots are stored per `(characterId, providerId)` in memory and `api.v1.tempStorage` (`naiphone_outfit_snapshots`). Resolution sorts eligible layers by `priority` descending, then `updatedAt` descending.
+- **Modes & composition:** `"override"` replaces base clothing; `"patch"` merges onto lower layers and base clothing by slot (`top`, `bottom`, `full_body`, `footwear`, `accessory`) so a top-only or bottom-only patch preserves complementary garments. `"default"` with empty tags/prose clears that provider's layer.
+- **Tiers & gating:** `"everyday" | "dressy" | "cosplay" | "intimate"`. Intimate outfits require `allowIntimate: true`, adult content enabled, and a character age of 18+.
+- **Slot coverage validator:** Core validates top/bottom/full-body coverage (respecting intentionally undressed states) and can optionally fill missing slots via LLM (`ensureFullCoverage: true` or `ensureOutfitSlotCoverage`).
+- **Per-app opt-out:** Users can disable Hook A per app under **Settings › Apps › Clothing providers (Hook A)**.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:outfit:pushSnapshot` | Provider → Core | `{ providerId, characterId, mode, v5Tags, suppressTags?, proseSummary?, tier?, activeItemIds?, stickyAcrossApps?, updatedAt?, priority?, reason? }` |
+| `naiphone:outfit:clear` | Provider → Core | `{ characterId \| "__all__", providerId?, reason? }` |
+| `naiphone:outfit:query` | Core → Provider | `{ requestId, characterId, appId, allowIntimate, baseSheetOutfit }` (300ms timeout) |
+| `naiphone:outfit:result` | Provider → Core | `{ requestId, snapshot }` |
+| `naiphone:outfit:invalidated` | Core → Broadcast | `{ characterId, source, providerId, changedProviderId, reason, effectiveProviderId, effectiveMode, effectiveProse, effectiveV5Tags, appliedProviders, updatedAt }` |
+
+---
+
+### Hook B: World Clock Tick Bus (`clock_bus`)
+
+Broadcasts a canonical clock and weather snapshot whenever NAIPhone's virtual clock advances or is set manually, backed by a persisted monotonic `tickSeq` (`naiphone_clock_tick_seq`).
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:clock:getState` | App → Core | `{ requestId? }` — Core replies directly with a `naiphone:clock:tick` (`reason: "sync"`). |
+| `naiphone:clock:tick` | Core → Broadcast | `{ tickSeq, prevTimestamp, currTimestamp, deltaMinutes, reason ("manual_advance" \| "auto_activity" \| "weather_rollover" \| "sync"), timeOfDay, weather: { condition, temperature, isOutdoorHazardous }, clock: { enabled, hour, minute, formatted, enableDate, month, day }, requestId? }` |
+
+---
+
+### Hook C: External Gallery Bus & Scoped Purge (`gallery_bus`)
+
+Lets external apps register generated images into NAIPhone's Gallery index (`naiphone_ext_gallery_v1` in `storyStorage`) and stay in sync when images are deleted or purged.
+
+- `visibility: "gallery"` surfaces the image in the phone's Gallery app; `visibility: "hidden_thumbnail"` tracks it for purge sync without showing it in Gallery.
+- Whenever images are deleted or purged (from Gallery, orphan pruning, or `deleteImageRequests` / `unregisterGalleryEntries`), Core broadcasts `naiphone:gallery:purged` so external apps can clear stale image pointers.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:gallery:register` | App → Core | `{ requestId, imageId, sourceApp, characterId?, createdAt?, category?, caption?, promptMeta?, linkedEntityId?, visibility?: "gallery" \| "hidden_thumbnail" }` |
+| `naiphone:gallery:registerAck` | Core → App | `{ requestId, ok, galleryEntryId, error }` |
+| `naiphone:gallery:unregister` | App → Core | `{ requestId, imageIds, sourceApp?, deleteFromBridge?, includeSources?, excludeSources? }` |
+| `naiphone:gallery:unregisterAck` | Core → App | `{ requestId, ok, removedCount, purgedIds, error? }` |
+| `naiphone:gallery:purged` | Core → Broadcast | `{ purgedImageIds, scope ("single" \| "scoped_purge" \| "full_purge"), sourceApp }` |
+
+---
+
+### Hook D: Effective Location Providers (`location_provider`)
+
+Lets external map/location apps override or patch where a character (or the global `"*"` scene fallback) currently is across Messenger (chats & snapshots), Camera (when no Camera Set is active), Scrollr, Lustron, and `getRoleplayContextBundle`.
+
+- Cached in memory and `api.v1.tempStorage` (`naiphone_location_snapshots`).
+- Modes: `"default" | "override" | "patch"`. In `"override"` mode, conflicting location/lighting tags are stripped from base image captions before applying the provider's tags.
+- Per-app opt-out: Users can disable Hook D per app under **Settings › Apps › Location providers (Hook D)**.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:location:pushSnapshot` | Provider → Core | `{ providerId, characterId \| "*", mode, locationId?, locationName?, areaName?, v5Tags?, suppressTags?, proseSummary?, lightingTags?, indoorOutdoor?: "indoors" \| "outdoors" \| "", suggestedOutfitCategory?, stickyAcrossApps?, updatedAt? }` |
+| `naiphone:location:clear` | Provider → Core | `{ characterId \| "__all__", providerId? }` |
+| `naiphone:location:query` | Core → Provider | `{ requestId, characterId, appId, baseLocation }` (300ms timeout) |
+| `naiphone:location:result` | Provider → Core | `{ requestId, snapshot }` |
+| `naiphone:location:invalidated` | Core → Broadcast | `{ characterId, source ("provider" \| "base"), providerId, locationId, locationName, suggestedOutfitCategory, updatedAt }` |
+
 ## Host methods (`rpc:request`)
 
 | Method | Params | Returns |
 | --- | --- | --- |
-| `getHostInfo` | | host and API version, current screen, adult setting, persona, clock, theme |
+| `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, persona, clock, theme |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
 | `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars |
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |
 | `getLlmInstruction` / `getLlmInstructions` | `key`, `modelCode`, `vars` / `items` | the user's current text for a prompt |
-| `getRoleplayContextBundle` | `participantIds`, `speakerId`, `include…` flags, `storyMaxTokens` | lore, story, environment, hex and relationship context |
+| `getRoleplayContextBundle` | `participantIds`, `speakerId`, `appId`, `include…` flags (`includeLocations` default `true`), `storyMaxTokens` | lore, story, environment, hex, `locationByContactId`, and relationship context |
 | `isGenerationBusy` | | `busy` |
-| `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget and logging |
+| `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget, helpers, and logging |
 | `resolveImageGenMeta` | `targets` | photo metadata for the bridge |
-| `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, … | the stored photo request |
-| `deleteImageRequests` / `getImageRequestsMeta` | `ids` / `ids` or `category` | |
-| `getClock` / `advanceClock` | — / `minutes` | the phone's clock |
+| `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
+| `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |
+| `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages |
@@ -69,6 +145,13 @@ Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }
 | `getLorebookEntries` | `useCharacterSheets` | lorebook entries |
 | `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr) |
 | `triggerBackgroundActivity` | `probabilityFactor` | runs NAIPhone's background activity |
+| `registerOutfitProvider`, `pushOutfitSnapshot`, `clearOutfitSnapshot` | Hook A provider/snapshot fields | Hook A registration / snapshot / clear result |
+| `getEffectiveOutfit` / `resolveEffectiveOutfit` | `characterId`, `appId`, `allowIntimate`, `localOverride`, `ignoreProviders`, `allowLiveQuery`, `baseSheetOutfit`, `ensureFullCoverage` | resolved effective outfit + `slotCoverage` |
+| `getOutfitStack` | `characterId`, `appId`, `allowIntimate`, `ignoreProviders`, `allowLiveQuery`, `baseSheetOutfit` | `{ characterId, effective, layers }` |
+| `validateOutfitSlots` / `ensureOutfitSlotCoverage` | `tags` / `tags`, `characterId`, `characterName`, `loreText`, `sheetFields`, `styleHint`, `allowUndressed`, `maxTags`, `logSource` | slot coverage report / filled tags + coverage |
+| `registerLocationProvider`, `pushLocationSnapshot`, `clearLocationSnapshot` | Hook D provider/snapshot fields | Hook D registration / snapshot / clear result |
+| `getEffectiveLocation` / `resolveEffectiveLocation` | `characterId`, `appId`, `localOverride`, `ignoreProviders`, `allowLiveQuery`, `baseLocation` | resolved effective location |
+| `registerGalleryEntry` / `unregisterGalleryEntries` | Hook C gallery fields | `{ ok, galleryEntryId, error }` / `{ ok, removedCount, purgedIds }` |
 
 ## Notes
 
