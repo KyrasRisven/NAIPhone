@@ -2,9 +2,18 @@
 
 Newest first. The same notes show in the phone after an update.
 
-## Unreleased
+## 9.1.4
 
+From LazinessInPerson's pull request #6, cleaned up for merging (line endings, file location, one type fix; see below).
+
+- New: generation helpers. When NAIPhone's own output budget (2048 tokens per 4 minutes) runs out, text generation falls back to installed helper scripts (`apps/helper/NAIPhone-Helper.naiscript`), each with its own budget. Applies to plain and story generation and to external apps' requests. Each helper's panel has a Tap to refill button, because NovelAI only returns a script's used tokens after 4 minutes and after its panel is touched; the output-token info shows each helper's state. On by default; turn off with Use Generation Helpers in the script settings
+- New: Lustron comments on posts (fans, creator replies, contacts; add, edit, delete, regenerate; per-post settings) and clickable creator profiles, editable in Edit mode or with the Lustron Debug Panel option
+- New: the refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact
+- Fixed: leftover `</think>` tags in comments, rewrites and snapshot descriptions
+- Fixed: Camera Rewrite and Reshoot continue from the photo's own scene, not the newest photo's
+- Fixed: Bloomr and Lustron image requests carry the model and generation settings, so Bloomr overlay images use V5 when set
 - Repo: added the Story Painter userscript (`bridge/NAIPhone-story-painter.user.js`, v1.6.1). It was never in the repo or the release downloads, so anyone who installed from GitHub had Camera photos stuck on "Developing" and no phone sounds. README install steps now include it
+- Cleanup when merging: line endings converted from Windows (CRLF) to Unix (LF), the helper moved from `src/` to `apps/helper/`, and a cast added in the helper router so `tools/check.mjs` passes
 
 ## 9.1.3
 
