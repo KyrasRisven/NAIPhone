@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.16
+version: 1.0.17
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: WishBox (v1.0.16)
+// NAIPhone External App: WishBox (v1.0.17)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -39,7 +39,7 @@ type WishBoxSlot =
 
 type WishBoxTier = "everyday" | "dressy" | "cosplay" | "intimate";
 type WishBoxScreen = "wishlists" | "checkout" | "tracker" | "closet" | "outfits" | "options";
-type ShipmentStage = "ordered" | "shipped" | "out_for_delivery" | "delivered";
+type ShipmentStage = "ordered" | "shipped" | "out_for_delivery" | "awaiting_home" | "delivered";
 type ShippingSpeed = "standard" | "express" | "instant";
 type UnboxingOutcome = "equipped" | "saved" | "refused";
 type OutfitMode = "default" | "override" | "patch";
@@ -126,6 +126,7 @@ interface CharacterWardrobeState {
 
 interface WishBoxSettings {
     autoDeliverOnTick: boolean;
+    requireHomeForDelivery: boolean;
     weatherDelaysEnabled: boolean;
     defaultShippingSpeed: ShippingSpeed;
     defaultShippingMinutes: number;
@@ -147,6 +148,14 @@ interface ExternalOutfitOverrideInfo {
     mode: "override" | "patch";
     proseSummary: string;
     v5Tags: string;
+    updatedAt: number;
+}
+
+interface CharacterLocationStatus {
+    characterId: string;
+    known: boolean;
+    isHome: boolean;
+    locationLabel: string;
     updatedAt: number;
 }
 
@@ -403,6 +412,7 @@ const SHIPPING_SPEED_META: Record<ShippingSpeed, { label: string; multiplier: nu
 
 const DEFAULT_SETTINGS: WishBoxSettings = {
     autoDeliverOnTick: true,
+    requireHomeForDelivery: true,
     weatherDelaysEnabled: true,
     defaultShippingSpeed: "standard",
     defaultShippingMinutes: 180,
@@ -600,6 +610,7 @@ let _expandedPromptEditors: Record<string, boolean> = {};
 let _bridgeCardMetaCache: Record<string, BridgeImageCardMeta> = {};
 let _slotValidationCache: Record<string, OutfitSlotValidationResult> = {};
 let _externalOverrideByChar: Record<string, ExternalOutfitOverrideInfo> = {};
+let _characterLocationCache: Record<string, CharacterLocationStatus> = {};
 
 // Custom Gift Modal Draft State
 let _customDraft = {
@@ -940,7 +951,7 @@ function normalizeState(raw: any): WishBoxState {
                 etaMinutes: Math.max(0, Number(s.etaMinutes) || 0),
                 elapsedMinutes: Math.max(0, Number(s.elapsedMinutes) || 0),
                 weatherDelayed: s.weatherDelayed === true,
-                stage: (s.stage === "shipped" || s.stage === "out_for_delivery" || s.stage === "delivered") ? s.stage : "ordered",
+                stage: (s.stage === "shipped" || s.stage === "out_for_delivery" || s.stage === "awaiting_home" || s.stage === "delivered") ? s.stage : "ordered",
                 giftNote: String(s.giftNote || ""),
                 isAnonymous: s.isAnonymous === true,
                 senderName: String(s.senderName || "You"),
@@ -4234,6 +4245,13 @@ async function syncWishBoxStoryContext(state: WishBoxState): Promise<void> {
         lines.push(`A WishBox package containing ${s.itemSnapshot.name} (from ${who}) is waiting at ${charName}'s door to be opened.`);
     }
 
+    const awaitingHomeDeliveries = state.shipments.filter(s => s.stage === "awaiting_home" && !s.unboxed);
+    for (const s of awaitingHomeDeliveries.slice(0, 4)) {
+        const charName = getContactName(s.characterId);
+        const who = s.isAnonymous ? "an anonymous sender" : s.senderName;
+        lines.push(`A WishBox package containing ${s.itemSnapshot.name} (from ${who}) was dropped off at ${charName}'s home while they are out; they will not receive it until they get back home.`);
+    }
+
     const recentUnboxed = state.shipments
         .filter(s => s.unboxed && s.unboxedAt && nowMs() - s.unboxedAt < 1000 * 60 * 60 * 12)
         .slice(-3);
@@ -4251,6 +4269,176 @@ async function syncWishBoxStoryContext(state: WishBoxState): Promise<void> {
         priority: 45,
         body
     });
+}
+
+// =============================================================================
+// Hook D: Character Home Location Detection (Package Delivery Gating)
+// =============================================================================
+
+const HOME_LOCATION_POSITIVE_RE = /\b(?:at\s+home|back\s+home|own\s+home|their\s+home|her\s+home|his\s+home|home|residence|residential|apartment|flat|dorm(?:itory)?|house|mansion|castle|bedroom|living\s*room)\b/i;
+const HOME_LOCATION_NEGATIVE_RE = /\b(?:away\s+from\s+home|not\s+(?:at\s+)?home|left\s+home|outside\s+home)\b/i;
+
+function parseLocationStatusFromPayload(characterId: string, raw: any): CharacterLocationStatus {
+    const unknownFallback: CharacterLocationStatus = {
+        characterId,
+        known: false,
+        isHome: true,
+        locationLabel: "",
+        updatedAt: nowMs()
+    };
+    if (!raw || typeof raw !== "object") return unknownFallback;
+
+    const loc = (raw.effective && typeof raw.effective === "object")
+        ? raw.effective
+        : ((raw.location && typeof raw.location === "object") ? raw.location : raw);
+
+    const source = String(loc.source || raw.source || "").trim().toLowerCase();
+    const mode = String(loc.mode || "").trim().toLowerCase();
+    const locationId = String(loc.locationId || "").trim();
+    const locationLabel = String(
+        loc.locationName || loc.placeName || loc.venueName || loc.name || loc.label || loc.areaName || loc.proseSummary || loc.summary || ""
+    ).trim();
+    const typeStr = [
+        loc.locationType,
+        loc.venueType,
+        loc.placeType,
+        loc.category,
+        loc.locationCategory,
+        loc.kind
+    ].filter(Boolean).join(" ").trim().toLowerCase();
+    const suggested = String(loc.suggestedOutfitCategory || "").trim().toLowerCase();
+
+    if ((source === "none" || mode === "default" || loc.hasLocation === false) && !locationLabel && !locationId && !suggested && !typeStr) {
+        return unknownFallback;
+    }
+
+    if (typeof loc.isHome === "boolean") {
+        return { characterId, known: true, isHome: loc.isHome, locationLabel, updatedAt: nowMs() };
+    }
+    if (typeof loc.atHome === "boolean") {
+        return { characterId, known: true, isHome: loc.atHome, locationLabel, updatedAt: nowMs() };
+    }
+    if (typeof loc.isResidence === "boolean") {
+        return { characterId, known: true, isHome: loc.isResidence, locationLabel, updatedAt: nowMs() };
+    }
+    if (typeof loc.isHomeLocation === "boolean") {
+        return { characterId, known: true, isHome: loc.isHomeLocation, locationLabel, updatedAt: nowMs() };
+    }
+
+    if (typeStr && HOME_LOCATION_POSITIVE_RE.test(typeStr)) {
+        return { characterId, known: true, isHome: true, locationLabel, updatedAt: nowMs() };
+    }
+    if (suggested === "loungewear" || suggested === "sleepwear" || suggested === "home") {
+        return { characterId, known: true, isHome: true, locationLabel, updatedAt: nowMs() };
+    }
+
+    const combinedText = [locationLabel, loc.proseSummary, loc.summary].filter(Boolean).join(" ").trim();
+    if (combinedText && HOME_LOCATION_POSITIVE_RE.test(combinedText) && !HOME_LOCATION_NEGATIVE_RE.test(combinedText)) {
+        return { characterId, known: true, isHome: true, locationLabel, updatedAt: nowMs() };
+    }
+    if (locationId && /^(?:loc_)?home(?:$|[_-])/i.test(locationId)) {
+        return { characterId, known: true, isHome: true, locationLabel, updatedAt: nowMs() };
+    }
+
+    if (locationLabel || locationId || typeStr || suggested) {
+        return { characterId, known: true, isHome: false, locationLabel, updatedAt: nowMs() };
+    }
+
+    return unknownFallback;
+}
+
+async function fetchCharacterLocationStatus(characterId: string, forceRefresh = false): Promise<CharacterLocationStatus> {
+    const cached = _characterLocationCache[characterId];
+    if (!forceRefresh && cached && (nowMs() - cached.updatedAt) < 20000) {
+        return cached;
+    }
+    try {
+        const res = await callHostRpc("getEffectiveLocation", {
+            characterId,
+            appId: WISHBOX_APP_ID,
+            allowLiveQuery: false
+        }, 4500);
+        const parsed = parseLocationStatusFromPayload(characterId, res);
+        if (parsed.known) {
+            _characterLocationCache[characterId] = parsed;
+            return parsed;
+        }
+    } catch { }
+    return cached || {
+        characterId,
+        known: false,
+        isHome: true,
+        locationLabel: "",
+        updatedAt: nowMs()
+    };
+}
+
+async function canCharacterReceivePackageNow(
+    state: WishBoxState,
+    characterId: string,
+    forceRefresh = false
+): Promise<{ canReceive: boolean; locationLabel: string }> {
+    if (!state.settings.requireHomeForDelivery) {
+        return { canReceive: true, locationLabel: "" };
+    }
+    const loc = await fetchCharacterLocationStatus(characterId, forceRefresh);
+    return {
+        canReceive: !loc.known || loc.isHome,
+        locationLabel: loc.locationLabel
+    };
+}
+
+async function deliverAwaitingHomePackagesForCharacter(
+    state: WishBoxState,
+    characterId: string,
+    opts?: { forceRefresh?: boolean; silent?: boolean }
+): Promise<WishBoxShipment[]> {
+    const waiting = state.shipments.filter(
+        s => s.characterId === characterId && s.stage === "awaiting_home" && !s.unboxed
+    );
+    if (waiting.length === 0) return [];
+
+    const check = await canCharacterReceivePackageNow(state, characterId, opts?.forceRefresh === true);
+    if (!check.canReceive) return [];
+
+    for (const s of waiting) {
+        s.stage = "delivered";
+    }
+    await saveState(state);
+    await syncWishBoxStoryContext(state);
+
+    if (state.settings.notifyOnDelivery && opts?.silent !== true) {
+        const charName = getContactName(characterId);
+        for (const pkg of waiting) {
+            try {
+                await callHostRpc("notifyBanner", {
+                    contactId: pkg.characterId,
+                    label: `🎁 ${charName} got home and received "${pkg.itemSnapshot.name}"!`,
+                    playSound: true
+                }, 8000);
+            } catch { }
+        }
+    }
+
+    return waiting;
+}
+
+async function checkAllAwaitingHomePackages(
+    state: WishBoxState,
+    forceRefresh = false,
+    silent = false
+): Promise<WishBoxShipment[]> {
+    const charIds = Array.from(new Set(
+        state.shipments
+            .filter(s => s.stage === "awaiting_home" && !s.unboxed)
+            .map(s => s.characterId)
+    ));
+    const delivered: WishBoxShipment[] = [];
+    for (const cid of charIds) {
+        const got = await deliverAwaitingHomePackagesForCharacter(state, cid, { forceRefresh, silent });
+        if (got.length > 0) delivered.push(...got);
+    }
+    return delivered;
 }
 
 // =============================================================================
@@ -4276,14 +4464,37 @@ async function advanceShipmentsByMinutes(
     const weatherFactor = (state.settings.weatherDelaysEnabled && isHazardousWeather) ? 0.55 : 1.0;
     const effectiveDelta = deltaMinutes * weatherFactor;
     let changed = false;
+    const homeCheckCache: Record<string, { canReceive: boolean; locationLabel: string }> = {};
+
+    const checkHomeCached = async (cid: string) => {
+        if (!homeCheckCache[cid]) {
+            homeCheckCache[cid] = await canCharacterReceivePackageNow(state, cid, true);
+        }
+        return homeCheckCache[cid];
+    };
 
     for (const s of state.shipments) {
         if (s.stage === "delivered") continue;
+        if (s.stage === "awaiting_home") {
+            const check = await checkHomeCached(s.characterId);
+            if (check.canReceive) {
+                s.stage = "delivered";
+                newlyDelivered.push(s);
+                changed = true;
+            }
+            continue;
+        }
         s.elapsedMinutes = Math.min(s.etaMinutes, s.elapsedMinutes + effectiveDelta);
         if (weatherFactor < 1.0) {
             s.weatherDelayed = true;
         }
-        const nextStage = computeShipmentStage(s.elapsedMinutes, s.etaMinutes);
+        let nextStage = computeShipmentStage(s.elapsedMinutes, s.etaMinutes);
+        if (nextStage === "delivered") {
+            const check = await checkHomeCached(s.characterId);
+            if (!check.canReceive) {
+                nextStage = "awaiting_home";
+            }
+        }
         if (nextStage !== s.stage) {
             s.stage = nextStage;
             if (nextStage === "delivered") {
@@ -4752,6 +4963,12 @@ async function purchaseAndShipItem(
         ? 0
         : Math.max(10, Math.round(state.settings.defaultShippingMinutes * speedCfg.multiplier));
 
+    let initialStage: ShipmentStage = "ordered";
+    if (etaMinutes === 0) {
+        const homeCheck = await canCharacterReceivePackageNow(state, item.characterId, true);
+        initialStage = homeCheck.canReceive ? "delivered" : "awaiting_home";
+    }
+
     const shipment: WishBoxShipment = {
         id: makeId("wbpkg"),
         itemId: item.id,
@@ -4763,7 +4980,7 @@ async function purchaseAndShipItem(
         etaMinutes,
         elapsedMinutes: 0,
         weatherDelayed: false,
-        stage: etaMinutes === 0 ? "delivered" : "ordered",
+        stage: initialStage,
         giftNote: giftNote.trim(),
         isAnonymous,
         senderName: isAnonymous ? "Anonymous" : _currentPersonaName,
@@ -4797,6 +5014,11 @@ async function purchaseAndShipItem(
 async function unboxShipment(state: WishBoxState, shipmentId: string): Promise<{ ok: boolean; error?: string }> {
     const shipment = state.shipments.find(s => s.id === shipmentId);
     if (!shipment) return { ok: false, error: "Shipment not found." };
+    if (shipment.stage === "awaiting_home") {
+        const loc = _characterLocationCache[shipment.characterId];
+        const awayNote = (loc && loc.known && !loc.isHome && loc.locationLabel) ? ` (currently at ${loc.locationLabel})` : "";
+        return { ok: false, error: `${getContactName(shipment.characterId)} is not home yet${awayNote} — they won't receive the package until they get back home.` };
+    }
     if (shipment.stage !== "delivered") return { ok: false, error: "Package has not arrived yet." };
 
     const contact = getContactById(shipment.characterId);
@@ -5698,6 +5920,7 @@ function buildProgressBarText(stage: ShipmentStage): string {
     if (stage === "ordered") return "● Ordered ── ○ Shipped ── ○ Out ── ○ Delivered";
     if (stage === "shipped") return "● Ordered ━━ ● Shipped ── ○ Out ── ○ Delivered";
     if (stage === "out_for_delivery") return "● Ordered ━━ ● Shipped ━━ ● Out ── ○ Delivered";
+    if (stage === "awaiting_home") return "● Ordered ━━ ● Shipped ━━ ● Out ━━ ⏳ Waiting at Home";
     return "● Ordered ━━ ● Shipped ━━ ● Out ━━ ● Delivered";
 }
 
@@ -5738,6 +5961,11 @@ function buildTrackerScreen(state: WishBoxState): ExternalUiNode[] {
             const charName = getContactName(s.characterId);
             const remaining = Math.max(0, s.etaMinutes - s.elapsedMinutes);
             const isDelivered = s.stage === "delivered";
+            const isAwaitingHome = s.stage === "awaiting_home";
+            const locStatus = _characterLocationCache[s.characterId];
+            const awayLabel = (locStatus && locStatus.known && !locStatus.isHome && locStatus.locationLabel)
+                ? locStatus.locationLabel
+                : "";
 
             const children: ExternalUiNode[] = [
                 {
@@ -5747,8 +5975,8 @@ function buildTrackerScreen(state: WishBoxState): ExternalUiNode[] {
                         { kind: "text", text: `${SLOT_META[s.itemSnapshot.slot].emoji} ${s.itemSnapshot.name}`, style: { fontSize: "13px", fontWeight: "700", color: "#ffffff", flex: "1" } },
                         {
                             kind: "text",
-                            text: isDelivered ? "✅ Arrived!" : `ETA ${formatDurationMinutes(remaining)}`,
-                            style: { fontSize: "11px", fontWeight: "700", color: isDelivered ? "#6ee7b7" : "#93c5fd" }
+                            text: isDelivered ? "✅ Arrived!" : (isAwaitingHome ? "🏠 Waiting at Home" : `ETA ${formatDurationMinutes(remaining)}`),
+                            style: { fontSize: "11px", fontWeight: "700", color: isDelivered ? "#6ee7b7" : (isAwaitingHome ? "#fcd34d" : "#93c5fd") }
                         }
                     ]
                 },
@@ -5760,9 +5988,19 @@ function buildTrackerScreen(state: WishBoxState): ExternalUiNode[] {
                 {
                     kind: "text",
                     text: buildProgressBarText(s.stage),
-                    style: { fontSize: "10px", color: isDelivered ? "#6ee7b7" : "#f9a8d4", fontWeight: "600" }
+                    style: { fontSize: "10px", color: isDelivered ? "#6ee7b7" : (isAwaitingHome ? "#fcd34d" : "#f9a8d4"), fontWeight: "600" }
                 }
             ];
+
+            if (isAwaitingHome) {
+                children.push({
+                    kind: "text",
+                    text: awayLabel
+                        ? `📍 ${charName} is currently at ${awayLabel}. They will receive this package once they get back home.`
+                        : `📍 ${charName} is not home right now. They will receive this package once they get back home.`,
+                    style: { fontSize: "11px", color: "#fde68a" }
+                });
+            }
 
             if (s.giftNote) {
                 children.push({
@@ -5780,6 +6018,27 @@ function buildTrackerScreen(state: WishBoxState): ExternalUiNode[] {
                     payload: { shipmentId: s.id },
                     disabled: !!_busyMessage,
                     style: { ...UI_STYLES.primaryBtn, width: "100%" }
+                });
+            } else if (isAwaitingHome) {
+                children.push({
+                    kind: "row",
+                    style: { gap: "6px" },
+                    content: [
+                        {
+                            kind: "button",
+                            text: "🔄 Check if Home",
+                            actionId: "check_home_deliveries",
+                            payload: { characterId: s.characterId },
+                            style: { ...UI_STYLES.secondaryBtn, flex: "1" }
+                        },
+                        {
+                            kind: "button",
+                            text: "Cancel",
+                            actionId: "cancel_shipment",
+                            payload: { shipmentId: s.id },
+                            style: UI_STYLES.dangerBtn
+                        }
+                    ]
                 });
             } else {
                 children.push({
@@ -6768,6 +7027,14 @@ function buildOptionsScreen(state: WishBoxState): ExternalUiNode[] {
                 },
                 {
                     kind: "checkboxInput",
+                    fieldKey: "opt_requireHomeForDelivery",
+                    label: "Require character to be at home to receive packages (waits until they return home)",
+                    initialValue: s.requireHomeForDelivery,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "requireHomeForDelivery" }
+                },
+                {
+                    kind: "checkboxInput",
                     fieldKey: "opt_weatherDelaysEnabled",
                     label: "Slow shipments during hazardous weather",
                     initialValue: s.weatherDelaysEnabled,
@@ -7644,7 +7911,9 @@ async function handleUiEvent(data: any): Promise<void> {
         _activeScreen = "tracker";
         _statusToast = res.shipment?.stage === "delivered"
             ? `🎁 Delivered immediately! Tap Unbox to see ${getContactName(res.shipment.characterId)}'s reaction.`
-            : `🚚 Order placed! Tracking package to ${getContactName(res.shipment!.characterId)}.`;
+            : (res.shipment?.stage === "awaiting_home"
+                ? `🏠 Dropped off at ${getContactName(res.shipment.characterId)}'s home — they'll receive it once they get back home.`
+                : `🚚 Order placed! Tracking package to ${getContactName(res.shipment!.characterId)}.`);
         await renderCurrentScreen();
         return;
     }
@@ -7665,10 +7934,36 @@ async function handleUiEvent(data: any): Promise<void> {
         const s = state.shipments.find(x => x.id === sid);
         if (s && s.stage !== "delivered") {
             s.elapsedMinutes = s.etaMinutes;
-            s.stage = "delivered";
-            await saveState(state);
-            await syncWishBoxStoryContext(state);
-            _statusToast = `📦 "${s.itemSnapshot.name}" has arrived at ${getContactName(s.characterId)}'s door!`;
+            const check = await canCharacterReceivePackageNow(state, s.characterId, true);
+            if (check.canReceive) {
+                s.stage = "delivered";
+                await saveState(state);
+                await syncWishBoxStoryContext(state);
+                _statusToast = `📦 "${s.itemSnapshot.name}" has arrived at ${getContactName(s.characterId)}'s door!`;
+            } else {
+                s.stage = "awaiting_home";
+                await saveState(state);
+                await syncWishBoxStoryContext(state);
+                const where = check.locationLabel ? ` (${check.locationLabel})` : "";
+                _statusToast = `🏠 "${s.itemSnapshot.name}" is waiting at ${getContactName(s.characterId)}'s home — they're away${where} and will receive it when they return.`;
+            }
+        }
+        await renderCurrentScreen();
+        return;
+    }
+
+    if (actionId === "check_home_deliveries") {
+        const cid = String(payload.characterId || "");
+        if (cid) {
+            const delivered = await deliverAwaitingHomePackagesForCharacter(state, cid, { forceRefresh: true, silent: true });
+            const charName = getContactName(cid);
+            if (delivered.length > 0) {
+                _statusToast = `🎁 ${charName} is home! ${delivered.length} package(s) received and ready to unbox.`;
+            } else {
+                const loc = _characterLocationCache[cid];
+                const where = (loc && loc.known && !loc.isHome && loc.locationLabel) ? ` (${loc.locationLabel})` : "";
+                _statusToast = `📍 ${charName} is still away${where}. Waiting for them to get back home.`;
+            }
         }
         await renderCurrentScreen();
         return;
@@ -8373,6 +8668,9 @@ async function handleUiEvent(data: any): Promise<void> {
             if (key === "allowIntimateTier") {
                 await pushAllActiveOutfitSnapshots(state);
             }
+            if (key === "requireHomeForDelivery" && !state.settings.requireHomeForDelivery) {
+                await checkAllAwaitingHomePackages(state, false, true);
+            }
         }
         await renderCurrentScreen();
         return;
@@ -8518,8 +8816,9 @@ async function handleUiEvent(data: any): Promise<void> {
 
 async function handleBackgroundTick(): Promise<void> {
     const state = await loadState();
+    await checkAllAwaitingHomePackages(state, true);
     // Advance waiting shipments slightly if clock ticks haven't fired
-    const inTransit = state.shipments.filter(s => s.stage !== "delivered");
+    const inTransit = state.shipments.filter(s => s.stage !== "delivered" && s.stage !== "awaiting_home");
     if (inTransit.length > 0 && state.settings.autoDeliverOnTick) {
         await advanceShipmentsByMinutes(state, 20, _clockInfo.weather.isOutdoorHazardous);
         return;
@@ -8664,12 +8963,33 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         return;
     }
 
-    // Hook D: Location Invalidated (optional auto-match saved outfit by venue category with recent-outfit rotation)
+    // Hook D: Location Invalidated (home-delivery release + optional auto-match saved outfit by venue category)
     if (msgType === "naiphone:location:invalidated") {
         const cid = String(data.characterId || "").trim();
         const suggestedRaw = String(data.suggestedOutfitCategory || "").trim();
-        if (!cid || cid === "*" || !suggestedRaw) return;
+        if (!cid) return;
         const state = await loadState();
+
+        if (cid === "*") {
+            const delivered = await checkAllAwaitingHomePackages(state, true);
+            if (delivered.length > 0 && _isOpen && _activeScreen === "tracker") {
+                await renderCurrentScreen(false);
+            }
+            return;
+        }
+
+        const parsedLoc = parseLocationStatusFromPayload(cid, data);
+        if (parsedLoc.known) {
+            _characterLocationCache[cid] = parsedLoc;
+        }
+        const deliveredOnReturn = await deliverAwaitingHomePackagesForCharacter(state, cid, {
+            forceRefresh: !parsedLoc.known
+        });
+        if (deliveredOnReturn.length > 0 && _isOpen && _activeScreen === "tracker") {
+            await renderCurrentScreen(false);
+        }
+
+        if (!suggestedRaw) return;
         if (!state.settings.autoMatchLocationOutfits) return;
         if (_externalOverrideByChar[cid]) return;
         const cat = mapSuggestedLocationCategory(suggestedRaw);
@@ -8738,6 +9058,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (state.settings.autoParseLoreWishBoxData !== false && state.settings.ignoreLoreWishBoxData !== true) {
             await syncWishBoxDataFromLorebook(state, { onlyIfChanged: true, forceUpdate: false, quiet: true });
         }
+        await checkAllAwaitingHomePackages(state, true);
         await pushAllActiveOutfitSnapshots(state, "sync");
         await hydrateExternalOverridesFromCore(state);
         await syncWishBoxStoryContext(state);
