@@ -2,6 +2,14 @@
 
 Newest first. The same notes show in the phone after an update.
 
+## 9.1.3
+
+YOUR SETTINGS NOW SURVIVE UPDATES
+
+- New: NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) to its defaults whenever a new version is uploaded, and scripts can't change the panel. NAIPhone now remembers every panel value (`config_memory`, in script storage with a copy in the story). When a new version starts and a panel value has changed since the last version, the previous choice is used until that setting is changed in the panel. A toast lists the settings that were kept. All `api.v1.config.get` calls go through `getConfigValue`
+- This takes effect from 9.1.3 on, so panel settings need setting once more after installing it
+- New: phone settings (`user_preferences`) are copied into the story (`user_preferences_backup`) and restored from there if script storage is empty, for example after deleting and re-adding the script
+
 ## 9.1.2
 
 SAFETY FIX. Please update. Bridge 8.4.20 recommended
