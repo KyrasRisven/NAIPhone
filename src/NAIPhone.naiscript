@@ -147,8 +147,9 @@ const STORAGE_KEY_IMAGE = "image_requests";
 const STORAGE_KEY_CLICKR = "clickr_data";
 const STORAGE_KEY_CLOCK_TICK_SEQ = "naiphone_clock_tick_seq";
 const STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP = "naiphone_outfit_snapshots";
+const STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP = "naiphone_location_snapshots";
 const STORAGE_KEY_EXT_GALLERY = "naiphone_ext_gallery_v1";
-const EXT_HOOKS_VERSION = "1.3";
+const EXT_HOOKS_VERSION = "1.4";
 const SCRIPT_VERSION = "9.1.3";
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
@@ -6749,7 +6750,7 @@ async function purgeImageRequestIds(ids: string[], opts?: BridgeImagePurgeFilter
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// External Hook API (v1): Effective Outfit Providers, Clock Ticks, Gallery Bus
+// External Hook API (v1): Effective Outfit Providers, Clock Ticks, Gallery Bus, Location Providers
 // Strictly additive; existing apps continue working unmodified with no providers.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -6861,10 +6862,64 @@ type BridgePurgeQueuePayload = {
     excludeSources?: string[];
 };
 
+type ExtLocationMode = "default" | "override" | "patch";
+type ExtLocationIndoorOutdoor = "indoors" | "outdoors" | "";
+
+type ExtLocationProviderRecord = {
+    scriptId: string;
+    providerId: string;
+    capability: string;
+    priority: number;
+    apiVersion: number | string;
+    registeredAt: number;
+};
+
+type ExtLocationSnapshot = {
+    providerId: string;
+    characterId: string;
+    mode: ExtLocationMode;
+    locationId: string;
+    locationName: string;
+    areaName: string;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    lightingTags: string;
+    indoorOutdoor: ExtLocationIndoorOutdoor;
+    stickyAcrossApps: boolean;
+    updatedAt: number;
+};
+
+type ResolveEffectiveLocationOptions = {
+    appId?: string;
+    localOverride?: string | null;
+    ignoreProviders?: boolean;
+    allowLiveQuery?: boolean;
+    baseLocation?: string;
+};
+
+type ResolvedEffectiveLocation = {
+    source: "base" | "provider" | "local";
+    mode: ExtLocationMode;
+    locationId: string;
+    locationName: string;
+    areaName: string;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    lightingTags: string;
+    indoorOutdoor: ExtLocationIndoorOutdoor;
+    updatedAt: number;
+};
+
 const outfitProviders = new Map<string, ExtOutfitProviderRecord>();
 const pendingOutfitQueries = new Map<string, { resolve: (snap: ExtOutfitSnapshot | null) => void; timerId: any }>();
 const _outfitSnapshotCache = new Map<string, ExtOutfitSnapshot>();
 let _outfitSnapshotCacheHydrated = false;
+const locationProviders = new Map<string, ExtLocationProviderRecord>();
+const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any }>();
+const _locationSnapshotCache = new Map<string, ExtLocationSnapshot>();
+let _locationSnapshotCacheHydrated = false;
 let _bridgeImagePurgeGen = Date.now();
 let _pendingBridgeImagePurge: BridgePurgeQueuePayload | null = null;
 
@@ -7632,6 +7687,459 @@ function assembleLayeredCharacterTags(layers: LayeredCharacterTagsInput): {
     };
 }
 
+// ── Hook D: Effective Location Providers ───────────────────────────────────
+
+function _normalizeLocationMode(raw: any): ExtLocationMode {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "override" || s === "patch" || s === "default") return s;
+    return "override";
+}
+
+function _normalizeLocationIndoorOutdoor(raw: any): ExtLocationIndoorOutdoor {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "indoors" || s === "indoor") return "indoors";
+    if (s === "outdoors" || s === "outdoor") return "outdoors";
+    return "";
+}
+
+function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
+    if (!raw || typeof raw !== "object") return null;
+    const characterId = typeof raw.characterId === "string" ? raw.characterId.trim() : "";
+    if (!characterId) return null;
+    const providerId = typeof raw.providerId === "string" && raw.providerId.trim()
+        ? raw.providerId.trim()
+        : "external";
+    const locationId = typeof raw.locationId === "string" ? raw.locationId.trim() : "";
+    const locationName = typeof raw.locationName === "string" ? raw.locationName.trim() : "";
+    const areaName = typeof raw.areaName === "string" ? raw.areaName.trim() : "";
+    const v5Tags = typeof raw.v5Tags === "string" ? raw.v5Tags.trim() : "";
+    const suppressTags = typeof raw.suppressTags === "string" ? raw.suppressTags.trim() : "";
+    const proseSummary = typeof raw.proseSummary === "string" ? raw.proseSummary.trim() : "";
+    const lightingTags = typeof raw.lightingTags === "string" ? raw.lightingTags.trim() : "";
+    return {
+        providerId,
+        characterId,
+        mode: _normalizeLocationMode(raw.mode),
+        locationId,
+        locationName,
+        areaName,
+        v5Tags,
+        suppressTags,
+        proseSummary,
+        lightingTags,
+        indoorOutdoor: _normalizeLocationIndoorOutdoor(raw.indoorOutdoor),
+        stickyAcrossApps: raw.stickyAcrossApps !== false,
+        updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+    };
+}
+
+async function _hydrateLocationSnapshotCache(): Promise<void> {
+    if (_locationSnapshotCacheHydrated) return;
+    _locationSnapshotCacheHydrated = true;
+    try {
+        const raw = await tryTempStorageGet(STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP);
+        const parsed = _tryParseObjectLikeStorageValue(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const key of Object.keys(parsed)) {
+                const snap = _normalizeLocationSnapshot((parsed as any)[key]);
+                if (snap) _locationSnapshotCache.set(snap.characterId, snap);
+            }
+        }
+    } catch { }
+}
+
+async function _persistLocationSnapshotCache(): Promise<void> {
+    try {
+        const record: Record<string, ExtLocationSnapshot> = {};
+        for (const [cid, snap] of _locationSnapshotCache.entries()) {
+            record[cid] = snap;
+        }
+        await tryTempStorageSet(STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP, record);
+    } catch { }
+}
+
+/**
+ * Registers or refreshes an external location provider using sender script ID.
+ * Replies via api.v1.messaging.send(fromScriptId, { type: "naiphone:provider:ack", ... }).
+ */
+async function registerLocationProvider(fromScriptId: string, payload: any): Promise<ExtLocationProviderRecord | null> {
+    try {
+        const scriptId = String((payload && payload.scriptId) || fromScriptId || "").trim();
+        const providerId = String((payload && payload.providerId) || scriptId || "").trim();
+        const capability = "location_provider";
+        if (!scriptId || !providerId) return null;
+        const priorityRaw = Number(payload && payload.priority);
+        const priority = isFinite(priorityRaw) ? priorityRaw : 60;
+        const apiVersionRaw = Number(payload && payload.apiVersion);
+        const apiVersion = isFinite(apiVersionRaw) ? apiVersionRaw : EXT_HOOKS_VERSION;
+        const record: ExtLocationProviderRecord = {
+            scriptId,
+            providerId,
+            capability,
+            priority,
+            apiVersion,
+            registeredAt: Date.now()
+        };
+        locationProviders.set(providerId, record);
+        await _sendDirectHookMessage(scriptId, {
+            type: "naiphone:provider:ack",
+            ok: true,
+            coreScriptId: getNaiphoneHostScriptId(),
+            extHooksVersion: EXT_HOOKS_VERSION,
+            providerId,
+            capability,
+            priority
+        });
+        return record;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] registerLocationProvider failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+/**
+ * Validates and caches a location snapshot pushed by a registered provider.
+ * Writes to memory + api.v1.tempStorage, then broadcasts "naiphone:location:invalidated".
+ */
+async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promise<ExtLocationSnapshot | null> {
+    try {
+        await _hydrateLocationSnapshotCache();
+        const snap = _normalizeLocationSnapshot(payload);
+        if (!snap) return null;
+        if (fromScriptId && !locationProviders.has(snap.providerId)) {
+            locationProviders.set(snap.providerId, {
+                scriptId: fromScriptId,
+                providerId: snap.providerId,
+                capability: "location_provider",
+                priority: 60,
+                apiVersion: EXT_HOOKS_VERSION,
+                registeredAt: Date.now()
+            });
+        }
+        const hasContent = !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
+        if (snap.mode === "default" && !hasContent) {
+            _locationSnapshotCache.delete(snap.characterId);
+        } else {
+            _locationSnapshotCache.set(snap.characterId, snap);
+        }
+        await _persistLocationSnapshotCache();
+        await _broadcastHookMessage({
+            type: "naiphone:location:invalidated",
+            characterId: snap.characterId,
+            source: "provider",
+            providerId: snap.providerId,
+            locationId: snap.locationId,
+            locationName: snap.locationName,
+            updatedAt: snap.updatedAt
+        });
+        return snap;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] upsertLocationSnapshot failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+/**
+ * Clears one character's (or all) cached location overrides and broadcasts invalidation.
+ */
+async function clearLocationSnapshot(fromScriptId: string, payload?: any): Promise<{ ok: boolean; clearedIds: string[] }> {
+    try {
+        await _hydrateLocationSnapshotCache();
+        const cid = typeof (payload && payload.characterId) === "string" ? payload.characterId.trim() : "";
+        const providerId = typeof (payload && payload.providerId) === "string" && payload.providerId.trim()
+            ? payload.providerId.trim()
+            : (fromScriptId || "external");
+        const clearedIds: string[] = [];
+        if (cid && cid !== "__all__") {
+            if (_locationSnapshotCache.delete(cid)) clearedIds.push(cid);
+        } else {
+            for (const [k, snap] of Array.from(_locationSnapshotCache.entries())) {
+                if (!payload || !payload.providerId || snap.providerId === providerId) {
+                    _locationSnapshotCache.delete(k);
+                    clearedIds.push(k);
+                }
+            }
+        }
+        await _persistLocationSnapshotCache();
+        const now = Date.now();
+        if (clearedIds.length > 0) {
+            for (const id of clearedIds) {
+                await _broadcastHookMessage({
+                    type: "naiphone:location:invalidated",
+                    characterId: id,
+                    source: "base",
+                    providerId,
+                    locationId: "",
+                    locationName: "",
+                    updatedAt: now
+                });
+            }
+        }
+        return { ok: true, clearedIds };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] clearLocationSnapshot failed: ${formatExtHostError(e)}`);
+        return { ok: false, clearedIds: [] };
+    }
+}
+
+function handleLocationQueryResult(fromScriptId: string, payload: any): void {
+    try {
+        const requestId = String((payload && payload.requestId) || "").trim();
+        if (!requestId) return;
+        const pending = pendingLocationQueries.get(requestId);
+        if (!pending) return;
+        pendingLocationQueries.delete(requestId);
+        try {
+            api.v1.timers.clearTimeout(pending.timerId);
+        } catch { }
+        const snap = _normalizeLocationSnapshot(payload && payload.snapshot ? payload.snapshot : payload);
+        if (snap && fromScriptId) {
+            _locationSnapshotCache.set(snap.characterId, snap);
+            void _persistLocationSnapshotCache();
+        }
+        pending.resolve(snap);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] handleLocationQueryResult failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function _queryLiveLocationProvider(
+    characterId: string,
+    appId: string,
+    baseLocation: string
+): Promise<ExtLocationSnapshot | null> {
+    const providers = Array.from(locationProviders.values())
+        .filter(p => p.capability === "location_provider" && !!p.scriptId)
+        .sort((a, b) => b.priority - a.priority);
+    if (providers.length === 0) return null;
+    const provider = providers[0];
+    const requestId = `loc_q_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
+    return await new Promise<ExtLocationSnapshot | null>((resolve) => {
+        let settled = false;
+        const finish = (snap: ExtLocationSnapshot | null) => {
+            if (settled) return;
+            settled = true;
+            const entry = pendingLocationQueries.get(requestId);
+            if (entry) {
+                pendingLocationQueries.delete(requestId);
+                try { api.v1.timers.clearTimeout(entry.timerId); } catch { }
+            }
+            resolve(snap);
+        };
+        const timerId = api.v1.timers.setTimeout(() => {
+            finish(null);
+        }, 300);
+        pendingLocationQueries.set(requestId, { resolve: finish, timerId });
+        void (async () => {
+            try {
+                await _sendDirectHookMessage(provider.scriptId, {
+                    type: "naiphone:location:query",
+                    requestId,
+                    characterId,
+                    appId,
+                    baseLocation
+                });
+            } catch {
+                finish(null);
+            }
+        })();
+    });
+}
+
+/**
+ * Resolves the active location for a character (or global "*" scene fallback)
+ * with cache-first lookup and optional 300ms live query fallback.
+ * Returns source: "base" whenever no location provider or active override exists.
+ */
+async function resolveEffectiveLocation(
+    characterId: string,
+    opts?: ResolveEffectiveLocationOptions
+): Promise<ResolvedEffectiveLocation> {
+    const cid = String(characterId || "").trim();
+    const appId = opts && typeof opts.appId === "string" && opts.appId.trim() ? opts.appId.trim() : "core";
+    const localOverride = opts && typeof opts.localOverride === "string" ? opts.localOverride.trim() : "";
+    const ignoreProviders = !!(opts && opts.ignoreProviders === true);
+    const allowLiveQuery = !!(opts && opts.allowLiveQuery === true);
+    const baseLocation = opts && typeof opts.baseLocation === "string" ? opts.baseLocation.trim() : "";
+
+    const baseResult: ResolvedEffectiveLocation = {
+        source: "base",
+        mode: "default",
+        locationId: "",
+        locationName: "",
+        areaName: "",
+        v5Tags: baseLocation,
+        suppressTags: "",
+        proseSummary: baseLocation,
+        lightingTags: "",
+        indoorOutdoor: "",
+        updatedAt: 0
+    };
+
+    if (localOverride) {
+        return {
+            source: "local",
+            mode: "override",
+            locationId: "",
+            locationName: localOverride,
+            areaName: "",
+            v5Tags: localOverride,
+            suppressTags: "",
+            proseSummary: localOverride,
+            lightingTags: "",
+            indoorOutdoor: "",
+            updatedAt: Date.now()
+        };
+    }
+
+    if (!cid || ignoreProviders) return baseResult;
+
+    try {
+        await _hydrateLocationSnapshotCache();
+        let snap: ExtLocationSnapshot | null = _locationSnapshotCache.get(cid) || null;
+        if (!snap && cid !== "*") {
+            snap = _locationSnapshotCache.get("*") || null;
+        }
+        if (!snap && allowLiveQuery && locationProviders.size > 0) {
+            snap = await _queryLiveLocationProvider(cid, appId, baseLocation);
+        }
+        if (!snap || snap.mode === "default") return baseResult;
+        const hasContent = !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
+        if (!hasContent) return baseResult;
+
+        if (!snap.stickyAcrossApps && appId !== "core" && appId !== snap.providerId) {
+            return baseResult;
+        }
+
+        const labelFallback = [snap.locationName, snap.areaName].filter(Boolean).join(" — ");
+        return {
+            source: "provider",
+            mode: snap.mode,
+            locationId: snap.locationId,
+            locationName: snap.locationName,
+            areaName: snap.areaName,
+            v5Tags: snap.v5Tags,
+            suppressTags: snap.suppressTags,
+            proseSummary: snap.proseSummary || labelFallback || snap.v5Tags,
+            lightingTags: snap.lightingTags,
+            indoorOutdoor: snap.indoorOutdoor,
+            updatedAt: snap.updatedAt
+        };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] resolveEffectiveLocation failed: ${formatExtHostError(e)}`);
+        return baseResult;
+    }
+}
+
+function formatLocationContextSummary(loc: ResolvedEffectiveLocation | null | undefined): string {
+    if (!loc || loc.source === "base") return "";
+    const parts: string[] = [];
+    const header = [loc.locationName, loc.areaName ? `(${loc.areaName})` : ""].filter(Boolean).join(" ").trim();
+    if (header) parts.push(header);
+    const prose = (loc.proseSummary || "").trim();
+    if (prose && prose.toLowerCase() !== header.toLowerCase() && prose.toLowerCase() !== (loc.locationName || "").toLowerCase()) {
+        parts.push(prose);
+    }
+    if (parts.length === 0 && loc.v5Tags) parts.push(loc.v5Tags.trim());
+    return parts.join(" — ").trim();
+}
+
+function buildLocationV5TagList(loc: ResolvedEffectiveLocation | null | undefined): string[] {
+    if (!loc || loc.source === "base") return [];
+    const rawPieces = [loc.v5Tags, loc.indoorOutdoor, loc.lightingTags].filter(Boolean).join(", ");
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const piece of rawPieces.split(",")) {
+        const clean = piece.trim();
+        if (!clean) continue;
+        const k = clean.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(clean);
+    }
+    return out;
+}
+
+const LOCATION_CONFLICT_TAG_RE = /\b(?:indoors?|outdoors?|interior|exterior|bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|moonlight|sunlight|starry\s+sky|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny|dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+
+/**
+ * Applies a resolved Hook D provider location to a V5 base scene caption and negative prompt.
+ * Never mutates anything unless loc.source === "provider".
+ */
+function applyLocationToBaseCaption(
+    baseCaption: string,
+    negative: string,
+    loc: ResolvedEffectiveLocation | null | undefined
+): { prompt: string; negative: string } {
+    if (!loc || loc.source !== "provider") return { prompt: baseCaption, negative };
+    const wantTags = buildLocationV5TagList(loc);
+    if (!wantTags.length && !loc.suppressTags) return { prompt: baseCaption, negative };
+
+    let nextPrompt = baseCaption;
+    let nextNeg = negative || "";
+
+    if (wantTags.length) {
+        const parts = baseCaption.split(",").map(x => x.trim()).filter(Boolean);
+        let kept = parts;
+        if (loc.mode === "override") {
+            kept = parts.filter((tag, idx) => {
+                // Keep rating/quality/style prefix tags, weighted tags, people counts, and framing tags.
+                if (idx < 2 && /^(?:NSFW|[\d.]+::|rating:|masterpiece|best quality|very aesthetic|absurdres)/i.test(tag)) {
+                    return true;
+                }
+                if (/^(?:solo|pov|\d+\s*(?:girls?|boys?|others?)|multiple\s+(?:girls|boys))$/i.test(tag)) {
+                    return true;
+                }
+                return !LOCATION_CONFLICT_TAG_RE.test(tag);
+            });
+        }
+        const haveLower = new Set(kept.map(x => x.toLowerCase()));
+        for (const t of wantTags) {
+            if (!haveLower.has(t.toLowerCase())) {
+                kept.push(t);
+                haveLower.add(t.toLowerCase());
+            }
+        }
+        nextPrompt = kept.join(", ");
+    }
+
+    if (loc.suppressTags) {
+        const supParts = loc.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+        const negCur = nextNeg.split(",").map(x => x.trim()).filter(Boolean);
+        const posSup: string[] = [];
+        for (const st of supParts) {
+            if (/^-\d+(?:\.\d+)?::/.test(st)) {
+                if (nextPrompt.toLowerCase().indexOf(st.toLowerCase()) === -1) posSup.push(st);
+            } else if (!negCur.some(n => n.toLowerCase() === st.toLowerCase())) {
+                negCur.push(st);
+            }
+        }
+        if (posSup.length) {
+            nextPrompt = `${nextPrompt.replace(/[\s,]+$/, "")}, ${posSup.join(", ")}`;
+        }
+        nextNeg = negCur.join(", ");
+    }
+
+    return { prompt: nextPrompt, negative: nextNeg };
+}
+
+function cameraProviderLocationInstruction(loc: ResolvedEffectiveLocation | null | undefined): string {
+    if (!loc || loc.source !== "provider") return "";
+    const desc = formatLocationContextSummary(loc);
+    const tags = buildLocationV5TagList(loc);
+    if (!desc && !tags.length) return "";
+    const parts = ["\n\nSETTING. An active location override places this scene here, and the shot must be composed for it."];
+    if (desc) {
+        parts.push(`The place: ${desc}`);
+        parts.push("Write the \u2997\u2998 block so it describes THIS place \u2014 pick the tags that render it, and add whatever detail the description implies that the story has not already given you.");
+    }
+    if (tags.length) {
+        parts.push(`Always include these: ${tags.join(", ")}. Put them in the \u2997\u2998 block.`);
+    }
+    parts.push("Do not contradict the setting with a different location, time of day or light.");
+    return parts.join(" ");
+}
+
 // ── Hook B: World Clock Tick Bus ────────────────────────────────────────────
 
 function computeWorldTimestampMinutes(
@@ -8359,7 +8867,8 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
         type: "naiphone:core:ready",
         coreScriptId: getNaiphoneHostScriptId(),
         hostVersion: SCRIPT_VERSION,
-        extHooksVersion: EXT_HOOKS_VERSION
+        extHooksVersion: EXT_HOOKS_VERSION,
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]
     };
     if (target) {
         await sendToExternalScript(target, readyPayload);
@@ -8389,6 +8898,7 @@ async function buildExternalHostSnapshot(): Promise<Record<string, any>> {
         hostVersion: SCRIPT_VERSION,
         apiVersion: NAIPHONE_EXT_API_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"],
         currentScreen: _currentScreen,
         adultContentEnabled: adult,
         storyInjectionAuto: prefs.autoStoryInjection !== false,
@@ -9037,6 +9547,20 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     };
                 }
             }
+            const locationByContactId: Record<string, ResolvedEffectiveLocation> = {};
+            if (params.includeLocations !== false) {
+                for (const pid of participantIds) {
+                    if (!pid || pid === SYSTEM_ID)
+                        continue;
+                    const resolvedLoc = await resolveEffectiveLocation(pid, {
+                        appId: typeof params.appId === "string" && params.appId.trim() ? params.appId.trim() : "external",
+                        allowLiveQuery: false
+                    });
+                    if (resolvedLoc.source === "provider") {
+                        locationByContactId[pid] = resolvedLoc;
+                    }
+                }
+            }
             await reply(true, {
                 currentPersonaId: state.currentPersonaId,
                 appendLlmParamsToContext: APPEND_LLM_PARAMS_TO_CONTEXT,
@@ -9048,6 +9572,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 bloomrBlocks,
                 relationshipLines,
                 hexByContactId,
+                locationByContactId,
                 contactsById
             });
             return;
@@ -9546,6 +10071,33 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             await reply(!!snap, snap || undefined, snap ? undefined : "Invalid outfit snapshot");
             return;
         }
+        if (method === "getEffectiveLocation" || method === "resolveEffectiveLocation") {
+            const characterId = String(params.characterId || "*").trim();
+            const resolved = await resolveEffectiveLocation(characterId, {
+                appId: typeof params.appId === "string" ? params.appId : "external",
+                localOverride: typeof params.localOverride === "string" ? params.localOverride : null,
+                ignoreProviders: params.ignoreProviders === true,
+                allowLiveQuery: params.allowLiveQuery === true,
+                baseLocation: typeof params.baseLocation === "string" ? params.baseLocation : ""
+            });
+            await reply(true, resolved);
+            return;
+        }
+        if (method === "registerLocationProvider") {
+            const rec = await registerLocationProvider(fromScriptId, params);
+            await reply(!!rec, rec || undefined, rec ? undefined : "Invalid location provider registration");
+            return;
+        }
+        if (method === "pushLocationSnapshot") {
+            const snap = await upsertLocationSnapshot(fromScriptId, params);
+            await reply(!!snap, snap || undefined, snap ? undefined : "Invalid location snapshot");
+            return;
+        }
+        if (method === "clearLocationSnapshot") {
+            const res = await clearLocationSnapshot(fromScriptId, params);
+            await reply(res.ok, res);
+            return;
+        }
         if (method === "getClockState") {
             const clockState = await handleClockGetState("", params);
             await reply(!!clockState, clockState || undefined, clockState ? undefined : "Failed to read clock state");
@@ -9599,7 +10151,12 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
     if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId)
         return;
     if (t === "naiphone:provider:register") {
-        await registerOutfitProvider(fromId, data);
+        const cap = String(data.capability || "").trim().toLowerCase();
+        if (cap === "location_provider" || cap === "location") {
+            await registerLocationProvider(fromId, data);
+        } else {
+            await registerOutfitProvider(fromId, data);
+        }
         return;
     }
     if (t === "naiphone:outfit:pushSnapshot") {
@@ -9608,6 +10165,18 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
     }
     if (t === "naiphone:outfit:result") {
         handleOutfitQueryResult(fromId, data);
+        return;
+    }
+    if (t === "naiphone:location:pushSnapshot") {
+        await upsertLocationSnapshot(fromId, data);
+        return;
+    }
+    if (t === "naiphone:location:clear") {
+        await clearLocationSnapshot(fromId, data);
+        return;
+    }
+    if (t === "naiphone:location:result") {
+        handleLocationQueryResult(fromId, data);
         return;
     }
     if (t === "naiphone:clock:getState") {
@@ -10823,6 +11392,25 @@ async function upsertImgRequest(
         try { await resolveImageModel(null, undefined, true); }
         catch (e) { /* budget accounting must never block a generation */ }
     }
+
+    // Hook D: External location provider override/patch for base scene caption.
+    // Respects active CameraSet (which outranks providers) and leaves baseCaption
+    // completely untouched when no location provider snapshot is active.
+    try {
+        const _skipProviderLocForCamSet = msgId.startsWith("cam_") && !!(await getActiveCameraSet());
+        if (!_skipProviderLocForCamSet) {
+            const _locCharId = _ccIds.find(Boolean) || senderContact?.lorebookId || "*";
+            const _resolvedLoc = await resolveEffectiveLocation(_locCharId, {
+                appId: reqCategory,
+                allowLiveQuery: false
+            });
+            if (_resolvedLoc.source === "provider") {
+                const _locApplied = applyLocationToBaseCaption(baseCaption, _globalNegative, _resolvedLoc);
+                baseCaption = _locApplied.prompt;
+                _globalNegative = _locApplied.negative;
+            }
+        }
+    } catch {}
 
     // 8.62: props — fixed tags for objects the model draws inconsistently.
     const _props = Array.isArray(prefs.imageProps) ? prefs.imageProps : [];
@@ -21443,6 +22031,43 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const localCtx = getContactLocalContext(contact);
     const strengthenLocalCtx = getContactStrengthenLocalContext(contact);
     const localCtxBlock = (!strengthenLocalCtx && localCtx) ? `\n${formatLocalContextBlock(localCtx)}` : "";
+    let providerLocationBlock = "";
+    if (!localCtx) {
+        try {
+            let _sceneCardHasPlace = false;
+            if (!contact.isGroup && contact.allowRoleplay === true) {
+                const _scLoc = await getSceneCard(threadId);
+                _sceneCardHasPlace = !!(_scLoc && (_scLoc.place || "").trim());
+            }
+            if (!_sceneCardHasPlace) {
+                if (contact.isGroup) {
+                    const _grpLocParts: string[] = [];
+                    for (const _mid of (contact.memberIds || []).slice(0, 6)) {
+                        const _rl = await resolveEffectiveLocation(_mid, { appId: "messenger", allowLiveQuery: false });
+                        if (_rl.source === "provider") {
+                            const _sum = formatLocationContextSummary(_rl);
+                            if (_sum) {
+                                const _mName = await resolveDisplayName(_mid);
+                                _grpLocParts.push(`${_mName}: ${_sum}`);
+                            }
+                        }
+                    }
+                    if (_grpLocParts.length > 0) {
+                        providerLocationBlock = `[ Current locations: ${_grpLocParts.join("; ")} ]`;
+                    }
+                } else {
+                    const _rl = await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false });
+                    if (_rl.source === "provider") {
+                        const _sum = formatLocationContextSummary(_rl);
+                        if (_sum) {
+                            const _cName = String(contact.displayName || "They");
+                            providerLocationBlock = `[ Current location of ${_cName}: ${_sum} ]`;
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
     const chatLanguage = (contact.replyLanguage || "").trim();
     const languageInstruction = chatLanguage ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${chatLanguage}.\n` : "";
     const messengerLanguage = (genPrefs.messengerLanguage || "").trim();
@@ -21456,6 +22081,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         imageGenInstruction,
         messengerLanguageBlock.trim(),
         localCtxBlock.trim(),
+        providerLocationBlock.trim(),
         chatModeInstruction.trim(),
         cotBlock.trim(),
         reinforcement.trim()
@@ -22424,6 +23050,30 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
                 place: [_sceneNow.place.trim(), _sceneNow.also.trim()].filter(Boolean).join(", ") || _memo?.place || "",
                 clothes: _cw || _memo?.clothes || "" };
         }
+        let _providerSnapPlace = "";
+        if (!(_cardApplies && _sceneNow.place.trim()) && subject.lorebookId) {
+            try {
+                const _rlSnap = await resolveEffectiveLocation(subject.lorebookId, {
+                    appId: "messenger",
+                    allowLiveQuery: false
+                });
+                if (_rlSnap.source === "provider") {
+                    const _sum = formatLocationContextSummary(_rlSnap);
+                    const _tags = buildLocationV5TagList(_rlSnap).join(", ");
+                    _providerSnapPlace = _tags && _sum && _sum.toLowerCase() !== _tags.toLowerCase()
+                        ? `${_sum} (${_tags})`
+                        : (_tags || _sum);
+                    if (_providerSnapPlace) {
+                        _memo = {
+                            ts: _atTs,
+                            who: subjectName,
+                            place: _tags || _sum,
+                            clothes: _memo?.clothes || ""
+                        };
+                    }
+                }
+            } catch {}
+        }
         const _sheet = subject.lorebookId ? await getCharacterSheet(subject.lorebookId) : null;
         const _f = (_sheet?.fields || {}) as Record<string, string>;
         let _castWear = "";
@@ -22439,7 +23089,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         const _when = String(_atMsg?.displayTime || "").trim();
         const _facts = [
             _when ? `Time of the moment: ${_when}.` : "",
-            _memo?.place ? (_cardApplies ? `They are at: ${_memo.place}. Write PLACE as image tags for that place, or SAME.` : `The last snapshot in this chat was taken at: ${_memo.place}. They are still there unless the story says they moved.`) : "",
+            _memo?.place ? ((_cardApplies || !!_providerSnapPlace) ? `They are at: ${_providerSnapPlace || _memo.place}. Write PLACE as image tags for that place, or SAME.` : `The last snapshot in this chat was taken at: ${_memo.place}. They are still there unless the story says they moved.`) : "",
             _baseClothes ? `${subjectName} is wearing: ${_baseClothes}. This stays the same unless the story says something came off, was changed or got ruined.`
                 : _style ? `${subjectName} has no fixed outfit yet. Their usual style: ${_style}. Pick one outfit in that style (with colours) unless the story says what they wear.` : "",
             _looks ? `${subjectName}'s looks: ${_looks}.` : "",
@@ -37336,12 +37986,20 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
             ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${chatLanguage}.`
             : "";
         const timeContext = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
+        let scrollrLocationBlock = "";
+        try {
+            const _rlScr = await resolveEffectiveLocation(postAuthorId, { appId: "scrollr", allowLiveQuery: false });
+            if (_rlScr.source === "provider") {
+                const _sum = formatLocationContextSummary(_rlScr);
+                if (_sum) scrollrLocationBlock = `\n[ Current location of ${authorName}: ${_sum} ]`;
+            }
+        } catch {}
         const scrollrLanguage = (prefs.scrollrLanguage || "").trim();
         const scrollrLanguageBlock = scrollrLanguage ? `\n[ Use following language: ${scrollrLanguage} ]` : "";
         const reinforcement = forceImage
             ? `\n\n${await getLlmInstructionText("messenger_image_reinforcement")}`
             : "";
-        const systemInstr = `${personaInstr}${languageInstr}${forceImage && imageGenInstr ? "\n" + imageGenInstr : ""}${timeContext}${scrollrLanguageBlock}${reinforcement}`;
+        const systemInstr = `${personaInstr}${languageInstr}${forceImage && imageGenInstr ? "\n" + imageGenInstr : ""}${timeContext}${scrollrLocationBlock}${scrollrLanguageBlock}${reinforcement}`;
 
         // ── 6. Story context (up to 35% of remaining budget, capped at extrLimit) ─
         const storyBudget = Math.min(extrLimit, Math.floor(tokenBudget * 0.35));
@@ -38435,11 +39093,19 @@ async function _triggerBackgroundPost(): Promise<void> {
         const genParams = await getEffectiveGenParams();
         const maxOut = Math.min((prefs as any).outputTokenLimit || 300, 200);
         const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
+        let _bgLocSuffix = "";
+        try {
+            const _rlBg = await resolveEffectiveLocation(authorId, { appId: "scrollr", allowLiveQuery: false });
+            if (_rlBg.source === "provider") {
+                const _sum = formatLocationContextSummary(_rlBg);
+                if (_sum) _bgLocSuffix = `\n[ Current location of ${authorName}: ${_sum} ]`;
+            }
+        } catch {}
         const _bgPostHistoryGlobalCtx = getStrengthenedGlobalContextBlock(prefs);
         const _bgPostGlobalSuffix = _bgPostHistoryGlobalCtx ? `\n\n${_bgPostHistoryGlobalCtx}` : "";
         const systemBlock = `${loreText}\n${await getLlmInstructionText("scrollr_bg_post_system", undefined, {
             AUTHOR_NAME: authorName,
-            TIME_CTX: timeCtx,
+            TIME_CTX: timeCtx + _bgLocSuffix,
             GLOBAL_CTX: _bgPostGlobalSuffix
         })}`;
         
@@ -41484,7 +42150,15 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         const _ex = (await getStoryContextTokens(400, String(genParams.model || ""))).trim();
         const _env = buildPhoneEnvironmentContext(chatState.virtualClock, await getPrefs()).trim();
         const _hx = (await hexInstructionFor(creatorId, realName, false)).trim();
-        _lusWorld = [_ex ? `[ Recent story ]\n${_ex}` : "", _env, _hx].filter(Boolean).join("\n\n");
+        let _lusLoc = "";
+        try {
+            const _rlLus = await resolveEffectiveLocation(creatorId, { appId: "lustron", allowLiveQuery: false });
+            if (_rlLus.source === "provider") {
+                const _sum = formatLocationContextSummary(_rlLus);
+                if (_sum) _lusLoc = `[ Current location of ${realName}: ${_sum} ]`;
+            }
+        } catch {}
+        _lusWorld = [_ex ? `[ Recent story ]\n${_ex}` : "", _env, _lusLoc, _hx].filter(Boolean).join("\n\n");
     } catch {}
     const systemPrompt = [loreSection.trim(), _lusWorld, imageGenBlock, section2.trim(), lustronLanguageBlock].filter(Boolean).join("\n\n");
     _lustronLastDebugContext = lustronFormatDebugContext(systemPrompt, instruction.trim());
@@ -44657,9 +45331,36 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string): Promis
     // ask the model to reconcile two descriptions of where it is, so the set
     // wins outright and continuity only speaks when there is no set.
     const _set = await getActiveCameraSet();
+    let _providerCamLoc: ResolvedEffectiveLocation | null = null;
+    if (!_set) {
+        try {
+            const _camState = await getChatState();
+            const _haystack = `${target.passage || ""} ${userNote || ""}`.toLowerCase();
+            const _mentionedIds: string[] = [];
+            for (const _c of (_camState.contacts || [])) {
+                if (!_c || _c.isGroup || !_c.lorebookId) continue;
+                const _dn = String(_c.displayName || "").trim().toLowerCase();
+                if (_dn && _haystack.includes(_dn)) _mentionedIds.push(_c.lorebookId);
+            }
+            const _camCandidates = Array.from(new Set([
+                ..._mentionedIds,
+                _camState.currentPersonaId,
+                "*"
+            ].filter(Boolean)));
+            for (const _cid of _camCandidates) {
+                const _rlCam = await resolveEffectiveLocation(_cid, { appId: "camera", allowLiveQuery: false });
+                if (_rlCam.source === "provider" && (formatLocationContextSummary(_rlCam) || buildLocationV5TagList(_rlCam).length > 0)) {
+                    _providerCamLoc = _rlCam;
+                    break;
+                }
+            }
+        } catch {}
+    }
     const _sceneLine = _set
         ? cameraSetInstruction(_set)
-        : (await getCameraContinuity() ? cameraContinuityInstruction(await lastShotSceneBlock()) : "");
+        : (_providerCamLoc
+            ? cameraProviderLocationInstruction(_providerCamLoc)
+            : (await getCameraContinuity() ? cameraContinuityInstruction(await lastShotSceneBlock()) : ""));
 
     const _multiLine = cameraFocusInstruction(await getCameraFocus(), _withRefs)
         + await cameraDirectionInstruction()
