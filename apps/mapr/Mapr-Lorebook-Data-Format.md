@@ -1,0 +1,360 @@
+# Mapr Lorebook Data Format (`<<<MAPR_DATA>>>`)
+
+Store deterministic world geography, districts, classifications, uniforms, map coordinates, character assignments, daily schedules, and per-slot detour options directly in NovelAI Lorebooks so **Mapr v1.0.14+** parses them with **zero AI calls** while keeping them **completely invisible to the regular story AI**.
+
+---
+
+## 1. Keeping Data Invisible to the Regular AI
+
+* **Disable the Lorebook entry** (**Enabled: Off**, **Activation Keys: empty**, **Force Activation: Off**). NovelAI never sends disabled entries to the story AI, while Mapr's `getLorebookEntries` call still reads them.
+* **Start the entry with `## APP IGNORE`** so other NAIPhone apps and Mapr's LLM scanners skip it.
+* **Wrap all structured data inside `<<<MAPR_DATA>>>` and `<<<END_MAPR_DATA>>>`.** As a safety net, Mapr strips this block before sending any Lorebook text to an LLM if an entry is accidentally left enabled.
+* **Single or Multi-Entry:** Keep an entire world in one disabled entry (e.g., `[Mapr] World Atlas`) or split districts, locations, and character schedules across multiple disabled entries. Mapr merges all blocks in order (districts → locations/sub-zones/uniforms/overrides → characters/schedules).
+* Lines starting with `#` or `//` inside the block are ignored as comments.
+
+---
+
+## 2. Linking Regular Lorebook Entries (`lorebook_entry`)
+
+Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it to a normal narrative Lorebook entry (accepts either the **exact Lorebook entry UUID/ID** or the **entry's exact title**, e.g., `Rabbit House` or `[Location] Rabbit House`):
+
+* **Manual Add (`+ Add` modal):** Enter a **Linked Lorebook Entry (ID or Title)** or matching **Location Name** and tap **⚡ Map Data** (or tap **✔️ Save Place** when creating a new place). Mapr scans the Lorebook for a linked `<<<MAPR_DATA>>>` block and imports it directly with **0 AI calls**.
+* **Pull Single Location (`📥 From Lore`):** Entries linked to a `<<<MAPR_DATA>>>` block show a **`⚡ Map Data`** badge and import directly with **0 AI calls**.
+* **Sync All (`📖 Sync All`) & Gen All Schedules:** Imports all `<<<MAPR_DATA>>>` blocks first and skips any locations or characters already covered before calling the LLM.
+* **Parse & Export:** Use **📦 Parse Map Data (No AI)** in **Places** or **Opts** to sync on demand (or keep **Auto-parse on open** enabled in **Opts**), and use **📤 Export Map Data** to generate a ready-to-paste `<<<MAPR_DATA>>>` block from your current Mapr world.
+
+---
+
+## 3. Section Reference
+
+### `[WORLD]` *(optional)*
+* `name` — Town or setting title shown on the Map toolbar.
+
+### `[DISTRICT: <id>]` *(ID auto-slugged from `name` if omitted)*
+* `name` — District display name *(required)*.
+* `description` — Short neighborhood atmosphere.
+* `color` — Hex accent color (e.g., `#0ea5e9`).
+* `bounds` — `x, y, w, h` normalized map rectangle (`x`/`y`: `0–90`, `w`/`h`: `12–95`; also accepts separate `x`, `y`, `w`, `h` lines).
+
+### `[LOCATION: <id>]` *(ID auto-slugged from `name` if omitted)*
+* **Linking & Map Placement**
+  * `name` — Location name *(required)*.
+  * `lorebook_entry` — Linked narrative Lorebook entry UUID or title *(aliases: `lorebook_id`, `lore_entry`, `linked_entry`, `lorebook_entry_id`)*.
+  * `district` — District ID or exact district name (omit for standalone off-map locations).
+  * `coords` — `x, y` normalized 2D pin coordinates (`x`: `4–96`, `y`: `6–94`; also accepts separate `x` / `y` lines).
+  * `hidden_on_map` — `true` / `false` (hides the map pin while keeping the place in **Places**).
+  * `off_map` — `true` / `false` (hides pin from map; travel time uses `off_map_distance`).
+  * `off_map_distance` — Implied distance in map units (default `50`).
+* **Classifications & Behavior**
+  * `category` — `home` | `work_school` | `dining` | `shopping` | `outdoors` | `recreation` | `nightlife` | `transit` | `off_map` | `private`.
+  * `role` — `general` | `home` | `school` | `workplace` (`school` marks the venue as a school for automated kid/teen/student schedules).
+  * `indoor` — `true` / `false` (default `true`).
+  * `adult` — `true` / `false` (automatically `true` for `category: private`; respects Adult Mode + Private Venues gating).
+  * `clothes_source` — `true` / `false` (`true` = characters travel straight here and change on arrival; `false` = characters stop at home to change into uniform beforehand).
+  * `hours` — `open-close` in 24h format (e.g., `7-21`, `0-24`, `24h`, or `8am-5pm`; also accepts `open` / `close`).
+  * `outfit_hint` — Suggested outfit category (`casual`, `loungewear`, `office`, `activewear`, `outdoor`, `formal`, `pool`, `sleepwear`, `intimate`).
+  * `favorite` — `true` / `false`.
+* **Lore, Character Links & V5 Scenery**
+  * `description` — Grounded 1–3 sentence description.
+  * `prose` — Concise spatial phrase for story context.
+  * `residents`, `workers`, `students` — Comma-separated contact names (auto-linked to character schedules unless user-locked).
+  * `v5_base`, `v5_day`, `v5_night`, `v5_weather_in`, `v5_weather_out` — Attribute-bound NovelAI Diffusion V5 scenery, lighting, and weather tags.
+
+### `[SUBZONE: <location_id> / <subzone_id>]`
+*(Omit `<location_id> /` immediately below a `[LOCATION]` to attach to that location automatically.)*
+* `name` — Sub-zone name *(required)*.
+* `indoor` — `true` / `false` (inherits parent location if omitted).
+* `prose` — Short natural-prose spot phrase.
+* `v5_tags` — Attribute-bound V5 tags for this specific sub-zone.
+
+### `[UNIFORM: <location_id> / <role>]`
+*(Omit `<location_id> /` immediately below a `[LOCATION]` to attach automatically.)*
+* `<role>` — `all` (or `everyone`), `staff`, or `students`.
+* `enabled` — `true` / `false` (default `true`).
+* `name` — Uniform display name.
+* `mode` — `override` (full uniform replacing base clothes) or `patch` (apron/overwear layered over WishBox clothes).
+* `tier` — `everyday` | `dressy` | `cosplay` | `intimate`.
+* `v5_tags` — Attribute-bound V5 outfit tags (no hair/face/body tags).
+* `prose` — Natural-prose clothing phrase (e.g., `wearing a dark green barista apron over a white shirt`).
+* `suppress` — Optional comma-separated garment tags to suppress (auto-inferred in `override` mode if omitted).
+
+### `[UNIFORM_OVERRIDE: <location_id> / <character>]`
+*(Omit `<location_id> /` immediately below a `[LOCATION]` to attach automatically.)*
+* `<character>` — Contact display name, first name, lorebook ID, or `protagonist`.
+* `mode` — `none` (exempt), `custom`, `staff`, `students`, `all`, or `default` (clears override).
+* When `mode: custom`, also accepts `name`, `layer_mode` (`override` | `patch`), `tier`, `v5_tags`, `prose`, and `suppress`.
+
+---
+
+## 4. Characters, Dual Work/School & Schedules
+
+### `[CHARACTER: <name or contact_id>]` *(aliases: `[CHAR: ...]`, `[SCHEDULE: ...]`)*
+* `name` — Character display name *(auto-filled from header argument if omitted)*.
+* `lorebook_entry` — Exact character Lorebook entry UUID or title *(aliases: `lorebook_id`, `character_id`, `contact_id`, `char_id`, `id`)*.
+* `age` — Numeric age (`3–120`, or `auto`).
+* `age_group` — `child` | `teen` | `adult` | `elder` *(aliases: `life_stage`, `stage`)*.
+* `age_locked` — `true` / `false` (default `true` when `age` or `age_group` is set).
+* `home` / `work` / `school` — Location ID or exact location name *(use `none` or `auto` to clear)*.
+* `home_locked` / `work_locked` / `school_locked` — `true` / `false` (default `true` when assigned).
+* **Dual School & Work Flags (v1.0.12+)**
+  * `has_job` — `true` / `false` *(aliases: `part_time_job`, `has_work`)*. For `teen` characters who attend school in `morning`/`midday`/`afternoon` and work a part-time shift in `late_afternoon`. Automatically inferred as `true` if a `teen` has `work` assigned.
+  * `goes_to_school` — `true` / `false` *(aliases: `attends_school`, `university`, `in_school`)*. For `adult` characters attending college/university alongside a job. Automatically inferred as `true` if an `adult` has `school` assigned.
+  * `night_classes` — `true` / `false` *(aliases: `night_school`, `evening_classes`)*. When `goes_to_school: true`:
+    * `false` (Day Classes): School in `morning`/`midday`/`afternoon`, Work in `late_afternoon`.
+    * `true` (Night Classes): Work in `morning`/`midday`/`afternoon` (wrapping up end-of-shift in `late_afternoon`), School in `evening`.
+* `lore_home_hint` / `lore_work_school_hint` — Optional short reference notes displayed in Radar.
+
+### `[WEEKDAY]` and `[WEEKEND]` Schedule Blocks
+Place `[WEEKDAY]` and/or `[WEEKEND]` directly beneath a `[CHARACTER]` section (or use detached headers `[WEEKDAY: <character>]` / `[WEEKEND: <character>]`, or inline keys `weekday_<block>:` / `weekend_<block>:` inside `[CHARACTER]`).
+
+#### Time Blocks (v1.0.13+)
+| Block Key | Hours | Aliases | Typical Use |
+| :--- | :--- | :--- | :--- |
+| `early_morning` | `05:00–07:59` | `early`, `dawn` | Waking up, breakfast, getting ready |
+| `morning` | `08:00–11:59` | — | Morning classes or work shift |
+| `midday` | `12:00–13:59` | `noon`, `lunch` | Lunch break, midday classes/shift |
+| `afternoon` | `14:00–15:59` | — | Afternoon classes or main work shift |
+| `late_afternoon` | `16:00–17:59` | `after_school`, `afterschool`, `late_aft` | After-school clubs/activities/part-time shifts for students; end-of-shift wrap-up for full-time workers |
+| `evening` | `18:00–20:59` | — | Dinner, socializing, adult night classes |
+| `night` | `21:00–23:59` | — | Winding down, nightlife (adults/teens), home (children) |
+| `late_night` | `00:00–04:59` | `late`, `overnight`, `midnight` | Sleeping at home |
+
+#### Schedule Slot Syntax (v1.0.14+ — Probability & Detour Options)
+Each line inside `[WEEKDAY]` or `[WEEKEND]` uses pipe-delimited fields:
+
+```text
+<block>: <location> [/ <subzone>] | <activity> [| <probability>] [| <detour_list>]
+```
+
+*(You can also pass `<subzone>` as a separate 2nd pipe column instead of `/ <subzone>`: `<block>: <location> | <subzone> | <activity> | <probability> [| <detour_list>]`.)*
+
+* **`<location>`** — Location ID or exact location name. Append `/ <subzone>` (ID or exact name) to target a specific sub-zone.
+* **`<activity>`** — Short natural present-participle status phrase.
+* **`<probability>`** *(optional, default `0.9`)* — Decimal `0.05`–`1.0` or percentage `5%`–`100%` representing the chance the character follows this scheduled slot when the block is evaluated.
+* **`<detour_list>`** *(optional)* — Semicolon- or comma-separated fallback destinations used if the probability roll misses. Each entry has the format:
+  ```text
+  <location> [/ <subzone>][: <custom detour activity>]
+  ```
+  * Multiple options can be listed (e.g., `fleur_de_lapin:Visiting Syaro; ama_usa_an / tea_room:Having tea with Chiya`).
+  * Mapr filters detour options for open hours, weather safety, and age rules, then picks among valid options weighted by social gravity (friends already present) and proximity.
+  * If omitted (or if none of the listed detour options are open), Mapr automatically chooses a realistic context-aware detour (stopping at a nearby open cafe/shop instead of going straight home, lingering longer at their current spot, or heading home early).
+
+#### How Runtime Evaluation Works (v1.0.14+)
+* **30-Minute Clock Interval:** `processClockTick` evaluates schedules, probabilities, and detours **once every 30 in-game minutes** (in-flight travel ETAs still update on every tick).
+* **Tier A — Whole-Day Overrides:** Rolled once per in-game calendar day on weekdays (configurable via **Weekday Sick-Day Chance** in **⚙️ Opts**, default `3%`). Characters who roll a **Sick Day (`🤒 Sick`)** stay home resting across daytime commitment blocks and skip ambient wandering; full-time adult workers also have a small chance of a **Personal Day Off (`🌴 Off`)**.
+* **Tier B — Per-Block Detours:** Rolled once per `(day, timeBlock)` against `probability` and locked for that block so characters never flip-flop mid-block. Active detours show a `🔀 Detour` badge on Radar cards and can also be edited per slot in **Radar › Daily Schedule › Edit**.
+
+---
+
+## 5. Complete Example Entry (*Is the Order a Rabbit?*)
+
+```text
+## APP IGNORE
+<<<MAPR_DATA>>>
+[WORLD]
+name: Wooden-Framed Town
+
+[DISTRICT: town_center]
+name: Town Center
+description: Cobblestone lanes, half-timbered cafes, and neighborhood shops.
+color: #0ea5e9
+bounds: 20, 22, 52, 46
+
+[DISTRICT: school_hill]
+name: School Hill
+description: Tree-lined avenues leading up to the local schools and town university.
+color: #8b5cf6
+bounds: 54, 10, 40, 40
+
+[LOCATION: rabbit_house]
+name: Rabbit House
+lorebook_entry: Rabbit House
+district: town_center
+category: dining
+role: workplace
+indoor: true
+clothes_source: true
+coords: 44, 42
+hours: 7-21
+outfit_hint: casual
+description: A cozy European-style cafe by day and quiet bar by night, with upstairs living quarters.
+prose: Rabbit House cafe in Town Center
+residents: Chino Kafuu, Cocoa Hoto
+workers: Chino Kafuu, Cocoa Hoto, Rize Tedeza
+v5_base: half-timbered European cafe interior, warm oak counter, glass coffee syphons, checkered floor
+v5_day: warm morning sunlight through leaded glass windows
+v5_night: warm amber pendant lights, quiet evening bar counter
+
+[SUBZONE: cafe_floor]
+name: Cafe Floor
+indoor: true
+prose: the main cafe floor of Rabbit House
+v5_tags: cafe seating area, wooden tables, porcelain coffee cups, chalkboard menu
+
+[SUBZONE: upstairs_rooms]
+name: Upstairs Rooms
+indoor: true
+prose: the upstairs living quarters at Rabbit House
+v5_tags: cozy wooden bedroom interior, curtained dormer window, plush rabbit pillows
+
+[UNIFORM: staff]
+name: Rabbit House Uniform
+mode: override
+tier: everyday
+v5_tags: black vest over white collared blouse, burgundy ribbon tie, black pleated skirt, white waist apron
+prose: wearing the Rabbit House cafe uniform
+
+[LOCATION: fleur_de_lapin]
+name: Fleur de Lapin
+district: town_center
+category: dining
+role: workplace
+indoor: true
+clothes_source: true
+coords: 58, 48
+hours: 9-20
+outfit_hint: casual
+description: A bright herbal tea cafe known for floral teas and delicate sweets.
+prose: Fleur de Lapin tea shop in Town Center
+v5_base: sunlit herbal tea shop interior, pastel floral wallpaper, glass teapot display, white bistro tables
+
+[LOCATION: ama_usa_an]
+name: Ama Usa An
+district: town_center
+category: dining
+role: workplace
+indoor: true
+clothes_source: true
+coords: 32, 52
+hours: 10-20
+outfit_hint: casual
+description: A traditional Japanese-style sweets cafe serving wagashi and matcha.
+prose: Ama Usa An in Town Center
+v5_base: traditional Japanese wooden sweets cafe interior, shoji screens, tatami seating, matcha tea set
+
+[SUBZONE: tea_room]
+name: Tea Room
+indoor: true
+prose: the quiet tea room inside Ama Usa An
+v5_tags: low wooden tea table, zabuton cushions, ceramic matcha bowls, hanging scroll
+
+[LOCATION: local_middle_school]
+name: Town Middle School
+district: school_hill
+category: work_school
+role: school
+indoor: true
+clothes_source: false
+coords: 66, 26
+hours: 7-17
+outfit_hint: office
+description: A quiet local middle school overlooking the canal.
+prose: Town Middle School on School Hill
+students: Chino Kafuu
+v5_base: sunlit Japanese middle school classroom, wooden desks, green chalkboard, tall corridor windows
+
+[UNIFORM: students]
+name: Middle School Uniform
+mode: override
+tier: everyday
+v5_tags: navy blue sailor uniform, white collar with ribbon, pleated navy skirt, loafers
+prose: wearing her middle school sailor uniform
+
+[LOCATION: local_high_school]
+name: Town High School
+district: school_hill
+category: work_school
+role: school
+indoor: true
+clothes_source: false
+coords: 78, 22
+hours: 7-18
+outfit_hint: office
+description: A brick-and-timber high school with active afternoon clubs.
+prose: Town High School on School Hill
+students: Cocoa Hoto
+v5_base: bright high school classroom interior, sunlit windows, wooden desks, courtyard view
+
+[LOCATION: town_university]
+name: Town University
+district: school_hill
+category: work_school
+role: school
+indoor: true
+clothes_source: false
+coords: 84, 38
+hours: 7-22
+outfit_hint: casual
+description: A local university offering both daytime lectures and evening classes.
+prose: Town University on School Hill
+students: Rize Tedeza
+v5_base: university lecture hall interior, tiered wooden desks, warm brick walls, tall arched windows
+
+[CHARACTER: Chino Kafuu]
+age: 13
+age_group: teen
+home: rabbit_house
+school: local_middle_school
+work: rabbit_house
+has_job: true
+lore_home_hint: Lives upstairs above Rabbit House
+lore_work_school_hint: Attends middle school and helps run Rabbit House after school
+
+[WEEKDAY]
+early_morning: rabbit_house / upstairs_rooms | Getting ready for school | 0.95
+morning: local_middle_school | Attending morning classes | 0.95
+midday: local_middle_school | Having lunch with Maya and Megu | 0.9
+afternoon: local_middle_school | Finishing afternoon classes | 0.95
+late_afternoon: rabbit_house / cafe_floor | Brewing coffee and helping at the counter | 0.85 | fleur_de_lapin:Stopping by Fleur de Lapin with friends; ama_usa_an / tea_room:Having sweets with Chiya
+evening: rabbit_house / upstairs_rooms | Doing homework and relaxing with Tippy | 0.85 | ama_usa_an:Visiting Chiya after dinner
+night: rabbit_house / upstairs_rooms | Winding down in her room | 0.95
+late_night: rabbit_house / upstairs_rooms | Sleeping | 0.98
+
+[WEEKEND]
+early_morning: rabbit_house / upstairs_rooms | Sleeping in a little | 0.9
+morning: rabbit_house / cafe_floor | Opening the cafe and roasting beans | 0.85
+midday: rabbit_house / cafe_floor | Serving lunch rush customers | 0.85
+afternoon: rabbit_house / cafe_floor | Practicing latte art at the counter | 0.8 | fleur_de_lapin:Sampling herbal tea at Fleur de Lapin; ama_usa_an / tea_room:Relaxing with matcha and wagashi
+late_afternoon: rabbit_house / cafe_floor | Wrapping up afternoon cafe orders | 0.8 | fleur_de_lapin:Chatting with Syaro
+evening: rabbit_house / upstairs_rooms | Eating dinner upstairs | 0.9
+night: rabbit_house / upstairs_rooms | Reading and solving puzzles | 0.95
+late_night: rabbit_house / upstairs_rooms | Sleeping | 0.98
+
+[CHARACTER: Cocoa Hoto]
+age: 15
+age_group: teen
+home: rabbit_house
+school: local_high_school
+work: rabbit_house
+has_job: true
+
+[WEEKDAY]
+early_morning: rabbit_house / upstairs_rooms | Waking up and getting dressed for school | 0.9
+morning: local_high_school | Attending high school classes | 0.95
+midday: local_high_school | Eating lunch with Chiya | 0.9
+afternoon: local_high_school | Finishing afternoon classes | 0.95
+late_afternoon: rabbit_house / cafe_floor | Working her after-school cafe shift | 0.8 | ama_usa_an / tea_room:Stopping by Ama Usa An with Chiya; fleur_de_lapin:Dropping in on Syaro
+evening: rabbit_house / upstairs_rooms | Baking bread and chatting with Chino | 0.85
+night: rabbit_house / upstairs_rooms | Winding down for bed | 0.9
+late_night: rabbit_house / upstairs_rooms | Sleeping | 0.95
+
+[CHARACTER: Rize Tedeza]
+age: 18
+age_group: adult
+home: rabbit_house
+work: rabbit_house
+school: town_university
+goes_to_school: true
+night_classes: true
+
+[WEEKDAY]
+early_morning: rabbit_house / upstairs_rooms | Morning calisthenics and breakfast | 0.95
+morning: rabbit_house / cafe_floor | Working the morning cafe shift | 0.95
+midday: rabbit_house / cafe_floor | Handling the midday coffee rush | 0.9
+afternoon: rabbit_house / cafe_floor | Managing cafe inventory and orders | 0.9
+late_afternoon: rabbit_house / cafe_floor | Wrapping up end of shift before class | 0.85 | fleur_de_lapin:Grabbing a quick tea break with Syaro
+evening: town_university | Attending evening university lectures | 0.95
+night: rabbit_house / upstairs_rooms | Reviewing lecture notes | 0.9
+late_night: rabbit_house / upstairs_rooms | Sleeping | 0.95
+<<<END_MAPR_DATA>>>
+```
