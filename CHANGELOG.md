@@ -2,6 +2,10 @@
 
 Newest first. The same notes show in the phone after an update.
 
+## Unreleased
+
+- Repo: added the Story Painter userscript (`bridge/NAIPhone-story-painter.user.js`, v1.6.1). It was never in the repo or the release downloads, so anyone who installed from GitHub had Camera photos stuck on "Developing" and no phone sounds. README install steps now include it
+
 ## 9.1.3
 
 YOUR SETTINGS NOW SURVIVE UPDATES
