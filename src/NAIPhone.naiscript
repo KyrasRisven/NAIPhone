@@ -145,6 +145,10 @@ const STORAGE_KEY_CONTACTS_BACKUP = "contacts_data_backup";
 const STORAGE_KEY_CACHE = "app_cache";
 const STORAGE_KEY_IMAGE = "image_requests";
 const STORAGE_KEY_CLICKR = "clickr_data";
+const STORAGE_KEY_CLOCK_TICK_SEQ = "naiphone_clock_tick_seq";
+const STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP = "naiphone_outfit_snapshots";
+const STORAGE_KEY_EXT_GALLERY = "naiphone_ext_gallery_v1";
+const EXT_HOOKS_VERSION = "1.3";
 const SCRIPT_VERSION = "9.1.3";
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
@@ -1003,17 +1007,20 @@ async function pruneOrphanImageRequests(): Promise<number> {
         const current = await getImageRequestsByCategory();
         const live = await collectLiveImageSourceIds();
         let cleared = 0;
+        const clearedIds: string[] = [];
         for (const cat of ["messenger", "scrollr", "bloomr", "lustron"] as ImageRequestCategory[]) {
             for (const id of Object.keys(current[cat] || {})) {
                 if (detectImageRequestCategoryById(id, live)) continue;
                 delete current[cat][id];
                 delete _imageRequestCategoryIndex[id];
                 cleared++;
+                clearedIds.push(id);
             }
         }
         if (cleared) {
             _imageRequestCategoryIndexReady = false;
             await saveImageRequestsByCategory(current);
+            await broadcastGalleryPurged(clearedIds, "scoped_purge", "core");
             api.v1.log(`[Storage] cleared ${cleared} leftover photo record${cleared === 1 ? "" : "s"}`);
         }
         return cleared;
@@ -6688,29 +6695,943 @@ let CLOCK_ADVANCE_POOL = [0, 0, 0, 1, 1, 1, 2, 3]; // "normal" preset; synced fr
 // NAIPhone (contacts, clock, generation, photos, Bloomr) over script messaging.
 // Card games (Discard) moved out to NAIPhone-ExtApp-Discard.naiscript.
 // ════════════════════════════════════════════════════════════════════════════
-async function purgeImageRequestIds(ids: string[]): Promise<number> {
+type BridgeImagePurgeFilter = {
+    includeSources?: string[];
+    excludeSources?: string[];
+    sourceApp?: string;
+    scope?: "single" | "scoped_purge" | "full_purge";
+    deleteFromBridge?: boolean;
+};
+
+async function purgeImageRequestIds(ids: string[], opts?: BridgeImagePurgeFilter): Promise<number> {
     try {
         const cleanIds = Array.from(new Set((ids || []).map(x => String(x || "").trim()).filter(Boolean)));
         if (!cleanIds.length)
             return 0;
         const current = await getImageRequestsByCategory();
         let removed = 0;
+        const removedIds: string[] = [];
         for (const id of cleanIds) {
+            let hit = false;
             for (const cat of IMAGE_REQUEST_CATEGORIES) {
                 if (current[cat] && Object.prototype.hasOwnProperty.call(current[cat], id)) {
                     delete current[cat][id];
                     removed++;
+                    hit = true;
                 }
             }
+            if (hit) removedIds.push(id);
             delete _imageRequestCategoryIndex[id];
         }
         if (removed > 0) {
             await saveImageRequestsByCategory(current);
         }
+        const extRemovedIds = await removeExternalGalleryEntriesByImageIds(cleanIds);
+        const allPurgedIds = Array.from(new Set([...removedIds, ...extRemovedIds]));
+        const shouldBridgePurge = opts && opts.deleteFromBridge === true;
+        if (shouldBridgePurge && cleanIds.length > 0) {
+            queueBridgeImagePurge(cleanIds, opts);
+        }
+        if (allPurgedIds.length > 0) {
+            const purgeScope = (opts && opts.scope)
+                ? opts.scope
+                : (allPurgedIds.length === 1 ? "single" : "scoped_purge");
+            const purgeSource = (opts && typeof opts.sourceApp === "string" && opts.sourceApp.trim())
+                ? opts.sourceApp.trim()
+                : "core";
+            await broadcastGalleryPurged(allPurgedIds, purgeScope, purgeSource);
+        }
         return removed;
     }
     catch {
         return 0;
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// External Hook API (v1): Effective Outfit Providers, Clock Ticks, Gallery Bus
+// Strictly additive; existing apps continue working unmodified with no providers.
+// ════════════════════════════════════════════════════════════════════════════
+
+type ExtOutfitMode = "default" | "override" | "patch";
+type ExtOutfitTier = "everyday" | "dressy" | "cosplay" | "intimate";
+
+type ExtOutfitProviderRecord = {
+    scriptId: string;
+    providerId: string;
+    capability: string;
+    priority: number;
+    apiVersion: number;
+    registeredAt: number;
+};
+
+type ExtOutfitSnapshot = {
+    providerId: string;
+    characterId: string;
+    mode: ExtOutfitMode;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    tier: ExtOutfitTier;
+    activeItemIds: string[];
+    stickyAcrossApps: boolean;
+    updatedAt: number;
+};
+
+type ResolveEffectiveOutfitOptions = {
+    appId?: string;
+    allowIntimate?: boolean;
+    localOverride?: string | null;
+    ignoreProviders?: boolean;
+    allowLiveQuery?: boolean;
+    baseSheetOutfit?: string;
+};
+
+type ResolvedEffectiveOutfit = {
+    source: "base" | "provider" | "local";
+    mode: ExtOutfitMode;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    tier: ExtOutfitTier;
+    activeItemIds: string[];
+    updatedAt: number;
+};
+
+type LayeredCharacterTagsInput = {
+    baseIdentityTags?: string;
+    baseOutfitTags?: string;
+    hexModifierTags?: string;
+    resolvedOutfit?: ResolvedEffectiveOutfit | null;
+    localOutfitTags?: string;
+};
+
+type ExternalGalleryEntry = {
+    galleryEntryId: string;
+    imageId: string;
+    characterId: string;
+    sourceApp: string;
+    createdAt: number;
+    category: string;
+    caption: string;
+    promptMeta?: Record<string, any> | null;
+    linkedEntityId?: string;
+    visibility: "gallery" | "hidden_thumbnail";
+};
+
+type BridgePurgeQueuePayload = {
+    gen: number;
+    ids: string[];
+    includeSources?: string[];
+    excludeSources?: string[];
+};
+
+const outfitProviders = new Map<string, ExtOutfitProviderRecord>();
+const pendingOutfitQueries = new Map<string, { resolve: (snap: ExtOutfitSnapshot | null) => void; timerId: any }>();
+const _outfitSnapshotCache = new Map<string, ExtOutfitSnapshot>();
+let _outfitSnapshotCacheHydrated = false;
+let _bridgeImagePurgeGen = Date.now();
+let _pendingBridgeImagePurge: BridgePurgeQueuePayload | null = null;
+
+function _normalizeOutfitMode(raw: unknown): ExtOutfitMode {
+    if (raw === "override" || raw === "patch") return raw;
+    return "default";
+}
+
+function _normalizeOutfitTier(raw: unknown): ExtOutfitTier {
+    if (raw === "dressy" || raw === "cosplay" || raw === "intimate") return raw;
+    return "everyday";
+}
+
+function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
+    if (!raw || typeof raw !== "object") return null;
+    const characterId = typeof raw.characterId === "string" ? raw.characterId.trim() : "";
+    if (!characterId) return null;
+    const providerId = typeof raw.providerId === "string" && raw.providerId.trim()
+        ? raw.providerId.trim()
+        : "external";
+    const activeItemIds = Array.isArray(raw.activeItemIds)
+        ? raw.activeItemIds.map((x: any) => String(x || "").trim()).filter(Boolean)
+        : [];
+    return {
+        providerId,
+        characterId,
+        mode: _normalizeOutfitMode(raw.mode),
+        v5Tags: typeof raw.v5Tags === "string" ? raw.v5Tags.trim() : "",
+        suppressTags: typeof raw.suppressTags === "string" ? raw.suppressTags.trim() : "",
+        proseSummary: typeof raw.proseSummary === "string" ? raw.proseSummary.trim() : "",
+        tier: _normalizeOutfitTier(raw.tier),
+        activeItemIds,
+        stickyAcrossApps: raw.stickyAcrossApps !== false,
+        updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+    };
+}
+
+async function _hydrateOutfitSnapshotCache(): Promise<void> {
+    if (_outfitSnapshotCacheHydrated) return;
+    _outfitSnapshotCacheHydrated = true;
+    try {
+        const raw = await tryTempStorageGet(STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP);
+        const parsed = _tryParseObjectLikeStorageValue(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const key of Object.keys(parsed)) {
+                const snap = _normalizeOutfitSnapshot((parsed as any)[key]);
+                if (snap) _outfitSnapshotCache.set(snap.characterId, snap);
+            }
+        }
+    } catch { }
+}
+
+async function _persistOutfitSnapshotCache(): Promise<void> {
+    try {
+        const record: Record<string, ExtOutfitSnapshot> = {};
+        for (const [cid, snap] of _outfitSnapshotCache.entries()) {
+            record[cid] = snap;
+        }
+        await tryTempStorageSet(STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP, record);
+    } catch { }
+}
+
+async function _isContactAdultEligibleForIntimate(characterId: string): Promise<boolean> {
+    try {
+        const adultEnabled = (await getConfigValue("enable_adult_content")) === true;
+        if (!adultEnabled) return false;
+        const sheet = await getCharacterSheet(characterId);
+        if (sheet && sheet.fields && typeof sheet.fields.age === "string" && sheet.fields.age.trim()) {
+            if (parseAdultAgeInput(sheet.fields.age, { extractDigits: true }).under18) return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function _sendDirectHookMessage(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi) return;
+    const envelope = {
+        ...payload,
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        senderScriptId: getNaiphoneHostScriptId(),
+        targetScriptId: targetScriptId || undefined
+    };
+    try {
+        if (targetScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(targetScriptId, envelope);
+            return;
+        }
+    } catch (e) {
+        api.v1.error(`[ExtHooks] messaging.send failed (${String(payload && payload.type ? payload.type : "unknown")}): ${formatExtHostError(e)}`);
+    }
+    await sendToExternalScript(targetScriptId, envelope);
+}
+
+async function _broadcastHookMessage(payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    const envelope = {
+        ...payload,
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        senderScriptId: getNaiphoneHostScriptId()
+    };
+    try {
+        await msgApi.broadcast(envelope);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] messaging.broadcast failed (${String(payload && payload.type ? payload.type : "unknown")}): ${formatExtHostError(e)}`);
+    }
+}
+
+/**
+ * Registers or refreshes an external outfit provider using sender script ID.
+ * Replies via api.v1.messaging.send(fromScriptId, { type: "naiphone:provider:ack", ... }).
+ */
+async function registerOutfitProvider(fromScriptId: string, payload: any): Promise<ExtOutfitProviderRecord | null> {
+    try {
+        const scriptId = String((payload && payload.scriptId) || fromScriptId || "").trim();
+        const providerId = String((payload && payload.providerId) || scriptId || "").trim();
+        const capability = String((payload && payload.capability) || "outfit_provider").trim();
+        if (!scriptId || !providerId) return null;
+        const priorityRaw = Number(payload && payload.priority);
+        const priority = isFinite(priorityRaw) ? priorityRaw : 60;
+        const apiVersionRaw = Number(payload && payload.apiVersion);
+        const apiVersion = isFinite(apiVersionRaw) ? apiVersionRaw : EXT_HOOKS_VERSION;
+        const record: ExtOutfitProviderRecord = {
+            scriptId,
+            providerId,
+            capability,
+            priority,
+            apiVersion,
+            registeredAt: Date.now()
+        };
+        outfitProviders.set(providerId, record);
+        await _sendDirectHookMessage(scriptId, {
+            type: "naiphone:provider:ack",
+            ok: true,
+            coreScriptId: getNaiphoneHostScriptId(),
+            extHooksVersion: EXT_HOOKS_VERSION,
+            providerId,
+            capability,
+            priority
+        });
+        return record;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] registerOutfitProvider failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+/**
+ * Validates and caches an outfit snapshot pushed by a registered provider.
+ * Writes to memory + api.v1.tempStorage, then broadcasts "naiphone:outfit:invalidated".
+ */
+async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise<ExtOutfitSnapshot | null> {
+    try {
+        await _hydrateOutfitSnapshotCache();
+        const snap = _normalizeOutfitSnapshot(payload);
+        if (!snap) return null;
+        if (fromScriptId && !outfitProviders.has(snap.providerId)) {
+            outfitProviders.set(snap.providerId, {
+                scriptId: fromScriptId,
+                providerId: snap.providerId,
+                capability: "outfit_provider",
+                priority: 60,
+                apiVersion: EXT_HOOKS_VERSION,
+                registeredAt: Date.now()
+            });
+        }
+        if (snap.mode === "default" && !snap.v5Tags && !snap.proseSummary) {
+            _outfitSnapshotCache.delete(snap.characterId);
+        } else {
+            _outfitSnapshotCache.set(snap.characterId, snap);
+        }
+        await _persistOutfitSnapshotCache();
+        await _broadcastHookMessage({
+            type: "naiphone:outfit:invalidated",
+            characterId: snap.characterId,
+            source: "provider",
+            providerId: snap.providerId,
+            updatedAt: snap.updatedAt
+        });
+        return snap;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] upsertOutfitSnapshot failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+function handleOutfitQueryResult(fromScriptId: string, payload: any): void {
+    try {
+        const requestId = String((payload && payload.requestId) || "").trim();
+        if (!requestId) return;
+        const pending = pendingOutfitQueries.get(requestId);
+        if (!pending) return;
+        pendingOutfitQueries.delete(requestId);
+        try {
+            api.v1.timers.clearTimeout(pending.timerId);
+        } catch { }
+        const snap = _normalizeOutfitSnapshot(payload && payload.snapshot ? payload.snapshot : payload);
+        if (snap && fromScriptId) {
+            _outfitSnapshotCache.set(snap.characterId, snap);
+            void _persistOutfitSnapshotCache();
+        }
+        pending.resolve(snap);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] handleOutfitQueryResult failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function _queryLiveOutfitProvider(
+    characterId: string,
+    appId: string,
+    allowIntimate: boolean,
+    baseSheetOutfit: string
+): Promise<ExtOutfitSnapshot | null> {
+    const providers = Array.from(outfitProviders.values())
+        .filter(p => p.capability === "outfit_provider" && !!p.scriptId)
+        .sort((a, b) => b.priority - a.priority);
+    if (providers.length === 0) return null;
+    const provider = providers[0];
+    const requestId = `outfit_q_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
+    return await new Promise<ExtOutfitSnapshot | null>((resolve) => {
+        let settled = false;
+        const finish = (snap: ExtOutfitSnapshot | null) => {
+            if (settled) return;
+            settled = true;
+            const entry = pendingOutfitQueries.get(requestId);
+            if (entry) {
+                pendingOutfitQueries.delete(requestId);
+                try { api.v1.timers.clearTimeout(entry.timerId); } catch { }
+            }
+            resolve(snap);
+        };
+        const timerId = api.v1.timers.setTimeout(() => {
+            finish(null);
+        }, 300);
+        pendingOutfitQueries.set(requestId, { resolve: finish, timerId });
+        void (async () => {
+            try {
+                await _sendDirectHookMessage(provider.scriptId, {
+                    type: "naiphone:outfit:query",
+                    requestId,
+                    characterId,
+                    appId,
+                    allowIntimate,
+                    baseSheetOutfit
+                });
+            } catch {
+                finish(null);
+            }
+        })();
+    });
+}
+
+/**
+ * Resolves the active outfit for a character with cache-first lookup,
+ * optional 300ms live query fallback, and age/tier gating.
+ */
+async function resolveEffectiveOutfit(
+    characterId: string,
+    opts?: ResolveEffectiveOutfitOptions
+): Promise<ResolvedEffectiveOutfit> {
+    const cid = String(characterId || "").trim();
+    const appId = opts && typeof opts.appId === "string" && opts.appId.trim() ? opts.appId.trim() : "core";
+    const allowIntimate = !!(opts && opts.allowIntimate === true);
+    const localOverride = opts && typeof opts.localOverride === "string" ? opts.localOverride.trim() : "";
+    const ignoreProviders = !!(opts && opts.ignoreProviders === true);
+    const allowLiveQuery = !!(opts && opts.allowLiveQuery === true);
+    const baseSheetOutfit = opts && typeof opts.baseSheetOutfit === "string" ? opts.baseSheetOutfit.trim() : "";
+
+    const baseResult: ResolvedEffectiveOutfit = {
+        source: "base",
+        mode: "default",
+        v5Tags: baseSheetOutfit,
+        suppressTags: "",
+        proseSummary: baseSheetOutfit,
+        tier: "everyday",
+        activeItemIds: [],
+        updatedAt: 0
+    };
+
+    if (localOverride) {
+        return {
+            source: "local",
+            mode: "override",
+            v5Tags: localOverride,
+            suppressTags: "",
+            proseSummary: localOverride,
+            tier: "everyday",
+            activeItemIds: [],
+            updatedAt: Date.now()
+        };
+    }
+
+    if (!cid || ignoreProviders) return baseResult;
+
+    try {
+        await _hydrateOutfitSnapshotCache();
+        let snap: ExtOutfitSnapshot | null = _outfitSnapshotCache.get(cid) || null;
+        if (!snap && allowLiveQuery && outfitProviders.size > 0) {
+            snap = await _queryLiveOutfitProvider(cid, appId, allowIntimate, baseSheetOutfit);
+        }
+        if (!snap || snap.mode === "default") return baseResult;
+        if (!snap.v5Tags && !snap.proseSummary) return baseResult;
+
+        if (!snap.stickyAcrossApps && appId !== "core" && appId !== snap.providerId) {
+            return baseResult;
+        }
+
+        if (snap.tier === "intimate") {
+            if (!allowIntimate) return baseResult;
+            const adultOk = await _isContactAdultEligibleForIntimate(cid);
+            if (!adultOk) return baseResult;
+        }
+
+        return {
+            source: "provider",
+            mode: snap.mode,
+            v5Tags: snap.v5Tags,
+            suppressTags: snap.suppressTags,
+            proseSummary: snap.proseSummary || snap.v5Tags,
+            tier: snap.tier,
+            activeItemIds: snap.activeItemIds.slice(),
+            updatedAt: snap.updatedAt
+        };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] resolveEffectiveOutfit failed: ${formatExtHostError(e)}`);
+        return baseResult;
+    }
+}
+
+/**
+ * Merges appearance layers in strict priority order:
+ * 1. Base Identity (immutable) -> 2. Hex Modifiers (40)
+ * -> 3. Provider Wardrobe (60) -> 4. App-Local Override (100)
+ */
+function assembleLayeredCharacterTags(layers: LayeredCharacterTagsInput): {
+    positiveTags: string;
+    negativeSuppressTags: string;
+    outfitProse: string;
+} {
+    const safe = layers && typeof layers === "object" ? layers : {};
+    const splitClean = (raw: string | undefined): string[] => {
+        if (!raw || typeof raw !== "string") return [];
+        return raw.split(",").map(t => t.trim()).filter(Boolean);
+    };
+
+    const baseIdentity = splitClean(safe.baseIdentityTags);
+    const baseOutfit = splitClean(safe.baseOutfitTags);
+    const hexMods = splitClean(safe.hexModifierTags);
+    const resolved = safe.resolvedOutfit || null;
+    const localTags = splitClean(safe.localOutfitTags);
+
+    let outfitTags: string[] = baseOutfit.slice();
+    let outfitProse = baseOutfit.join(", ");
+    const negativeSuppress: string[] = [];
+    const weightedSuppress: string[] = [];
+
+    if (localTags.length > 0) {
+        outfitTags = localTags;
+        outfitProse = localTags.join(", ");
+    } else if (resolved && resolved.source === "provider") {
+        const providerTags = splitClean(resolved.v5Tags);
+        if (resolved.mode === "override") {
+            outfitTags = providerTags;
+        } else if (resolved.mode === "patch") {
+            outfitTags = [...baseOutfit, ...providerTags];
+        }
+        outfitProse = (resolved.proseSummary || providerTags.join(", ")).trim();
+        for (const st of splitClean(resolved.suppressTags)) {
+            if (/^-\d+(?:\.\d+)?::/.test(st)) {
+                weightedSuppress.push(st);
+            } else {
+                negativeSuppress.push(st);
+            }
+        }
+    } else if (resolved && resolved.source === "local") {
+        outfitTags = splitClean(resolved.v5Tags);
+        outfitProse = (resolved.proseSummary || outfitTags.join(", ")).trim();
+    }
+
+    const combined: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (list: string[]) => {
+        for (const tag of list) {
+            const k = tag.toLowerCase();
+            if (!k || seen.has(k)) continue;
+            seen.add(k);
+            combined.push(tag);
+        }
+    };
+
+    pushUnique(baseIdentity);
+    pushUnique(hexMods);
+    pushUnique(outfitTags);
+    pushUnique(weightedSuppress);
+
+    return {
+        positiveTags: combined.join(", "),
+        negativeSuppressTags: Array.from(new Set(negativeSuppress)).join(", "),
+        outfitProse
+    };
+}
+
+// ── Hook B: World Clock Tick Bus ────────────────────────────────────────────
+
+function computeWorldTimestampMinutes(
+    clock: { hour: number; minute: number } | null | undefined,
+    prefs: UserPrefs | null | undefined
+): number {
+    const h = clock && typeof clock.hour === "number" && isFinite(clock.hour) ? Math.max(0, Math.min(23, Math.trunc(clock.hour))) : 9;
+    const m = clock && typeof clock.minute === "number" && isFinite(clock.minute) ? Math.max(0, Math.min(59, Math.trunc(clock.minute))) : 0;
+    const month = prefs && typeof prefs.currentMonth === "number" && isFinite(prefs.currentMonth)
+        ? Math.max(1, Math.min(12, Math.trunc(prefs.currentMonth)))
+        : 5;
+    const day = prefs && typeof prefs.currentDay === "number" && isFinite(prefs.currentDay)
+        ? Math.max(1, Math.min(31, Math.trunc(prefs.currentDay)))
+        : 9;
+    let dayOfYear = day - 1;
+    for (let mo = 1; mo < month; mo++) {
+        dayOfYear += getMaxDaysInMonth(mo);
+    }
+    return dayOfYear * 1440 + h * 60 + m;
+}
+
+function _isWeatherOutdoorHazardous(weatherCondition: string): boolean {
+    const w = normalizeStoredWeatherType(weatherCondition);
+    return w === "thunderstorm" || w === "lightning" || w === "snow" || w === "rain" || w === "rain_cloudy";
+}
+
+/**
+ * Builds the canonical clock + weather snapshot shared by ticks and startup syncs.
+ */
+function buildClockPayload(
+    tickSeq: number,
+    prevTimestamp: number,
+    currTimestamp: number,
+    reason: "manual_advance" | "auto_activity" | "weather_rollover" | "sync",
+    clockObj?: VirtualClock | null,
+    prefsObj?: UserPrefs | null
+): Record<string, any> {
+    const hour = clockObj && typeof clockObj.hour === "number" ? clockObj.hour : Math.floor((((currTimestamp % 1440) + 1440) % 1440) / 60);
+    const minute = clockObj && typeof clockObj.minute === "number" ? clockObj.minute : (((currTimestamp % 1440) + 1440) % 1440) % 60;
+    const condition = normalizeStoredWeatherType(prefsObj ? prefsObj.currentWeather : "sunny");
+    const temperature = prefsObj && typeof prefsObj.currentTemperature === "number" ? prefsObj.currentTemperature : 24;
+    const deltaMinutes = reason === "sync" ? 0 : Math.max(0, Math.trunc(currTimestamp - prevTimestamp));
+    return {
+        type: "naiphone:clock:tick",
+        tickSeq,
+        prevTimestamp,
+        currTimestamp,
+        deltaMinutes,
+        reason,
+        timeOfDay: getContextDaytime(hour),
+        weather: {
+            condition,
+            temperature,
+            isOutdoorHazardous: _isWeatherOutdoorHazardous(condition)
+        },
+        clock: {
+            enabled: clockObj ? clockObj.enabled !== false : true,
+            hour,
+            minute,
+            formatted: formatClockTime({ hour, minute, enabled: true }),
+            enableDate: prefsObj ? prefsObj.enableDate === true : false,
+            month: prefsObj && typeof prefsObj.currentMonth === "number" ? prefsObj.currentMonth : 5,
+            day: prefsObj && typeof prefsObj.currentDay === "number" ? prefsObj.currentDay : 9
+        }
+    };
+}
+
+/**
+ * Increments persisted tickSeq and broadcasts a single tick event to all listeners.
+ */
+async function emitClockTick(
+    prevTimestamp: number,
+    currTimestamp: number,
+    reason: "manual_advance" | "auto_activity" | "weather_rollover" | "sync",
+    clockObj?: VirtualClock | null,
+    prefsObj?: UserPrefs | null
+): Promise<void> {
+    try {
+        const rawSeq = await guardedStoryStorageGet(STORAGE_KEY_CLOCK_TICK_SEQ);
+        const prevSeq = typeof rawSeq === "number" && isFinite(rawSeq) ? Math.max(0, Math.trunc(rawSeq)) : 0;
+        const nextSeq = prevSeq + 1;
+        await guardedStoryStorageSet(STORAGE_KEY_CLOCK_TICK_SEQ, nextSeq);
+        const prefs = prefsObj || await getPrefs();
+        const clock = clockObj || (await getChatState()).virtualClock;
+        const payload = buildClockPayload(nextSeq, prevTimestamp, currTimestamp, reason, clock, prefs);
+        await _broadcastHookMessage(payload);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] emitClockTick failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function handleClockGetState(fromScriptId: string, payload?: any): Promise<Record<string, any> | null> {
+    try {
+        const rawSeq = await guardedStoryStorageGet(STORAGE_KEY_CLOCK_TICK_SEQ);
+        const tickSeq = typeof rawSeq === "number" && isFinite(rawSeq) ? Math.max(0, Math.trunc(rawSeq)) : 0;
+        const state = await getChatState();
+        const prefs = await getPrefs();
+        const currTs = computeWorldTimestampMinutes(state.virtualClock, prefs);
+        const clockPayload = buildClockPayload(tickSeq, currTs, currTs, "sync", state.virtualClock, prefs);
+        if (payload && payload.requestId) {
+            clockPayload.requestId = String(payload.requestId);
+        }
+        if (fromScriptId) {
+            await _sendDirectHookMessage(fromScriptId, clockPayload);
+        }
+        return clockPayload;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] handleClockGetState failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+// ── Hook C: External Gallery Index & Scoped Bridge Purge Queue ──────────────
+
+async function getExternalGalleryEntries(): Promise<ExternalGalleryEntry[]> {
+    try {
+        const raw = await guardedStoryStorageGet(STORAGE_KEY_EXT_GALLERY);
+        const parsed = _tryParseObjectLikeStorageValue(raw);
+        if (!Array.isArray(parsed)) return [];
+        const out: ExternalGalleryEntry[] = [];
+        for (const item of parsed) {
+            if (!item || typeof item !== "object") continue;
+            const imageId = typeof (item as any).imageId === "string" ? (item as any).imageId.trim() : "";
+            if (!imageId) continue;
+            out.push({
+                galleryEntryId: typeof (item as any).galleryEntryId === "string" && (item as any).galleryEntryId.trim()
+                    ? (item as any).galleryEntryId.trim()
+                    : `ext_gal_${imageId}`,
+                imageId,
+                characterId: typeof (item as any).characterId === "string" ? (item as any).characterId.trim() : "",
+                sourceApp: typeof (item as any).sourceApp === "string" && (item as any).sourceApp.trim()
+                    ? (item as any).sourceApp.trim()
+                    : "external",
+                createdAt: typeof (item as any).createdAt === "number" && isFinite((item as any).createdAt)
+                    ? (item as any).createdAt
+                    : Date.now(),
+                category: typeof (item as any).category === "string" ? (item as any).category.trim() : "general",
+                caption: typeof (item as any).caption === "string" ? (item as any).caption : "",
+                promptMeta: (item as any).promptMeta && typeof (item as any).promptMeta === "object"
+                    ? (item as any).promptMeta
+                    : null,
+                linkedEntityId: typeof (item as any).linkedEntityId === "string" ? (item as any).linkedEntityId.trim() : undefined,
+                visibility: (item as any).visibility === "hidden_thumbnail" ? "hidden_thumbnail" : "gallery"
+            });
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+async function saveExternalGalleryEntries(entries: ExternalGalleryEntry[]): Promise<void> {
+    try {
+        await guardedStoryStorageSet(STORAGE_KEY_EXT_GALLERY, Array.isArray(entries) ? entries : []);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] saveExternalGalleryEntries failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function removeExternalGalleryEntriesByImageIds(imageIds: string[]): Promise<string[]> {
+    const targetSet = new Set<string>((imageIds || []).map(x => String(x || "").trim()).filter(Boolean));
+    if (targetSet.size === 0) return [];
+    const entries = await getExternalGalleryEntries();
+    if (entries.length === 0) return [];
+    const kept: ExternalGalleryEntry[] = [];
+    const removedIds: string[] = [];
+    for (const entry of entries) {
+        if (targetSet.has(entry.imageId)) {
+            removedIds.push(entry.imageId);
+        } else {
+            kept.push(entry);
+        }
+    }
+    if (removedIds.length > 0) {
+        await saveExternalGalleryEntries(kept);
+    }
+    return removedIds;
+}
+
+function queueBridgeImagePurge(imageIds: string[], filterOpts?: BridgeImagePurgeFilter): void {
+    const cleanIds = Array.from(new Set((imageIds || []).map(x => String(x || "").trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return;
+    const payload: BridgePurgeQueuePayload = {
+        gen: ++_bridgeImagePurgeGen,
+        ids: cleanIds
+    };
+    if (filterOpts && Array.isArray(filterOpts.includeSources) && filterOpts.includeSources.length > 0) {
+        payload.includeSources = filterOpts.includeSources.map(s => String(s || "").trim()).filter(Boolean);
+    }
+    if (filterOpts && Array.isArray(filterOpts.excludeSources) && filterOpts.excludeSources.length > 0) {
+        payload.excludeSources = filterOpts.excludeSources.map(s => String(s || "").trim()).filter(Boolean);
+    }
+    _pendingBridgeImagePurge = payload;
+}
+
+function takePendingBridgeImagePurgePart(consume: boolean = false): UIPart | null {
+    const payload = _pendingBridgeImagePurge;
+    if (!payload) return null;
+    if (consume) _pendingBridgeImagePurge = null;
+    return api.v1.ui.part.box({
+        id: "nai-purge-image-ids",
+        style: { display: "none" },
+        content: [
+            api.v1.ui.part.text({
+                id: "nai-purge-image-ids-payload",
+                text: JSON.stringify(payload),
+                style: { fontSize: "0" }
+            })
+        ]
+    });
+}
+
+/**
+ * Registers an externally generated image into Core's gallery index.
+ * Replies via api.v1.messaging.send(fromScriptId, {
+ *   type: "naiphone:gallery:registerAck", requestId, ok, galleryEntryId, error
+ * }).
+ */
+async function registerExternalGalleryEntry(fromScriptId: string, payload: any): Promise<{ ok: boolean; galleryEntryId?: string; error?: string }> {
+    const requestId = String((payload && payload.requestId) || "").trim();
+    try {
+        const imageId = String((payload && payload.imageId) || "").trim();
+        const sourceApp = String((payload && payload.sourceApp) || "").trim();
+        if (!imageId || !sourceApp) {
+            const errMsg = !imageId ? "Missing imageId" : "Missing sourceApp";
+            if (fromScriptId) {
+                await _sendDirectHookMessage(fromScriptId, {
+                    type: "naiphone:gallery:registerAck",
+                    requestId,
+                    ok: false,
+                    galleryEntryId: null,
+                    error: errMsg
+                });
+            }
+            return { ok: false, error: errMsg };
+        }
+
+        const characterId = String((payload && payload.characterId) || "").trim();
+        const createdAtRaw = Number(payload && payload.createdAt);
+        const createdAt = isFinite(createdAtRaw) && createdAtRaw > 0 ? createdAtRaw : Date.now();
+        const category = String((payload && payload.category) || "general").trim();
+        const caption = typeof (payload && payload.caption) === "string" ? payload.caption : "";
+        const promptMeta = payload && payload.promptMeta && typeof payload.promptMeta === "object"
+            ? payload.promptMeta
+            : null;
+        const linkedEntityId = typeof (payload && payload.linkedEntityId) === "string" && payload.linkedEntityId.trim()
+            ? payload.linkedEntityId.trim()
+            : undefined;
+        const visibility: "gallery" | "hidden_thumbnail" = payload && payload.visibility === "hidden_thumbnail"
+            ? "hidden_thumbnail"
+            : "gallery";
+
+        const entries = await getExternalGalleryEntries();
+        const existingIdx = entries.findIndex(e => e.imageId === imageId);
+        const galleryEntryId = existingIdx >= 0 ? entries[existingIdx].galleryEntryId : `ext_gal_${api.v1.uuid()}`;
+        const entry: ExternalGalleryEntry = {
+            galleryEntryId,
+            imageId,
+            characterId,
+            sourceApp,
+            createdAt,
+            category,
+            caption,
+            promptMeta,
+            linkedEntityId,
+            visibility
+        };
+
+        if (existingIdx >= 0) {
+            entries[existingIdx] = entry;
+        } else {
+            entries.push(entry);
+        }
+        await saveExternalGalleryEntries(entries);
+
+        if (promptMeta) {
+            const byCat = await getImageRequestsByCategory();
+            if (!byCat.various[imageId] && !byCat.messenger[imageId] && !byCat.scrollr[imageId] && !byCat.bloomr[imageId] && !byCat.lustron[imageId]) {
+                byCat.various[imageId] = sanitizeImageRequestRecord({
+                    ...promptMeta,
+                    sourceApp,
+                    retentionTag: visibility === "hidden_thumbnail" ? "thumbnail" : "gallery"
+                });
+                await saveImageRequestsByCategory(byCat);
+            }
+        }
+
+        if (fromScriptId) {
+            await _sendDirectHookMessage(fromScriptId, {
+                type: "naiphone:gallery:registerAck",
+                requestId,
+                ok: true,
+                galleryEntryId,
+                error: null
+            });
+        }
+        return { ok: true, galleryEntryId };
+    } catch (e) {
+        const errMsg = formatExtHostError(e);
+        api.v1.error(`[ExtHooks] registerExternalGalleryEntry failed: ${errMsg}`);
+        if (fromScriptId) {
+            await _sendDirectHookMessage(fromScriptId, {
+                type: "naiphone:gallery:registerAck",
+                requestId,
+                ok: false,
+                galleryEntryId: null,
+                error: errMsg
+            });
+        }
+        return { ok: false, error: errMsg };
+    }
+}
+
+/**
+ * Removes external entries from Core's gallery index and optionally forwards
+ * their IDs to the bridge purge queue.
+ */
+async function unregisterExternalGalleryEntries(fromScriptId: string, payload: any): Promise<{ ok: boolean; removedCount: number; purgedIds: string[] }> {
+    const requestId = String((payload && payload.requestId) || "").trim();
+    try {
+        const rawIds = Array.isArray(payload && payload.imageIds) ? payload.imageIds : [];
+        const cleanIds = Array.from(new Set(rawIds.map((x: any) => String(x || "").trim()).filter(Boolean)));
+        const sourceApp = String((payload && payload.sourceApp) || "external").trim();
+        const deleteFromBridge = !!(payload && payload.deleteFromBridge === true);
+
+        const removedExtIds = await removeExternalGalleryEntriesByImageIds(cleanIds);
+        if (deleteFromBridge && cleanIds.length > 0) {
+            const purgeFilter: BridgeImagePurgeFilter = {
+                sourceApp,
+                scope: cleanIds.length === 1 ? "single" : "scoped_purge",
+                deleteFromBridge: true
+            };
+            if (Array.isArray(payload && payload.includeSources)) {
+                purgeFilter.includeSources = payload.includeSources;
+            }
+            if (Array.isArray(payload && payload.excludeSources)) {
+                purgeFilter.excludeSources = payload.excludeSources;
+            }
+            await purgeImageRequestIds(cleanIds, purgeFilter);
+        } else if (removedExtIds.length > 0) {
+            await broadcastGalleryPurged(
+                removedExtIds,
+                removedExtIds.length === 1 ? "single" : "scoped_purge",
+                sourceApp
+            );
+        }
+
+        if (fromScriptId) {
+            await _sendDirectHookMessage(fromScriptId, {
+                type: "naiphone:gallery:unregisterAck",
+                requestId,
+                ok: true,
+                removedCount: removedExtIds.length,
+                purgedIds: removedExtIds
+            });
+        }
+        return { ok: true, removedCount: removedExtIds.length, purgedIds: removedExtIds };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] unregisterExternalGalleryEntries failed: ${formatExtHostError(e)}`);
+        if (fromScriptId) {
+            await _sendDirectHookMessage(fromScriptId, {
+                type: "naiphone:gallery:unregisterAck",
+                requestId,
+                ok: false,
+                removedCount: 0,
+                purgedIds: [],
+                error: formatExtHostError(e)
+            });
+        }
+        return { ok: false, removedCount: 0, purgedIds: [] };
+    }
+}
+
+/**
+ * Notifies all sub-apps when gallery images are deleted or purged so they
+ * can null out stale productImageId / unboxPhotoId pointers.
+ */
+async function broadcastGalleryPurged(
+    purgedImageIds: string[],
+    scope: "single" | "scoped_purge" | "full_purge",
+    sourceApp: string
+): Promise<void> {
+    try {
+        const cleanIds = Array.from(new Set((purgedImageIds || []).map(x => String(x || "").trim()).filter(Boolean)));
+        if (cleanIds.length === 0) return;
+        await _broadcastHookMessage({
+            type: "naiphone:gallery:purged",
+            purgedImageIds: cleanIds,
+            scope: scope || "scoped_purge",
+            sourceApp: sourceApp || "core"
+        });
+    } catch (e) {
+        api.v1.error(`[ExtHooks] broadcastGalleryPurged failed: ${formatExtHostError(e)}`);
     }
 }
 
@@ -6840,6 +7761,27 @@ const _externalContextBlocks = new Map<string, {
 }>();
 
 let _extMessagingInitialized = false;
+let _lastHostReadyBroadcastAt = 0;
+const _lastHostReadyUnicastAt = new Map<string, number>();
+const _lastExtAppAckAt = new Map<string, number>();
+
+function formatExtHostError(err: unknown): string {
+    if (err instanceof Error) {
+        return err.message || err.name || "Error";
+    }
+    if (err && typeof err === "object") {
+        const msg = (err as any).message;
+        if (typeof msg === "string" && msg.trim())
+            return msg.trim();
+        try {
+            const json = JSON.stringify(err);
+            if (json && json !== "{}")
+                return json;
+        }
+        catch { }
+    }
+    return String(err ?? "Unknown error");
+}
 
 function getNaiphoneHostScriptId(): string {
     try {
@@ -6971,45 +7913,77 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
         targetScriptId: targetScriptId || undefined
     };
     try {
-        if (targetScriptId && typeof msgApi.send === "function") {
-            await msgApi.send(targetScriptId, envelope);
+        if (typeof msgApi.broadcast === "function") {
+            await msgApi.broadcast(envelope);
             return;
         }
     }
-    catch { }
+    catch (e) {
+        api.v1.error(`[ExtHost] Failed broadcasting external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
+    }
     try {
-        if (typeof msgApi.broadcast === "function") {
-            await msgApi.broadcast(envelope);
+        if (targetScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(targetScriptId, envelope);
         }
     }
     catch (e) {
-        api.v1.error("[ExtHost] Failed sending external message", e);
+        api.v1.error(`[ExtHost] Failed sending external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
     }
 }
 
-async function broadcastNaiphoneHostReady(): Promise<void> {
+async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolean = false): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
-    if (!msgApi || typeof msgApi.broadcast !== "function")
+    if (!msgApi)
         return;
+    const now = Date.now();
+    const target = typeof targetScriptId === "string" ? targetScriptId.trim() : "";
+    if (target) {
+        if (!force && now - (_lastHostReadyUnicastAt.get(target) || 0) < 500)
+            return;
+        _lastHostReadyUnicastAt.set(target, now);
+    }
+    else {
+        if (typeof msgApi.broadcast !== "function")
+            return;
+        if (!force && now - _lastHostReadyBroadcastAt < 500)
+            return;
+        _lastHostReadyBroadcastAt = now;
+    }
     let adult = false;
     try {
         adult = (await getConfigValue("enable_adult_content")) === true;
     }
     catch { }
+    const readyPayload = {
+        type: "host:ready",
+        hostScriptId: getNaiphoneHostScriptId(),
+        hostVersion: SCRIPT_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        adultContentEnabled: adult,
+        currentScreen: _currentScreen
+    };
+    const coreReadyPayload = {
+        type: "naiphone:core:ready",
+        coreScriptId: getNaiphoneHostScriptId(),
+        hostVersion: SCRIPT_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION
+    };
+    if (target) {
+        await sendToExternalScript(target, readyPayload);
+        await _sendDirectHookMessage(target, coreReadyPayload);
+        return;
+    }
     try {
         await msgApi.broadcast({
             protocol: NAIPHONE_EXT_PROTOCOL,
             apiVersion: NAIPHONE_EXT_API_VERSION,
-            type: "host:ready",
             senderScriptId: getNaiphoneHostScriptId(),
-            hostScriptId: getNaiphoneHostScriptId(),
-            hostVersion: SCRIPT_VERSION,
-            adultContentEnabled: adult,
-            currentScreen: _currentScreen
+            ...readyPayload
         });
+        await _broadcastHookMessage(coreReadyPayload);
     }
     catch (e) {
-        api.v1.error("[ExtHost] broadcast host:ready failed", e);
+        api.v1.error(`[ExtHost] broadcast host:ready failed: ${formatExtHostError(e)}`);
     }
 }
 
@@ -7021,6 +7995,7 @@ async function buildExternalHostSnapshot(): Promise<Record<string, any>> {
     return {
         hostVersion: SCRIPT_VERSION,
         apiVersion: NAIPHONE_EXT_API_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
         currentScreen: _currentScreen,
         adultContentEnabled: adult,
         storyInjectionAuto: prefs.autoStoryInjection !== false,
@@ -7862,7 +8837,13 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             if (Array.isArray(params.purgeIds) && params.purgeIds.length > 0) {
                 const toPurge = params.purgeIds.map((x: any) => String(x || "").trim()).filter((id: string) => !!id && id !== msgId);
                 if (toPurge.length > 0) {
-                    await purgeImageRequestIds(toPurge);
+                    const purgeFilter: BridgeImagePurgeFilter = {
+                        sourceApp: typeof params.sourceApp === "string" && params.sourceApp.trim() ? params.sourceApp.trim() : "external",
+                        deleteFromBridge: params.deleteFromBridge === true
+                    };
+                    if (Array.isArray(params.includeSources)) purgeFilter.includeSources = params.includeSources;
+                    if (Array.isArray(params.excludeSources)) purgeFilter.excludeSources = params.excludeSources;
+                    await purgeImageRequestIds(toPurge, purgeFilter);
                 }
             }
             const req = await upsertImgRequest(msgId, prompt, aspect, forceNewSeed, false, senderContact, {
@@ -7876,7 +8857,13 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         }
         if (method === "deleteImageRequests") {
             const ids = Array.isArray(params.ids) ? params.ids.map((x: any) => String(x || "").trim()).filter(Boolean) : [];
-            const deleted = ids.length > 0 ? await purgeImageRequestIds(ids) : 0;
+            const purgeFilter: BridgeImagePurgeFilter = {
+                sourceApp: typeof params.sourceApp === "string" && params.sourceApp.trim() ? params.sourceApp.trim() : "external",
+                deleteFromBridge: params.deleteFromBridge === true
+            };
+            if (Array.isArray(params.includeSources)) purgeFilter.includeSources = params.includeSources;
+            if (Array.isArray(params.excludeSources)) purgeFilter.excludeSources = params.excludeSources;
+            const deleted = ids.length > 0 ? await purgeImageRequestIds(ids, purgeFilter) : 0;
             await reply(true, { deleted });
             return;
         }
@@ -8118,6 +9105,48 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             await reply(true, { triggered: true });
             return;
         }
+        if (method === "getEffectiveOutfit" || method === "resolveEffectiveOutfit") {
+            const characterId = String(params.characterId || "").trim();
+            if (!characterId) {
+                await reply(false, undefined, "Missing characterId");
+                return;
+            }
+            const resolved = await resolveEffectiveOutfit(characterId, {
+                appId: typeof params.appId === "string" ? params.appId : "external",
+                allowIntimate: params.allowIntimate === true,
+                localOverride: typeof params.localOverride === "string" ? params.localOverride : null,
+                ignoreProviders: params.ignoreProviders === true,
+                allowLiveQuery: params.allowLiveQuery === true,
+                baseSheetOutfit: typeof params.baseSheetOutfit === "string" ? params.baseSheetOutfit : ""
+            });
+            await reply(true, resolved);
+            return;
+        }
+        if (method === "registerOutfitProvider") {
+            const rec = await registerOutfitProvider(fromScriptId, params);
+            await reply(!!rec, rec || undefined, rec ? undefined : "Invalid provider registration");
+            return;
+        }
+        if (method === "pushOutfitSnapshot") {
+            const snap = await upsertOutfitSnapshot(fromScriptId, params);
+            await reply(!!snap, snap || undefined, snap ? undefined : "Invalid outfit snapshot");
+            return;
+        }
+        if (method === "getClockState") {
+            const clockState = await handleClockGetState("", params);
+            await reply(!!clockState, clockState || undefined, clockState ? undefined : "Failed to read clock state");
+            return;
+        }
+        if (method === "registerGalleryEntry") {
+            const res = await registerExternalGalleryEntry("", params);
+            await reply(res.ok, res, res.error);
+            return;
+        }
+        if (method === "unregisterGalleryEntries") {
+            const res = await unregisterExternalGalleryEntries("", params);
+            await reply(res.ok, res);
+            return;
+        }
         await reply(false, undefined, `Unknown RPC method: ${method}`);
     }
     catch (err: any) {
@@ -8142,18 +9171,45 @@ function unwrapExternalScriptEnvelope(arg0: any, arg1?: any): {
 
 async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<void> {
     const env = unwrapExternalScriptEnvelope(arg0, arg1);
-    if (!env || !env.data || env.data.protocol !== NAIPHONE_EXT_PROTOCOL)
+    if (!env || !env.data)
         return;
     const data = env.data;
+    const t = String(data.type || "");
+    const isNaiphoneHookMsg = t.startsWith("naiphone:");
+    if (data.protocol !== NAIPHONE_EXT_PROTOCOL && !isNaiphoneHookMsg)
+        return;
     const selfId = getNaiphoneHostScriptId();
     const fromId = String(env.fromScriptId || data.senderScriptId || "").trim();
     if (fromId === selfId && data.type !== "loopback")
         return;
     if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId)
         return;
-    const t = String(data.type || "");
+    if (t === "naiphone:provider:register") {
+        await registerOutfitProvider(fromId, data);
+        return;
+    }
+    if (t === "naiphone:outfit:pushSnapshot") {
+        await upsertOutfitSnapshot(fromId, data);
+        return;
+    }
+    if (t === "naiphone:outfit:result") {
+        handleOutfitQueryResult(fromId, data);
+        return;
+    }
+    if (t === "naiphone:clock:getState") {
+        await handleClockGetState(fromId, data);
+        return;
+    }
+    if (t === "naiphone:gallery:register") {
+        await registerExternalGalleryEntry(fromId, data);
+        return;
+    }
+    if (t === "naiphone:gallery:unregister") {
+        await unregisterExternalGalleryEntries(fromId, data);
+        return;
+    }
     if (t === "host:discover") {
-        await broadcastNaiphoneHostReady();
+        await broadcastNaiphoneHostReady(fromId || undefined);
         return;
     }
     if (t === "app:register") {
@@ -8180,15 +9236,21 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         };
         const isNew = !_externalApps.has(appId);
         _externalApps.set(appId, entry);
-        await sendToExternalScript(fromId, {
-            type: "app:registered",
-            appId,
-            hostScriptId: selfId,
-            hostVersion: SCRIPT_VERSION,
-            apiVersion: NAIPHONE_EXT_API_VERSION
-        });
-        if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || (_currentScreen === `ext:${appId}` && isNew))) {
-            await rerenderCurrentPhoneScreen();
+        const ackKey = `${appId}:${fromId}`;
+        const now = Date.now();
+        const isDuplicateAck = !isNew && (now - (_lastExtAppAckAt.get(ackKey) || 0) < 600);
+        if (!isDuplicateAck) {
+            _lastExtAppAckAt.set(ackKey, now);
+            await sendToExternalScript(fromId, {
+                type: "app:registered",
+                appId,
+                hostScriptId: selfId,
+                hostVersion: SCRIPT_VERSION,
+                apiVersion: NAIPHONE_EXT_API_VERSION
+            });
+            if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || (_currentScreen === `ext:${appId}` && isNew))) {
+                await rerenderCurrentPhoneScreen();
+            }
         }
         return;
     }
@@ -8244,7 +9306,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             await api.v1.ui.updateParts(data.parts as any);
         }
         catch (e) {
-            api.v1.error("[ExtHost] updateParts failed", e);
+            api.v1.error(`[ExtHost] updateParts failed: ${formatExtHostError(e)}`);
         }
         return;
     }
@@ -8319,7 +9381,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             });
         }
         catch (e) {
-            api.v1.error("[ExtHost] updateModal failed", e);
+            api.v1.error(`[ExtHost] updateModal failed: ${formatExtHostError(e)}`);
         }
         return;
     }
@@ -8424,12 +9486,14 @@ function initExternalPluginHostMessaging(): void {
         const msgApi = (api.v1 as any).messaging;
         if (msgApi && typeof msgApi.onMessage === "function") {
             msgApi.onMessage((a: any, b?: any) => {
-                void handleIncomingExternalMessage(a, b);
+                handleIncomingExternalMessage(a, b).catch((e) => {
+                    api.v1.error(`[ExtHost] handleIncomingExternalMessage failed: ${formatExtHostError(e)}`);
+                });
             });
         }
     }
     catch (e) {
-        api.v1.error("[ExtHost] messaging.onMessage registration failed", e);
+        api.v1.error(`[ExtHost] messaging.onMessage registration failed: ${formatExtHostError(e)}`);
     }
     try {
         api.v1.hooks.register("onScriptsLoaded" as any, async () => {
@@ -9187,13 +10251,58 @@ async function upsertImgRequest(
                 resolveRatingTags(charPromptRaw)
             );
             let _charNeg = charNegative;
-            // 8.51.0: Cast outfit and Never tags.
+            // 8.51.0: Cast outfit, external outfit providers, and Never tags.
             const _castE = _castAll[_namePart.toLowerCase()] || (_charContact ? _castAll[String(_charContact.displayName || "").toLowerCase()] : undefined);
             {
-                const _wear = await outfitFor(_charContact?.lorebookId, _charContact ? String(_charContact.displayName || _namePart) : _namePart, _castE);
-                if (_wear) {
-                    const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _wear);
-                    charPromptFinal = _o.prompt; _charNeg = _o.negative;
+                const _charIdForOutfit = _charContact ? _charContact.lorebookId : undefined;
+                const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
+                const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
+                const _resolvedOutfit = _charIdForOutfit
+                    ? await resolveEffectiveOutfit(_charIdForOutfit, {
+                        appId: reqCategory,
+                        allowIntimate: _allowIntimateOutfit,
+                        allowLiveQuery: false
+                    })
+                    : null;
+                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.v5Tags) {
+                    if (_resolvedOutfit.mode === "override") {
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags);
+                        charPromptFinal = _o.prompt;
+                        _charNeg = _o.negative;
+                    } else if (_resolvedOutfit.mode === "patch") {
+                        const _existingLower = charPromptFinal.toLowerCase();
+                        const _patchTags = _resolvedOutfit.v5Tags
+                            .split(",")
+                            .map(t => t.trim())
+                            .filter(t => t && _existingLower.indexOf(t.toLowerCase()) === -1);
+                        if (_patchTags.length) {
+                            charPromptFinal = charPromptFinal
+                                ? `${charPromptFinal.replace(/[\s,]+$/, "")}, ${_patchTags.join(", ")}`
+                                : _patchTags.join(", ");
+                        }
+                    }
+                    if (_resolvedOutfit.suppressTags) {
+                        const _supParts = _resolvedOutfit.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+                        const _negCur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
+                        const _posSup: string[] = [];
+                        for (const _st of _supParts) {
+                            if (/^-\d+(?:\.\d+)?::/.test(_st)) {
+                                if (charPromptFinal.toLowerCase().indexOf(_st.toLowerCase()) === -1) _posSup.push(_st);
+                            } else if (_negCur.indexOf(_st) === -1) {
+                                _negCur.push(_st);
+                            }
+                        }
+                        if (_posSup.length) {
+                            charPromptFinal = `${charPromptFinal.replace(/[\s,]+$/, "")}, ${_posSup.join(", ")}`;
+                        }
+                        _charNeg = _negCur.join(", ");
+                    }
+                } else {
+                    const _wear = await outfitFor(_charIdForOutfit, _charLabelForOutfit, _castE);
+                    if (_wear) {
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _wear);
+                        charPromptFinal = _o.prompt; _charNeg = _o.negative;
+                    }
                 }
             }
             if (_castE) {
@@ -10994,9 +12103,15 @@ function clockEmoji(hour: number, minute: number): string {
 
 // Advances the virtual clock by the given number of minutes, wrapping at 24 h.
 // Returns the new formatted time string, or "" if clock is disabled.
-async function advanceClock(minutes: number): Promise<string> {
+async function advanceClock(
+    minutes: number,
+    reason: "manual_advance" | "auto_activity" | "weather_rollover" = "auto_activity"
+): Promise<string> {
     const state = await getChatState();
     if (!state.virtualClock.enabled) return "";
+
+    const prefsBefore = await getPrefs();
+    const prevTimestamp = computeWorldTimestampMinutes(state.virtualClock, prefsBefore);
 
     let { hour, minute } = state.virtualClock;
     let total = hour * 60 + minute + minutes;
@@ -11015,18 +12130,23 @@ async function advanceClock(minutes: number): Promise<string> {
     state.virtualClock.hour = hour;
     state.virtualClock.minute = minute;
 
+    let prefsAfter = prefsBefore;
     if (dayDelta !== 0) {
-        const prefs = await getPrefs();
-        if (prefs.enableDate === true) {
-            const currentMonth = prefs.currentMonth ?? 5;
-            const currentDay = prefs.currentDay ?? 9;
+        if (prefsBefore.enableDate === true) {
+            const currentMonth = prefsBefore.currentMonth ?? 5;
+            const currentDay = prefsBefore.currentDay ?? 9;
             const shifted = shiftTrackedDate(currentMonth, currentDay, dayDelta);
-            await savePrefs({ ...prefs, currentMonth: shifted.month, currentDay: shifted.day });
+            prefsAfter = { ...prefsBefore, currentMonth: shifted.month, currentDay: shifted.day };
+            await savePrefs(prefsAfter);
         }
     }
 
     await saveChatState(state);
-    
+    const currTimestamp = minutes >= 0
+        ? prevTimestamp + Math.trunc(minutes)
+        : computeWorldTimestampMinutes(state.virtualClock, prefsAfter);
+    await emitClockTick(prevTimestamp, currTimestamp, reason, state.virtualClock, prefsAfter);
+
     return formatClockTime(state.virtualClock);
 }
 
@@ -11269,19 +12389,25 @@ async function openClockModal(refreshCallback: () => void, contactId?: string) {
 
     const saveAndClose = async () => {
         const stateToSave = await getChatState();
+        const _savedPrefs = await getPrefs();
+        const _prevClockTs = computeWorldTimestampMinutes(stateToSave.virtualClock, _savedPrefs);
         stateToSave.virtualClock = { hour: tempHour, minute: tempMinute, enabled: tempEnabled };
         await saveChatState(stateToSave);
         // Update global pool in-place and persist into user_preferences
         CLOCK_ADVANCE_POOL.length = 0;
         tempPool.forEach(v => CLOCK_ADVANCE_POOL.push(v));
-        const _savedPrefs = await getPrefs();
-        await savePrefs({ 
-            ..._savedPrefs, 
+        const _nextPrefs = {
+            ..._savedPrefs,
             timeIntervals: [...CLOCK_ADVANCE_POOL],
             enableDate: tempEnableDate,
             currentMonth: tempCurrentMonth,
             currentDay: tempCurrentDay
-        });
+        };
+        await savePrefs(_nextPrefs);
+        if (tempEnabled) {
+            const _currClockTs = computeWorldTimestampMinutes(stateToSave.virtualClock, _nextPrefs);
+            await emitClockTick(_prevClockTs, _currClockTs, "manual_advance", stateToSave.virtualClock, _nextPrefs);
+        }
         refreshCallback();
         if (modalHandle) modalHandle.close();
     };
@@ -21572,9 +22698,13 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     if (span.hour !== undefined) {
         const st = await getChatState();
         if (st.virtualClock && st.virtualClock.enabled) {
+            const _tsPrefs = await getPrefs();
+            const _prevTs = computeWorldTimestampMinutes(st.virtualClock, _tsPrefs);
             st.virtualClock.hour = span.hour;
             st.virtualClock.minute = 0;
             await saveChatState(st);
+            const _currTs = computeWorldTimestampMinutes(st.virtualClock, _tsPrefs);
+            await emitClockTick(_prevTs, _currTs, "manual_advance", st.virtualClock, _tsPrefs);
         }
     }
 
@@ -25378,6 +26508,30 @@ async function getGalleryView(): Promise<UIPart[]> {
                 ...await imageRequestMetaExtras(req),
             });
         }
+    }
+
+    // Include externally registered gallery images (visibility: "gallery")
+    const extGalleryEntries = await getExternalGalleryEntries();
+    for (const extEntry of extGalleryEntries) {
+        if (extEntry.visibility === "hidden_thumbnail") continue;
+        const mid = extEntry.imageId;
+        if (!mid || seenIds.has(mid)) continue;
+        const req = requests[mid] || extEntry.promptMeta || {};
+        if (!req.seed && !req.prompt) continue;
+        seenIds.add(mid);
+        items.push({
+            msgId:        mid,
+            contactId:    extEntry.characterId || "",
+            threadId:     "",
+            timestamp:    Number(extEntry.createdAt) || 0,
+            seed:         req.seed || "",
+            prompt:       req.prompt || extEntry.caption || "",
+            negative:     req.negative || "",
+            width:        req.width || 768,
+            height:       req.height || 1024,
+            charCaptions: req.charCaptions || [],
+            ...await imageRequestMetaExtras(req),
+        });
     }
 
     // Newest first (reverse chronological): top = new, bottom = old.
@@ -33359,11 +34513,17 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                         api.v1.ui.toast("Invalid time format.", { type: "warning" });
                                         return;
                                     }
+                                    const _mcStateBefore = await getChatState();
+                                    const _mcPrefs = await getPrefs();
+                                    const _mcPrevTs = computeWorldTimestampMinutes(_mcStateBefore.virtualClock, _mcPrefs);
                                     await _saveAndClose((s, thread, idx) => {
                                         thread[idx].displayTime = _draftTime;
                                         s.virtualClock.hour = _parsed.h;
                                         s.virtualClock.minute = _parsed.m;
                                     });
+                                    const _mcNextClock = { ..._mcStateBefore.virtualClock, hour: _parsed.h, minute: _parsed.m };
+                                    const _mcCurrTs = computeWorldTimestampMinutes(_mcNextClock, _mcPrefs);
+                                    await emitClockTick(_mcPrevTs, _mcCurrTs, "manual_advance", _mcNextClock, _mcPrefs);
                                 }
                             }),
                             _modeBtn("disc", `Set all messages above to ${_draftTime}`, async () => {
@@ -34892,6 +36052,8 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     }
     const _pendingRefSync = takePendingImageReferencesBridgeSyncPart(true);
     if (_pendingRefSync) windowContent = [_pendingRefSync, ...windowContent];
+    const _pendingPurgePart = takePendingBridgeImagePurgePart(true);
+    if (_pendingPurgePart) windowContent = [_pendingPurgePart, ...windowContent];
     // The adopt door lives on the messenger window, which is where images are
     // dropped in — it has to exist in the DOM before the bridge can write to it.
     windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart()];
@@ -44409,11 +45571,22 @@ async function ensureDailyOutfit(lorebookId: string, name: string, reroll = fals
     _dailyOutfitBusy.set(key, job);
     try { return await job; } finally { _dailyOutfitBusy.delete(key); }
 }
-// What a character wears in photos: a Cast Outfit if one is set (and the Cast
-// applies here), else today's outfit if their sheet asks for one.
+// What a character wears in photos and chat context: a Cast Outfit if one is set,
+// else an active external outfit provider snapshot, else today's daily outfit.
 async function outfitFor(lorebookId: string | undefined, name: string, castE: CameraCastEntry | undefined): Promise<string> {
     if (castE && (castE.outfit || "").trim()) return (castE.outfit as string).trim();
     if (!lorebookId) return "";
+    try {
+        const resolved = await resolveEffectiveOutfit(lorebookId, {
+            appId: "core",
+            allowIntimate: false,
+            allowLiveQuery: false
+        });
+        if (resolved && resolved.source === "provider") {
+            const fromProvider = (resolved.v5Tags || resolved.proseSummary || "").trim();
+            if (fromProvider) return fromProvider;
+        }
+    } catch {}
     try {
         const sh = await getCharacterSheet(lorebookId);
         if (sh && sh.dailyOutfit) return await ensureDailyOutfit(lorebookId, name);
@@ -46917,6 +48090,10 @@ async function openMainPhoneWindow(options: WindowOptions): Promise<PhoneWindowH
             if (!_has("nai-flexy-adopt")) _add.push(buildFlexyAdoptDoor());
             _add.push(...phoneCuePart());
             if (!_has("nai-required-bridge")) _add.push(requiredBridgePart());
+            if (!_has("nai-purge-image-ids")) {
+                const _purgeNode = takePendingBridgeImagePurgePart(true);
+                if (_purgeNode) _add.push(_purgeNode);
+            }
             if (_add.length) (options as any).content = [..._c, ..._add];
         }
     } catch {}
