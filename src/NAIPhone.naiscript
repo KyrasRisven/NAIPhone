@@ -152,7 +152,7 @@ let updateNote = "NEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recomme
 
 async function isSpeedOverSafetyEnabled(): Promise<boolean> {
     try {
-        return (await api.v1.config.get("speed_over_safety")) === true;
+        return (await getConfigValue("speed_over_safety")) === true;
     } catch {
         return false;
     }
@@ -652,7 +652,7 @@ async function awardClickrPoints(points: number): Promise<void> {
 async function tryConsumeChatClickrCheat(text: string): Promise<boolean> {
     const m = text.trim().toLowerCase().match(/^\/hesoyam(?:\s+(\d[\d,]*))?$/);
     if (!m) return false;
-    if ((await api.v1.config.get("clickr_cheat_hint")) === false) return false;
+    if ((await getConfigValue("clickr_cheat_hint")) === false) return false;
     const data = await getClickrData();
     const asked = m[1] ? parseInt(m[1].replace(/,/g, ""), 10) : 2000;
     const gain = Math.max(1, Math.min(100000000, Number.isFinite(asked) ? asked : 2000));
@@ -1837,6 +1837,7 @@ const THEMES: ColorTheme[] = [
 const DEFAULT_THEME = THEMES[0];
 
 const STORAGE_KEY_PREFS = "user_preferences";
+const STORAGE_KEY_PREFS_BACKUP = "user_preferences_backup";
 
 const HOME_APP_NAMES = ["Messenger", "Scrollr", "Gallery", "Camera", "Tempest", "Bloomr", "Clickr", "Lustron", "Hex"] as const;
 type HomeAppName = typeof HOME_APP_NAMES[number];
@@ -1985,8 +1986,149 @@ function normalizeGenSettings(raw: any): { v5: GenModelSettings; v45: GenModelSe
     return { v5: one(r.v5, GEN_SETTINGS_DEFAULT.v5), v45: one(r.v45, GEN_SETTINGS_DEFAULT.v45) };
 }
 
+// ── KEEP SETTINGS ACROSS UPDATES ─────────────────────────────────────────────
+// NovelAI resets a script's settings panel (Display Adult Content, Phone Sounds,
+// the token limits and so on) to their defaults when a new version of the script
+// is uploaded, and scripts cannot change the panel themselves. So every panel
+// value is remembered here, and when a new version starts with a panel value
+// that changed since the last version, the previous choice is used instead.
+// Changing that setting in the panel afterwards always wins.
+//
+// Per setting, the memory holds: value (what the script last used), panel (what
+// the panel last showed), version (the script version that saw it), and
+// overridePanel (the panel value at the moment the previous choice was kept;
+// set only while that override is active).
+//
+// The memory is saved in script storage and copied into the story, so it also
+// survives the script being deleted and added again.
+type ConfigMemoryEntry = { value: any; panel: any; version: string; overridePanel?: any };
+type ConfigMemory = { keys: Record<string, ConfigMemoryEntry> };
+const STORAGE_KEY_CONFIG_MEMORY = "config_memory";
+let _configMemory: ConfigMemory | null = null;
+let _configMemoryLoading: Promise<ConfigMemory> | null = null;
+let _configMemorySaveTimer = false;
+const _configRestoredThisRun: Record<string, any> = {};
+
+function _sameConfigValue(a: any, b: any): boolean {
+    if (a === b) return true;
+    try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+}
+
+function _readConfigMemory(raw: any): ConfigMemory | null {
+    if (!raw || typeof raw !== "object" || !raw.keys || typeof raw.keys !== "object") return null;
+    return { keys: { ...raw.keys } };
+}
+
+async function _loadConfigMemory(): Promise<ConfigMemory> {
+    if (_configMemory) return _configMemory;
+    if (!_configMemoryLoading) {
+        _configMemoryLoading = (async () => {
+            let mem: ConfigMemory | null = null;
+            try { mem = _readConfigMemory(await guardedStorageGet(STORAGE_KEY_CONFIG_MEMORY)); } catch { }
+            if (!mem) {
+                try { mem = _readConfigMemory(await guardedStoryStorageGet(STORAGE_KEY_CONFIG_MEMORY)); } catch { }
+            }
+            _configMemory = mem || { keys: {} };
+            return _configMemory;
+        })();
+    }
+    return _configMemoryLoading;
+}
+
+function _scheduleConfigMemorySave(): void {
+    if (_configMemorySaveTimer) return;
+    _configMemorySaveTimer = true;
+    // Batch the writes from one render into a single save.
+    Promise.resolve().then(async () => {
+        _configMemorySaveTimer = false;
+        const mem = _configMemory;
+        if (!mem) return;
+        try { await guardedStorageSet(STORAGE_KEY_CONFIG_MEMORY, mem); } catch { }
+        try { await guardedStoryStorageSet(STORAGE_KEY_CONFIG_MEMORY, mem); } catch { }
+    });
+}
+
+// Use in place of api.v1.config.get(key).
+async function getConfigValue(key: string): Promise<any> {
+    const panel = await api.v1.config.get(key);
+    let mem: ConfigMemory;
+    try { mem = await _loadConfigMemory(); } catch { return panel; }
+    const e = mem.keys[key];
+    if (!e) {
+        mem.keys[key] = { value: panel, panel, version: SCRIPT_VERSION };
+        _scheduleConfigMemorySave();
+        return panel;
+    }
+    let value: any;
+    let changed = false;
+    if (e.overridePanel !== undefined && _sameConfigValue(panel, e.overridePanel)) {
+        // Still keeping the previous choice; the panel has not been touched.
+        value = e.value;
+    } else if (e.version !== SCRIPT_VERSION && !_sameConfigValue(panel, e.panel) && !_sameConfigValue(panel, e.value)) {
+        // New version, and the panel no longer shows what it showed before: reset.
+        e.overridePanel = panel;
+        value = e.value;
+        _configRestoredThisRun[key] = e.value;
+        changed = true;
+    } else {
+        // The panel is the player's choice.
+        value = panel;
+        if (!_sameConfigValue(e.value, panel) || e.overridePanel !== undefined) changed = true;
+        e.value = panel;
+        delete e.overridePanel;
+    }
+    if (!_sameConfigValue(e.panel, panel) || e.version !== SCRIPT_VERSION) changed = true;
+    e.panel = panel;
+    e.version = SCRIPT_VERSION;
+    if (changed) _scheduleConfigMemorySave();
+    return value;
+}
+
+// Settings currently kept from a previous version while the panel shows otherwise.
+async function getKeptConfigOverrides(): Promise<Record<string, any>> {
+    const out: Record<string, any> = {};
+    try {
+        const mem = await _loadConfigMemory();
+        for (const [k, e] of Object.entries(mem.keys)) if (e && e.overridePanel !== undefined) out[k] = e.value;
+    } catch { }
+    return out;
+}
+
+// Reads every panel setting once at start-up, so the previous choices are back
+// in place before anything uses them, and says which ones were kept.
+async function restoreConfigAfterUpdate(): Promise<void> {
+    const keys = ["include_always_on", "opus_available", "enable_adult_content", "speed_over_safety", "extraction_token_limit", "injection_token_limit", "lustron_debug", "sound_effects", "v5_image_budget", "texting_style", "clickr_cheat_hint", "image_model", "camera_prompt_v1", "camera_revise_v1", "chat_photo_story_pass"];
+    for (const k of keys) { try { await getConfigValue(k); } catch { } }
+    const kept = Object.keys(_configRestoredThisRun);
+    if (kept.length) {
+        const names = kept.map(k => CONFIG_PRETTY_NAMES[k] || k).join(", ");
+        api.v1.log(`[Settings] kept from the previous version: ${kept.join(", ")}`);
+        try { api.v1.ui.toast(`Kept your settings from the last version: ${names}. Change them in the script's settings to override.`, { type: "info" }); } catch { }
+    }
+}
+
+const CONFIG_PRETTY_NAMES: Record<string, string> = {
+    include_always_on: "Include Always On Lore", opus_available: "Opus Mode", enable_adult_content: "Display Adult Content",
+    speed_over_safety: "Speed Over Safety", extraction_token_limit: "Extraction Limit", injection_token_limit: "Injection Limit",
+    lustron_debug: "Lustron Debug Panel", sound_effects: "Phone Sounds", v5_image_budget: "V5 Image Budget",
+    texting_style: "How Characters Text", clickr_cheat_hint: "Clickr: Grant Points", image_model: "Image Model",
+    camera_prompt_v1: "Camera Snapshot Instruction", camera_revise_v1: "Camera Revise Instruction", chat_photo_story_pass: "Chat Photo Story Pass"
+};
+
 async function getPrefs(): Promise<UserPrefs> {
-    const stored = await guardedStorageGet(STORAGE_KEY_PREFS) as Partial<UserPrefs> | null;
+    let stored = await guardedStorageGet(STORAGE_KEY_PREFS) as Partial<UserPrefs> | null;
+    // If script storage has no settings (the script was deleted and added again),
+    // fall back to the copy kept in the story.
+    if (!stored || typeof stored !== "object") {
+        try {
+            const _backup = await guardedStoryStorageGet(STORAGE_KEY_PREFS_BACKUP);
+            if (_backup && typeof _backup === "object") {
+                stored = _backup as Partial<UserPrefs>;
+                await guardedStorageSet(STORAGE_KEY_PREFS, stored);
+                api.v1.log("[Settings] restored phone settings from the copy in this story.");
+            }
+        } catch { }
+    }
     const merged = { ...DEFAULT_PREFS, ...(stored || {}) } as UserPrefs;
     _genSettingsCache = normalizeGenSettings((merged as any).imageGen);
     merged.imageQualityPresets = {
@@ -2019,6 +2161,8 @@ async function savePrefs(prefs: UserPrefs): Promise<void> {
     _genSettingsCache = normalizeGenSettings((prefs as any).imageGen);
     _llmInstructionsSynced = false;
     await guardedStorageSet(STORAGE_KEY_PREFS, prefs);
+    // A copy in the story, in case the script is deleted and added again.
+    try { await guardedStoryStorageSet(STORAGE_KEY_PREFS_BACKUP, prefs); } catch { }
 }
 
 function mapModelDisplayNameToCode(modelName: string | undefined): string {
@@ -2963,7 +3107,7 @@ type PhoneSfx = "in" | "out" | "notify" | "shutter" | "error";
 let _phoneSfx: string = "";
 
 async function phoneSoundOn(): Promise<boolean> {
-    return (await api.v1.config.get("sound_effects")) === true;
+    return (await getConfigValue("sound_effects")) === true;
 }
 
 // Fire-and-forget: callers should not have to await a sound.
@@ -6849,7 +6993,7 @@ async function broadcastNaiphoneHostReady(): Promise<void> {
         return;
     let adult = false;
     try {
-        adult = (await api.v1.config.get("enable_adult_content")) === true;
+        adult = (await getConfigValue("enable_adult_content")) === true;
     }
     catch { }
     try {
@@ -6872,7 +7016,7 @@ async function broadcastNaiphoneHostReady(): Promise<void> {
 async function buildExternalHostSnapshot(): Promise<Record<string, any>> {
     const state = await getChatState();
     const prefs = await getPrefs();
-    const adult = (await api.v1.config.get("enable_adult_content")) === true;
+    const adult = (await getConfigValue("enable_adult_content")) === true;
     const personaName = await resolveDisplayName(state.currentPersonaId);
     return {
         hostVersion: SCRIPT_VERSION,
@@ -7287,7 +7431,7 @@ async function collectExternalRoleplayLoreContext(participantIds: string[]): Pro
             blocks.push(an.trim());
     }
     catch { }
-    const includeAlwaysOn = await api.v1.config.get("include_always_on") !== false;
+    const includeAlwaysOn = await getConfigValue("include_always_on") !== false;
     const entries = await loreEntriesForContext();
     if (includeAlwaysOn) {
         for (const e of entries) {
@@ -7873,7 +8017,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const prefs = await getPrefs();
             const profiles = await getBloomrData();
             const myProfiles = await getBloomrMyProfiles();
-            const adultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+            const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
             const defaultImageModel = (await resolveImageModel(null)).model;
             await reply(true, {
                 profiles,
@@ -8300,6 +8444,9 @@ initExternalPluginHostMessaging();
 
 
 (async () => {
+    // Put settings back from the previous version before anything reads them.
+    try { await restoreConfigAfterUpdate(); } catch (e) { api.v1.log("[Settings] restore skipped:", e); }
+    try { await getPrefs(); } catch { }
     try {
         const _savedPrefs = await guardedStorageGet("user_preferences") as any;
         const _savedPool = _savedPrefs?.timeIntervals;
@@ -10420,7 +10567,7 @@ async function fillCharacterSheetFromLore(lorebookId: string, name: string, quie
         loreText = String(e?.text || "").trim();
     } catch {}
     if (!loreText) { if (!quiet) api.v1.ui.toast("This character has no lorebook text to read.", { type: "warning" }); return null; }
-    const _fillAdult = (await api.v1.config.get("enable_adult_content")) === true;
+    const _fillAdult = (await getConfigValue("enable_adult_content")) === true;
     const keys = SHEET_SECTIONS.flatMap(sec => sec.fields.map(x => x.key)).filter(k => k !== "kinks" || _fillAdult);
     const prompt = `Fill in a character sheet for ${name} from their lorebook entry below. Use only what the entry says or clearly implies; leave a field empty if it is unknown. Write each field on its own line as KEY: value, using exactly these keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1 = cold, 10 = affectionate; temper 1 = patient, 10 = volatile; confidence 1 = timid, 10 = cocky; jealousy 1 = secure, 10 = possessive; honesty 1 = liar, 10 = can't lie; intellect 1 = dim, 10 = brilliant).\nThe character is an adult. Output only the lines.\n\nLOREBOOK ENTRY:\n${loreText.slice(0, 6000)}`;
     try {
@@ -10543,7 +10690,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
             }
         })
     ];
-    const _sheetAdult = (await api.v1.config.get("enable_adult_content")) === true;
+    const _sheetAdult = (await getConfigValue("enable_adult_content")) === true;
     for (const sec of SHEET_SECTIONS) {
         const _isLook = SHEET_LOOK_SECTIONS.indexOf(sec.title) !== -1 || sec.fields.some(f => f.key === "clothing");
         if (part === "who" && _isLook) continue;
@@ -11946,7 +12093,7 @@ async function openSettingsModal(
     let tempScrollrActivityRate = normalizeActivityRate(cur.scrollrActivityRate);
     let tempLustronActivity = (cur as any).enableLustronActivity !== false;
     let tempLustronActivityRate = normalizeActivityRate((cur as any).lustronActivityRate);
-    const _settingsAdultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+    const _settingsAdultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
     // avatarDecryption is stored on the PROTAGONIST contact record
     const _settingsState = await getChatState();
     const _protoContact = findPlayerSettingsContact(_settingsState, cur.protagonistName);
@@ -15049,7 +15196,7 @@ async function openSettingsModal(
                     callback: async () => { if (modalHandle) modalHandle.close(); await openModelSettingsModal(refreshCallback); }
                 }),
                 api.v1.ui.part.text({
-                    text: "Always On lore, Opus mode and the token limits are in NovelAI's own script settings for this script.",
+                    text: "Always On lore, Opus mode and the token limits are in NovelAI's own script settings for this script. Those settings are kept when you install a new version, even though the panel shows the defaults again; changing one in the panel always wins.",
                     style: { fontSize: "0.72em", opacity: "0.6", margin: "6px 0 0", lineHeight: "1.4" }
                 })
             ];
@@ -16968,7 +17115,7 @@ async function openCharacterSocial(lorebookId: string): Promise<void> {
     let handle: any = null;
     const lustron = (await getLustronData()).creators[lorebookId];
     const bloomr = (await getBloomrData())[lorebookId];
-    const adult = (await api.v1.config.get("enable_adult_content")) === true;
+    const adult = (await getConfigValue("enable_adult_content")) === true;
     const line = (t: string) => api.v1.ui.part.text({ text: t, style: { fontSize: "0.78em", opacity: "0.75", margin: "2px 0 8px", lineHeight: "1.4" } });
     const btn = (t: string, cb: () => Promise<void>) => api.v1.ui.part.button({ text: t, style: { width: "100%", padding: "7px 10px", margin: "2px 0", textAlign: "left", fontSize: "0.86em" }, callback: cb });
     const leave = async (fn: () => Promise<void>) => { try { await handle?.close(); } catch {} await fn(); };
@@ -17861,7 +18008,7 @@ async function resolveContextTokenBudget(forceBase?: boolean): Promise<number> {
     if (forceBase) return BASE_CONTEXT_BUDGET;
     const _cs = (await getPrefs() as any).contextSize;
     if (typeof _cs === "number" && _cs >= 4096) return _cs;
-    const opusAvailable = (await api.v1.config.get("opus_available")) !== false;
+    const opusAvailable = (await getConfigValue("opus_available")) !== false;
     return opusAvailable ? OPUS_CONTEXT_BUDGET : BASE_CONTEXT_BUDGET;
 }
 
@@ -19284,7 +19431,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         // Prefill can force THOUGHT to appear before the name, so disable it for groups.
         forceCotPrefill = !contact.isGroup;
     }
-    const includeAlwaysOn = await api.v1.config.get("include_always_on") !== false;
+    const includeAlwaysOn = await getConfigValue("include_always_on") !== false;
     const showTimeInContext = await shouldDisplayTimeInContext();
 
     const timeContext = buildPhoneEnvironmentContext(state.virtualClock, genPrefs);
@@ -22156,7 +22303,7 @@ async function openHexModal(contactId: string): Promise<void> {
     content.push(small("Push a habit one way: crave it more, still want it but be unable to, or lose the urge. 1 to 10."));
     {
         const _sh = await getCharacterSheet(contactId);
-        const _adult = (await api.v1.config.get("enable_adult_content")) === true;
+        const _adult = (await getConfigValue("enable_adult_content")) === true;
         const cands: string[] = [];
         const addC = (x: string) => { const t = x.trim().replace(/\.$/, ""); if (t && t.length <= 80 && !cands.some(c => c.toLowerCase() === t.toLowerCase())) cands.push(t); };
         if (_sh) {
@@ -24214,7 +24361,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     const state = await getChatState();
     if (Object.keys(state.threads).length === 0) return _extOnly();
 
-    let limit = await api.v1.config.get("injection_token_limit") as number;
+    let limit = await getConfigValue("injection_token_limit") as number;
     if (typeof limit !== 'number' || limit <= 0 || isNaN(limit)) limit = 4096;
     const formatTimestamp = (timestamp?: number): string => {
         const date = new Date(typeof timestamp === 'number' ? timestamp : Date.now());
@@ -26160,7 +26307,7 @@ function _tryParseBloomrProfileResponse(text: string, fallbackName: string = "")
 
 async function bloomrAllowedSpiciness(n: number): Promise<number> {
     // 8.71.0: with adult content off, Bloomr stays at the mildest level.
-    return (await api.v1.config.get("enable_adult_content")) === true ? n : 1;
+    return (await getConfigValue("enable_adult_content")) === true ? n : 1;
 }
 async function _buildBloomrProfileSystemPrompt(charName: string, entryText: string, relatedLore: string, spiciness: number, preferredLanguage: string = ""): Promise<string> {
     const spicinessAdj: Record<number, string> = {
@@ -27987,7 +28134,7 @@ async function generateScrollrDatePostFromBloomrMatch(
         const partnerData = `${match[0]}, ${match[1]} (${_bloomrSexCodeToWord(match[2])})`;
         const spicy = Math.max(1, Math.min(5, Math.trunc(Number((profile as any).spiciness) || 1)));
         const spicyChance = Math.max(0, Math.min(100, Math.round(Math.pow(spicy + 5, 2) - 20)));
-        const spicyEnable = (await api.v1.config.get("enable_adult_content")) === true && api.v1.random.int(1, 100) <= spicyChance;
+        const spicyEnable = (await getConfigValue("enable_adult_content")) === true && api.v1.random.int(1, 100) <= spicyChance;
 
         const imageGenInstr = (await getLlmInstructionText("image_gen_prompt")) || "";
         const bloomrProfileBlock = await buildBloomrProfileContextBlock({
@@ -28865,7 +29012,7 @@ async function openOopsieTargetSelection(startedOnClickr: boolean): Promise<void
 
 async function renderPhoneClickr(): Promise<void> {
     const clickrData = await getClickrData();
-    const adultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+    const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
     
     const clickrBgGradient = "linear-gradient(45deg, #9a9a9a 0%, #d6d6d6 18%, #8f8f8f 38%, #cfcfcf 58%, #7f7f7f 78%, #bdbdbd 100%)";
     const _clickrLastChatBtn = await buildLastConversationShortcutButton();
@@ -29613,7 +29760,7 @@ async function renderPhoneHome(): Promise<void> {
     // so the inner body column's flexGrow:"1" has a flex parent to fill.
     // This mirrors the layout pattern used by renderScrollrWindow and renderChatWindow.
     const _homePrefs = await getPrefs();
-    const _lustronAdultEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+    const _lustronAdultEnabled = (await getConfigValue("enable_adult_content")) === true;
     // 9.1.0: apps from other .naiscript files sit beside the built-in ones.
     const _homeAppDefs: Record<string, { partId: string; emoji: string; label: string; iconBg: string; iconShadow: string; launch: () => void | Promise<void>; disabled?: boolean }> = {
         ...buildHomeAppDefs(_homePrefs.currentWeather, _lustronAdultEnabled),
@@ -35524,7 +35671,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
             ? ((await getLlmInstructionText("image_gen_prompt")) || "")
             : "";
         const genParams     = await getEffectiveGenParams();
-        const extrLimit     = ((await api.v1.config.get("extraction_token_limit")) as number) || 4096;
+        const extrLimit     = ((await getConfigValue("extraction_token_limit")) as number) || 4096;
         let   maxOut        = ((prefs as any).outputTokenLimit as number) || 300;
         if (forceImage) maxOut = Math.max(maxOut, 450);
 
@@ -35580,7 +35727,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         }
 
         // ── 4. Always-on lore ─────────────────────────────────────────────────
-        const includeAlwaysOn = await api.v1.config.get("include_always_on") !== false;
+        const includeAlwaysOn = await getConfigValue("include_always_on") !== false;
         if (includeAlwaysOn) {
             for (const e of allEntries) {
                 if (addedLoreIds.has(e.id)) continue;
@@ -35895,7 +36042,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         const personaInstrTemplate  = await getLlmInstructionText("online_persona_prompt") || "";
         const genParams     = await getEffectiveGenParams();
         const maxOut        = Math.min((prefs as any).outputTokenLimit as number || 300, 100);
-        const contextTokenLimit = (await api.v1.config.get("extraction_token_limit") as number) || 4096;
+        const contextTokenLimit = (await getConfigValue("extraction_token_limit") as number) || 4096;
         const commentAuthorContact = chatState.contacts.find(c => c.lorebookId === finalAuthorId);
         const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
         const scrollrLanguage = (prefs.scrollrLanguage || "").trim();
@@ -35908,7 +36055,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             commentAuthorContact?.allowRoleplay
         );
 
-        const includeAlwaysOn = await api.v1.config.get("include_always_on") !== false;
+        const includeAlwaysOn = await getConfigValue("include_always_on") !== false;
         let activeLore = "";
         if (includeAlwaysOn && !isRandomFan) {
             for (const e of allEntries) {
@@ -36584,7 +36731,7 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
     if (_rollNow - _lastBackgroundRollAt < BACKGROUND_ROLL_MIN_GAP_MS) return;
     _lastBackgroundRollAt = _rollNow;
     const prefs = await getPrefs();
-    const adultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+    const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
     const scrollrOn = (prefs as any).enableScrollrActivity !== false;
     const messengerOn = (prefs as any).messengerActivity !== false;
     const lustronOn = adultContentEnabled && (prefs as any).enableLustronActivity !== false;
@@ -39056,7 +39203,7 @@ async function lustronCollectLoreSection(authorId: string, extraText = ""): Prom
     const allEntries = await loreEntriesForContext();
     const added = new Set<string>();
     let out = "";
-    const includeAlwaysOn = await api.v1.config.get("include_always_on") !== false;
+    const includeAlwaysOn = await getConfigValue("include_always_on") !== false;
 
     const authorEntry = allEntries.find(e => e.id === authorId);
     if (authorEntry && (authorEntry.text || "").trim()) {
@@ -40495,7 +40642,7 @@ async function openLustronSearchProfileModal(): Promise<void> {
 }
 
 async function triggerBackgroundLustronActivity(probabilityFactor: number): Promise<boolean> {
-    const adultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+    const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
     if (!adultContentEnabled) return false;
     const prefs = await getPrefs();
     if ((prefs as any).enableLustronActivity === false) return false;
@@ -40536,8 +40683,8 @@ async function renderLustronWindow(): Promise<void> {
     if (lustronReentry) _lustronDeleteConfirmPostId = null;   // 8.71.0
     // Myrmex's debug button is kept, not deleted — it is genuinely useful when
     // working on Lustron. It just should not ship switched on.
-    const _lustronDebugOn = (await api.v1.config.get("lustron_debug")) === true;
-    const adultContentEnabled = (await api.v1.config.get("enable_adult_content")) === true;
+    const _lustronDebugOn = (await getConfigValue("lustron_debug")) === true;
+    const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
     if (!adultContentEnabled) {
         api.v1.ui.toast("Adult content is disabled.", { type: "warning" });
         await renderPhoneHome();
@@ -41028,7 +41175,7 @@ async function rewriteChatPhotoPrompt(raw: string, senderName: string, msgText: 
 // The whole chain for a chat-initiated photo, in one call.
 async function prepareChatPhotoPrompt(raw: string, senderName: string, msgText: string): Promise<string> {
     let out = raw;
-    if ((await api.v1.config.get("chat_photo_story_pass")) === true) {
+    if ((await getConfigValue("chat_photo_story_pass")) === true) {
         out = await rewriteChatPhotoPrompt(out, senderName, msgText);
     }
     return await refineImagePrompt(out);
@@ -41650,7 +41797,7 @@ const TEXTING_STYLE_RULE: string[] = [
 ];
 
 async function getGlobalTextingStyle(): Promise<number> {
-    const v = await api.v1.config.get("texting_style");
+    const v = await getConfigValue("texting_style");
     const n = typeof v === "number" ? Math.trunc(v) : 2;
     return Math.max(0, Math.min(4, n));
 }
@@ -42882,7 +43029,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string): Promis
     const sectionId = target.sectionId;
     const roster = await getCameraRoster();
 
-    const instruction = (await api.v1.config.get("camera_prompt_v1")) || CAMERA_PROMPT_FALLBACK;
+    const instruction = (await getConfigValue("camera_prompt_v1")) || CAMERA_PROMPT_FALLBACK;
     const rosterLine = roster.length
         ? `\n\nKnown characters. When one of these is visibly in the shot, write their name EXACTLY as spelled here and inside chevrons, e.g. \u27ec\u27e8${roster[0]}\u27e9, ...\u27ed:\n- ${roster.join("\n- ")}`
         : "";
@@ -43270,7 +43417,7 @@ async function getV5Budget(): Promise<V5BudgetState> {
 }
 
 async function v5BudgetLimit(): Promise<number> {
-    const v = await api.v1.config.get("v5_image_budget");
+    const v = await getConfigValue("v5_image_budget");
     return (typeof v === "number" && v >= 0) ? v : 0;   // 0 = no limit
 }
 
@@ -43307,7 +43454,7 @@ async function resetV5Budget(): Promise<void> {
 // from activation tags and written description instead. That is a real loss and
 // it is why 4.5 remains the default.
 async function getGlobalImageModel(): Promise<CameraModel> {
-    const v = String((await api.v1.config.get("image_model")) || "v5").trim();
+    const v = String((await getConfigValue("image_model")) || "v5").trim();
     return v === "v45" ? "v45" : "v5";
 }
 
@@ -45224,7 +45371,7 @@ async function reshootSnapshot(oldId: string): Promise<void> {
 // is still about, and a reviser that only sees the latest complaint happily
 // undoes the fix it made last round.
 async function reviseCameraPrompt(anchor: CameraAnchor, critique: string): Promise<string> {
-    const instruction = (await api.v1.config.get("camera_revise_v1")) || CAMERA_REVISE_FALLBACK;
+    const instruction = (await getConfigValue("camera_revise_v1")) || CAMERA_REVISE_FALLBACK;
     const history = (anchor.critiques || []).length
         ? `\n\nEarlier corrections already applied (do not undo these):\n- ${(anchor.critiques || []).join("\n- ")}`
         : "";
