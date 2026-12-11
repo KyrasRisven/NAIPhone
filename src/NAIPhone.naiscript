@@ -17630,12 +17630,97 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
     ] }, () => openSettingsApps(refresh));
 }
 
+function resolveHookProviderAppLabel(providerId: string, scriptId?: string): string {
+    const pid = String(providerId || "").trim();
+    const sid = String(scriptId || "").trim();
+    const pidLower = pid.toLowerCase();
+
+    let match = _externalApps.get(pid);
+    if (!match) {
+        for (const m of _externalApps.values()) {
+            if (
+                m.appId.toLowerCase() === pidLower ||
+                (sid && m.ownerScriptId === sid) ||
+                m.ownerScriptId === pid
+            ) {
+                match = m;
+                break;
+            }
+        }
+    }
+    if (match) {
+        return `${match.emoji ? `${match.emoji} ` : ""}${match.label}`;
+    }
+    return pid || sid || "Unknown app";
+}
+
+function buildHookOverrideStatusBanner(
+    activeCountsByProvider: Map<string, number>,
+    registeredProviders: Array<{ providerId: string; scriptId: string }>
+): UIPart {
+    const scriptIdByProvider = new Map<string, string>();
+    for (const rec of registeredProviders) {
+        scriptIdByProvider.set(rec.providerId, rec.scriptId);
+    }
+
+    const hasActive = activeCountsByProvider.size > 0;
+    let statusText = "Currently running overrides: None";
+
+    if (hasActive) {
+        const parts: string[] = [];
+        for (const [pid, count] of activeCountsByProvider.entries()) {
+            const label = resolveHookProviderAppLabel(pid, scriptIdByProvider.get(pid));
+            parts.push(`${label} (${count} active)`);
+        }
+        statusText = `Currently running overrides: ${parts.join(", ")}`;
+    } else if (registeredProviders.length > 0) {
+        const regLabels = registeredProviders.map(rec =>
+            resolveHookProviderAppLabel(rec.providerId, rec.scriptId)
+        );
+        statusText = `Currently running overrides: None (registered: ${regLabels.join(", ")})`;
+    }
+
+    return api.v1.ui.part.box({
+        style: {
+            width: "100%",
+            padding: "6px 8px",
+            margin: "0 0 8px",
+            borderRadius: "6px",
+            background: hasActive ? "rgba(48, 209, 88, 0.12)" : "rgba(255, 255, 255, 0.05)",
+            border: hasActive ? "1px solid rgba(48, 209, 88, 0.4)" : "1px solid rgba(255, 255, 255, 0.12)",
+            boxSizing: "border-box"
+        },
+        content: [
+            api.v1.ui.part.text({
+                text: statusText,
+                style: {
+                    fontSize: "0.8em",
+                    fontWeight: hasActive ? "600" : "400",
+                    margin: "0",
+                    lineHeight: "1.35",
+                    color: hasActive ? "#86efac" : "rgba(255, 255, 255, 0.78)"
+                }
+            })
+        ]
+    });
+}
+
 async function openHookAOutfitSettingsModal(refresh: () => void): Promise<void> {
     let handle: any = null;
     const reopen = async () => {
         try { await handle?.close(); } catch {}
         await openHookAOutfitSettingsModal(refresh);
     };
+
+    await _hydrateOutfitSnapshotCache();
+    const activeOutfitProviders = new Map<string, number>();
+    for (const snap of _outfitSnapshotCache.values()) {
+        if (snap.mode === "default" || (!snap.v5Tags && !snap.proseSummary)) continue;
+        activeOutfitProviders.set(snap.providerId, (activeOutfitProviders.get(snap.providerId) || 0) + 1);
+    }
+    const registeredOutfitProviders = Array.from(outfitProviders.values())
+        .sort((a, b) => b.priority - a.priority);
+
     const p = await getPrefs();
     const disabledMap: Record<string, boolean> = { ...(p.hookADisabledApps || {}) };
     const extApps = Array.from(_externalApps.values()).map(m => ({
@@ -17648,6 +17733,7 @@ async function openHookAOutfitSettingsModal(refresh: () => void): Promise<void> 
         { id: "external", label: "Other external apps" }
     ];
     const rows: UIPart[] = [
+        buildHookOverrideStatusBanner(activeOutfitProviders, registeredOutfitProviders),
         api.v1.ui.part.text({
             text: "Choose which apps can use clothing overrides from an external wardrobe/outfit app (Hook A). Turning an app off makes it ignore external outfit snapshots even while an outfit app is active.",
             style: { fontSize: "0.78em", opacity: "0.75", margin: "0 0 8px", lineHeight: "1.4" }
@@ -17698,6 +17784,24 @@ async function openHookDLocationSettingsModal(refresh: () => void): Promise<void
         try { await handle?.close(); } catch {}
         await openHookDLocationSettingsModal(refresh);
     };
+
+    await _hydrateLocationSnapshotCache();
+    const activeLocationProviders = new Map<string, number>();
+    for (const snap of _locationSnapshotCache.values()) {
+        const hasContent = !!(
+            snap.v5Tags ||
+            snap.proseSummary ||
+            snap.locationName ||
+            snap.areaName ||
+            snap.lightingTags ||
+            snap.indoorOutdoor
+        );
+        if (snap.mode === "default" || !hasContent) continue;
+        activeLocationProviders.set(snap.providerId, (activeLocationProviders.get(snap.providerId) || 0) + 1);
+    }
+    const registeredLocationProviders = Array.from(locationProviders.values())
+        .sort((a, b) => b.priority - a.priority);
+
     const p = await getPrefs();
     const disabledMap: Record<string, boolean> = { ...(p.hookDDisabledApps || {}) };
     const extApps = Array.from(_externalApps.values()).map(m => ({
@@ -17710,6 +17814,7 @@ async function openHookDLocationSettingsModal(refresh: () => void): Promise<void
         { id: "external", label: "Other external apps" }
     ];
     const rows: UIPart[] = [
+        buildHookOverrideStatusBanner(activeLocationProviders, registeredLocationProviders),
         api.v1.ui.part.text({
             text: "Choose which apps can use location overrides from an external locations app (Hook D). Turning an app off makes it ignore external location snapshots even while a locations app is active.",
             style: { fontSize: "0.78em", opacity: "0.75", margin: "0 0 8px", lineHeight: "1.4" }
