@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: chat-simulator-v3
 name: Chat Simulator (Phone) - Codex Fork
 createdAt: 1770950000000
-updatedAt: 1796833975529
-version: 9.1.3
+updatedAt: 1796955183447
+version: 9.1.4
 author: Shizuku
 description: Based on Chat Simulator script by Davits1, built on NAIPhone V8 by Myrmex. NAIPhone is a living phone experience for your story, built around messenger chat. Talk in private and group threads, switch POV between characters, and let lore, memory, and story context shape every reply. Enjoy image generation without leaving the conversation as contact send their photos right into the chat. Explore a social network, games and dating app while characters attend to their background activities.
 memoryLimit: 16
@@ -19,6 +19,11 @@ config:
     type: boolean
     default: true
     description: Consider extended tokens limit in context calculation.
+  - name: use_gen_helpers
+    prettyName: ――― Use Generation Helpers ―――
+    type: boolean
+    default: true
+    description: When this script runs out of its 2048 output tokens per 4 minutes, hand generation requests to installed 'NAIPhone Generation Helper' scripts (each has its own budget). Does nothing if no helper is installed.
   - name: enable_adult_content
     prettyName: ――― Display Adult Content ―――
     type: boolean
@@ -145,10 +150,12 @@ const STORAGE_KEY_CONTACTS_BACKUP = "contacts_data_backup";
 const STORAGE_KEY_CACHE = "app_cache";
 const STORAGE_KEY_IMAGE = "image_requests";
 const STORAGE_KEY_CLICKR = "clickr_data";
-const SCRIPT_VERSION = "9.1.3";
+const SCRIPT_VERSION = "9.1.4";
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
-let updateNote = "NEW in 9.1.3: YOUR SETTINGS NOW SURVIVE UPDATES\n・NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) every time a new version is uploaded. NAIPhone now remembers them and keeps using your choices after an update, even though the panel shows the defaults. Changing a setting in the panel always wins.\n・This starts working from this version on: set your panel settings once more after installing 9.1.3, and future updates will keep them.\n・Phone settings are also saved into the story, so they come back if you delete the script and add it again.\n\nNEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recommended\n・Saved data is written the way 9.1.0 wrote it again. 9.1.1 changed the format of everything at once, and after that some players saw Scrollr stall and messages vanish. Data saved by 9.1.1 still loads.\n・A save that would wipe the messages of several chats at once is now blocked, with a warning to refresh or restore a backup.\n・A background reply that failed could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries.\n・Unread badges write less and can never stop an app from opening.\n・Characters under 18 can no longer be added to Bloomr or Lustron, whether the age comes from their character sheet, Bloomr profile or lorebook entry. Character sheets themselves no longer require an adult age (Kyras).\n・New separate app: OurSpace, an all-ages retro social network. Add its script to the same story to get the icon (Kyras).\n\nNEW in 9.1.1: FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended\n・Messages ending in \":)\" or containing \"me:\" / \"re:\" mid-sentence no longer get swallowed and answered by your persona. me: and re: only work at the start of a message now.\n・Contact list corruption (\"DATA CORRUPTION DETECTED ... contacts_data\") is fixed at the source: nothing can write a broken value to storage any more, and a broken list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).\n・Red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list.\n・Saying good night, brb or talk later: the character answers in the same moment instead of jumping to \"good morning\".\n・Settings pages no longer error with ACTIVITY_VALS (Kyras).\n・Story passage tools, shared photo adjust, colour picker and other clean-ups from Kyras's fork.\n\nNEW in 9.1.0: APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended\n・NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings \u203a Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)\n・Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit\n・Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two\n・Fixed: the gallery's Go to message stopped with an error since 8.90\n\nNEW in 9.0.2: FIX FOR PHOTOS, LUSTRON AND SCROLLR ERRORS. Optional bridge 8.4.19\n・Fixed the error when revealing a new Lustron photo, making a Scrollr media post, or sending photos in chats (and Lustron or Scrollr then refusing to open). Shrinking the file in 9.0 had glued a word together in a way NovelAI could not run. Thanks to Kyras for finding it\n・New Lustron and Scrollr photos are filed under their app again, so they are backed up and cleaned up with it\n・Bridge 8.4.19: pop-ups opened from a narrow phone window no longer hang off the right edge of the screen\n\nNEW in 9.0.1: ACT, AND CHARACTERS WHO HEX YOU\n・Act button (roleplay chats, next to Move): their next reply is something they do, posted as a story blurb instead of a text\n・*Actions in asterisks* become blurbs when Actions as blurbs is on: whole lines, and ones at the start or end of a message (*leans in* hey). A single *word* mid-sentence stays as emphasis\n・Characters can hex you: switch it on in Settings \u203a Chats \u203a Roleplay. Rarely, when it fits who they are, a character casts a hex on you and a pink \ud83d\udd2e blurb says what changed. Tap \ud83d\udd2e to see or lift it\n・Characters now know about a hex on you, whoever cast it, and it wears off as they reply\n\nNEW in 9.0.0: THE MENU REWORK. Bridge 8.4.18 recommended\n・Every pop-up has a \u2039 back button that returns to the screen you came from\n・Character pages: tap someone's picture in a chat. Identity, Looks and photos, Texting, Roleplay, Right now, What they know, Social apps, Remove. You have one too\n・The gear opens one Settings page: You, Chats, Memory and model, Pictures, Look, Apps, Sounds and alerts, Data. Inside an app, that app's settings come first\n・The chat menu is now This chat: Situation, What they know, Language, How they text, the Director, Story, Under the hood\n・The Director opens to groups: Steer the next reply, Insert into the chat, Photo with the next reply, Plan ahead, Move time, Other people, Picture and summary\n・A calmer chat header. Compact view, Scrollr in chats and images on or off are in Settings \u203a Chats\n・Nothing you set was reset; only where you find it moved\n\nROLEPLAY\n・Scene card under the chat header: where you are, who is there, what they wear, together or apart. It updates itself as the scene moves\n・End scene folds a finished scene into a summary; Past scenes brings one back\n・Conditions (drunk, soaked, hurt) on the character sheet, which they act out until they wear off\n・Move button: one reply where they start something. Do mode actions can fail or only partly work (switches in Settings \u203a Chats). Do mode goes back to Say after each reply\n\nFIXES\n・A long list from a user report: photos lost on retries, photos made twice after reloads, contact backups, Delete everything, Bloomr ages and photos, Lustron views, free access and context, props and outfits, the clock, the status bar, and more\n・The script is smaller, to stay under NovelAI's 2 MB limit\n\nNEW in 8.65.0: FIXES FROM YOUR REPORTS\n・Contacts: the contact list now keeps a second copy and restores itself if the main one comes back unreadable, instead of everything being lost. If it happens, the console says what the damaged data looked like\n・Delete Contact has a new \"Delete everything\" button: the contact, their chats, Hex spell, character sheet and relationships. Purge Contacts now also clears Hex spells, automatic sheets and leftover photo records, and every purge clears the photo records it orphans\n・Hex spells are included in contact backups and come back on import\n・Style reference: replacing, removing or switching it off now takes effect on the very next image (it used to keep sending the old one until the home screen was redrawn)\n・Lustron: a collab poll won by a contact who is not on Lustron now keeps that person instead of \"unnamed male/female\"; editing a photo prompt keeps the shape you picked; no more stray </think> in subscriber tiers\n・Edit Contact: tags you typed but had not saved no longer vanish when another button redraws the screen\n\nNEW in 8.64.0: SNAPSHOTS SAY WHAT IS HAPPENING\n・Snapshots now add one plain sentence about what the person is doing (\"She holds it up to her lips with one hand\"), which V5 follows better than tags alone. Looks, clothes and place stay as tags. Switch it off under Texting Habits \u203a Allow Roleplay to compare\n・Props: a prop set to one character now applies even when their Activation Tags leave their name out, and no longer swallows the general prop when that character is not in the photo\n\nNEW in 8.63.1: Fixed the \u26a1 (tags from lorebook) button sitting under the \u2715 next to Activation Tags, so it could not be tapped\n\nNEW in 8.63.0: STEADIER SNAPSHOTS\n・Clothes stay the same from snapshot to snapshot: the model only says what changed (something came off, they got changed), and the script fills in the rest from their Cast outfit, daily outfit or the last snapshot in that chat\n・Each chat remembers where its last snapshot was, so the place doesn't jump around\n・No more made-up places: if the story never says where they are, the photo says indoors or outdoors and the lighting, and a character's job or hobbies are no longer taken as the location\n・The moment uses the time of the tapped message, and what happens after it is marked as not happened yet\n\nNEW in 8.62.3: PROPS\n・Settings \u203a Image Generation \u203a Props: give an object the image model draws differently every time (a guitar, a car, a weapon, a piece of jewellery) one fixed set of tags. Whenever its words show up in a photo prompt (texts, Camera, snapshots, Lustron, Bloomr) they are swapped for those tags, and its Never tags keep the wrong object out. A prop can belong to one character, so each can have their own. Example buttons fill one in. Keep the tags short: the more tags describe an object, the bigger it is drawn A prop always goes with a character, never loose in the scene, and a held prop is left out when their hands are busy (crossed arms, hands in pockets)\n\nNEW in 8.61.0: LONG CHATS, FASTER\n・\u23ee Start next to Load Older jumps straight to the first messages of a chat; \u2B07 Newer and \u23EC Latest bring you back\n・Search (magnifier next to Load Older): find any word or phrase in the whole chat, newest first, and tap a result to jump there. The message is outlined in yellow\n\nNEW in 8.60.0: Snapshot POV moved to the roleplay settings (Texting Habits, under Allow Roleplay). Optional bridge 8.4.16 adds Full page mode (\u2922 on the phone window)\n\nOlder notes were trimmed to keep the script under the 2 MB limit.";
+
+let updateNote = "NEW in 9.1.4 (9.1.3 merged with the helper-script and Lustron branch):\n・Generation helpers: when this script's 2048-token budget runs out, requests go to installed helper scripts (install Helper v2.1.1). A helper's panel has a Tap to refill button, since NovelAI only returns used tokens after 4 minutes and after you touch that script's panel; the phone shows the same under the output-token info. A helper with some tokens left but fewer than a request needs no longer shows as ready. External apps such as Discard also use the helpers, because their text generation goes through this script. Turn it off with Use Generation Helpers in the script settings\n・Lustron: comments on posts and their settings, clickable creator profiles; Edit mode (or the Lustron Debug Panel option) edits creator profiles (bio, tiers, tags, collab and more)\n・Refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact\n・Fixed: leaked </think> tags in comments, Do lines and snapshots; Camera Rewrite and Reshoot no longer borrow the newest photo's conditions\n\nNEW in 9.1.3: YOUR SETTINGS NOW SURVIVE UPDATES\n・NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) every time a new version is uploaded. NAIPhone now remembers them and keeps using your choices after an update, even though the panel shows the defaults. Changing a setting in the panel always wins.\n・This starts working from this version on: set your panel settings once more after installing 9.1.3, and future updates will keep them.\n・Phone settings are also saved into the story, so they come back if you delete the script and add it again.\n\nNEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recommended\n・Saved data is written the way 9.1.0 wrote it again. 9.1.1 changed the format of everything at once, and after that some players saw Scrollr stall and messages vanish. Data saved by 9.1.1 still loads.\n・A save that would wipe the messages of several chats at once is now blocked, with a warning to refresh or restore a backup.\n・A background reply that failed could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries.\n・Unread badges write less and can never stop an app from opening.\n・Characters under 18 can no longer be added to Bloomr or Lustron, whether the age comes from their character sheet, Bloomr profile or lorebook entry. Character sheets themselves no longer require an adult age (Kyras).\n・New separate app: OurSpace, an all-ages retro social network. Add its script to the same story to get the icon (Kyras).\n\nNEW in 9.1.1: FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended\n・Messages ending in \":)\" or containing \"me:\" / \"re:\" mid-sentence no longer get swallowed and answered by your persona. me: and re: only work at the start of a message now.\n・Contact list corruption (\"DATA CORRUPTION DETECTED ... contacts_data\") is fixed at the source: nothing can write a broken value to storage any more, and a broken list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).\n・Red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list.\n・Saying good night, brb or talk later: the character answers in the same moment instead of jumping to \"good morning\".\n・Settings pages no longer error with ACTIVITY_VALS (Kyras).\n・Story passage tools, shared photo adjust, colour picker and other clean-ups from Kyras's fork.\n\nNEW in 9.1.0: APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended\n・NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings \u203a Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)\n・Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit\n・Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two\n・Fixed: the gallery's Go to message stopped with an error since 8.90\n\nNEW in 9.0.2: FIX FOR PHOTOS, LUSTRON AND SCROLLR ERRORS. Optional bridge 8.4.19\n・Fixed the error when revealing a new Lustron photo, making a Scrollr media post, or sending photos in chats (and Lustron or Scrollr then refusing to open). Shrinking the file in 9.0 had glued a word together in a way NovelAI could not run. Thanks to Kyras for finding it\n・New Lustron and Scrollr photos are filed under their app again, so they are backed up and cleaned up with it\n・Bridge 8.4.19: pop-ups opened from a narrow phone window no longer hang off the right edge of the screen\n\nNEW in 9.0.1: ACT, AND CHARACTERS WHO HEX YOU\n・Act button (roleplay chats, next to Move): their next reply is something they do, posted as a story blurb instead of a text\n・*Actions in asterisks* become blurbs when Actions as blurbs is on: whole lines, and ones at the start or end of a message (*leans in* hey). A single *word* mid-sentence stays as emphasis\n・Characters can hex you: switch it on in Settings \u203a Chats \u203a Roleplay. Rarely, when it fits who they are, a character casts a hex on you and a pink \ud83d\udd2e blurb says what changed. Tap \ud83d\udd2e to see or lift it\n・Characters now know about a hex on you, whoever cast it, and it wears off as they reply\n\nNEW in 9.0.0: THE MENU REWORK. Bridge 8.4.18 recommended\n・Every pop-up has a \u2039 back button that returns to the screen you came from\n・Character pages: tap someone's picture in a chat. Identity, Looks and photos, Texting, Roleplay, Right now, What they know, Social apps, Remove. You have one too\n・The gear opens one Settings page: You, Chats, Memory and model, Pictures, Look, Apps, Sounds and alerts, Data. Inside an app, that app's settings come first\n・The chat menu is now This chat: Situation, What they know, Language, How they text, the Director, Story, Under the hood\n・The Director opens to groups: Steer the next reply, Insert into the chat, Photo with the next reply, Plan ahead, Move time, Other people, Picture and summary\n・A calmer chat header. Compact view, Scrollr in chats and images on or off are in Settings \u203a Chats\n・Nothing you set was reset; only where you find it moved\n\nROLEPLAY\n・Scene card under the chat header: where you are, who is there, what they wear, together or apart. It updates itself as the scene moves\n・End scene folds a finished scene into a summary; Past scenes brings one back\n・Conditions (drunk, soaked, hurt) on the character sheet, which they act out until they wear off\n・Move button: one reply where they start something. Do mode actions can fail or only partly work (switches in Settings \u203a Chats). Do mode goes back to Say after each reply\n\nFIXES\n・A long list from a user report: photos lost on retries, photos made twice after reloads, contact backups, Delete everything, Bloomr ages and photos, Lustron views, free access and context, props and outfits, the clock, the status bar, and more\n・The script is smaller, to stay under NovelAI's 2 MB limit\n\nNEW in 8.65.0: FIXES FROM YOUR REPORTS\n・Contacts: the contact list now keeps a second copy and restores itself if the main one comes back unreadable, instead of everything being lost. If it happens, the console says what the damaged data looked like\n・Delete Contact has a new \"Delete everything\" button: the contact, their chats, Hex spell, character sheet and relationships. Purge Contacts now also clears Hex spells, automatic sheets and leftover photo records, and every purge clears the photo records it orphans\n・Hex spells are included in contact backups and come back on import\n・Style reference: replacing, removing or switching it off now takes effect on the very next image (it used to keep sending the old one until the home screen was redrawn)\n・Lustron: a collab poll won by a contact who is not on Lustron now keeps that person instead of \"unnamed male/female\"; editing a photo prompt keeps the shape you picked; no more stray </think> in subscriber tiers\n・Edit Contact: tags you typed but had not saved no longer vanish when another button redraws the screen\n\nNEW in 8.64.0: SNAPSHOTS SAY WHAT IS HAPPENING\n・Snapshots now add one plain sentence about what the person is doing (\"She holds it up to her lips with one hand\"), which V5 follows better than tags alone. Looks, clothes and place stay as tags. Switch it off under Texting Habits \u203a Allow Roleplay to compare\n・Props: a prop set to one character now applies even when their Activation Tags leave their name out, and no longer swallows the general prop when that character is not in the photo\n\nNEW in 8.63.1: Fixed the \u26a1 (tags from lorebook) button sitting under the \u2715 next to Activation Tags, so it could not be tapped\n\nNEW in 8.63.0: STEADIER SNAPSHOTS\n・Clothes stay the same from snapshot to snapshot: the model only says what changed (something came off, they got changed), and the script fills in the rest from their Cast outfit, daily outfit or the last snapshot in that chat\n・Each chat remembers where its last snapshot was, so the place doesn't jump around\n・No more made-up places: if the story never says where they are, the photo says indoors or outdoors and the lighting, and a character's job or hobbies are no longer taken as the location\n・The moment uses the time of the tapped message, and what happens after it is marked as not happened yet\n\nNEW in 8.62.3: PROPS\n・Settings \u203a Image Generation \u203a Props: give an object the image model draws differently every time (a guitar, a car, a weapon, a piece of jewellery) one fixed set of tags. Whenever its words show up in a photo prompt (texts, Camera, snapshots, Lustron, Bloomr) they are swapped for those tags, and its Never tags keep the wrong object out. A prop can belong to one character, so each can have their own. Example buttons fill one in. Keep the tags short: the more tags describe an object, the bigger it is drawn A prop always goes with a character, never loose in the scene, and a held prop is left out when their hands are busy (crossed arms, hands in pockets)\n\nNEW in 8.61.0: LONG CHATS, FASTER\n・\u23ee Start next to Load Older jumps straight to the first messages of a chat; \u2B07 Newer and \u23EC Latest bring you back\n・Search (magnifier next to Load Older): find any word or phrase in the whole chat, newest first, and tap a result to jump there. The message is outlined in yellow\n\nNEW in 8.60.0: Snapshot POV moved to the roleplay settings (Texting Habits, under Allow Roleplay). Optional bridge 8.4.16 adds Full page mode (\u2922 on the phone window)\n\nOlder notes were trimmed to keep the script under the 2 MB limit.";
+
 
 async function isSpeedOverSafetyEnabled(): Promise<boolean> {
     try {
@@ -1090,6 +1097,8 @@ async function pruneTokenCounter(): Promise<TokenCounterStorage> {
 async function appendOutputTokenUsage(rawText: string, model: string, source: string = "Other"): Promise<void> {
     const cleaned = (rawText || "").trim();
     if (!cleaned) return;
+    if (_consumePhoneHelperServedText(cleaned))
+        return;
     let modelName = model;
     if (!modelName) {
         try { modelName = ((await api.v1.generationParameters.get()) as any)?.model || ""; } catch {}
@@ -1101,12 +1110,368 @@ async function appendOutputTokenUsage(rawText: string, model: string, source: st
     await saveTokenCounter(counter);
 }
 
+
 async function getOutputTokenBudgetSnapshot(): Promise<{ used: number; remaining: number; percent: number; output: TokenCounterEntry[] }> {
     const counter = await pruneTokenCounter();
     const used = (counter.output || []).reduce((sum, e) => sum + Math.max(0, Math.floor(e.tokens || 0)), 0);
     const remaining = Math.max(0, 2048 - used);
     const percent = Math.max(0, Math.min(100, Math.round((remaining / 2048) * 100)));
     return { used, remaining, percent, output: counter.output || [] };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Generation Helpers
+// ═══════════════════════════════════════════════════════════════════════════
+// NovelAI gives every script 2048 output tokens per 4 minutes — PER SCRIPT.
+// Each copy of the companion "NAIPhone Generation Helper" script therefore
+// carries its own, separate 2048-token budget.
+//
+// Every model call in this file goes through routedGenerate() /
+// routedGenerateWithStory(). They try THIS script's budget first. Only when that
+// fails with an output-limit error is the request handed to a helper (lowest
+// helper number first), and the answer is returned to the caller exactly as if
+// the call had been made locally. With no helper installed they are a plain
+// pass-through, so nothing changes for people who don't use helpers.
+//
+// Wire protocol (shared with the helper script):
+//   main   → helper : PHONE_HELPER_PING                       (broadcast, on boot)
+//   helper → main   : PHONE_HELPER_REGISTER {helperNumber, supportsStory, ...}
+//   main   → helper : PHONE_GEN_REQUEST  {requestId, kind, messages, params, options, behaviour}
+//   helper → main   : PHONE_GEN_RESPONSE {requestId, success, response | error, exhausted, busy}
+const PHONE_MSG_REQUEST  = 'PHONE_GEN_REQUEST';
+const PHONE_MSG_RESPONSE = 'PHONE_GEN_RESPONSE';
+const PHONE_MSG_REGISTER = 'PHONE_HELPER_REGISTER';
+const PHONE_MSG_PING     = 'PHONE_HELPER_PING';
+const PHONE_MSG_STATE    = 'PHONE_HELPER_STATE'; // optional, from helper v2.1+: needs a tap / refill time
+
+/** After a local output-limit error, skip the local attempt for this long and go straight to helpers. */
+const PHONE_LOCAL_EXHAUSTED_COOLDOWN_MS = 20000;
+/** A helper that reported "exhausted" (or went silent) is not tried again for this long unless it re-registers sooner. */
+const PHONE_HELPER_RETRY_AFTER_MS = 45000;
+/** How long to wait for one helper to answer a request. */
+const PHONE_HELPER_REQUEST_TIMEOUT_MS = 150000;
+/** If every usable helper is busy, keep polling for a free one for this long. */
+const PHONE_HELPER_QUEUE_WAIT_MS = 60000;
+
+type PhoneGenKind = 'generate' | 'story';
+
+type PhoneHelper = {
+    scriptId: string;
+    number: number;
+    label: string;
+    version: string;
+    supportsStory: boolean;
+    exhaustedUntil: number;
+    busy: boolean;
+    served: number;
+    lastError: string;
+    lastSeen: number;
+    /** Helper v2.1+: its 4 minutes are up but NovelAI is waiting for you to touch the helper's own panel. */
+    needsTap?: boolean;
+    /** Helper v2.1+: roughly how long until NovelAI hands its tokens back. */
+    refillMs?: number | null;
+};
+
+const _phoneHelpers = new Map<string, PhoneHelper>();
+const _phoneHelperPending = new Map<string, { scriptId: string; resolve: (data: any) => void }>();
+const _phoneHelperServedTexts: { text: string; ts: number }[] = [];
+let _phoneHelperListenerReady = false;
+let _phoneLocalExhaustedUntil = 0;
+
+async function isPhoneHelpersEnabled(): Promise<boolean> {
+    try { return (await getConfigValue("use_gen_helpers")) !== false; } catch { return true; }
+}
+
+function _phoneMessagingAvailable(): boolean {
+    const m = (api.v1 as any)?.messaging;
+    return !!m && typeof m.send === 'function' && typeof m.broadcast === 'function' && typeof m.onMessage === 'function';
+}
+
+async function pingPhoneHelpers(): Promise<void> {
+    if (!_phoneMessagingAvailable()) return;
+    try {
+        await (api.v1 as any).messaging.broadcast({ type: PHONE_MSG_PING, protocol: 2, timestamp: Date.now() });
+    } catch (e) {
+        api.v1.log("[Helpers] ping failed: " + String((e as any)?.message || e));
+    }
+}
+
+function _handlePhoneHelperMessage(message: any): void {
+    try {
+        const data = message?.data;
+        const from = String(message?.fromScriptId || data?.scriptId || "");
+        if (!data || typeof data.type !== "string" || !from) return;
+
+        if (data.type === PHONE_MSG_REGISTER) {
+            const prev = _phoneHelpers.get(from);
+            const num = Number(data.helperNumber);
+            const fresh = {
+                scriptId: from,
+                number: Number.isFinite(num) ? num : 999,
+                label: String(data.helperLabel || `Helper ${from.slice(0, 6)}`),
+                version: String(data.version || "1.0.0"),
+                supportsStory: data.supportsStory === true,
+                // A (re-)registration means the helper is ready, including right after it recovered its budget.
+                exhaustedUntil: 0,
+                needsTap: false,
+                refillMs: null,
+                lastError: "",
+                lastSeen: Date.now()
+            };
+            if (prev) {
+                // Update the existing record in place: a request may be in flight holding a reference to it,
+                // and swapping in a copy would leave that copy marked busy for good.
+                Object.assign(prev, fresh);
+            } else {
+                _phoneHelpers.set(from, { ...fresh, busy: false, served: 0 });
+            }
+            return;
+        }
+
+        if (data.type === PHONE_MSG_STATE) {
+            const h = _phoneHelpers.get(from);
+            if (h) {
+                h.needsTap = data.exhausted === true && data.needsTap === true;
+                h.refillMs = data.exhausted === true && typeof data.refillMs === "number" ? data.refillMs : null;
+                h.lastSeen = Date.now();
+            }
+            return;
+        }
+
+        if (data.type === PHONE_MSG_RESPONSE) {
+            const id = String(data.requestId || "");
+            const pending = _phoneHelperPending.get(id);
+            // Only accept an answer from the script the request was actually sent to.
+            if (!pending || pending.scriptId !== from) return;
+            _phoneHelperPending.delete(id);
+            pending.resolve(data);
+        }
+    } catch {}
+}
+
+/** Starts listening for helpers and asks any that are already running to announce themselves. */
+function initPhoneHelpers(): void {
+    if (_phoneHelperListenerReady || !_phoneMessagingAvailable()) return;
+    try {
+        (api.v1 as any).messaging.onMessage((message: any) => { _handlePhoneHelperMessage(message); });
+        _phoneHelperListenerReady = true;
+    } catch (e) {
+        api.v1.error("[Helpers] could not start messaging listener", e);
+        return;
+    }
+    void pingPhoneHelpers();
+    // Helpers that finish loading after this script announce themselves, but ask once more after boot settles.
+    api.v1.timers.setTimeout(() => { void pingPhoneHelpers(); }, 4000);
+}
+
+function _phoneHelperCandidates(kind: PhoneGenKind): PhoneHelper[] {
+    const now = Date.now();
+    return Array.from(_phoneHelpers.values())
+        .filter(h => (kind === 'generate' || h.supportsStory) && h.exhaustedUntil <= now)
+        .sort((a, b) => a.number - b.number);
+}
+
+/** Remember text a helper produced, so the local token counter does not charge it to THIS script's budget. */
+function _notePhoneHelperServed(response: any): void {
+    const text = String(response?.choices?.[0]?.text || "").trim();
+    if (!text) return;
+    const now = Date.now();
+    while (_phoneHelperServedTexts.length && now - _phoneHelperServedTexts[0].ts > 60000) _phoneHelperServedTexts.shift();
+    _phoneHelperServedTexts.push({ text, ts: now });
+    if (_phoneHelperServedTexts.length > 30) _phoneHelperServedTexts.shift();
+}
+
+/** True (and consumes the entry) when `cleaned` is, or is part of, a reply that a helper generated. */
+function _consumePhoneHelperServedText(cleaned: string): boolean {
+    if (!_phoneHelperServedTexts.length || !cleaned) return false;
+    const now = Date.now();
+    while (_phoneHelperServedTexts.length && now - _phoneHelperServedTexts[0].ts > 60000) _phoneHelperServedTexts.shift();
+    const idx = _phoneHelperServedTexts.findIndex(e => e.text === cleaned || (cleaned.length >= 12 && e.text.includes(cleaned)));
+    if (idx < 0) return false;
+    _phoneHelperServedTexts.splice(idx, 1);
+    return true;
+}
+
+async function _phoneLooksLikeQuotaError(e: any, params: any): Promise<boolean> {
+    const msg = String(e?.message ?? e ?? "");
+    if (/quota|rate[\s_-]?limit|token[\s_-]?limit|output[\s_-]?token|limit (reached|exceeded)|exceed|throttl|too many|capacity/i.test(msg)) return true;
+    // The exact wording of the host's error isn't documented — fall back to our own bookkeeping.
+    try {
+        const snap = await getOutputTokenBudgetSnapshot();
+        const wanted = Math.min(Number(params?.max_tokens) || 64, 64);
+        if (snap.remaining < wanted) return true;
+    } catch {}
+    return false;
+}
+
+async function _phoneSendToHelper(h: PhoneHelper, payload: any, timeoutMs: number): Promise<any> {
+    const requestId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    let timerId: any = null;
+    const reply = new Promise<any>((resolve) => {
+        _phoneHelperPending.set(requestId, { scriptId: h.scriptId, resolve });
+        timerId = api.v1.timers.setTimeout(() => {
+            if (_phoneHelperPending.delete(requestId)) {
+                resolve({ success: false, timedOut: true, error: "Helper did not answer in time" });
+            }
+        }, timeoutMs);
+    });
+    try {
+        await (api.v1 as any).messaging.send(h.scriptId, { ...payload, type: PHONE_MSG_REQUEST, requestId });
+    } catch (e) {
+        _phoneHelperPending.delete(requestId);
+        try { api.v1.timers.clearTimeout(timerId); } catch {}
+        return { success: false, unreachable: true, error: String((e as any)?.message || e || "Helper unreachable") };
+    }
+    const res = await reply;
+    try { api.v1.timers.clearTimeout(timerId); } catch {}
+    return res;
+}
+
+type PhoneDelegation = { ok: true; response: any } | { ok: false; error?: Error };
+
+async function _phoneDelegate(kind: PhoneGenKind, args: any[]): Promise<PhoneDelegation> {
+    const behaviour = kind === 'story' ? args[4] : args[3];
+    let payload: any;
+    try {
+        // Messages must be plain serialisable data (no functions / circular refs).
+        payload = JSON.parse(JSON.stringify({
+            protocol: 2,
+            kind,
+            messages: args[0] || [],
+            params: args[1] || {},
+            options: kind === 'story' ? (args[2] || {}) : {},
+            behaviour: typeof behaviour === "string" ? behaviour : undefined
+        }));
+    } catch (e) {
+        return { ok: false };
+    }
+
+    const giveUpAt = Date.now() + PHONE_HELPER_QUEUE_WAIT_MS;
+    let lastGenuineError: Error | undefined;
+    while (true) {
+        const candidates = _phoneHelperCandidates(kind);
+        if (candidates.length === 0) return { ok: false, error: lastGenuineError };
+        let sawBusy = false;
+        for (const h of candidates) {
+            if (h.busy) { sawBusy = true; continue; }
+            h.busy = true;
+            let res: any;
+            try {
+                res = await _phoneSendToHelper(h, payload, PHONE_HELPER_REQUEST_TIMEOUT_MS);
+            } finally {
+                h.busy = false;
+            }
+            if (res && res.success) {
+                h.served++;
+                h.lastError = "";
+                _notePhoneHelperServed(res.response);
+                api.v1.log(`[Helpers] ${h.label} served a ${kind} request.`);
+                return { ok: true, response: res.response };
+            }
+            const err = String(res?.error || "Unknown helper error");
+            h.lastError = err;
+            if (res?.exhausted) { h.exhaustedUntil = Date.now() + PHONE_HELPER_RETRY_AFTER_MS; continue; }
+            if (res?.busy || /busy/i.test(err)) { sawBusy = true; continue; }
+            if (res?.timedOut || res?.unreachable) { h.exhaustedUntil = Date.now() + PHONE_HELPER_RETRY_AFTER_MS; continue; }
+            // A genuine generation error. Try the next helper anyway (the wording of a limit error isn't
+            // guaranteed to be recognised) but remember it so the caller sees the real reason if all fail.
+            lastGenuineError = new Error(err);
+        }
+        if (!sawBusy || Date.now() >= giveUpAt) return { ok: false, error: lastGenuineError };
+        await api.v1.timers.sleep(1000);
+    }
+}
+
+async function _phoneRouteGeneration(kind: PhoneGenKind, args: any[]): Promise<any> {
+    // Plain generations go through budgetGenerate, which waits for NovelAI's input-token allowance
+    // (and retries once) instead of failing; story generations call the host directly.
+    const exec = (): Promise<any> => kind === 'story'
+        ? (api.v1 as any).generateWithStory(...args)
+        : (budgetGenerate as any)(...args);
+
+    if (!(await isPhoneHelpersEnabled())) return exec();
+
+    const skipLocal = Date.now() < _phoneLocalExhaustedUntil && _phoneHelperCandidates(kind).length > 0;
+    let localError: any = null;
+
+    if (!skipLocal) {
+        try {
+            const out = await exec();
+            _phoneLocalExhaustedUntil = 0;
+            return out;
+        } catch (e) {
+            if (!(await _phoneLooksLikeQuotaError(e, args[1]))) throw e;
+            _phoneLocalExhaustedUntil = Date.now() + PHONE_LOCAL_EXHAUSTED_COOLDOWN_MS;
+            localError = e;
+            // No helper known yet? One may have loaded after us — ask again for next time.
+            if (_phoneHelpers.size === 0) void pingPhoneHelpers();
+        }
+    }
+
+    if (_phoneHelperCandidates(kind).length > 0) {
+        const out = await _phoneDelegate(kind, args);
+        if (out.ok) {
+            // A helper can't stream into our callback; give it the finished result in one go.
+            const cb = kind === 'story' ? args[3] : args[2];
+            if (typeof cb === "function") {
+                try { await cb(out.response?.choices ?? [], true); } catch {}
+            }
+            return out.response;
+        }
+        if (!skipLocal && out.error) throw out.error;
+    }
+
+    // Everything on helpers is out of budget (or we were skipping local): let local have one more go,
+    // which also notices when our own budget has recovered.
+    if (skipLocal) {
+        const out = await exec();
+        _phoneLocalExhaustedUntil = 0;
+        return out;
+    }
+    throw localError;
+}
+
+/** Drop-in for routedGenerate(messages, params, callback?, behaviour?, signal?) */
+// 9.1.4: generation helpers. Plain and story generation try this script's budget first and fall back to installed NAIPhone Generation Helper scripts on an output-quota error; the original error is rethrown if no helper can serve.
+function routedGenerate(...args: any[]): Promise<any> {
+    return _phoneRouteGeneration('generate', args);
+}
+
+/** Drop-in for routedGenerateWithStory(messages, params, options?, callback?, behaviour?, signal?) */
+function routedGenerateWithStory(...args: any[]): Promise<any> {
+    return _phoneRouteGeneration('story', args);
+}
+
+/** Status lines for the Output Token modal. */
+async function buildPhoneHelperStatusParts(): Promise<UIPart[]> {
+    const small = { fontSize: "0.8em", margin: "0", lineHeight: "1.35" } as any;
+    if (!(await isPhoneHelpersEnabled())) {
+        return [api.v1.ui.part.text({ text: "Generation helpers are turned off in this script's settings.", style: { ...small, opacity: "0.7", marginBottom: "8px" } })];
+    }
+    const hs = Array.from(_phoneHelpers.values()).sort((a, b) => a.number - b.number);
+    if (hs.length === 0) {
+        return [api.v1.ui.part.text({
+            text: "No generation helpers found. Install NAIPhone Generation Helper (v2.1.1+) as a separate script — every copy adds its own 2048 tokens per 4 minutes. NovelAI only refills a script you have touched, so tap the helper's panel when it runs dry.",
+            style: { ...small, opacity: "0.7", marginBottom: "8px" }
+        })];
+    }
+    const now = Date.now();
+    const rows = hs.map(h => {
+        const recovering = h.exhaustedUntil > now || h.needsTap === true;
+        const dot = recovering ? "🟠" : (h.busy ? "🟡" : "🟢");
+        const state = h.needsTap ? "out of tokens: tap its panel (the Helper script in NovelAI's script list) to refill"
+            : recovering ? (typeof h.refillMs === "number" && h.refillMs > 0 ? `out of tokens, back in ~${Math.max(1, Math.round(h.refillMs / 1000))} s once you have touched its panel` : "recovering")
+            : (h.busy ? "busy" : "ready");
+        const note = h.supportsStory ? "" : " · outdated, update it";
+        return api.v1.ui.part.text({
+            text: `${dot} #${h.number} ${state} · ${h.served} served${note}`,
+            style: { ...small, margin: "0" }
+        });
+    });
+    return [
+        api.v1.ui.part.text({ text: "Generation helpers (used automatically when this script runs out):", style: { ...small, opacity: "0.7", marginTop: "2px" } }),
+        api.v1.ui.part.column({ style: { gap: "2px", marginBottom: "8px" }, content: rows })
+    ];
 }
 
 type ChatMessageAttempt = { id: string; text: string; };
@@ -1713,6 +2078,13 @@ type UserPrefs = {
     scrollrLanguage?:         string;
     bloomrLanguage?:          string;
     lustronLanguage?:         string;
+    lustronUsersActivity?: number;
+    lustronUsersInternational?: boolean;
+    lustronFilterAds?: number;
+    lustronFilterExplicit?: number;
+    lustronFilterToxic?: number;
+    lustronFilterHateful?: number;
+    lustronFilterCreepy?: number;
     messengerLanguage?:       string;
     scrollrVisibility?:       boolean;
     contextDisplayTime?:      boolean;
@@ -1757,6 +2129,7 @@ type UserPrefs = {
     /** Active model codes in Instructions Manager */
     llm_instructions_filter_models?: string[];
 };
+
 
 type LlmInstructionEntry = {
     description: string;
@@ -1921,6 +2294,13 @@ const DEFAULT_PREFS: UserPrefs = {
     scrollrLanguage:           "",
     bloomrLanguage:            "",
     lustronLanguage:           "",
+    lustronUsersActivity:      70,
+    lustronUsersInternational: true,
+    lustronFilterAds:          2,
+    lustronFilterExplicit:     5,
+    lustronFilterToxic:        2,
+    lustronFilterHateful:      0,
+    lustronFilterCreepy:       2,
     messengerLanguage:         "",
     scrollrVisibility:         false,
     contextDisplayTime:        false,
@@ -1957,6 +2337,7 @@ const DEFAULT_PREFS: UserPrefs = {
     llm_instructions_filter_category: "global",
     llm_instructions_filter_models:      ["glm-4-6"],
 };
+
 
 // Loads user preferences from api.v1.storage, merging with DEFAULT_PREFS for any missing keys.
 // 8.36.0: steps, prompt guidance and guidance rescale, per image model. They
@@ -2110,7 +2491,7 @@ async function restoreConfigAfterUpdate(): Promise<void> {
 const CONFIG_PRETTY_NAMES: Record<string, string> = {
     include_always_on: "Include Always On Lore", opus_available: "Opus Mode", enable_adult_content: "Display Adult Content",
     speed_over_safety: "Speed Over Safety", extraction_token_limit: "Extraction Limit", injection_token_limit: "Injection Limit",
-    lustron_debug: "Lustron Debug Panel", sound_effects: "Phone Sounds", v5_image_budget: "V5 Image Budget",
+    lustron_debug: "Lustron Debug Panel", use_gen_helpers: "Use Generation Helpers", sound_effects: "Phone Sounds", v5_image_budget: "V5 Image Budget",
     texting_style: "How Characters Text", clickr_cheat_hint: "Clickr: Grant Points", image_model: "Image Model",
     camera_prompt_v1: "Camera Snapshot Instruction", camera_revise_v1: "Camera Revise Instruction", chat_photo_story_pass: "Chat Photo Story Pass"
 };
@@ -2719,6 +3100,24 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
                 "⟬⟨${CHAR_NAME}⟩, rest of character prompt⟭"
             ].join("\n")
         },
+    lustron_comment_random_fan: {
+        description: "Lustron comment from an anonymous subscriber",
+        filter: ["lustron"],
+        user: "",
+        default: "[ Instruction: Write a short comment under this adult subscription-site post from a random subscriber (${FAN_PROFILE}) with a unique and original nickname. Make the nickname intricate and individual — never reuse a nickname from the comments above. Start with \"@nickname: \" then ${LENGTH_PART}${TONE_PART}Output only the comment text after the colon. ]"
+    },
+    lustron_comment_creator_reply: {
+        description: "Lustron comment when the creator replies in the thread",
+        filter: ["lustron"],
+        user: "",
+        default: "[ Instruction: Write a short reply from ${AUTHOR_NAME}, the creator of this post, to the comments under it. Stay in character: flirty, teasing, engaging with their subscribers. 1-2 sentences, complete and grammatically finished. Output only the comment text. ]"
+    },
+    lustron_comment_contact_reply: {
+        description: "Lustron comment from another contact on a post",
+        filter: ["lustron"],
+        user: "",
+        default: "[ Instruction: Write a short comment from ${AUTHOR_NAME} reacting to this post by another creator. Stay in character and in their relationship with the author. 1-2 sentences, complete and grammatically finished. Output only the comment text. ]"
+    },
         lustron_creator_profile: {
             description: "Lustron creator onboarding profile generation",
             filter: ["lustron"],
@@ -2786,6 +3185,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             ].join("\n")
         },
 };
+
 
 const LLM_INSTRUCTION_XIALONG_DEFAULT_OVERRIDES: Partial<Record<string, string>> = {
     online_persona_prompt: [
@@ -6154,13 +6554,14 @@ async function actionToProse(personaName: string, gender: string | undefined, ac
         const prompt = `Rewrite this action by ${personaName}${pron} as ONE or TWO sentences of third-person, present-tense story narration. Keep exactly what they do, in a natural, vivid way. Do not add dialogue, other people's reactions, or new events. Output only the narration.\n\nACTION: ${a}`;
         const gp = await getEffectiveGenParams();
         const _on = outcomeNote ? `\n${outcomeNote.trim()} If the action is something that cannot reasonably fail (smiling, sitting down, speaking), ignore the outcome and just write it.` : "";
-        const res = await budgetGenerate([{ role: "user", content: prompt + _on }], { ...gp, max_tokens: outcomeNote ? 200 : 140, temperature: 0.6 });
+        const res = await  routedGenerate([{ role: "user", content: prompt + _on }], { ...gp, max_tokens: outcomeNote ? 200 : 140, temperature: 0.6 });
         try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Do action"); } catch {}   // 8.71.0
-        let t = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+        let t = stripReasoningArtifacts( String(res?.choices?.[0]?.text || "")).trim();
         t = t.replace(/^(narration\s*:\s*)/i, "").replace(/^["\u201c]|["\u201d]$/g, "").replace(/\n+/g, " ").trim();
         return t && t.length < 600 ? t : fallback;
     } catch { return fallback; }
 }
+
 const BLURB_OPEN = "\u27ea", BLURB_CLOSE = "\u27eb";
 function blurbInfoFor(msg: ChatMessage): { label: string; text: string } | null {
     const raw = String(msg.text || "").trim();
@@ -6679,6 +7080,17 @@ async function showEmojiPicker(contactId: string) {
 }
 
 let CLOCK_ADVANCE_POOL = [0, 0, 0, 1, 1, 1, 2, 3]; // "normal" preset; synced from user_preferences.timeIntervals
+// Load persisted pool on startup (async, best-effort)
+(async () => {
+    try {
+        const _savedPrefs = await api.v1.storage.get("user_preferences") as any;
+        const _savedPool = _savedPrefs?.timeIntervals;
+        if (Array.isArray(_savedPool) && _savedPool.length > 0) {
+            CLOCK_ADVANCE_POOL.length = 0;
+            _savedPool.forEach((v: number) => CLOCK_ADVANCE_POOL.push(v));
+        }
+    } catch(e) {}
+})(); // "normal" preset; synced from user_preferences.timeIntervals
 // Load persisted pool on startup (async, best-effort)
 // ════════════════════════════════════════════════════════════════════════════
 // 9.1.0: EXTERNAL APP HOST (naiphone-ext/1.0), by Kyras.
@@ -7702,7 +8114,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const baseGen = await getEffectiveGenParams();
             const mergedParams = { ...baseGen, ...(params.params && typeof params.params === "object" ? params.params : {}) };
-            const resp = await budgetGenerate(messages, mergedParams);
+            const resp = await  routedGenerate(messages, mergedParams);
             const rawText = String(resp?.choices?.[0]?.text || "");
             if (typeof params.logSource === "string" && params.logSource.trim()) {
                 await appendOutputTokenUsage(rawText, mergedParams.model, params.logSource.trim());
@@ -8124,6 +8536,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         await reply(false, undefined, String(err?.message || err || "RPC error"));
     }
 }
+
 
 function unwrapExternalScriptEnvelope(arg0: any, arg1?: any): {
     fromScriptId: string;
@@ -10041,6 +10454,7 @@ function buildPreciseReferencePayload(
     return { descriptions, images, extracted, secondaryStrength, strength, strengthV5, lorebookIds, cacheSig };
 }
 
+// 9.1.4: carries the image model, noReferences and generation settings with the request so Bloomr/Lustron overlay images use the chosen model (V5).
 // Shared by Bloomr, Lustron, Discard and the gallery queue. Making it async so
 // it can resolve the model is what got those apps onto V5 at all — they were
 // building their meta without one, so the bridge fell back to 4.5 whatever the
@@ -10572,7 +10986,7 @@ async function fillCharacterSheetFromLore(lorebookId: string, name: string, quie
     const prompt = `Fill in a character sheet for ${name} from their lorebook entry below. Use only what the entry says or clearly implies; leave a field empty if it is unknown. Write each field on its own line as KEY: value, using exactly these keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1 = cold, 10 = affectionate; temper 1 = patient, 10 = volatile; confidence 1 = timid, 10 = cocky; jealousy 1 = secure, 10 = possessive; honesty 1 = liar, 10 = can't lie; intellect 1 = dim, 10 = brilliant).\nThe character is an adult. Output only the lines.\n\nLOREBOOK ENTRY:\n${loreText.slice(0, 6000)}`;
     try {
         const gp = await getEffectiveGenParams();
-        const res = await budgetGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 1100 });
+        const res = await  routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 1100 });
         const text = _stripThoughtBlocksFromReply(stripThinkBlocks(String(res?.choices?.[0]?.text || "")));
         await appendOutputTokenUsage(text, gp.model, "Character sheet");
         const sh: CharacterSheet = { replace: false, fields: {}, stats: {} };
@@ -10593,6 +11007,7 @@ async function fillCharacterSheetFromLore(lorebookId: string, name: string, quie
         return null;
     }
 }
+
 
 // 8.42.0: Hex reads the lorebook for you. The first time Hex opens on someone
 // with no sheet, their entry is read once and an automatic sheet is saved
@@ -14107,12 +14522,92 @@ async function openSettingsModal(
         })());
     const _lustronSection =
         collapsibleSection("settings-lustron-preferences-section", "Lustron Preferences", (() => {
-            let _lLanguage = tempLustronLanguage;
+        const _lp = cur as any;
+        const _LD = LUSTRON_COMMENT_PREF_DEFAULTS;
+        const _num = (v: any, d: number): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
+            let _lIntl = _lp.lustronUsersInternational !== false;
+        let _lActivity = _num(_lp.lustronUsersActivity, _LD.usersActivity);
+        let _lFilterAds = _num(_lp.lustronFilterAds, _LD.ads);
+        let _lFilterExpl = _num(_lp.lustronFilterExplicit, _LD.explicit);
+        let _lFilterTox = _num(_lp.lustronFilterToxic, _LD.toxic);
+        let _lFilterHate = _num(_lp.lustronFilterHateful, _LD.hateful);
+        let _lFilterCreep = _num(_lp.lustronFilterCreepy, _LD.creepy);
+        let _lLanguage = tempLustronLanguage;
             const _lSave = async (patch: Partial<UserPrefs>) => {
                 await savePrefs({ ...await getPrefs(), ...patch });
             };
-            return [
-                api.v1.ui.part.text({ text: "Preferable Language and manner of speech", style: { fontSize: "0.8em", opacity: 0.7, margin: "4px 0 0 0" } }),
+        const FILTER_LEVELS: [
+            string,
+            number
+        ][] = [["Low", 10], ["Medium", 5], ["Strong", 2], ["MAX", 0]];
+        const FILTER_BORDER: Record<string, string> = {
+            Low: "rgba(163, 230, 169, 0.65)",
+            Medium: "rgba(254, 240, 138, 0.68)",
+            Strong: "rgba(253, 186, 116, 0.68)",
+            MAX: "rgba(252, 165, 165, 0.70)"
+        };
+        const ACTIVITY_VALS = [0, 15, 30, 50, 70, 85, 100];
+        const _activeBtnStyle = (active: boolean): Record<string, string> => active
+            ? { backgroundColor: "var(--loader-color, #6366f1)", color: "var(--background-color, #111)", borderColor: "var(--loader-color, #6366f1)" }
+            : {};
+        const _makeFilterRow = (label: string, current: number, key: string, setter: (v: number) => void): UIPart => api.v1.ui.part.row({
+            style: { alignItems: "center", gap: "4px", margin: "0" },
+            content: [
+                api.v1.ui.part.text({ text: label, style: { fontSize: "0.8em", opacity: 0.8, minWidth: "60px", flexShrink: 0, margin: "0" } }),
+                ...FILTER_LEVELS.map(([lbl, val]) => {
+                    const isActive = current === val;
+                    const _filterBorderStyle = { border: `1px solid ${(FILTER_BORDER[lbl] || "rgba(255,255,255,0.35)")}` };
+            return api.v1.ui.part.button({
+                        text: lbl,
+                        style: { flexGrow: 1, height: "22px", padding: "0", fontSize: "0.75em", marginTop: "4px", marginBottom: "4px", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", ..._filterBorderStyle, ..._activeBtnStyle(isActive) },
+                        callback: async () => {
+                            setter(val);
+                            await _lSave({ [key]: val } as any);
+                            if (modalHandle)
+                                modalHandle.close();
+                            await openSettingsModal(refreshCallback);
+                        }
+                    });
+                })
+            ]
+        });
+        return [
+                api.v1.ui.part.row({
+                style: { alignItems: "center", gap: "10px", margin: "0 0 4px 0" },
+                content: [
+                    api.v1.ui.part.box({
+                        style: { flexGrow: "1", background: "transparent", border: "none", outline: "none", boxShadow: "none", margin: "0" },
+                        content: [api.v1.ui.part.checkboxInput({
+                                label: "International Server",
+                                initialValue: _lIntl,
+                                style: { margin: "0", border: "none", background: "transparent", outline: "none", boxShadow: "none" },
+                                onChange: async (v) => { _lIntl = v; await _lSave({ lustronUsersInternational: v }); }
+                            })]
+                    })
+                ]
+            }),
+            api.v1.ui.part.text({ text: "Users Activity (non-character comments rate)", style: { fontSize: "0.8em", opacity: 0.8, margin: "4px 0 2px 0" } }),
+            api.v1.ui.part.row({
+                style: { gap: "4px", margin: "0px 0px 8px" },
+                content: ACTIVITY_VALS.map(v => api.v1.ui.part.button({
+                    text: `${v}%`,
+                    style: { flexGrow: 1, height: "22px", padding: "0", margin: "0", fontSize: "0.75em", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", ..._activeBtnStyle(_lActivity === v) },
+                    callback: async () => {
+                        _lActivity = v;
+                        await _lSave({ lustronUsersActivity: v });
+                        if (modalHandle)
+                            modalHandle.close();
+                        await openSettingsModal(refreshCallback);
+                    }
+                }))
+            }),
+            api.v1.ui.part.text({ text: "Comment Content Filters (MAX = prohibited)", style: { fontSize: "0.8em", opacity: 0.8, margin: "4px 0 2px 0" } }),
+            _makeFilterRow("Ads", _lFilterAds, "lustronFilterAds", (v) => { _lFilterAds = v; }),
+            _makeFilterRow("Explicit", _lFilterExpl, "lustronFilterExplicit", (v) => { _lFilterExpl = v; }),
+            _makeFilterRow("Toxic", _lFilterTox, "lustronFilterToxic", (v) => { _lFilterTox = v; }),
+            _makeFilterRow("Hateful", _lFilterHate, "lustronFilterHateful", (v) => { _lFilterHate = v; }),
+            _makeFilterRow("Creepy", _lFilterCreep, "lustronFilterCreepy", (v) => { _lFilterCreep = v; }),
+            api.v1.ui.part.text({ text: "Preferable Language and manner of speech", style: { fontSize: "0.8em", opacity: 0.7, margin: "4px 0 0 0" } }),
                 api.v1.ui.part.row({
                     style: { alignItems: "center", gap: "0", height: "32px", margin: "0", paddingRight: "4px" },
                     content: [
@@ -14128,7 +14623,7 @@ async function openSettingsModal(
                         }),
                         api.v1.ui.part.button({
                             iconId: "x", text: "",
-                            style: { border: "none", background: "transparent", opacity: 0.45, width: "24px", minWidth: "24px", height: "28px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center", marginLeft: "-24px", flexShrink: "0", zIndex: "2" },
+                            style: { border: "none", background: "transparent", opacity: 0.45, width: "24px", minWidth: "24px", height: "28px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center", marginLeft: "-24px", flexShrink:  0 },
                             callback: async () => {
                                 _lLanguage = "";
                                 tempLustronLanguage = "";
@@ -15268,6 +15763,7 @@ async function openSettingsModal(
 
     modalHandle = await navModalOpen({ title: _settingsView ? `\u2699\uFE0F ${SETTINGS_VIEW_TITLE[_settingsView]}` : "⚙️ Settings", size: "small", content });
 }
+
 
 // ── 9.0 draft 3: the settings page ─────────────────────────────────────────
 // One page of rows, like the character page. Each row opens just that part of
@@ -18207,7 +18703,7 @@ async function budgetGenerate(messages: any, params?: any, ...rest: any[]): Prom
 async function generateChatSafely(messages: any[], params: any, model: string): Promise<any> {
     const isStackError = (e: any) => /call stack|stack size|RangeError/i.test(String((e && (e.message || e.name)) || e));
     try {
-        return await budgetGenerate(messages, params);
+        return await  routedGenerate(messages, params);
     } catch (e1) {
         if (!isStackError(e1)) throw e1;
         api.v1.error("[Chat] tokenizer crashed on this chat's text; retrying with cleaned text", e1);
@@ -18216,7 +18712,7 @@ async function generateChatSafely(messages: any[], params: any, model: string): 
         if (m && typeof m.content === "string") m.content = sanitizeForTokenizer(m.content);
     }
     try {
-        return await budgetGenerate(messages, params);
+        return await  routedGenerate(messages, params);
     } catch (e2) {
         if (!isStackError(e2)) throw e2;
     }
@@ -18239,8 +18735,9 @@ async function generateChatSafely(messages: any[], params: any, model: string): 
         m.content = kept.join("\n");
     }
     if (dropped > 0) api.v1.ui.toast(`${dropped} line${dropped === 1 ? "" : "s"} in this chat could not be read and ${dropped === 1 ? "was" : "were"} skipped. Details are in the console.`, { type: "warning" });
-    return await budgetGenerate(messages, params);
+    return await  routedGenerate(messages, params);
 }
+
 
 // Share of the usable context that lorebook text may take. The rest is for the
 // conversation, the story and instructions.
@@ -20423,7 +20920,7 @@ async function fillSceneCardFromStory(contactId: string): Promise<Partial<SceneC
     if (tx && !base.some(m => m.content === tx.content)) base.push({ role: "user", content: cleanSceneShotContextText(String(tx.content || "")) } as Message);
     base.push({ role: "user", content: `[ TASK. From the story so far, say what is true RIGHT NOW, at the latest message. Use only what the story says or clearly implies; write "unknown" for anything it does not say. A character's job or hobbies are not a location. Answer with exactly these five short lines and nothing else:\nPLACE: where they are\nPRESENT: who is there\nTOGETHER: yes if ${name} and the other person are in the same place face to face, no if they are apart and texting\nWEARING: what ${name} is wearing, as a short comma-separated list with colours\nALSO: anything else lasting that matters (weather, a locked door, an injury), or unknown ]` } as Message);
     const params = { ...ctx.params, max_tokens: 900, temperature: Math.min(Number((ctx.params as any).temperature ?? 1), 0.4) } as GenerationParams;
-    const res = await budgetGenerate(base, params);
+    const res = await  routedGenerate(base, params);
     try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(params.model || ""), "Scene card"); } catch {}   // 8.71.0
     const raw = formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))).replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\/?think>/gi, "");
     const out: Partial<SceneCard> = {};
@@ -20437,6 +20934,7 @@ async function fillSceneCardFromStory(contactId: string): Promise<Partial<SceneC
     else if (tg && /^\W*no\b/i.test(tg[1])) out.together = false;
     return Object.keys(out).length ? out : null;
 }
+
 // ── 8.67.0 roleplay switches (app-wide) ─────────────────────────────────────
 let _initiativeFor: string | null = null;
 // 9.0.1: "Act": one reply that is only something they do, posted as a story blurb.
@@ -20628,7 +21126,7 @@ async function endScene(contactId: string, count: number): Promise<boolean> {
     const base = (ctx.messages.length && ctx.messages[ctx.messages.length - 1].role === "assistant" ? ctx.messages.slice(0, -1) : ctx.messages.slice());
     base.push({ role: "user", content: `[ THE SCENE ]\n${tx}\n\n[ TASK. This scene is over. Write it up so the story can carry on without the full text. Answer in exactly this form and nothing else:\nTITLE: a title of at most five words\nSUMMARY: three to five sentences, past tense, third person, using the characters' names: where it was, what happened in order, how it ended, and anything that matters afterwards (promises, decisions, changed feelings, secrets learned, where people are now). Only what the scene shows. ]` } as Message);
     const params = { ...ctx.params, max_tokens: 1100, temperature: Math.min(Number((ctx.params as any).temperature ?? 1), 0.5) } as GenerationParams;
-    const res = await budgetGenerate(base, params);
+    const res = await  routedGenerate(base, params);
     try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(params.model || ""), "End scene"); } catch {}   // 8.71.0
     const raw = formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))).replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\/?think>/gi, "").trim();
     const tm = raw.match(/TITLE\s*\**\s*[:\-]\s*([^\n]*)/i);
@@ -20656,6 +21154,7 @@ async function endScene(contactId: string, count: number): Promise<boolean> {
     api.v1.log(`[Scene] ended "${title}": ${sceneMsgs.length} messages folded into a summary`);
     return true;
 }
+
 async function restoreScene(contactId: string, tid: string, sceneId: string): Promise<boolean> {
     const arch = await getSceneArchive();
     const list = Array.isArray(arch[tid]) ? arch[tid] : [];
@@ -20924,11 +21423,11 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         let _placeUsed = "", _clothesUsed = "", _actionUsed = "";
         for (let _try = 0; _try < 2 && !prompt; _try++) {
             try {
-                const res = await budgetGenerate(_base, _params);
+                const res = await  routedGenerate(_base, _params);
                 try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(_params.model || ""), "Snapshot"); } catch {}   // 8.71.0
                 const rawText = String(res?.choices?.[0]?.text || "");
                 _lastRaw = rawText;
-                const raw = formatRawModelReply(rawText.trim(), resolveModelCodeForFormatting(String(_params.model || ""))).replace(/<think>[\s\S]*?<\/think>/gi, "");
+                const raw = stripReasoningArtifacts( formatRawModelReply(rawText.trim(), resolveModelCodeForFormatting(String(_params.model || ""))));
                 const pick = (lbl: string) => { const m = raw.match(new RegExp(lbl + "\\s*\\**\\s*[:\\-]\\s*([^\\n]*)", "i")); return m ? m[1].trim() : null; };
                 let placeRaw = pick("PLACE") ?? pick("SCENE");
                 let clothesRaw = pick("CLOTHES") ?? pick("CLOTHING");
@@ -21044,7 +21543,7 @@ async function generateSceneShotPrompt(
             content: `[ Recent Messages Transcript ]\n${fallbackLine}`
         });
     }
-    const response = await budgetGenerate(context.messages, context.params);
+    const response = await  routedGenerate(context.messages, context.params);
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), context.params.model, "Chat");
     let raw = formatRawModelReply(
         ((response && response.choices && response.choices[0] && response.choices[0].text) || "").trim(),
@@ -21059,6 +21558,7 @@ async function generateSceneShotPrompt(
     if (!_sceneInner || !_sceneInner[1].trim()) throw new Error("Model returned an empty ⦗⦘ prompt block.");
     return block;
 }
+
 
 
 // Core generation pipeline: saves the user's message, builds the full AI context
@@ -21466,7 +21966,7 @@ async function generateContactSecret(contact: ChatContact): Promise<string> {
         `Answer in exactly two short lines and nothing else:\nWANTS: <what ${them} secretly wants from ${me}>\nHIDING: <what ${them} is keeping from ${me}>`
     ].join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const response = await budgetGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 140 });
+    const response = await  routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 140 });
     let raw = String(response?.choices?.[0]?.text || "");
     await appendOutputTokenUsage(raw, genParams.model, "Director");
     const endThink = raw.lastIndexOf("</think>");
@@ -21479,6 +21979,7 @@ async function generateContactSecret(contact: ChatContact): Promise<string> {
     }
     return raw.split("\n").map(x => x.trim()).filter(Boolean).slice(0, 2).join("\n").slice(0, 500);
 }
+
 
 // ── Time skip and pacing (8.29.0) ───────────────────────────────────────────
 //
@@ -21551,7 +22052,7 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     ].filter(Boolean).join("\n\n");
 
     const genParams = await getEffectiveGenParams();
-    const response = await budgetGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 380 });
+    const response = await  routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 380 });
     let raw = String(response?.choices?.[0]?.text || "");
     await appendOutputTokenUsage(raw, genParams.model, "Director");
     const endThink = raw.lastIndexOf("</think>");
@@ -21581,6 +22082,7 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     await generateChatReply(contactId, null, false, false, undefined, undefined,
         `[ Time has passed: ${span.divider.toLowerCase()}. ${gap} Open the conversation from this new situation, as ${contact.isGroup ? "one of them" : contact.displayName} would after that time and those events. Do not pick the previous exchange back up as if no time had passed. ]`);
 }
+
 
 // ── Listen in ───────────────────────────────────────────────────────────────
 // A private thread between two contacts that the player is not part of. It is
@@ -24658,6 +25160,8 @@ async function openOutputTokenInfoModal(): Promise<void> {
     const docsUrl = "https://docs.novelai.net/en/scripting/generation-api#output-token-limits";
 
     let outputTokenModalHandle: any = null;
+    const helperStatusParts = await buildPhoneHelperStatusParts();
+    void pingPhoneHelpers();
     outputTokenModalHandle = await navModalOpen({
         title: "Output Token Limit",
         size: "small",
@@ -24681,6 +25185,7 @@ async function openOutputTokenInfoModal(): Promise<void> {
                     })
                 ]
             }),
+            ...helperStatusParts,
             api.v1.ui.part.button({
                 text: docsUrl,
                 style: { border: "none", background: "transparent", padding: "0", margin: "0", textDecoration: "underline", color: "#60a5fa", justifyContent: "flex-start", fontSize: "0.675rem" },
@@ -24696,6 +25201,7 @@ async function openOutputTokenInfoModal(): Promise<void> {
         ]
     });
 }
+
 
 async function openModelSettingsModal(onRefresh?: () => void): Promise<void> {
     const MODEL_OPTIONS = ["GLM 4.6", "Xialong"];
@@ -26163,7 +26669,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                             try {
                                 // 8.38.0: more room on each retry; a thinking model could
                                 // spend all 600 tokens thinking and return nothing.
-                                const response = await budgetGenerate(
+                                const response = await  routedGenerate(
                                     [{ role: "user", content: systemPrompt }],
                                     { ...genParams, max_tokens: [700, 1000, 1300][attempt - 1] }
                                 );
@@ -26255,6 +26761,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
 
     modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
 }
+
 
 // ── Bloomr module-level generation helpers ───────────────────────────────────
 
@@ -26369,7 +26876,7 @@ async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'imag
         let parsed: any = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
             try {
-                const response = await budgetGenerate(
+                const response = await  routedGenerate(
                     [{ role: "user", content: systemPrompt }],
                     { ...genParams, max_tokens: [700, 1000, 1300][attempt - 1] }
                 );
@@ -26434,6 +26941,7 @@ async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'imag
         _bloomrSingleRegenInProgress = false;
     }
 }
+
 
 async function openBloomrProfileActionModal(lorebookId: string): Promise<void> {
     const bloomrData = await getBloomrData();
@@ -27200,6 +27708,14 @@ async function renderPhoneBloomr(): Promise<void> {
     const progressBarSrc = `data:image/svg+xml,${encodeURIComponent(progressSvg)}`;
 
     const overlayActive = _bloomrGenerating || _bloomrAwaitFinish;
+    const _bloomrOverlayExtras: Record<string, Record<string, any>> = {};
+    if (overlayActive) {
+        for (const _lid of _bloomrSelectedLorebookIds) {
+            const _iid = _bloomrImageByLorebook[_lid];
+            if (_iid && _bloomrImageReqById[_iid])
+                _bloomrOverlayExtras[_iid] = await imageRequestMetaExtras(_bloomrImageReqById[_iid]);
+        }
+    }
     const overlayContent: UIPart[] = overlayActive ? [
         api.v1.ui.part.column({
             style: {
@@ -27257,7 +27773,7 @@ async function renderPhoneBloomr(): Promise<void> {
                                 api.v1.ui.part.box({
                                     id: `bloomr_image_meta_${imageId}`,
                                     style: { width: "0px", height: "0px", margin: "0", padding: "0", overflow: "hidden", opacity: "0" },
-                                    content: [api.v1.ui.part.text({ text: JSON.stringify({ lorebookId, ...(reqMeta || {}) }), style: { fontSize: "0px" } })]
+                                    content: [api.v1.ui.part.text({ text: JSON.stringify({ lorebookId, ...(reqMeta || {}), ...(_bloomrOverlayExtras[imageId] || { }) }), style: { fontSize: "0px" } })]
                                 })
                             ] : []
                         });
@@ -27456,6 +27972,7 @@ async function renderPhoneBloomr(): Promise<void> {
     triggerBackgroundScrollrActivity(2).catch(e => {});
 }
 
+
 // ── Oopsie: helper to strip Bloomr/Scrollr/(optionally transcript) and thought blocks from context ──
 function _stripOopsieContext(
     messages: {role: string; content?: string}[],
@@ -27587,7 +28104,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
         const instr1 = await getLlmInstructionText("clickr_wrong_image", undefined, { CONTACT_NAME: charaName });
         msgs1.push({ role: 'user', content: instr1 });
 
-        const resp1 = await budgetGenerate(msgs1 as any, ctx1.chatParams);
+        const resp1 = await  routedGenerate(msgs1 as any, ctx1.chatParams);
         await appendOutputTokenUsage((resp1?.choices?.[0]?.text || ""), ctx1.chatParams.model, "Clickr");
         let reply1 = _stripThoughtBlocksFromReply(formatRawModelReply((resp1?.choices?.[0]?.text) || "", String(ctx1.chatParams?.model || ""))).replace(/^"|"$/g, '').trim();
         
@@ -27635,7 +28152,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
         const instr2 = await getLlmInstructionText("clickr_wrong_image_reaction", undefined, { CONTACT_NAME: charaName });
         msgs2.push({ role: 'user', content: instr2 });
 
-        const resp2 = await budgetGenerate(msgs2 as any, ctx2.chatParams);
+        const resp2 = await  routedGenerate(msgs2 as any, ctx2.chatParams);
         await appendOutputTokenUsage((resp2?.choices?.[0]?.text || ""), ctx2.chatParams.model, "Clickr");
         let reply2 = _stripThoughtBlocksFromReply(formatRawModelReply((resp2?.choices?.[0]?.text) || "", String(ctx2.chatParams?.model || ""))).replace(/^"|"$/g, '').trim();
         
@@ -27700,6 +28217,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
         await refreshUiAfterGenerationEnded();
     }
 }
+
 
 // ============================================================================
 // Clickr Clicker App
@@ -28088,7 +28606,7 @@ async function generateBloomrMatchesForProfile(lorebookId: string): Promise<numb
     ].join("\n\n");
 
     const genParams = await getEffectiveGenParams();
-    const response = await budgetGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 220 });
+    const response = await  routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 220 });
     const rawText = String(response?.choices?.[0]?.text || "").trim();
     await appendOutputTokenUsage(rawText, genParams.model, "Clickr");
 
@@ -28202,7 +28720,7 @@ async function generateScrollrDatePostFromBloomrMatch(
         const genParams = await getEffectiveGenParams();
         let replyText = "";
         for (let attempt = 1; attempt <= 2; attempt++) {
-            const response = await budgetGenerate([
+            const response = await  routedGenerate([
                 { role: "system", content: systemPrompt },
                 { role: "user", content: userPrompt }
             ], { ...genParams, max_tokens: 520 });
@@ -28254,6 +28772,7 @@ async function generateScrollrDatePostFromBloomrMatch(
         if (_currentScreen === "scrollr") await renderScrollrWindow();
     }
 }
+
 
 async function openBloomrMatchesModal(lorebookId: string): Promise<void> {
     const bloomrData = await getBloomrData();
@@ -28725,7 +29244,7 @@ async function runPartyStarterPurchase(): Promise<void> {
             }
         ];
 
-        const response = await budgetGenerate(requestMessages, { ...genParams, max_tokens: 400 });
+        const response = await  routedGenerate(requestMessages, { ...genParams, max_tokens: 400 });
         await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Clickr");
         const rawReply = (response?.choices?.[0]?.text || "").trim();
         const parsed = parsePartyStarterResponse(rawReply);
@@ -28853,6 +29372,7 @@ async function runPartyStarterPurchase(): Promise<void> {
         else await refreshUiAfterGenerationEnded();
     }
 }
+
 
 async function runGiveAHandPurchase(): Promise<void> {
     if (await chatImagesBlocked()) {
@@ -31749,7 +32269,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             try {
                                                 const genP = await getEffectiveGenParams();
                                                 const sumParams: GenerationParams = { ...genP, max_tokens: summarization_words_limit * 2 };
-                                                const sumResponse = await budgetGenerate([{ role: "system", content: systemPrompt }], sumParams);
+                                                const sumResponse = await  routedGenerate([{ role: "system", content: systemPrompt }], sumParams);
                                                 await appendOutputTokenUsage((sumResponse?.choices?.[0]?.text || ""), sumParams.model, "Chat");
                                                 let summaryRaw = formatRawModelReply(
                                                     ((sumResponse && sumResponse.choices && sumResponse.choices[0] && sumResponse.choices[0].text) || "").trim(),
@@ -32029,6 +32549,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                         ]
                     }, () => { _chatMenuView = _thisChatViewAtOpen; return openContactContextMenuModal(contactId, isTyping); });
 }
+
 
 // ── 9.0 draft 4: This chat ─────────────────────────────────────────────────
 // The chat menu opens to a page of rows; each row shows one part of the old
@@ -35370,6 +35891,26 @@ function reassembleScrollrPostWithPrompt(text: string): string {
     return parts.filter(Boolean).join("\n\n");
 }
 
+// 9.1.4: also removes unopened </think> tags, empty think pairs and truncated blocks that leaked into comments, Do lines and snapshot text.
+// Removes leaked reasoning scaffolding from a model reply. Reasoning models sometimes emit an
+// UNOPENED "</think>" (draft text before it), empty "<think></think>" pairs, or a truncated
+// "<think>..." block. Well-formed blocks are removed first; of what is left, the real reply is
+// whatever follows the LAST unmatched closing tag.
+function stripReasoningArtifacts(text: string): string {
+    let out = String(text || "")
+        .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*?<\/\1>/gi, "");   // well-formed (incl. empty) blocks
+    const closeRe = /<\/(?:think|thinking|reasoning|redacted_thinking)>/gi;
+    let lastEnd = -1, m: RegExpExecArray | null;
+    while ((m = closeRe.exec(out)) !== null) lastEnd = m.index + m[0].length;
+    if (lastEnd !== -1) out = out.slice(lastEnd);
+    out = out
+        .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*$/gi, "")   // truncated, never-closed block
+        .replace(/<\/?(?:think|thinking|reasoning|redacted_thinking)\s*\/?>/gi, "") // any stray tag
+        .replace(/\u27c5\s*THOUGHT\s*:[\s\S]*?(?:\u27c6|$)/gi, "")
+        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "");
+    return out.trim();
+}
+
 // Strips instruction leakage and meta-commentary from a raw Scrollr AI response.
 // Scrollr generation does not inject CoT / THOUGHT instructions (unlike Messenger).
 // 8.36.0: Scrollr had far thinner clean-up than chats. Thought blocks were only
@@ -35392,7 +35933,7 @@ function scrollrKnownNames(contacts: ChatContact[]): string[] {
 
 function cleanScrollrText(text: string, modelCode?: string, opts?: { names?: string[]; self?: string }): string {
     let result = formatRawModelReply(text || "", modelCode || "").trim();
-    result = _stripThoughtBlocksFromReply(stripThinkBlocks(result));
+    result = _stripThoughtBlocksFromReply(stripThinkBlocks(stripReasoningArtifacts(result)));
     const _esc = escapeRegExp;
     if (opts && opts.self) {
         result = result.replace(new RegExp("^\\s*@?" + _esc(opts.self.trim()) + "\\s*:\\s*", "i"), "");
@@ -35442,6 +35983,7 @@ function cleanScrollrText(text: string, modelCode?: string, opts?: { names?: str
 
     return result.trim();
 }
+
 
 // ── Post generation ───────────────────────────────────────────────────────────
 
@@ -35869,7 +36411,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         // ── 10. Generate ──────────────────────────────────────────────────────
         let replyText = "";
         for (let attempt = 1; attempt <= 2; attempt++) {
-            const response = await budgetGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: maxOut });
+            const response = await  routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: maxOut });
             await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
             replyText = cleanScrollrText(response.choices[0].text, genParams.model, { names: scrollrKnownNames(chatState.contacts) });
             if (replyText) break;
@@ -35912,6 +36454,103 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         _isGeneratingScrollrPost = false;
         if (_currentScreen === "scrollr") await renderScrollrWindow();
     }
+}
+
+
+
+
+
+
+
+
+// ── Comment source picker ─────────────────────────────────────────────────────
+// Opened by the refresh button under a Scrollr or Lustron post. Lets the player decide
+// who writes the next AI comment instead of always leaving it to chance:
+//   • follow the Users Activity setting (the old behaviour of the button),
+//   • an anonymous random commenter, or
+//   • one specific contact (the post's author/creator is listed first).
+// onPick receives null for "follow settings", COMMENT_FORCE_RANDOM for a random commenter,
+// or a contact's lorebookId.
+const COMMENT_FORCE_RANDOM = "__random_fan__";
+
+type CommentSourcePickerOptions = {
+    authorId: string;                 // post author / creator, listed first and tagged
+    authorTag: string;                // "Author" | "Creator"
+    allowRandom: boolean;             // false where anonymous users can't comment (private Scrollr posts)
+    usersActivity: number;            // current Users Activity %, shown on the "follow settings" button
+    onPick: (forcedAuthorId: string | null) => Promise<void>;
+};
+
+// 9.1.4: refresh on Scrollr/Lustron comments asks who writes the next one: follow settings, a random commenter, or a chosen contact.
+async function openCommentSourcePicker(opts: CommentSourcePickerOptions): Promise<void> {
+    if (anyGenerationInProgress()) {
+        api.v1.ui.toast("Another generation is in progress.", { type: "warning" });
+        return;
+    }
+    const chatState = await getChatState();
+    const contacts = chatState.contacts.filter(c =>
+        !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.inContacts !== false
+    );
+    const named = await Promise.all(contacts.map(async c => ({ c, name: await resolveDisplayName(c.lorebookId) })));
+    named.sort((a, b) => {
+        if (a.c.lorebookId === opts.authorId) return -1;
+        if (b.c.lorebookId === opts.authorId) return 1;
+        return a.name.localeCompare(b.name);
+    });
+
+    let handle: any = null;
+    const choose = (forced: string | null) => async () => {
+        if (handle) await handle.close();
+        await opts.onPick(forced);
+    };
+    const wideBtn = (id: string, text: string, forced: string | null): UIPart => api.v1.ui.part.button({
+        id, text,
+        style: { width: "100%", margin: "0 0 6px", padding: "8px 10px", textAlign: "left", justifyContent: "flex-start", boxSizing: "border-box" as const },
+        callback: choose(forced)
+    });
+
+    const rows: UIPart[] = [];
+    for (const { c, name } of named) {
+        const color = await resolveAvatarColor(c);
+        const avatar = c.avatar || makeAvatarSvg(getFirstLetter(name), 28, color);
+        const tag = c.lorebookId === opts.authorId ? opts.authorTag : "";
+        rows.push(api.v1.ui.part.box({
+            id: `comment-source-${c.lorebookId}`,
+            style: { position: "relative", margin: "0 0 4px", padding: "4px 8px", border: "1px solid rgba(255,255,255,0.15)", borderRadius: "8px", boxSizing: "border-box" as const },
+            content: [
+                api.v1.ui.part.row({
+                    style: { alignItems: "center", gap: "8px", margin: "0", padding: "0" },
+                    content: [
+                        api.v1.ui.part.image({ src: avatar, style: { width: "28px", height: "28px", minWidth: "28px", borderRadius: "14px 0px", objectFit: "cover" } }),
+                        api.v1.ui.part.text({ text: name, style: { margin: "0", flexGrow: "1", fontSize: "0.9em" } }),
+                        ...(tag ? [api.v1.ui.part.text({ text: tag, style: { margin: "0", fontSize: "0.7em", opacity: "0.6" } })] : [])
+                    ]
+                }),
+                api.v1.ui.part.button({
+                    text: "",
+                    style: { position: "absolute", top: "0", left: "0", width: "100%", height: "100%", padding: "0", margin: "0", border: "none", background: "transparent" },
+                    callback: choose(c.lorebookId)
+                })
+            ]
+        }));
+    }
+
+    const content: UIPart[] = [
+        wideBtn("comment-source-auto", `🎲 Follow settings (Users Activity: ${opts.usersActivity}%)`, null)
+    ];
+    if (opts.allowRandom) content.push(wideBtn("comment-source-random", "👥 Random commenter", COMMENT_FORCE_RANDOM));
+    content.push(api.v1.ui.part.text({
+        text: rows.length ? "Or pick a specific contact:" : "No contacts available to pick from.",
+        style: { fontSize: "0.8em", opacity: "0.7", margin: "6px 0 4px" }
+    }));
+    if (rows.length) {
+        content.push(api.v1.ui.part.column({
+            style: { maxHeight: "260px", overflowY: "auto", margin: "0", padding: "0", gap: "0" },
+            content: rows
+        }));
+    }
+
+    handle = await api.v1.ui.modal.open({ title: "Generate Comment", size: "small", content });
 }
 // ── Comment generation ────────────────────────────────────────────────────────
 
@@ -35999,7 +36638,13 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             authorName    = await resolveDisplayName(_forcedAuthorContact.lorebookId);
             finalAuthorId = _forcedAuthorContact.lorebookId;
             isRandomFan   = false;
-            isAuthorReply = true;
+            isAuthorReply = _forcedAuthorContact.lorebookId === post.authorId;
+        }
+        else if (forcedAuthorId === COMMENT_FORCE_RANDOM && isPublic) {
+            authorName = "%random";
+            finalAuthorId = "public_user_" + api.v1.uuid();
+            isRandomFan = true;
+            isAuthorReply = false;
         }
         // ── Mention priority: first comment on @mention must be from mentioned character ──
         else if (mentionedContact) {
@@ -36167,7 +36812,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         let _dupGuardInstruction = "";
         for (let attempt = 1; attempt <= 3; attempt++) {
             const promptForAttempt = _dupGuardInstruction ? `${prompt}\n${_dupGuardInstruction}` : prompt;
-            const response = await budgetGenerate([{ role: 'system', content: promptForAttempt }], { ...genParams, max_tokens: maxOut });
+            const response = await  routedGenerate([{ role: 'system', content: promptForAttempt }], { ...genParams, max_tokens: maxOut });
             replyText = cleanScrollrText(response.choices[0].text, genParams.model, {
                 names: scrollrKnownNames(chatState.contacts),
                 self: isRandomFan ? "" : authorName
@@ -36239,6 +36884,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         if (_currentScreen === "scrollr") await renderScrollrWindow();
     }
 }
+
 
 // ── Export / Insert ───────────────────────────────────────────────────────────
 
@@ -36577,7 +37223,7 @@ async function triggerScrollrInboxDM(
         { role: 'user',   content: `[ Recent Messages Transcript ]\n${transcript}${postCtx}${_dmReactionHistoryGlobalCtx ? `\n\n${_dmReactionHistoryGlobalCtx}` : ""}\n${instruction}` }
     ];
 
-    const response = await budgetGenerate(messages, { ...genParams, max_tokens: maxOut });
+    const response = await  routedGenerate(messages, { ...genParams, max_tokens: maxOut });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
     let replyText = (response.choices[0].text || "").trim()
         .replace(/<think>[\s\S]*?<\/think>/gi, "")
@@ -36601,6 +37247,7 @@ async function triggerScrollrInboxDM(
     _scrollrInboxNotifications.push({ contactId: authorContact.lorebookId, snippet });
     if (_scrollrInboxNotifications.length > 5) _scrollrInboxNotifications.shift();
 }
+
 
 async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isGroup: boolean } | null> {
     const state = await getChatState();
@@ -36863,7 +37510,7 @@ async function _triggerBackgroundPost(): Promise<void> {
             { role: 'user', content: await getLlmInstructionText("scrollr_bg_post_user") }
         ];
 
-        const response = await budgetGenerate(messages, { ...genParams, max_tokens: maxOut });
+        const response = await  routedGenerate(messages, { ...genParams, max_tokens: maxOut });
         await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
         let postText = cleanScrollrText(response.choices[0].text || "", genParams.model, { names: scrollrKnownNames(chatState.contacts) });
         
@@ -36876,7 +37523,7 @@ async function _triggerBackgroundPost(): Promise<void> {
                 { role: 'system', content: `${loreText}\n${await getLlmInstructionText("scrollr_bg_post_image_system", undefined, { AUTHOR_NAME: authorName })}` },
                 { role: 'user', content: await getLlmInstructionText("scrollr_bg_post_image_user", undefined, { POST_TEXT: postText }) }
             ];
-            const imgResponse = await budgetGenerate(imageMessages, { ...genParams, max_tokens: 100 });
+            const imgResponse = await  routedGenerate(imageMessages, { ...genParams, max_tokens: 100 });
             await appendOutputTokenUsage((imgResponse?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
             imagePrompt = (imgResponse.choices[0].text || "").trim();
         }
@@ -37022,7 +37669,7 @@ async function _triggerBackgroundComment(): Promise<void> {
             { role: 'user', content: `Post by ${postAuthorName}:\n"${postCtxText}"${_bgCommentGlobalSuffix}\n\n${userPrompt}` }
         ];
 
-        const response = await budgetGenerate(messages, { ...genParams, max_tokens: maxOut });
+        const response = await  routedGenerate(messages, { ...genParams, max_tokens: maxOut });
         let commentText = cleanScrollrText(response.choices[0].text || "", genParams.model, {
             names: scrollrKnownNames(chatState.contacts),
             self: isRandomFan ? "" : commenterName
@@ -37057,6 +37704,7 @@ async function _triggerBackgroundComment(): Promise<void> {
         // Silently fail - no UI feedback
     }
 }
+
 
 async function openScrollrUserCommentModal(postId: string): Promise<void> {
     let modalHandle: any = null;
@@ -38135,7 +38783,16 @@ async function renderScrollrWindow(): Promise<void> {
                     id: `scrollr-refresh-${post.id}`,
                     iconId: "refresh", text: "",
                     style: { width: "16px", minWidth: "16px", height: "26px", padding: "0", margin: "0", background: "transparent", border: "none", color: "#fff", flexShrink: "0", opacity: "0.7" },
-                    callback: async () => { await generateScrollrComment(post.id); }
+                    callback: async () => {
+                        const _pickPrefs = await getPrefs();
+                        await openCommentSourcePicker({
+                            authorId: post.authorId,
+                            authorTag: "Author",
+                            allowRandom: post.visibility === 'public' || !post.visibility,
+                            usersActivity: (_pickPrefs as any).scrollrUsersActivity ?? 70,
+                            onPick: async (forced) => { await generateScrollrComment(post.id, forced); }
+                });
+                    }
                 })
             ]
         });
@@ -38326,6 +38983,7 @@ async function renderScrollrWindow(): Promise<void> {
     currentWindowId = "chat-sim-main-window";
 }
 
+
 // ============================================================================
 // Lustron — adult subscription feed app
 // ============================================================================
@@ -38347,6 +39005,19 @@ type LustronPost = {
     price: number;
     unlocked: boolean;
     timestamp: string;
+    comments?: LustronComment[];
+};
+
+
+type LustronComment = {
+    id: string;
+    authorId: string;       // lorebookId, persona id, or "public_user_<uuid>" for anonymous subscribers
+    authorName?: string;    // nickname of an anonymous subscriber
+    userImage?: string;     // emoji avatar of an anonymous subscriber
+    text: string;
+    timestamp: number;
+    displayTime?: string;
+    liked?: boolean;
 };
 
 type LustronCreator = {
@@ -38373,6 +39044,18 @@ type LustronCreator = {
 type LustronData = {
     creators: Record<string, LustronCreator>;
 };
+
+const LUSTRON_COMMENT_STORE_CAP = 60;          // comments kept per post
+const LUSTRON_COMMENT_COLLAPSED_COUNT = 3;     // comments shown before "View all"
+// Defaults for Lustron Preferences (same filter scale as Scrollr: Low=10, Medium=5, Strong=2, MAX=0 of 50 slots)
+type LustronFanFilters = { ads: number; explicit: number; toxic: number; hateful: number; creepy: number };
+const LUSTRON_COMMENT_PREF_DEFAULTS = { usersActivity: 70, ads: 2, explicit: 5, toxic: 2, hateful: 0, creepy: 2 };
+const LUSTRON_BG_COMMENT_MAX = 4;              // background activity only comments on posts with fewer comments
+const LUSTRON_BG_COMMENT_CHANCE = 40;          // % of background Lustron activity spent on a comment instead of a post
+let _lustronCommentDraftMap: Record<string, string> = {};
+let _lustronExpandedCommentPosts = new Set<string>();
+let _lustronCommentGenPostId: string | null = null;
+let _lustronSuppressViewBump = false;
 
 let _lustronActiveCreatorId: string | null = null;
 let _lustronLastVisitedCreatorId: string | null = null;
@@ -38432,6 +39115,23 @@ function lustronEffectivePostSpiciness(post: LustronPost): number {
     return lustronReadStoredSpiciness(post, post.type, post.price);
 }
 
+function lustronNormalizeComment(raw: any): LustronComment | null {
+    const text = String(raw?.text ?? "").trim();
+    const authorId = String(raw?.authorId ?? "").trim();
+    if (!text || !authorId) return null;
+    const ts = Number(raw?.timestamp);
+    return {
+        id: String(raw?.id || api.v1.uuid()),
+        authorId,
+        authorName: typeof raw?.authorName === "string" && raw.authorName ? raw.authorName : undefined,
+        userImage: typeof raw?.userImage === "string" && raw.userImage ? raw.userImage : undefined,
+        text,
+        timestamp: Number.isFinite(ts) ? ts : Date.now(),
+        displayTime: typeof raw?.displayTime === "string" && raw.displayTime ? raw.displayTime : undefined,
+        liked: raw?.liked === true ? true : undefined
+    };
+}
+
 function lustronNormalizePost(raw: any): LustronPost {
     const type: LustronPostType = raw?.type === "story" || raw?.type === "poll" ? raw.type : "image";
     const priceRaw = type === "poll" ? 0 : Math.max(0, Math.trunc(Number(raw?.price) || 0));
@@ -38448,14 +39148,19 @@ function lustronNormalizePost(raw: any): LustronPost {
         viewed: raw?.viewed === true,
         price,
         unlocked: raw?.unlocked === true || type === "poll",
-        timestamp: String(raw?.timestamp || "")
+        timestamp: String(raw?.timestamp || ""),
+        comments: Array.isArray(raw?.comments)
+            ? raw.comments.map(lustronNormalizeComment).filter((c: LustronComment | null): c is LustronComment => !!c).slice(-LUSTRON_COMMENT_STORE_CAP)
+            : []
     };
 }
+
 
 function lustronCreatorIsActive(creator: LustronCreator | undefined): boolean {
     return creator?.active !== false;
 }
 
+// 9.1.4: keeps the profile fields the editor writes (bio, tiers, tags, collab, direction) instead of dropping unknown ones.
 function lustronNormalizeCreator(raw: any): LustronCreator {
     const posts = Array.isArray(raw?.posts) ? raw.posts.map(lustronNormalizePost) : [];
     return {
@@ -38814,6 +39519,236 @@ async function openLustronEditPostModal(creatorId: string, postId: string): Prom
                 ]
             })
         ]
+    });
+}
+
+async function openLustronEditCommentModal(creatorId: string, postId: string, commentId: string, current: string): Promise<void> {
+    let edited = current;
+    let handle: any = null;
+    const reopen = async () => {
+        handle = await api.v1.ui.modal.open({
+            title: "Edit Comment",
+            size: "small",
+            content: [
+                api.v1.ui.part.row({
+                    style: { position: "relative", alignItems: "stretch", gap: "0" },
+                    content: [
+                        api.v1.ui.part.multilineTextInput({
+                            initialValue: edited,
+                            onChange: (v) => { edited = v; },
+                            style: { width: "100%", minHeight: "110px", marginTop: "0", marginBottom: "0", resize: "none", wordBreak: "break-word", whiteSpace: "pre-wrap", overflowWrap: "break-word", paddingRight: "30px" }
+                        }),
+                        api.v1.ui.part.button({
+                            iconId: "smile",
+                            text: "",
+                            style: { width: "22px", minWidth: "22px", height: "22px", padding: "0", margin: "0", border: "none", background: "transparent", opacity: 0.5, position: "absolute", right: "4px", top: "6px", zIndex: "2" },
+                            callback: async () => {
+                                await openScrollrEmojiModal((token) => async () => {
+                                    edited = appendEmojiWithLeadingSpace(edited, token);
+                                    if (handle) handle.close();
+                                    await reopen();
+                                });
+                            }
+                        })
+                    ]
+                }),
+                api.v1.ui.part.row({
+                    style: { justifyContent: "flex-end", gap: "8px", marginTop: "8px" },
+                    content: [
+                        api.v1.ui.part.button({ text: "❌ Cancel", callback: () => { if (handle) handle.close(); } }),
+                        api.v1.ui.part.button({
+                            text: "✔️ Apply",
+                            style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
+                            callback: async () => {
+                                const next = edited.trim();
+                                if (next) {
+                                    await lustronMutatePostComments(creatorId, postId, arr => {
+                                        const c = arr.find(x => x.id === commentId);
+                                        if (c) c.text = next;
+                                    });
+                                }
+                                if (handle) handle.close();
+                                await lustronRerender();
+                            }
+                        })
+                    ]
+                })
+            ]
+        });
+    };
+    await reopen();
+}
+
+/** The comment thread + input row shown under a Lustron post. */
+async function buildLustronCommentSection(post: LustronPost, creatorId: string, chatState: ChatStorage): Promise<UIPart> {
+    const comments = post.comments || [];
+    const expanded = _lustronExpandedCommentPosts.has(post.id);
+    const startIdx = expanded ? 0 : Math.max(0, comments.length - LUSTRON_COMMENT_COLLAPSED_COUNT);
+    const ink = "rgb(160 60 60)";
+    const line = "rgba(180,80,90,0.45)";
+    const generating = _lustronCommentGenPostId === post.id;
+    const busy = anyGenerationInProgress();
+    const rows: UIPart[] = [];
+
+    const toggleBtn = (label: string, open: boolean): UIPart => api.v1.ui.part.button({
+        id: `lustron-comments-toggle-${post.id}`,
+        text: label,
+        style: { padding: "0", margin: "0 0 2px", border: "none", background: "transparent", color: "#888", fontSize: "0.72em", textAlign: "left", justifyContent: "flex-start" },
+        callback: async () => {
+            if (open) _lustronExpandedCommentPosts.add(post.id); else _lustronExpandedCommentPosts.delete(post.id);
+            await lustronRerender();
+        }
+    });
+    if (startIdx > 0) rows.push(toggleBtn(`View all ${comments.length} comments`, true));
+    else if (expanded && comments.length > LUSTRON_COMMENT_COLLAPSED_COUNT) rows.push(toggleBtn("Show fewer comments", false));
+
+    for (let i = startIdx; i < comments.length; i++) {
+        const c = comments[i];
+        const isFan = c.authorId.startsWith("public_user_");
+        const isPlayer = c.authorId === chatState.currentPersonaId;
+        const cName = isFan ? (c.authorName || "Subscriber") : await resolveDisplayName(c.authorId);
+        const cContact = chatState.contacts.find(ct => ct.lorebookId === c.authorId);
+        const cColor = cContact ? await resolveAvatarColor(cContact) : undefined;
+        const cAvatar = cContact?.avatar || makeAvatarSvg(getFirstLetter(cName), 24, cColor);
+        const liked = c.liked === true;
+        const showName = () => { api.v1.ui.toast(`User name: ${cName}`, { autoClose: 2, type: "info" }); };
+
+        const avatarPart: UIPart = isFan
+            ? api.v1.ui.part.button({
+                text: c.userImage || "👤",
+                style: {
+                    width: "24px", minWidth: "24px", height: "24px", borderRadius: "12px 0px", padding: "0", margin: "0", border: "none",
+                    background: `hsl(${(c.authorId.charCodeAt(c.authorId.length - 1) * 67 + c.authorId.charCodeAt(0) * 31) % 360},40%,35%)`,
+                    fontSize: "15px", display: "flex", alignItems: "center", justifyContent: "center"
+                },
+                callback: async () => { showName(); }
+            })
+            : api.v1.ui.part.box({
+                style: { position: "relative", width: "24px", height: "24px", minWidth: "24px", margin: "0", padding: "0", border: "none", borderRadius: "12px 0px" },
+                content: [
+                    api.v1.ui.part.image({ src: cAvatar, style: { width: "24px", height: "24px", borderRadius: "12px 0px 12px 0px", objectFit: "cover" } }),
+                    api.v1.ui.part.button({
+                        text: "",
+                        style: { position: "absolute", top: "0", left: "0", width: "24px", minWidth: "24px", height: "24px", padding: "0", margin: "0", border: "none", background: "transparent" },
+                        callback: async () => { showName(); }
+                    })
+                ]
+            });
+
+        const iconBtn = (iconId: string, color: string, extra: Record<string, string>, cb: () => Promise<void>): UIPart => api.v1.ui.part.button({
+            iconId, text: "",
+            style: { width: "12px", minWidth: "12px", height: "12px", padding: "0", margin: "0", background: "transparent", border: "none", color, ...extra },
+            callback: cb
+        });
+
+        const actions: UIPart[] = [
+            iconBtn("heart", liked ? "rgb(200,50,100)" : "#b9a0a4",
+                liked ? { filter: "drop-shadow(0 0 4px rgba(200,50,100,0.9))" } : {},
+                async () => {
+                    await lustronMutatePostComments(creatorId, post.id, arr => {
+                        const t = arr.find(x => x.id === c.id);
+                        if (t) t.liked = t.liked === true ? undefined : true;
+                    });
+                    await lustronRerender();
+                })
+        ];
+        if (isPlayer) {
+            actions.push(iconBtn("pen-tool", "#b9a0a4", {}, async () => { await openLustronEditCommentModal(creatorId, post.id, c.id, c.text || ""); }));
+        } else if (!isFan) {
+            actions.push(iconBtn("mail", "#b9a0a4", {}, async () => { await renderChatWindow(c.authorId, false); }));
+        }
+        actions.push(iconBtn("flag", "#cc3344", {}, async () => {
+            await lustronMutatePostComments(creatorId, post.id, arr => {
+                const idx = arr.findIndex(x => x.id === c.id);
+                if (idx >= 0) arr.splice(idx, 1);
+            });
+            await lustronRerender();
+        }));
+
+        rows.push(api.v1.ui.part.row({
+            id: `lustron-comment-${post.id}-${c.id}`,
+            style: {
+                alignItems: "flex-start", gap: "6px", margin: "2px 0", padding: "3px 5px", width: "100%", boxSizing: "border-box" as const,
+                background: "rgba(255,255,255,0.7)", borderRadius: "6px", border: `1px solid ${line}`
+            },
+            content: [
+                avatarPart,
+                api.v1.ui.part.column({
+                    style: { flexGrow: "1", minWidth: "0", margin: "0", padding: "0", gap: "0" },
+                    content: [api.v1.ui.part.text({
+                        text: c.text,
+                        style: { margin: "0", whiteSpace: "pre-wrap", wordBreak: "break-word", color: ink, fontSize: "0.82em", lineHeight: "1.25" }
+                    })]
+                }),
+                api.v1.ui.part.column({
+                    style: { alignItems: "center", gap: "3px", flexShrink: "0", margin: "0", padding: "0" },
+                    content: actions
+                })
+            ]
+        }));
+    }
+
+    const submit = async () => { await lustronSubmitUserComment(creatorId, post.id); };
+    const inputRow = api.v1.ui.part.row({
+        id: `lustron-comment-input-row-${post.id}`,
+        style: { alignItems: "center", gap: "0", padding: "0", margin: "2px 0 0", width: "100%", boxSizing: "border-box" as const },
+        content: [
+            api.v1.ui.part.textInput({
+                placeholder: "Add a comment…",
+                initialValue: _lustronCommentDraftMap[post.id] || "",
+                onChange: (v) => { _lustronCommentDraftMap[post.id] = v; },
+                style: {
+                    flexGrow: "1", minWidth: "0", height: "28px", minHeight: "28px", fontSize: "0.82em", margin: "0",
+                    padding: "0px 24px 2px 10px", borderRadius: "14px", background: "#ffffff", color: ink, border: `1px solid ${line}`
+                },
+                onSubmit: submit
+            }),
+            api.v1.ui.part.button({
+                text: "☺",
+                style: {
+                    width: "24px", minWidth: "24px", height: "28px", padding: "0 0 4px 0", margin: "0", position: "relative",
+                    right: "26px", marginRight: "-20px", background: "transparent", border: "none", fontSize: "1.5em", color: ink
+                },
+                callback: async () => {
+                    await openScrollrEmojiModal((token: string) => async () => {
+                        _lustronCommentDraftMap[post.id] = appendEmojiWithLeadingSpace(_lustronCommentDraftMap[post.id] || "", token);
+                        await lustronRerender();
+                    });
+                }
+            }),
+            api.v1.ui.part.button({
+                iconId: "send", text: "",
+                style: { width: "24px", minWidth: "24px", height: "26px", padding: "0", margin: "0", background: "transparent", border: "none", color: "#DC143C", flexShrink: "0" },
+                callback: submit
+            }),
+            api.v1.ui.part.button({
+                id: `lustron-comment-refresh-${post.id}`,
+                iconId: "refresh", text: "",
+                disabled: busy,
+                style: {
+                    width: "18px", minWidth: "18px", height: "26px", padding: "0", margin: "0", background: "transparent", border: "none",
+                    color: ink, flexShrink: "0", opacity: generating ? "0.9" : (busy ? "0.25" : "0.7")
+                },
+                callback: async () => {
+                    await openCommentSourcePicker({
+                        authorId: creatorId,
+                        authorTag: "Creator",
+                        allowRandom: true,
+                        usersActivity: lustronReadCommentPrefs(await getPrefs()).usersPct,
+                        onPick: async (forced) => { await lustronRunCommentGeneration(creatorId, post.id, forced); }
+                    });
+                }
+            })
+        ]
+    });
+
+    return api.v1.ui.part.column({
+        id: `lustron-comments-${post.id}`,
+        style: {
+            margin: "0", padding: "4px 6px 6px", width: "100%", boxSizing: "border-box" as const, gap: "0",
+            borderTop: `1px solid ${line}`, background: "rgba(255,255,255,0.35)"
+        },
+        content: [...rows, inputRow]
     });
 }
 
@@ -39677,7 +40612,7 @@ async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void
     _lustronLastDebugContext = prompt;
     // 8.90.0: a user turn and room to think (thinking models used all 300 tokens).
     const _profSys = [loreSection.trim(), bloomrBlock.trim(), lustronLanguageBlock].filter(Boolean).join("\n\n");
-    const response = await budgetGenerate([{ role: "system", content: _profSys || "You write profiles for an app." }, { role: "user", content: String(instruction || "").trim() }], { ...genParams, max_tokens: 800 });
+    const response = await  routedGenerate([{ role: "system", content: _profSys || "You write profiles for an app." }, { role: "user", content: String(instruction || "").trim() }], { ...genParams, max_tokens: 800 });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Lustron");
     const parsed = parseLustronProfileResponse(response.choices[0].text || "");
     if (!parsed) {
@@ -39706,6 +40641,7 @@ async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void
     _lustronFeedCycleIdx = -1;
     api.v1.ui.toast(`${parsed.name} joined Lustron.`, { type: "success" });
 }
+
 
 function lustronMaybeConsumeCreatorTag(creator: LustronCreator): void {
     if (api.v1.random.int(1, 100) > 50) return;
@@ -39905,7 +40841,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     _lustronLastDebugContext = lustronFormatDebugContext(systemPrompt, instruction.trim());
     // 8.90.0: the task goes in its own user turn; a lone system message left
     // some models with nothing to answer.
-    const response = await budgetGenerate([{ role: "system", content: systemPrompt }, { role: "user", content: instruction.trim() }], { ...genParams, max_tokens: maxTokens });
+    const response = await  routedGenerate([{ role: "system", content: systemPrompt }, { role: "user", content: instruction.trim() }], { ...genParams, max_tokens: maxTokens });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Lustron");
     const raw = lustronSanitizeGenerationText(response.choices[0].text || "");
     if (!raw) return false;
@@ -39967,6 +40903,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     if (!silent) api.v1.ui.toast("New Lustron post.", { type: "success" });
     return true;
 }
+
 
 // 8.56.0: free access. For a "you" who runs these accounts (a manager, a
 // studio): their posts open without paying. All accounts, or one at a time.
@@ -40154,7 +41091,7 @@ async function buildLustronUnlockedImageCard(post: LustronPost, creatorId: strin
         height: dimInfo.height,
         displayWidth: displayDims.width,
         displayHeight: displayDims.height,
-        status: req.status || "idle"
+        status: req.status || "idle",
     });
 
     const downloadFlag = prefs.autoDownloadImage === false ? "false" : "true";
@@ -40241,6 +41178,7 @@ async function buildLustronUnlockedImageCard(post: LustronPost, creatorId: strin
         ]
     });
 }
+
 
 function buildLustronStoryLockedOverlay(postId: string, spiciness: number, price: number, onUnlock: () => void | Promise<void>): UIPart {
     return api.v1.ui.part.box({
@@ -40641,6 +41579,588 @@ async function openLustronSearchProfileModal(): Promise<void> {
     });
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// Lustron comments
+// ═══════════════════════════════════════════════════════════════════════════
+// Comment threads under Lustron posts, modelled on Scrollr's:
+//   • subscribers (anonymous "random fans"), the creator replying to their own
+//     thread, and other contacts can comment, each with their own instruction;
+//   • you can comment yourself (emoji picker, edit, like, delete) and the creator
+//     may answer — more often when you @mention them;
+//   • the refresh button asks for one AI comment on demand;
+//   • background Lustron activity can add comments as well as posts.
+// Comments live on LustronPost.comments, so they are saved, backed up and deleted
+// together with the post.
+
+/** Lustron comment preferences (Settings → Lustron Preferences), with defaults for anything unset. */
+function lustronReadCommentPrefs(prefs: any): { usersPct: number; intl: boolean; filters: LustronFanFilters } {
+    const D = LUSTRON_COMMENT_PREF_DEFAULTS;
+    const num = (v: any, d: number): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
+    return {
+        usersPct: Math.max(0, Math.min(100, num(prefs?.lustronUsersActivity, D.usersActivity))),
+        intl: prefs?.lustronUsersInternational !== false,
+        filters: {
+            ads: num(prefs?.lustronFilterAds, D.ads),
+            explicit: num(prefs?.lustronFilterExplicit, D.explicit),
+            toxic: num(prefs?.lustronFilterToxic, D.toxic),
+            hateful: num(prefs?.lustronFilterHateful, D.hateful),
+            creepy: num(prefs?.lustronFilterCreepy, D.creepy)
+        }
+    };
+}
+
+/**
+ * Pick a comment length / tone for an anonymous subscriber. Same scheme as Scrollr: a
+ * 50-slot pool where each filter level (Low=10, Medium=5, Strong=2, MAX=0) is how many
+ * slots that kind of comment gets; the remaining slots are ordinary reactions.
+ */
+function lustronPickFanStyle(filters: LustronFanFilters): { lenInstr: string; toneInstr: string } {
+    const lenRoll = api.v1.random.int(1, 100);
+    let lenInstr = "";
+    if (lenRoll <= 10) lenInstr = "a single word";
+    else if (lenRoll <= 30) lenInstr = "a couple words";
+    else if (lenRoll <= 60) lenInstr = "one sentence";
+    else if (lenRoll <= 90) lenInstr = "1-2 sentences";
+
+    const pool: string[] = [];
+    const add = (kind: string, n: number) => { for (let i = 0; i < Math.max(0, Math.floor(n)); i++) pool.push(kind); };
+    add("ads", filters.ads);
+    add("explicit", filters.explicit);
+    add("toxic", filters.toxic);
+    add("hateful", filters.hateful);
+    add("creepy", filters.creepy);
+    while (pool.length < 50) pool.push("normal");
+
+    const topic = pool[api.v1.random.int(0, pool.length - 1)];
+    if (topic === "ads") return { lenInstr, toneInstr: "Make it an advertisement." };
+    if (topic === "explicit") return { lenInstr, toneInstr: "Make it a very explicit, lewd reaction." };
+    if (topic === "toxic") return { lenInstr, toneInstr: "Make it an internet troll." };
+    if (topic === "hateful") return { lenInstr, toneInstr: "Make it non-filtered and very offensive." };
+    if (topic === "creepy") return { lenInstr, toneInstr: "Make it creepy and unsettling." };
+
+    // Ordinary reaction — [weight, instruction]. Lustron subscribers are mostly admirers.
+    const normal: Array<[number, string]> = [
+        [30, ""],
+        [20, "Make it flirty and thirsty."],
+        [15, "Make it humorous."],
+        [15, "Make it a devoted fan who wants more."],
+        [10, "Make it ask for a specific kind of future content."],
+        [10, "Make it a complaint about the price or the paywall."]
+    ];
+    let roll = api.v1.random.int(1, normal.reduce((s, t) => s + t[0], 0));
+    for (const [w, text] of normal) {
+        if (roll <= w) return { lenInstr, toneInstr: text };
+        roll -= w;
+    }
+    return { lenInstr, toneInstr: "" };
+}
+
+/** Plain-text view of a post for prompts: body, plus image scene or poll options. */
+function lustronPostContextText(post: LustronPost): string {
+    const body = (post.text || "").trim();
+    if (post.type === "poll" && post.content && typeof post.content === "object") {
+        const keys = Object.keys(post.content).filter(k => k !== "type" && /^\d+$/.test(k)).sort((a, b) => Number(a) - Number(b));
+        const opts = keys.map(k => {
+            const entry = post.content[k];
+            const label = Array.isArray(entry) ? entry[0] : entry;
+            return `- ${lustronPollOptionDisplayLabel(String(label ?? ""))}`;
+        });
+        return [body, opts.length ? `Poll options:\n${opts.join("\n")}` : ""].filter(Boolean).join("\n");
+    }
+    if (post.type === "image") {
+        const scene = typeof post.content === "string"
+            ? post.content.replace(/[⦗⦘⟬⟭⦇⦈⟨⟩]/g, "").replace(/\s+/g, " ").trim()
+            : "";
+        return [body, scene ? `[Attached image: ${scene.slice(0, 400)}]` : "[Attached image]"].filter(Boolean).join("\n");
+    }
+    return body.slice(0, 900);
+}
+
+/** Read-modify-write on one post's comment list, against fresh storage. Returns false if the post is gone. */
+async function lustronMutatePostComments(creatorId: string, postId: string, mutate: (comments: LustronComment[]) => void): Promise<boolean> {
+    const fresh = await getLustronData();
+    const post = fresh.creators[creatorId]?.posts?.find(p => p.id === postId);
+    if (!post) return false;
+    post.comments = post.comments || [];
+    mutate(post.comments);
+    if (post.comments.length > LUSTRON_COMMENT_STORE_CAP) post.comments = post.comments.slice(-LUSTRON_COMMENT_STORE_CAP);
+    await saveLustronData(fresh);
+    return true;
+}
+
+/** Re-render the Lustron window without counting it as another visit (no view-count bump). */
+async function lustronRerender(): Promise<void> {
+    if (_currentScreen !== "lustron") return;
+    _lustronSuppressViewBump = true;
+    await renderLustronWindow();
+}
+
+/**
+ * Generates one comment under a post and stores it. Chooses who writes it unless
+ * forcedAuthorId is given: an anonymous subscriber most of the time, otherwise the
+ * creator (once there is a thread) or another contact. Returns true if one was added.
+ * Callers own the busy flag (see lustronRunCommentGeneration).
+ */
+// 9.1.4: Lustron post comments: fan, creator-reply and contact commenters, with per-post comment settings.
+async function generateLustronComment(creatorId: string, postId: string, forcedAuthorId?: string | null): Promise<boolean> {
+    const data = await getLustronData();
+    const creator = data.creators[creatorId];
+    const post = creator?.posts?.find(p => p.id === postId);
+    if (!creator || !post) return false;
+    const comments = post.comments || [];
+
+    const chatState = await getChatState();
+    const prefs = await getPrefs();
+    const personaId = chatState.currentPersonaId;
+    const { usersPct, intl: usersIntl, filters: fanFilters } = lustronReadCommentPrefs(prefs);
+    const creatorContact = chatState.contacts.find(c => c.lorebookId === creatorId && !c.isGroup) || null;
+    const otherContacts = chatState.contacts.filter(c =>
+        !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== personaId &&
+        c.lorebookId !== creatorId && c.inContacts !== false && isLustronBackgroundActivityEligible(c)
+    );
+
+    // ── Who comments ─────────────────────────────────────────────────────────
+    type Role = "fan" | "creator" | "contact";
+    let role: Role = "fan";
+    let finalAuthorId = "public_user_" + api.v1.uuid();
+    const forcedContact = (forcedAuthorId && forcedAuthorId !== COMMENT_FORCE_RANDOM && forcedAuthorId !== personaId)
+        ? chatState.contacts.find(c => c.lorebookId === forcedAuthorId && !c.isGroup)
+        : null;
+    if (forcedContact) {
+        role = forcedContact.lorebookId === creatorId ? "creator" : "contact";
+        finalAuthorId = forcedContact.lorebookId;
+    } else if (forcedAuthorId === COMMENT_FORCE_RANDOM) {
+        // explicit choice of an anonymous subscriber: role stays "fan", whatever Users Activity says
+    } else if (api.v1.random.int(1, 100) > usersPct) {
+        // Not an anonymous subscriber. As in Scrollr, the creator answering their own thread is
+        // scaled down when users are very active, so subscribers don't drown the creator out.
+        const selfRaw = Math.min(AUTHOR_REPLY_MAX_CHANCE, AUTHOR_REPLY_BASE_CHANCE + comments.length * AUTHOR_REPLY_INCREMENT_PER_COMMENT);
+        const selfChance = Math.max(0, Math.min(100, Math.round(selfRaw * Math.max(0, 100 - usersPct) / 100)));
+        if (creatorContact && comments.length > 0 && api.v1.random.int(1, 100) <= selfChance) {
+            role = "creator";
+            finalAuthorId = creatorId;
+        } else if (otherContacts.length > 0) {
+            role = "contact";
+            finalAuthorId = otherContacts[api.v1.random.int(0, otherContacts.length - 1)].lorebookId;
+        } else if (usersPct <= 0) {
+            return false;   // anonymous users are switched off and nobody else is available
+        }
+    }
+    const isFan = role === "fan";
+    const authorName = isFan ? "%random" : await resolveDisplayName(finalAuthorId);
+
+    // ── Context ──────────────────────────────────────────────────────────────
+    const genParams = await getEffectiveGenParams();
+    const maxOut = Math.min(Number((prefs as any).outputTokenLimit) || 300, 100);
+    const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
+    const language = ((prefs as any).lustronLanguage || "").trim();
+    const languageBlock = language ? `\n[ Use following language: ${language} ]` : "";
+    const realName = (creatorContact?.displayName || "").trim() || await resolveDisplayName(creatorId);
+    const pseudonym = (creator.name || "").trim();
+    const creatorLabel = pseudonym && pseudonym.toLowerCase() !== realName.toLowerCase() ? `${realName} (${pseudonym})` : realName;
+    const postCtx = lustronPostContextText(post);
+
+    const profileLine = [
+        `Creator: ${pseudonym || realName}`,
+        creator.description ? `Bio: ${creator.description}` : "",
+        (creator.fetishes || []).length ? `Content: ${(creator.fetishes || []).join(", ")}` : ""
+    ].filter(Boolean).join(" | ");
+
+    let prompt = "";
+    if (!isFan) {
+        const lore = await lustronCollectLoreSection(finalAuthorId, `${realName}\n${profileLine}\n${postCtx}`);
+        if (lore) prompt += lore + "\n\n";
+    }
+    prompt += `[ Platform: Lustron — an adult paid-subscription platform where creators post sexual content ]\n[ ${profileLine} ]`;
+    prompt += `${timeCtx}${languageBlock}`;
+    prompt += `\n\n[Context: ${creatorLabel} posted on Lustron]\n${postCtx}`;
+
+    if (comments.length > 0) {
+        prompt += `\n[Recent Comments]`;
+        for (const c of comments.slice(-3)) {
+            const cName = c.authorId.startsWith("public_user_") ? (c.authorName || "User") : await resolveDisplayName(c.authorId);
+            prompt += `\n${cName}: ${c.text}`;
+        }
+    }
+
+    const globalCtx = getStrengthenedGlobalContextBlock(prefs);
+    if (globalCtx) prompt += `\n\n${globalCtx}`;
+
+    let fanProfile: { emoji: string; data: string } | null = null;
+    if (role === "fan") {
+        const style = lustronPickFanStyle(fanFilters);
+        fanProfile = getRandomFanProfile(usersIntl);
+        prompt += `\n\n${await getLlmInstructionText("lustron_comment_random_fan", undefined, {
+            FAN_PROFILE: fanProfile.data,
+            LENGTH_PART: applyInstructionPartFraming(style.lenInstr ? `${style.lenInstr}.` : "", ["", " "]),
+            TONE_PART: applyInstructionPartFraming(style.toneInstr, ["", " "])
+        })}`;
+    } else if (role === "creator") {
+        prompt += `\n\n${await getLlmInstructionText("lustron_comment_creator_reply", undefined, { AUTHOR_NAME: authorName })}`;
+    } else {
+        prompt += `\n\n${await getLlmInstructionText("lustron_comment_contact_reply", undefined, { AUTHOR_NAME: authorName })}`;
+    }
+    prompt += `\nComment:`;
+
+    // ── Generate (retry on cut-off sentence / verbatim repeat) ───────────────
+    const norm = (s: string) => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const lastSame = norm([...comments].reverse().find(c => c.authorId === finalAuthorId)?.text || "");
+    let replyText = "";
+    let guard = "";
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        const response = await routedGenerate([{ role: "system", content: guard ? `${prompt}\n${guard}` : prompt }], { ...genParams, max_tokens: maxOut });
+        replyText = cleanScrollrText(response?.choices?.[0]?.text || "", genParams.model);
+        await appendOutputTokenUsage(replyText, genParams.model, "Lustron");
+        const finishReason = String((response?.choices?.[0] as any)?.finish_reason || "").toLowerCase();
+        const candidate = isFan ? extractRandomFanNicknameAndBody(replyText, "").body : replyText;
+        const complete = /[.!?]["')\]]*\s*$/.test((candidate || "").trim());
+        if (finishReason === "length" && !complete) {
+            guard = await getLlmInstructionText("scrollr_comment_finish_sentence");
+            replyText = "";
+            continue;
+        }
+        if (lastSame && norm(replyText) === lastSame) {
+            guard = await getLlmInstructionText("scrollr_comment_no_duplicate");
+            replyText = "";
+            continue;
+        }
+        if (replyText) break;
+    }
+    if (!replyText) return false;
+
+    let nickname: string | undefined;
+    if (isFan) {
+        const parsed = extractRandomFanNicknameAndBody(replyText, "");
+        if (parsed.nickname) { nickname = parsed.nickname; replyText = parsed.body; }
+    }
+    replyText = normalizeScrollrCommentBody(replyText);
+    if (!replyText) return false;
+
+    const timeInfo = chatState.virtualClock.enabled ? formatClockTime(chatState.virtualClock) : undefined;
+    return await lustronMutatePostComments(creatorId, postId, arr => {
+        arr.push({
+            id: api.v1.uuid(),
+            authorId: finalAuthorId,
+            authorName: nickname,
+            userImage: isFan ? (fanProfile?.emoji ?? getRandomHeadEmoji(usersIntl)) : undefined,
+            text: replyText,
+            timestamp: Date.now(),
+            displayTime: timeInfo
+        });
+    });
+}
+
+/** User-triggered generation: guards the busy flag, shows progress, and reports failures. */
+async function lustronRunCommentGeneration(creatorId: string, postId: string, forcedAuthorId?: string | null, silent = false): Promise<void> {
+    if (anyGenerationInProgress()) {
+        if (!silent) api.v1.ui.toast("Another generation is in progress.", { type: "warning" });
+        return;
+    }
+    _isLustronBusy = true;
+    _lustronCommentGenPostId = postId;
+    await lustronRerender();
+    try {
+        const ok = await generateLustronComment(creatorId, postId, forcedAuthorId);
+        if (!ok && !silent) api.v1.ui.toast("Could not generate comment.", { type: "warning" });
+    } catch (e) {
+        api.v1.error("Lustron generateLustronComment error:", e);
+        if (!silent) api.v1.ui.toast("Failed to generate comment.", { type: "error" });
+    } finally {
+        _isLustronBusy = false;
+        _lustronCommentGenPostId = null;
+        await lustronRerender();
+    }
+}
+
+/** Posts the player's own comment, then maybe lets the creator answer (more likely when @mentioned). */
+async function lustronSubmitUserComment(creatorId: string, postId: string): Promise<void> {
+    const text = (_lustronCommentDraftMap[postId] || "").trim();
+    if (!text) return;
+    delete _lustronCommentDraftMap[postId];
+
+    const chatState = await getChatState();
+    const timeInfo = chatState.virtualClock.enabled ? formatClockTime(chatState.virtualClock) : undefined;
+    const ok = await lustronMutatePostComments(creatorId, postId, arr => {
+        arr.push({ id: api.v1.uuid(), authorId: chatState.currentPersonaId, text, timestamp: Date.now(), displayTime: timeInfo });
+    });
+    await lustronRerender();
+    if (!ok) return;
+
+    const creatorContact = chatState.contacts.find(c => c.lorebookId === creatorId && !c.isGroup);
+    if (!creatorContact || creatorId === chatState.currentPersonaId) return;
+
+    const data = await getLustronData();
+    const aliases = new Set<string>();
+    const addAlias = (v?: string) => {
+        const s = (v || "").trim().toLowerCase();
+        if (!s) return;
+        aliases.add(s);
+        const first = s.split(/\s+/)[0] || "";
+        if (first) aliases.add(first);
+    };
+    addAlias(data.creators[creatorId]?.name);
+    addAlias(creatorContact.displayName);
+    addAlias(creatorContact.charId);
+    addAlias(creatorContact.lorebookId);
+    const mentions = (text.match(/@([^\s,.:;!?()\[\]{}"']+)/g) || []).map(m => m.slice(1).trim().toLowerCase()).filter(Boolean);
+    const mentioned = mentions.some(m => aliases.has(m));
+    const chance = mentioned ? SCROLLR_AUTHOR_REPLY_CHANCE_MENTION : SCROLLR_AUTHOR_REPLY_CHANCE_DEFAULT;
+    if (api.v1.random.int(1, 100) <= chance) {
+        lustronRunCommentGeneration(creatorId, postId, creatorId, true)
+            .catch(e => api.v1.error("Lustron creator reply error:", e));
+    }
+}
+
+// ── Lustron post editing (debug option) ─────────────────────────────────────
+// Shown only while the "Lustron Debug Panel" option is on. Edits are written
+// read-modify-write against fresh storage, like comment edits.
+// ── Lustron creator profile ─────────────────────────────────────────────────
+// Everyone can read the public side of a profile. The internal side (real name,
+// who they know, base spiciness, income, the conditions queued for their next
+// post) and editing are behind the same "Lustron Debug Panel" option as post editing.
+
+function lustronSplitList(raw: string, pattern: RegExp): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const piece of String(raw || "").split(pattern)) {
+        const t = piece.trim();
+        if (!t || seen.has(t.toLowerCase())) continue;
+        seen.add(t.toLowerCase());
+        out.push(t);
+    }
+    return out;
+}
+
+async function openLustronCreatorProfileModal(creatorId: string): Promise<void> {
+    const data = await getLustronData();
+    const creator = data.creators[creatorId];
+    if (!creator) {
+        api.v1.ui.toast("Creator not found.", { type: "error" });
+        return;
+    }
+    const debugOn = (await getConfigValue("lustron_debug")) === true || (await getSocialEditMode());
+    const chatState = await getChatState();
+    const contact = chatState.contacts.find(c => c.lorebookId === creatorId);
+    const displayName = creator.name || contact?.displayName || creatorId;
+    const avColor = contact ? await resolveAvatarColor(contact) : undefined;
+    const avSrc = contact?.avatar || makeAvatarSvg(getFirstLetter(displayName), 64, avColor);
+    const subscribed = lustronCreatorIsActive(creator);
+    const postCount = (creator.posts || []).length;
+    const totalViews = (creator.posts || []).reduce((n, p) => n + (p.views || 0), 0);
+
+    let handle: any = null;
+    const label = (text: string) => api.v1.ui.part.text({ text, style: { fontSize: "0.72em", letterSpacing: "0.06em", textTransform: "uppercase", opacity: 0.55, margin: "10px 0 2px 0" } });
+    const body = (text: string) => api.v1.ui.part.text({ text, style: { fontSize: "0.9em", margin: "0", lineHeight: "1.45", whiteSpace: "pre-wrap", wordBreak: "break-word" } });
+    const none = "—";
+
+    const content: UIPart[] = [
+        api.v1.ui.part.row({
+            style: { alignItems: "center", gap: "12px", margin: "0 0 4px 0" },
+            content: [
+                api.v1.ui.part.image({ src: avSrc, style: { width: "64px", height: "64px", borderRadius: "32px", flexShrink: "0" } }),
+                api.v1.ui.part.column({
+                    style: { margin: "0", gap: "2px", minWidth: "0", flexGrow: "1" },
+                    content: [
+                        api.v1.ui.part.text({ text: displayName, style: { fontWeight: "bold", fontSize: "1.1em", margin: "0", wordBreak: "break-word" } }),
+                        api.v1.ui.part.text({ text: `@${lustronHandleFromName(displayName)}`, style: { opacity: 0.6, fontSize: "0.85em", margin: "0" } }),
+                        api.v1.ui.part.text({ text: subscribed ? "Subscribed" : "Not subscribed", style: { fontSize: "0.75em", margin: "0", color: subscribed ? "#3b5bdb" : "#888" } })
+                    ]
+                })
+            ]
+        }),
+        label("About"),
+        body(creator.description || none),
+        label("Content"),
+        body((creator.fetishes || []).length ? creator.fetishes.join(", ") : none),
+        label("Subscription tiers"),
+        body((creator.tiers || []).length ? creator.tiers.join("\n") : none),
+        label("Activity"),
+        body(`${postCount} post${postCount === 1 ? "" : "s"} · ${totalViews} total views`)
+    ];
+
+    if (debugOn) {
+        const realName = (contact?.displayName || "").trim();
+        const peers = lustronPeerCharIdDisplayNames(creator.peers || [], chatState);
+        const collabNames = (creator.collab || []).map(id => {
+            const c = chatState.contacts.find(x => x.lorebookId === id);
+            return (c?.displayName || "").trim() || id;
+        });
+        content.push(
+            api.v1.ui.part.text({ text: "DEBUG · NOT SHOWN WITHOUT THE DEBUG OPTION", style: { fontSize: "0.68em", letterSpacing: "0.08em", color: "#c0392b", margin: "14px 0 2px 0" } }),
+            label("Real name"),
+            body(realName || none),
+            label("Acquaintances (peers)"),
+            body(peers.length ? peers.join(", ") : none),
+            label("Base spiciness · income"),
+            body(`${creator.spiciness}/10 · ${lustronClickrPointsToDollarLabel(creator.income || 0)}`),
+            label("Queued for the next post"),
+            body([
+                `Fetish focus: ${(creator.fetish || []).length ? creator.fetish.join("; ") : none}`,
+                `Condition: ${(creator.trivia || []).length ? creator.trivia.join("; ") : none}`,
+                `Collab with: ${collabNames.length ? collabNames.join(", ") : none}`
+            ].join("\n"))
+        );
+    }
+
+    content.push(api.v1.ui.part.row({
+        style: { justifyContent: "flex-end", gap: "8px", marginTop: "14px" },
+        content: [
+            ...(debugOn ? [api.v1.ui.part.button({
+                id: "lustron-profile-edit",
+                text: "✎ Edit profile",
+                callback: async () => {
+                    if (handle) handle.close();
+                    await openLustronEditCreatorModal(creatorId);
+                }
+            })] : []),
+            api.v1.ui.part.button({ text: "Close", callback: () => { if (handle) handle.close(); } })
+        ]
+    }));
+
+    handle = await api.v1.ui.modal.open({ title: "Creator Profile", size: "small", content });
+}
+
+// 9.1.4: Edit mode (or the Lustron Debug Panel option) edits creator profiles.
+async function openLustronEditCreatorModal(creatorId: string): Promise<void> {
+    if (!((await getConfigValue("lustron_debug")) === true || (await getSocialEditMode()))) {
+        api.v1.ui.toast("Turn on Edit mode (Messenger Preferences) or the Lustron Debug Panel option to edit profiles.", { type: "warning" });
+        return;
+    }
+    const startData = await getLustronData();
+    const start = startData.creators[creatorId];
+    if (!start) {
+        api.v1.ui.toast("Creator not found.", { type: "error" });
+        return;
+    }
+    const chatState = await getChatState();
+    const authorContact = chatState.contacts.find(c => c.lorebookId === creatorId) || null;
+
+    const initialPeersText = lustronPeerCharIdDisplayNames(start.peers || [], chatState).join(", ");
+    let name        = start.name || "";
+    let description = start.description || "";
+    let fetishes    = (start.fetishes || []).join(", ");
+    let tiers       = (start.tiers || []).join(", ");
+    let peersText   = initialPeersText;
+    let spiciness   = lustronClampSpiciness(start.spiciness ?? 3);
+    let incomeText  = String(Math.max(0, Math.trunc(start.income || 0)));
+    let active      = lustronCreatorIsActive(start);
+    let fetishPool  = (start.fetish || []).join("\n");
+    let triviaPool  = (start.trivia || []).join("\n");
+    // Collab partners are stored as creator ids (or the literal "unnamed male" / "unnamed female").
+    // They are shown and edited as names; a stored entry keeps its id as long as its name stays in the text.
+    const collabLabelOf = (id: string): string => (chatState.contacts.find(c => c.lorebookId === id)?.displayName || "").trim() || id;
+    const collabIdByLabel = new Map<string, string>();
+    for (const id of (start.collab || [])) collabIdByLabel.set(collabLabelOf(id).toLowerCase(), id);
+    const initialCollabText = (start.collab || []).map(collabLabelOf).join(", ");
+    let collabText  = initialCollabText;
+
+    let handle: any = null;
+    const label = (text: string) => api.v1.ui.part.text({ text, style: { fontSize: "0.8em", opacity: 0.8, margin: "8px 0 2px 0" } });
+    const fieldStyle = { width: "100%", margin: "0", resize: "none", wordBreak: "break-word", whiteSpace: "pre-wrap", overflowWrap: "break-word" } as Record<string, string>;
+
+    const reopen = async () => {
+        const content: UIPart[] = [
+            label("Name (pseudonym shown on Lustron)"),
+            api.v1.ui.part.textInput({ initialValue: name, onChange: (v) => { name = v; }, style: { width: "100%", margin: "0" } }),
+            label("Bio"),
+            api.v1.ui.part.multilineTextInput({ initialValue: description, onChange: (v) => { description = v; }, style: { ...fieldStyle, minHeight: "70px" } }),
+            label("Content (comma separated)"),
+            api.v1.ui.part.textInput({ initialValue: fetishes, onChange: (v) => { fetishes = v; }, style: { width: "100%", margin: "0" } }),
+            label("Subscription tiers (comma separated)"),
+            api.v1.ui.part.textInput({ initialValue: tiers, onChange: (v) => { tiers = v; }, style: { width: "100%", margin: "0" } }),
+            label("Acquaintances — contact names (comma separated)"),
+            api.v1.ui.part.textInput({ initialValue: peersText, onChange: (v) => { peersText = v; }, style: { width: "100%", margin: "0" } }),
+            label("Base spiciness"),
+            api.v1.ui.part.row({
+                style: { gap: "3px", margin: "0 0 4px 0" },
+                content: Array.from({ length: 10 }, (_, i) => i + 1).map(n => api.v1.ui.part.button({
+                    text: String(n),
+                    style: {
+                        flexGrow: 1, minWidth: 0, height: "24px", padding: "0", margin: "0", fontSize: "0.75em",
+                        textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center",
+                        ...(spiciness === n ? { backgroundColor: "var(--loader-color, #6366f1)", color: "var(--background-color, #111)", borderColor: "var(--loader-color, #6366f1)" } : {})
+                    },
+                    callback: async () => { spiciness = n; if (handle) handle.close(); await reopen(); }
+                }))
+            }),
+            label("Income in cents (every 1000 raises the spiciness ceiling by 1)"),
+            api.v1.ui.part.textInput({ initialValue: incomeText, onChange: (v) => { incomeText = v; }, style: { width: "100%", margin: "0" } }),
+            api.v1.ui.part.checkboxInput({ label: "Subscribed (appears in the feed rotation)", initialValue: active, onChange: (v) => { active = v; }, style: { margin: "6px 0 0 0" } }),
+            label("Next post must focus on these fetishes (one per line)"),
+            api.v1.ui.part.multilineTextInput({ initialValue: fetishPool, onChange: (v) => { fetishPool = v; }, style: { ...fieldStyle, minHeight: "48px" } }),
+            label("Next post must meet these conditions (one per line)"),
+            api.v1.ui.part.multilineTextInput({ initialValue: triviaPool, onChange: (v) => { triviaPool = v; }, style: { ...fieldStyle, minHeight: "48px" } }),
+            label("Next post collab partners \u2014 Lustron creators by name (comma separated; \"unnamed male\" / \"unnamed female\" also work)"),
+            api.v1.ui.part.textInput({ initialValue: collabText, onChange: (v) => { collabText = v; }, style: { width: "100%", margin: "0" } }),
+            api.v1.ui.part.row({
+                style: { justifyContent: "flex-end", gap: "8px", marginTop: "12px" },
+                content: [
+                    api.v1.ui.part.button({ text: "❌ Cancel", callback: () => { if (handle) handle.close(); } }),
+                    api.v1.ui.part.button({
+                        text: "✔️ Apply",
+                        style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
+                        callback: async () => {
+                            const nextName = name.trim();
+                            if (!nextName) {
+                                api.v1.ui.toast("A creator needs a name.", { type: "warning" });
+                                return;
+                            }
+                            const fresh = await getLustronData();
+                            const c = fresh.creators[creatorId];
+                            if (!c) {
+                                api.v1.ui.toast("Creator not found.", { type: "error" });
+                                if (handle) handle.close();
+                                return;
+                            }
+                            c.name = nextName;
+                            c.description = description.trim();
+                            c.fetishes = lustronSplitList(fetishes, /[,;]/);
+                            c.tiers = lustronSplitList(tiers, /[,;]/);
+                            // Peers are stored as character ids. Only re-resolve when the text was
+                            // actually changed, so an untouched field can never lose a peer whose
+                            // name no longer matches a contact.
+                            if (peersText.trim() !== initialPeersText.trim()) {
+                                const wanted = lustronSplitList(peersText, /[,;]/);
+                                c.peers = await lustronResolvePeerCharIds(wanted, authorContact, chatState);
+                                if (c.peers.length < wanted.length) {
+                                    api.v1.ui.toast(`${wanted.length - c.peers.length} acquaintance name(s) did not match a contact and were skipped.`, { type: "warning" });
+                                }
+                            }
+                            c.spiciness = lustronClampSpiciness(spiciness);
+                            c.income = Math.max(0, Math.trunc(Number(incomeText) || 0));
+                            c.active = active;
+                            c.fetish = lustronSplitList(fetishPool, /\r?\n/);
+                            c.trivia = lustronSplitList(triviaPool, /\r?\n/);
+                            // Same rule as peers: only re-resolve when the text was changed. Names resolve
+                            // exactly like a collab poll winner does, so only Lustron creators match.
+                            if (collabText.trim() !== initialCollabText.trim()) {
+                                const wantedCollab = lustronSplitList(collabText, /[,;]/);
+                                const loreKeysById = buildLoreKeysByIdFromEntries(await api.v1.lorebook.entries());
+                                const resolved: string[] = [];
+                                let skipped = 0;
+                                for (const w of wantedCollab) {
+                                    const key = w.toLowerCase();
+                                    const id = collabIdByLabel.get(key)
+                                        || ((key === "unnamed male" || key === "unnamed female") ? key : lustronResolveCollabPeerId(w, fresh, chatState, loreKeysById));
+                                    if (!id || id === creatorId) { skipped++; continue; }
+                                    if (!resolved.includes(id)) resolved.push(id);
+                                }
+                                c.collab = resolved;
+                                if (skipped) api.v1.ui.toast(`${skipped} collab name(s) did not match another Lustron creator and were skipped.`, { type: "warning" });
+                            }
+                            await saveLustronData(fresh);
+                            if (handle) handle.close();
+                            await lustronRerender();
+                        }
+                    })
+                ]
+            })
+        ];
+        handle = await api.v1.ui.modal.open({ title: "Edit Creator Profile", size: "small", content });
+    };
+    await reopen();
+}
+
 async function triggerBackgroundLustronActivity(probabilityFactor: number): Promise<boolean> {
     const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
     if (!adultContentEnabled) return false;
@@ -40663,6 +42183,28 @@ async function triggerBackgroundLustronActivity(probabilityFactor: number): Prom
         if (!c || !creator || !isLustronBackgroundActivityEligible(c)) return false;
         return lustronCreatorEligibleForBackground(id, creator, personaId);
     });
+    // Recent posts that still have room for comments, from creators open to background activity.
+    const commentTargets: Array<{ creatorId: string; postId: string }> = [];
+    for (const id of creatorIds) {
+        const cc = chatState.contacts.find(ct => ct.lorebookId === id);
+        const creatorRec = data.creators[id];
+    if (id === personaId ||!cc || !creatorRec || !isLustronBackgroundActivityEligible(cc) || !lustronCreatorIsActive(creatorRec)) continue;
+        for (const p of (creatorRec.posts || []).slice(-6)) {
+            if ((p.comments || []).length < LUSTRON_BG_COMMENT_MAX) commentTargets.push({ creatorId: id, postId: p.id });
+        }
+    }
+    if (commentTargets.length > 0 && (eligible.length === 0 || api.v1.random.int(1, 100) <= LUSTRON_BG_COMMENT_CHANCE)) {
+        const target = commentTargets[api.v1.random.int(0, commentTargets.length - 1)];
+        _isLustronBusy = true;
+        try {
+            const added = await generateLustronComment(target.creatorId, target.postId);
+            if (added) await lustronRerender(); return added;
+        } catch {
+            return false;
+        } finally {
+            _isLustronBusy = false;
+        }
+    }
     if (!eligible.length) return false;
     const pick = eligible[api.v1.random.int(0, eligible.length - 1)];
     _isLustronBusy = true;
@@ -40678,6 +42220,8 @@ async function triggerBackgroundLustronActivity(probabilityFactor: number): Prom
 }
 
 async function renderLustronWindow(): Promise<void> {
+    const _suppressViewBump = _lustronSuppressViewBump;
+    _lustronSuppressViewBump = false;
     await notifyActiveExternalAppOnLeave(_currentScreen);
     const lustronReentry = _currentScreen !== "lustron";
     if (lustronReentry) _lustronDeleteConfirmPostId = null;   // 8.71.0
@@ -40782,7 +42326,7 @@ async function renderLustronWindow(): Promise<void> {
     }));
 
     // 8.71.0: views go up when you arrive at an account, not on every redraw.
-    if (_lustronActiveCreatorId && data.creators[_lustronActiveCreatorId] && (lustronReentry || _lustronLastVisitedCreatorId !== _lustronActiveCreatorId)) {
+    if (_lustronActiveCreatorId && data.creators[_lustronActiveCreatorId] && !_suppressViewBump && (lustronReentry || _lustronLastVisitedCreatorId !== _lustronActiveCreatorId)) {
         data = await lustronPersistFeedVisit(_lustronActiveCreatorId);
     }
     _lustronLastVisitedCreatorId = _lustronActiveCreatorId;
@@ -40853,7 +42397,7 @@ async function renderLustronWindow(): Promise<void> {
                                         style: { width: "18px", height: "18px", minWidth: "18px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#aa4444" },
                                         callback: async () => { _lustronDeleteConfirmPostId = null; await renderLustronWindow(); }
                                     })] : []),
-                                    ...(_lustronEdit ? [api.v1.ui.part.button({
+                                    ...((_lustronDebugOn ||_lustronEdit) ? [api.v1.ui.part.button({
                                         id: `lustron-post-edit-${post.id}`,
                                         iconId: "pen-tool",
                                         text: "",
@@ -40933,6 +42477,7 @@ async function renderLustronWindow(): Promise<void> {
         if (post.type === "poll" && post.content && typeof post.content === "object") {
             postSections.push(buildLustronPollSection(post, creatorId));
         }
+        postSections.push(await buildLustronCommentSection(post, creatorId, chatState));
 
         postParts.push(api.v1.ui.part.column({
             id: `lustron-post-${post.id}`,
@@ -41079,13 +42624,26 @@ async function renderLustronWindow(): Promise<void> {
                                     padding: "4px 0 16px 0", display: "flex", flexDirection: "column",
                                     alignItems: "stretch"
                                 },
-                                content: postParts.length > 0
+                                content: [
+                                    ...(activeCreator && _lustronActiveCreatorId ? [api.v1.ui.part.button({
+                                            id: "lustron-profile-link",
+                                            text: `\u24d8  View @${lustronHandleFromName(activeCreator.name || "")}'s profile`,
+                                            style: {
+                                                width: "100%", height: "28px", padding: "0", margin: "0 0 2px 0", flexShrink: "0",
+                                                background: "transparent", border: "none", color: "#aa3355",
+                                                fontSize: "0.8em", textAlign: "center",
+                                                display: "flex", alignItems: "center", justifyContent: "center"
+                                            },
+                                            callback: async () => { await openLustronCreatorProfileModal(_lustronActiveCreatorId!); }
+                                        })] : []),
+                                    ...( postParts.length > 0
                                     ? postParts
                                     : [api.v1.ui.part.text({
                                         id: "lustron-empty-feed",
                                         text: creatorIds.length ? "No posts yet." : "Search for a profile to get started.",
                                         style: { textAlign: "center", marginTop: "24px", color: "#aa6666", padding: "0 20px" }
-                                    })]
+                                    })])
+                                ]
                             })
                         ]
                     })
@@ -41095,6 +42653,7 @@ async function renderLustronWindow(): Promise<void> {
     });
     currentWindowId = "chat-sim-main-window";
 }
+
 
 
 // ── Chat photo refinement ───────────────────────────────────────────────────
@@ -41155,7 +42714,7 @@ async function rewriteChatPhotoPrompt(raw: string, senderName: string, msgText: 
 
     try {
         const genP = await getEffectiveGenParams();
-        const res = await api.v1.generateWithStory(
+        const res = await  routedGenerateWithStory(
             [{ role: "user", content: instruction }],
             { ...genP, max_tokens: 400 },
             { suppressScriptHooks: 'self' },
@@ -41171,6 +42730,7 @@ async function rewriteChatPhotoPrompt(raw: string, senderName: string, msgText: 
         return raw;
     }
 }
+
 
 // The whole chain for a chat-initiated photo, in one call.
 async function prepareChatPhotoPrompt(raw: string, senderName: string, msgText: string): Promise<string> {
@@ -41561,7 +43121,7 @@ async function buildStampScope(contactId: string): Promise<StampScope | null> {
 
 async function _runStoryPassageGeneration(instructionLines: string[], maxTokens: number): Promise<string> {
     const genP = await getEffectiveGenParams();
-    const res = await api.v1.generateWithStory(
+    const res = await  routedGenerateWithStory(
         [{ role: "user", content: instructionLines.filter(Boolean).join("\n") }],
         { ...genP, max_tokens: maxTokens },
         { suppressScriptHooks: 'self' },
@@ -41574,6 +43134,7 @@ async function _runStoryPassageGeneration(instructionLines: string[], maxTokens:
     if (/<\s*\/?\s*think/i.test(prose)) prose = "";
     return prose;
 }
+
 
 async function openStoryPassagePreviewModal(opts: {
     title: string;
@@ -41891,7 +43452,7 @@ async function tagsFromLorebook(lorebookId: string, name: string, current: strin
     const prompt = `Below is the lorebook entry for ${name}. Write image-generation tags (Danbooru style) for how ${name} looks, as ONE comma-separated line, in this order: ${name}, 1boy or 1girl or 1other, age look (e.g. adult, mature male), hair colour and length/style, eye colour, skin, build, face and body details, distinctive marks, usual clothing. Use only what the entry says or clearly implies; skip anything it does not cover. Lower-case tags except the name. No personality, no sentences. Output only the line.\n\nENTRY:\n${lore.slice(0, 6000)}`;
     try {
         const gp = await getEffectiveGenParams();
-        const res = await budgetGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 220, temperature: 0.4 });
+        const res = await  routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 220, temperature: 0.4 });
         try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Tags from lorebook"); } catch {}   // 8.71.0
         let line = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim().split("\n").map(x => x.trim()).filter(Boolean)[0] || "";
         line = line.replace(/^(tags?\s*:\s*)/i, "").replace(/^["']|["'.]$/g, "");
@@ -41908,6 +43469,7 @@ async function tagsFromLorebook(lorebookId: string, name: string, current: strin
         return "";
     }
 }
+
 
 // 8.54.0: "Photos: just them". Characters without a way to keep two references
 // apart blend in shared photos, so this keeps a character's photos to
@@ -42015,7 +43577,7 @@ async function openTextRulesModal(contactId: string): Promise<void> {
                     try {
                         const gp = await getEffectiveGenParams();
                         const prompt = `Below is the lorebook entry for ${name}. Write 6 short example text messages ${name} would send, on different everyday topics, that show exactly how they type: capitalisation, punctuation, slang, length, emoji use (none if the entry says so). One message per line, no names, no quotes, no numbering. Output only the 6 lines.\n\nENTRY:\n${lore.slice(0, 5000)}`;
-                        const res = await budgetGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 400 });
+                        const res = await  routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 400 });
                         try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Texting rules"); } catch {}   // 8.71.0
                         const txt = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
                         const ex = txt.split("\n").map(x => x.replace(/^\s*(\d+[.)]|[-*>\u2022])\s*/, "").replace(/^["\u201c]|["\u201d]$/g, "").trim()).filter(x => x && x.length < 220).slice(0, 6);
@@ -42045,6 +43607,7 @@ async function openTextRulesModal(contactId: string): Promise<void> {
     };
     await open();
 }
+
 
 function textingStyleInstruction(level: number): string {
     const rule = TEXTING_STYLE_RULE[Math.max(0, Math.min(4, level))];
@@ -43025,7 +44588,8 @@ function stripCameraThinkBlocks(text: string): string {
 // The roster is injected by name so the model emits names that upsertImgRequest
 // can match back to contacts and their precise references. A ⟬NAME⟭ the roster
 // never mentioned resolves to nothing and the character arrives generic.
-async function buildCameraPrompt(target: CameraTarget, userNote: string): Promise<string> {
+// 9.1.4: reshootOf = the shot being reshot; its own conditions are used, not the newest photo's.
+async function buildCameraPrompt(target: CameraTarget, userNote: string, reshootOf?: CameraAnchor): Promise<string> {
     const sectionId = target.sectionId;
     const roster = await getCameraRoster();
 
@@ -43054,7 +44618,9 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string): Promis
     const _set = await getActiveCameraSet();
     const _sceneLine = _set
         ? cameraSetInstruction(_set)
-        : (await getCameraContinuity() ? cameraContinuityInstruction(await lastShotSceneBlock()) : "");
+        : (await getCameraContinuity() ? cameraContinuityInstruction(reshootOf
+                ?await lastShotSceneBlock(reshootOf.id, reshootOf.createdAt)
+                : await lastShotSceneBlock()) : "");
 
     const _multiLine = cameraFocusInstruction(await getCameraFocus(), _withRefs)
         + await cameraDirectionInstruction()
@@ -43068,7 +44634,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string): Promis
     const _ctxOpts: any = { suppressScriptHooks: 'self' };
     if (target.mode !== "latest") _ctxOpts.position = { sectionId, offset: target.offset };
 
-    const res = await api.v1.generateWithStory(
+    const res = await  routedGenerateWithStory(
         [{ role: "user", content: `${instruction}${rosterLine}${_refLine}${_multiLine}${passageLine}${noteLine}` }],
         { model: "glm-4-6", max_tokens: CAMERA_PROMPT_MAX_TOKENS, temperature: await getCameraPromptTemp() },
         _ctxOpts,
@@ -43080,6 +44646,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string): Promis
     const text = (res && res.choices && res.choices[0] && res.choices[0].text) || "";
     return await finishCameraPrompt(text, cameraMomentAllowsSelfie(target.passage, userNote));
 }
+
 
 // The ONE post-processing pipeline. Shoot and Revise used to carry their own
 // copies, which drifted apart. Order matters: framing and expression are
@@ -44388,7 +45955,7 @@ async function ensureDailyOutfit(lorebookId: string, name: string, reroll = fals
         const prompt = `Pick today's outfit for ${name}.\n\nTHEIR STYLE (the outfit MUST fit this; never dress them out of character):\n${fashion}\n\nFor variety, lean toward: colours "${palette}", mood "${mood}". Use these only if they suit their style; otherwise choose the nearest thing that does.\n${recent.length ? `Do not repeat any of these recent outfits:\n${recent.map(r => "- " + r).join("\n")}\n` : ""}\nAnswer with ONE line of 4 to 8 comma-separated image tags describing only the clothes, shoes and accessories, each with its colour, e.g. "charcoal blazer, white silk blouse, black pencil skirt, black heels, silver watch". No hair, body or pose. Nothing else.`;
         try {
             const gp = await getEffectiveGenParams();
-            const res = await budgetGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 120, temperature: 1 });
+            const res = await  routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 120, temperature: 1 });
             try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Daily outfit"); } catch {}   // 8.71.0
             let line = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim().split("\n").map(x => x.trim()).filter(Boolean)[0] || "";
             line = line.replace(/^\s*(today'?s\s+)?outfit\s*:\s*/i, "").replace(/^["'\-\s]+|["'\s.]+$/g, "");
@@ -44409,6 +45976,7 @@ async function ensureDailyOutfit(lorebookId: string, name: string, reroll = fals
     _dailyOutfitBusy.set(key, job);
     try { return await job; } finally { _dailyOutfitBusy.delete(key); }
 }
+
 // What a character wears in photos: a Cast Outfit if one is set (and the Cast
 // applies here), else today's outfit if their sheet asks for one.
 async function outfitFor(lorebookId: string | undefined, name: string, castE: CameraCastEntry | undefined): Promise<string> {
@@ -45098,9 +46666,9 @@ async function getCameraContinuity(): Promise<boolean> {
 // The ⦗⦘ block of the most recent shot, which is the one whose look we want to
 // match. Skips the shot being reshot so a reshoot compares against the shot
 // before it rather than against itself.
-async function lastShotSceneBlock(excludeId?: string): Promise<string> {
+async function lastShotSceneBlock(excludeId?: string, olderThan?: number): Promise<string> {
     const anchors = (await getCameraAnchors())
-        .filter(a => a.id !== excludeId && a.prompt)
+        .filter(a => a.id !== excludeId && a.prompt && (olderThan === undefined || a.createdAt < olderThan))
         .sort((x, y) => y.createdAt - x.createdAt);
     for (const a of anchors) {
         const m = a.prompt.match(/\u2997([\s\S]*?)\u2998/);
@@ -45108,6 +46676,7 @@ async function lastShotSceneBlock(excludeId?: string): Promise<string> {
     }
     return "";
 }
+
 
 function cameraContinuityInstruction(sceneBlock: string): string {
     if (!sceneBlock) return "";
@@ -45346,7 +46915,7 @@ async function reshootSnapshot(oldId: string): Promise<void> {
     const cache = await getAppCache();
     let prompt = "";
     try {
-        prompt = await buildCameraPrompt(target, typeof cache.camera_note === "string" ? cache.camera_note : "");
+        prompt = await buildCameraPrompt(target, typeof cache.camera_note === "string" ? cache.camera_note : "", a);
     } catch (e) {
         api.v1.error("[Camera] reshoot prompt failed", e);
         api.v1.ui.toast("Could not read the scene. Try again.", { type: "error" });
@@ -45386,9 +46955,7 @@ async function reviseCameraPrompt(anchor: CameraAnchor, critique: string): Promi
         + cameraNoReferenceInstruction(await cameraReferencesWillBeSent(), _revWithRefs)
         + (_revSet
             ? cameraSetInstruction(_revSet)
-            : (await getCameraContinuity()
-                ? cameraContinuityInstruction(await lastShotSceneBlock(anchor.id))
-                : ""));
+            :  "");
     const body = [
         instruction,
         _revRefLine,
@@ -45398,7 +46965,7 @@ async function reviseCameraPrompt(anchor: CameraAnchor, critique: string): Promi
         history
     ].join("\n");
 
-    const res = await api.v1.generateWithStory(
+    const res = await  routedGenerateWithStory(
         [{ role: "user", content: body }],
         { model: "glm-4-6", max_tokens: CAMERA_PROMPT_MAX_TOKENS, temperature: 0.6 },
         { position: { sectionId: anchor.sectionId, offset: 0 }, suppressScriptHooks: 'self' },
@@ -45409,6 +46976,7 @@ async function reviseCameraPrompt(anchor: CameraAnchor, critique: string): Promi
     const text = (res && res.choices && res.choices[0] && res.choices[0].text) || "";
     return await finishCameraPrompt(text, cameraMomentAllowsSelfie(anchor.passage || "", critique));
 }
+
 
 const CAMERA_REVISE_FALLBACK = [
     "[ CAMERA RETAKE PROTOCOL ]",
@@ -47180,7 +48748,7 @@ async function generateEpiloguePart(soFar: string, part: number, total: number, 
     ].join("\n").replace(/\n{3,}/g, "\n\n");
 
     const genP = await getEffectiveGenParams();
-    const ask = async (maxTokens: number) => api.v1.generateWithStory(
+    const ask = async (maxTokens: number) => routedGenerateWithStory(
         [{ role: "user", content: instruction }],
         { ...genP, max_tokens: maxTokens, temperature: Math.min(1, (genP.temperature ?? 0.8) + 0.05) },
         { suppressScriptHooks: 'self' },
@@ -47218,6 +48786,7 @@ async function generateEpiloguePart(soFar: string, part: number, total: number, 
     if (prose && soFar.trim() && prose.slice(0, 80) === soFar.trim().slice(0, 80)) prose = "";
     return prose;
 }
+
 
 async function openEpiloguePreview(prose: string, when: string): Promise<void> {
     let handle: any = null;
@@ -47693,6 +49262,79 @@ async function openStoryHubModal(contact: ChatContact): Promise<void> {
 // ============================================================================
 
 const enableDebug = false;
+
+(async () => {
+    const _migrationAllowed = await runStorageDataMigrationIfNeeded();
+    if (!_migrationAllowed) return;
+    await pruneTokenCounter();
+    startTokenCounterMaintenanceLoop();
+    try { await purgeImageRequestBase64FromStorageOnce(); } catch {}
+    try {
+        let _prefsAtBoot = await getPrefs();
+        await ensureLlmInstructions();
+        if (_prefsAtBoot.modelName === "Llama 3 Erato") {
+            _prefsAtBoot = {
+                ..._prefsAtBoot,
+                modelName: "GLM 4.6"
+            };
+            await savePrefs(_prefsAtBoot);
+        }
+        if (_prefsAtBoot.modelTemperatureOverride === undefined && (_prefsAtBoot as any).modelOverride === true) {
+            _prefsAtBoot = { ..._prefsAtBoot, modelTemperatureOverride: true };
+            await savePrefs(_prefsAtBoot);
+        }
+        allowContactMessageEdit = _prefsAtBoot.enableEdit === true;
+        const _knownWeatherValues = new Set<string>([
+            "sunny", "fair", "cloudy", "overcast", "rain", "rain_cloudy",
+            "showers", "showers_cloudy", "thunderstorm", "lightning", "snow"
+        ]);
+        const _normalizedBootWeather = normalizeStoredWeatherType(_prefsAtBoot.currentWeather);
+        if (!_knownWeatherValues.has(_normalizedBootWeather)) {
+            _prefsAtBoot = { ..._prefsAtBoot, currentWeather: "cloudy" };
+            await savePrefs(_prefsAtBoot);
+        }
+
+        const _lastVersionAtBoot = (_prefsAtBoot.lastVersion || "").trim();
+        const _isVersionUpgrade = compareScriptVersions(SCRIPT_VERSION, _lastVersionAtBoot) > 0;
+        const showUpdateNoteBanner = _isVersionUpgrade && !!updateNote.trim();
+        const _cacheAtBoot = await getAppCache();
+        _cacheAtBoot.show_update_note_banner = showUpdateNoteBanner;
+        await saveAppCache(_cacheAtBoot);
+        if (_isVersionUpgrade) {
+            await savePrefs({ ..._prefsAtBoot, lastVersion: SCRIPT_VERSION });
+        }
+    } catch {}
+    const _permReasons: Record<string, string> = {
+        fileInput: "Required to upload image files.",
+        fileDownload: "Required to download generated files.",
+        storyEdit: "Required to insert generated content into the story.",
+        documentEdit: "Required to edit the current document.",
+        editorDecorations: "Required to pin Camera photos into the story."
+    };
+    for (const _perm of ["fileInput", "fileDownload", "storyEdit", "documentEdit", "editorDecorations"]) {
+        try {
+            const _has = await api.v1.permissions.has(_perm as any);
+            if (!_has) await api.v1.permissions.request(_perm as any, _permReasons[_perm]);
+        } catch (e) {}
+    }
+    initPhoneHelpers();
+    api.v1.hooks.register('onBeforeContextBuild', onBeforeContextBuildHook);
+    // The off-screen half: these three are what let the phone move while it is
+    // closed. V8 registers only the first.
+    api.v1.hooks.register('onGenerationRequested', onGenerationRequestedBackgroundHook);
+    api.v1.hooks.register('onResponse', onResponseBackgroundHook);
+    api.v1.hooks.register('onGenerationEnd', onGenerationEndBackgroundHook);
+    // ⚠️ Toolbar callback changed: now opens the Home screen (renderPhoneHome)
+    // instead of jumping directly to the contact list, matching the v4.4.1 navigation model.
+    await api.v1.ui.register([{ type: "toolbarButton", id: "chat-sim-open-btn", text: "Phone", iconId: "smartphone", callback: () => renderPhoneHome() }]);
+    // Decoration widgets and markers do not survive a reload, so both are rebuilt
+    // from story storage. Failures are non-fatal — the photos are still cached
+    // and the pin is still recorded.
+    rebuildCameraWidgets().catch(e => api.v1.error("[Camera] rebuild failed", e));
+    rebuildCameraPin().catch(e => api.v1.error("[Camera] pin rebuild failed", e));
+
+    api.v1.log("NAIPhone was booted successfully.");
+})();
 
 (async () => {
     try { await healContactsStorageIfNeeded(); } catch (e) { api.v1.error("[Storage] Boot heal check failed:", e); }
