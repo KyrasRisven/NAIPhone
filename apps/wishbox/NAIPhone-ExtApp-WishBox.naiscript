@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.12
+version: 1.0.16
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: WishBox (v1.0.11)
+// NAIPhone External App: WishBox (v1.0.16)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -21,6 +21,8 @@ const WISHBOX_PROVIDER_ID = "wishbox";
 const WISHBOX_PROVIDER_PRIORITY = 60;
 const WISHBOX_STORAGE_KEY = "wishbox_state_v1";
 const WISHBOX_CONTEXT_HEADER = "[ 🎁 WishBox Wardrobe & Gifts ]";
+const WISHBOX_DATA_START = "<<<WISHBOX_DATA>>>";
+const WISHBOX_DATA_END = "<<<END_WISHBOX_DATA>>>";
 
 type WishBoxSlot =
     | "full_body"
@@ -116,6 +118,7 @@ interface CharacterWardrobeState {
     equippedBySlot: Partial<Record<WishBoxSlot, string>>;
     stickyAcrossApps: boolean;
     intimateTopAppliesWhenUnknown?: boolean;
+    recentOutfitIds: string[];
     lastTryOnPhotoId: string | null;
     lastTryOnPrompt: string | null;
     updatedAt: number;
@@ -135,6 +138,8 @@ interface WishBoxSettings {
     storyContextSyncEnabled: boolean;
     notifyOnDelivery: boolean;
     autoMatchLocationOutfits: boolean;
+    autoParseLoreWishBoxData: boolean;
+    ignoreLoreWishBoxData: boolean;
 }
 
 interface ExternalOutfitOverrideInfo {
@@ -164,6 +169,7 @@ interface WishBoxState {
     version: number;
     lastProcessedTickSeq: number;
     lastWorldTimestamp: number;
+    lastWishBoxDataHash: string;
     wishlists: Record<string, string[]>;
     itemsById: Record<string, WishBoxItem>;
     shipments: WishBoxShipment[];
@@ -408,7 +414,9 @@ const DEFAULT_SETTINGS: WishBoxSettings = {
     showImagePromptEditor: false,
     storyContextSyncEnabled: true,
     notifyOnDelivery: true,
-    autoMatchLocationOutfits: false
+    autoMatchLocationOutfits: false,
+    autoParseLoreWishBoxData: true,
+    ignoreLoreWishBoxData: false
 };
 
 const DEFAULT_PROMPTS: Record<WishBoxPromptKey, { label: string; description: string; template: string }> = {
@@ -607,6 +615,7 @@ let _customDraft = {
 
 // Outfits Tab & Modal Runtime State
 let _selectedOutfitCategoryFilter: "all" | OutfitCategory = "all";
+let _exportWishBoxScope: "all" | "selected" = "all";
 let _saveOutfitDraft = {
     name: "",
     category: "casual" as OutfitCategory,
@@ -843,6 +852,7 @@ function createDefaultState(): WishBoxState {
         version: 1,
         lastProcessedTickSeq: 0,
         lastWorldTimestamp: 0,
+        lastWishBoxDataHash: "",
         wishlists: {},
         itemsById: {},
         shipments: [],
@@ -859,6 +869,7 @@ function normalizeState(raw: any): WishBoxState {
     base.version = 1;
     base.lastProcessedTickSeq = Math.max(0, Math.trunc(Number(raw.lastProcessedTickSeq) || 0));
     base.lastWorldTimestamp = Math.max(0, Number(raw.lastWorldTimestamp) || 0);
+    base.lastWishBoxDataHash = typeof raw.lastWishBoxDataHash === "string" ? raw.lastWishBoxDataHash : "";
     if (raw.wishlists && typeof raw.wishlists === "object" && !Array.isArray(raw.wishlists)) {
         for (const [cid, list] of Object.entries(raw.wishlists)) {
             if (Array.isArray(list)) {
@@ -963,6 +974,7 @@ function normalizeState(raw: any): WishBoxState {
                 equippedBySlot: eq,
                 stickyAcrossApps: ww.stickyAcrossApps !== false,
                 intimateTopAppliesWhenUnknown: ww.intimateTopAppliesWhenUnknown === true,
+                recentOutfitIds: Array.isArray(ww.recentOutfitIds) ? Array.from(new Set(ww.recentOutfitIds.map((x: any) => String(x || "").trim()).filter(Boolean))) : [],
                 lastTryOnPhotoId: typeof ww.lastTryOnPhotoId === "string" && ww.lastTryOnPhotoId ? ww.lastTryOnPhotoId : null,
                 lastTryOnPrompt: typeof ww.lastTryOnPrompt === "string" && ww.lastTryOnPrompt ? ww.lastTryOnPrompt : null,
                 updatedAt: Number(ww.updatedAt) || nowMs()
@@ -1104,6 +1116,7 @@ function ensureWardrobe(state: WishBoxState, characterId: string): CharacterWard
             equippedBySlot: {},
             stickyAcrossApps: state.settings.stickyAcrossAppsDefault,
             intimateTopAppliesWhenUnknown: false,
+            recentOutfitIds: [],
             lastTryOnPhotoId: null,
             lastTryOnPrompt: null,
             updatedAt: nowMs()
@@ -2006,6 +2019,1056 @@ function resetWardrobeToDefault(state: WishBoxState, characterId: string): void 
     w.updatedAt = nowMs();
 }
 
+// =============================================================================
+// Structured Lorebook Wardrobe & Wishlist Data (<<<WISHBOX_DATA>>>)
+// Zero-AI deterministic parser & serializer for AI-invisible Lorebook entries.
+// =============================================================================
+
+interface ParsedWishBoxItemDef {
+    charRef: string;
+    outfitRef?: string;
+    slot: WishBoxSlot;
+    name: string;
+    description: string;
+    tier: WishBoxTier;
+    priceCredits: number;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+}
+
+interface ParsedWishBoxOutfitDef {
+    charRef: string;
+    name: string;
+    category: OutfitCategory;
+    description: string;
+    equipped: boolean;
+    items: ParsedWishBoxItemDef[];
+}
+
+interface ParsedWishBoxCharacterDef {
+    charRef: string;
+    name: string;
+    lorebookEntryRef: string;
+    resolvedLorebookEntryId: string;
+    stickyAcrossApps: boolean | null;
+    intimateTopWhenUnknown: boolean | null;
+    baseItems: ParsedWishBoxItemDef[];
+    outfits: ParsedWishBoxOutfitDef[];
+    wishlistItems: ParsedWishBoxItemDef[];
+    _sourceEntryId: string;
+}
+
+interface WishBoxDataCollection {
+    characters: ParsedWishBoxCharacterDef[];
+    sourceEntryIds: Set<string>;
+    rawBlocksJoined: string;
+    hash: string;
+}
+
+function stripWishBoxDataBlocks(rawText: string): string {
+    return String(rawText || "")
+        .replace(/<<<WISHBOX_DATA>>>[\s\S]*?(?:<<<END_WISHBOX_DATA>>>|$)/gi, "")
+        .trim();
+}
+
+function hasWishBoxDataBlock(rawText: string): boolean {
+    return /<<<WISHBOX_DATA>>>/i.test(String(rawText || ""));
+}
+
+function computeWishBoxDataHash(rawStr: string): string {
+    const s = String(rawStr || "");
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+    }
+    return h.toString(16);
+}
+
+function parseWishBoxDataBool(raw: any, fallback: boolean): boolean {
+    const s = String(raw === undefined || raw === null ? "" : raw).trim().toLowerCase();
+    if (s === "true" || s === "yes" || s === "y" || s === "on" || s === "1") return true;
+    if (s === "false" || s === "no" || s === "n" || s === "off" || s === "0") return false;
+    return fallback;
+}
+
+function normalizeWishBoxTitleForMatch(title: string): string {
+    return String(title || "")
+        .trim()
+        .replace(/^\[[^\]]+\]\s*/g, "")
+        .replace(/\s*\([^)]+\)\s*$/g, "")
+        .trim()
+        .toLowerCase();
+}
+
+function resolveWishBoxLoreEntryByRef(ref: string, allEntries: any[]): any | null {
+    const q = String(ref || "").trim();
+    if (!q || !Array.isArray(allEntries)) return null;
+    const qLower = q.toLowerCase();
+    const qNorm = normalizeWishBoxTitleForMatch(q);
+
+    for (const e of allEntries) {
+        if (e && String(e.id || "").trim() === q) return e;
+    }
+    for (const e of allEntries) {
+        if (!e) continue;
+        const dn = String(e.displayName || "").trim().toLowerCase();
+        if (dn && dn === qLower) return e;
+    }
+    for (const e of allEntries) {
+        if (!e) continue;
+        const dnNorm = normalizeWishBoxTitleForMatch(e.displayName || "");
+        if (dnNorm && qNorm && dnNorm === qNorm) return e;
+    }
+    return null;
+}
+
+function matchContactIdByWishBoxName(rawName: string): string {
+    const q = String(rawName || "").trim().toLowerCase();
+    if (!q) return "";
+    for (const c of _contacts) {
+        if (c.lorebookId === rawName.trim()) return c.lorebookId;
+        if (c.displayName.trim().toLowerCase() === q) return c.lorebookId;
+        if (c.fullName.trim().toLowerCase() === q) return c.lorebookId;
+    }
+    for (const c of _contacts) {
+        const dn = c.displayName.trim().toLowerCase();
+        const first = dn.split(/\s+/)[0] || "";
+        if (first && first.length >= 2 && (first === q || q.indexOf(first) === 0 || dn.indexOf(q) !== -1)) {
+            return c.lorebookId;
+        }
+    }
+    return "";
+}
+
+function resolveCharacterIdForWishBoxData(parsedChar: ParsedWishBoxCharacterDef, allEntries: any[]): string {
+    const candidates = [
+        parsedChar.resolvedLorebookEntryId,
+        parsedChar.lorebookEntryRef,
+        parsedChar.charRef,
+        parsedChar.name
+    ].filter(Boolean);
+
+    for (const cand of candidates) {
+        const q = String(cand).trim();
+        for (const c of _contacts) {
+            if (c.lorebookId === q) return c.lorebookId;
+        }
+    }
+    for (const cand of candidates) {
+        const matched = matchContactIdByWishBoxName(String(cand));
+        if (matched) return matched;
+    }
+    if (parsedChar.resolvedLorebookEntryId) return parsedChar.resolvedLorebookEntryId;
+    for (const cand of candidates) {
+        const e = resolveWishBoxLoreEntryByRef(String(cand), allEntries);
+        if (e && e.id) return String(e.id);
+    }
+    return "";
+}
+
+function parseShorthandWishBoxSlotLine(slot: WishBoxSlot, rawVal: string, defaultTier: WishBoxTier): ParsedWishBoxItemDef | null {
+    const s = String(rawVal || "").trim();
+    if (!s) return null;
+    const parts = s.split("|").map(p => p.trim());
+    const name = parts[0] || "";
+    if (!name) return null;
+    const v5Tags = parts[1] ? cleanTagList(parts[1]).join(", ") : cleanTagList(name).join(", ");
+    const suppressTags = parts[2] !== undefined
+        ? cleanTagList(parts[2]).join(", ")
+        : inferDefaultSuppressTags(slot);
+    const proseSummary = parts[3] || name;
+    return {
+        charRef: "",
+        slot,
+        name,
+        description: "",
+        tier: isIntimateSlot(slot) ? "intimate" : defaultTier,
+        priceCredits: 0,
+        v5Tags,
+        suppressTags,
+        proseSummary
+    };
+}
+
+function createEmptyParsedWishBoxChar(charRef: string, sourceEntryId: string): ParsedWishBoxCharacterDef {
+    return {
+        charRef,
+        name: charRef,
+        lorebookEntryRef: "",
+        resolvedLorebookEntryId: "",
+        stickyAcrossApps: null,
+        intimateTopWhenUnknown: null,
+        baseItems: [],
+        outfits: [],
+        wishlistItems: [],
+        _sourceEntryId: sourceEntryId
+    };
+}
+
+function parseWishBoxDataBlocksFromText(rawText: string, sourceEntryId: string): {
+    characters: ParsedWishBoxCharacterDef[];
+    detachedBaseItems: ParsedWishBoxItemDef[];
+    detachedOutfits: ParsedWishBoxOutfitDef[];
+    detachedOutfitItems: ParsedWishBoxItemDef[];
+    detachedWishlistItems: ParsedWishBoxItemDef[];
+    rawBlocks: string[];
+} {
+    const text = String(rawText || "");
+    const out = {
+        characters: [] as ParsedWishBoxCharacterDef[],
+        detachedBaseItems: [] as ParsedWishBoxItemDef[],
+        detachedOutfits: [] as ParsedWishBoxOutfitDef[],
+        detachedOutfitItems: [] as ParsedWishBoxItemDef[],
+        detachedWishlistItems: [] as ParsedWishBoxItemDef[],
+        rawBlocks: [] as string[]
+    };
+
+    const rx = /<<<WISHBOX_DATA>>>([\s\S]*?)(?:<<<END_WISHBOX_DATA>>>|$)/gi;
+    let match: RegExpExecArray | null;
+    while ((match = rx.exec(text)) !== null) {
+        const body = String(match[1] || "");
+        if (!body.trim()) continue;
+        out.rawBlocks.push(body.trim());
+
+        const lines = body.split(/\r?\n/);
+        let curSection: { kind: string; data: any } | null = null;
+        let curChar: ParsedWishBoxCharacterDef | null = null;
+        let curOutfit: ParsedWishBoxOutfitDef | null = null;
+
+        for (let i = 0; i < lines.length; i++) {
+            const trimmed = lines[i].trim();
+            if (!trimmed) continue;
+            if (trimmed.charAt(0) === "#" || trimmed.indexOf("//") === 0) continue;
+
+            const secMatch = trimmed.match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
+            if (secMatch) {
+                const kind = secMatch[1].trim().toUpperCase();
+                const arg = String(secMatch[2] || "").trim();
+
+                if (kind === "CHARACTER" || kind === "CHAR" || kind === "WARDROBE") {
+                    const obj = createEmptyParsedWishBoxChar(arg, sourceEntryId);
+                    out.characters.push(obj);
+                    curChar = obj;
+                    curOutfit = null;
+                    curSection = { kind: "CHARACTER", data: obj };
+                } else if (kind === "BASE_OUTFIT" || kind === "BASE") {
+                    if (arg) {
+                        const obj = createEmptyParsedWishBoxChar(arg, sourceEntryId);
+                        out.characters.push(obj);
+                        curChar = obj;
+                    }
+                    curOutfit = null;
+                    curSection = { kind: "BASE_OUTFIT", data: curChar };
+                } else if (kind === "BASE_ITEM") {
+                    let charRef = "";
+                    let slotRaw = arg;
+                    if (arg.indexOf("/") !== -1) {
+                        const parts = arg.split("/");
+                        charRef = parts[0].trim();
+                        slotRaw = parts.slice(1).join("/").trim();
+                    }
+                    const slot = slotRaw ? sanitizeSlot(slotRaw) : "top";
+                    const item: ParsedWishBoxItemDef = {
+                        charRef,
+                        slot,
+                        name: "",
+                        description: "",
+                        tier: isIntimateSlot(slot) ? "intimate" : "everyday",
+                        priceCredits: 0,
+                        v5Tags: "",
+                        suppressTags: "",
+                        proseSummary: ""
+                    };
+                    if (!charRef && curChar) {
+                        curChar.baseItems.push(item);
+                    } else {
+                        out.detachedBaseItems.push(item);
+                    }
+                    curSection = { kind: "BASE_ITEM", data: item };
+                } else if (kind === "OUTFIT" || kind === "SAVED_OUTFIT") {
+                    let charRef = "";
+                    let outfitName = arg;
+                    if (arg.indexOf("/") !== -1) {
+                        const parts = arg.split("/");
+                        charRef = parts[0].trim();
+                        outfitName = parts.slice(1).join("/").trim();
+                    }
+                    const outfit: ParsedWishBoxOutfitDef = {
+                        charRef,
+                        name: outfitName || "Saved Outfit",
+                        category: "casual",
+                        description: "",
+                        equipped: false,
+                        items: []
+                    };
+                    if (!charRef && curChar) {
+                        curChar.outfits.push(outfit);
+                    } else {
+                        out.detachedOutfits.push(outfit);
+                    }
+                    curOutfit = outfit;
+                    curSection = { kind: "OUTFIT", data: outfit };
+                } else if (kind === "OUTFIT_ITEM" || kind === "PIECE") {
+                    let charRef = "";
+                    let outfitRef = "";
+                    let slotRaw = arg;
+                    if (arg.indexOf("/") !== -1) {
+                        const parts = arg.split("/").map(p => p.trim());
+                        if (parts.length >= 3) {
+                            charRef = parts[0];
+                            outfitRef = parts[1];
+                            slotRaw = parts.slice(2).join("/");
+                        } else if (parts.length === 2) {
+                            outfitRef = parts[0];
+                            slotRaw = parts[1];
+                        }
+                    }
+                    const slot = slotRaw ? sanitizeSlot(slotRaw) : "top";
+                    const item: ParsedWishBoxItemDef = {
+                        charRef,
+                        outfitRef,
+                        slot,
+                        name: "",
+                        description: "",
+                        tier: isIntimateSlot(slot) ? "intimate" : "everyday",
+                        priceCredits: 0,
+                        v5Tags: "",
+                        suppressTags: "",
+                        proseSummary: ""
+                    };
+                    if (!charRef && !outfitRef && curOutfit) {
+                        curOutfit.items.push(item);
+                    } else {
+                        out.detachedOutfitItems.push(item);
+                    }
+                    curSection = { kind: "OUTFIT_ITEM", data: item };
+                } else if (kind === "WISHLIST_ITEM" || kind === "WISHLIST" || kind === "WISH") {
+                    const charRef = arg;
+                    const item: ParsedWishBoxItemDef = {
+                        charRef,
+                        slot: "accessory",
+                        name: "",
+                        description: "",
+                        tier: "everyday",
+                        priceCredits: 0,
+                        v5Tags: "",
+                        suppressTags: "",
+                        proseSummary: ""
+                    };
+                    if (!charRef && curChar) {
+                        curChar.wishlistItems.push(item);
+                    } else {
+                        out.detachedWishlistItems.push(item);
+                    }
+                    curSection = { kind: "WISHLIST_ITEM", data: item };
+                }
+                continue;
+            }
+
+            if (!curSection || !curSection.data) continue;
+            const colonIdx = trimmed.indexOf(":");
+            if (colonIdx === -1) continue;
+            const key = trimmed.slice(0, colonIdx).trim().toLowerCase().replace(/[\s\-]+/g, "_");
+            const val = trimmed.slice(colonIdx + 1).trim();
+            const d = curSection.data;
+
+            if (curSection.kind === "CHARACTER") {
+                if (key === "name" || key === "character" || key === "char") {
+                    d.name = val;
+                    if (!d.charRef) d.charRef = val;
+                } else if (key === "lorebook_entry" || key === "lorebook_id" || key === "lorebook_entry_id" || key === "character_id" || key === "char_id" || key === "id") {
+                    d.lorebookEntryRef = val;
+                    if (!d.charRef) d.charRef = val;
+                } else if (key === "sticky_across_apps" || key === "sticky") {
+                    d.stickyAcrossApps = parseWishBoxDataBool(val, true);
+                } else if (key === "intimate_top_when_unknown" || key === "braless_when_unknown") {
+                    d.intimateTopWhenUnknown = parseWishBoxDataBool(val, false);
+                }
+            } else if (curSection.kind === "BASE_OUTFIT") {
+                if ((SLOT_ORDER as string[]).includes(key)) {
+                    const sh = parseShorthandWishBoxSlotLine(key as WishBoxSlot, val, "everyday");
+                    if (sh) d.baseItems.push(sh);
+                }
+            } else if (curSection.kind === "OUTFIT") {
+                if (key === "character" || key === "char") d.charRef = val;
+                else if (key === "name" || key === "title") d.name = val;
+                else if (key === "category" || key === "cat") d.category = sanitizeOutfitCategory(val);
+                else if (key === "description" || key === "desc") d.description = val;
+                else if (key === "equipped" || key === "active" || key === "default") d.equipped = parseWishBoxDataBool(val, false);
+                else if ((SLOT_ORDER as string[]).includes(key)) {
+                    const tierHint: WishBoxTier = d.category === "intimate" ? "intimate" : (d.category === "cosplay" ? "cosplay" : (d.category === "formal" ? "dressy" : "everyday"));
+                    const sh = parseShorthandWishBoxSlotLine(key as WishBoxSlot, val, tierHint);
+                    if (sh) d.items.push(sh);
+                }
+            } else if (curSection.kind === "BASE_ITEM" || curSection.kind === "OUTFIT_ITEM" || curSection.kind === "WISHLIST_ITEM") {
+                if (key === "character" || key === "char") d.charRef = val;
+                else if (key === "outfit" && curSection.kind === "OUTFIT_ITEM") d.outfitRef = val;
+                else if (key === "name" || key === "title") d.name = val;
+                else if (key === "slot") d.slot = sanitizeSlot(val);
+                else if (key === "tier") d.tier = sanitizeTier(val, d.slot);
+                else if (key === "price" || key === "price_credits" || key === "credits" || key === "cost") {
+                    const n = parseInt(val, 10);
+                    if (isFinite(n) && n >= 0) d.priceCredits = clamp(n, 0, 5000);
+                } else if (key === "description" || key === "desc") d.description = val;
+                else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
+                else if (key === "suppress" || key === "suppress_tags") d.suppressTags = val;
+                else if (key === "prose" || key === "prose_summary") d.proseSummary = val;
+            }
+        }
+    }
+
+    return out;
+}
+
+function collectWishBoxDataFromEntries(allEntries: any[]): WishBoxDataCollection {
+    const list = Array.isArray(allEntries) ? allEntries.slice() : [];
+    list.sort((a, b) => String(a?.id || "").localeCompare(String(b?.id || "")));
+
+    const collection: WishBoxDataCollection = {
+        characters: [],
+        sourceEntryIds: new Set<string>(),
+        rawBlocksJoined: "",
+        hash: ""
+    };
+
+    const allDetachedBase: ParsedWishBoxItemDef[] = [];
+    const allDetachedOutfits: ParsedWishBoxOutfitDef[] = [];
+    const allDetachedOutfitItems: ParsedWishBoxItemDef[] = [];
+    const allDetachedWish: ParsedWishBoxItemDef[] = [];
+    const rawParts: string[] = [];
+
+    const findOrCreateChar = (charRef: string, sourceEntryId: string): ParsedWishBoxCharacterDef => {
+        const q = String(charRef || "").trim();
+        const qLower = q.toLowerCase();
+        for (const c of collection.characters) {
+            if (
+                c.charRef === q ||
+                c.lorebookEntryRef === q ||
+                c.name.trim().toLowerCase() === qLower ||
+                c.charRef.trim().toLowerCase() === qLower
+            ) {
+                return c;
+            }
+        }
+        const created = createEmptyParsedWishBoxChar(q, sourceEntryId);
+        collection.characters.push(created);
+        return created;
+    };
+
+    for (const e of list) {
+        if (!e || !hasWishBoxDataBlock(e.text)) continue;
+        const parsed = parseWishBoxDataBlocksFromText(e.text, String(e.id || ""));
+        if (parsed.rawBlocks.length === 0) continue;
+
+        collection.sourceEntryIds.add(String(e.id || ""));
+        rawParts.push(String(e.id || "") + "::" + parsed.rawBlocks.join("\n"));
+
+        for (const pc of parsed.characters) {
+            const target = findOrCreateChar(pc.charRef || pc.name || pc.lorebookEntryRef, pc._sourceEntryId);
+            if (target !== pc) {
+                if (pc.lorebookEntryRef && !target.lorebookEntryRef) target.lorebookEntryRef = pc.lorebookEntryRef;
+                if (pc.name && !target.name) target.name = pc.name;
+                if (pc.stickyAcrossApps !== null) target.stickyAcrossApps = pc.stickyAcrossApps;
+                if (pc.intimateTopWhenUnknown !== null) target.intimateTopWhenUnknown = pc.intimateTopWhenUnknown;
+                target.baseItems.push(...pc.baseItems);
+                target.outfits.push(...pc.outfits);
+                target.wishlistItems.push(...pc.wishlistItems);
+            }
+        }
+        allDetachedBase.push(...parsed.detachedBaseItems);
+        allDetachedOutfits.push(...parsed.detachedOutfits);
+        allDetachedOutfitItems.push(...parsed.detachedOutfitItems);
+        allDetachedWish.push(...parsed.detachedWishlistItems);
+    }
+
+    for (const bi of allDetachedBase) {
+        if (!bi.charRef) continue;
+        findOrCreateChar(bi.charRef, "").baseItems.push(bi);
+    }
+    for (const ofDef of allDetachedOutfits) {
+        if (!ofDef.charRef) continue;
+        findOrCreateChar(ofDef.charRef, "").outfits.push(ofDef);
+    }
+    for (const oi of allDetachedOutfitItems) {
+        if (!oi.outfitRef) continue;
+        const oLower = oi.outfitRef.trim().toLowerCase();
+        let placed = false;
+        const searchChars = oi.charRef
+            ? [findOrCreateChar(oi.charRef, "")]
+            : collection.characters;
+        for (const ch of searchChars) {
+            const foundOutfit = ch.outfits.find(o => o.name.trim().toLowerCase() === oLower);
+            if (foundOutfit) {
+                foundOutfit.items.push(oi);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed && oi.charRef) {
+            const ch = findOrCreateChar(oi.charRef, "");
+            const stub: ParsedWishBoxOutfitDef = {
+                charRef: oi.charRef,
+                name: oi.outfitRef,
+                category: "casual",
+                description: "",
+                equipped: false,
+                items: [oi]
+            };
+            ch.outfits.push(stub);
+        }
+    }
+    for (const wi of allDetachedWish) {
+        if (!wi.charRef) continue;
+        findOrCreateChar(wi.charRef, "").wishlistItems.push(wi);
+    }
+
+    // Resolve lorebook entry IDs for each character
+    for (const pc of collection.characters) {
+        const ref = pc.lorebookEntryRef || pc.charRef || pc.name;
+        if (ref) {
+            const matched = resolveWishBoxLoreEntryByRef(ref, list);
+            pc.resolvedLorebookEntryId = matched ? String(matched.id) : (pc.lorebookEntryRef || "");
+        }
+    }
+
+    collection.rawBlocksJoined = rawParts.join("\n---\n");
+    collection.hash = rawParts.length > 0 ? computeWishBoxDataHash(collection.rawBlocksJoined) : "";
+    return collection;
+}
+
+function findParsedWishBoxCharInCollection(
+    collection: WishBoxDataCollection | null,
+    allEntries: any[],
+    characterId: string
+): ParsedWishBoxCharacterDef | null {
+    if (!collection || !Array.isArray(collection.characters) || !characterId) return null;
+    const targetName = getContactName(characterId).trim().toLowerCase();
+    for (const pc of collection.characters) {
+        const resolved = resolveCharacterIdForWishBoxData(pc, allEntries);
+        if (resolved && resolved === characterId) return pc;
+        const pcName = String(pc.name || pc.charRef || "").trim().toLowerCase();
+        if (targetName && pcName && pcName === targetName) return pc;
+    }
+    return null;
+}
+
+function applyParsedWishBoxCharacterToState(
+    state: WishBoxState,
+    parsedChar: ParsedWishBoxCharacterDef,
+    allEntries: any[],
+    opts?: {
+        forcedCharId?: string;
+        forceUpdate?: boolean;
+        includeBase?: boolean;
+        includeOutfits?: boolean;
+        includeWishlists?: boolean;
+    }
+): {
+    characterId: string;
+    baseAdded: number;
+    baseUpdated: number;
+    outfitsAdded: number;
+    outfitsUpdated: number;
+    wishlistAdded: number;
+    equippedOutfitId: string;
+} {
+    const o = opts || {};
+    const cid = o.forcedCharId || resolveCharacterIdForWishBoxData(parsedChar, allEntries);
+    const empty = {
+        characterId: "",
+        baseAdded: 0,
+        baseUpdated: 0,
+        outfitsAdded: 0,
+        outfitsUpdated: 0,
+        wishlistAdded: 0,
+        equippedOutfitId: ""
+    };
+    if (!cid) return empty;
+
+    const allowInt = isIntimateAllowed(state);
+    const force = o.forceUpdate === true;
+    const w = ensureWardrobe(state, cid);
+    const charName = getContactName(cid);
+
+    if (parsedChar.stickyAcrossApps !== null) {
+        w.stickyAcrossApps = parsedChar.stickyAcrossApps;
+    }
+    if (parsedChar.intimateTopWhenUnknown !== null) {
+        w.intimateTopAppliesWhenUnknown = parsedChar.intimateTopWhenUnknown;
+    }
+
+    let baseAdded = 0;
+    let baseUpdated = 0;
+    let outfitsAdded = 0;
+    let outfitsUpdated = 0;
+    let wishlistAdded = 0;
+    let equippedOutfitId = "";
+
+    // 1. Base Outfit Items
+    if (o.includeBase !== false && parsedChar.baseItems.length > 0) {
+        const existingBaseBySlot = new Map<WishBoxSlot, WishBoxItem>();
+        for (const bid of (w.baseItemIds || [])) {
+            const it = state.itemsById[bid];
+            if (it && it.isBaseItem) existingBaseBySlot.set(it.slot, it);
+        }
+
+        const hadEquippedWearable = getEquippedItemsForCharacter(state, cid).wearable.length > 0;
+        for (const bi of parsedChar.baseItems) {
+            if (!bi.name && !bi.v5Tags) continue;
+            const slot = sanitizeSlot(bi.slot);
+            if (slot === "room_prop") continue;
+            if (!allowInt && isIntimateSlot(slot)) continue;
+
+            const name = (bi.name || bi.v5Tags.split(",")[0] || SLOT_META[slot].label).trim();
+            const v5Tags = cleanTagList(bi.v5Tags || name).join(", ");
+            const suppressTags = cleanTagList(bi.suppressTags || inferDefaultSuppressTags(slot)).join(", ");
+            const proseSummary = (bi.proseSummary || name).trim();
+            const description = (bi.description || `${charName}'s default ${SLOT_META[slot].label.toLowerCase()} from WishBox Data.`).trim();
+
+            const existing = existingBaseBySlot.get(slot);
+            if (existing) {
+                if (force) {
+                    existing.name = name;
+                    existing.description = description;
+                    existing.v5Tags = v5Tags;
+                    existing.suppressTags = suppressTags;
+                    existing.proseSummary = proseSummary;
+                    existing.tier = isIntimateSlot(slot) ? "intimate" : sanitizeTier(bi.tier, slot);
+                    baseUpdated++;
+                }
+                if (!w.ownedItemIds.includes(existing.id)) w.ownedItemIds.push(existing.id);
+                if (!hadEquippedWearable && !w.equippedBySlot[slot]) {
+                    w.equippedBySlot[slot] = existing.id;
+                }
+            } else {
+                const id = makeId("wbbase");
+                const item: WishBoxItem = {
+                    id,
+                    characterId: cid,
+                    name,
+                    description,
+                    slot,
+                    tier: isIntimateSlot(slot) ? "intimate" : sanitizeTier(bi.tier, slot),
+                    priceCredits: 0,
+                    v5Tags,
+                    suppressTags,
+                    proseSummary,
+                    productImageId: null,
+                    productPrompt: null,
+                    isCustom: false,
+                    isBaseItem: true,
+                    createdAt: nowMs(),
+                    status: "owned"
+                };
+                state.itemsById[id] = item;
+                if (!w.ownedItemIds.includes(id)) w.ownedItemIds.push(id);
+                if (!w.baseItemIds.includes(id)) w.baseItemIds.push(id);
+                existingBaseBySlot.set(slot, item);
+                if (!hadEquippedWearable && !w.equippedBySlot[slot]) {
+                    w.equippedBySlot[slot] = id;
+                }
+                baseAdded++;
+            }
+        }
+
+        const allBaseV5 = w.baseItemIds
+            .map(id => state.itemsById[id]?.v5Tags || "")
+            .filter(Boolean);
+        if (allBaseV5.length > 0) {
+            w.baseOutfitTags = joinTags(allBaseV5);
+            w.baseOutfitUpdatedAt = nowMs();
+        }
+    }
+
+    // 2. Saved Outfits
+    if (o.includeOutfits !== false && parsedChar.outfits.length > 0) {
+        const savedList = getSavedOutfitsForCharacter(state, cid);
+        for (const ofDef of parsedChar.outfits) {
+            if (!ofDef.name || ofDef.items.length === 0) continue;
+            const cat = sanitizeOutfitCategory(ofDef.category);
+            if (!allowInt && OUTFIT_CATEGORY_META[cat].adultOnly) continue;
+
+            const nameLower = ofDef.name.trim().toLowerCase();
+            const existingOutfit = savedList.find(so => so.name.trim().toLowerCase() === nameLower) || null;
+            if (existingOutfit && !force) {
+                if (ofDef.equipped) equippedOutfitId = existingOutfit.id;
+                continue;
+            }
+
+            const slotItemIds: Partial<Record<WishBoxSlot, string>> = {};
+            const slotItemSnapshots: Partial<Record<WishBoxSlot, WishBoxItem>> = {};
+            const defaultTier: WishBoxTier = cat === "intimate"
+                ? "intimate"
+                : (cat === "cosplay" ? "cosplay" : (cat === "formal" ? "dressy" : "everyday"));
+
+            for (const piece of ofDef.items) {
+                if (!piece.name && !piece.v5Tags) continue;
+                const slot = sanitizeSlot(piece.slot);
+                if (slot === "room_prop") continue;
+                if (!allowInt && isIntimateSlot(slot)) continue;
+
+                const name = (piece.name || piece.v5Tags.split(",")[0] || SLOT_META[slot].label).trim();
+                const v5Tags = cleanTagList(piece.v5Tags || name).join(", ");
+                const suppressTags = cleanTagList(piece.suppressTags || inferDefaultSuppressTags(slot)).join(", ");
+                const proseSummary = (piece.proseSummary || name).trim();
+                const description = (piece.description || `${OUTFIT_CATEGORY_META[cat].label} ${SLOT_META[slot].label.toLowerCase()} for ${charName}.`).trim();
+                const tier = isIntimateSlot(slot) ? "intimate" : sanitizeTier(piece.tier || defaultTier, slot);
+
+                const prevId = existingOutfit?.slotItemIds[slot];
+                const prevItem = prevId ? state.itemsById[prevId] : null;
+                let itemId = "";
+                if (prevItem && !prevItem.isBaseItem) {
+                    prevItem.name = name;
+                    prevItem.description = description;
+                    prevItem.v5Tags = v5Tags;
+                    prevItem.suppressTags = suppressTags;
+                    prevItem.proseSummary = proseSummary;
+                    prevItem.tier = tier;
+                    itemId = prevItem.id;
+                } else {
+                    itemId = makeId("wboit");
+                    const newItem: WishBoxItem = {
+                        id: itemId,
+                        characterId: cid,
+                        name,
+                        description,
+                        slot,
+                        tier,
+                        priceCredits: 0,
+                        v5Tags,
+                        suppressTags,
+                        proseSummary,
+                        productImageId: null,
+                        productPrompt: null,
+                        isCustom: false,
+                        isBaseItem: false,
+                        createdAt: nowMs(),
+                        status: "owned"
+                    };
+                    state.itemsById[itemId] = newItem;
+                }
+                if (!w.ownedItemIds.includes(itemId)) w.ownedItemIds.push(itemId);
+                slotItemIds[slot] = itemId;
+                slotItemSnapshots[slot] = { ...state.itemsById[itemId] };
+            }
+
+            if (Object.keys(slotItemIds).length === 0) continue;
+
+            if (existingOutfit) {
+                existingOutfit.name = ofDef.name.trim();
+                existingOutfit.category = cat;
+                if (ofDef.description) existingOutfit.description = ofDef.description.trim();
+                existingOutfit.slotItemIds = slotItemIds;
+                existingOutfit.slotItemSnapshots = slotItemSnapshots;
+                existingOutfit.updatedAt = nowMs();
+                recomputeSavedOutfitSummary(state, existingOutfit);
+                outfitsUpdated++;
+                if (ofDef.equipped) equippedOutfitId = existingOutfit.id;
+            } else {
+                const newOutfit: SavedOutfit = {
+                    id: makeId("wbout"),
+                    characterId: cid,
+                    name: ofDef.name.trim(),
+                    category: cat,
+                    description: ofDef.description.trim() || `${OUTFIT_CATEGORY_META[cat].label} outfit for ${charName}.`,
+                    slotItemIds,
+                    slotItemSnapshots,
+                    combinedV5Tags: "",
+                    combinedSuppressTags: "",
+                    proseSummary: "",
+                    createdAt: nowMs(),
+                    updatedAt: nowMs()
+                };
+                recomputeSavedOutfitSummary(state, newOutfit);
+                savedList.push(newOutfit);
+                outfitsAdded++;
+                if (ofDef.equipped) equippedOutfitId = newOutfit.id;
+            }
+        }
+    }
+
+    // 3. Default Wishlist Items
+    if (o.includeWishlists !== false && parsedChar.wishlistItems.length > 0) {
+        if (!state.wishlists[cid]) state.wishlists[cid] = [];
+        const existingKeys = new Set<string>();
+        for (const wid of state.wishlists[cid]) {
+            const it = state.itemsById[wid];
+            if (it) existingKeys.add(`${it.name.trim().toLowerCase()}|${it.slot}`);
+        }
+
+        for (const wi of parsedChar.wishlistItems) {
+            if (!wi.name) continue;
+            const slot = sanitizeSlot(wi.slot);
+            const tier = sanitizeTier(wi.tier, slot);
+            if (!allowInt && (tier === "intimate" || isIntimateSlot(slot))) continue;
+
+            const dedupKey = `${wi.name.trim().toLowerCase()}|${slot}`;
+            if (existingKeys.has(dedupKey)) continue;
+
+            const id = makeId("wbi");
+            const item: WishBoxItem = {
+                id,
+                characterId: cid,
+                name: wi.name.trim(),
+                description: wi.description.trim() || `A ${SLOT_META[slot].label.toLowerCase()} piece chosen for ${charName}.`,
+                slot,
+                tier,
+                priceCredits: wi.priceCredits > 0 ? clamp(wi.priceCredits, 0, 5000) : TIER_META[tier].defaultPrice,
+                v5Tags: cleanTagList(wi.v5Tags || wi.name).join(", "),
+                suppressTags: cleanTagList(wi.suppressTags || inferDefaultSuppressTags(slot)).join(", "),
+                proseSummary: (wi.proseSummary || wi.name).trim(),
+                productImageId: null,
+                productPrompt: null,
+                isCustom: false,
+                createdAt: nowMs(),
+                status: "wishlisted"
+            };
+            state.itemsById[id] = item;
+            state.wishlists[cid].push(id);
+            existingKeys.add(dedupKey);
+            wishlistAdded++;
+        }
+    }
+
+    w.updatedAt = nowMs();
+    return {
+        characterId: cid,
+        baseAdded,
+        baseUpdated,
+        outfitsAdded,
+        outfitsUpdated,
+        wishlistAdded,
+        equippedOutfitId
+    };
+}
+
+async function syncWishBoxDataFromLorebook(
+    state: WishBoxState,
+    opts?: {
+        entries?: any[];
+        onlyIfChanged?: boolean;
+        forceUpdate?: boolean;
+        quiet?: boolean;
+        skipSave?: boolean;
+        allowWhenIgnored?: boolean;
+        onlyCharId?: string;
+        includeBase?: boolean;
+        includeOutfits?: boolean;
+        includeWishlists?: boolean;
+    }
+): Promise<{
+    found: boolean;
+    changed: boolean;
+    ignored?: boolean;
+    baseCount: number;
+    outfitCount: number;
+    wishlistCount: number;
+    charCount: number;
+    collection?: WishBoxDataCollection;
+}> {
+    const o = opts || {};
+    if (state.settings.ignoreLoreWishBoxData === true && o.allowWhenIgnored !== true) {
+        if (!o.quiet) {
+            _statusToast = "Ignore <<<WISHBOX_DATA>>> is enabled in Opts — disable it to parse WishBox Data.";
+        }
+        return { found: false, changed: false, ignored: true, baseCount: 0, outfitCount: 0, wishlistCount: 0, charCount: 0 };
+    }
+
+    let entries: any[] | null = Array.isArray(o.entries) ? o.entries : null;
+    if (!entries) {
+        try {
+            const rawRes = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 20000);
+            entries = Array.isArray(rawRes?.entries) ? rawRes.entries : [];
+        } catch (e) {
+            api.v1.error(`[WishBox] syncWishBoxDataFromLorebook getLorebookEntries failed: ${formatErr(e)}`);
+            if (!o.quiet) _statusToast = "❌ Could not read Lorebook entries.";
+            return { found: false, changed: false, baseCount: 0, outfitCount: 0, wishlistCount: 0, charCount: 0 };
+        }
+    }
+
+    const collection = collectWishBoxDataFromEntries(entries);
+    if (!collection.hash || collection.characters.length === 0) {
+        if (!o.quiet) {
+            _statusToast = "No <<<WISHBOX_DATA>>> blocks found in the Lorebook.";
+        }
+        return { found: false, changed: false, baseCount: 0, outfitCount: 0, wishlistCount: 0, charCount: 0, collection };
+    }
+
+    if (o.onlyIfChanged && state.lastWishBoxDataHash === collection.hash) {
+        return { found: true, changed: false, baseCount: 0, outfitCount: 0, wishlistCount: 0, charCount: 0, collection };
+    }
+
+    let baseCount = 0;
+    let outfitCount = 0;
+    let wishlistCount = 0;
+    let charCount = 0;
+    const toEquip: Array<{ charId: string; outfitId: string }> = [];
+    const touchedChars = new Set<string>();
+
+    for (const pc of collection.characters) {
+        if (o.onlyCharId) {
+            const resolved = resolveCharacterIdForWishBoxData(pc, entries);
+            if (resolved !== o.onlyCharId) continue;
+        }
+        const res = applyParsedWishBoxCharacterToState(state, pc, entries, {
+            forcedCharId: o.onlyCharId,
+            forceUpdate: o.forceUpdate === true,
+            includeBase: o.includeBase,
+            includeOutfits: o.includeOutfits,
+            includeWishlists: o.includeWishlists
+        });
+        if (!res.characterId) continue;
+        const delta = res.baseAdded + res.baseUpdated + res.outfitsAdded + res.outfitsUpdated + res.wishlistAdded;
+        if (delta > 0 || res.equippedOutfitId) {
+            charCount++;
+            touchedChars.add(res.characterId);
+            baseCount += res.baseAdded + res.baseUpdated;
+            outfitCount += res.outfitsAdded + res.outfitsUpdated;
+            wishlistCount += res.wishlistAdded;
+        }
+        if (res.equippedOutfitId) {
+            toEquip.push({ charId: res.characterId, outfitId: res.equippedOutfitId });
+        }
+    }
+
+    if (!o.onlyCharId) {
+        state.lastWishBoxDataHash = collection.hash;
+    }
+
+    if (!o.skipSave) {
+        await saveState(state);
+        for (const eq of toEquip) {
+            await loadSavedOutfitForCharacter(state, eq.charId, eq.outfitId, "sync");
+        }
+        for (const cid of touchedChars) {
+            await pushOutfitSnapshotForCharacter(state, cid, "sync");
+        }
+        await syncWishBoxStoryContext(state);
+    }
+
+    if (!o.quiet) {
+        _statusToast = `📦 Parsed WishBox Data (0 AI): ${charCount} char(s) • ${baseCount} base item(s), ${outfitCount} outfit(s), ${wishlistCount} wishlist item(s).`;
+    }
+
+    return {
+        found: true,
+        changed: (baseCount + outfitCount + wishlistCount + toEquip.length) > 0,
+        baseCount,
+        outfitCount,
+        wishlistCount,
+        charCount,
+        collection
+    };
+}
+
+function serializeStateToWishBoxData(state: WishBoxState, filterCharId?: string): string {
+    const lines: string[] = [];
+    lines.push("## APP IGNORE");
+    lines.push(WISHBOX_DATA_START);
+    lines.push("# Paste into a DISABLED Lorebook entry (Enabled: Off, no keys, Force Activation: Off)");
+    lines.push("# Invisible to the story AI — parsed directly by WishBox with 0 LLM calls.");
+    lines.push("");
+
+    const allCharIds = new Set<string>();
+    if (filterCharId) {
+        allCharIds.add(filterCharId);
+    } else {
+        for (const c of _contacts) allCharIds.add(c.lorebookId);
+        for (const cid of Object.keys(state.wardrobes || {})) allCharIds.add(cid);
+        for (const cid of Object.keys(state.savedOutfits || {})) allCharIds.add(cid);
+        for (const cid of Object.keys(state.wishlists || {})) allCharIds.add(cid);
+    }
+
+    let exportedChars = 0;
+    for (const cid of allCharIds) {
+        const w = state.wardrobes[cid];
+        const baseItems = (w?.baseItemIds || [])
+            .map(id => state.itemsById[id])
+            .filter((it): it is WishBoxItem => !!it && it.slot !== "room_prop");
+        const outfits = getSavedOutfitsForCharacter(state, cid);
+        const wishlistItems = (state.wishlists[cid] || [])
+            .map(id => state.itemsById[id])
+            .filter((it): it is WishBoxItem => !!it);
+
+        if (baseItems.length === 0 && outfits.length === 0 && wishlistItems.length === 0) {
+            continue;
+        }
+
+        const charName = getContactName(cid);
+        lines.push(`[CHARACTER: ${charName}]`);
+        if (cid && cid !== charName) lines.push(`lorebook_entry: ${cid}`);
+        if (w) {
+            if (w.stickyAcrossApps === false) lines.push("sticky_across_apps: false");
+            if (w.intimateTopAppliesWhenUnknown === true) lines.push("intimate_top_when_unknown: true");
+        }
+        lines.push("");
+
+        // 1. Base Outfit Items
+        for (const it of baseItems) {
+            lines.push(`[BASE_ITEM: ${it.slot}]`);
+            lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+            if (it.tier && it.tier !== "everyday" && !isIntimateSlot(it.slot)) lines.push(`tier: ${it.tier}`);
+            if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+            if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+            if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+            if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+            lines.push("");
+        }
+
+        // 2. Saved Outfits
+        for (const outfit of outfits) {
+            const isEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit);
+            lines.push(`[OUTFIT: ${outfit.name.replace(/\r?\n/g, " ")}]`);
+            lines.push(`category: ${outfit.category}`);
+            if (outfit.description) lines.push(`description: ${outfit.description.replace(/\r?\n/g, " ")}`);
+            if (isEquipped) lines.push("equipped: true");
+            lines.push("");
+
+            for (const sl of SLOT_ORDER) {
+                if (sl === "room_prop") continue;
+                const itemId = outfit.slotItemIds[sl];
+                if (!itemId) continue;
+                const it = state.itemsById[itemId] || outfit.slotItemSnapshots[sl];
+                if (!it) continue;
+                lines.push(`[OUTFIT_ITEM: ${sl}]`);
+                lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+                if (it.tier && it.tier !== "everyday" && !isIntimateSlot(sl)) lines.push(`tier: ${it.tier}`);
+                if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+                if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+                if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+                if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+                lines.push("");
+            }
+        }
+
+        // 3. Default Wishlist Items
+        for (const it of wishlistItems) {
+            lines.push("[WISHLIST_ITEM]");
+            lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+            lines.push(`slot: ${it.slot}`);
+            lines.push(`tier: ${it.tier}`);
+            lines.push(`price: ${it.priceCredits}`);
+            if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+            if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+            if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+            if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+            lines.push("");
+        }
+
+        exportedChars++;
+    }
+
+    if (exportedChars === 0) {
+        lines.push("# No base outfits, saved outfits, or wishlist items found yet.");
+        lines.push("");
+    }
+
+    lines.push(WISHBOX_DATA_END);
+    return lines.join("\n");
+}
+
 async function fetchCharacterLoreAndClothingText(characterId: string): Promise<{
     loreText: string;
     sheetText: string;
@@ -2020,7 +3083,7 @@ async function fetchCharacterLoreAndClothingText(characterId: string): Promise<{
         const entries = Array.isArray(resSheet?.entries) ? resSheet.entries : [];
         const match = entries.find((e: any) => String(e?.id || "") === characterId);
         if (match && typeof match.text === "string") {
-            sheetText = match.text.trim();
+            sheetText = stripWishBoxDataBlocks(match.text);
         }
     } catch { }
 
@@ -2029,7 +3092,7 @@ async function fetchCharacterLoreAndClothingText(characterId: string): Promise<{
         const entries = Array.isArray(resRaw?.entries) ? resRaw.entries : [];
         const match = entries.find((e: any) => String(e?.id || "") === characterId);
         if (match && typeof match.text === "string") {
-            rawLoreText = match.text.trim();
+            rawLoreText = stripWishBoxDataBlocks(match.text);
         }
     } catch { }
 
@@ -2080,6 +3143,49 @@ async function generateBaseOutfitItemsForCharacter(
     const allowInt = isIntimateAllowed(state);
     const w = ensureWardrobe(state, characterId);
     const preserveNonBase = opts?.preserveNonBaseEquipped === true;
+
+    // Pass 0 (Zero-AI): Import base outfit items from <<<WISHBOX_DATA>>> if present and not ignored
+    if (state.settings.ignoreLoreWishBoxData !== true) {
+        try {
+            const rawRes = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 15000);
+            const allEntries = Array.isArray(rawRes?.entries) ? rawRes.entries : [];
+            const collection = collectWishBoxDataFromEntries(allEntries);
+            const matchedChar = findParsedWishBoxCharInCollection(collection, allEntries, characterId);
+            if (matchedChar && matchedChar.baseItems.length > 0) {
+                const res = applyParsedWishBoxCharacterToState(state, matchedChar, allEntries, {
+                    forcedCharId: characterId,
+                    forceUpdate: true,
+                    includeBase: true,
+                    includeOutfits: false,
+                    includeWishlists: false
+                });
+                if (res.baseAdded > 0 || res.baseUpdated > 0) {
+                    const loadedItems = (w.baseItemIds || [])
+                        .map(id => state.itemsById[id])
+                        .filter((it): it is WishBoxItem => !!it && it.slot !== "room_prop");
+                    if (!preserveNonBase) {
+                        const keepProp = w.equippedBySlot.room_prop;
+                        w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
+                    }
+                    for (const it of loadedItems) {
+                        if (!preserveNonBase || !w.equippedBySlot[it.slot]) {
+                            w.equippedBySlot[it.slot] = it.id;
+                        }
+                    }
+                    await saveState(state);
+                    await pushOutfitSnapshotForCharacter(state, characterId);
+                    await validateCharacterOutfitSlots(state, characterId);
+                    return {
+                        count: res.baseAdded,
+                        existingCount: res.baseUpdated,
+                        items: loadedItems,
+                        existingItems: [],
+                        allCovered: true
+                    };
+                }
+            }
+        } catch { }
+    }
 
     // 1. Collect all existing items marked as base for this character (both w.baseItemIds and state.itemsById)
     const candidateBaseIds: string[] = [];
@@ -2745,6 +3851,11 @@ async function loadSavedOutfitForCharacter(
         return { ok: false, error: "This saved outfit has no wearable pieces." };
     }
 
+    if (!Array.isArray(w.recentOutfitIds)) w.recentOutfitIds = [];
+    if (!w.recentOutfitIds.includes(outfit.id)) {
+        w.recentOutfitIds.push(outfit.id);
+    }
+
     w.updatedAt = nowMs();
     delete _slotValidationCache[characterId];
     await saveState(state);
@@ -2761,6 +3872,10 @@ async function deleteSavedOutfitForCharacter(
     const idx = list.findIndex(o => o.id === outfitId);
     if (idx === -1) return false;
     list.splice(idx, 1);
+    const w = state.wardrobes[characterId];
+    if (w && Array.isArray(w.recentOutfitIds)) {
+        w.recentOutfitIds = w.recentOutfitIds.filter(id => id !== outfitId);
+    }
     await saveState(state);
     return true;
 }
@@ -3449,6 +4564,29 @@ async function generateWishlistForCharacter(state: WishBoxState, characterId: st
     const contact = getContactById(characterId);
     const charName = contact?.displayName || characterId;
     const allowInt = isIntimateAllowed(state);
+
+    // Pass 0 (Zero-AI): Import default wishlist items from <<<WISHBOX_DATA>>> if present & not yet added
+    if (state.settings.ignoreLoreWishBoxData !== true) {
+        try {
+            const rawRes = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 15000);
+            const allEntries = Array.isArray(rawRes?.entries) ? rawRes.entries : [];
+            const collection = collectWishBoxDataFromEntries(allEntries);
+            const matchedChar = findParsedWishBoxCharInCollection(collection, allEntries, characterId);
+            if (matchedChar && matchedChar.wishlistItems.length > 0) {
+                const res = applyParsedWishBoxCharacterToState(state, matchedChar, allEntries, {
+                    forcedCharId: characterId,
+                    forceUpdate: false,
+                    includeBase: false,
+                    includeOutfits: false,
+                    includeWishlists: true
+                });
+                if (res.wishlistAdded > 0) {
+                    await saveState(state);
+                    return res.wishlistAdded;
+                }
+            }
+        } catch { }
+    }
     const allowedTiers = allowInt ? "everyday, dressy, cosplay, intimate" : "everyday, dressy, cosplay";
     const intimateNote = allowInt ? ", intimate_top, intimate_bottom" : "";
 
@@ -3466,7 +4604,7 @@ async function generateWishlistForCharacter(state: WishBoxState, characterId: st
             includeStory: true,
             storyMaxTokens: 420
         }, 18000);
-        loreBlock = String(bundle?.loreContext || "").trim();
+        loreBlock = stripWishBoxDataBlocks(String(bundle?.loreContext || ""));
         envBlock = String(bundle?.environmentContext || "").trim();
         if (Array.isArray(bundle?.relationshipLines) && bundle.relationshipLines.length > 0) {
             relBlock = bundle.relationshipLines.join("\n");
@@ -4263,6 +5401,26 @@ function buildWishlistsScreen(state: WishBoxState): ExternalUiNode[] {
                 actionId: "open_custom_gift_modal",
                 disabled: !!_busyMessage,
                 style: UI_STYLES.secondaryBtn
+            }
+        ]
+    });
+
+    nodes.push({
+        kind: "row",
+        style: { gap: "5px", width: "100%" },
+        content: [
+            {
+                kind: "button",
+                text: "📦 Parse WishBox Data (No AI)",
+                actionId: "parse_wishbox_data",
+                disabled: !!_busyMessage,
+                style: { ...UI_STYLES.secondaryBtn, flex: "1.3", fontSize: "10px", padding: "4px 6px" }
+            },
+            {
+                kind: "button",
+                text: "📤 Export Data",
+                actionId: "open_export_wishbox_data",
+                style: { ...UI_STYLES.secondaryBtn, flex: "1", fontSize: "10px", padding: "4px 6px" }
             }
         ]
     });
@@ -5148,6 +6306,26 @@ function buildOutfitsScreen(state: WishBoxState): ExternalUiNode[] {
         ]
     });
 
+    nodes.push({
+        kind: "row",
+        style: { gap: "5px", width: "100%" },
+        content: [
+            {
+                kind: "button",
+                text: "📦 Parse WishBox Data (No AI)",
+                actionId: "parse_wishbox_data",
+                disabled: !!_busyMessage,
+                style: { ...UI_STYLES.secondaryBtn, flex: "1.3", fontSize: "10px", padding: "4px 6px" }
+            },
+            {
+                kind: "button",
+                text: "📤 Export Data",
+                actionId: "open_export_wishbox_data",
+                style: { ...UI_STYLES.secondaryBtn, flex: "1", fontSize: "10px", padding: "4px 6px" }
+            }
+        ]
+    });
+
     // Category Filter Pills
     const countByCat: Record<string, number> = {};
     for (const o of allOutfits) {
@@ -5631,7 +6809,7 @@ function buildOptionsScreen(state: WishBoxState): ExternalUiNode[] {
                 {
                     kind: "checkboxInput",
                     fieldKey: "opt_autoMatchLocationOutfits",
-                    label: "Auto-equip matching Saved Outfit on Mapr location arrival (when no uniform is active)",
+                    label: "Auto-equip a matching Saved Outfit on Mapr category change (rotates non-recent outfits; stays put if same category)",
                     initialValue: s.autoMatchLocationOutfits,
                     changeActionId: "toggle_setting",
                     payload: { key: "autoMatchLocationOutfits" }
@@ -5659,6 +6837,22 @@ function buildOptionsScreen(state: WishBoxState): ExternalUiNode[] {
                     initialValue: s.showImagePromptEditor,
                     changeActionId: "toggle_setting",
                     payload: { key: "showImagePromptEditor" }
+                },
+                {
+                    kind: "checkboxInput",
+                    fieldKey: "opt_autoParseLoreWishBoxData",
+                    label: "Auto-parse <<<WISHBOX_DATA>>> from Lorebook on open (No AI)",
+                    initialValue: s.autoParseLoreWishBoxData,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "autoParseLoreWishBoxData" }
+                },
+                {
+                    kind: "checkboxInput",
+                    fieldKey: "opt_ignoreLoreWishBoxData",
+                    label: "Ignore <<<WISHBOX_DATA>>> (force traditional AI generations)",
+                    initialValue: s.ignoreLoreWishBoxData,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "ignoreLoreWishBoxData" }
                 },
                 {
                     kind: "checkboxInput",
@@ -5767,6 +6961,11 @@ function buildOptionsScreen(state: WishBoxState): ExternalUiNode[] {
     });
 
     // Diagnostics & Maintenance
+    const totalItemsCount = Object.keys(state.itemsById || {}).length;
+    const totalOutfitsCount = Object.values(state.savedOutfits || {}).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+    const totalWishlistEntriesCount = Object.values(state.wishlists || {}).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+    const totalShipmentsCount = (state.shipments || []).length;
+
     nodes.push({
         kind: "column",
         style: UI_STYLES.card,
@@ -5781,9 +6980,43 @@ function buildOptionsScreen(state: WishBoxState): ExternalUiNode[] {
                 kind: "row",
                 style: { gap: "6px", flexWrap: "wrap" },
                 content: [
-                    { kind: "button", text: "📖 Generate Base Outfits (All Contacts)", actionId: "generate_all_base_outfits", disabled: !!_busyMessage, style: UI_STYLES.primaryBtn },
+                    { kind: "button", text: "📦 Parse <<<WISHBOX_DATA>>> from Lorebook (No AI)", actionId: "parse_wishbox_data", disabled: !!_busyMessage, style: UI_STYLES.primaryBtn },
+                    { kind: "button", text: "📤 Export Outfits & Wishlists to <<<WISHBOX_DATA>>>", actionId: "open_export_wishbox_data", style: UI_STYLES.secondaryBtn },
+                    { kind: "button", text: "📖 Generate Base Outfits (All Contacts)", actionId: "generate_all_base_outfits", disabled: !!_busyMessage, style: UI_STYLES.secondaryBtn },
                     { kind: "button", text: "🔄 Re-sync Provider & Outfits", actionId: "resync_all_hooks", style: UI_STYLES.secondaryBtn },
                     { kind: "button", text: "🧹 Purge Product Thumbnails", actionId: "purge_product_thumbs", style: UI_STYLES.dangerBtn }
+                ]
+            }
+        ]
+    });
+
+    // Danger Zone (Collapsed by default, requires second confirmation modal)
+    nodes.push({
+        kind: "column",
+        style: {
+            ...UI_STYLES.card,
+            background: "rgba(127,29,29,0.16)",
+            border: "1px solid rgba(248,113,113,0.38)"
+        },
+        content: [
+            {
+                kind: "collapsibleSection",
+                title: "⚠️ Danger Zone — Purge All WishBox Data",
+                initialCollapsed: true,
+                style: { width: "100%" },
+                content: [
+                    {
+                        kind: "text",
+                        text: `Permanently clears all saved outfits (${totalOutfitsCount}), items (${totalItemsCount}), wishlists (${totalWishlistEntriesCount}), wardrobes, shipments (${totalShipmentsCount}), and WishBox thumbnails. Settings and custom LLM prompts are kept.`,
+                        style: { fontSize: "11px", color: "#fecaca" }
+                    },
+                    {
+                        kind: "button",
+                        text: "🗑️ Purge All WishBox Data",
+                        actionId: "open_confirm_purge_all_data",
+                        disabled: !!_busyMessage,
+                        style: { ...UI_STYLES.dangerBtn, width: "100%", fontWeight: "700", padding: "8px 10px" }
+                    }
                 ]
             }
         ]
@@ -5919,6 +7152,184 @@ async function openCustomGiftModal(state: WishBoxState): Promise<void> {
         content: modalContent
     });
 }
+async function openExportWishBoxDataModal(state: WishBoxState): Promise<void> {
+    const charId = _exportWishBoxScope === "selected" && _selectedCharacterId ? _selectedCharacterId : undefined;
+    const serialized = serializeStateToWishBoxData(state, charId);
+    const selName = _selectedCharacterId ? getContactName(_selectedCharacterId) : "Selected";
+
+    const content: ExternalUiNode[] = [
+        {
+            kind: "column",
+            style: { gap: "8px", width: "100%" },
+            content: [
+                {
+                    kind: "text",
+                    text: "Copy the block below into a DISABLED Lorebook entry (Enabled: Off, no activation keys, Force Activation: Off). It stays invisible to the story AI and can be re-parsed instantly by WishBox with 0 AI calls.",
+                    style: UI_STYLES.mutedText
+                },
+                {
+                    kind: "row",
+                    style: { gap: "6px", width: "100%" },
+                    content: [
+                        {
+                            kind: "button",
+                            text: "All Characters",
+                            actionId: "export_wb_set_scope",
+                            payload: { scope: "all" },
+                            style: { ...UI_STYLES.pillBtn(_exportWishBoxScope === "all"), flex: "1", textAlign: "center" }
+                        },
+                        {
+                            kind: "button",
+                            text: `${selName} Only`,
+                            actionId: "export_wb_set_scope",
+                            payload: { scope: "selected" },
+                            disabled: !_selectedCharacterId,
+                            style: { ...UI_STYLES.pillBtn(_exportWishBoxScope === "selected"), flex: "1", textAlign: "center" }
+                        }
+                    ]
+                },
+                {
+                    kind: "multilineTextInput",
+                    fieldKey: "export_wishbox_data_text",
+                    initialValue: serialized,
+                    style: { width: "100%", minHeight: "260px", fontFamily: "monospace", fontSize: "10px" }
+                },
+                {
+                    kind: "button",
+                    text: "Close",
+                    actionId: "noop",
+                    closeModalId: "export_wishbox_data",
+                    style: { ...UI_STYLES.secondaryBtn, width: "100%" }
+                }
+            ]
+        }
+    ];
+
+    await sendToHost({
+        type: "app:open-modal",
+        modalId: "export_wishbox_data",
+        title: "📤 Export to <<<WISHBOX_DATA>>>",
+        size: "medium",
+        replaceExisting: true,
+        content
+    });
+}
+async function openConfirmPurgeAllDataModal(state: WishBoxState): Promise<void> {
+    const totalItems = Object.keys(state.itemsById || {}).length;
+    const totalOutfits = Object.values(state.savedOutfits || {}).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+    const totalWishlists = Object.values(state.wishlists || {}).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+    const totalShipments = (state.shipments || []).length;
+
+    const content: ExternalUiNode[] = [
+        {
+            kind: "column",
+            style: { gap: "8px", width: "100%" },
+            content: [
+                {
+                    kind: "text",
+                    text: "Are you sure you want to permanently purge all WishBox data?",
+                    style: { fontSize: "13px", fontWeight: "700", color: "#fecaca" }
+                },
+                {
+                    kind: "text",
+                    text: `This will delete ${totalOutfits} saved outfit(s), ${totalItems} item(s), ${totalWishlists} wishlist entry/entries, ${totalShipments} shipment(s), all character wardrobes, active WishBox outfit layers, and WishBox thumbnails. Settings and prompt overrides will remain intact. This cannot be undone.`,
+                    style: UI_STYLES.mutedText
+                },
+                {
+                    kind: "row",
+                    style: { gap: "8px", justifyContent: "flex-end", marginTop: "4px" },
+                    content: [
+                        {
+                            kind: "button",
+                            text: "Cancel",
+                            actionId: "noop",
+                            closeModalId: "confirm_purge_all_data",
+                            style: UI_STYLES.secondaryBtn
+                        },
+                        {
+                            kind: "button",
+                            text: "🗑️ Yes, Purge Everything",
+                            actionId: "confirm_purge_all_data",
+                            closeModalId: "confirm_purge_all_data",
+                            style: { ...UI_STYLES.dangerBtn, fontWeight: "700", background: "rgba(220,38,38,0.45)", border: "1px solid #ef4444", color: "#fef2f2" }
+                        }
+                    ]
+                }
+            ]
+        }
+    ];
+
+    await sendToHost({
+        type: "app:open-modal",
+        modalId: "confirm_purge_all_data",
+        title: "⚠️ Purge All WishBox Data?",
+        size: "small",
+        replaceExisting: true,
+        content
+    });
+}
+
+async function purgeAllWishBoxData(state: WishBoxState): Promise<void> {
+    // 1. Collect and unregister all WishBox gallery images (product thumbs, unbox photos, closet try-on photos)
+    const imgIdSet = new Set<string>();
+    for (const it of Object.values(state.itemsById || {})) {
+        if (it?.productImageId) imgIdSet.add(it.productImageId);
+    }
+    for (const s of (state.shipments || [])) {
+        if (s?.unboxPhotoId) imgIdSet.add(s.unboxPhotoId);
+        if (s?.itemSnapshot?.productImageId) imgIdSet.add(s.itemSnapshot.productImageId);
+    }
+    for (const w of Object.values(state.wardrobes || {})) {
+        if (w?.lastTryOnPhotoId) imgIdSet.add(w.lastTryOnPhotoId);
+    }
+    const imgIds = Array.from(imgIdSet);
+    if (imgIds.length > 0) {
+        try {
+            await callHostRpc("unregisterGalleryEntries", {
+                sourceApp: WISHBOX_APP_ID,
+                providerId: WISHBOX_PROVIDER_ID,
+                imageIds: imgIds,
+                deleteFromBridge: true
+            }, 15000);
+        } catch { }
+        for (const id of imgIds) {
+            delete _bridgeCardMetaCache[id];
+        }
+    }
+
+    // 2. Clear WishBox outfit provider layer on NAIPhone Core for every tracked character
+    const wardrobeCharIds = Object.keys(state.wardrobes || {});
+    for (const cid of wardrobeCharIds) {
+        await sendToHost({
+            type: "naiphone:outfit:clear",
+            providerId: WISHBOX_PROVIDER_ID,
+            characterId: cid,
+            reason: "clear"
+        });
+    }
+
+    // 3. Wipe all outfits, items, wishlists, wardrobes, shipments & Lorebook data hash (keep settings & promptOverrides)
+    state.wishlists = {};
+    state.itemsById = {};
+    state.shipments = [];
+    state.wardrobes = {};
+    state.savedOutfits = {};
+    state.lastWishBoxDataHash = "";
+
+    // 4. Reset ephemeral UI caches
+    _selectedItemId = "";
+    _selectedTierFilter = "all";
+    _selectedOutfitCategoryFilter = "all";
+    _slotValidationCache = {};
+    _expandedPromptEditors = {};
+    _editOutfitDraft = null;
+
+    await saveState(state);
+    await syncWishBoxStoryContext(state);
+    _statusToast = "🗑️ Purged all WishBox outfits, items, wishlists, wardrobes, and shipments.";
+}
+
+
 
 // =============================================================================
 // Master Screen Renderer
@@ -7027,6 +8438,54 @@ async function handleUiEvent(data: any): Promise<void> {
         return;
     }
 
+    if (actionId === "parse_wishbox_data") {
+        if (_busyMessage) return;
+        _busyMessage = "Parsing <<<WISHBOX_DATA>>> from Lorebook…";
+        _statusToast = "";
+        await renderCurrentScreen();
+        try {
+            await refreshHostData();
+            await syncWishBoxDataFromLorebook(state, {
+                forceUpdate: true,
+                onlyIfChanged: false,
+                quiet: false
+            });
+        } finally {
+            _busyMessage = "";
+            await renderCurrentScreen();
+        }
+        return;
+    }
+
+    if (actionId === "open_export_wishbox_data") {
+        await openExportWishBoxDataModal(state);
+        return;
+    }
+
+    if (actionId === "export_wb_set_scope") {
+        _exportWishBoxScope = payload.scope === "selected" ? "selected" : "all";
+        await openExportWishBoxDataModal(state);
+        return;
+    }
+
+    if (actionId === "open_confirm_purge_all_data") {
+        await openConfirmPurgeAllDataModal(state);
+        return;
+    }
+
+    if (actionId === "confirm_purge_all_data") {
+        if (_busyMessage) return;
+        _busyMessage = "Purging all WishBox data…";
+        await renderCurrentScreen();
+        try {
+            await purgeAllWishBoxData(state);
+        } finally {
+            _busyMessage = "";
+            await renderCurrentScreen();
+        }
+        return;
+    }
+
     if (actionId === "purge_product_thumbs") {
         const thumbIds: string[] = [];
         for (const it of Object.values(state.itemsById)) {
@@ -7205,7 +8664,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         return;
     }
 
-    // Hook D: Location Invalidated (optional auto-match saved outfit by venue category)
+    // Hook D: Location Invalidated (optional auto-match saved outfit by venue category with recent-outfit rotation)
     if (msgType === "naiphone:location:invalidated") {
         const cid = String(data.characterId || "").trim();
         const suggestedRaw = String(data.suggestedOutfitCategory || "").trim();
@@ -7216,18 +8675,41 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         const cat = mapSuggestedLocationCategory(suggestedRaw);
         if (!cat) return;
         if (cat === "intimate" && !isIntimateAllowed(state)) return;
+
         const saved = getSavedOutfitsForCharacter(state, cid);
-        const match = saved.find(o => o.category === cat);
-        if (!match) return;
-        // Avoid redundant re-equip if all slots already match
+        const matches = saved.filter(o => o.category === cat);
+        if (matches.length === 0) return;
+
         const w = ensureWardrobe(state, cid);
-        const matchSlots = Object.keys(match.slotItemIds || {}).filter(k => k !== "room_prop") as WishBoxSlot[];
-        const alreadyEquipped = matchSlots.length > 0 && matchSlots.every(sl => w.equippedBySlot[sl] === match.slotItemIds[sl]);
-        if (!alreadyEquipped) {
-            await loadSavedOutfitForCharacter(state, cid, match.id, "location_match");
-            if (_isOpen && _selectedCharacterId === cid) {
-                await renderCurrentScreen(false);
+        if (!Array.isArray(w.recentOutfitIds)) w.recentOutfitIds = [];
+
+        // Do NOT auto-change if already wearing a saved outfit in this same category
+        const currentlyWornMatch = matches.find(o => isSavedOutfitCurrentlyEquipped(state, cid, o)) || null;
+        if (currentlyWornMatch) {
+            if (!w.recentOutfitIds.includes(currentlyWornMatch.id)) {
+                w.recentOutfitIds.push(currentlyWornMatch.id);
+                await saveState(state);
             }
+            return;
+        }
+
+        // Prefer outfits in this category that are NOT in the character's recent outfits list
+        const recentSet = new Set(w.recentOutfitIds);
+        let pool = matches.filter(o => !recentSet.has(o.id));
+        if (pool.length === 0) {
+            // All outfits of this category have been worn recently: clear this category from recent list & roll fresh
+            const catMatchIds = new Set(matches.map(o => o.id));
+            w.recentOutfitIds = w.recentOutfitIds.filter(id => !catMatchIds.has(id));
+            pool = matches;
+        }
+
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        if (!pick) return;
+
+        // loadSavedOutfitForCharacter equips the outfit and adds pick.id to w.recentOutfitIds
+        await loadSavedOutfitForCharacter(state, cid, pick.id, "location_match");
+        if (_isOpen && _selectedCharacterId === cid) {
+            await renderCurrentScreen(false);
         }
         return;
     }
@@ -7253,6 +8735,9 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         }
         await refreshHostData();
         const state = await loadState();
+        if (state.settings.autoParseLoreWishBoxData !== false && state.settings.ignoreLoreWishBoxData !== true) {
+            await syncWishBoxDataFromLorebook(state, { onlyIfChanged: true, forceUpdate: false, quiet: true });
+        }
         await pushAllActiveOutfitSnapshots(state, "sync");
         await hydrateExternalOverridesFromCore(state);
         await syncWishBoxStoryContext(state);
