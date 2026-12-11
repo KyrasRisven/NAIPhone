@@ -149,7 +149,7 @@ const STORAGE_KEY_CLOCK_TICK_SEQ = "naiphone_clock_tick_seq";
 const STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP = "naiphone_outfit_snapshots";
 const STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP = "naiphone_location_snapshots";
 const STORAGE_KEY_EXT_GALLERY = "naiphone_ext_gallery_v1";
-const EXT_HOOKS_VERSION = "1.4";
+const EXT_HOOKS_VERSION = "1.5";
 const SCRIPT_VERSION = "9.1.3";
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
@@ -6815,6 +6815,8 @@ type ExtOutfitSnapshot = {
     activeItemIds: string[];
     stickyAcrossApps: boolean;
     updatedAt: number;
+    priority?: number;
+    reason?: string;
     slotCoverage?: OutfitSlotCoverageResult;
 };
 
@@ -6830,6 +6832,8 @@ type ResolveEffectiveOutfitOptions = {
 
 type ResolvedEffectiveOutfit = {
     source: "base" | "provider" | "local";
+    providerId?: string;
+    appliedProviders?: string[];
     mode: ExtOutfitMode;
     v5Tags: string;
     suppressTags: string;
@@ -6892,6 +6896,7 @@ type ExtLocationSnapshot = {
     proseSummary: string;
     lightingTags: string;
     indoorOutdoor: ExtLocationIndoorOutdoor;
+    suggestedOutfitCategory?: string;
     stickyAcrossApps: boolean;
     updatedAt: number;
 };
@@ -6915,12 +6920,13 @@ type ResolvedEffectiveLocation = {
     proseSummary: string;
     lightingTags: string;
     indoorOutdoor: ExtLocationIndoorOutdoor;
+    suggestedOutfitCategory?: string;
     updatedAt: number;
 };
 
 const outfitProviders = new Map<string, ExtOutfitProviderRecord>();
 const pendingOutfitQueries = new Map<string, { resolve: (snap: ExtOutfitSnapshot | null) => void; timerId: any }>();
-const _outfitSnapshotCache = new Map<string, ExtOutfitSnapshot>();
+const _outfitSnapshotCache = new Map<string, Map<string, ExtOutfitSnapshot>>();
 let _outfitSnapshotCacheHydrated = false;
 const locationProviders = new Map<string, ExtLocationProviderRecord>();
 const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any }>();
@@ -7269,6 +7275,36 @@ function _normalizeOutfitTier(raw: unknown): ExtOutfitTier {
     return "everyday";
 }
 
+function _getOutfitProviderPriority(providerId: string, snap?: ExtOutfitSnapshot | null): number {
+    const reg = outfitProviders.get(providerId);
+    if (reg && typeof reg.priority === "number" && isFinite(reg.priority)) {
+        return reg.priority;
+    }
+    if (snap && typeof snap.priority === "number" && isFinite(snap.priority)) {
+        return snap.priority;
+    }
+    return 60;
+}
+
+function _setCachedOutfitSnapshot(snap: ExtOutfitSnapshot): void {
+    let charMap = _outfitSnapshotCache.get(snap.characterId);
+    if (!charMap) {
+        charMap = new Map<string, ExtOutfitSnapshot>();
+        _outfitSnapshotCache.set(snap.characterId, charMap);
+    }
+    charMap.set(snap.providerId, snap);
+}
+
+function _deleteCachedOutfitSnapshot(characterId: string, providerId: string): boolean {
+    const charMap = _outfitSnapshotCache.get(characterId);
+    if (!charMap) return false;
+    const deleted = charMap.delete(providerId);
+    if (charMap.size === 0) {
+        _outfitSnapshotCache.delete(characterId);
+    }
+    return deleted;
+}
+
 function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
     if (!raw || typeof raw !== "object") return null;
     const characterId = typeof raw.characterId === "string" ? raw.characterId.trim() : "";
@@ -7279,6 +7315,11 @@ function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
     const activeItemIds = Array.isArray(raw.activeItemIds)
         ? raw.activeItemIds.map((x: any) => String(x || "").trim()).filter(Boolean)
         : [];
+    const priorityRaw = Number(raw.priority);
+    const priority = (raw.priority !== undefined && raw.priority !== null && raw.priority !== "" && isFinite(priorityRaw))
+        ? priorityRaw
+        : undefined;
+    const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
     return {
         providerId,
         characterId,
@@ -7289,7 +7330,9 @@ function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
         tier: _normalizeOutfitTier(raw.tier),
         activeItemIds,
         stickyAcrossApps: raw.stickyAcrossApps !== false,
-        updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+        updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+        priority,
+        reason
     };
 }
 
@@ -7301,8 +7344,19 @@ async function _hydrateOutfitSnapshotCache(): Promise<void> {
         const parsed = _tryParseObjectLikeStorageValue(raw);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
             for (const key of Object.keys(parsed)) {
-                const snap = _normalizeOutfitSnapshot((parsed as any)[key]);
-                if (snap) _outfitSnapshotCache.set(snap.characterId, snap);
+                const entry = (parsed as any)[key];
+                if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+                // Legacy flat format: Record<characterId, ExtOutfitSnapshot>
+                if (typeof entry.characterId === "string" && entry.characterId.trim()) {
+                    const snap = _normalizeOutfitSnapshot(entry);
+                    if (snap) _setCachedOutfitSnapshot(snap);
+                    continue;
+                }
+                // Layered format (Hook A v1.5): Record<characterId, Record<providerId, ExtOutfitSnapshot>>
+                for (const pid of Object.keys(entry)) {
+                    const snap = _normalizeOutfitSnapshot(entry[pid]);
+                    if (snap) _setCachedOutfitSnapshot(snap);
+                }
             }
         }
     } catch { }
@@ -7310,9 +7364,14 @@ async function _hydrateOutfitSnapshotCache(): Promise<void> {
 
 async function _persistOutfitSnapshotCache(): Promise<void> {
     try {
-        const record: Record<string, ExtOutfitSnapshot> = {};
-        for (const [cid, snap] of _outfitSnapshotCache.entries()) {
-            record[cid] = snap;
+        const record: Record<string, Record<string, ExtOutfitSnapshot>> = {};
+        for (const [cid, charMap] of _outfitSnapshotCache.entries()) {
+            if (!charMap || charMap.size === 0) continue;
+            const inner: Record<string, ExtOutfitSnapshot> = {};
+            for (const [pid, snap] of charMap.entries()) {
+                inner[pid] = snap;
+            }
+            record[cid] = inner;
         }
         await tryTempStorageSet(STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP, record);
     } catch { }
@@ -7394,6 +7453,11 @@ async function registerOutfitProvider(fromScriptId: string, payload: any): Promi
             registeredAt: Date.now()
         };
         outfitProviders.set(providerId, record);
+        // Sync updated priority onto any cached snapshots owned by this provider
+        for (const charMap of _outfitSnapshotCache.values()) {
+            const existing = charMap.get(providerId);
+            if (existing) existing.priority = priority;
+        }
         await _sendDirectHookMessage(scriptId, {
             type: "naiphone:provider:ack",
             ok: true,
@@ -7410,9 +7474,37 @@ async function registerOutfitProvider(fromScriptId: string, payload: any): Promi
     }
 }
 
+async function _broadcastOutfitInvalidated(
+    characterId: string,
+    changedProviderId: string,
+    reason: string,
+    updatedAt: number
+): Promise<void> {
+    const effective = await resolveEffectiveOutfit(characterId, {
+        appId: "core",
+        allowIntimate: true,
+        allowLiveQuery: false
+    });
+    await _broadcastHookMessage({
+        type: "naiphone:outfit:invalidated",
+        characterId,
+        source: effective.source,
+        providerId: changedProviderId,
+        changedProviderId,
+        reason: reason || "sync",
+        effectiveProviderId: effective.providerId || "",
+        effectiveMode: effective.mode,
+        effectiveProse: effective.proseSummary || "",
+        effectiveV5Tags: effective.v5Tags || "",
+        appliedProviders: effective.appliedProviders || [],
+        updatedAt
+    });
+}
+
 /**
- * Validates and caches an outfit snapshot pushed by a registered provider.
- * Writes to memory + api.v1.tempStorage, then broadcasts "naiphone:outfit:invalidated".
+ * Validates and caches an outfit snapshot pushed by a registered provider
+ * inside the layered (characterId -> providerId) registry.
+ * Writes to memory + api.v1.tempStorage, then broadcasts enriched "naiphone:outfit:invalidated".
  */
 async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise<ExtOutfitSnapshot | null> {
     try {
@@ -7424,29 +7516,66 @@ async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise
                 scriptId: fromScriptId,
                 providerId: snap.providerId,
                 capability: "outfit_provider",
-                priority: 60,
+                priority: typeof snap.priority === "number" && isFinite(snap.priority) ? snap.priority : 60,
                 apiVersion: EXT_HOOKS_VERSION,
                 registeredAt: Date.now()
             });
         }
+        snap.priority = _getOutfitProviderPriority(snap.providerId, snap);
         snap.slotCoverage = validateOutfitSlotCoverage(snap.v5Tags || snap.proseSummary);
         if (snap.mode === "default" && !snap.v5Tags && !snap.proseSummary) {
-            _outfitSnapshotCache.delete(snap.characterId);
+            _deleteCachedOutfitSnapshot(snap.characterId, snap.providerId);
         } else {
-            _outfitSnapshotCache.set(snap.characterId, snap);
+            _setCachedOutfitSnapshot(snap);
         }
         await _persistOutfitSnapshotCache();
-        await _broadcastHookMessage({
-            type: "naiphone:outfit:invalidated",
-            characterId: snap.characterId,
-            source: "provider",
-            providerId: snap.providerId,
-            updatedAt: snap.updatedAt
-        });
+        await _broadcastOutfitInvalidated(snap.characterId, snap.providerId, snap.reason || "sync", snap.updatedAt);
         return snap;
     } catch (e) {
         api.v1.error(`[ExtHooks] upsertOutfitSnapshot failed: ${formatExtHostError(e)}`);
         return null;
+    }
+}
+
+/**
+ * Clears one character's (or all) cached outfit layers owned by a specific provider
+ * without disturbing lower or higher priority providers, then broadcasts invalidation.
+ */
+async function clearOutfitSnapshot(fromScriptId: string, payload?: any): Promise<{ ok: boolean; clearedIds: string[] }> {
+    try {
+        await _hydrateOutfitSnapshotCache();
+        const cid = typeof (payload && payload.characterId) === "string" ? payload.characterId.trim() : "";
+        const providerId = typeof (payload && payload.providerId) === "string" && payload.providerId.trim()
+            ? payload.providerId.trim()
+            : (fromScriptId || "external");
+        const reason = typeof (payload && payload.reason) === "string" && payload.reason.trim()
+            ? payload.reason.trim()
+            : "clear";
+        const clearedIds: string[] = [];
+        if (cid && cid !== "__all__") {
+            if (_deleteCachedOutfitSnapshot(cid, providerId)) {
+                clearedIds.push(cid);
+            }
+        } else {
+            for (const [k, charMap] of Array.from(_outfitSnapshotCache.entries())) {
+                if (charMap && charMap.has(providerId)) {
+                    if (_deleteCachedOutfitSnapshot(k, providerId)) {
+                        clearedIds.push(k);
+                    }
+                }
+            }
+        }
+        await _persistOutfitSnapshotCache();
+        const now = Date.now();
+        if (clearedIds.length > 0) {
+            for (const id of clearedIds) {
+                await _broadcastOutfitInvalidated(id, providerId, reason, now);
+            }
+        }
+        return { ok: true, clearedIds };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] clearOutfitSnapshot failed: ${formatExtHostError(e)}`);
+        return { ok: false, clearedIds: [] };
     }
 }
 
@@ -7462,7 +7591,12 @@ function handleOutfitQueryResult(fromScriptId: string, payload: any): void {
         } catch { }
         const snap = _normalizeOutfitSnapshot(payload && payload.snapshot ? payload.snapshot : payload);
         if (snap && fromScriptId) {
-            _outfitSnapshotCache.set(snap.characterId, snap);
+            snap.priority = _getOutfitProviderPriority(snap.providerId, snap);
+            if (snap.mode === "default" && !snap.v5Tags && !snap.proseSummary) {
+                _deleteCachedOutfitSnapshot(snap.characterId, snap.providerId);
+            } else {
+                _setCachedOutfitSnapshot(snap);
+            }
             void _persistOutfitSnapshotCache();
         }
         pending.resolve(snap);
@@ -7471,17 +7605,13 @@ function handleOutfitQueryResult(fromScriptId: string, payload: any): void {
     }
 }
 
-async function _queryLiveOutfitProvider(
+async function _querySingleOutfitProvider(
+    provider: ExtOutfitProviderRecord,
     characterId: string,
     appId: string,
     allowIntimate: boolean,
     baseSheetOutfit: string
 ): Promise<ExtOutfitSnapshot | null> {
-    const providers = Array.from(outfitProviders.values())
-        .filter(p => p.capability === "outfit_provider" && !!p.scriptId)
-        .sort((a, b) => b.priority - a.priority);
-    if (providers.length === 0) return null;
-    const provider = providers[0];
     const requestId = `outfit_q_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
     return await new Promise<ExtOutfitSnapshot | null>((resolve) => {
         let settled = false;
@@ -7514,6 +7644,29 @@ async function _queryLiveOutfitProvider(
             }
         })();
     });
+}
+
+async function _queryLiveOutfitProvider(
+    characterId: string,
+    appId: string,
+    allowIntimate: boolean,
+    baseSheetOutfit: string,
+    skipProviderIds?: Set<string>
+): Promise<ExtOutfitSnapshot | null> {
+    const providers = Array.from(outfitProviders.values())
+        .filter(p => p.capability === "outfit_provider" && !!p.scriptId && (!skipProviderIds || !skipProviderIds.has(p.providerId)))
+        .sort((a, b) => b.priority - a.priority);
+    if (providers.length === 0) return null;
+    let firstActive: ExtOutfitSnapshot | null = null;
+    for (const provider of providers) {
+        const snap = await _querySingleOutfitProvider(provider, characterId, appId, allowIntimate, baseSheetOutfit);
+        if (snap && snap.mode !== "default" && (snap.v5Tags || snap.proseSummary)) {
+            if (!firstActive) firstActive = snap;
+            // If we hit a full override, no lower provider is needed for composition
+            if (snap.mode === "override") break;
+        }
+    }
+    return firstActive;
 }
 
 /**
@@ -7605,39 +7758,183 @@ async function resolveEffectiveOutfit(
     if (!cid || ignoreProviders) return await finalizeResolved(baseResult);
     if (await isHookAOutfitDisabledForApp(appId)) return await finalizeResolved(baseResult);
 
+    const splitCleanTags = (raw: string | undefined): string[] => {
+        if (!raw || typeof raw !== "string") return [];
+        return raw.split(",").map(t => t.trim()).filter(Boolean);
+    };
+    const joinUniqueTags = (lists: string[][]): string => {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const list of lists) {
+            for (const tag of list) {
+                const k = tag.toLowerCase();
+                if (!k || seen.has(k)) continue;
+                seen.add(k);
+                out.push(tag);
+            }
+        }
+        return out.join(", ");
+    };
+    const combinePatchProse = (lowerProse: string, upperProse: string): string => {
+        const lp = (lowerProse || "").trim();
+        const up = (upperProse || "").trim();
+        if (!lp) return up;
+        if (!up) return lp;
+        const strippedUpper = up.replace(/^wearing\s+/i, "").trim();
+        if (!strippedUpper) return lp;
+        if (lp.toLowerCase().includes(strippedUpper.toLowerCase())) return lp;
+        return `${lp} with ${strippedUpper}`;
+    };
+
     try {
         await _hydrateOutfitSnapshotCache();
-        let snap: ExtOutfitSnapshot | null = _outfitSnapshotCache.get(cid) || null;
-        if (!snap && allowLiveQuery && outfitProviders.size > 0) {
-            snap = await _queryLiveOutfitProvider(cid, appId, allowIntimate, baseSheetOutfit);
+        let charMap = _outfitSnapshotCache.get(cid);
+        if (allowLiveQuery && outfitProviders.size > 0) {
+            const cachedPids = new Set<string>(charMap ? Array.from(charMap.keys()) : []);
+            const hasFullOverride = charMap
+                ? Array.from(charMap.values()).some(s => s.mode === "override" && !!(s.v5Tags || s.proseSummary))
+                : false;
+            if (!charMap || charMap.size === 0 || !hasFullOverride) {
+                await _queryLiveOutfitProvider(cid, appId, allowIntimate, baseSheetOutfit, cachedPids);
+                charMap = _outfitSnapshotCache.get(cid);
+            }
         }
-        if (!snap || snap.mode === "default") return await finalizeResolved(baseResult);
-        if (!snap.v5Tags && !snap.proseSummary) return await finalizeResolved(baseResult);
+        if (!charMap || charMap.size === 0) return await finalizeResolved(baseResult);
 
-        if (!snap.stickyAcrossApps && appId !== "core" && appId !== snap.providerId) {
-            return await finalizeResolved(baseResult);
+        const sortedLayers = Array.from(charMap.values())
+            .sort((a, b) => {
+                const pa = _getOutfitProviderPriority(a.providerId, a);
+                const pb = _getOutfitProviderPriority(b.providerId, b);
+                if (pb !== pa) return pb - pa;
+                return (b.updatedAt || 0) - (a.updatedAt || 0);
+            });
+
+        let adultEligibleChecked = false;
+        let adultEligible = false;
+        const eligible: ExtOutfitSnapshot[] = [];
+
+        for (const snap of sortedLayers) {
+            if (!snap || snap.mode === "default") continue;
+            if (!snap.v5Tags && !snap.proseSummary) continue;
+            if (!snap.stickyAcrossApps && appId !== "core" && appId !== snap.providerId) continue;
+            if (snap.tier === "intimate") {
+                if (!allowIntimate) continue;
+                if (!adultEligibleChecked) {
+                    adultEligibleChecked = true;
+                    adultEligible = await _isContactAdultEligibleForIntimate(cid);
+                }
+                if (!adultEligible) continue;
+            }
+            eligible.push(snap);
         }
 
-        if (snap.tier === "intimate") {
-            if (!allowIntimate) return await finalizeResolved(baseResult);
-            const adultOk = await _isContactAdultEligibleForIntimate(cid);
-            if (!adultOk) return await finalizeResolved(baseResult);
+        if (eligible.length === 0) return await finalizeResolved(baseResult);
+
+        // Build composition chain from top eligible layer downward until an "override" anchors the stack
+        const chain: ExtOutfitSnapshot[] = [eligible[0]];
+        if (eligible[0].mode === "patch") {
+            for (let i = 1; i < eligible.length; i++) {
+                chain.push(eligible[i]);
+                if (eligible[i].mode === "override") break;
+            }
+        }
+
+        const anchor = chain[chain.length - 1];
+        let accMode: ExtOutfitMode = anchor.mode;
+        let accV5 = anchor.v5Tags || "";
+        let accSuppress = anchor.suppressTags || "";
+        let accProse = anchor.proseSummary || anchor.v5Tags || "";
+        let accTier: ExtOutfitTier = anchor.tier;
+        let accItemIds: string[] = anchor.activeItemIds.slice();
+        let accUpdatedAt = anchor.updatedAt || 0;
+
+        for (let i = chain.length - 2; i >= 0; i--) {
+            const upper = chain[i];
+            const merged = mergeOutfitTagsBySlot(splitCleanTags(accV5), splitCleanTags(upper.v5Tags));
+            accV5 = merged.merged.join(", ");
+            accSuppress = joinUniqueTags([
+                splitCleanTags(accSuppress),
+                splitCleanTags(upper.suppressTags),
+                merged.suppressedBase
+            ]);
+            accProse = combinePatchProse(accProse, upper.proseSummary || upper.v5Tags);
+            const itemSet = new Set<string>(accItemIds);
+            for (const itemId of upper.activeItemIds) {
+                if (itemId && !itemSet.has(itemId)) {
+                    itemSet.add(itemId);
+                    accItemIds.push(itemId);
+                }
+            }
+            if (upper.tier === "intimate" || upper.tier === "cosplay" || (upper.tier === "dressy" && accTier === "everyday")) {
+                accTier = upper.tier;
+            }
+            accUpdatedAt = Math.max(accUpdatedAt, upper.updatedAt || 0);
         }
 
         return await finalizeResolved({
             source: "provider",
-            mode: snap.mode,
-            v5Tags: snap.v5Tags,
-            suppressTags: snap.suppressTags,
-            proseSummary: snap.proseSummary || snap.v5Tags,
-            tier: snap.tier,
-            activeItemIds: snap.activeItemIds.slice(),
-            updatedAt: snap.updatedAt
+            providerId: chain[0].providerId,
+            appliedProviders: chain.map(c => c.providerId),
+            mode: accMode,
+            v5Tags: accV5,
+            suppressTags: accSuppress,
+            proseSummary: accProse || accV5,
+            tier: accTier,
+            activeItemIds: accItemIds,
+            updatedAt: accUpdatedAt
         });
     } catch (e) {
         api.v1.error(`[ExtHooks] resolveEffectiveOutfit failed: ${formatExtHostError(e)}`);
         return await finalizeResolved(baseResult);
     }
+}
+
+async function getOutfitStack(
+    characterId: string,
+    opts?: ResolveEffectiveOutfitOptions
+): Promise<{
+    characterId: string;
+    effective: ResolvedEffectiveOutfit;
+    layers: Array<{
+        providerId: string;
+        priority: number;
+        mode: ExtOutfitMode;
+        v5Tags: string;
+        suppressTags: string;
+        proseSummary: string;
+        tier: ExtOutfitTier;
+        stickyAcrossApps: boolean;
+        updatedAt: number;
+        reason: string;
+    }>;
+}> {
+    const cid = String(characterId || "").trim();
+    await _hydrateOutfitSnapshotCache();
+    const effective = await resolveEffectiveOutfit(cid, opts);
+    const charMap = _outfitSnapshotCache.get(cid);
+    const layers = charMap
+        ? Array.from(charMap.values())
+            .filter(s => s && s.mode !== "default" && !!(s.v5Tags || s.proseSummary))
+            .sort((a, b) => {
+                const pa = _getOutfitProviderPriority(a.providerId, a);
+                const pb = _getOutfitProviderPriority(b.providerId, b);
+                if (pb !== pa) return pb - pa;
+                return (b.updatedAt || 0) - (a.updatedAt || 0);
+            })
+            .map(s => ({
+                providerId: s.providerId,
+                priority: _getOutfitProviderPriority(s.providerId, s),
+                mode: s.mode,
+                v5Tags: s.v5Tags,
+                suppressTags: s.suppressTags,
+                proseSummary: s.proseSummary,
+                tier: s.tier,
+                stickyAcrossApps: s.stickyAcrossApps,
+                updatedAt: s.updatedAt,
+                reason: s.reason || ""
+            }))
+        : [];
+    return { characterId: cid, effective, layers };
 }
 
 /**
@@ -7748,6 +8045,7 @@ function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
     const suppressTags = typeof raw.suppressTags === "string" ? raw.suppressTags.trim() : "";
     const proseSummary = typeof raw.proseSummary === "string" ? raw.proseSummary.trim() : "";
     const lightingTags = typeof raw.lightingTags === "string" ? raw.lightingTags.trim() : "";
+    const suggestedOutfitCategory = typeof raw.suggestedOutfitCategory === "string" ? raw.suggestedOutfitCategory.trim() : "";
     return {
         providerId,
         characterId,
@@ -7760,6 +8058,7 @@ function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
         proseSummary,
         lightingTags,
         indoorOutdoor: _normalizeLocationIndoorOutdoor(raw.indoorOutdoor),
+        suggestedOutfitCategory,
         stickyAcrossApps: raw.stickyAcrossApps !== false,
         updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
     };
@@ -7862,6 +8161,7 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
             providerId: snap.providerId,
             locationId: snap.locationId,
             locationName: snap.locationName,
+            suggestedOutfitCategory: snap.suggestedOutfitCategory || "",
             updatedAt: snap.updatedAt
         });
         return snap;
@@ -7903,6 +8203,7 @@ async function clearLocationSnapshot(fromScriptId: string, payload?: any): Promi
                     providerId,
                     locationId: "",
                     locationName: "",
+                    suggestedOutfitCategory: "",
                     updatedAt: now
                 });
             }
@@ -8042,6 +8343,7 @@ async function resolveEffectiveLocation(
         proseSummary: baseLocation,
         lightingTags: "",
         indoorOutdoor: "",
+        suggestedOutfitCategory: "",
         updatedAt: 0
     };
 
@@ -8057,6 +8359,7 @@ async function resolveEffectiveLocation(
             proseSummary: localOverride,
             lightingTags: "",
             indoorOutdoor: "",
+            suggestedOutfitCategory: "",
             updatedAt: Date.now()
         };
     }
@@ -8093,6 +8396,7 @@ async function resolveEffectiveLocation(
             proseSummary: snap.proseSummary || labelFallback || snap.v5Tags,
             lightingTags: snap.lightingTags,
             indoorOutdoor: snap.indoorOutdoor,
+            suggestedOutfitCategory: snap.suggestedOutfitCategory || "",
             updatedAt: snap.updatedAt
         };
     } catch (e) {
@@ -10141,6 +10445,27 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             await reply(!!snap, snap || undefined, snap ? undefined : "Invalid outfit snapshot");
             return;
         }
+        if (method === "clearOutfitSnapshot") {
+            const res = await clearOutfitSnapshot(fromScriptId, params);
+            await reply(res.ok, res);
+            return;
+        }
+        if (method === "getOutfitStack") {
+            const characterId = String(params.characterId || "").trim();
+            if (!characterId) {
+                await reply(false, undefined, "Missing characterId");
+                return;
+            }
+            const stack = await getOutfitStack(characterId, {
+                appId: typeof params.appId === "string" ? params.appId : "external",
+                allowIntimate: params.allowIntimate === true,
+                ignoreProviders: params.ignoreProviders === true,
+                allowLiveQuery: params.allowLiveQuery === true,
+                baseSheetOutfit: typeof params.baseSheetOutfit === "string" ? params.baseSheetOutfit : ""
+            });
+            await reply(true, stack);
+            return;
+        }
         if (method === "getEffectiveLocation" || method === "resolveEffectiveLocation") {
             const characterId = String(params.characterId || "*").trim();
             const resolved = await resolveEffectiveLocation(characterId, {
@@ -10231,6 +10556,10 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
     }
     if (t === "naiphone:outfit:pushSnapshot") {
         await upsertOutfitSnapshot(fromId, data);
+        return;
+    }
+    if (t === "naiphone:outfit:clear") {
+        await clearOutfitSnapshot(fromId, data);
         return;
     }
     if (t === "naiphone:outfit:result") {
@@ -17714,9 +18043,12 @@ async function openHookAOutfitSettingsModal(refresh: () => void): Promise<void> 
 
     await _hydrateOutfitSnapshotCache();
     const activeOutfitProviders = new Map<string, number>();
-    for (const snap of _outfitSnapshotCache.values()) {
-        if (snap.mode === "default" || (!snap.v5Tags && !snap.proseSummary)) continue;
-        activeOutfitProviders.set(snap.providerId, (activeOutfitProviders.get(snap.providerId) || 0) + 1);
+    for (const charMap of _outfitSnapshotCache.values()) {
+        if (!charMap) continue;
+        for (const snap of charMap.values()) {
+            if (snap.mode === "default" || (!snap.v5Tags && !snap.proseSummary)) continue;
+            activeOutfitProviders.set(snap.providerId, (activeOutfitProviders.get(snap.providerId) || 0) + 1);
+        }
     }
     const registeredOutfitProviders = Array.from(outfitProviders.values())
         .sort((a, b) => b.priority - a.priority);
