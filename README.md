@@ -8,7 +8,8 @@ Based on Chat Simulator by Davits1, built on NAIPhone V8 by Myrmex.
 
 1. **The script.** In NovelAI, open your story's script settings and add `NAIPhone.naiscript` from the latest release.
 2. **The bridge.** Install [Tampermonkey](https://www.tampermonkey.net/), then add `bridge/NAIPhone-bridge.user.js`. It draws the images and much of the phone's look.
-3. **Apps (optional).** Extra apps are separate scripts. Add each one to the same story the same way, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.
+3. **The story painter.** Also add `bridge/NAIPhone-story-painter.user.js` to Tampermonkey. It puts Camera photos into the story and plays the phone sounds. Without it, Camera photos stay on "Developing" and never appear in the story.
+4. **Apps (optional).** Extra apps are separate scripts. Add each one to the same story the same way, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.
 
 Use the built files from the Releases page. The file in `src/` is the annotated source and is too large for NovelAI.
 
@@ -17,7 +18,7 @@ Use the built files from the Releases page. The file in `src/` is the annotated 
 | Folder | What it holds |
 | --- | --- |
 | `src/` | `NAIPhone.naiscript`, the annotated source. Edit this one. |
-| `bridge/` | The Tampermonkey userscript. |
+| `bridge/` | The Tampermonkey userscripts: the bridge (images and the phone's look) and the story painter (Camera photos in the story, phone sounds). |
 | `apps/` | Apps that run as their own scripts and plug into the phone. |
 | `docs/` | How the external app API works. |
 | `tools/` | Build and checks. |
