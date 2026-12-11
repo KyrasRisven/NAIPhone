@@ -2,6 +2,14 @@
 
 Newest first. The same notes show in the phone after an update.
 
+## 9.1.3
+
+YOUR SETTINGS NOW SURVIVE UPDATES
+
+- New: NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) to its defaults whenever a new version is uploaded, and scripts can't change the panel. NAIPhone now remembers every panel value (`config_memory`, in script storage with a copy in the story). When a new version starts and a panel value has changed since the last version, the previous choice is used until that setting is changed in the panel. A toast lists the settings that were kept. All `api.v1.config.get` calls go through `getConfigValue`
+- This takes effect from 9.1.3 on, so panel settings need setting once more after installing it
+- New: phone settings (`user_preferences`) are copied into the story (`user_preferences_backup`) and restored from there if script storage is empty, for example after deleting and re-adding the script
+
 ## 9.1.2
 
 SAFETY FIX. Please update. Bridge 8.4.20 recommended
@@ -10,6 +18,8 @@ SAFETY FIX. Please update. Bridge 8.4.20 recommended
 - New: a save that would empty two or more chats whose contact still exists, or overwrite a message store that exists but cannot be read, is blocked with a warning
 - Fixed: a failed background reply re-drew the contact list, which rolled for background activity again, so failures could chain until a reload. Background rolls are now at least 15 seconds apart
 - Unread badges only write when something new was seen, and a failure in them can no longer stop Scrollr, a chat or the contact list from opening
+- Changed: characters under 18 can no longer be added to Bloomr or Lustron. The age is read from the character sheet, the Bloomr profile or the lorebook entry ("Age: 16", "16 years old"). Character sheets no longer require an adult age (Kyras)
+- New app: OurSpace (`apps/ourspace/`), an all-ages retro social network that runs as its own script (Kyras)
 
 ## 9.1.1
 
