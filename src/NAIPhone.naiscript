@@ -1418,7 +1418,8 @@ async function _phoneRouteGeneration(kind: PhoneGenKind, args: any[]): Promise<a
             }
             return out.response;
         }
-        if (!skipLocal && out.error) throw out.error;
+        // Cast: without strict null checks TypeScript does not narrow the union on `ok`.
+        if (!skipLocal && (out as any).error) throw (out as any).error;
     }
 
     // Everything on helpers is out of budget (or we were skipping local): let local have one more go,

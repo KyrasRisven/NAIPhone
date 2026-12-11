@@ -5,6 +5,7 @@ Each folder is an app that runs as its own NovelAI script and plugs into NAIPhon
 | App | What it is |
 | --- | --- |
 | `discard/` | Card games: Texas Hold'em, Blackjack, Durak and Strip Poker, with character dialogue and portraits. Moved out of the main script in 9.1.0. By Kyras, from the original built-in version. |
+| `helper/` | Generation helper: not an app with an icon. Each copy lends NAIPhone its own output-token budget when NAIPhone's runs out. To add several, import it more than once and give each copy its own `id:` line and `PHONE_HELPER_NUMBER`. Tap a helper's panel to let it refill. Turn helpers off with Use Generation Helpers in NAIPhone's script settings. By LazinessInPerson. |
 | `ourspace/` | Social Media: An all-ages social media platform with profiles, pictures, and comment systems. |
 
 Bloomr is built into the main script. Kyras's separate Bloomr app is a test build; do not add it alongside the built-in one.
