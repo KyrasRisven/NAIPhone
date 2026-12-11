@@ -1764,6 +1764,8 @@ type UserPrefs = {
     llm_instructions_filter_category?: string;
     /** Active model codes in Instructions Manager */
     llm_instructions_filter_models?: string[];
+    /** Per-app opt-out for Hook D external location providers (appId -> true when disabled) */
+    hookDDisabledApps?:      Record<string, boolean>;
 };
 
 type LlmInstructionEntry = {
@@ -1964,6 +1966,7 @@ const DEFAULT_PREFS: UserPrefs = {
     app_hide:                  [],
     llm_instructions_filter_category: "global",
     llm_instructions_filter_models:      ["glm-4-6"],
+    hookDDisabledApps:                   {},
 };
 
 // Loads user preferences from api.v1.storage, merging with DEFAULT_PREFS for any missing keys.
@@ -7951,6 +7954,43 @@ async function _queryLiveLocationProvider(
  * with cache-first lookup and optional 300ms live query fallback.
  * Returns source: "base" whenever no location provider or active override exists.
  */
+const HOOK_D_BUILTIN_APPS: { id: string; label: string }[] = [
+    { id: "messenger", label: "Messenger (chats & snapshots)" },
+    { id: "camera", label: "Camera" },
+    { id: "scrollr", label: "Scrollr" },
+    { id: "lustron", label: "Lustron" },
+    { id: "bloomr", label: "Bloomr" }
+];
+
+function normalizeHookDAppKey(appId: string | undefined): string {
+    return String(appId || "core").trim().toLowerCase().replace(/^ext:/, "") || "core";
+}
+
+async function isHookDLocationDisabledForApp(appId?: string): Promise<boolean> {
+    try {
+        const prefs = await getPrefs();
+        const map = prefs.hookDDisabledApps;
+        if (!map || typeof map !== "object") return false;
+        const key = normalizeHookDAppKey(appId);
+        if (map[key] === true) return true;
+        if (key !== "core" && key !== "external" && !HOOK_D_BUILTIN_APPS.some(a => a.id === key)) {
+            if (map["external"] === true) return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+async function setHookDLocationDisabledForApp(appId: string, disabled: boolean): Promise<void> {
+    const key = normalizeHookDAppKey(appId);
+    const prefs = await getPrefs();
+    const nextMap: Record<string, boolean> = { ...(prefs.hookDDisabledApps || {}) };
+    if (disabled) nextMap[key] = true;
+    else delete nextMap[key];
+    await savePrefs({ ...prefs, hookDDisabledApps: nextMap });
+}
+
 async function resolveEffectiveLocation(
     characterId: string,
     opts?: ResolveEffectiveLocationOptions
@@ -7993,6 +8033,7 @@ async function resolveEffectiveLocation(
     }
 
     if (!cid || ignoreProviders) return baseResult;
+    if (await isHookDLocationDisabledForApp(appId)) return baseResult;
 
     try {
         await _hydrateLocationSnapshotCache();
@@ -11401,7 +11442,7 @@ async function upsertImgRequest(
         if (!_skipProviderLocForCamSet) {
             const _locCharId = _ccIds.find(Boolean) || senderContact?.lorebookId || "*";
             const _resolvedLoc = await resolveEffectiveLocation(_locCharId, {
-                appId: reqCategory,
+                appId: msgId.startsWith("cam_") ? "camera" : reqCategory,
                 allowLiveQuery: false
             });
             if (_resolvedLoc.source === "provider") {
@@ -17543,12 +17584,78 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
         app("\u26C5", "app_tempest", "story context"),
         app("\u{1F5B1}\uFE0F", "app_clickr", "hardcore mode for chats Clickr starts"),
         ...buildExternalAppsSettingsRows(go),
+        _settingsRowButton("\u{1F4CD}", "Location providers (Hook D)", (() => {
+            const disabledCount = Object.values((p.hookDDisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
+            return disabledCount > 0 ? `${disabledCount} app${disabledCount === 1 ? "" : "s"} disabled` : "enabled for all apps";
+        })(), () => go(() => openHookDLocationSettingsModal(refresh))),
         _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, "edit any Scrollr, Bloomr or Lustron post or profile", async () => {
             const q = await getPrefs();
             await savePrefs({ ...q, socialEditMode: !((q as any).socialEditMode === true) } as any);
             await go(() => openSettingsApps(refresh));
         })
     ] }, () => openSettingsApps(refresh));
+}
+
+async function openHookDLocationSettingsModal(refresh: () => void): Promise<void> {
+    let handle: any = null;
+    const reopen = async () => {
+        try { await handle?.close(); } catch {}
+        await openHookDLocationSettingsModal(refresh);
+    };
+    const p = await getPrefs();
+    const disabledMap: Record<string, boolean> = { ...(p.hookDDisabledApps || {}) };
+    const extApps = Array.from(_externalApps.values()).map(m => ({
+        id: m.appId,
+        label: `${m.emoji || "\u{1F9E9}"} ${m.label} (ext)`
+    }));
+    const allTargets = [
+        ...HOOK_D_BUILTIN_APPS,
+        ...extApps,
+        { id: "external", label: "Other external apps" }
+    ];
+    const rows: UIPart[] = [
+        api.v1.ui.part.text({
+            text: "Choose which apps can use location overrides from an external locations app (Hook D). Turning an app off makes it ignore external location snapshots even while a locations app is active.",
+            style: { fontSize: "0.78em", opacity: "0.75", margin: "0 0 8px", lineHeight: "1.4" }
+        }),
+        ...allTargets.map(item => api.v1.ui.part.checkboxInput({
+            label: item.label,
+            initialValue: disabledMap[item.id] !== true,
+            style: { background: "transparent", border: "none", margin: "2px 0" },
+            onChange: async (val) => {
+                await setHookDLocationDisabledForApp(item.id, !val);
+            }
+        })),
+        api.v1.ui.part.row({
+            style: { gap: "6px", margin: "10px 0 0", width: "100%" },
+            content: [
+                api.v1.ui.part.button({
+                    text: "Enable all",
+                    style: { flex: "1", padding: "6px", fontSize: "0.82em" },
+                    callback: async () => {
+                        const fresh = await getPrefs();
+                        await savePrefs({ ...fresh, hookDDisabledApps: {} });
+                        await reopen();
+                    }
+                }),
+                api.v1.ui.part.button({
+                    text: "Disable all",
+                    style: { flex: "1", padding: "6px", fontSize: "0.82em" },
+                    callback: async () => {
+                        const fresh = await getPrefs();
+                        const allOff: Record<string, boolean> = {};
+                        for (const t of allTargets) allOff[t.id] = true;
+                        await savePrefs({ ...fresh, hookDDisabledApps: allOff });
+                        await reopen();
+                    }
+                })
+            ]
+        })
+    ];
+    handle = await navModalOpen(
+        { title: "\u{1F4CD} Location providers (Hook D)", size: "small", content: rows },
+        () => openHookDLocationSettingsModal(refresh)
+    );
 }
 async function openSettingsData(refresh: () => void): Promise<void> {
     let handle: any = null;
