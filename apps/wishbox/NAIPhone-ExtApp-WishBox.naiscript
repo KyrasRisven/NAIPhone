@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.17
+version: 1.0.18
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: WishBox (v1.0.17)
+// NAIPhone External App: WishBox (v1.0.18)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -595,8 +595,12 @@ let _clockInfo: {
     weather: { condition: "clear", label: "Clear", isOutdoorHazardous: false }
 };
 
+const CHAR_SELECTOR_PAGE_SIZE = 6;
+
 let _activeScreen: WishBoxScreen = "wishlists";
 let _selectedCharacterId = "";
+let _characterSearchQuery = "";
+let _characterPage = 0;
 let _selectedTierFilter: "all" | WishBoxTier = "all";
 let _selectedItemId = "";
 let _selectedShippingSpeed: ShippingSpeed = "standard";
@@ -5523,6 +5527,31 @@ function buildTopNavBar(state: WishBoxState): ExternalUiNode {
     };
 }
 
+function getFilteredContacts(): ContactSummary[] {
+    const q = _characterSearchQuery.trim().toLowerCase();
+    if (!q) return _contacts;
+    return _contacts.filter(c => {
+        const dn = c.displayName.toLowerCase();
+        const fn = c.fullName.toLowerCase();
+        const id = c.lorebookId.toLowerCase();
+        return dn.includes(q) || fn.includes(q) || id.includes(q);
+    });
+}
+
+function syncCharacterPageToSelected(): void {
+    if (!_selectedCharacterId) return;
+    let list = getFilteredContacts();
+    let idx = list.findIndex(c => c.lorebookId === _selectedCharacterId);
+    if (idx === -1 && _characterSearchQuery) {
+        _characterSearchQuery = "";
+        list = _contacts;
+        idx = list.findIndex(c => c.lorebookId === _selectedCharacterId);
+    }
+    if (idx >= 0) {
+        _characterPage = Math.floor(idx / CHAR_SELECTOR_PAGE_SIZE);
+    }
+}
+
 function buildCharacterSelectorBar(state: WishBoxState): ExternalUiNode {
     if (_contacts.length === 0) {
         return {
@@ -5538,23 +5567,131 @@ function buildCharacterSelectorBar(state: WishBoxState): ExternalUiNode {
         };
     }
 
-    const pills: ExternalUiNode[] = _contacts.map(c => {
-        const isSel = c.lorebookId === _selectedCharacterId;
-        const equippedCount = getEquippedItemsForCharacter(state, c.lorebookId).wearable.length;
-        const badge = equippedCount > 0 ? ` •${equippedCount}` : "";
-        return {
+    const filtered = getFilteredContacts();
+    const totalPages = Math.max(1, Math.ceil(filtered.length / CHAR_SELECTOR_PAGE_SIZE));
+    _characterPage = clamp(_characterPage, 0, totalPages - 1);
+    const startIdx = _characterPage * CHAR_SELECTOR_PAGE_SIZE;
+    const pageContacts = filtered.slice(startIdx, startIdx + CHAR_SELECTOR_PAGE_SIZE);
+
+    const searchRowContent: ExternalUiNode[] = [
+        {
+            kind: "textInput",
+            fieldKey: "char_search_input",
+            initialValue: _characterSearchQuery,
+            placeholder: "Search characters...",
+            submitActionId: "char_search_apply",
+            style: { flex: "1", fontSize: "11px", padding: "4px 7px" }
+        },
+        {
             kind: "button",
-            text: `${c.displayName}${badge}`,
-            actionId: "select_character",
-            payload: { characterId: c.lorebookId },
-            style: UI_STYLES.pillBtn(isSel)
-        };
-    });
+            text: "🔍",
+            actionId: "char_search_apply",
+            style: { ...UI_STYLES.secondaryBtn, padding: "4px 8px", fontSize: "11px" }
+        }
+    ];
+    if (_characterSearchQuery) {
+        searchRowContent.push({
+            kind: "button",
+            text: "✕",
+            actionId: "char_search_clear",
+            style: { ...UI_STYLES.dangerBtn, padding: "4px 7px", fontSize: "11px" }
+        });
+    }
+
+    const containerContent: ExternalUiNode[] = [
+        {
+            kind: "row",
+            style: { gap: "4px", alignItems: "center", width: "100%" },
+            content: searchRowContent
+        }
+    ];
+
+    if (pageContacts.length === 0) {
+        containerContent.push({
+            kind: "text",
+            text: `No characters matching "${_characterSearchQuery}".`,
+            style: { ...UI_STYLES.mutedText, textAlign: "center", padding: "4px 0" }
+        });
+    } else {
+        const pills: ExternalUiNode[] = pageContacts.map(c => {
+            const isSel = c.lorebookId === _selectedCharacterId;
+            const equippedCount = getEquippedItemsForCharacter(state, c.lorebookId).wearable.length;
+            const badge = equippedCount > 0 ? ` •${equippedCount}` : "";
+            return {
+                kind: "button",
+                text: `${c.displayName}${badge}`,
+                actionId: "select_character",
+                payload: { characterId: c.lorebookId },
+                style: UI_STYLES.pillBtn(isSel)
+            };
+        });
+        containerContent.push({
+            kind: "row",
+            style: { flexWrap: "wrap", gap: "5px", width: "100%" },
+            content: pills
+        });
+    }
+
+    if (totalPages > 1 || _characterSearchQuery) {
+        const countLabel = _characterSearchQuery
+            ? `${filtered.length}/${_contacts.length}`
+            : `${filtered.length}`;
+        const selectedOnPage = pageContacts.some(c => c.lorebookId === _selectedCharacterId);
+        const selNote = (!selectedOnPage && _selectedCharacterId)
+            ? ` • ${truncateText(getContactName(_selectedCharacterId), 14)}`
+            : "";
+
+        containerContent.push({
+            kind: "row",
+            style: { alignItems: "center", justifyContent: "space-between", gap: "6px", width: "100%", marginTop: "1px" },
+            content: [
+                {
+                    kind: "button",
+                    text: "◀ Prev",
+                    actionId: "char_page_step",
+                    payload: { delta: -1 },
+                    disabled: _characterPage <= 0,
+                    style: {
+                        ...UI_STYLES.secondaryBtn,
+                        padding: "3px 8px",
+                        fontSize: "10px",
+                        ...(_characterPage <= 0 ? { opacity: "0.4" } : {})
+                    }
+                },
+                {
+                    kind: "text",
+                    text: `Page ${_characterPage + 1}/${totalPages} (${countLabel})${selNote}`,
+                    style: { fontSize: "10px", color: "rgba(255,255,255,0.68)", textAlign: "center", flex: "1" }
+                },
+                {
+                    kind: "button",
+                    text: "Next ▶",
+                    actionId: "char_page_step",
+                    payload: { delta: 1 },
+                    disabled: _characterPage >= totalPages - 1,
+                    style: {
+                        ...UI_STYLES.secondaryBtn,
+                        padding: "3px 8px",
+                        fontSize: "10px",
+                        ...(_characterPage >= totalPages - 1 ? { opacity: "0.4" } : {})
+                    }
+                }
+            ]
+        });
+    }
 
     return {
-        kind: "row",
-        style: { flexWrap: "wrap", gap: "5px", width: "100%" },
-        content: pills
+        kind: "column",
+        style: {
+            width: "100%",
+            gap: "5px",
+            padding: "7px 8px",
+            borderRadius: "10px",
+            background: "rgba(255,255,255,0.035)",
+            border: "1px solid rgba(255,255,255,0.09)",
+            boxSizing: "border-box"
+        },
+        content: containerContent
     };
 }
 
@@ -7703,6 +7840,30 @@ async function handleUiEvent(data: any): Promise<void> {
         return;
     }
 
+    if (actionId === "char_search_apply") {
+        const raw = typeof value === "string" ? value : String(drafts.char_search_input ?? "");
+        _characterSearchQuery = raw.trim();
+        _characterPage = 0;
+        await renderCurrentScreen();
+        return;
+    }
+
+    if (actionId === "char_search_clear") {
+        _characterSearchQuery = "";
+        _characterPage = 0;
+        syncCharacterPageToSelected();
+        await renderCurrentScreen();
+        return;
+    }
+
+    if (actionId === "char_page_step") {
+        const delta = Math.trunc(Number(payload.delta) || 0);
+        const totalPages = Math.max(1, Math.ceil(getFilteredContacts().length / CHAR_SELECTOR_PAGE_SIZE));
+        _characterPage = clamp(_characterPage + delta, 0, totalPages - 1);
+        await renderCurrentScreen();
+        return;
+    }
+
     if (actionId === "set_tier_filter") {
         _selectedTierFilter = (payload.tier || "all") as "all" | WishBoxTier;
         await renderCurrentScreen();
@@ -8065,6 +8226,7 @@ async function handleUiEvent(data: any): Promise<void> {
 
     if (actionId === "open_closet_for") {
         _selectedCharacterId = String(payload.characterId || _selectedCharacterId);
+        syncCharacterPageToSelected();
         _activeScreen = "closet";
         await renderCurrentScreen();
         return;
