@@ -2,6 +2,14 @@
 
 Newest first. The same notes show in the phone after an update.
 
+## 9.1.5
+- New: Wishbox! An all-in-one gift system and outfit manager for characters. Characters make wishlists and you can buy them items anonymously or with your name on it, and if they accept the gift they will add it to their closet. Also has an outfit system that integrates with the other new app:
+- New: Mapr! A location and travel management app. Characters can have schedules including work, school, and free time. Characters will travel to locations based on their schedule and each location has an outfit hint that tells the character what to wear at that location. Synced with the NaiPhone clock.
+- Feature: Only want the locations or outfits in some apps? You can toggle which apps listen to the new outfit and location hooks in the settings.
+- Feature: Wishbox - Save/Load from a special lorebook entry a <<WISHBOX_DATA>> entry that stores characters gift lists and outfits for easy transport or for generating in an external AI.
+- Feature: Mapr - Like above <<MAPR_DATA>> saves places and schedules for easy transport or for letting an external AI generate them.
+- Backend: New hooks for outfit management, location management, clock management, and gallery management from external apps.
+
 ## 9.1.4
 
 From LazinessInPerson's pull request #6, cleaned up for merging (line endings, file location, one type fix; see below).
