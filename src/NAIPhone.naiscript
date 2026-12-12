@@ -7170,7 +7170,7 @@ type ExtOutfitProviderRecord = {
     providerId: string;
     capability: string;
     priority: number;
-    apiVersion: number;
+    apiVersion: string;
     registeredAt: number;
 };
 
@@ -7282,7 +7282,7 @@ type ExtLocationProviderRecord = {
     providerId: string;
     capability: string;
     priority: number;
-    apiVersion: number | string;
+    apiVersion: string;
     registeredAt: number;
 };
 
@@ -7844,8 +7844,8 @@ async function registerOutfitProvider(fromScriptId: string, payload: any): Promi
         if (!scriptId || !providerId) return null;
         const priorityRaw = Number(payload && payload.priority);
         const priority = isFinite(priorityRaw) ? priorityRaw : 60;
-        const apiVersionRaw = Number(payload && payload.apiVersion);
-        const apiVersion = isFinite(apiVersionRaw) ? apiVersionRaw : EXT_HOOKS_VERSION;
+        const apiVersionRaw = payload && payload.apiVersion != null ? String(payload.apiVersion).trim() : "";
+        const apiVersion = apiVersionRaw || EXT_HOOKS_VERSION;
         const record: ExtOutfitProviderRecord = {
             scriptId,
             providerId,
@@ -8503,8 +8503,8 @@ async function registerLocationProvider(fromScriptId: string, payload: any): Pro
         if (!scriptId || !providerId) return null;
         const priorityRaw = Number(payload && payload.priority);
         const priority = isFinite(priorityRaw) ? priorityRaw : 60;
-        const apiVersionRaw = Number(payload && payload.apiVersion);
-        const apiVersion = isFinite(apiVersionRaw) ? apiVersionRaw : EXT_HOOKS_VERSION;
+        const apiVersionRaw = payload && payload.apiVersion != null ? String(payload.apiVersion).trim() : "";
+        const apiVersion = apiVersionRaw || EXT_HOOKS_VERSION;
         const record: ExtLocationProviderRecord = {
             scriptId,
             providerId,
@@ -42515,7 +42515,7 @@ async function buildLustronCommentSection(post: LustronPost, creatorId: string, 
                 ]
             });
 
-        const iconBtn = (iconId: string, color: string, extra: Record<string, string>, cb: () => Promise<void>): UIPart => api.v1.ui.part.button({
+        const iconBtn = (iconId: IconId, color: string, extra: Record<string, string>, cb: () => Promise<void>): UIPart => api.v1.ui.part.button({
             iconId, text: "",
             style: { width: "12px", minWidth: "12px", height: "12px", padding: "0", margin: "0", background: "transparent", border: "none", color, ...extra },
             callback: cb
@@ -46299,7 +46299,7 @@ function effectiveTextRules(contact: ChatContact | null | undefined, lore: strin
     return r;
 }
 function textRulesActive(r: TextRules | null | undefined): boolean {
-    return !!r && (r.emoji === "never" || (r.caps && r.caps !== "auto") || r.exclaim === "never" || r.endPeriod === "drop" || !!r.examples || !!r.notes);
+    return !!r && (r.emoji === "never" || (!!r.caps && r.caps !== "auto") || r.exclaim === "never" || r.endPeriod === "drop" || !!r.examples || !!r.notes);
 }
 const EMOJI_RE = /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}\u{3030}\u{303D}\u{3297}\u{3299}](?:\u{FE0F})?(?:\u{200D}[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}](?:\u{FE0F})?)*)|\u{FE0F}|\u{200D}/gu;
 const EMOTICON_RE = /(^|\s)(?:[:;=8xX]-?[)(\]\[DPpOo3*/\\|]{1,3}|<3+|\^_*\^|[(\uFF08][^()\sA-Za-z0-9\u00C0-\u024F\u0400-\u04FF]{1,8}[)\uFF09]|T_T|;_;|:'\(|xD+|XD+)(?=\s|$|[.,!?])/g;
