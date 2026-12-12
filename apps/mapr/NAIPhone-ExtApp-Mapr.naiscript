@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.18
+version: 1.0.19
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.18";
+const APP_VERSION = "1.0.19";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -4613,6 +4613,7 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
     const deltaMinutes = clampNum(o.deltaMinutes, 0, 10080, 0);
     const forceInstant = o.instant === true;
+    const skipClothingStep = o.skipClothingStep === true;
     const resolvedUni = resolveLocationUniformForCharacter(state, cid, destLoc);
     const needsUni = !!resolvedUni;
     const alreadyWearing = !!(
@@ -4629,6 +4630,17 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     }
 
     await handleCharacterLeaveOldLocation(state, cid, curLoc, destLoc);
+
+    // Large time jump (>= 30m forward or backward): skip home-changing detours / clothing travel legs
+    // and force the character straight into the destination.
+    if (skipClothingStep) {
+        if (!needsUni && pr.activeUniformLocationId && pr.activeUniformLocationId !== destLoc.id) {
+            const oldUni = pr.activeUniformName || "uniform";
+            await clearUniformForCharacter(state, cid, destLoc.id, "Changed out of " + oldUni + " for " + destLoc.name);
+        }
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        return { arrived: true, totalEta: 0, detourHome: false };
+    }
 
     // Case 1: Destination has a uniform AND is NOT a clothes source -> must change at home before traveling there
     if (needsUni && !destLoc.isClothesSource && !alreadyWearing) {
@@ -5114,6 +5126,12 @@ async function processClockTick(payload) {
     const reason = String((payload && payload.reason) || "sync");
     const deltaMinutes = clampNum(payload && payload.deltaMinutes, 0, 10080, 0);
     const currTs = clampNum(payload && payload.currTimestamp, 0, 1000000000, _clockInfo.currTimestamp);
+    const prevTs = (payload && typeof payload.prevTimestamp === "number" && isFinite(payload.prevTimestamp))
+        ? payload.prevTimestamp
+        : (typeof state.lastWorldTimestamp === "number" && state.lastWorldTimestamp > 0 ? state.lastWorldTimestamp : currTs);
+    const signedDeltaMinutes = reason === "sync" ? 0 : Math.trunc(currTs - prevTs);
+    const absJumpMinutes = reason === "sync" ? 0 : Math.max(deltaMinutes, Math.abs(signedDeltaMinutes));
+    const isLargeTimeJump = reason !== "sync" && absJumpMinutes >= 30;
 
     _clockInfo = {
         tickSeq: tickSeq || _clockInfo.tickSeq,
@@ -5136,11 +5154,12 @@ async function processClockTick(payload) {
     const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
     const wCondLabel = weatherLabel(_clockInfo.weather && _clockInfo.weather.condition).toLowerCase();
 
-    // Only run schedule & probability/detour evaluation once every 30 in-game minutes
+    // Only run schedule & probability/detour evaluation once every 30 in-game minutes (or on any >= 30m jump)
     const shouldEvalSchedules = !!(
         state.settings.autoAdvanceScheduleOnTick &&
         reason !== "sync" &&
         (
+            isLargeTimeJump ||
             state.lastScheduleEvalTs === null ||
             state.lastScheduleEvalTs === undefined ||
             (currTs - state.lastScheduleEvalTs) >= 30 ||
@@ -5158,65 +5177,97 @@ async function processClockTick(payload) {
         const pr = state.presence[cid];
         if (!pr) continue;
 
+        let jumpedTravelFallback = null;
         if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
-            if (deltaMinutes > 0) {
-                pr.travelElapsedMinutes = (pr.travelElapsedMinutes || 0) + deltaMinutes;
-                dirty = true;
-            }
-            if (pr.travelElapsedMinutes >= (pr.travelEtaMinutes || 0)) {
-                const leftoverMin = Math.max(0, (pr.travelElapsedMinutes || 0) - (pr.travelEtaMinutes || 0));
+            if (isLargeTimeJump) {
                 const legDest = state.locations[pr.travelTargetLocationId];
                 const finalLoc = pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId]
                     ? state.locations[pr.travelFinalLocationId]
                     : null;
+                jumpedTravelFallback = {
+                    destLoc: finalLoc || legDest,
+                    subZoneId: finalLoc ? pr.travelFinalSubZoneId : pr.subZoneId,
+                    activity: pr.travelFinalActivity || ("At " + (finalLoc || legDest).name)
+                };
+                pr.status = "present";
+                pr.travelTargetLocationId = null;
+                pr.travelFinalLocationId = null;
+                pr.travelFinalSubZoneId = null;
+                pr.travelFinalActivity = "";
+                pr.travelPurpose = "";
+                pr.travelEtaMinutes = 0;
+                pr.travelElapsedMinutes = 0;
+                dirty = true;
+            } else {
+                if (deltaMinutes > 0) {
+                    pr.travelElapsedMinutes = (pr.travelElapsedMinutes || 0) + deltaMinutes;
+                    dirty = true;
+                }
+                if (pr.travelElapsedMinutes >= (pr.travelEtaMinutes || 0)) {
+                    const leftoverMin = Math.max(0, (pr.travelElapsedMinutes || 0) - (pr.travelEtaMinutes || 0));
+                    const legDest = state.locations[pr.travelTargetLocationId];
+                    const finalLoc = pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId]
+                        ? state.locations[pr.travelFinalLocationId]
+                        : null;
 
-                if (pr.travelPurpose === "change_at_home_for_uniform" && finalLoc) {
-                    const prevId = pr.locationId;
-                    const finalSub = pr.travelFinalSubZoneId;
-                    const finalAct = pr.travelFinalActivity;
-                    const resolvedFinal = resolveLocationUniformForCharacter(state, cid, finalLoc);
-                    const uName = resolvedFinal ? resolvedFinal.name : getLocationUniformLabel(finalLoc);
-                    pr.locationId = legDest.id;
-                    appendTravelLog(state, cid, prevId, legDest.id, "walk", "Stopped by " + legDest.name + " to change");
-                    await applyUniformForCharacter(
-                        state,
-                        cid,
-                        finalLoc,
-                        legDest.id,
-                        "Changed into " + uName + " at " + legDest.name + " before heading to " + finalLoc.name
-                    );
-                    const leg2Eta = computeTravelMinutes(legDest, finalLoc, "walk", state.settings, hazardous) + 3;
-                    if (leftoverMin >= leg2Eta) {
-                        await handleCharacterArriveAtLocation(state, cid, finalLoc, finalSub, finalAct);
-                        if (finalLoc.id === state.protagonistLocationId && state.settings.notifyOnMeetupArrival) {
-                            arrivedNotifications.push({ cid: cid, destName: finalLoc.name });
+                    if (pr.travelPurpose === "change_at_home_for_uniform" && finalLoc) {
+                        const prevId = pr.locationId;
+                        const finalSub = pr.travelFinalSubZoneId;
+                        const finalAct = pr.travelFinalActivity;
+                        const resolvedFinal = resolveLocationUniformForCharacter(state, cid, finalLoc);
+                        const uName = resolvedFinal ? resolvedFinal.name : getLocationUniformLabel(finalLoc);
+                        pr.locationId = legDest.id;
+                        appendTravelLog(state, cid, prevId, legDest.id, "walk", "Stopped by " + legDest.name + " to change");
+                        await applyUniformForCharacter(
+                            state,
+                            cid,
+                            finalLoc,
+                            legDest.id,
+                            "Changed into " + uName + " at " + legDest.name + " before heading to " + finalLoc.name
+                        );
+                        const leg2Eta = computeTravelMinutes(legDest, finalLoc, "walk", state.settings, hazardous) + 3;
+                        if (leftoverMin >= leg2Eta) {
+                            await handleCharacterArriveAtLocation(state, cid, finalLoc, finalSub, finalAct);
+                            if (finalLoc.id === state.protagonistLocationId && state.settings.notifyOnMeetupArrival) {
+                                arrivedNotifications.push({ cid: cid, destName: finalLoc.name });
+                            }
+                        } else {
+                            pr.status = "traveling";
+                            pr.travelTargetLocationId = finalLoc.id;
+                            pr.travelFinalLocationId = null;
+                            pr.travelFinalSubZoneId = null;
+                            pr.travelFinalActivity = finalAct || "";
+                            pr.travelPurpose = "to_uniform_dest";
+                            pr.subZoneId = finalSub || (finalLoc.subZones.length > 0 ? finalLoc.subZones[0].id : null);
+                            pr.travelEtaMinutes = leg2Eta;
+                            pr.travelElapsedMinutes = leftoverMin;
+                            pr.activityText = "Heading to " + finalLoc.name + " in " + uName;
+                            pr.lastUpdatedTs = Date.now();
                         }
                     } else {
-                        pr.status = "traveling";
-                        pr.travelTargetLocationId = finalLoc.id;
-                        pr.travelFinalLocationId = null;
-                        pr.travelFinalSubZoneId = null;
-                        pr.travelFinalActivity = finalAct || "";
-                        pr.travelPurpose = "to_uniform_dest";
-                        pr.subZoneId = finalSub || (finalLoc.subZones.length > 0 ? finalLoc.subZones[0].id : null);
-                        pr.travelEtaMinutes = leg2Eta;
-                        pr.travelElapsedMinutes = leftoverMin;
-                        pr.activityText = "Heading to " + finalLoc.name + " in " + uName;
-                        pr.lastUpdatedTs = Date.now();
+                        const finalAct = pr.travelFinalActivity || ("Arrived at " + legDest.name);
+                        await handleCharacterArriveAtLocation(state, cid, legDest, pr.subZoneId, finalAct);
+                        if (legDest.id === state.protagonistLocationId && state.settings.notifyOnMeetupArrival) {
+                            arrivedNotifications.push({ cid: cid, destName: legDest.name });
+                        }
                     }
-                } else {
-                    const finalAct = pr.travelFinalActivity || ("Arrived at " + legDest.name);
-                    await handleCharacterArriveAtLocation(state, cid, legDest, pr.subZoneId, finalAct);
-                    if (legDest.id === state.protagonistLocationId && state.settings.notifyOnMeetupArrival) {
-                        arrivedNotifications.push({ cid: cid, destName: legDest.name });
-                    }
+                    dirty = true;
                 }
-                dirty = true;
+                continue;
             }
-            continue;
         }
 
         if (pr.pinnedUntilTs && currTs < pr.pinnedUntilTs) {
+            if (jumpedTravelFallback && jumpedTravelFallback.destLoc) {
+                await initiateCharacterTravel(state, cid, jumpedTravelFallback.destLoc, jumpedTravelFallback.subZoneId, jumpedTravelFallback.activity, {
+                    instant: true,
+                    skipClothingStep: true
+                });
+                if (jumpedTravelFallback.destLoc.id === state.protagonistLocationId && state.settings.notifyOnMeetupArrival) {
+                    arrivedNotifications.push({ cid: cid, destName: jumpedTravelFallback.destLoc.name });
+                }
+                dirty = true;
+            }
             continue;
         }
         if (pr.pinnedUntilTs && currTs >= pr.pinnedUntilTs) {
@@ -5224,10 +5275,12 @@ async function processClockTick(payload) {
             dirty = true;
         }
 
+        let handledBySchedule = false;
         if (shouldEvalSchedules) {
             const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
             const resolvedSlot = slot ? resolveEffectiveSlotWithDetours(state, cid, slot, _clockInfo.clock, currTs, hazardous) : null;
             if (resolvedSlot && resolvedSlot.targetLoc) {
+                handledBySchedule = true;
                 let targetLoc = resolvedSlot.targetLoc;
                 let targetSubId = resolvedSlot.targetSubId;
                 let targetActivity = resolvedSlot.targetActivity;
@@ -5241,10 +5294,12 @@ async function processClockTick(payload) {
                     }
                 }
 
-                if (pr.locationId !== targetLoc.id) {
+                if (pr.locationId !== targetLoc.id || isLargeTimeJump) {
                     await initiateCharacterTravel(state, cid, targetLoc, targetSubId, targetActivity, {
                         deltaMinutes: deltaMinutes,
-                        allowImmediateShortTrip: true
+                        allowImmediateShortTrip: true,
+                        instant: isLargeTimeJump,
+                        skipClothingStep: isLargeTimeJump
                     });
                     dirty = true;
                 } else if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
@@ -5274,6 +5329,17 @@ async function processClockTick(payload) {
                     }
                 }
             }
+        }
+
+        if (!handledBySchedule && jumpedTravelFallback && jumpedTravelFallback.destLoc) {
+            await initiateCharacterTravel(state, cid, jumpedTravelFallback.destLoc, jumpedTravelFallback.subZoneId, jumpedTravelFallback.activity, {
+                instant: true,
+                skipClothingStep: true
+            });
+            if (jumpedTravelFallback.destLoc.id === state.protagonistLocationId && state.settings.notifyOnMeetupArrival) {
+                arrivedNotifications.push({ cid: cid, destName: jumpedTravelFallback.destLoc.name });
+            }
+            dirty = true;
         }
     }
 
