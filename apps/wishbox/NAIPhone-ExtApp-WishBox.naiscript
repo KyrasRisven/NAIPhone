@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.18
+version: 1.0.19
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: WishBox (v1.0.18)
+// NAIPhone External App: WishBox (v1.0.19)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -4676,6 +4676,45 @@ async function generateAndRegisterBridgeImage(params: {
     }
 }
 
+async function purgeOldOutfitPhotos(
+    state: WishBoxState,
+    oldIds: Array<string | null | undefined>,
+    keepId: string
+): Promise<void> {
+    const toPurge = Array.from(new Set(
+        oldIds
+            .map(id => (typeof id === "string" ? id.trim() : ""))
+            .filter(id => !!id && id !== keepId)
+    ));
+    if (toPurge.length === 0) return;
+
+    const purgeSet = new Set(toPurge);
+    for (const id of toPurge) {
+        delete _bridgeCardMetaCache[id];
+    }
+    for (const s of state.shipments) {
+        if (s.unboxPhotoId && purgeSet.has(s.unboxPhotoId)) {
+            s.unboxPhotoId = null;
+        }
+    }
+    for (const w of Object.values(state.wardrobes)) {
+        if (w.lastTryOnPhotoId && purgeSet.has(w.lastTryOnPhotoId)) {
+            w.lastTryOnPhotoId = null;
+        }
+    }
+
+    try {
+        await callHostRpc("unregisterGalleryEntries", {
+            sourceApp: WISHBOX_APP_ID,
+            providerId: WISHBOX_PROVIDER_ID,
+            imageIds: toPurge,
+            deleteFromBridge: true
+        }, 12000);
+    } catch (e) {
+        api.v1.error(`[WishBox] purgeOldOutfitPhotos failed: ${formatErr(e)}`);
+    }
+}
+
 async function hydrateBridgeCardMetaIfMissing(imageIds: string[]): Promise<void> {
     const missing = imageIds.filter(id => id && !_bridgeCardMetaCache[id]);
     if (missing.length === 0) return;
@@ -5157,7 +5196,8 @@ async function unboxShipment(state: WishBoxState, shipmentId: string): Promise<{
             snap.v5Tags || item.v5Tags,
             tryOnPose
         );
-        const photoId = `wb-tryon-${shipment.id}`;
+        const prevPhotoIds = [w.lastTryOnPhotoId, shipment.unboxPhotoId];
+        const photoId = `wb-tryon-${shipment.id}-${Date.now().toString(36)}`;
         const card = await generateAndRegisterBridgeImage({
             msgId: photoId,
             prompt: photoPrompt,
@@ -5173,6 +5213,7 @@ async function unboxShipment(state: WishBoxState, shipmentId: string): Promise<{
             shipment.unboxPrompt = card.prompt;
             w.lastTryOnPhotoId = card.msgId;
             w.lastTryOnPrompt = card.prompt;
+            await purgeOldOutfitPhotos(state, prevPhotoIds, card.msgId);
         }
     }
 
@@ -8195,7 +8236,9 @@ async function handleUiEvent(data: any): Promise<void> {
                 snap.v5Tags || s.itemSnapshot.v5Tags,
                 "happy smile, mirror selfie, showing off outfit"
             );
-            const photoId = s.unboxPhotoId || `wb-tryon-${s.id}`;
+            const w = ensureWardrobe(state, s.characterId);
+            const prevPhotoIds = [w.lastTryOnPhotoId, s.unboxPhotoId];
+            const photoId = (silentRefresh && s.unboxPhotoId) ? s.unboxPhotoId : `wb-tryon-${s.id}-${Date.now().toString(36)}`;
             const card = await generateAndRegisterBridgeImage({
                 msgId: photoId,
                 prompt,
@@ -8209,9 +8252,9 @@ async function handleUiEvent(data: any): Promise<void> {
             if (card) {
                 s.unboxPhotoId = card.msgId;
                 s.unboxPrompt = customPrompt || prompt;
-                const w = ensureWardrobe(state, s.characterId);
                 w.lastTryOnPhotoId = card.msgId;
                 w.lastTryOnPrompt = customPrompt || prompt;
+                await purgeOldOutfitPhotos(state, prevPhotoIds, card.msgId);
                 await saveState(state);
                 if (!silentRefresh) {
                     _statusToast = "Try-on photo queued for Bridge rendering!";
@@ -8792,6 +8835,7 @@ async function handleUiEvent(data: any): Promise<void> {
                 effectiveTags,
                 "full body mirror photo, confident smile, stylish pose"
             );
+            const prevPhotoId = w.lastTryOnPhotoId;
             const photoId = (silentRefresh && w.lastTryOnPhotoId) ? w.lastTryOnPhotoId : `wb-closet-${cid}-${Date.now().toString(36)}`;
             const card = await generateAndRegisterBridgeImage({
                 msgId: photoId,
@@ -8806,6 +8850,7 @@ async function handleUiEvent(data: any): Promise<void> {
             if (card) {
                 w.lastTryOnPhotoId = card.msgId;
                 w.lastTryOnPrompt = customPrompt || prompt;
+                await purgeOldOutfitPhotos(state, [prevPhotoId], card.msgId);
                 await saveState(state);
                 if (!silentRefresh) {
                     _statusToast = "Closet try-on photo queued for Bridge rendering!";
