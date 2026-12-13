@@ -72,17 +72,18 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 * `<role>` — `all` (or `everyone`), `staff`, or `students`.
 * `enabled` — `true` / `false` (default `true`).
 * `name` — Uniform display name.
-* `mode` — `override` (full uniform replacing base clothes) or `patch` (apron/overwear layered over Dressr clothes).
+* `mode` — `override` (everything worn comes off, then the uniform goes on) or `patch` (only the uniform's slots change; underwear, socks and anything it does not list stay on).
 * `tier` — `everyday` | `dressy` | `cosplay` | `intimate`.
 * `v5_tags` — Attribute-bound V5 outfit tags (no hair/face/body tags).
 * `prose` — Natural-prose clothing phrase (e.g., `wearing a dark green barista apron over a white shirt`).
 * `suppress` — Optional comma-separated garment tags to suppress (auto-inferred in `override` mode if omitted).
+* `top`, `bottom`, `full_body`, `overwear`, `footwear`, `socks`, `accessory` — Optional, one garment per slot (aliases: `shirt`, `pants`, `skirt`, `dress`, `jacket`, `apron`, `shoes`). Dressr gets each as its own closet piece. With pieces and no `v5_tags`, the uniform's tags are the pieces joined.
 
 ### `[UNIFORM_OVERRIDE: <location_id> / <character>]`
 *(Omit `<location_id> /` immediately below a `[LOCATION]` to attach automatically.)*
 * `<character>` — Contact display name, first name, lorebook ID, or `protagonist`.
 * `mode` — `none` (exempt), `custom`, `staff`, `students`, `all`, or `default` (clears override).
-* When `mode: custom`, also accepts `name`, `layer_mode` (`override` | `patch`), `tier`, `v5_tags`, `prose`, and `suppress`.
+* When `mode: custom`, also accepts `name`, `layer_mode` (`override` | `patch`), `tier`, `v5_tags`, `prose`, `suppress`, and the per-slot piece lines above.
 
 ---
 

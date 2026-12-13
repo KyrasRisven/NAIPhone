@@ -86,6 +86,7 @@ Defines a named outfit saved to the character's **👔 Outfits** tab. Matching a
 | `category` | `cat` | Category | Outfit category (see Section 5). Defaults to `casual`. |
 | `description` | `desc` | String | Short description of the look. |
 | `equipped` | `active`, `default` | Bool | If `true`, Dressr automatically equips this outfit after parsing. |
+| `mode` | `wear_mode`, `layer_mode` | `override` \| `patch` | `override` (default) takes off everything worn first. `patch` changes only the slots this outfit lists, so underwear and other unlisted pieces stay on. |
 
 Inside an `[OUTFIT]` block, you can define its pieces either with **shorthand slot lines** (`top: Name | v5_tags | suppress | prose`) or with full **`[OUTFIT_ITEM: slot]`** sub-blocks.
 
@@ -103,7 +104,7 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 
 * **Slots:** `full_body`, `overwear`, `top`, `bottom`, `socks`, `footwear`, `accessory`, `intimate_top`, `intimate_bottom`, `lingerie`, `room_prop`
 * **Tiers:** `everyday`, `dressy`, `cosplay`, `intimate`
-* **Outfit Categories:** `casual`, `loungewear`, `office`, `formal`, `activewear`, `pool`, `sleepwear`, `seasonal`, `cosplay`, `intimate`
+* **Outfit Categories:** `casual`, `loungewear`, `office`, `formal`, `activewear`, `pool`, `sleepwear`, `seasonal`, `cosplay`, `uniform`, `intimate`
 
 ## 6. Mapr Auto-Match Tips
 

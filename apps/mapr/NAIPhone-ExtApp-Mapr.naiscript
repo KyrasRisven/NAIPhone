@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.19";
+const APP_VERSION = "1.0.20";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -478,7 +478,9 @@ const DEFAULT_SETTINGS = {
     storyContextSyncEnabled: true,
     notifyOnMeetupArrival: true,
     autoParseLoreMapData: true,
-    ignoreLoreMapData: false
+    ignoreLoreMapData: false,
+    // 1.0.20: hand uniforms to the closet app (Dressr) as saved outfits.
+    uniformsToWardrobe: true
 };
 
 let _hostScriptId = "";
@@ -555,6 +557,7 @@ let _modalOverrideV5 = "";
 let _modalOverrideProse = "";
 let _modalOverrideUniformMode = "override";
 let _modalOverrideSuppress = "";
+let _modalOverridePieces = {};
 let _loreEntriesCache = [];
 let _loreSearchQuery = "";
 let _loreShowDisabled = false;
@@ -637,14 +640,18 @@ function setScriptTimer(fn, ms) {
     return setTimeout(fn, ms);
 }
 
+// 1.0.20: api.v1.timers.setTimeout returns a Promise of the id, and clearTimeout
+// wants the number. Passing the promise threw (asynchronously, so the try/catch
+// missed it) and the timer still fired.
 function clearScriptTimer(id) {
-    try {
+    if (id == null) return;
+    Promise.resolve(id).then(function (n) {
+        if (typeof n !== "number") return;
         if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
-            api.v1.timers.clearTimeout(id);
-            return;
+            return api.v1.timers.clearTimeout(n);
         }
-    } catch (e) {}
-    try { clearTimeout(id); } catch (e) {}
+        clearTimeout(n);
+    }).catch(function () {});
 }
 
 function toast(msg, type) {
@@ -695,6 +702,16 @@ function slugify(raw, fallbackPrefix) {
         .replace(/^_+|_+$/g, "")
         .slice(0, 36);
     return s || ((fallbackPrefix || "item") + "_" + randInt(1000, 9999));
+}
+
+// 1.0.20: an id not already used in `table` (state.locations, state.districts).
+// The old "_" + randInt(10, 99) suffix could hit a used id and overwrite that place.
+function uniqueId(table, base) {
+    if (!table || !table[base]) return base;
+    for (let n = 2; n < 10000; n++) {
+        if (!table[base + "_" + n]) return base + "_" + n;
+    }
+    return base + "_" + Date.now();
 }
 
 function clampNum(v, min, max, fallback) {
@@ -1120,6 +1137,91 @@ function inferDefaultUniformSuppressTags(uniformMode, v5Tags, explicitSuppress) 
     }).join(", ");
 }
 
+// 1.0.20: a uniform can list its garments one per wardrobe slot ("pieces"), so
+// the closet app gets a shirt in "top" and pants in "bottom" instead of one blob.
+// Ids match Dressr's slot names. Intimate slots are left out on purpose: a
+// uniform does not change underwear.
+const UNIFORM_PIECE_SLOTS = [
+    { id: "top", label: "Top", emoji: "👕", hint: "e.g. black polo shirt" },
+    { id: "bottom", label: "Bottom", emoji: "👖", hint: "e.g. black slacks" },
+    { id: "full_body", label: "Full Body", emoji: "👗", hint: "e.g. navy scrubs, maid dress" },
+    { id: "overwear", label: "Overwear", emoji: "🦺", hint: "e.g. brown waist apron, lab coat" },
+    { id: "footwear", label: "Footwear", emoji: "👟", hint: "e.g. black non-slip shoes" },
+    { id: "socks", label: "Socks", emoji: "🧦", hint: "e.g. white crew socks" },
+    { id: "accessory", label: "Accessory", emoji: "📛", hint: "e.g. name tag, hairnet" }
+];
+const UNIFORM_PIECE_ALIASES = { shirt: "top", pants: "bottom", trousers: "bottom", skirt: "bottom", dress: "full_body", jacket: "overwear", apron: "overwear", shoes: "footwear" };
+
+function uniformPieceSlotId(raw) {
+    const k = String(raw || "").trim().toLowerCase();
+    if (UNIFORM_PIECE_SLOTS.some(function (p) { return p.id === k; })) return k;
+    return UNIFORM_PIECE_ALIASES[k] || "";
+}
+
+// { top: "black polo shirt", ... } with only known slots and non-empty tags.
+function normalizeUniformPieces(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object") return out;
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i++) {
+        const id = uniformPieceSlotId(keys[i]);
+        const v = String(raw[keys[i]] || "").trim();
+        if (id && v) out[id] = v;
+    }
+    return out;
+}
+
+// The pieces in slot order: [{ slot, tags }].
+function uniformPieceList(pieces) {
+    const out = [];
+    const p = pieces && typeof pieces === "object" ? pieces : {};
+    for (let i = 0; i < UNIFORM_PIECE_SLOTS.length; i++) {
+        const v = String(p[UNIFORM_PIECE_SLOTS[i].id] || "").trim();
+        if (v) out.push({ slot: UNIFORM_PIECE_SLOTS[i].id, tags: v });
+    }
+    return out;
+}
+
+// A uniform's tags: its own V5 tags, else its pieces joined.
+function uniformTagsOf(src) {
+    const own = String((src && src.v5Tags) || "").trim();
+    if (own) return own;
+    return uniformPieceList(src && src.pieces).map(function (p) { return p.tags; }).join(", ");
+}
+
+// Editor helpers: one text field per piece slot, "<prefix><slot>".
+function uniformPieceInputs(prefix) {
+    const out: any[] = [
+        uiText("Pieces by slot (optional) — each goes to its own Dressr slot", { fontSize: "0.7em", color: "#94a3b8", margin: "2px 0 2px" })
+    ];
+    for (let i = 0; i < UNIFORM_PIECE_SLOTS.length; i++) {
+        const ps = UNIFORM_PIECE_SLOTS[i];
+        out.push(uiRow([
+            uiText(ps.emoji + " " + ps.label, { fontSize: "0.68em", color: "#cbd5e1", margin: "0", width: "78px", flexShrink: "0" }),
+            { kind: "textInput", fieldKey: prefix + ps.id, placeholder: ps.hint, style: { flex: "1", margin: "0", fontSize: "0.72em" } }
+        ], { alignItems: "center", gap: "4px", width: "100%", margin: "0 0 3px" }));
+    }
+    return out;
+}
+
+function uniformPieceDrafts(prefix, pieces) {
+    const out = {};
+    const p = pieces && typeof pieces === "object" ? pieces : {};
+    for (let i = 0; i < UNIFORM_PIECE_SLOTS.length; i++) out[prefix + UNIFORM_PIECE_SLOTS[i].id] = String(p[UNIFORM_PIECE_SLOTS[i].id] || "");
+    return out;
+}
+
+// Reads the piece fields back; a field the modal did not send keeps its value.
+function readUniformPieceDrafts(drafts, prefix, pieces) {
+    const out = Object.assign({}, pieces || {});
+    if (!drafts || typeof drafts !== "object") return out;
+    for (let i = 0; i < UNIFORM_PIECE_SLOTS.length; i++) {
+        const k = prefix + UNIFORM_PIECE_SLOTS[i].id;
+        if (drafts[k] !== undefined) out[UNIFORM_PIECE_SLOTS[i].id] = String(drafts[k] || "").trim();
+    }
+    return normalizeUniformPieces(out);
+}
+
 function createEmptyUniformSlot() {
     return {
         enabled: false,
@@ -1128,7 +1230,8 @@ function createEmptyUniformSlot() {
         prose: "",
         tier: "everyday",
         uniformMode: "override",
-        suppressTags: ""
+        suppressTags: "",
+        pieces: {}
     };
 }
 
@@ -1141,7 +1244,8 @@ function normalizeUniformSlot(raw) {
         prose: String(raw.prose || "").trim(),
         tier: normalizeUniformTier(raw.tier),
         uniformMode: normalizeUniformMode(raw.uniformMode),
-        suppressTags: String(raw.suppressTags || "").trim()
+        suppressTags: String(raw.suppressTags || "").trim(),
+        pieces: normalizeUniformPieces(raw.pieces)
     };
 }
 
@@ -1166,7 +1270,8 @@ function normalizeUniformSlotsForLocation(rawLoc) {
             prose: String(rawLoc.uniformProse || "").trim(),
             tier: normalizeUniformTier(rawLoc.uniformTier),
             uniformMode: normalizeUniformMode(rawLoc.uniformMode),
-            suppressTags: String(rawLoc.uniformSuppressTags || "").trim()
+            suppressTags: String(rawLoc.uniformSuppressTags || "").trim(),
+            pieces: {}
         };
         const legacyScope = String(rawLoc.uniformAppliesTo || "all").trim().toLowerCase();
         if (legacyScope === "staff") {
@@ -1200,7 +1305,8 @@ function normalizeUniformOverridesMap(rawMap) {
             prose: String(ov.prose || "").trim(),
             tier: normalizeUniformTier(ov.tier),
             uniformMode: normalizeUniformMode(ov.uniformMode),
-            suppressTags: String(ov.suppressTags || "").trim()
+            suppressTags: String(ov.suppressTags || "").trim(),
+            pieces: normalizeUniformPieces(ov.pieces)
         };
     }
     return out;
@@ -1224,6 +1330,7 @@ function ensureLocationUniformStructures(loc) {
 function isUniformSlotConfigured(slot) {
     if (!slot || slot.enabled !== true) return false;
     return !!(
+        uniformPieceList(slot.pieces).length > 0 ||
         (typeof slot.v5Tags === "string" && slot.v5Tags.trim()) ||
         (typeof slot.prose === "string" && slot.prose.trim()) ||
         (typeof slot.name === "string" && slot.name.trim())
@@ -1323,17 +1430,7 @@ function resolveDefaultRoleUniformForCharacter(state, charId, loc) {
     if (sch && sch.workLocationId === loc.id) {
         const stSlot = loc.uniformSlots.staff;
         if (isUniformSlotConfigured(stSlot) && isUniformTierAllowed(state, stSlot.tier)) {
-            const nm = getSlotDisplayName(loc, "staff", stSlot);
-            return {
-                role: "staff",
-                roleLabel: "Staff",
-                name: nm,
-                v5Tags: stSlot.v5Tags,
-                prose: stSlot.prose || ("wearing " + nm),
-                tier: normalizeUniformTier(stSlot.tier),
-                uniformMode: normalizeUniformMode(stSlot.uniformMode),
-                suppressTags: String(stSlot.suppressTags || "").trim()
-            };
+            return buildResolvedUniform(stSlot, "staff", "Staff", getSlotDisplayName(loc, "staff", stSlot));
         }
     }
 
@@ -1341,37 +1438,32 @@ function resolveDefaultRoleUniformForCharacter(state, charId, loc) {
     if (sch && sch.schoolLocationId === loc.id) {
         const stuSlot = loc.uniformSlots.students;
         if (isUniformSlotConfigured(stuSlot) && isUniformTierAllowed(state, stuSlot.tier)) {
-            const nm = getSlotDisplayName(loc, "students", stuSlot);
-            return {
-                role: "students",
-                roleLabel: "Students",
-                name: nm,
-                v5Tags: stuSlot.v5Tags,
-                prose: stuSlot.prose || ("wearing " + nm),
-                tier: normalizeUniformTier(stuSlot.tier),
-                uniformMode: normalizeUniformMode(stuSlot.uniformMode),
-                suppressTags: String(stuSlot.suppressTags || "").trim()
-            };
+            return buildResolvedUniform(stuSlot, "students", "Students", getSlotDisplayName(loc, "students", stuSlot));
         }
     }
 
     // 3. Everyone fallback
     const allSlot = loc.uniformSlots.all;
     if (isUniformSlotConfigured(allSlot) && isUniformTierAllowed(state, allSlot.tier)) {
-        const nm = getSlotDisplayName(loc, "all", allSlot);
-        return {
-            role: "all",
-            roleLabel: "Everyone",
-            name: nm,
-            v5Tags: allSlot.v5Tags,
-            prose: allSlot.prose || ("wearing " + nm),
-            tier: normalizeUniformTier(allSlot.tier),
-            uniformMode: normalizeUniformMode(allSlot.uniformMode),
-            suppressTags: String(allSlot.suppressTags || "").trim()
-        };
+        return buildResolvedUniform(allSlot, "all", "Everyone", getSlotDisplayName(loc, "all", allSlot));
     }
 
     return null;
+}
+
+// 1.0.20: one shape for every resolved uniform (role, forced role, custom).
+function buildResolvedUniform(src, role, roleLabel, name) {
+    return {
+        role: role,
+        roleLabel: roleLabel,
+        name: name,
+        v5Tags: uniformTagsOf(src),
+        prose: src.prose || ("wearing " + name),
+        tier: normalizeUniformTier(src.tier),
+        uniformMode: normalizeUniformMode(src.uniformMode),
+        suppressTags: String(src.suppressTags || "").trim(),
+        pieces: uniformPieceList(src.pieces)
+    };
 }
 
 function resolveLocationUniformForCharacter(state, charId, loc) {
@@ -1384,33 +1476,16 @@ function resolveLocationUniformForCharacter(state, charId, loc) {
         if (ov.mode === "none") return null;
         if (ov.mode === "custom") {
             if (!isUniformTierAllowed(state, ov.tier)) return null;
-            if (!(ov.v5Tags || ov.prose || ov.name)) return null;
+            if (!(uniformTagsOf(ov) || ov.prose || ov.name)) return null;
             const nm = ov.name || (getContactDisplayName(charId) + " " + loc.name + " Uniform");
-            return {
-                role: "override",
-                roleLabel: "Override",
-                name: nm,
-                v5Tags: ov.v5Tags || ov.prose || nm,
-                prose: ov.prose || ("wearing " + nm),
-                tier: normalizeUniformTier(ov.tier),
-                uniformMode: normalizeUniformMode(ov.uniformMode),
-                suppressTags: String(ov.suppressTags || "").trim()
-            };
+            const res = buildResolvedUniform(ov, "override", "Override", nm);
+            res.v5Tags = res.v5Tags || ov.prose || nm;
+            return res;
         }
         if (ov.mode === "staff" || ov.mode === "students" || ov.mode === "all") {
             const forcedSlot = loc.uniformSlots[ov.mode];
             if (isUniformSlotConfigured(forcedSlot) && isUniformTierAllowed(state, forcedSlot.tier)) {
-                const nm = getSlotDisplayName(loc, ov.mode, forcedSlot);
-                return {
-                    role: ov.mode,
-                    roleLabel: getUniformRoleLabel(ov.mode) + " (Override)",
-                    name: nm,
-                    v5Tags: forcedSlot.v5Tags,
-                    prose: forcedSlot.prose || ("wearing " + nm),
-                    tier: normalizeUniformTier(forcedSlot.tier),
-                    uniformMode: normalizeUniformMode(forcedSlot.uniformMode),
-                    suppressTags: String(forcedSlot.suppressTags || "").trim()
-                };
+                return buildResolvedUniform(forcedSlot, ov.mode, getUniformRoleLabel(ov.mode) + " (Override)", getSlotDisplayName(loc, ov.mode, forcedSlot));
             }
             return null;
         }
@@ -1523,6 +1598,7 @@ function createDefaultPresenceRecord(charId, locId, subZoneId, activityText, pre
         activeUniformTier: p.activeUniformLocationId ? normalizeUniformTier(p.activeUniformTier) : "everyday",
         activeUniformMode: p.activeUniformLocationId ? normalizeUniformMode(p.activeUniformMode) : "override",
         activeUniformSuppressTags: p.activeUniformLocationId ? String(p.activeUniformSuppressTags || "") : "",
+        activeUniformHeldBy: p.activeUniformLocationId ? String(p.activeUniformHeldBy || "") : "",
         dayOverride: (p.dayOverride && typeof p.dayOverride === "object") ? Object.assign({}, p.dayOverride) : null,
         blockDecision: (p.blockDecision && typeof p.blockDecision === "object") ? Object.assign({}, p.blockDecision) : null,
         lastUpdatedTs: Date.now()
@@ -1885,7 +1961,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         tier: "everyday",
                         v5Tags: "",
                         prose: "",
-                        suppressTags: ""
+                        suppressTags: "",
+                        pieces: {}
                     };
                     if (!locRef && curLoc) {
                         curLoc.uniformSlots[roleNorm] = obj;
@@ -1912,7 +1989,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         tier: "everyday",
                         v5Tags: "",
                         prose: "",
-                        suppressTags: ""
+                        suppressTags: "",
+                        pieces: {}
                     };
                     if (!locRef && curLoc) {
                         curLoc.uniformOverrides.push(obj);
@@ -2084,6 +2162,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
                 else if (key === "prose" || key === "prose_summary") d.prose = val;
                 else if (key === "suppress" || key === "suppress_tags") d.suppressTags = val;
+                else if (uniformPieceSlotId(key)) d.pieces[uniformPieceSlotId(key)] = val;
             } else if (curSection.kind === "UNIFORM_OVERRIDE") {
                 if (key === "location" || key === "location_id") d.locationRef = val;
                 else if (key === "character" || key === "char" || key === "contact") d.charRef = val;
@@ -2094,6 +2173,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
                 else if (key === "prose" || key === "prose_summary") d.prose = val;
                 else if (key === "suppress" || key === "suppress_tags") d.suppressTags = val;
+                else if (uniformPieceSlotId(key)) d.pieces[uniformPieceSlotId(key)] = val;
             } else if (curSection.kind === "CHARACTER") {
                 if (key === "name" || key === "character" || key === "char" || key === "contact") {
                     d.name = val;
@@ -2654,7 +2734,8 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
             prose: String(srcSlot.prose || "").trim(),
             tier: normalizeUniformTier(srcSlot.tier),
             uniformMode: normalizeUniformMode(srcSlot.uniformMode),
-            suppressTags: String(srcSlot.suppressTags || "").trim()
+            suppressTags: String(srcSlot.suppressTags || "").trim(),
+            pieces: normalizeUniformPieces(srcSlot.pieces)
         };
     }
 
@@ -2675,7 +2756,8 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
                     prose: String(ov.prose || "").trim(),
                     tier: normalizeUniformTier(ov.tier),
                     uniformMode: normalizeUniformMode(ov.uniformMode),
-                    suppressTags: String(ov.suppressTags || "").trim()
+                    suppressTags: String(ov.suppressTags || "").trim(),
+                    pieces: normalizeUniformPieces(ov.pieces)
                 };
             }
         }
@@ -3213,6 +3295,7 @@ function serializeStateToMaprData(state) {
             if (slot.v5Tags) lines.push("v5_tags: " + slot.v5Tags);
             if (slot.prose) lines.push("prose: " + slot.prose);
             if (slot.suppressTags) lines.push("suppress: " + slot.suppressTags);
+            uniformPieceList(slot.pieces).forEach(function (p) { lines.push(p.slot + ": " + p.tags); });
         }
 
         const ovKeys = Object.keys(loc.uniformOverrides || {});
@@ -3233,6 +3316,7 @@ function serializeStateToMaprData(state) {
                 if (ov.v5Tags) lines.push("v5_tags: " + ov.v5Tags);
                 if (ov.prose) lines.push("prose: " + ov.prose);
                 if (ov.suppressTags) lines.push("suppress: " + ov.suppressTags);
+                uniformPieceList(ov.pieces).forEach(function (p) { lines.push(p.slot + ": " + p.tags); });
             }
         }
         lines.push("");
@@ -3744,6 +3828,7 @@ function normalizeState(raw) {
                 activeUniformTier: validUniLoc ? normalizeUniformTier(pr.activeUniformTier) : "everyday",
                 activeUniformMode: validUniLoc ? normalizeUniformMode(pr.activeUniformMode) : "override",
                 activeUniformSuppressTags: validUniLoc ? String(pr.activeUniformSuppressTags || "").trim() : "",
+                activeUniformHeldBy: validUniLoc ? String(pr.activeUniformHeldBy || "").trim() : "",
                 dayOverride: (pr.dayOverride && typeof pr.dayOverride === "object" && typeof pr.dayOverride.dayKey === "string")
                     ? {
                         dayKey: String(pr.dayOverride.dayKey),
@@ -3825,8 +3910,26 @@ function normalizeScheduleDayMap(rawMap, locations) {
     return out;
 }
 
-async function loadState() {
-    if (_stateCache) return _stateCache;
+// 1.0.20: callers that arrive while the first load is still reading storage share
+// its promise. Before, each built its own state object and the last save won.
+let _stateLoadPromise = null;
+
+function loadState() {
+    if (_stateCache) return Promise.resolve(_stateCache);
+    if (!_stateLoadPromise) {
+        _stateLoadPromise = _loadStateFromStorage().then(function (st) {
+            if (!_stateCache) _stateCache = st;
+            _stateLoadPromise = null;
+            return _stateCache;
+        }, function (e) {
+            _stateLoadPromise = null;
+            throw e;
+        });
+    }
+    return _stateLoadPromise;
+}
+
+async function _loadStateFromStorage() {
     let raw = null;
     try {
         raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
@@ -3841,8 +3944,7 @@ async function loadState() {
             raw = null;
         }
     }
-    _stateCache = normalizeState(raw);
-    return _stateCache;
+    return normalizeState(raw);
 }
 
 function saveState(state) {
@@ -4086,26 +4188,36 @@ function buildLocationSnapshotForCharacter(state, characterId) {
     };
 }
 
+// 1.0.20: ids that got a Hook D snapshot on the last push. Core keeps snapshots
+// (in tempStorage) until they are cleared, so an id with no snapshot now (deleted
+// place, Clear All, removed character) gets naiphone:location:clear, or apps keep
+// using the old place.
+let _hookDPushedIds = new Set();
+
 async function pushAllHookDLocationSnapshots(state) {
     if (!state || !_hostConnected) return;
-    const globalSnap = buildLocationSnapshotForCharacter(state, "*");
-    if (globalSnap) {
-        await sendToHost(Object.assign({ type: "naiphone:location:pushSnapshot" }, globalSnap), true);
-    }
-    if (_personaInfo && _personaInfo.personaId) {
-        const protagSnap = buildLocationSnapshotForCharacter(state, _personaInfo.personaId);
-        if (protagSnap) {
-            await sendToHost(Object.assign({ type: "naiphone:location:pushSnapshot" }, protagSnap), true);
-        }
-    }
+    const ids = ["*"];
+    if (_personaInfo && _personaInfo.personaId) ids.push(_personaInfo.personaId);
     const cids = Object.keys(state.presence || {});
-    for (let i = 0; i < cids.length; i++) {
-        const cid = cids[i];
-        const snap = buildLocationSnapshotForCharacter(state, cid);
+    for (let i = 0; i < cids.length; i++) if (ids.indexOf(cids[i]) === -1) ids.push(cids[i]);
+    const pushed = new Set();
+    for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const snap = buildLocationSnapshotForCharacter(state, id);
         if (snap) {
             await sendToHost(Object.assign({ type: "naiphone:location:pushSnapshot" }, snap), true);
+            pushed.add(id);
+        } else {
+            // Always clear: after a reload Mapr can't tell what Core still holds.
+            await sendToHost({ type: "naiphone:location:clear", characterId: id, providerId: APP_ID }, true);
         }
     }
+    _hookDPushedIds.forEach(function (id) {
+        if (!pushed.has(id) && ids.indexOf(String(id)) === -1) {
+            void sendToHost({ type: "naiphone:location:clear", characterId: id, providerId: APP_ID }, true);
+        }
+    });
+    _hookDPushedIds = pushed;
 }
 
 function resolveActiveProtagonistUniform(state) {
@@ -4168,6 +4280,8 @@ function buildUniformOutfitSnapshot(state, characterId, reason) {
     }
     const pr = state.presence && state.presence[characterId];
     if (!pr || !pr.activeUniformLocationId) return null;
+    // 1.0.20: the wardrobe app is dressing them in it; no Mapr layer on top.
+    if (pr.activeUniformHeldBy) return null;
     const v5 = pr.activeUniformV5Tags || pr.activeUniformProse || pr.activeUniformName;
     const prose = pr.activeUniformProse || ("wearing " + (pr.activeUniformName || "uniform"));
     if (!v5 && !prose) return null;
@@ -4187,6 +4301,62 @@ function buildUniformOutfitSnapshot(state, characterId, reason) {
         stickyAcrossApps: true,
         updatedAt: Date.now()
     };
+}
+
+// 1.0.20: a short hash of what the uniform is made of.
+function uniformRevision(mode, pieces) {
+    const text = mode + "|" + pieces.map(function (p) { return (p.slot || "") + "=" + p.v5Tags + "/" + (p.suppressTags || "") + "/" + p.tier; }).join(";");
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+}
+
+// 1.0.20: names the uniform for the wardrobe app, so it finds its saved outfit
+// again even if the uniform is renamed.
+function uniformSourceKey(locId, role) {
+    return "mapr:" + String(locId || "") + ":" + String(role || "all");
+}
+
+// 1.0.20: asks the closet app (through Core's wearOutfit RPC) to make the uniform
+// as a saved outfit if it has none, and to put the character in it. "override"
+// sends one full-body piece; "patch" sends one piece the closet app places by its
+// words (apron, vest...). Returns the provider id that took it, or "" (then Mapr
+// keeps its own layer).
+async function wearUniformInWardrobe(charId, loc, resolved, mode, v5, prose, suppress) {
+    const tier = normalizeUniformTier(resolved.tier);
+    // Per-slot pieces go one per Dressr slot (Dressr picks each slot's suppress
+    // tags). With none, the whole uniform is one piece: full body, or for a patch
+    // uniform the slot its words name (apron → overwear).
+    const pieces = (resolved.pieces && resolved.pieces.length > 0)
+        ? resolved.pieces.map(function (p) {
+            return { name: String(p.tags.split(",")[0] || p.tags).trim(), slot: p.slot, v5Tags: p.tags, proseSummary: p.tags, tier: tier };
+        })
+        : [{
+            name: resolved.name,
+            slot: mode === "override" ? "full_body" : "",
+            v5Tags: v5 || prose || resolved.name,
+            proseSummary: prose,
+            suppressTags: suppress,
+            tier: tier
+        }];
+    try {
+        const res: any = await rpcCall("wearOutfit", {
+            characterId: charId,
+            outfitName: resolved.name,
+            sourceKey: uniformSourceKey(loc.id, resolved.role),
+            category: "uniform",
+            mode: mode,
+            description: "Uniform at " + loc.name,
+            pieces: pieces,
+            // Changes when the uniform changes, so Dressr rebuilds its saved copy.
+            revision: uniformRevision(mode, pieces),
+            reason: "location_uniform"
+        }, 5000);
+        if (res && res.ok && !res.fallback && res.providerId) return String(res.providerId);
+    } catch (e) {
+        // No closet app, or it said no: Mapr's own layer covers it.
+    }
+    return "";
 }
 
 async function applyUniformForCharacter(state, charId, loc, logLocId, logReason, pushReason) {
@@ -4221,6 +4391,18 @@ async function applyUniformForCharacter(state, charId, loc, logLocId, logReason,
     pr.lastUpdatedTs = Date.now();
 
     if (_hostConnected) {
+        // 1.0.20: a closet app (Dressr) gets the uniform as a named outfit it makes
+        // once and swaps them into. Only when none takes it does Mapr push its own
+        // priority-75 layer, as before.
+        if (!(alreadySame && pr.activeUniformHeldBy)) {
+            const wasHeld = !!pr.activeUniformHeldBy;
+            pr.activeUniformHeldBy = state.settings.uniformsToWardrobe !== false
+                ? await wearUniformInWardrobe(charId, loc, resolved, nextMode, nextV5, nextProse, nextSuppress)
+                : "";
+            if (pr.activeUniformHeldBy && !wasHeld) {
+                await sendToHost({ type: "naiphone:outfit:clear", providerId: APP_ID, characterId: charId, reason: pushReason || "travel" }, true);
+            }
+        }
         const snap = buildUniformOutfitSnapshot(state, charId, pushReason || "travel");
         if (snap) {
             await sendToHost(Object.assign({ type: "naiphone:outfit:pushSnapshot" }, snap), true);
@@ -4237,6 +4419,21 @@ async function clearUniformForCharacter(state, charId, logLocId, logReason, push
     const pr = state.presence[charId];
     if (!pr || !pr.activeUniformLocationId) return false;
 
+    // 1.0.20: the wardrobe app dressed them; ask it to put their clothes back.
+    if (pr.activeUniformHeldBy && _hostConnected) {
+        try {
+            await rpcCall("releaseOutfit", {
+                characterId: charId,
+                outfitName: pr.activeUniformName,
+                sourceKey: uniformSourceKey(pr.activeUniformLocationId, pr.activeUniformRole),
+                targetProviderId: pr.activeUniformHeldBy,
+                reason: pushReason || "travel"
+            }, 5000);
+        } catch (e) {
+            logError("releaseOutfit failed", e);
+        }
+    }
+    pr.activeUniformHeldBy = "";
     pr.activeUniformLocationId = null;
     pr.activeUniformRole = "";
     pr.activeUniformName = "";
@@ -6134,7 +6331,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
                 break;
             }
         }
-        const lid = existing ? existing.id : (state.locations[slugify(locData.name, "loc")] ? (slugify(locData.name, "loc") + "_" + randInt(10, 99)) : slugify(locData.name, "loc"));
+        const lid = existing ? existing.id : uniqueId(state.locations, slugify(locData.name, "loc"));
 
         const subZones = [];
         if (Array.isArray(locData.subZones)) {
@@ -6346,10 +6543,7 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
         }
 
         const now = Date.now();
-        let lid = slugify(parsed.name, "place");
-        if (state.locations[lid]) {
-            lid = lid + "_" + randInt(10, 99);
-        }
+        const lid = uniqueId(state.locations, slugify(parsed.name, "place"));
         const subZones = [];
         if (Array.isArray(parsed.subZones)) {
             for (let i = 0; i < parsed.subZones.length; i++) {
@@ -6604,6 +6798,7 @@ async function generateLocationUniformTags(locationId, roleOrCharOpts, customNam
             : String(existingSlot.suppressTags || "").trim();
 
         if (isCharOverride) {
+            const prevOv = loc.uniformOverrides[opts.characterId];
             loc.uniformOverrides[opts.characterId] = {
                 mode: "custom",
                 name: genName,
@@ -6611,7 +6806,8 @@ async function generateLocationUniformTags(locationId, roleOrCharOpts, customNam
                 prose: genProse,
                 tier: tier,
                 uniformMode: genUniformMode,
-                suppressTags: genSuppress
+                suppressTags: genSuppress,
+                pieces: normalizeUniformPieces(prevOv && prevOv.pieces)
             };
         } else {
             loc.uniformSlots[roleId] = {
@@ -6621,7 +6817,8 @@ async function generateLocationUniformTags(locationId, roleOrCharOpts, customNam
                 prose: genProse,
                 tier: tier,
                 uniformMode: genUniformMode,
-                suppressTags: genSuppress
+                suppressTags: genSuppress,
+                pieces: normalizeUniformPieces(existingSlot.pieces)
             };
         }
         loc.updatedAt = Date.now();
@@ -7423,25 +7620,33 @@ async function syncAllCharacterSchedules(opts) {
     }
     const o = opts || {};
     const mode = o.mode === "missing_only" ? "missing_only" : "override_all";
-    const state = await loadState();
-    await refreshHostContactsAndClock(state);
-    const contacts = getPersonalContacts();
+    // 1.0.20: claim the busy flag before the host round-trips (up to 30 s), or
+    // another job could start in that gap and both would clear the flag.
+    _isBusy = true;
+    let state, contacts, targetContacts;
+    try {
+        state = await loadState();
+        await refreshHostContactsAndClock(state);
+        contacts = getPersonalContacts();
+        targetContacts = mode === "missing_only"
+            ? contacts.filter(function (c) { return !characterHasScheduleData(state, c.lorebookId); })
+            : contacts.slice();
+    } catch (e) {
+        _isBusy = false;
+        throw e;
+    }
     if (contacts.length === 0) {
+        _isBusy = false;
         toast("No contacts available to schedule.", "warning");
         return;
     }
-
-    const targetContacts = mode === "missing_only"
-        ? contacts.filter(function (c) { return !characterHasScheduleData(state, c.lorebookId); })
-        : contacts.slice();
-
     if (targetContacts.length === 0) {
+        _isBusy = false;
         toast("All contacts already have schedules.", "info");
         return;
     }
 
     const targetIdSet = new Set(targetContacts.map(function (c) { return c.lorebookId; }));
-    _isBusy = true;
     let mapDataCount = 0;
     let aiCount = 0;
     try {
@@ -10209,6 +10414,7 @@ function buildOptsScreen(state) {
             chk("Auto-parse <<<MAPR_DATA>>> from Lorebook on open (No AI)", "autoParseLoreMapData", s.autoParseLoreMapData),
             chk("Ignore <<<MAPR_DATA>>> (force traditional AI generations)", "ignoreLoreMapData", s.ignoreLoreMapData),
             chk("Sync spatial presence to NAIPhone Story Context", "storyContextSyncEnabled", s.storyContextSyncEnabled),
+            chk("Send uniforms to the wardrobe app (Dressr makes and swaps the outfit)", "uniformsToWardrobe", s.uniformsToWardrobe !== false),
             chk("Show toggleable V5 Image Prompt editor on cards", "showImagePromptEditor", s.showImagePromptEditor),
             chk("Auto-generate Location Postcard on first visit", "autoGeneratePostcards", s.autoGeneratePostcards),
             chk("Allow Private / Adult Venues" + (_adultContentEnabled ? "" : " (Requires NAIPhone Adult Mode)"), "allowPrivateVenues", s.allowPrivateVenues && _adultContentEnabled),
@@ -11689,6 +11895,7 @@ function flushActiveUniformSlotDraft(drafts) {
     if (drafts.uni_v5 !== undefined) slot.v5Tags = String(drafts.uni_v5 || "").trim();
     if (drafts.uni_prose !== undefined) slot.prose = String(drafts.uni_prose || "").trim();
     if (drafts.uni_suppress !== undefined) slot.suppressTags = String(drafts.uni_suppress || "").trim();
+    slot.pieces = readUniformPieceDrafts(drafts, "uni_pc_", slot.pieces);
 }
 
 async function openLocationUniformModal(locationId, reloadFromState, preferredRole) {
@@ -11772,7 +11979,8 @@ async function openLocationUniformModal(locationId, reloadFromState, preferredRo
             uni_name: activeSlot.name || "",
             uni_v5: activeSlot.v5Tags || "",
             uni_prose: activeSlot.prose || "",
-            uni_suppress: activeSlot.suppressTags || ""
+            uni_suppress: activeSlot.suppressTags || "",
+            ...uniformPieceDrafts("uni_pc_", activeSlot.pieces)
         },
         content: [
             uiRow([
@@ -11827,15 +12035,18 @@ async function openLocationUniformModal(locationId, reloadFromState, preferredRo
                     },
                     uiText("Layer Mode (How it interacts with Dressr wardrobe)", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
                     uiRow([
-                        uiButton("🧥 Full Uniform (Override)", "modal:uni_pick_mode", {
+                        uiButton("🧥 Replace All (Override)", "modal:uni_pick_mode", {
                             payload: { uniformMode: "override" },
                             style: pillStyle(normalizeUniformMode(activeSlot.uniformMode) === "override", "#818cf8")
                         }),
-                        uiButton("🎽 Overwear / Apron (Patch)", "modal:uni_pick_mode", {
+                        uiButton("🧩 Keep Other Clothes (Patch)", "modal:uni_pick_mode", {
                             payload: { uniformMode: "patch" },
                             style: pillStyle(normalizeUniformMode(activeSlot.uniformMode) === "patch", "#10b981")
                         })
-                    ], { gap: "4px", width: "100%", margin: "0 0 5px" }),
+                    ], { gap: "4px", width: "100%", margin: "0 0 2px" }),
+                    uiText(normalizeUniformMode(activeSlot.uniformMode) === "patch"
+                        ? "Only the uniform's slots change; underwear, socks and anything it does not list stay on."
+                        : "Everything worn comes off, then the uniform goes on.", { fontSize: "0.64em", color: "#94a3b8", margin: "0 0 5px" }),
                     uiText("Uniform Tier", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
                     uiRow(tierBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 5px" }),
                     uiRow([
@@ -11846,7 +12057,8 @@ async function openLocationUniformModal(locationId, reloadFromState, preferredRo
                             style: { padding: "2px 8px", height: "22px", margin: "0", fontSize: "0.68em", background: "rgba(14,165,233,0.22)", border: "1px solid #38bdf8", color: "#e0f2fe" }
                         })
                     ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0 3px" }),
-                    { kind: "multilineTextInput", fieldKey: "uni_v5", placeholder: "Attribute-bound V5 outfit tags (no hair/body/identity tags)...", style: { width: "100%", minHeight: "58px", fontFamily: "monospace", fontSize: "0.72em", margin: "0 0 5px" } },
+                    { kind: "multilineTextInput", fieldKey: "uni_v5", placeholder: "Attribute-bound V5 outfit tags (no hair/body/identity tags). Leave blank to use the pieces below.", style: { width: "100%", minHeight: "58px", fontFamily: "monospace", fontSize: "0.72em", margin: "0 0 5px" } },
+                    ...uniformPieceInputs("uni_pc_"),
                     uiText("Prose Summary (for story context)", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
                     { kind: "textInput", fieldKey: "uni_prose", placeholder: "e.g. wearing a crisp dark apron over a white shirt", style: { width: "100%", margin: "0 0 5px" } },
                     uiText("Suppress Tags (optional — auto-inferred for Full Uniform)", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
@@ -11882,6 +12094,7 @@ function loadOverrideDraftForChar(loc, cid) {
         _modalOverrideProse = existing.prose || "";
         _modalOverrideUniformMode = normalizeUniformMode(existing.uniformMode);
         _modalOverrideSuppress = existing.suppressTags || "";
+        _modalOverridePieces = normalizeUniformPieces(existing.pieces);
     } else {
         _modalOverrideMode = "default";
         _modalOverrideTier = "everyday";
@@ -11890,6 +12103,7 @@ function loadOverrideDraftForChar(loc, cid) {
         _modalOverrideProse = "";
         _modalOverrideUniformMode = "override";
         _modalOverrideSuppress = "";
+        _modalOverridePieces = {};
     }
 }
 
@@ -11982,11 +12196,11 @@ async function openUniformOverridesModal(locationId, reloadChar, preserveInputs)
                 { kind: "textInput", fieldKey: "ov_name", placeholder: "e.g. Coach Tracksuit / Head Nurse Scrubs", style: { width: "100%", margin: "0 0 5px" } },
                 uiText("Layer Mode", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
                 uiRow([
-                    uiButton("🧥 Full Uniform (Override)", "modal:ov_pick_uniform_mode", {
+                    uiButton("🧥 Replace All (Override)", "modal:ov_pick_uniform_mode", {
                         payload: { uniformMode: "override" },
                         style: pillStyle(_modalOverrideUniformMode === "override", "#818cf8")
                     }),
-                    uiButton("🎽 Overwear / Apron (Patch)", "modal:ov_pick_uniform_mode", {
+                    uiButton("🧩 Keep Other Clothes (Patch)", "modal:ov_pick_uniform_mode", {
                         payload: { uniformMode: "patch" },
                         style: pillStyle(_modalOverrideUniformMode === "patch", "#10b981")
                     })
@@ -12001,7 +12215,8 @@ async function openUniformOverridesModal(locationId, reloadChar, preserveInputs)
                         style: { padding: "2px 8px", height: "22px", margin: "0", fontSize: "0.68em", background: "rgba(14,165,233,0.22)", border: "1px solid #38bdf8", color: "#e0f2fe" }
                     })
                 ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0 3px" }),
-                { kind: "multilineTextInput", fieldKey: "ov_v5", placeholder: "Attribute-bound V5 outfit tags...", style: { width: "100%", minHeight: "54px", fontFamily: "monospace", fontSize: "0.72em", margin: "0 0 5px" } },
+                { kind: "multilineTextInput", fieldKey: "ov_v5", placeholder: "Attribute-bound V5 outfit tags... Leave blank to use the pieces below.", style: { width: "100%", minHeight: "54px", fontFamily: "monospace", fontSize: "0.72em", margin: "0 0 5px" } },
+                ...uniformPieceInputs("ov_pc_"),
                 uiText("Prose Summary", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
                 { kind: "textInput", fieldKey: "ov_prose", placeholder: "e.g. wearing a navy coaching tracksuit", style: { width: "100%", margin: "0 0 6px" } }
             );
@@ -12052,7 +12267,8 @@ async function openUniformOverridesModal(locationId, reloadChar, preserveInputs)
         initialDrafts: preserveInputs ? undefined : {
             ov_name: _modalOverrideName,
             ov_v5: _modalOverrideV5,
-            ov_prose: _modalOverrideProse
+            ov_prose: _modalOverrideProse,
+            ...uniformPieceDrafts("ov_pc_", _modalOverridePieces)
         },
         content: content
     }, false);
@@ -13199,9 +13415,7 @@ async function handleUiEvent(data) {
         }
 
         let lid = existing ? existing.id : slugify(name, "place");
-        if (!existing && state.locations[lid]) {
-            lid = lid + "_" + randInt(10, 99);
-        }
+        if (!existing) lid = uniqueId(state.locations, lid);
         const saveCat = CATEGORY_MAP[_modalLocationCategory] ? _modalLocationCategory : "dining";
         const saveOffMap = saveCat === "off_map";
         const saveDistId = _modalLocationDistrictId && state.districts[_modalLocationDistrictId]
@@ -13549,7 +13763,7 @@ async function handleUiEvent(data) {
             toast("Updated district " + name + ".", "success");
         } else {
             did = slugify(name, "dist");
-            if (state.districts[did]) did = did + "_" + randInt(10, 99);
+            did = uniqueId(state.districts, did);
             state.districts[did] = {
                 id: did,
                 name: name,
@@ -14056,6 +14270,7 @@ async function handleUiEvent(data) {
         if (_modalOverrideMode === "custom") {
             if (drafts.ov_name !== undefined) _modalOverrideName = String(drafts.ov_name || "").trim();
             if (drafts.ov_v5 !== undefined) _modalOverrideV5 = String(drafts.ov_v5 || "").trim();
+        _modalOverridePieces = readUniformPieceDrafts(drafts, "ov_pc_", _modalOverridePieces);
             if (drafts.ov_prose !== undefined) _modalOverrideProse = String(drafts.ov_prose || "").trim();
         }
         _modalOverrideMode = normalizeOverrideMode(payload.mode);
@@ -14066,6 +14281,7 @@ async function handleUiEvent(data) {
     if (actionId === "modal:ov_pick_uniform_mode") {
         if (drafts.ov_name !== undefined) _modalOverrideName = String(drafts.ov_name || "").trim();
         if (drafts.ov_v5 !== undefined) _modalOverrideV5 = String(drafts.ov_v5 || "").trim();
+        _modalOverridePieces = readUniformPieceDrafts(drafts, "ov_pc_", _modalOverridePieces);
         if (drafts.ov_prose !== undefined) _modalOverrideProse = String(drafts.ov_prose || "").trim();
         _modalOverrideUniformMode = normalizeUniformMode(payload.uniformMode);
         await openUniformOverridesModal(_modalOverrideLocId, false, false);
@@ -14075,6 +14291,7 @@ async function handleUiEvent(data) {
     if (actionId === "modal:ov_pick_tier") {
         if (drafts.ov_name !== undefined) _modalOverrideName = String(drafts.ov_name || "").trim();
         if (drafts.ov_v5 !== undefined) _modalOverrideV5 = String(drafts.ov_v5 || "").trim();
+        _modalOverridePieces = readUniformPieceDrafts(drafts, "ov_pc_", _modalOverridePieces);
         if (drafts.ov_prose !== undefined) _modalOverrideProse = String(drafts.ov_prose || "").trim();
         _modalOverrideTier = normalizeUniformTier(payload.tier);
         await openUniformOverridesModal(_modalOverrideLocId, false, false);
@@ -14110,7 +14327,8 @@ async function handleUiEvent(data) {
                 prose: pr,
                 tier: normalizeUniformTier(_modalOverrideTier),
                 uniformMode: normalizeUniformMode(_modalOverrideUniformMode),
-                suppressTags: String(_modalOverrideSuppress || "").trim()
+                suppressTags: String(_modalOverrideSuppress || "").trim(),
+                pieces: readUniformPieceDrafts(drafts, "ov_pc_", _modalOverridePieces)
             };
             toast("Saved custom uniform override for " + getContactDisplayName(_modalOverrideCharId) + ".", "success");
         } else {

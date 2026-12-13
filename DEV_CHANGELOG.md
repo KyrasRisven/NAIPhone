@@ -20,6 +20,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - A location provider moving a character resets that character's story layer. A `"*"` location resets everyone's.
 - Fixed: an outfit layer's `suppressTags` now apply even when it has no `v5Tags`.
 
+- Outfit providers can register with `handlesItems: true`. Untargeted `removeItem` / `addItem` / `discardItem` go only to the highest-priority provider that set it, and only those providers' outfits count as "the wardrobe owns this outfit". Before, Mapr (priority 75, uniforms only) took every story clothing command and Dressr never got them. Dressr sets the flag.
+
+- New outfit commands `naiphone:outfit:wearOutfit` / `releaseOutfit` (and `wearOutfit` / `releaseOutfit` RPCs), relayed to the highest-priority `handlesItems` provider with a 2.5 s timeout and no Core fallback. Acks carry `outfitId`, `outfitName`, `created`, `restored`.
+
 ### Phone day
 - `phoneDayKey` turns over at 4 am and follows the phone's clock:
   - when date tracking is on, the tracked date;
@@ -50,10 +54,20 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
   - items in unopened shipments become owned items in their owner's wardrobe;
   - settings keep only known keys.
 - `[WISHLIST_ITEM]` / `[WISHLIST]` / `[WISH]` lorebook blocks are skipped and no longer exported.
+- Handles `wearOutfit` / `releaseOutfit`: finds the saved outfit by `sourceKey`, else by name, makes it from the pieces if missing (new `uniform` category, `sourceKey` and `wearMode` on saved outfits), swaps the character into it and keeps what they wore in `wardrobe.uniform`. Release restores that only if the uniform is still worn. Location auto-match is skipped while a uniform is worn.
+- Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
 
 ### Mapr 1.0.20
 - Text mentions of WishBox now say Dressr.
+- Uniforms go to the closet app through `wearOutfit` (setting `uniformsToWardrobe`, on by default). The presence record keeps `activeUniformHeldBy`. While a closet app holds the uniform, Mapr pushes no layer of its own. Leaving calls `releaseOutfit`.
+- Uniforms and custom overrides can list `pieces` per Dressr slot (top, bottom, full_body, overwear, footwear, socks, accessory), in both editors and in `[UNIFORM]` / `[UNIFORM_OVERRIDE]` lines (`top: black polo shirt`). Each goes to Dressr as its own piece, with a `revision` hash. With pieces and no V5 tags, the uniform's tags are the pieces joined. One `buildResolvedUniform` replaces four copies of the resolved shape.
+- Sends `naiphone:location:clear` for every character (and `"*"`) with no snapshot when it pushes Hook D, and for ids it pushed before that are gone. Deleted places and Clear All no longer leave stale location tags in Core.
+- `loadState` shares the in-flight load, so startup callers no longer build separate state objects (the last save used to win).
+- Schedule sync claims the busy flag before its host round-trips, so no second job can start in that gap.
+- New place and district ids use `uniqueId`, which checks the id is free. The old random `_10`–`_99` suffix could overwrite an existing place.
+- `APP_VERSION` matches the header (it was still 1.0.19).
+- `clearScriptTimer` waits for the id: `api.v1.timers.setTimeout` returns a Promise, so clearing it threw "timerId must be a number" and the timer still fired.
 
 ## 9.1.4
 - Merged LazinessInPerson's pull request #6. Line endings were converted from CRLF to LF, and the helper moved from `src/` to `apps/helper/`. A cast was added in the helper router so `tools/check.mjs` passes.
