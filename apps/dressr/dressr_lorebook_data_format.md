@@ -179,3 +179,149 @@ prose: thick fuzzy crew socks
 
 <<<END_DRESSR_DATA>>>
 ```
+
+## 8. Profile Dress Rules (`## dressr:`)
+
+Dressr 1.1.7 reads hard clothing rules from a character's **own lorebook entry** (the entry that the contact links to). Write each rule on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the rules do not change the story.
+
+```text
+## dressr:no_bra dressr:never_skirts
+## dressr:never_color=pink,yellow dressr:never_leather
+## dressr:pool.never_bikinis dressr:office.always_skirts
+```
+
+* One line can hold several rules. Separate them with spaces.
+* `dress:` works the same as `dressr:`.
+* Words are not case-sensitive. A singular noun works too: `never_skirt` is `never_skirts`. For garments, `no_` is the same as `never_`: `no_skirts` is `never_skirts`.
+* A value list uses commas, and `_` stands for a space: `never_color=hot_pink,lime_green`.
+
+### What a rule does
+
+Dressr follows the rules each time it generates pieces: ✨ Generate Outfit, Base from Lore, and the per-slot ✨ Gen. Pieces made earlier do not change.
+
+1. Dressr sends every rule to the model as a hard rule.
+2. Dressr checks the pieces that come back. A piece that breaks a known rule is taken out, and Dressr asks the model once more for that slot.
+3. If the new piece still breaks a rule, Dressr uses a plain piece that keeps every rule.
+
+Word checks look at each piece's name and tags. A piece with an unclear name can pass a check. So the model prompt does most of the work, and the code check catches the rest.
+
+### Rules for one category
+
+Put a category and a dot before a rule to limit it to ✨ Generate Outfit in that category:
+
+```text
+## dressr:pool.never_bikinis dressr:office.always_skirts dressr:casual.no_bra
+```
+
+* Categories: `casual`, `loungewear`, `office`, `formal`, `activewear`, `pool`, `sleepwear`, `seasonal`, `cosplay`, `uniform`, `intimate`.
+* Short names also work: `swim` (pool), `work` (office), `sleep` (sleepwear), `lounge` and `home` (loungewear), `gym` (activewear), `school` (uniform).
+* A rule with no category applies everywhere. Base from Lore and the per-slot ✨ Gen use only the rules with no category.
+
+### Underwear rules
+
+| Rule | Effect |
+| --- | --- |
+| `no_bra` (also `braless`) | Never a bra. `intimate_top` stays empty. A bikini top for swimming is allowed. |
+| `no_panties` (also `commando`) | Never underwear bottoms. `intimate_bottom` stays empty. A bikini bottom is allowed. |
+| `no_underwear` | Both of the above. |
+| `always_bra`, `always_panties`, `always_underwear` | The piece is always made, even when the model wants to leave it out. A one-piece swimsuit or bodysuit still needs no underwear. |
+| `never_thongs` | No thongs or G-strings. |
+| `never_lingerie` | No teddies, garters, corsets, bustiers or babydolls. |
+
+### Garment rules
+
+| Rule | Effect |
+| --- | --- |
+| `never_skirts`, `never_dresses`, `never_pants`, `never_jeans`, `never_shorts`, `never_hats`, `never_hoodies` | No piece of that kind. |
+| `never_crop_tops` | No crop tops or cropped pieces. |
+| `never_sleeveless` | No sleeveless tops, tank tops, camisoles, tube tops or halters. |
+| `never_short_skirts` | No mini skirts or short dresses. |
+| `never_ties` | No neckties or bow ties. A hair tie is fine. |
+| `never_bikinis` (also `always_one_piece`) | No bikinis or tankinis. A Pool outfit gets a one-piece swimsuit. "Bikini panties" as underwear are fine. |
+| `never_socks` | The `socks` slot stays empty. |
+| `never_stockings` | No stockings, tights, pantyhose, thigh-highs or fishnets. |
+| `always_skirts` | The bottom is a skirt, or the outfit is a dress. |
+| `always_pants` | The bottom is pants, jeans or leggings. |
+| `always_dresses` | The outfit is one `full_body` dress. |
+
+### Shoe rules
+
+| Rule | Effect |
+| --- | --- |
+| `never_heels`, `never_boots`, `never_sandals` | No shoes of that kind. `never_sandals` also covers flip-flops and slides. |
+| `always_heels`, `always_flats`, `always_boots` | Any shoes are of that kind. `always_flats` means any shoes but heels. |
+| `always_sneakers` | Any shoes are sneakers. This rule also applies to Activewear outfits. |
+| `barefoot_at_home` | Loungewear and Sleepwear outfits have no shoes, slippers or socks. |
+
+### Material rules
+
+| Rule | Effect |
+| --- | --- |
+| `never_leather` (also `vegan`) | No leather, suede or nubuck. Faux or vegan leather is fine. |
+| `never_fur` | No real fur or shearling. Faux fur is fine. |
+| `never_wool` | No wool, cashmere, merino, mohair, angora or tweed. |
+| `never_silk`, `never_latex` | No piece of that material. |
+
+### Color and pattern rules
+
+| Rule | Effect |
+| --- | --- |
+| `never_color=pink,yellow` | No piece names these colors. |
+| `only_colors=black,grey,purple` | Every color word on a piece must be on the list. `grey` also allows charcoal. A piece with no color word passes the code check, so the model gets this rule as well. |
+| `never_prints` | Solid colors only: no florals, plaids, stripes, polka dots, camo or other patterns. |
+| `never_logos` | No logos, graphic tees or band tees. |
+
+### Modesty rules
+
+| Rule | Effect |
+| --- | --- |
+| `modest` | No low necklines, cleavage, mini skirts, short shorts, or sheer, cropped, backless or cut-out pieces. |
+| `always_long_sleeves` | The top or dress has long sleeves, or a long-sleeved layer goes in `overwear`. |
+| `always_hijab`, `always_headscarf` | The `accessory` slot holds a hijab or a headscarf. |
+
+* `modest` does not apply to Pool, Sleepwear and Intimate outfits.
+* `always_long_sleeves` does not apply to Pool, Sleepwear, Intimate and Activewear outfits.
+* `always_hijab` and `always_headscarf` apply to every outfit but Sleepwear and Intimate. A Pool outfit can use a `pool.` rule to change this.
+
+### Sleep rules
+
+These rules apply only to Sleepwear outfits, and only when adult content is on. With adult content off, Sleepwear outfits stay normal.
+
+| Rule | Effect |
+| --- | --- |
+| `sleeps_nude` (also `sleeps_naked`) | Dressr makes no pieces. It saves one empty Sleepwear outfit, "Sleeps Nude", and wearing it takes everything off. |
+| `sleeps_underwear` | The Sleepwear outfit is underwear only: a bra and underwear bottoms. |
+| `sleeps_bottoms` (also `sleeps_topless`, `sleeps_in_panties`) | The Sleepwear outfit is one underwear bottom and nothing else. |
+| `sleeps_in=oversized_tee` | The model gets this as a hard rule for Sleepwear outfits. No code check. |
+
+* When a character has more than one sleep rule, `sleeps_nude` wins, then `sleeps_bottoms`.
+* The underwear rules still apply. For example, `sleeps_underwear` with `no_bra` gives underwear bottoms only, and `sleeps_bottoms` with `no_panties` means nude.
+* Mapr can put the "Sleeps Nude" outfit on at a bedroom, the same as any other Sleepwear outfit.
+
+### Exemptions in short
+
+The `always_` garment and shoe rules do not apply to Pool, Sleepwear, Intimate and Activewear outfits. The `never_` rules, the material rules and the color rules apply to every outfit.
+
+### Style rules (passed to the model only)
+
+| Rule | Effect |
+| --- | --- |
+| `style=dark_academia` | The model dresses the character in this style. |
+| `presents=masculine` | The model dresses the character in a masculine (or `feminine`, `androgynous`) way. |
+| `colors=black,navy` | The model prefers these colors. |
+
+Any other `dressr:` word also goes to the model as a hard rule in plain words, with `_` read as a space. Dressr does not check these in code.
+
+### Signature items belong in appearance tags
+
+Do not use a rule for an item that a character always has, such as glasses, a choker, a scarf or a hair clip. Put the item in the character's appearance tags instead. Reasons:
+
+* The `accessory` slot holds one piece. A rule that fills it with the signature item leaves no room for the outfit's own accessory.
+* Appearance tags reach every image, even when the character wears an outfit made before the rule.
+* Appearance tags stay when an outfit changes, so the item never comes off by mistake.
+
+`always_hijab` and `always_headscarf` are the exception, because they change how the rest of the outfit looks and Dressr checks them in code. A character who keeps a head covering on in every scene can also have it in the appearance tags.
+
+### Other apps
+
+The `## app:rule` form is open to other apps. An app reads only the lines that use its own prefix, so `## mapr:...` lines do not affect Dressr.

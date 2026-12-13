@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.6
+version: 1.1.7
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
@@ -466,7 +466,7 @@ const DEFAULT_PROMPTS: Record<DressrPromptKey, { label: string; description: str
             "- `suppressTags`: comma-separated generic conflicting clothing tags for that slot.",
             "- `proseSummary`: short natural English phrase for that piece.",
             "Return ONLY a valid JSON object with no markdown fences and no commentary:",
-            '{"name":"creative short outfit title","description":"1-2 sentences describing the look and vibe","items":[{"name":"string","description":"1 short sentence","slot":"full_body|overwear|top|bottom|socks|footwear|accessory|intimate_top|intimate_bottom","v5Tags":"self-contained attribute-bound V5 garment phrase(s)","suppressTags":"comma-separated tags","proseSummary":"short natural phrase"}]}'
+            '{"name":"creative short outfit title","description":"1-2 sentences describing the look and vibe","noUnderwear":[],"items":[{"name":"string","description":"1 short sentence","slot":"full_body|overwear|top|bottom|socks|footwear|accessory|intimate_top|intimate_bottom","v5Tags":"self-contained attribute-bound V5 garment phrase(s)","suppressTags":"comma-separated tags","proseSummary":"short natural phrase"}]}'
         ].join("\n")
     },
     outfit_retag: {
@@ -1377,6 +1377,471 @@ function isWearingExactBaseOutfit(state: DressrState, characterId: string): bool
 const ONE_PIECE_NO_UNDERWEAR_RE = /\b(?:one[\s-]?piece\s+swimsuit|swimsuit|sukumizu|monokini|sling\s+swimsuit|competition\s+swimsuit|wetsuit|leotard|unitard|bodysuit|catsuit|bunny\s+suit)\b/i;
 const MENS_SWIMWEAR_RE = /\b(?:swim(?:ming)?\s+trunks?|board\s+shorts?|swim\s+shorts?|speedo|jammers)\b/i;
 
+// ── Profile dress rules (1.1.7) ──────────────────────────────────────────────
+// A lorebook line that starts with "##" is a NovelAI comment, so the story AI
+// never reads it. Dressr reads "dressr:" (or "dress:") words on those lines as
+// hard rules for that character, for example:
+//   ## dressr:no_bra dressr:never_skirts dressr:never_color=pink,yellow
+//   ## dressr:pool.never_bikinis dressr:office.always_skirts
+// A "category." prefix limits a rule to Generate Outfit in that category.
+// Known rules change the generated pieces in code (a forbidden piece is taken
+// out and made again). Any other rule goes to the model as a hard rule in plain
+// words. Rules apply when Dressr generates pieces, not to pieces made earlier.
+// Other apps can use the same "## app:rule" form with their own prefix.
+interface DressRules {
+    keys: Set<string>;
+    values: Record<string, string[]>;
+    scoped?: Partial<Record<OutfitCategory, DressRules>>;
+}
+
+const DRESS_RULE_RE = /(?:^|[\s,;])(?:dressr|dress):([a-zA-Z_]+(?:\.[a-zA-Z_]+)?)(?:=([^\s#]+))?/gi;
+const DRESS_RULE_ALIASES: Record<string, string> = {
+    braless: "no_bra", never_bra: "no_bra", never_bras: "no_bra", no_bras: "no_bra",
+    never_panties: "no_panties", no_panty: "no_panties", commando: "no_panties", going_commando: "no_panties",
+    never_underwear: "no_underwear",
+    always_bras: "always_bra", always_panty: "always_panties",
+    no_color: "never_color", no_colors: "never_color", never_colors: "never_color", never_colour: "never_color",
+    only_color: "only_colors", only_colour: "only_colors", only_colours: "only_colors",
+    always_one_piece: "never_bikinis", always_one_pieces: "never_bikinis",
+    always_flat: "always_flats", always_boot: "always_boots", always_sneaker: "always_sneakers",
+    always_head_scarf: "always_headscarf", always_headscarves: "always_headscarf", always_hijabs: "always_hijab",
+    always_long_sleeve: "always_long_sleeves", barefoot_home: "barefoot_at_home", barefoot_indoors: "barefoot_at_home",
+    vegan: "never_leather"
+};
+// Garment and material words that "never_" rules can name, by their canonical noun.
+const DRESS_NOUNS: Record<string, string> = {
+    skirt: "skirts", skirts: "skirts", dress: "dresses", dresses: "dresses",
+    pant: "pants", pants: "pants", trousers: "pants", jean: "jeans", jeans: "jeans",
+    short: "shorts", shorts: "shorts", heel: "heels", heels: "heels",
+    sock: "socks", socks: "socks", hat: "hats", hats: "hats",
+    crop_top: "crop_tops", crop_tops: "crop_tops", sleeveless: "sleeveless",
+    hoodie: "hoodies", hoodies: "hoodies", tie: "ties", ties: "ties", necktie: "ties", neckties: "ties",
+    thong: "thongs", thongs: "thongs", lingerie: "lingerie",
+    stocking: "stockings", stockings: "stockings", tights: "stockings",
+    bikini: "bikinis", bikinis: "bikinis", sandal: "sandals", sandals: "sandals", boot: "boots", boots: "boots",
+    leather: "leather", fur: "fur", wool: "wool", silk: "silk", latex: "latex",
+    logo: "logos", logos: "logos", print: "prints", prints: "prints", pattern: "prints", patterns: "prints",
+    short_skirt: "short_skirts", short_skirts: "short_skirts"
+};
+const DRESS_NOUN_RE: Record<string, RegExp> = {
+    skirts: /\b(?:skirts?|miniskirts?|microskirts?|skorts?)\b/i,
+    dresses: /\b(?:dress(?:es)?|gowns?|sundress(?:es)?)\b/i,
+    pants: /\b(?:pants|trousers|slacks|jeans|chinos|joggers|sweatpants|cargos|khakis)\b/i,
+    jeans: /\bjeans\b/i,
+    shorts: /\b(?:shorts|hot\s*pants)\b/i,
+    heels: /\b(?:high\s+heels?|heels|stilettos?|pumps|wedges)\b/i,
+    hats: /\b(?:hats?|caps?|beanies?|berets?)\b/i,
+    socks: /[\s\S]/,
+    crop_tops: /\bcrop(?:ped)?\b/i,
+    sleeveless: /\b(?:sleeveless|tank\s*tops?|tanks?|camis?|camisoles?|tube\s*tops?|strapless|halter(?:neck)?|spaghetti\s+straps?)\b/i,
+    hoodies: /\bhood(?:ie|y|ed)s?\b/i,
+    ties: /\b(?:neckties?|neck\s+ties?|bow\s*ties?|cravats?)\b|\bties?\b(?![- ]?(?:dye|dyed|front|waist|up|back))/i,
+    thongs: /\b(?:thongs?|g[- ]?strings?)\b/i,
+    lingerie: /\b(?:lingerie|teddy|babydoll|garters?|garter\s+belt|corsets?|bustiers?|negligees?|chemises?)\b/i,
+    stockings: /\b(?:stockings?|thigh[- ]?highs?|pantyhose|tights|fishnets?|nylons)\b/i,
+    bikinis: /\b(?:bikinis?|tankinis?)\b(?!\s*(?:briefs?|panties|cut|underwear))/i,
+    sandals: /\b(?:sandals?|flip[- ]?flops?|slides)\b/i,
+    boots: /\b(?:boots?|booties)\b/i,
+    leather: /\b(?:leather|suede|nubuck)\b/i,
+    fur: /\b(?:furs?|mink|sable|shearling)\b/i,
+    wool: /\b(?:wool|woolen|woollen|merino|cashmere|alpaca|mohair|angora|tweed|lambswool)\b/i,
+    silk: /\b(?:silk|silken)\b/i,
+    latex: /\blatex\b/i,
+    logos: /\b(?:logos?|graphic|band\s+tees?|band\s+t-shirts?|branded)\b/i,
+    prints: /\b(?:print(?:ed)?|patterned|floral|plaid|tartan|striped|stripes|polka|leopard|camo|camouflage|paisley|checkered|gingham|houndstooth|argyle|tie[- ]dyed?)\b/i,
+    short_skirts: /\b(?:mini|micro|miniskirts?|microskirts?)\b|\bshort\s+(?:skirts?|dress(?:es)?)\b/i
+};
+const DRESS_ALL_WEAR: DressrSlot[] = ["full_body", "overwear", "top", "bottom", "socks", "footwear", "accessory", "intimate_top", "intimate_bottom", "lingerie"];
+const DRESS_NOUN_SLOTS: Record<string, DressrSlot[]> = {
+    skirts: ["bottom", "full_body"], dresses: ["full_body"], pants: ["bottom", "full_body"],
+    jeans: ["bottom"], shorts: ["bottom"], heels: ["footwear"], hats: ["accessory"], socks: ["socks"],
+    crop_tops: ["top", "overwear"], sleeveless: ["top", "full_body"], hoodies: ["top", "overwear"], ties: ["accessory"],
+    thongs: ["intimate_bottom", "bottom", "lingerie"], lingerie: ["lingerie", "intimate_top", "intimate_bottom", "full_body"],
+    stockings: ["socks"], bikinis: ["intimate_top", "intimate_bottom", "top", "bottom", "full_body"],
+    sandals: ["footwear"], boots: ["footwear"],
+    leather: DRESS_ALL_WEAR, fur: DRESS_ALL_WEAR, wool: DRESS_ALL_WEAR, silk: DRESS_ALL_WEAR, latex: DRESS_ALL_WEAR,
+    logos: ["top", "overwear", "full_body", "bottom", "accessory"], prints: ["top", "overwear", "full_body", "bottom"],
+    short_skirts: ["bottom", "full_body"]
+};
+// The rule text that the model gets for each "never_" noun.
+const DRESS_NOUN_TEXT: Record<string, string> = {
+    skirts: "skirts", dresses: "dresses or gowns", pants: "pants, trousers or jeans", jeans: "jeans",
+    shorts: "shorts", heels: "heels", socks: "socks, stockings or tights", hats: "hats or caps",
+    crop_tops: "crop tops or cropped pieces", sleeveless: "sleeveless tops, tank tops or camisoles", hoodies: "hoodies",
+    ties: "neckties or bow ties", thongs: "thongs or G-strings", lingerie: "lingerie (teddies, garters, corsets, babydolls)",
+    stockings: "stockings, tights or thigh-highs", bikinis: "bikinis (a one-piece swimsuit or swim trunks instead)",
+    sandals: "sandals or flip-flops", boots: "boots", leather: "real leather or suede (faux leather is fine)",
+    fur: "real fur (faux fur is fine)", wool: "wool, cashmere or other animal hair", silk: "silk", latex: "latex",
+    logos: "logos, brand names or graphic prints", prints: "prints or patterns (solid colors only)",
+    short_skirts: "short skirts or short dresses (nothing above the knee)"
+};
+// "always_" garment, shoe and modesty rules do not apply to these outfits.
+const DRESS_ALWAYS_EXEMPT: OutfitCategory[] = ["pool", "sleepwear", "intimate", "activewear"];
+const DRESS_MODEST_EXEMPT: OutfitCategory[] = ["pool", "sleepwear", "intimate"];
+const SWIM_PIECE_RE = /\b(?:bikini|swim(?:suit|wear)?|tankini)\b/i;
+// "dress shirt", "dress shoes" and the like are not dresses. A hair tie is not a tie.
+const DRESS_NOT_A_DRESS_RE = /\bdress\s+(?:shirts?|pants|trousers|slacks|shoes|boots|socks|code)\b/gi;
+const DRESS_HAIR_TIE_RE = /\bhair\s+ties?\b/gi;
+// "faux leather", "vegan fur" and the like do not break a material rule.
+const DRESS_FAUX_RE = /\b(?:faux|vegan|imitation|synthetic|fake)[- ](?:leather|suede|fur|silk)\b|\bpleather\b/gi;
+const DRESS_MODEST_RE = /\b(?:mini|micro|miniskirts?|microskirts?|low[- ]cut|plunging|deep[- ]v|cleavage|sheer|see[- ]through|crop(?:ped)?|backless|open[- ]back|cut[- ]?outs?|strapless|tube\s*tops?|bodycon|hot\s*pants|booty\s+shorts|daisy\s+dukes|bralette)\b/i;
+const DRESS_SHORT_SLEEVE_RE = /\b(?:short[- ]sleeved?|sleeveless|tank|tanks|cami|camis|camisoles?|tube\s*tops?|strapless|halter|t-?shirts?|tees?|polos?|cap[- ]sleeved?)\b/i;
+const DRESS_HEADSCARF_RE = /\b(?:hijabs?|headscarf|headscarves|head\s*scarf|head\s*wraps?|tichel|khimar|niqab|turban|dupatta)\b/i;
+const DRESS_SHOE_RULES: Record<string, (w: string) => boolean> = {
+    always_heels: (w) => DRESS_NOUN_RE.heels.test(w),
+    always_flats: (w) => !DRESS_NOUN_RE.heels.test(w),
+    always_boots: (w) => DRESS_NOUN_RE.boots.test(w),
+    always_sneakers: (w) => /\b(?:sneakers?|trainers?|running\s+shoes?|tennis\s+shoes?|high[- ]?tops?|canvas\s+shoes?|skate\s+shoes?)\b/i.test(w)
+};
+const DRESS_COLOR_WORDS = [
+    "black", "white", "grey", "gray", "red", "blue", "navy", "green", "yellow", "orange", "pink", "purple", "violet",
+    "lavender", "brown", "beige", "tan", "cream", "ivory", "khaki", "olive", "teal", "turquoise", "maroon", "burgundy",
+    "gold", "golden", "silver", "charcoal", "coral", "mint", "lilac", "magenta", "cyan", "indigo", "peach", "rose",
+    "mustard", "crimson", "scarlet", "emerald", "sage", "rust", "plum", "fuchsia", "nude", "camel", "denim"
+];
+const DRESS_CATEGORY_ALIASES: Record<string, OutfitCategory> = {
+    swim: "pool", swimwear: "pool", beach: "pool", work: "office", sleep: "sleepwear", bed: "sleepwear",
+    lounge: "loungewear", home: "loungewear", gym: "activewear", athletic: "activewear", workout: "activewear",
+    sport: "activewear", party: "formal", school: "uniform"
+};
+
+function canonDressRule(raw: string): string {
+    const k = raw.toLowerCase();
+    if (DRESS_RULE_ALIASES[k]) return DRESS_RULE_ALIASES[k];
+    const m = /^(no|never|always)_(.+)$/.exec(k);
+    if (m && DRESS_NOUNS[m[2]]) return (m[1] === "always" ? "always_" : "never_") + DRESS_NOUNS[m[2]];
+    return k;
+}
+
+function newDressRules(): DressRules {
+    return { keys: new Set(), values: {} };
+}
+
+function parseDressRules(text: string): DressRules {
+    const rules = newDressRules();
+    for (const line of String(text || "").split("\n")) {
+        if (!/^\s*##/.test(line)) continue;
+        DRESS_RULE_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = DRESS_RULE_RE.exec(line)) !== null) {
+            let target = rules;
+            let name = m[1];
+            const dot = name.indexOf(".");
+            if (dot > 0) {
+                const catRaw = name.slice(0, dot).toLowerCase();
+                const cat = DRESS_CATEGORY_ALIASES[catRaw] || (OUTFIT_CATEGORY_META[catRaw as OutfitCategory] ? catRaw as OutfitCategory : null);
+                if (!cat) continue;
+                if (!rules.scoped) rules.scoped = {};
+                target = rules.scoped[cat] || (rules.scoped[cat] = newDressRules());
+                name = name.slice(dot + 1);
+            }
+            const k = canonDressRule(name);
+            target.keys.add(k);
+            if (m[2]) {
+                const vals = m[2].split(",").map(s => s.trim().toLowerCase().replace(/_/g, " ")).filter(Boolean);
+                target.values[k] = (target.values[k] || []).concat(vals);
+            }
+        }
+    }
+    return rules;
+}
+
+// The rules for one outfit category: the plain rules plus that category's own.
+function dressRulesFor(rules: DressRules | undefined, category: OutfitCategory | ""): DressRules {
+    if (!rules) return newDressRules();
+    const extra = category && rules.scoped ? rules.scoped[category] : undefined;
+    if (!extra) return rules;
+    const out: DressRules = { keys: new Set([...rules.keys, ...extra.keys]), values: { ...rules.values } };
+    for (const k of Object.keys(extra.values)) out.values[k] = (out.values[k] || []).concat(extra.values[k]);
+    return out;
+}
+
+const _dressRulesCache: Record<string, { at: number; rules: DressRules }> = {};
+
+function rememberDressRules(characterId: string, text: string): DressRules {
+    const rules = parseDressRules(text);
+    _dressRulesCache[characterId] = { at: nowMs(), rules };
+    return rules;
+}
+
+async function getDressRules(characterId: string): Promise<DressRules> {
+    const hit = _dressRulesCache[characterId];
+    if (hit && nowMs() - hit.at < 60000) return hit.rules;
+    try {
+        const res = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 12000);
+        const entries = Array.isArray(res?.entries) ? res.entries : [];
+        const match = entries.find((e: any) => String(e?.id || "") === characterId);
+        return rememberDressRules(characterId, String(match?.text || ""));
+    } catch {
+        return hit ? hit.rules : newDressRules();
+    }
+}
+
+function dressRulesForbidSlot(rules: DressRules | undefined, slot: DressrSlot): boolean {
+    if (!rules) return false;
+    const k = rules.keys;
+    if (slot === "intimate_top") return k.has("no_bra") || k.has("no_underwear");
+    if (slot === "intimate_bottom") return k.has("no_panties") || k.has("no_underwear");
+    if (slot === "socks") return k.has("never_socks");
+    return false;
+}
+
+function dressRulesRequireSlot(rules: DressRules | undefined, slot: DressrSlot): boolean {
+    if (!rules) return false;
+    const k = rules.keys;
+    if (slot === "intimate_top") return k.has("always_bra") || k.has("always_underwear");
+    if (slot === "intimate_bottom") return k.has("always_panties") || k.has("always_underwear");
+    return false;
+}
+
+// 1.1.7: what a character wears to bed, from the sleep rules. Only Sleepwear
+// outfits use it, and only with adult content on. "nude" wins over the others.
+const DRESS_SLEEP_ALIASES: Record<string, string> = {
+    sleeps_naked: "sleeps_nude", sleeps_in_nothing: "sleeps_nude",
+    sleeps_in_underwear: "sleeps_underwear",
+    sleeps_bottom: "sleeps_bottoms", sleeps_in_panties: "sleeps_bottoms", sleeps_panties: "sleeps_bottoms",
+    sleeps_in_briefs: "sleeps_bottoms", sleeps_topless: "sleeps_bottoms"
+};
+
+function isDressSleepKey(k: string): boolean {
+    return k === "sleeps_nude" || k === "sleeps_underwear" || k === "sleeps_bottoms" || !!DRESS_SLEEP_ALIASES[k];
+}
+
+function dressSleepRule(rules: DressRules | undefined): "" | "nude" | "underwear" | "bottoms" {
+    if (!rules) return "";
+    const k = new Set(Array.from(rules.keys).map(x => DRESS_SLEEP_ALIASES[x] || x));
+    if (k.has("sleeps_nude")) return "nude";
+    if (k.has("sleeps_bottoms")) return "bottoms";
+    if (k.has("sleeps_underwear")) return "underwear";
+    return "";
+}
+
+function dressRulesPrompt(rules: DressRules | undefined, charName: string): string {
+    // 1.1.7: the Sleepwear generator states the sleep rules itself, and only
+    // when adult content is on.
+    const keys = rules ? Array.from(rules.keys).filter(k => !isDressSleepKey(k)) : [];
+    if (!rules || keys.length === 0) return "";
+    const lines: string[] = [];
+    for (const k of keys) {
+        const vals = rules.values[k] || [];
+        const list = vals.join(", ");
+        const never = /^never_(.+)$/.exec(k);
+        const always = /^always_(.+)$/.exec(k);
+        if (k === "no_bra") lines.push("never wears a bra: leave `intimate_top` empty (a bikini top for swimming is fine)");
+        else if (k === "no_panties") lines.push("never wears panties or other underwear bottoms: leave `intimate_bottom` empty (a bikini bottom for swimming is fine)");
+        else if (k === "no_underwear") lines.push("never wears underwear: leave `intimate_top` and `intimate_bottom` empty (swimwear is fine)");
+        else if (k === "always_bra") lines.push("always wears a bra in `intimate_top`");
+        else if (k === "always_panties") lines.push("always wears underwear in `intimate_bottom`");
+        else if (k === "always_underwear") lines.push("always wears a bra and underwear");
+        else if (k === "never_color") lines.push(`never wears these colors on any piece: ${list}`);
+        else if (k === "only_colors") lines.push(`wears ONLY these colors, on every piece: ${list}. Name the color of each piece`);
+        else if (k === "colors") lines.push(`prefers these colors: ${list}`);
+        else if (k === "always_skirts") lines.push("always wears a skirt or a dress, never pants or shorts (except swim, sleep, intimate and athletic outfits)");
+        else if (k === "always_pants") lines.push("always wears pants, never skirts, dresses or shorts (except swim, sleep, intimate and athletic outfits)");
+        else if (k === "always_dresses") lines.push("always wears a dress as one `full_body` piece (except swim, sleep, intimate and athletic outfits)");
+        else if (k === "always_heels") lines.push("always wears heels when wearing shoes (except swim, sleep, intimate and athletic outfits)");
+        else if (k === "always_flats") lines.push("always wears flat shoes, never heels");
+        else if (k === "always_boots") lines.push("always wears boots when wearing shoes (except swim, sleep, intimate and athletic outfits)");
+        else if (k === "always_sneakers") lines.push("always wears sneakers when wearing shoes (except swim, sleep and intimate outfits)");
+        else if (k === "barefoot_at_home") lines.push("is barefoot at home: Loungewear and Sleepwear outfits have no shoes, slippers or socks");
+        else if (k === "modest") lines.push("dresses modestly: no low necklines, cleavage, short skirts, short shorts, or sheer, cropped, backless or cut-out pieces (except swim, sleep and intimate outfits)");
+        else if (k === "always_long_sleeves") lines.push("always covers the arms: a long-sleeved top or dress, or a long-sleeved layer in `overwear` (except swim, sleep, intimate and athletic outfits)");
+        else if (k === "always_hijab") lines.push("always wears a hijab in `accessory` (except sleep and intimate outfits)");
+        else if (k === "always_headscarf") lines.push("always wears a headscarf in `accessory` (except sleep and intimate outfits)");
+        else if (k === "style") lines.push(`dresses in this style: ${list}`);
+        else if (k === "presents") lines.push(`dresses in a ${list} way`);
+        else if (k === "sleeps_in") lines.push(`sleeps in: ${list} (for Sleepwear outfits)`);
+        else if (never && DRESS_NOUN_TEXT[never[1]]) lines.push(`never wears ${DRESS_NOUN_TEXT[never[1]]}`);
+        else if (always && DRESS_NOUN_TEXT[always[1]]) lines.push(`always wears ${DRESS_NOUN_TEXT[always[1]]}`);
+        else lines.push(k.replace(/_/g, " ") + (vals.length ? `: ${list}` : ""));
+    }
+    return `\nHARD RULES from ${charName}'s profile. Follow every one of them in every piece. An outfit that breaks one is wrong:\n` +
+        lines.map(l => `- ${charName} ${l}.`).join("\n");
+}
+
+function _dressPieceWords(raw: any): string {
+    return `${String(raw?.name || "")}, ${String(raw?.v5Tags || raw?.tags || "")}`
+        .replace(DRESS_NOT_A_DRESS_RE, " ")
+        .replace(DRESS_HAIR_TIE_RE, " ");
+}
+
+function _dressColorBreak(words: string, allowed: string[]): boolean {
+    const w = words.toLowerCase();
+    for (const c of DRESS_COLOR_WORDS) {
+        if (!new RegExp("\\b" + c + "\\b").test(w)) continue;
+        const ok = allowed.some(a => a === c || a.indexOf(c) !== -1 || c.indexOf(a) !== -1 ||
+            ((a === "grey" || a === "gray") && (c === "grey" || c === "gray" || c === "charcoal")));
+        if (!ok) return true;
+    }
+    return false;
+}
+
+// The rule a single piece breaks, or "". Outfit-wide "always_" rules are in
+// dressRuleOutfitBreaks, because they depend on the other pieces.
+function dressRulePieceBreak(rules: DressRules | undefined, slot: DressrSlot, raw: any, category: OutfitCategory | "" = ""): string {
+    if (!rules || rules.keys.size === 0 || !raw) return "";
+    const words = _dressPieceWords(raw);
+    const swimPiece = isIntimateSlot(slot) && SWIM_PIECE_RE.test(words);
+    if ((slot === "intimate_top" || slot === "intimate_bottom") && dressRulesForbidSlot(rules, slot) && !SWIM_PIECE_RE.test(words)) {
+        return slot === "intimate_top" ? "no_bra" : "no_panties";
+    }
+    if (slot === "socks" && rules.keys.has("never_socks")) return "never_socks";
+    const unFaux = words.replace(DRESS_FAUX_RE, " ");
+    for (const k of rules.keys) {
+        const m = /^never_(.+)$/.exec(k);
+        if (!m || !DRESS_NOUN_RE[m[1]] || m[1] === "socks") continue;
+        if (DRESS_NOUN_SLOTS[m[1]].includes(slot) && DRESS_NOUN_RE[m[1]].test(unFaux)) return k;
+    }
+    if (rules.keys.has("modest") && !(category && DRESS_MODEST_EXEMPT.includes(category)) &&
+        (slot === "top" || slot === "bottom" || slot === "full_body" || slot === "overwear") && DRESS_MODEST_RE.test(words)) {
+        return "modest";
+    }
+    if (!swimPiece) {
+        for (const c of rules.values.never_color || []) {
+            const safe = c.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+            if (safe && new RegExp("\\b" + safe + "\\b", "i").test(words)) return "never_color";
+        }
+        const only = rules.values.only_colors || [];
+        if (only.length && _dressColorBreak(words, only)) return "only_colors";
+    }
+    return "";
+}
+
+// Outfit-wide "always_" rules: the slots to take out, and the slots to make again.
+function dressRuleOutfitBreaks(rules: DressRules | undefined, bySlot: Map<DressrSlot, any>, category: OutfitCategory | ""): { remove: DressrSlot[]; refill: DressrSlot[]; broken: string[] } {
+    const out = { remove: [] as DressrSlot[], refill: [] as DressrSlot[], broken: [] as string[] };
+    if (!rules || rules.keys.size === 0) return out;
+    const k = rules.keys;
+    const W = (r: any) => _dressPieceWords(r);
+    // 1.1.7: a head covering applies to every outfit but sleep and intimate ones.
+    const wantsScarf = k.has("always_hijab") || k.has("always_headscarf");
+    if (wantsScarf && category !== "sleepwear" && category !== "intimate") {
+        const acc = bySlot.get("accessory");
+        if (!acc || !DRESS_HEADSCARF_RE.test(W(acc))) {
+            out.remove.push("accessory"); out.refill.push("accessory");
+            out.broken.push(k.has("always_hijab") ? "always_hijab" : "always_headscarf");
+        }
+    }
+    if (category && DRESS_ALWAYS_EXEMPT.includes(category)) {
+        // Sneakers still make sense for athletic outfits.
+        const feet = bySlot.get("footwear");
+        if (category === "activewear" && k.has("always_sneakers") && feet && !DRESS_SHOE_RULES.always_sneakers(W(feet))) {
+            out.remove.push("footwear"); out.refill.push("footwear"); out.broken.push("always_sneakers");
+        }
+        return out;
+    }
+    const bottom = bySlot.get("bottom");
+    const full = bySlot.get("full_body");
+    const isSkirt = (r: any) => DRESS_NOUN_RE.skirts.test(W(r));
+    const isDress = (r: any) => DRESS_NOUN_RE.dresses.test(W(r));
+    const isPants = (r: any) => DRESS_NOUN_RE.pants.test(W(r)) || /\bleggings\b/i.test(W(r));
+    if (k.has("always_dresses")) {
+        if (!full || !isDress(full)) {
+            out.remove.push("top", "bottom", "full_body");
+            out.refill.push("full_body");
+            out.broken.push("always_dresses");
+        }
+    } else if (k.has("always_skirts")) {
+        if (bottom && !isSkirt(bottom)) { out.remove.push("bottom"); out.refill.push("bottom"); out.broken.push("always_skirts"); }
+        else if (!bottom && full && !isSkirt(full) && !isDress(full)) { out.remove.push("full_body"); out.refill.push("top", "bottom"); out.broken.push("always_skirts"); }
+    } else if (k.has("always_pants")) {
+        if (bottom && !isPants(bottom)) { out.remove.push("bottom"); out.refill.push("bottom"); out.broken.push("always_pants"); }
+        else if (!bottom && full && (isDress(full) || isSkirt(full))) { out.remove.push("full_body"); out.refill.push("top", "bottom"); out.broken.push("always_pants"); }
+    }
+    const feet = bySlot.get("footwear");
+    for (const rule of Object.keys(DRESS_SHOE_RULES)) {
+        if (k.has(rule) && feet && !DRESS_SHOE_RULES[rule](W(feet))) {
+            out.remove.push("footwear"); out.refill.push("footwear"); out.broken.push(rule);
+            break;
+        }
+    }
+    // 1.1.7: long sleeves. A long-sleeved layer in overwear covers a short-sleeved top.
+    if (k.has("always_long_sleeves") && !bySlot.get("overwear")) {
+        const top = bySlot.get("top");
+        if (top && DRESS_SHORT_SLEEVE_RE.test(W(top))) { out.remove.push("top"); out.refill.push("top"); out.broken.push("always_long_sleeves"); }
+        else if (!top && full && DRESS_SHORT_SLEEVE_RE.test(W(full))) { out.refill.push("overwear"); out.broken.push("always_long_sleeves"); }
+    }
+    return out;
+}
+
+// Plain pieces for a slot that the model cannot fill within the rules.
+const DRESS_RULE_FALLBACKS: Partial<Record<DressrSlot, { name: string; v5Tags: string }[]>> = {
+    top: [
+        { name: "White cotton t-shirt", v5Tags: "white t-shirt" }, { name: "Grey knit sweater", v5Tags: "grey sweater" },
+        { name: "Black long-sleeved top", v5Tags: "black long sleeves top" }, { name: "White button-up blouse", v5Tags: "white blouse, long sleeves" }
+    ],
+    bottom: [
+        { name: "Dark blue jeans", v5Tags: "dark blue jeans" }, { name: "Black A-line skirt", v5Tags: "black a-line skirt" },
+        { name: "Black leggings", v5Tags: "black leggings" }, { name: "Khaki shorts", v5Tags: "khaki shorts" },
+        { name: "Grey cotton trousers", v5Tags: "grey trousers" }, { name: "Navy pleated skirt", v5Tags: "navy pleated skirt" },
+        { name: "Black long skirt", v5Tags: "black long skirt" }
+    ],
+    full_body: [
+        { name: "Simple black dress", v5Tags: "black dress" }, { name: "Navy knee-length dress", v5Tags: "navy dress" },
+        { name: "Black long-sleeved maxi dress", v5Tags: "black maxi dress, long sleeves" }
+    ],
+    overwear: [{ name: "Grey cardigan", v5Tags: "grey cardigan" }, { name: "Black cotton jacket", v5Tags: "black jacket" }],
+    footwear: [
+        { name: "White sneakers", v5Tags: "white sneakers" }, { name: "Black ankle boots", v5Tags: "black ankle boots" },
+        { name: "Black ballet flats", v5Tags: "black ballet flats" }, { name: "Black heels", v5Tags: "black high heels" },
+        { name: "Nude heels", v5Tags: "beige high heels" }
+    ],
+    accessory: [{ name: "Black hijab", v5Tags: "black hijab" }, { name: "Navy headscarf", v5Tags: "navy headscarf" }]
+};
+const DRESS_POOL_FALLBACKS = [
+    { name: "Black one-piece swimsuit", v5Tags: "black one-piece swimsuit" },
+    { name: "Navy one-piece swimsuit", v5Tags: "navy one-piece swimsuit" }
+];
+
+// Takes out every piece that breaks a rule. Returns the slots to make again
+// and the rules that were broken. Taken-out underwear and socks are not made
+// again here; the underwear check later adds what an outfit still needs.
+function enforceDressRules(rules: DressRules | undefined, bySlot: Map<DressrSlot, any>, category: OutfitCategory | ""): { refill: DressrSlot[]; broken: string[] } {
+    const refill = new Set<DressrSlot>();
+    const broken: string[] = [];
+    if (!rules || rules.keys.size === 0) return { refill: [], broken };
+    for (const [sl, raw] of Array.from(bySlot.entries())) {
+        const b = dressRulePieceBreak(rules, sl, raw, category);
+        if (!b) continue;
+        bySlot.delete(sl);
+        broken.push(b);
+        if (b === "never_bikinis") refill.add("full_body");
+        else if (sl === "full_body") { refill.add("top"); refill.add("bottom"); }
+        else if (sl === "top" || sl === "bottom" || sl === "footwear" || sl === "overwear" || sl === "accessory") refill.add(sl);
+    }
+    const o = dressRuleOutfitBreaks(rules, bySlot, category);
+    for (const sl of o.remove) bySlot.delete(sl);
+    for (const sl of o.refill) refill.add(sl);
+    broken.push(...o.broken);
+    if (refill.has("full_body")) { refill.delete("top"); refill.delete("bottom"); }
+    for (const sl of Array.from(refill)) if (bySlot.has(sl)) refill.delete(sl);
+    return { refill: Array.from(refill), broken };
+}
+
+// Fills each slot in `slots` that is still empty with the first plain piece
+// that keeps every rule. With "only_colors", a piece is also tried in the
+// first allowed color.
+function fillDressRuleFallbacks(rules: DressRules | undefined, bySlot: Map<DressrSlot, any>, slots: DressrSlot[], category: OutfitCategory | ""): void {
+    const only = rules?.values.only_colors || [];
+    const colorRe = new RegExp("\\b(?:" + DRESS_COLOR_WORDS.join("|") + ")\\b", "gi");
+    for (const sl of slots) {
+        if (bySlot.has(sl)) continue;
+        if ((sl === "top" || sl === "bottom") && bySlot.has("full_body")) continue;
+        const base = category === "pool" && sl === "full_body" ? DRESS_POOL_FALLBACKS : (DRESS_RULE_FALLBACKS[sl] || []);
+        const cands = base.slice();
+        if (only.length) {
+            for (const c of base) cands.push({ name: c.name.replace(colorRe, only[0]), v5Tags: c.v5Tags.replace(colorRe, only[0]) });
+        }
+        for (const cand of cands) {
+            const raw = { ...cand, slot: sl, proseSummary: cand.name.toLowerCase() };
+            if (dressRulePieceBreak(rules, sl, raw, category)) continue;
+            bySlot.set(sl, raw);
+            if (dressRuleOutfitBreaks(rules, bySlot, category).remove.includes(sl)) { bySlot.delete(sl); continue; }
+            break;
+        }
+    }
+}
+
 const UPPER_EXPOSING_TAG_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent|mesh|fishnet|lace|gauze|wet|open\s+(?:shirt|blouse|jacket|coat|cardigan|hoodie|vest|robe|front|chest|clothes|top|dress)|unbuttoned|partially\s+unbuttoned|unzipped|untied|cleavage|deep\s+v|v[\s-]?neck|low[\s-]?cut|plunging|boob\s+window|chest\s+cutout|cleavage\s+cutout|cutout|keyhole|sideboob|underboob|backless|open\s+back|bare\s+back|off[\s-]?shoulder|one[\s-]?shoulder|strapless|halter|halterneck|tube\s+top|bandeau|crop\s+top|cropped|camisole|tank\s+top|spaghetti\s+strap|thin\s+straps?|front[\s-]?tie|lace[\s-]?up|bra\s+visible|visible\s+bra|bra\s+strap|strap\s+slip|shirt\s+lift|dress\s+lift|clothes\s+pull|pulled\s+(?:down|aside|up)|lifted|slipping\s+off|nipples?|tight|skintight|form[\s-]?fitting|clingy|thin\s+fabric)\b/i;
 
 const LOWER_EXPOSING_TAG_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent|mesh|fishnet|lace|gauze|wet|microskirt|miniskirt|mini\s+skirt|short\s+skirt|very\s+short|micro\s+dress|mini\s+dress|short\s+dress|micro\s+shorts?|short\s+shorts?|hot\s*pants|dolphin\s+shorts?|booty\s+shorts?|daisy\s+dukes|pelvic\s+curtain|loincloth|high[\s-]?cut|high[\s-]?leg|highleg|leotard|side\s+slit|high\s+slit|thigh\s+slit|slit|hip\s+vent|pelvic\s+cutout|hip\s+cutout|ass\s+cutout|cutout|open\s+(?:side|front|fly|skirt|robe|coat|jacket|cardigan)|unbuttoned|unzipped|low[\s-]?rise|low[\s-]?waist|lowleg|sagging|skirt\s+lift|dress\s+lift|lifted|flipped|wind\s+lift|pantyshot|panty\s+peek|visible\s+panties|visible\s+underwear|panty\s+lines?|whale\s+tail|crotchless|side[\s-]?tie|lace[\s-]?up|ripped|torn|tight|skintight)\b/i;
@@ -1874,16 +2339,18 @@ async function validateCharacterOutfitSlots(state: DressrState, characterId: str
     if (!coreHasFullBody && !coreHasBottom && !missingSlots.includes("bottom")) {
         missingSlots.push("bottom");
     }
-    if (!hasSocks && !missingSlots.includes("socks")) {
+    // 1.1.7: slots that a profile rule forbids are never reported missing.
+    const ruleSet = _dressRulesCache[characterId]?.rules;
+    if (!hasSocks && !missingSlots.includes("socks") && !dressRulesForbidSlot(ruleSet, "socks")) {
         missingSlots.push("socks");
     }
     const isOnePieceNoUnderwear = !!(hasFullBody && bySlot.full_body && ONE_PIECE_NO_UNDERWEAR_RE.test(`${bySlot.full_body.name} ${bySlot.full_body.v5Tags}`));
     const isMensSwimwear = !!(hasBottom && bySlot.bottom && MENS_SWIMWEAR_RE.test(`${bySlot.bottom.name} ${bySlot.bottom.v5Tags}`));
     if (allowInt && !hasLingerie && !isOnePieceNoUnderwear) {
-        if ((gender === "female" || gender === "unknown") && !hasIntimateTop && !missingSlots.includes("intimate_top")) {
+        if ((gender === "female" || gender === "unknown") && !hasIntimateTop && !missingSlots.includes("intimate_top") && !dressRulesForbidSlot(ruleSet, "intimate_top")) {
             missingSlots.push("intimate_top");
         }
-        if (!isMensSwimwear && !hasIntimateBottom && !missingSlots.includes("intimate_bottom")) {
+        if (!isMensSwimwear && !hasIntimateBottom && !missingSlots.includes("intimate_bottom") && !dressRulesForbidSlot(ruleSet, "intimate_bottom")) {
             missingSlots.push("intimate_bottom");
         }
     }
@@ -3764,6 +4231,9 @@ async function fetchCharacterLoreAndClothingText(characterId: string): Promise<{
         coreBaseTags = String(eff?.baseTags || eff?.v5Tags || "").trim();
     } catch { }
 
+    // 1.1.7: the raw entry keeps its "##" comment lines, which hold the dress rules.
+    rememberDressRules(characterId, rawLoreText);
+
     const loreText = (rawLoreText && rawLoreText !== sheetText) ? rawLoreText : "";
     return { loreText, sheetText, coreBaseTags };
 }
@@ -3939,8 +4409,11 @@ async function generateBaseOutfitItemsForCharacter(
             : ["full_body", "overwear", "top", "bottom", "socks", "footwear", "accessory", "intimate_top", "intimate_bottom"])
         : ["full_body", "overwear", "top", "bottom", "socks", "footwear", "accessory"];
 
+    // 1.1.7: profile rules ("## dressr:no_bra") keep a forbidden slot empty.
+    const rules = await getDressRules(characterId);
     const openSlots: DressrSlot[] = baseAllowedSlots.filter(sl => {
         if (equippedNow[sl]) return false;
+        if (dressRulesForbidSlot(rules, sl)) return false;
         if (hasLingerie && (sl === "full_body" || sl === "overwear" || sl === "top" || sl === "bottom" || sl === "intimate_top" || sl === "intimate_bottom")) return false;
         if (hasFullBody && (sl === "top" || sl === "bottom")) return false;
         if ((hasTop || hasBottom) && sl === "full_body") return false;
@@ -4015,7 +4488,7 @@ async function generateBaseOutfitItemsForCharacter(
     const sysPrompt = renderTemplate(getEffectivePrompt(state, "base_outfit_extract"), {
         CHAR_NAME: charName,
         INTIMATE_BASE_NOTE: intimateBaseNote
-    });
+    }) + dressRulesPrompt(rules, charName);
 
     const res = await callHostRpc("budgetGenerate", {
         messages: [
@@ -4089,6 +4562,11 @@ async function generateBaseOutfitItemsForCharacter(
             bySlot.delete("bottom");
         }
     }
+
+    // 1.1.7: drop base pieces that break a profile rule. The slot check after
+    // this finds the gap, and its fill keeps the rules.
+    const baseRuleFix = enforceDressRules(rules, bySlot, "");
+    if (baseRuleFix.broken.length) api.v1.log(`[Dressr] ${charName}'s base outfit broke profile rules: ${baseRuleFix.broken.join(", ")}`);
 
     if (bySlot.size === 0) {
         if (existingItemsEquipped.length > 0) {
@@ -4213,7 +4691,15 @@ async function fillMissingSlotsForCharacter(
         }
     }
 
+    // 1.1.7: a slot that a profile rule forbids ("## dressr:no_bra") is never made.
+    const rules = await getDressRules(characterId);
+    const forbidden = missingSlots.filter(sl => dressRulesForbidSlot(rules, sl));
+    for (const sl of forbidden) missingSlots.splice(missingSlots.indexOf(sl), 1);
+
     if (missingSlots.length === 0) {
+        if (forbidden.length) {
+            return { ok: true, addedItems: [], message: `${charName}'s profile rules leave ${forbidden.map(sl => SLOT_META[sl].label).join(" and ")} empty.` };
+        }
         return { ok: true, addedItems: [], message: "All checked slots are already covered." };
     }
 
@@ -4244,6 +4730,12 @@ async function fillMissingSlotsForCharacter(
             }
         }
         if (filledSlotSet.has(slot)) return;
+        // 1.1.7: a piece that breaks a profile rule is not kept.
+        const ruleBreak = dressRulePieceBreak(rules, slot, raw);
+        if (ruleBreak) {
+            api.v1.log(`[Dressr] ${charName}: dropped "${String(raw.name || raw.v5Tags || "")}" (rule ${ruleBreak})`);
+            return;
+        }
 
         const v5Tags = cleanTagList(String(raw.v5Tags || raw.tags || raw.name || "")).join(", ");
         if (!v5Tags) return;
@@ -4286,7 +4778,7 @@ async function fillMissingSlotsForCharacter(
             CHAR_GENDER: gender,
             MISSING_SLOTS: requestedSlots.join(", "),
             CURRENT_OUTFIT: currentOutfitDesc
-        });
+        }) + dressRulesPrompt(rules, charName);
         const res = await callHostRpc("budgetGenerate", {
             messages: [
                 { role: "system", content: sysPrompt },
@@ -4467,7 +4959,10 @@ function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string,
     const w = state.wardrobes[characterId];
     if (!w) return false;
     const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && !!outfit.slotItemIds[sl]);
-    if (outfitSlots.length === 0) return false;
+    // 1.1.7: an empty override outfit is worn when nothing is worn.
+    if (outfitSlots.length === 0) {
+        return outfit.wearMode !== "patch" && !SLOT_ORDER.some(sl => sl !== "room_prop" && !!w.equippedBySlot[sl]);
+    }
     // 1.1.0: a patch outfit is worn when its own slots match; other slots are free.
     if (outfit.wearMode === "patch") return outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]);
     const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && !!w.equippedBySlot[sl]);
@@ -4531,7 +5026,10 @@ async function loadSavedOutfitForCharacter(
     const w = ensureWardrobe(state, characterId);
     const equippedCount = equipSavedOutfitPieces(state, characterId, outfit).length;
 
-    if (equippedCount === 0) {
+    // 1.1.7: an override outfit with no pieces at all (such as "Sleeps Nude")
+    // is valid, and wearing it takes everything off.
+    const emptyOverride = outfit.wearMode !== "patch" && SLOT_ORDER.every(sl => sl === "room_prop" || !outfit.slotItemIds[sl]);
+    if (equippedCount === 0 && !emptyOverride) {
         return { ok: false, error: "This saved outfit has no wearable pieces." };
     }
 
@@ -4582,22 +5080,78 @@ async function generateOutfitForCharacter(
     }
 
     const { loreText, sheetText } = await fetchCharacterLoreAndClothingText(characterId);
-    const allowedSlots: DressrSlot[] = allowInt
+    // 1.1.7: the plain rules plus this category's own ("## dressr:pool.never_bikinis").
+    const rules = dressRulesFor(await getDressRules(characterId), category);
+    let allowedSlots: DressrSlot[] = allowInt
         ? (gender === "male"
             ? ["full_body", "overwear", "top", "bottom", "socks", "footwear", "accessory", "intimate_bottom"]
             : ["full_body", "overwear", "top", "bottom", "socks", "footwear", "accessory", "intimate_top", "intimate_bottom"])
         : ["full_body", "overwear", "top", "bottom", "socks", "footwear", "accessory"];
 
-    const intimateNote = allowInt
+    // 1.1.7: sleep rules ("## dressr:sleeps_nude", "sleeps_underwear",
+    // "sleeps_bottoms") limit a Sleepwear outfit to underwear, to underwear
+    // bottoms, or to nothing. A "no_" rule can empty the list, which means nude.
+    let sleepRule = category === "sleepwear" && allowInt ? dressSleepRule(rules) : "";
+    if (sleepRule === "underwear" || sleepRule === "bottoms") {
+        allowedSlots = allowedSlots.filter(sl =>
+            (sl === "intimate_bottom" || (sl === "intimate_top" && sleepRule === "underwear")) && !dressRulesForbidSlot(rules, sl));
+        if (allowedSlots.length === 0) sleepRule = "nude";
+    }
+    // 1.1.7: barefoot at home means no shoes and no socks in Loungewear and Sleepwear.
+    if (rules.keys.has("barefoot_at_home") && (category === "loungewear" || category === "sleepwear")) {
+        allowedSlots = allowedSlots.filter(sl => sl !== "footwear" && sl !== "socks");
+    }
+    if (sleepRule === "nude") {
+        const list = getSavedOutfitsForCharacter(state, characterId);
+        let nude = list.find(o => o.category === "sleepwear" && o.wearMode !== "patch" &&
+            SLOT_ORDER.every(sl => sl === "room_prop" || !o.slotItemIds[sl]));
+        if (!nude) {
+            nude = {
+                id: makeId("wbout"),
+                characterId,
+                name: "Sleeps Nude",
+                category,
+                description: `${charName} sleeps nude, so this outfit has no pieces. Wear it to take everything off.`,
+                slotItemIds: {},
+                slotItemSnapshots: {},
+                combinedV5Tags: "",
+                combinedSuppressTags: "",
+                proseSummary: "",
+                createdAt: nowMs(),
+                updatedAt: nowMs()
+            };
+            list.unshift(nude);
+            await saveState(state);
+        }
+        api.v1.log(`[Dressr] ${charName} sleeps nude: Sleepwear outfit "${nude.name}" has no pieces.`);
+        if (equipImmediately) await loadSavedOutfitForCharacter(state, characterId, nude.id);
+        return { ok: true, outfit: nude };
+    }
+
+    // 1.1.7: with adult content on, every generated outfit has its underwear,
+    // because it is part of what the character wears. The model may leave a
+    // piece out only when the look itself goes without it (a sleep camisole
+    // with no bra, a harness or latex look with nothing under it). It then
+    // names that slot in "noUnderwear", and the check below respects it.
+    const w0 = state.wardrobes[characterId];
+    const wantTop = gender !== "male" && sleepRule !== "bottoms" && !dressRulesForbidSlot(rules, "intimate_top") &&
+        (doesEmptyIntimateTopApply(w0, gender) || dressRulesRequireSlot(rules, "intimate_top"));
+    const skipRule = " Leave an underwear slot empty ONLY when this look realistically goes without it, and then list that slot in a top-level `\"noUnderwear\"` array (e.g. `\"noUnderwear\":[\"intimate_top\"]`). Good reasons: a sleep camisole, slip, nightgown or oversized sleep shirt worn without a bra; a garment with built-in support (corset, bustier, built-in-bra dress); a one-piece leotard, bodysuit, catsuit or swimsuit; a deliberately daring or fetish look (harness, latex, open-cup, crotchless, going commando) when that fits the character. Otherwise `noUnderwear` is `[]`.";
+    const sleepNote = sleepRule === "bottoms"
+        ? `${charName} sleeps in underwear bottoms only. This Sleepwear outfit is ONE \`intimate_bottom\` piece (panties, boyshorts, briefs) and nothing else: no bra, no top, no pajamas, no robe, no socks.`
+        : `${charName} sleeps in underwear only. This Sleepwear outfit is ONLY ${allowedSlots.map(sl => "`" + sl + "`").join(" and ")}, and nothing else: no pajamas, no nightgown, no robe, no socks.`;
+    const intimateNote = sleepRule
+        ? sleepNote
+        : allowInt
         ? (category === "intimate"
-            ? "This is an Intimate outfit: center the look on `intimate_top` (for female/unknown) and `intimate_bottom`, plus optional sheer `overwear` (robe/kimono), `socks` (thigh-highs/garters), or `accessory`."
+            ? `This is an Intimate outfit: center the look on ${wantTop ? "`intimate_top` and " : ""}\`intimate_bottom\`, plus optional sheer \`overwear\` (robe/kimono), \`socks\` (thigh-highs/garters), or \`accessory\`. Pasties or nipple covers go in \`intimate_top\`.${skipRule}`
             : (category === "pool"
                 ? (gender === "male"
                     ? "For Pool/Swimwear: put swim trunks or board shorts in `bottom` and omit `intimate_bottom` (no separate underwear under swimwear)."
                     : "For Pool/Swimwear: if designing a bikini / two-piece swimsuit, place the bikini top in `intimate_top` and bikini bottom in `intimate_bottom` (with optional cover-up in `overwear`, sandals in `footwear`). If designing a one-piece swimsuit, put it in `full_body` and omit `intimate_top` and `intimate_bottom`.")
                 : (gender === "male"
-                    ? "ALWAYS include `intimate_bottom` (matching underwear like briefs/boxer briefs/boxers) even if hidden beneath opaque outer clothes, unless the outfit is a one-piece swimsuit/wetsuit/swim trunks."
-                    : "ALWAYS include BOTH `intimate_top` (bra/bralette/sports bra) AND `intimate_bottom` (panties/boyshorts/etc.) even if they will be hidden beneath opaque outer clothes, UNLESS the outfit is a one-piece swimsuit/leotard/bodysuit. For bikinis, place the bikini top in `intimate_top` and bikini bottom in `intimate_bottom`.")))
+                    ? `Include \`intimate_bottom\` (matching underwear like briefs/boxer briefs/boxers/jockstrap) even if hidden beneath opaque outer clothes.${skipRule}`
+                    : `Include ${wantTop ? "BOTH `intimate_top` (bra/bralette/sports bra) AND " : ""}\`intimate_bottom\` (panties/boyshorts/etc.) even if they will be hidden beneath opaque outer clothes. A sports bra goes in \`intimate_top\`.${skipRule}`)))
         : "Keep all pieces SFW and omit intimate slots.";
 
     const sysPrompt = renderTemplate(getEffectivePrompt(state, "outfit_gen"), {
@@ -4608,7 +5162,7 @@ async function generateOutfitForCharacter(
         THEME_NOTES: themeNotes.trim() || "(none — match the character's personal taste)",
         ALLOWED_SLOTS: allowedSlots.join(", "),
         INTIMATE_OUTFIT_NOTE: intimateNote
-    });
+    }) + dressRulesPrompt(rules, charName);
 
     const userContext = [
         `Character Name: ${charName}`,
@@ -4654,64 +5208,111 @@ async function generateOutfitForCharacter(
         }
     }
 
+    // 1.1.7: asks the model for the given empty slots, with the profile rules,
+    // and puts what it returns into bySlot. Used for rule breaks and underwear.
+    const fillSlots = async (slots: DressrSlot[], logSource: string, maxTokens: number): Promise<void> => {
+        const summary = Array.from(bySlot.entries())
+            .map(([sl, r]) => `${SLOT_META[sl].label}: ${String(r.name || r.v5Tags || "")}`)
+            .join("; ");
+        const sp = renderTemplate(getEffectivePrompt(state, "fill_missing_slot"), {
+            CHAR_NAME: charName,
+            CHAR_GENDER: gender,
+            MISSING_SLOTS: slots.join(", "),
+            CURRENT_OUTFIT: `${catMeta.label} outfit (${summary})`
+        }) + dressRulesPrompt(rules, charName);
+        const r = await callHostRpc("budgetGenerate", {
+            messages: [
+                { role: "system", content: sp },
+                { role: "user", content: userContext }
+            ],
+            params: { max_tokens: maxTokens, temperature: 0.55 },
+            logSource
+        }, 45000);
+        const p2 = extractJsonBlock(r?.cleanedText || r?.text || "");
+        const list: any[] = Array.isArray(p2)
+            ? p2
+            : (Array.isArray(p2?.items) ? p2.items : (p2 && typeof p2 === "object" && (p2.name || p2.v5Tags) ? [p2] : []));
+        for (const uRaw of list) {
+            if (!uRaw || typeof uRaw !== "object") continue;
+            let uSlot = sanitizeSlot(uRaw.slot);
+            if (!slots.includes(uSlot)) {
+                if (slots.length === 1 && !bySlot.has(slots[0])) uSlot = slots[0];
+                else continue;
+            }
+            if (!bySlot.has(uSlot)) bySlot.set(uSlot, uRaw);
+        }
+    };
+
+    // 1.1.7: profile rules ("## dressr:no_bra" and the like) are hard rules. A
+    // piece that breaks one is taken out and made again once; a slot that still
+    // breaks a rule gets a plain piece that keeps every rule.
+    const ruleFix = enforceDressRules(rules, bySlot, category);
+    if (ruleFix.broken.length) {
+        api.v1.log(`[Dressr] ${charName}'s ${catMeta.label} outfit broke profile rules: ${ruleFix.broken.join(", ")}`);
+        if (ruleFix.refill.length) {
+            try {
+                await fillSlots(ruleFix.refill, "Dressr Outfit Rules", 600);
+            } catch (e) {
+                api.v1.error(`[Dressr] Rule refill failed: ${formatErr(e)}`);
+            }
+            enforceDressRules(rules, bySlot, category);
+            fillDressRuleFallbacks(rules, bySlot, ruleFix.refill, category);
+        }
+    }
+
     if (bySlot.size === 0) {
         return { ok: false, error: "No valid wearable slots returned for this outfit." };
     }
 
     // Guarantee underwear slots on generated outfits when appropriate (even if hidden under outer clothes).
     // Exempt: one-piece swimsuits/bodysuits/leotards and men's swim trunks.
+    // 1.1.7: also exempt the slots the model named in "noUnderwear", and a bra
+    // for an unknown gender unless the closet's switch says one applies.
     if (allowInt) {
         const fbRaw = bySlot.get("full_body");
         const botRaw = bySlot.get("bottom");
         const isOnePieceNoUnderwear = !!(fbRaw && ONE_PIECE_NO_UNDERWEAR_RE.test(`${fbRaw.name || ""} ${fbRaw.v5Tags || ""}`));
         const isMensSwimwear = !!(botRaw && MENS_SWIMWEAR_RE.test(`${botRaw.name || ""} ${botRaw.v5Tags || ""}`));
-        if (!isOnePieceNoUnderwear && !isMensSwimwear) {
+        // 1.1.7: a sleep rule names the exact pieces, so the model may not skip one.
+        const skipRaw = parsed && !Array.isArray(parsed) && !sleepRule ? parsed.noUnderwear : undefined;
+        const skipped = new Set<DressrSlot>(
+            (Array.isArray(skipRaw) ? skipRaw : String(skipRaw || "").split(/[,\s]+/))
+                .map((s: any) => sanitizeSlot(s))
+                .filter((s: DressrSlot) => s === "intimate_top" || s === "intimate_bottom")
+        );
+        if (!isOnePieceNoUnderwear) {
             const missingUnderwear: DressrSlot[] = [];
-            if ((gender === "female" || gender === "unknown") && !bySlot.has("intimate_top")) {
+            // 1.1.7: a profile "always_" rule beats the model's skip, and a
+            // profile "no_" rule means the slot is never required.
+            if (wantTop && !bySlot.has("intimate_top") && (!skipped.has("intimate_top") || dressRulesRequireSlot(rules, "intimate_top"))) {
                 missingUnderwear.push("intimate_top");
             }
-            if (!bySlot.has("intimate_bottom")) {
+            if (!isMensSwimwear && !dressRulesForbidSlot(rules, "intimate_bottom") && !bySlot.has("intimate_bottom") &&
+                (!skipped.has("intimate_bottom") || dressRulesRequireSlot(rules, "intimate_bottom"))) {
                 missingUnderwear.push("intimate_bottom");
             }
+            if (skipped.size) api.v1.log(`[Dressr] ${charName}'s ${catMeta.label} outfit goes without: ${Array.from(skipped).join(", ")}`);
             if (missingUnderwear.length > 0) {
                 try {
-                    const outfitSummaryForUndies = Array.from(bySlot.entries())
-                        .map(([sl, r]) => `${SLOT_META[sl].label}: ${String(r.name || r.v5Tags || "")}`)
-                        .join("; ");
-                    const undieSysPrompt = renderTemplate(getEffectivePrompt(state, "fill_missing_slot"), {
-                        CHAR_NAME: charName,
-                        CHAR_GENDER: gender,
-                        MISSING_SLOTS: missingUnderwear.join(", "),
-                        CURRENT_OUTFIT: `${catMeta.label} outfit (${outfitSummaryForUndies})`
-                    });
-                    const undieRes = await callHostRpc("budgetGenerate", {
-                        messages: [
-                            { role: "system", content: undieSysPrompt },
-                            { role: "user", content: userContext }
-                        ],
-                        params: { max_tokens: 450, temperature: 0.55 },
-                        logSource: "Dressr Outfit Underwear"
-                    }, 45000);
-                    const undieParsed = extractJsonBlock(undieRes?.cleanedText || undieRes?.text || "");
-                    const undieList: any[] = Array.isArray(undieParsed)
-                        ? undieParsed
-                        : (Array.isArray(undieParsed?.items) ? undieParsed.items : (undieParsed && typeof undieParsed === "object" && (undieParsed.name || undieParsed.v5Tags) ? [undieParsed] : []));
-                    for (const uRaw of undieList) {
-                        if (!uRaw || typeof uRaw !== "object") continue;
-                        let uSlot = sanitizeSlot(uRaw.slot);
-                        if (!missingUnderwear.includes(uSlot)) {
-                            if (missingUnderwear.length === 1 && !bySlot.has(missingUnderwear[0])) {
-                                uSlot = missingUnderwear[0];
-                            } else {
-                                continue;
-                            }
-                        }
-                        if (!bySlot.has(uSlot)) {
-                            bySlot.set(uSlot, uRaw);
-                        }
-                    }
+                    await fillSlots(missingUnderwear, "Dressr Outfit Underwear", 450);
                 } catch (e) {
                     api.v1.error(`[Dressr] Outfit underwear auto-fill failed: ${formatErr(e)}`);
+                }
+                for (const sl of missingUnderwear) {
+                    if (bySlot.has(sl) && dressRulePieceBreak(rules, sl, bySlot.get(sl), category)) bySlot.delete(sl);
+                }
+                // 1.1.7: when the fill call fails or returns nothing, plain
+                // pieces go in, so the outfit never lacks required underwear.
+                for (const sl of missingUnderwear) {
+                    if (bySlot.has(sl)) continue;
+                    const plain = sl === "intimate_top"
+                        ? { name: "Plain white bra", v5Tags: "white bra" }
+                        : gender === "female"
+                            ? { name: "Plain white panties", v5Tags: "white panties" }
+                            : gender === "male"
+                                ? { name: "Plain boxer briefs", v5Tags: "grey boxer briefs" }
+                                : { name: "Plain underwear", v5Tags: "plain underwear" };
+                    bySlot.set(sl, { ...plain, slot: sl, proseSummary: plain.name.toLowerCase() });
                 }
             }
         }

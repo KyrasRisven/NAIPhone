@@ -16,6 +16,8 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
 - Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).
 - Fixed: Dressr's closet buttons were squeezed into a narrow column, warnings showed in green, the player showed as a character, and covered slots under a dress offered ✨ Gen (Dressr 1.1.6).
+- Change: With adult content on, Dressr's generated outfits always include underwear, even under opaque clothes. A look can still go without when that fits it, such as a sleep camisole without a bra or a daring outfit with nothing underneath (Dressr 1.1.7).
+- New: Dressr hard clothing rules for a character. Put a comment line in their lorebook entry, such as `## dressr:no_bra dressr:never_skirts`, and Dressr keeps to it in every outfit it makes. The rules cover underwear, garments (skirts, pants, dresses, crop tops, hoodies, bikinis and more), shoes, materials (leather, fur, wool), colors and patterns, modesty (long sleeves, a hijab or headscarf), and a style. A rule can apply to one outfit category only, such as Pool or Office. Sleep rules set what a character wears to bed: nothing, underwear only, or underwear bottoms only. The story AI never reads these lines. The full list is in `apps/dressr/dressr_lorebook_data_format.md` (Dressr 1.1.7).
 
 ## 9.1.5
 - New: Dressr! A closet manager for your characters: what each one owns and is wearing, saved outfits for different occasions, and try-on photos. Add it to the story as a second script (`apps/dressr/`).
