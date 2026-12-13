@@ -37,6 +37,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - The day key changed, so existing daily outfits are picked once more.
 - Clock tick `currTimestamp` now moves one day (1440) per phone day when date tracking is off, from `virtualClock.dayIndex`. Before, it stayed inside one day, so apps that count days by timestamp saw the same day forever. The chat-message clock edit now carries the day count into its tick. Documented in `docs/external-apps.md`.
 
+### Dressr 1.1.5
+- `evaluateIntimateExposure`: a worn `full_body` piece now decides cover on its own. It shows the underwear only for reveal words in its name or tags (`FULL_BODY_UPPER_REVEAL_RE` / `FULL_BODY_LOWER_REVEAL_RE`: see-through, sheer, wet, unbuttoned, skirt lift, visible panties and similar). Before, the broad top and bottom word lists ran on dress tags, so "v-neck", "lace trim" or "fitted" put the bra and panties into the image tags. "modest" in the name or tags always covers.
+- `COVER_ALL_RE` (modest, conservative, full coverage, full body) in a piece's name or tags always hides the underwear under it, over any reveal word: both pieces under a full-body item, the bra under a top, the panties under a bottom. `MAXI_RE` ("maxi") always hides the panties under a full-body item or a bottom.
+
 ### Dressr 1.1.4
 Intimate items follow NAIPhone's Adult Content setting, and a character can no longer show as nude while it is off.
 - `isIntimateAllowed()` returns `_allowAdult === true`. The `allowIntimateTier` setting stays in the settings shape but is no longer read. The Opts switch became a status line.

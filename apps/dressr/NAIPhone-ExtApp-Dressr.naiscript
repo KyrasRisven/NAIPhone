@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.4
+version: 1.1.5
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.1.4)
+// NAIPhone External App: Dressr (v1.1.5)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -1379,6 +1379,18 @@ const UPPER_EXPOSING_TAG_RE = /\b(?:see[\s-]?through|sheer|transparent|transluce
 
 const LOWER_EXPOSING_TAG_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent|mesh|fishnet|lace|gauze|wet|microskirt|miniskirt|mini\s+skirt|short\s+skirt|very\s+short|micro\s+dress|mini\s+dress|short\s+dress|micro\s+shorts?|short\s+shorts?|hot\s*pants|dolphin\s+shorts?|booty\s+shorts?|daisy\s+dukes|pelvic\s+curtain|loincloth|high[\s-]?cut|high[\s-]?leg|highleg|leotard|side\s+slit|high\s+slit|thigh\s+slit|slit|hip\s+vent|pelvic\s+cutout|hip\s+cutout|ass\s+cutout|cutout|open\s+(?:side|front|fly|skirt|robe|coat|jacket|cardigan)|unbuttoned|unzipped|low[\s-]?rise|low[\s-]?waist|lowleg|sagging|skirt\s+lift|dress\s+lift|lifted|flipped|wind\s+lift|pantyshot|panty\s+peek|visible\s+panties|visible\s+underwear|panty\s+lines?|whale\s+tail|crotchless|side[\s-]?tie|lace[\s-]?up|ripped|torn|tight|skintight)\b/i;
 
+// 1.1.5: a full-body piece (dress, jumpsuit, robe) covers the underwear
+// unless its own words say the underwear shows. Neckline and cut words
+// ("v-neck", "lace trim", "fitted") do not count, and "modest" always covers.
+const FULL_BODY_UPPER_REVEAL_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent|mesh|fishnet|wet|open\s+(?:front|chest|robe)|unbuttoned|unzipped|untied|bra\s+visible|visible\s+bra|bra\s+straps?\s+(?:showing|visible)|strap\s+slip|pulled\s+(?:down|aside)|slipping\s+off|nipples?|underboob|sideboob|plunging|boob\s+window)\b/i;
+const FULL_BODY_LOWER_REVEAL_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent|mesh|fishnet|wet|open\s+(?:front|robe)|unbuttoned|unzipped|micro\s+dress|microskirt|skirt\s+lift|dress\s+lift|wind\s+lift|lifted|flipped|pulled\s+up|pantyshot|panty\s+peek|visible\s+panties|visible\s+underwear|whale\s+tail|crotchless)\b/i;
+
+// 1.1.5: words that always hide the underwear under the piece that has them.
+// COVER_ALL_RE hides both (on a top: the bra; on a bottom: the panties).
+// MAXI_RE ("maxi dress", "maxi skirt") always hides the panties.
+const COVER_ALL_RE = /\b(?:modest|conservative|full[\s-]?coverage|full[\s-]?body)\b/i;
+const MAXI_RE = /\bmaxi\b/i;
+
 function evaluateIntimateExposure(
     bySlot: Partial<Record<DressrSlot, DressrItem>>,
     activeSet: Set<DressrItem>
@@ -1396,10 +1408,20 @@ function evaluateIntimateExposure(
         return { upperExposed: false, lowerExposed: false };
     }
 
+    if (fullBodyItem) {
+        const fb = `${fullBodyItem.name}, ${fullBodyItem.v5Tags || ""}`;
+        if (COVER_ALL_RE.test(fb)) return { upperExposed: false, lowerExposed: false };
+        return {
+            upperExposed: FULL_BODY_UPPER_REVEAL_RE.test(fb),
+            lowerExposed: !MAXI_RE.test(fb) && FULL_BODY_LOWER_REVEAL_RE.test(fb)
+        };
+    }
+    const words = (it: DressrItem | null): string => it ? `${it.name}, ${it.v5Tags || ""}` : "";
+
     let upperExposed = false;
     if (topItem || fullBodyItem) {
         const upperTags = [topItem?.v5Tags, fullBodyItem?.v5Tags].filter(Boolean).join(", ");
-        upperExposed = UPPER_EXPOSING_TAG_RE.test(upperTags);
+        upperExposed = !COVER_ALL_RE.test(words(topItem)) && UPPER_EXPOSING_TAG_RE.test(upperTags);
     } else if (overwearItem) {
         upperExposed = UPPER_EXPOSING_TAG_RE.test(overwearItem.v5Tags || "");
     } else {
@@ -1409,7 +1431,8 @@ function evaluateIntimateExposure(
     let lowerExposed = false;
     if (bottomItem || fullBodyItem) {
         const lowerTags = [bottomItem?.v5Tags, fullBodyItem?.v5Tags].filter(Boolean).join(", ");
-        lowerExposed = LOWER_EXPOSING_TAG_RE.test(lowerTags);
+        const bw = words(bottomItem);
+        lowerExposed = !COVER_ALL_RE.test(bw) && !MAXI_RE.test(bw) && LOWER_EXPOSING_TAG_RE.test(lowerTags);
     } else if (overwearItem) {
         lowerExposed = LOWER_EXPOSING_TAG_RE.test(overwearItem.v5Tags || "");
     } else {
