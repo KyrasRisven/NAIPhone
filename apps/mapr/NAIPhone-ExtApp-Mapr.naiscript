@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797183628528
-version: 1.0.30
+version: 1.0.31
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.29";
+const APP_VERSION = "1.0.31";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -3252,7 +3252,7 @@ async function syncMaprDataFromLorebook(state, opts) {
         try {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
             entries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-            _loreEntriesCache = entries;
+            _loreEntriesCache = entries; rememberMaprRulesFromEntries(_loreEntriesCache);
         } catch (e) {
             logError("syncMaprDataFromLorebook getLorebookEntries failed", e);
             if (!o.quiet) toast("Could not read Lorebook entries.", "error");
@@ -5763,13 +5763,281 @@ function isLocationAllowedForDetour(state, cid, sch, loc, hour, hazardous, allow
     return true;
 }
 
-function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
+// ── Profile schedule tags (1.0.31) ──────────────────────────────────────────
+// A lorebook line that starts with "##" is a NovelAI comment, so the story AI
+// never reads it. Mapr reads "mapr:" words on those lines in a character's own
+// entry, and they bias that character's scheduler, for example:
+//   ## mapr:likes=corner_cafe,central_park mapr:avoids_category=nightlife
+//   ## mapr:routine=strict mapr:weekend.wanderer mapr:evening.goes_to=nightlife
+// A "weekday."/"weekend." or time-block prefix limits a tag to those times.
+// The most specific tag wins: a time block beats a day type, which beats no
+// prefix. Every tag also goes to the schedule LLM as a hard rule.
+// Dressr reads "dressr:" words on the same kind of line. Each app reads only its own.
+let _maprRulesById = {};
+let _maprRulesAt = 0;
+let _maprRulesSig = "";
+const MAPR_RULE_RE = /(?:^|[\s,;])mapr:([a-zA-Z_]+(?:\.[a-zA-Z_]+)?)(?:=([^\s#]+))?/gi;
+// Tags whose values add up across prefixes. Other values: the most specific wins.
+const MAPR_RULE_LIST_KEYS = ["likes", "avoids", "never", "likes_category", "avoids_category", "goes_to", "follows", "avoids_person"];
+// Only one tag of each pair applies. A more specific one replaces the other.
+const MAPR_RULE_EXCLUSIVE = [["homebody", "wanderer"], ["stays_local", "roams"], ["loner", "social"]];
+const MAPR_RULE_ALIASES = {
+    like: "likes", favorite: "likes", favorites: "likes", loves: "likes", avoid: "avoids", dislikes: "avoids",
+    never_goes: "never", never_goes_to: "never", banned: "never",
+    likes_categories: "likes_category", avoids_categories: "avoids_category", go_to: "goes_to", visits: "goes_to",
+    follow: "follows", avoid_person: "avoids_person", avoids_people: "avoids_person",
+    reliable: "routine_strict", punctual: "routine_strict", spontaneous: "routine_loose",
+    never_sick: "never_sick", sick: "sick_chance", day_off: "day_off_chance", days_off: "day_off_chance",
+    home_body: "homebody", explorer: "wanderer", local: "stays_local", introvert: "loner",
+    ignore_weather: "ignores_weather", weatherproof: "ignores_weather", nightowl: "night_owl", earlybird: "early_bird"
+};
+const MAPR_CATEGORY_ALIASES = {
+    work: "work_school", school: "work_school", work_school: "work_school",
+    bar: "nightlife", bars: "nightlife", club: "nightlife", clubs: "nightlife", nightlife: "nightlife",
+    park: "outdoors", parks: "outdoors", outdoor: "outdoors", outdoors: "outdoors", nature: "outdoors",
+    cafe: "dining", cafes: "dining", food: "dining", restaurant: "dining", restaurants: "dining", dining: "dining",
+    shop: "shopping", shops: "shopping", store: "shopping", stores: "shopping", shopping: "shopping", mall: "shopping",
+    gym: "recreation", sports: "recreation", recreation: "recreation", transit: "transit",
+    home: "home", private: "private", off_map: "off_map"
+};
+
+function newMaprRules() {
+    return { keys: {}, values: {}, scoped: {} };
+}
+
+function maprRuleScopeKey(raw) {
+    const k = String(raw || "").toLowerCase();
+    if (k === "weekday" || k === "weekdays") return "weekday";
+    if (k === "weekend" || k === "weekends") return "weekend";
+    return normalizeMapDataTimeBlockKey(k);
+}
+
+function canonMaprRule(raw) {
+    const k = String(raw || "").toLowerCase();
+    return MAPR_RULE_ALIASES[k] || k;
+}
+
+function parseMaprRules(text) {
+    const rules = newMaprRules();
+    const lines = String(text || "").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        if (!/^\s*##/.test(lines[i])) continue;
+        MAPR_RULE_RE.lastIndex = 0;
+        let m;
+        while ((m = MAPR_RULE_RE.exec(lines[i])) !== null) {
+            let target = rules;
+            let name = m[1];
+            const dot = name.indexOf(".");
+            if (dot > 0) {
+                const scope = maprRuleScopeKey(name.slice(0, dot));
+                if (!scope) continue;
+                target = rules.scoped[scope] || (rules.scoped[scope] = newMaprRules());
+                name = name.slice(dot + 1);
+            }
+            let k = canonMaprRule(name);
+            let vals = m[2]
+                ? m[2].split(",").map(function (s) { return s.trim().toLowerCase().replace(/_/g, " "); }).filter(Boolean)
+                : [];
+            // Shorthands that are values of another tag.
+            if (k === "routine_strict" || k === "routine_loose") { vals = [k.slice(8)]; k = "routine"; }
+            if (k === "never_sick") { vals = ["0"]; k = "sick_chance"; }
+            target.keys[k] = true;
+            if (vals.length) {
+                target.values[k] = MAPR_RULE_LIST_KEYS.indexOf(k) !== -1
+                    ? (target.values[k] || []).concat(vals)
+                    : vals;
+            }
+        }
+    }
+    return rules;
+}
+
+function _mergeMaprRules(base, extra) {
+    if (!extra) return base;
+    const out = { keys: Object.assign({}, base.keys), values: Object.assign({}, base.values), scoped: {} };
+    for (let i = 0; i < MAPR_RULE_EXCLUSIVE.length; i++) {
+        const pair = MAPR_RULE_EXCLUSIVE[i];
+        if (extra.keys[pair[0]]) delete out.keys[pair[1]];
+        if (extra.keys[pair[1]]) delete out.keys[pair[0]];
+    }
+    const ek = Object.keys(extra.keys);
+    for (let i = 0; i < ek.length; i++) out.keys[ek[i]] = true;
+    const ev = Object.keys(extra.values);
+    for (let i = 0; i < ev.length; i++) {
+        const k = ev[i];
+        out.values[k] = MAPR_RULE_LIST_KEYS.indexOf(k) !== -1 ? (out.values[k] || []).concat(extra.values[k]) : extra.values[k];
+    }
+    return out;
+}
+
+// 1.0.31: the tags for one character at one time: no prefix, then the day
+// type, then the time block. Pass block "" for tags that cover the whole day.
+function maprRulesFor(cid, block, isWknd) {
+    const hit = _maprRulesById[cid];
+    if (!hit) return null;
+    let r = _mergeMaprRules(hit, hit.scoped[isWknd ? "weekend" : "weekday"]);
+    if (block) r = _mergeMaprRules(r, hit.scoped[block]);
+    return r;
+}
+
+// 1.0.31: reads the tags from every raw lorebook entry, keyed by entry id.
+// It runs at most once a minute (real time), and only when schedules run.
+function rememberMaprRulesFromEntries(entries) {
+    const out = {};
+    const list = Array.isArray(entries) ? entries : [];
+    for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (!e || !e.id || String(e.text || "").indexOf("mapr:") === -1) continue;
+        const r = parseMaprRules(e.text);
+        if (Object.keys(r.keys).length || Object.keys(r.scoped).length) out[e.id] = r;
+    }
+    // Log only when the tagged characters change, so the console stays quiet.
+    const sig = Object.keys(out).sort().map(function (id) { return id + ":" + Object.keys(out[id].keys).sort().join("+") + "/" + Object.keys(out[id].scoped).sort().join("+"); }).join(",");
+    if (sig !== _maprRulesSig) {
+        _maprRulesSig = sig;
+        logInfo("Schedule tags for " + Object.keys(out).length + " character(s): " +
+            Object.keys(out).map(function (id) { return getContactDisplayName(id) + " (" + Object.keys(out[id].keys).concat(Object.keys(out[id].scoped).map(function (k) { return k + ".*"; })).join(", ") + ")"; }).join("; "));
+    }
+    _maprRulesById = out;
+    _maprRulesAt = Date.now();
+}
+
+async function refreshMaprRules(force) {
+    if (!force && Date.now() - _maprRulesAt < 60000) return;
+    _maprRulesAt = Date.now();
+    try {
+        const res = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
+        const entries = (res && Array.isArray(res.entries)) ? res.entries : [];
+        _loreEntriesCache = entries;
+        rememberMaprRulesFromEntries(entries);
+    } catch (e) {
+        logError("refreshMaprRules getLorebookEntries failed", e);
+    }
+}
+
+function maprRuleHas(r, k) {
+    return !!(r && r.keys[k]);
+}
+
+function maprRuleList(r, k) {
+    return (r && Array.isArray(r.values[k])) ? r.values[k] : [];
+}
+
+// A number value, or null when the tag is not set.
+function maprRuleNumber(r, k) {
+    const v = maprRuleList(r, k)[0];
+    if (v === undefined) return null;
+    const n = parseFloat(String(v).replace("%", ""));
+    return isFinite(n) ? n : null;
+}
+
+function maprRuleMatchesLoc(list, loc) {
+    if (!loc || !list.length) return false;
+    const id = String(loc.id || "").toLowerCase();
+    const name = String(loc.name || "").trim().toLowerCase();
+    for (let i = 0; i < list.length; i++) {
+        const v = list[i];
+        if (v === id || v.replace(/ /g, "_") === id || v === name || v.replace(/ /g, "-") === id) return true;
+    }
+    return false;
+}
+
+function maprRuleMatchesCategory(list, loc) {
+    if (!loc || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+        const c = MAPR_CATEGORY_ALIASES[list[i].replace(/ /g, "_")] || list[i].replace(/ /g, "_");
+        if (c === loc.category) return true;
+    }
+    return false;
+}
+
+// The character ids that a "follows" or "avoids_person" list names.
+function maprRulePersonIds(r, k) {
+    const out = [];
+    const list = maprRuleList(r, k);
+    for (let i = 0; i < list.length; i++) {
+        const v = list[i];
+        const id = matchContactIdByName(v) || v;
+        if (out.indexOf(id) === -1) out.push(id);
+    }
+    return out;
+}
+
+// True when the tags forbid this place for detours and free time. A "never"
+// value can name a place or a whole category ("never=bars").
+function maprRuleForbidsLoc(r, loc) {
+    if (!r || !loc) return false;
+    const list = maprRuleList(r, "never");
+    return maprRuleMatchesLoc(list, loc) || maprRuleMatchesCategory(list, loc);
+}
+
+function maprRulesPrompt(cid, charName) {
+    const hit = _maprRulesById[cid];
+    if (!hit) return "";
+    const say = {
+        likes: "likes to spend free time at", avoids: "rarely goes to", never: "NEVER goes to",
+        likes_category: "likes these kinds of places", avoids_category: "rarely goes to these kinds of places",
+        goes_to: "also goes to these kinds of places in free time", follows: "likes to be wherever this person is",
+        avoids_person: "stays away from places where this person is", routine: "keeps a routine that is",
+        reliability: "follows the schedule this often (0 to 1)", sick_chance: "has this chance (percent) of a sick day",
+        day_off_chance: "has this chance (percent) of a day off", workaholic: "is a workaholic and rarely misses work",
+        homebody: "is a homebody and spends most free time at home", wanderer: "is a wanderer and spends most free time out",
+        stays_local: "stays in the home district", roams: "goes anywhere in town, far or near",
+        loner: "prefers quiet places with few people", social: "likes busy places",
+        ignores_weather: "goes outdoors in any weather", night_owl: "is a night owl: free time runs late, mornings start late",
+        early_bird: "is an early bird: the day starts early and ends early", sleeps_in: "sleeps in on weekends (home in early_morning and morning)"
+    };
+    const lines = [];
+    const add = function (r, prefix) {
+        const ks = Object.keys(r.keys);
+        for (let i = 0; i < ks.length; i++) {
+            const k = ks[i];
+            const vals = maprRuleList(r, k).join(", ");
+            const text = say[k] ? say[k] + (vals ? ": " + vals : "") : k.replace(/_/g, " ") + (vals ? ": " + vals : "");
+            lines.push("- " + prefix + charName + " " + text + ".");
+        }
+    };
+    add(hit, "");
+    const sk = Object.keys(hit.scoped);
+    for (let i = 0; i < sk.length; i++) {
+        const label = sk[i] === "weekday" ? "On weekdays, " : sk[i] === "weekend" ? "On weekends, " : "In the " + sk[i] + " block, ";
+        add(hit.scoped[sk[i]], label);
+    }
+    if (!lines.length) return "";
+    return "\n\nHARD RULES from " + charName + "'s profile. The schedule must follow every one of them:\n" + lines.join("\n");
+}
+
+function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc, mr) {
     if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    const charHomeId = findHomeLocationForCharacter(state, cid);
+    // 1.0.31: "never" places drop out. "stays_local" keeps the home district;
+    // when it has no open place, the current district. No place left means no detour.
+    if (mr) {
+        candidates = candidates.filter(function (c) { return !maprRuleForbidsLoc(mr, state.locations[c.locationId]); });
+        if (maprRuleHas(mr, "stays_local")) {
+            const homeLoc0 = charHomeId ? state.locations[charHomeId] : null;
+            const inDistrict = function (districtId) {
+                return candidates.filter(function (c) {
+                    const l = state.locations[c.locationId];
+                    return !!(districtId && l && l.districtId === districtId);
+                });
+            };
+            const homeDistrict = homeLoc0 && homeLoc0.districtId ? homeLoc0.districtId : "";
+            const curDistrict = fromLoc && fromLoc.districtId ? fromLoc.districtId : "";
+            if (homeDistrict || curDistrict) {
+                let local = inDistrict(homeDistrict);
+                if (local.length === 0) local = inDistrict(curDistrict);
+                candidates = local;
+            }
+        }
+        if (candidates.length === 0) return null;
+    }
     if (candidates.length === 1) return candidates[0];
 
-    const charHomeId = findHomeLocationForCharacter(state, cid);
     const charSchoolId = sch ? sch.schoolLocationId : null;
     const charWorkId = sch ? sch.workLocationId : null;
+    const followIds = maprRulePersonIds(mr, "follows");
+    const avoidIds = maprRulePersonIds(mr, "avoids_person");
     const weights = [];
     let totalWeight = 0;
 
@@ -5781,11 +6049,20 @@ function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
             continue;
         }
         let w = 10;
+        // 1.0.31: "social=high/low" scales the pull of friends, and "loner" turns it into a push.
+        const socialLevel = maprRuleList(mr, "social")[0] || (maprRuleHas(mr, "social") ? "high" : "");
+        const socialScale = socialLevel === "high" ? 2 : (socialLevel === "low" ? 0.5 : 1);
+        const isLoner = maprRuleHas(mr, "loner");
+        let followed = false;
+        let avoided = false;
         // Social gravity: boost locations where friends/acquaintances are already present
         const occ = getOccupantsAtLocation(state, loc.id, true);
         for (let k = 0; k < occ.length; k++) {
             const otherId = occ[k].contact.lorebookId;
             if (otherId === cid) continue;
+            if (followIds.indexOf(otherId) !== -1) followed = true;
+            if (avoidIds.indexOf(otherId) !== -1) avoided = true;
+            if (isLoner) { w -= 6; continue; }
             const oSch = state.schedules[otherId];
             const oHome = findHomeLocationForCharacter(state, otherId);
             const sharesCircle = !!(
@@ -5793,15 +6070,26 @@ function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
                 (charSchoolId && oSch && oSch.schoolLocationId === charSchoolId) ||
                 (charWorkId && oSch && oSch.workLocationId === charWorkId)
             );
-            w += sharesCircle ? 18 : 12;
+            w += (sharesCircle ? 18 : 12) * socialScale;
         }
-        // Proximity bias: favor same district and nearby places
-        if (fromLoc && loc.districtId && fromLoc.districtId && loc.districtId === fromLoc.districtId) {
-            w += 8;
+        // Proximity bias: favor same district and nearby places ("roams" turns it off)
+        if (!maprRuleHas(mr, "roams")) {
+            if (fromLoc && loc.districtId && fromLoc.districtId && loc.districtId === fromLoc.districtId) {
+                w += 8;
+            }
+            if (fromLoc && computeDistanceUnits(fromLoc, loc) <= 30) {
+                w += 5;
+            }
         }
-        if (fromLoc && computeDistanceUnits(fromLoc, loc) <= 30) {
-            w += 5;
-        }
+        // 1.0.31: place and category likes multiply the weight.
+        w = Math.max(1, w);
+        if (followed) w += 60;
+        if (maprRuleMatchesLoc(maprRuleList(mr, "likes"), loc)) w *= 3;
+        if (maprRuleMatchesCategory(maprRuleList(mr, "likes_category"), loc)) w *= 3;
+        if (maprRuleMatchesLoc(maprRuleList(mr, "avoids"), loc)) w /= 3;
+        if (maprRuleMatchesCategory(maprRuleList(mr, "avoids_category"), loc)) w /= 3;
+        if (avoided) w /= 20;
+        w = Math.max(1, Math.round(w * 10));
         weights.push(w);
         totalWeight += w;
     }
@@ -5815,7 +6103,7 @@ function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
     return candidates[candidates.length - 1];
 }
 
-function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
+function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd, dayRules) {
     if (!state.settings.enableScheduleDetours) {
         return null;
     }
@@ -5825,10 +6113,16 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
     // Roll once per calendar day
     const hasCommitment = !!(sch && (sch.schoolLocationId || sch.workLocationId));
     const homeId = findHomeLocationForCharacter(state, cid);
-    const sickPct = clampNum(state.settings.sickDayChancePercent, 0, 25, 3);
+    // 1.0.31: "sick_chance", "day_off_chance" and "workaholic" tags set the
+    // character's own odds. Without them the global setting applies.
+    const tagSick = maprRuleNumber(dayRules, "sick_chance");
+    const sickPct = tagSick !== null ? clampNum(tagSick, 0, 100, 0) : clampNum(state.settings.sickDayChancePercent, 0, 25, 3);
+    const tagOff = maprRuleNumber(dayRules, "day_off_chance");
+    const dayOffPct = maprRuleHas(dayRules, "workaholic") ? 0
+        : (tagOff !== null ? clampNum(tagOff, 0, 100, 0) : (sickPct > 0 ? Math.max(1, Math.floor(sickPct / 2)) : 0));
 
     let overrideObj = { dayKey: dayKey, type: "normal", reason: "" };
-    if (!isWknd && hasCommitment && homeId && state.locations[homeId] && sickPct > 0) {
+    if (!isWknd && hasCommitment && homeId && state.locations[homeId] && (sickPct > 0 || dayOffPct > 0)) {
         const roll = randInt(1, 100);
         if (roll <= sickPct) {
             overrideObj = {
@@ -5838,7 +6132,6 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
             };
         } else {
             const isAdultWorker = !!(sch && sch.ageGroup !== "child" && sch.ageGroup !== "teen" && sch.workLocationId && !sch.goesToSchool);
-            const dayOffPct = Math.max(1, Math.floor(sickPct / 2));
             if (isAdultWorker && roll <= sickPct + dayOffPct) {
                 overrideObj = {
                     dayKey: dayKey,
@@ -5852,7 +6145,7 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
     return overrideObj;
 }
 
-function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
+function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous, mr) {
     const locations = state.locations || {};
     const fromLoc = pr && locations[pr.locationId] ? locations[pr.locationId] : null;
     const scheduledLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
@@ -5873,7 +6166,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
             });
         }
         if (validExplicit.length > 0) {
-            const picked = pickWeightedDetourCandidate(state, cid, sch, validExplicit, fromLoc);
+            const picked = pickWeightedDetourCandidate(state, cid, sch, validExplicit, fromLoc, mr);
             if (picked && locations[picked.locationId]) {
                 return {
                     location: locations[picked.locationId],
@@ -5896,7 +6189,10 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
         if (l.category === "home" || l.id === homeId) continue;
         if (sch && (l.id === sch.schoolLocationId || l.id === sch.workLocationId)) continue;
         if (!isLocationAllowedForDetour(state, cid, sch, l, hour, hazardous, false)) continue;
-        if (l.category === "dining" || l.category === "shopping" || l.category === "recreation" || l.category === "outdoors") {
+        // 1.0.31: "goes_to" adds categories, and a "likes" place joins whatever its category.
+        if (l.category === "dining" || l.category === "shopping" || l.category === "recreation" || l.category === "outdoors" ||
+            maprRuleMatchesCategory(maprRuleList(mr, "goes_to"), l) ||
+            (l.category !== "private" && maprRuleMatchesLoc(maprRuleList(mr, "likes"), l))) {
             publicPool.push({
                 locationId: l.id,
                 subZoneId: l.subZones.length > 0 ? l.subZones[0].id : null,
@@ -5906,7 +6202,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
     }
 
     if (isSkippedHome && publicPool.length > 0) {
-        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc);
+        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc, mr);
         if (picked && locations[picked.locationId]) {
             const dLoc = locations[picked.locationId];
             return {
@@ -5917,8 +6213,11 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
         }
     }
 
+    // 1.0.31: "homebody" and "wanderer" move the odds of home against going out.
+    const isHomebody = maprRuleHas(mr, "homebody");
+    const isWanderer = maprRuleHas(mr, "wanderer");
     if (isSkippedCommitment) {
-        if (homeLoc && randInt(1, 100) <= 55) {
+        if (homeLoc && randInt(1, 100) <= (isHomebody ? 80 : (isWanderer ? 25 : 55))) {
             return {
                 location: homeLoc,
                 subZoneId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null,
@@ -5926,7 +6225,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
             };
         }
         if (publicPool.length > 0) {
-            const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc);
+            const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc, mr);
             if (picked && locations[picked.locationId]) {
                 const dLoc = locations[picked.locationId];
                 return {
@@ -5940,14 +6239,16 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
 
     // Skipped leisure/social slot: linger at current spot, head home early, or pick an open public spot
     const roll = randInt(1, 100);
-    if (roll <= 40 && fromLoc && fromLoc.id !== (scheduledLoc ? scheduledLoc.id : "") && isLocationAllowedForDetour(state, cid, sch, fromLoc, hour, hazardous, false)) {
+    const lingerMax = isHomebody || isWanderer ? 20 : 40;
+    const homeMax = isHomebody ? 85 : (isWanderer ? 30 : 70);
+    if (roll <= lingerMax && fromLoc && !maprRuleForbidsLoc(mr, fromLoc) && fromLoc.id !== (scheduledLoc ? scheduledLoc.id : "") && isLocationAllowedForDetour(state, cid, sch, fromLoc, hour, hazardous, false)) {
         return {
             location: fromLoc,
             subZoneId: pr.subZoneId || (fromLoc.subZones.length > 0 ? fromLoc.subZones[0].id : null),
             activity: "Lingering a little longer at " + fromLoc.name
         };
     }
-    if (roll <= 70 && homeLoc && homeLoc.id !== (scheduledLoc ? scheduledLoc.id : "")) {
+    if (roll <= homeMax && homeLoc && homeLoc.id !== (scheduledLoc ? scheduledLoc.id : "")) {
         return {
             location: homeLoc,
             subZoneId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null,
@@ -5955,7 +6256,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
         };
     }
     if (publicPool.length > 0) {
-        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc);
+        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc, mr);
         if (picked && locations[picked.locationId]) {
             const dLoc = locations[picked.locationId];
             return {
@@ -5993,8 +6294,13 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
         return defaultRes;
     }
 
+    // 1.0.31: profile tags ("## mapr:...") for this block, and for the whole day.
+    const mr = maprRulesFor(cid, block, isWknd);
+    const dayRules = maprRulesFor(cid, "", isWknd);
+    if (maprRuleHas(mr, "ignores_weather")) hazardous = false;
+
     // Tier A: Whole-day override (sick day / personal day off)
-    const dayOv = resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd);
+    const dayOv = resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd, dayRules);
     const homeId = findHomeLocationForCharacter(state, cid);
     const homeLoc = homeId && locations[homeId] ? locations[homeId] : null;
 
@@ -6020,7 +6326,7 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
                 isDetour: pr.blockDecision.isDetour === true
             };
         }
-        const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous);
+        const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous, mr);
         const chosenLoc = detour ? detour.location : (homeLoc || scheduledLoc);
         const chosenSub = detour ? detour.subZoneId : (chosenLoc.subZones.length > 0 ? chosenLoc.subZones[0].id : null);
         const chosenAct = detour ? ("Day off — " + detour.activity.charAt(0).toLowerCase() + detour.activity.slice(1)) : "Enjoying a day off at home";
@@ -6055,7 +6361,20 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
         }
     }
 
-    const prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
+    let prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
+    // 1.0.31: tags change the chance to follow the slot.
+    const isHomeSlot = scheduledLoc.id === homeId || scheduledLoc.category === "home";
+    const isCommitSlot = !!(sch && (scheduledLoc.id === sch.workLocationId || scheduledLoc.id === sch.schoolLocationId));
+    const tagRel = maprRuleNumber(mr, "reliability");
+    const routine = maprRuleList(mr, "routine")[0] || "";
+    if (tagRel !== null) prob = clampNum(tagRel > 1 ? tagRel / 100 : tagRel, 0, 1, prob);
+    else if (routine === "strict") prob = 1;
+    else if (routine === "loose") prob = Math.max(0.05, prob * 0.7);
+    if (isHomeSlot && maprRuleHas(mr, "homebody")) prob = Math.max(prob, 0.97);
+    if (isHomeSlot && maprRuleHas(mr, "wanderer")) prob = prob * 0.75;
+    if (isCommitSlot && maprRuleHas(mr, "workaholic")) prob = 1;
+    // A "never" place in the schedule itself is always skipped, unless it is home, work or school.
+    if (!isHomeSlot && !isCommitSlot && maprRuleForbidsLoc(mr, scheduledLoc)) prob = 0;
     const roll = randInt(1, 1000) / 1000;
     if (roll <= prob) {
         pr.blockDecision = {
@@ -6069,7 +6388,7 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
         return defaultRes;
     }
 
-    const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous);
+    const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous, mr);
     if (detour && detour.location) {
         pr.blockDecision = {
             key: blockKey,
@@ -6085,6 +6404,16 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
             targetActivity: detour.activity,
             isDetour: true
         };
+    }
+
+    // 1.0.31: no detour and a "never" place in the schedule: go home instead.
+    if (prob === 0 && homeLoc) {
+        const homeSub = homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null;
+        pr.blockDecision = {
+            key: blockKey, followedSchedule: false, isDetour: true,
+            locationId: homeLoc.id, subZoneId: homeSub, activity: "Staying home"
+        };
+        return { targetLoc: homeLoc, targetSubId: homeSub, targetActivity: "Staying home", isDetour: true };
     }
 
     pr.blockDecision = {
@@ -6148,6 +6477,10 @@ async function processClockTick(payload) {
     if (shouldEvalSchedules) {
         state.lastScheduleEvalTs = currTs;
         dirty = true;
+        // 1.0.31: reread the profile tags in the background (at most once a
+        // minute). This check uses the tags read last time, so a slow read
+        // never holds up the tick.
+        refreshMaprRules(false);
     }
 
     const cids = Object.keys(state.presence || {});
@@ -6275,8 +6608,10 @@ async function processClockTick(payload) {
                 let targetLoc = resolvedSlot.targetLoc;
                 let targetSubId = resolvedSlot.targetSubId;
                 let targetActivity = resolvedSlot.targetActivity;
+                // 1.0.31: an "ignores_weather" tag keeps the character outdoors.
+                const ignoresWeather = maprRuleHas(maprRulesFor(cid, getTimeBlockForHour(_clockInfo.clock && _clockInfo.clock.hour), isWeekendFromClock(_clockInfo.clock)), "ignores_weather");
 
-                if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
+                if (hazardous && !ignoresWeather && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
                     const fallback = findIndoorWeatherFallback(state, cid, targetLoc);
                     if (fallback) {
                         targetLoc = fallback;
@@ -6587,7 +6922,7 @@ async function extractWorldFromLorebook() {
         // Pass 0 (Zero-AI): Read raw Lorebook entries and import <<<MAPR_DATA>>> first (unless ignored in Opts)
         const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
         const rawEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-        _loreEntriesCache = rawEntries;
+        _loreEntriesCache = rawEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
 
         const mapDataRes = ignoreMapData
             ? { found: false, changed: false, ignored: true }
@@ -6991,7 +7326,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
         if (!entry || !allEntries) {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
             allEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-            _loreEntriesCache = allEntries;
+            _loreEntriesCache = allEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
             entry = allEntries.find(function (e) { return e && e.id === entryId; });
         }
         if (!entry || !String(entry.text || "").trim()) {
@@ -8170,7 +8505,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
             if (o.forceRefreshLore !== false || !Array.isArray(_loreEntriesCache) || _loreEntriesCache.length === 0) {
                 const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
                 allEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-                _loreEntriesCache = allEntries;
+                _loreEntriesCache = allEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
             } else {
                 allEntries = _loreEntriesCache;
             }
@@ -8288,13 +8623,16 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         );
     }
 
+    // 1.0.31: the profile tags ("## mapr:...") go after the template, so a
+    // custom template gets them too.
+    await refreshMaprRules(true);
     const promptText = renderTemplate(getPromptTemplate(state, "schedule_extract"), {
         CHAR_NAME: charName,
         ASSIGNED_PROFILE: assignedLines.join("\n"),
         CHAR_LORE: charLore,
         LOCATIONS_JSON: JSON.stringify(locList),
         SCHOOL_LOCATIONS_JSON: schoolList.length > 0 ? JSON.stringify(schoolList) : "None defined in Mapr yet"
-    });
+    }) + maprRulesPrompt(charId, charName);
 
     const rawOut = await runLlmPrompt(
         "You read character lorebooks to determine age, home, school/workplace, and daily routines strictly mapped to existing location IDs in valid JSON.",
@@ -8467,7 +8805,7 @@ async function syncAllCharacterSchedules(opts) {
             try {
                 const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
                 freshEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-                _loreEntriesCache = freshEntries;
+                _loreEntriesCache = freshEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
             } catch (e) {}
 
             mdRes = await syncMaprDataFromLorebook(state, {
@@ -12999,7 +13337,7 @@ async function openPullLoreLocationModal(refreshFromHost, preserveDrafts) {
     if (refreshFromHost || _loreEntriesCache.length === 0) {
         try {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
-            _loreEntriesCache = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
+            _loreEntriesCache = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : []; rememberMaprRulesFromEntries(_loreEntriesCache);
         } catch (e) {
             logError("getLorebookEntries failed", e);
             _loreEntriesCache = [];
@@ -14767,7 +15105,7 @@ async function handleUiEvent(data) {
         try {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
             entries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-            _loreEntriesCache = entries;
+            _loreEntriesCache = entries; rememberMaprRulesFromEntries(_loreEntriesCache);
         } catch (e) {
             logError("modal:loc_check_map_data getLorebookEntries failed", e);
         }
@@ -14947,7 +15285,7 @@ async function handleUiEvent(data) {
                 const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
                 if (rawRes && Array.isArray(rawRes.entries)) {
                     entries = rawRes.entries;
-                    _loreEntriesCache = entries;
+                    _loreEntriesCache = entries; rememberMaprRulesFromEntries(_loreEntriesCache);
                 }
             } catch (e) {}
 

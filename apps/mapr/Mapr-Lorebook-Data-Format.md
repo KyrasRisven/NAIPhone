@@ -182,6 +182,90 @@ evening: home | Having dinner
 * **Tier A — Whole-Day Overrides:** Rolled once per in-game calendar day on weekdays (configurable via **Weekday Sick-Day Chance** in **⚙️ Opts**, default `3%`). Characters who roll a **Sick Day (`🤒 Sick`)** stay home resting across daytime commitment blocks and skip ambient wandering; full-time adult workers also have a small chance of a **Personal Day Off (`🌴 Off`)**.
 * **Tier B — Per-Block Detours:** Rolled once per `(day, timeBlock)` against `probability` and locked for that block so characters never flip-flop mid-block. Active detours show a `🔀 Detour` badge on Radar cards and can also be edited per slot in **Radar › Daily Schedule › Edit**.
 
+### Profile Schedule Tags (`## mapr:`, v1.0.31+)
+
+Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write each tag on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the tags do not change the story. Dressr reads `## dressr:` lines in the same way, and each app reads only its own prefix.
+
+```text
+## mapr:likes=corner_cafe,central_park mapr:avoids_category=nightlife
+## mapr:routine=strict mapr:weekend.wanderer mapr:evening.goes_to=nightlife
+```
+
+* One line can hold several tags. Separate them with spaces.
+* Words are not case-sensitive. A value list uses commas, and `_` stands for a space.
+* A place is a location ID or the exact location name: `likes=corner_cafe` and `likes=Corner_Cafe` both work.
+* A person is a contact name, a first name or a lorebook ID.
+* Each tag changes the random choices of Tier A and Tier B. The tags also go to the schedule LLM as hard rules, so a new ✨ schedule follows them too.
+* Mapr rereads the tags at most once a minute. A block that already started keeps its choice, so a new tag shows from the next block.
+
+#### Place tags
+
+| Tag | Effect |
+| --- | --- |
+| `likes=...` | These places get three times the weight in detours and free time. A liked place joins the choices whatever its category. |
+| `avoids=...` | These places get one-third of the weight. |
+| `never=...` | Mapr never picks these places or categories for a detour or free time (`never=bars` works). A `never` place in the schedule itself is skipped, unless it is home, work or school. |
+| `likes_category=...`, `avoids_category=...` | The same as `likes` and `avoids`, for a whole category. |
+| `goes_to=...` | Adds a category to the detour choices. Detours use dining, shopping, recreation and outdoors by default. The child rules still keep children out of nightlife and private places. |
+
+Categories: `home`, `work_school`, `dining`, `shopping`, `outdoors`, `recreation`, `nightlife`, `transit`, `off_map`, `private`. Short names also work, such as `bars`, `cafes`, `parks`, `shops` and `gym`.
+
+#### Routine tags
+
+| Tag | Effect |
+| --- | --- |
+| `routine=strict` (also `punctual`) | Every slot follows the schedule. Bad weather can still divert the character. |
+| `routine=loose` (also `spontaneous`) | Each slot's chance drops to 70% of its value, so the character takes more detours. |
+| `reliability=0.75` | Every slot uses this exact chance (`0`–`1`, or a percent such as `75`). |
+| `workaholic` | Work and school slots always happen, and the character takes no personal days off. |
+
+#### Day tags
+
+| Tag | Effect |
+| --- | --- |
+| `sick_chance=5` (also `never_sick` for `0`) | The character's own sick-day chance, in percent. Without it, the **⚙️ Opts** setting applies. |
+| `day_off_chance=10` | The character's own chance of a personal day off, in percent. |
+
+#### Free-time tags
+
+| Tag | Effect |
+| --- | --- |
+| `homebody` | A skipped slot sends the character home most of the time, and home slots almost never get skipped. |
+| `wanderer` | A skipped slot sends the character to a public place most of the time, and home slots get skipped more often. |
+| `stays_local` | Detours stay in the home district. When that district has no open place, they stay in the current district. No place there means no detour. |
+| `roams` | Far places are as likely as near ones. |
+
+#### People tags
+
+| Tag | Effect |
+| --- | --- |
+| `follows=Mira` | Places where that person is get a large weight. |
+| `avoids_person=Jonah` | Places where that person is get almost no weight. |
+| `social=high` / `social=low` | Friends at a place pull twice as much, or half as much. |
+| `loner` | People at a place push the character away instead of pulling them in. |
+
+#### Weather and time tags
+
+| Tag | Effect |
+| --- | --- |
+| `ignores_weather` | Bad weather does not divert this character from outdoor places. |
+| `night_owl`, `early_bird`, `sleeps_in` | Schedule LLM only. Free time moves later or earlier, and `sleeps_in` keeps weekend mornings at home. |
+
+Any other `mapr:` word goes to the schedule LLM as a hard rule in plain words.
+
+#### Tags for some times only
+
+Put a day type or a time block and a dot before a tag:
+
+```text
+## mapr:weekend.likes=central_park mapr:evening.goes_to=nightlife mapr:weekday.routine=strict
+```
+
+* Day types: `weekday`, `weekend`.
+* Time blocks: the block names above, plus their short names (`dawn`, `lunch`, `after_school`, `late`).
+* The most specific tag wins: a time block beats a day type, and a day type beats no prefix. Place and people lists add up instead.
+* `homebody`/`wanderer`, `stays_local`/`roams` and `loner`/`social` are pairs. A more specific tag of a pair replaces the other one.
+
 ---
 
 ## 5. Complete Example Entry (*Is the Order a Rabbit?*)
