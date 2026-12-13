@@ -1,0 +1,53 @@
+# Builds the NovelAI-ready script on every change to main (and on pull requests),
+# so it can be downloaded without building it locally.
+#
+# To download: open the repo's Actions tab, click the newest "Build NAIPhone" run,
+# and under Artifacts click "NAIPhone-<version>". GitHub delivers it as a .zip;
+# the .naiscript inside is the file to load in NovelAI. Downloads are kept 90 days.
+#
+# This is the latest code from main, not a tested release. Players should use the
+# files on the Releases page.
+name: Build NAIPhone
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Read version
+        id: ver
+        run: echo "version=$(grep -m1 -oP '^version:\s*\K\S+' src/NAIPhone.naiscript)" >> "$GITHUB_OUTPUT"
+
+      - name: Collect download files
+        run: |
+          mkdir -p out
+          cp dist/NAIPhone.naiscript "out/NAIPhone-v${{ steps.ver.outputs.version }}.naiscript"
+          cp bridge/*.user.js out/
+          for f in apps/*/*.naiscript; do cp "$f" out/; done
+
+      # Uploaded before the checks run, so the files are there even if a check fails.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAIPhone-${{ steps.ver.outputs.version }}
+          path: out/
+          retention-days: 90
+
+      - name: Checks (same program, types, regexes, transpile, size)
+        run: npm run check

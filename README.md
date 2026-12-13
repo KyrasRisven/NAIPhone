@@ -13,6 +13,8 @@ Based on Chat Simulator by Davits1, built on NAIPhone V8 by Myrmex.
 
 Use the built files from the Releases page. The file in `src/` is the annotated source and is too large for NovelAI.
 
+To try the newest code before a release: open the **Actions** tab, click the newest **Build NAIPhone** run, and download **NAIPhone-<version>** under Artifacts. It's a .zip holding the built script, the userscripts and the apps. This is untested work in progress.
+
 ## What's in here
 
 | Folder | What it holds |
