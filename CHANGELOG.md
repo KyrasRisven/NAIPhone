@@ -13,7 +13,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Characters know their closet. Away from home, they know what they own but can't change into it until they're back. Shows in chat replies and the story.
 - New: The story can give and take clothes. Things a character gets to keep (bought, a gift) go in their Dressr closet, things lost for good (ruined, lost, given away) leave it, and borrowed pieces are dropped when they come off.
 - New: Optional 👕 button in the phone's top bar (Settings › Apps › Clothing providers): see what everyone in the chat is wearing, which app it comes from, and what NAIPhone changed itself and why, with an undo button.
-- Change: The phone's day now turns over at 4 am on the phone's clock, daily outfits included. Setting the clock from evening (6 pm or later) to morning (before noon), by a time skip or by editing a time, counts as the next day and moves the tracked date. Daily outfits are picked once more after updating.
+- Change: Daily outfits and outfit changes from texting now last until 4 am on the phone's clock, so late-night chats still count as the same evening. When you set the clock from evening (6 pm or later) to morning (before noon), the phone's date now moves to the next day. Daily outfits are picked once more after updating.
 - Fixed: Some outfits from an outfit app left the character's usual clothes in photos as well.
 
 ## 9.1.4
