@@ -56,51 +56,143 @@ The buttons are in **Settings › Data › Data Management**, under "Lorebook da
 
 Every section can have `lorebook_id` (alias `id`), the id of the character's lorebook entry. The name in the header is used when the section has no `name` field.
 
-### `[CONTACT: Name]`
+### 5.1 Rules for an AI that writes this block
 
-| Field | Type | Meaning |
+- Write only the fields that you know. A field that the block leaves out keeps its value in the phone, so an empty guess is worse than no field.
+- Never write `key:` with nothing after it by accident. For a text field, an empty value clears the value in the phone. Load never clears `name`.
+- Copy `lorebook_id` from the lorebook entry when you know it. Otherwise, leave it out and give the exact entry name in the header.
+- Use the value forms in the tables below: numbers as digits, true or false as `true` or `false`, lists as comma lists.
+- Keep the field names in English, as the tables show them. Values can use any language.
+- Do not invent fields. Load ignores a key that it does not know, without a warning.
+
+### 5.2 `[CONTACT: Name]`
+
+| Field | Type | What to write |
 | ----- | ----- | ----- |
-| `name` | text | Name in the contact list. |
-| `activation_tags` | text | Activation Tags for pictures (name, series, visual traits). |
-| `gender` | text | `male`, `female` or empty. |
-| `avatar` | picture | Profile picture. Save writes it to the pictures entry (section 6). |
-| `avatarPrompt`, `avatarColor`, `avatarDecryption` | text | Profile picture prompt, placeholder color, and what others see on the picture. |
-| `imageNegativeTags`, `styleOverride` | text | Per-contact negative tags and style for pictures. |
-| `forceTags`, `banTags`, `banWords` | text | Picture tags to add, picture tags to remove, and words the character never writes. All are comma lists in one line. |
-| `replyLanguage`, `localContext` | text | Reply language, and the circumstances of the chat. |
-| `emojiType` | text | `eastern`, `unicode`, `western` or `simple`. |
-| `emojiFrequency`, `replyVerbosity`, `textingStyle` | number | Emoji use (-1 is Auto), word limit, and texting style (0 to 4). |
-| `inContacts`, `contactVisible`, `contextVisible`, `isOffline` | true/false | Shown in the contact list, visible, in context, offline. |
-| `allowRoleplay`, `narrateActions`, `enableVoice`, `soloPhotos`, `appendLoreTraits`, `strengthenLocalContext` | true/false | Chat options from the character page. |
-| `scrollrActivity`, `lustronActivity`, `messengerInboxActivity` | true/false | Background activity in each app. |
-| `lorebookAwareness`, `chatsAwareness` | list | Extra lorebook entry ids and chat ids that the character knows. |
-| `textRules` | JSON | Texting rules, for example `{"caps":"lower","emoji":"never"}`. |
-| `sheet.<field>` | text | One field of the character sheet, for example `sheet.age`, `sheet.hair_color`, `sheet.personality`. The field names are in the sheet editor: fullName, gender, age, occupation, height, weight, build, hairColor, hairStyle, eyeColor, skinTone, marks, clothing, personality, habits, smoke, drink, vices, kinks, abilities, fears, motivations, goals, hobbies, notes. |
-| `stat.<id>` | number 1-10 | A sheet stat: `warmth`, `temper`, `confidence`, `jealousy`, `honesty`, `intellect`. |
-| `sheet.replace`, `sheet.daily_outfit` | true/false | The sheet replaces the lorebook entry, and the character gets a new outfit each day. |
-| `keys` | list | Keys of the lorebook entry. Load uses this field only when it makes the entry. |
-| `lore` | text | Text of the lorebook entry. Load uses this field only when it makes the entry. |
+| `name` | text | The name in the contact list, as the player sees it. Example: `Mira`. |
+| `activation_tags` | text | Image tags for pictures of this character, as a comma list of fixed visual traits. If the character comes from an existing series, game or other work, put the character name and the source first, in image-tag form. Example: `asuka langley soryu, neon genesis evangelion, long red hair, blue eyes`. Otherwise, leave out the name and the source, and write only appearance tags. Example: `long red hair, green eyes, freckles`. Do not put clothes, poses or moods here. |
+| `gender` | text | `male` or `female`. Leave the field out when you do not know. |
+| `avatar` | picture | The profile picture. Save writes this field to the pictures entry (section 6). Do not write it by hand except as a `data:` URL or an `https://` address. |
+| `avatarPrompt` | text | Image tags for the profile picture only, as a comma list. Example: `selfie, smiling, flower shop, soft light`. |
+| `avatarColor` | text | The background color of the letter placeholder, as a CSS color. Example: `#c0392b` or `hsl(0,70%,45%)`. |
+| `avatarDecryption` | text | One or two sentences that tell other characters what the profile picture shows. Example: `A selfie in front of a flower stall, red hair tied up.` |
+| `imageNegativeTags` | text | Image tags to keep out of this character's pictures, as a comma list. Example: `glasses, short hair`. |
+| `styleOverride` | text | Art-style tags that replace the global style for this character's pictures. Leave the field out to use the global style. |
+| `forceTags` | text | Image tags that every picture of this character gets, as a comma list. |
+| `banTags` | text | Image tags that NAIPhone removes from this character's pictures, as a comma list. |
+| `banWords` | text | Words that this character never writes in a text, as a comma list. |
+| `replyLanguage` | text | The language or dialect of this character's texts. Example: `German` or `Scottish English`. |
+| `localContext` | text | The present situation between the player and this character, for the chat AI. Example: `They met last week at the market. Mira does not know the player's job yet.` Use several lines if needed. |
+| `strengthenLocalContext` | true/false | `true` puts `localContext` at the end of the chat history, so the chat AI follows it more strongly. |
+| `emojiType` | text | The kind of emoji: `unicode` (😀), `western` (`:3`, `;]`), `eastern` (`(^_^)`) or `simple` (`))` and `((` at the end of a sentence). |
+| `emojiFrequency` | number | `-1` Auto, `0` never, `1` extremely rarely, `2` rarely, `3` sometimes. |
+| `replyVerbosity` | number | The word limit of one text: `4` Reserved, `8` Laconic, `16` Casual, `24` Chatty or `32` Verbose. Other numbers do not match a button. Leave the field out for no limit. |
+| `textingStyle` | number | The spelling and care of the texts: `0` Barely literate, `1` Sloppy, `2` Casual, `3` Careful, `4` Immaculate. `-1` uses the default of the phone. |
+| `textRules` | JSON | Strict texting rules on one line. Keys: `emoji` (`auto` or `never`), `caps` (`auto`, `lower` or `sentence`), `exclaim` (`auto` or `never`), `endPeriod` (`auto` or `drop`), `examples` (example texts, one per line, with `\n` between them) and `notes` (free text). Example: `{"caps":"lower","endPeriod":"drop"}`. |
+| `inContacts` | true/false | `false` hides the private chat from the contact list. The lorebook entry stays. |
+| `contactVisible` | true/false | `false` hides the contact from the contact list. |
+| `contextVisible` | true/false | `false` keeps this chat out of the AI context of the story and of other chats. This field is the eye button in the contact list. |
+| `isOffline` | true/false | `true` marks the character as offline. An offline character does not answer by itself. |
+| `allowRoleplay` | true/false | `true` lets the character write actions in asterisks, such as `*sighs*`. |
+| `narrateActions` | true/false | `true` shows in-person actions as story cards, not as texts. |
+| `enableVoice` | true/false | `true` shows the character's texts as voice messages. |
+| `soloPhotos` | true/false | `true` makes photos from this character show only this character. |
+| `appendLoreTraits` | true/false | `false` stops NAIPhone from adding the appearance fields of the character sheet to pictures. |
+| `scrollrActivity`, `lustronActivity`, `messengerInboxActivity` | true/false | `false` stops this character from posting in Scrollr, posting in Lustron, or starting chats by itself. |
+| `lorebookAwareness` | list | Ids of other lorebook entries that this character knows about. |
+| `chatsAwareness` | list | Ids of chats that this character knows about. Save writes these ids. An AI should leave this field out. |
+| `keys` | list | The keys of the lorebook entry. Load uses this field only when it makes the entry. |
+| `lore` | text | The text of the lorebook entry, on indented lines. Load uses this field only when it makes the entry. Write it like any NovelAI character entry. |
 
 Save leaves out group chats. For your own profile, Save writes only `avatarDecryption` and the picture, with `lorebook_id: __PROTAGONIST__`. Load puts them on your profile, whatever its name.
 
-### `[BLOOMR: Name]`
+### 5.3 Character sheet fields (`sheet.<field>` and `stat.<id>`)
 
-| Field | Type | Meaning |
+A contact section can also hold the character sheet: the form in **Character page › Character sheet**. Each sheet field is one line that starts with `sheet.`. The part after the dot ignores case, `_` and `-`, so `sheet.hairColor` and `sheet.hair_color` are the same field.
+
+NAIPhone uses the sheet in these places:
+
+- **Pictures:** the appearance fields become image tags. For example, `sheet.hair_color: red` becomes the tag `red hair`. For this reason, write short tag-like phrases in the appearance fields, not full sentences.
+- **Outfits:** daily outfits and outfit fixes read `age`, `gender`, `occupation`, `personality` and `clothing`.
+- **Age checks:** an age under 18 keeps the character out of Bloomr, Lustron and adult content.
+- **Hex:** the stats give the starting point of each dial.
+- **AI context:** with `sheet.replace: true`, the phone's AI calls (texts, posts, profiles) see the sheet in place of the lorebook text. Without it, the AI reads the lorebook text and not the sheet text.
+
+When `sheet.replace` is `true`, NAIPhone builds the text for the AI from the fields. The labels in the last column show how each field appears in that text.
+
+| Field | What to write | Example | Shows to the AI as |
+| ----- | ----- | ----- | ----- |
+| `sheet.full_name` | The full name. | `Mira Hollis` | The first line. |
+| `sheet.gender` | One word. `female`, `woman`, `male` or `man` also set the gender of pictures. | `female` | First line. |
+| `sheet.age` | The age in years, as digits. | `27` | First line, as "27 years old". |
+| `sheet.occupation` | The job or the role. | `florist` | First line. |
+| `sheet.height` | The height with its unit. | `168 cm` | "Appearance:" |
+| `sheet.weight` | The weight with its unit, or a word. | `58 kg` | "Appearance:" |
+| `sheet.build` | One or two words, without the word "build". | `slim` | "Appearance:", as "slim build". Picture tag "slim build". |
+| `sheet.hair_color` | The color only, without the word "hair". | `red` | "Appearance:", as "red hair". Picture tag "red hair". |
+| `sheet.hair_style` | The style. Only the part before the first comma goes into pictures. | `long, usually in a braid` | "Appearance:", in parentheses after the hair color. |
+| `sheet.eye_color` | The color only, without the word "eyes". | `green` | "Appearance:", as "green eyes". Picture tag "green eyes". |
+| `sheet.skin_tone` | The tone only, without the word "skin". | `fair` | "Appearance:", as "fair skin". Picture tag "fair skin". |
+| `sheet.marks` | Visible marks as a comma list. Each item becomes a picture tag. | `freckles, nose piercing` | "Appearance:" |
+| `sheet.clothing` | The usual clothing style, in one or two sentences. Daily outfits follow this style. | `Practical and colorful: sundresses, aprons, canvas sneakers.` | "Usually wears:" |
+| `sheet.personality` | The overall personality, in a few sentences. | `Warm and teasing. Hates being late.` | "Personality:" |
+| `sheet.habits` | Habits, as a short list or sentence. | `hums while she works` | "Habits:" |
+| `sheet.smoke` | How much and what the character smokes, or `no`. | `no` | "Smokes:" |
+| `sheet.drink` | How much and what the character drinks, or `no`. | `wine on weekends` | "Drinks:" |
+| `sheet.vices` | Vices and quirks. | `sugar, doomscrolling` | "Vices and quirks:" |
+| `sheet.kinks` | Kinks. The phone shows and uses this field only with adult content on. | | "Kinks:" |
+| `sheet.abilities` | Skills and special abilities. | `knows every plant by its Latin name` | "Abilities:" |
+| `sheet.fears` | Fears. | `deep water` | "Fears:" |
+| `sheet.motivations` | What drives the character. | `wants her shop to outlast her` | "Motivations:" |
+| `sheet.goals` | Concrete goals. | `open a second shop` | "Goals:" |
+| `sheet.hobbies` | Hobbies and interests. | `jazz, hiking` | "Hobbies:" |
+| `sheet.notes` | Anything else: backstory, relationships. Use several lines if needed. | | Added as its own paragraph. |
+| `sheet.replace` | `true` makes the AI read the sheet in place of the lorebook text. | `false` | |
+| `sheet.daily_outfit` | `true` gives the character a new outfit each phone day, in the style of `sheet.clothing`. | `true` | |
+
+The stats are whole numbers from 1 to 10. Load ignores other values. A value of 3 or lower uses the "low" description, 8 or higher uses the "high" description, and 4 to 7 means "between the two".
+
+| Stat | 1 (low) | 10 (high) |
 | ----- | ----- | ----- |
-| `name`, `sex`, `location`, `bio` | text | Profile text. |
-| `age` | number | Age. Under 18 is skipped. |
-| `interests` | list | Interests. |
-| `popularity`, `spiciness` | number | Popularity score and spiciness (1 to 5). |
-| `image` | text | Photo prompt. |
+| `stat.warmth` | cold, distant and curt | warm, affectionate and openly fond |
+| `stat.temper` | patient and almost impossible to rile | volatile, irritable and quick to snap |
+| `stat.confidence` | timid and hesitant | cocky and sure of themselves |
+| `stat.jealousy` | secure and unbothered by rivals | possessive and quick to jealousy |
+| `stat.honesty` | evasive and lies easily | compulsively honest |
+| `stat.intellect` | slow and easily confused | brilliant and quick |
 
-### `[LUSTRON: Name]`
+If a story already has a sheet for the character, Load changes only the sheet fields in the block. If the character has only an automatic sheet, Load replaces that sheet with a manual sheet.
 
-| Field | Type | Meaning |
+### 5.4 `[BLOOMR: Name]`
+
+| Field | Type | What to write |
 | ----- | ----- | ----- |
-| `name`, `description`, `direction` | text | Creator name, bio, and what the account posts about. |
-| `spiciness`, `income` | number | Spiciness and income. |
-| `active`, `freeAccess` | true/false | Account is active, and you see its posts without paying. |
-| `fetishes`, `fetish`, `peers`, `tiers`, `collab`, `trivia` | list | The lists from the creator profile. Tiers usually have commas, so put one tier on each line. |
+| `name` | text | The name, nickname or alias on the dating profile. Example: `Mira`. |
+| `age` | number | The age in years, as digits. Load skips an age under 18. |
+| `sex` | text | `Male` or `Female`. |
+| `location` | text | The country, city or area. Example: `Old town, Edinburgh`. |
+| `bio` | text | A short self-description in the first person, in the character's own voice, up to about 240 characters. |
+| `interests` | list | 5 to 7 hobbies, as a comma list. Example: `flowers, jazz, hiking, baking, thrift shops`. |
+| `popularity` | number | The view count on the profile, a whole number. Generated profiles use about 2 to 1200. |
+| `spiciness` | number | How daring the profile is, from `1` (plain) to `5` (lewd). It sets the tone of a new photo. |
+| `image` | text | The image prompt of the profile photo. A new or changed prompt makes a new photo. Leave the field out to keep the present photo. Save writes the prompt in NAIPhone's own format, so copy it from a saved block. |
+
+### 5.5 `[LUSTRON: Name]`
+
+| Field | Type | What to write |
+| ----- | ----- | ----- |
+| `name` | text | The account name, usually an alias. Example: `PetalNoir`. |
+| `description` | text | The self-description on the account page, 3 to 20 words. |
+| `direction` | text | What this account posts about, for the post AI. Example: `only outdoor shoots, always with her dog`. Keep it under 600 characters. |
+| `fetishes` | list | The content tags: 2 to 5 short themes that the posts can show. |
+| `tiers` | list | The names of the subscription tiers, lowest first. Usually 5 names. Put one tier on each line if a name has a comma. |
+| `peers` | list | Other characters that this creator could work with. Use contact names or lorebook ids. |
+| `collab` | list | Partners from won collab polls, as lorebook ids, or `unnamed male` or `unnamed female`. An AI should leave this field out. |
+| `fetish`, `trivia` | list | Themes and facts from won polls. An AI should leave these fields out. |
+| `spiciness` | number | Where the posts start, from `1` (tame) to `10` (explicit). |
+| `income` | number | The money that the account earned, a whole number of 0 or more. |
+| `active` | true/false | `false` stops the account from posting. |
+| `freeAccess` | true/false | `true` lets the player see this account's posts without paying. |
 
 Posts stay in the phone. The block does not hold them.
 
@@ -133,7 +225,7 @@ avatar:
 
 [CONTACT: Mira]
 lorebook_id: 6f1c2a9e-0000-4000-8000-000000000001
-activation_tags: mira (oc), long red hair, green eyes
+activation_tags: long red hair, green eyes
 gender: female
 replyVerbosity: 24
 allowRoleplay: true
