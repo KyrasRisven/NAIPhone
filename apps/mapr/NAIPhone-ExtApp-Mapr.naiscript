@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.20
+version: 1.0.21
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -4157,6 +4157,19 @@ function buildLocationSnapshotForCharacter(state, characterId) {
     const weatherTags = getWeatherTagsForLocation(loc, subZone, _clockInfo.weather);
     const sceneryTags = [getEffectiveSceneryTags(loc, subZone), weatherTags].filter(Boolean).join(", ");
     const outfitHint = suggestOutfitCategoryForLocation(loc, hour);
+    // 1.0.21: tells wardrobe apps whether this is the character's home, so
+    // their closet is in reach. Known when the character lives somewhere (then
+    // only there), or when this place has other residents (someone else's home).
+    // Otherwise left out, and the wardrobe app guesses from the place.
+    let homeFlag;
+    if (characterId && characterId !== "*") {
+        const homes = Object.keys(state.locations).filter(function (id) {
+            const l = state.locations[id];
+            return l && Array.isArray(l.residentIds) && l.residentIds.indexOf(characterId) !== -1;
+        });
+        if (homes.length > 0) homeFlag = homes.indexOf(loc.id) !== -1;
+        else if (Array.isArray(loc.residentIds) && loc.residentIds.length > 0) homeFlag = false;
+    }
 
     const proseBits = [];
     if (subZone && subZone.proseSummary) {
@@ -4183,6 +4196,7 @@ function buildLocationSnapshotForCharacter(state, characterId) {
         lightingTags: lightingTags,
         indoorOutdoor: effectiveIndoor ? "indoors" : "outdoors",
         suggestedOutfitCategory: outfitHint,
+        ...(homeFlag !== undefined ? { isHome: homeFlag } : {}),
         stickyAcrossApps: true,
         updatedAt: Date.now()
     };

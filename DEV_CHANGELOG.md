@@ -24,6 +24,8 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 - New outfit commands `naiphone:outfit:wearOutfit` / `releaseOutfit` (and `wearOutfit` / `releaseOutfit` RPCs), relayed to the highest-priority `handlesItems` provider with a 2.5 s timeout and no Core fallback. Acks carry `outfitId`, `outfitName`, `created`, `restored`.
 
+- Location snapshots take an optional `isHome` (true or false when the provider knows). Core keeps it, passes it on in `location:invalidated`, and returns it from `getEffectiveLocation` for the character's own snapshot (not the `"*"` one). Dressr already reads it before its name guess.
+
 ### Phone day
 - `phoneDayKey` turns over at 4 am and follows the phone's clock:
   - when date tracking is on, the tracked date;
@@ -32,7 +34,16 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - A clock that is set rather than advanced counts as passing midnight when it goes from 6 pm or later to before noon, and the tracked date moves with it. Crossing 4 am from before 4 am lands on the new day by itself. Moving the clock backwards is assumed to be rare.
 - The day key changed, so existing daily outfits are picked once more.
 
-### Dressr 1.1.1
+### Dressr 1.1.2
+Fixes from a review against Dressr's intended use.
+- Closet screen status lines: the worn saved outfit, a worn uniform with an End Uniform button (`end_worn_uniform`, for a uniform that its app never ends), and "away from home" when the closet is out of reach.
+- Release logic moved to `endUniformInWardrobe`, shared by `releaseOutfit` and End Uniform.
+- `forgetItemEverywhere` is shared by `discardItem` and the 🗑 button. Before, the button left the item in saved outfits and the uniform's restore list, so it came back.
+- Owned items have an edit button (`edit_owned_item`). The Add Clothing modal edits the item in place (`_customDraft.editItemId`). A slot change moves the item in saved outfits and in what is worn.
+- Borrowed (`temporary`) pieces show [Borrowed] and a Keep button (`keep_borrowed_item`).
+- `wardrobe.storyOnly`: a closet that `addItem` or `wearOutfit` creates for an unknown character snapshots as `patch` with no empty-slot state tags, so the story's piece layers over the lore outfit. Before, "Bob puts on a cap" made Bob nude in a cap. A player change (`user_action` push) or a loaded base outfit clears the flag.
+- `location:invalidated` also refreshes the story context, and an unknown location (from the message or from `getEffectiveLocation`) drops the cached place, so "away" no longer sticks.
+
 Fixes from a review of the whole script.
 - State:
   - `loadState` shares one in-flight load, so two handlers at startup no longer each change their own copy and erase each other's save.
@@ -83,6 +94,9 @@ Fixes from a review of the whole script.
 - Handles `wearOutfit` / `releaseOutfit`: finds the saved outfit by `sourceKey`, else by name, makes it from the pieces if missing (new `uniform` category, `sourceKey` and `wearMode` on saved outfits), swaps the character into it and keeps what they wore in `wardrobe.uniform`. Release restores that only if the uniform is still worn. Location auto-match is skipped while a uniform is worn.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
+
+### Mapr 1.0.21
+- Location snapshots carry `isHome`: when the character lives somewhere, true only there. When they live nowhere, false at a place with other residents. Otherwise left out.
 
 ### Mapr 1.0.20
 - Text mentions of WishBox now say Dressr.
