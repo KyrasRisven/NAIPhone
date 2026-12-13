@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.23
+version: 1.0.25
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.23";
+const APP_VERSION = "1.0.25";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -1597,6 +1597,7 @@ function createDefaultPresenceRecord(charId, locId, subZoneId, activityText, pre
         status: "present",
         activityText: String(activityText || p.activityText || "Hanging out").trim(),
         pinnedUntilTs: typeof p.pinnedUntilTs === "number" && isFinite(p.pinnedUntilTs) ? p.pinnedUntilTs : null,
+        pinnedAtTs: typeof p.pinnedAtTs === "number" && isFinite(p.pinnedAtTs) ? p.pinnedAtTs : null,
         sharingLocation: p.sharingLocation !== false,
         travelTargetLocationId: null,
         travelFinalLocationId: null,
@@ -1945,6 +1946,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         id: szId ? slugify(szId, "zone") : "",
                         name: "",
                         isIndoor: null,
+                        isPrivate: false,
                         v5Tags: "",
                         proseSummary: ""
                     };
@@ -2163,6 +2165,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "name" || key === "title") d.name = val;
                 else if (key === "indoor" || key === "is_indoor") d.isIndoor = parseMapDataBool(val, true);
                 else if (key === "outdoor" || key === "is_outdoor") d.isIndoor = !parseMapDataBool(val, false);
+                else if (key === "private" || key === "is_private") d.isPrivate = parseMapDataBool(val, true);
                 else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
                 else if (key === "prose" || key === "prose_summary") d.proseSummary = val;
             } else if (curSection.kind === "UNIFORM") {
@@ -2730,6 +2733,7 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
                 id: slugify(sz.id || szName, "zone"),
                 name: szName,
                 isIndoor: sz.isIndoor !== null ? sz.isIndoor : isIndoor,
+                isPrivate: sz.isPrivate === true,
                 v5Tags: String(sz.v5Tags || "").trim(),
                 proseSummary: String(sz.proseSummary || szName).trim()
             });
@@ -3293,6 +3297,7 @@ function serializeStateToMaprData(state) {
             lines.push("[SUBZONE: " + sz.id + "]");
             lines.push("name: " + sz.name);
             lines.push("indoor: " + (sz.isIndoor !== false ? "true" : "false"));
+            if (sz.isPrivate === true) lines.push("private: true");
             if (sz.proseSummary && sz.proseSummary !== sz.name) lines.push("prose: " + sz.proseSummary);
             if (sz.v5Tags) lines.push("v5_tags: " + sz.v5Tags);
         }
@@ -3718,6 +3723,7 @@ function normalizeState(raw) {
                         id: String(sz.id || slugify(sz.name, "sub")).trim(),
                         name: String(sz.name).trim(),
                         isIndoor: sz.isIndoor !== false,
+                        isPrivate: sz.isPrivate === true,
                         v5Tags: String(sz.v5Tags || "").trim(),
                         proseSummary: String(sz.proseSummary || sz.name).trim()
                     });
@@ -3828,6 +3834,7 @@ function normalizeState(raw) {
                 status: pr.status === "traveling" || pr.status === "unknown" ? pr.status : "present",
                 activityText: String(pr.activityText || "Hanging out").trim(),
                 pinnedUntilTs: typeof pr.pinnedUntilTs === "number" && isFinite(pr.pinnedUntilTs) ? pr.pinnedUntilTs : null,
+                pinnedAtTs: typeof pr.pinnedAtTs === "number" && isFinite(pr.pinnedAtTs) ? pr.pinnedAtTs : null,
                 sharingLocation: pr.sharingLocation !== false,
                 travelTargetLocationId: pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId] ? pr.travelTargetLocationId : null,
                 travelFinalLocationId: pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId] ? pr.travelFinalLocationId : null,
@@ -4720,6 +4727,10 @@ function buildContextProse(state) {
     }
 
     const coLocated = [];
+    // 1.0.24: people at the same place but in another sub-zone are listed apart,
+    // so the story does not put someone in the kitchen into the bedroom scene.
+    const otherRooms = [];
+    const playerSubId = protagSub ? protagSub.id : null;
     const elsewhere = [];
     const contacts = getPersonalContacts();
     for (let i = 0; i < contacts.length; i++) {
@@ -4733,7 +4744,8 @@ function buildContextProse(state) {
             const spot = sub ? (" in " + sub.name) : "";
             const uniTxt = pr.activeUniformLocationId ? (", " + (pr.activeUniformProse || ("wearing " + pr.activeUniformName))) : "";
             const act = pr.activityText ? (" (" + pr.activityText + ")") : "";
-            coLocated.push(c.displayName + spot + uniTxt + act);
+            if (playerSubId && sub && sub.id !== playerSubId) otherRooms.push(c.displayName + spot + uniTxt + act);
+            else coLocated.push(c.displayName + (playerSubId ? "" : spot) + uniTxt + act);
         } else {
             if (!pr.sharingLocation && !state.settings.showUnsharedCharactersOnMap) continue;
             const otherLoc = state.locations[pr.locationId];
@@ -4758,13 +4770,33 @@ function buildContextProse(state) {
     }
 
     if (coLocated.length > 0) {
-        lines.push("Present here right now: " + coLocated.join("; ") + ".");
-    } else {
+        lines.push((playerSubId ? ("In the same spot as " + (_personaInfo.displayName || "Player") + " (" + protagSub.name + "): ") : "Present here right now: ") + coLocated.join("; ") + ".");
+    } else if (otherRooms.length === 0) {
         lines.push("No known contacts are currently co-located here.");
+    } else {
+        lines.push("Nobody else is in the same spot as " + (_personaInfo.displayName || "Player") + " (" + protagSub.name + ").");
+    }
+    if (otherRooms.length > 0) {
+        lines.push("Elsewhere at " + protagLoc.name + " (not in the same spot): " + otherRooms.join("; ") + ".");
     }
 
     if (elsewhere.length > 0) {
         lines.push("Other known locations: " + elsewhere.slice(0, 10).join("; ") + ".");
+    }
+
+    // 1.0.25: what each character has planned, so they leave for work or school
+    // on their own and know which plans can wait. Same people as listed above.
+    const planLines = [];
+    for (let i = 0; i < contacts.length && planLines.length < 8; i++) {
+        const c = contacts[i];
+        const pr = state.presence[c.lorebookId];
+        if (!pr || pr.status === "unknown") continue;
+        if (pr.locationId !== protagLoc.id && !pr.sharingLocation && !state.settings.showUnsharedCharactersOnMap) continue;
+        const plan = describeSchedulePlans(state, c.lorebookId);
+        if (plan) planLines.push(c.displayName + ": " + plan);
+    }
+    if (planLines.length > 0) {
+        lines.push("Schedules (work and school come first and people leave for them on time; casual plans can wait or change): " + planLines.join("; ") + ".");
     }
 
     return lines.join("\n");
@@ -4906,6 +4938,133 @@ function getCurrentScheduledSlot(state, charId, clockObj) {
     return (dayMap && dayMap[block]) || (altMap && altMap[block]) || null;
 }
 
+// ── Commitments and pins (1.0.25) ───────────────────────────────────────────
+// Work and school blocks are commitments. A pin (Move window, story move,
+// invite, Radar pin) holds a character through casual blocks such as dinner or
+// TV, but a commitment that starts after the pin was set ends the pin, and new
+// pins stop at the next commitment. A sick day keeps the pin.
+const COMMITMENT_WORD_RE = /\b(?:work|works|working|shift|job|school|class|classes|lecture|lectures|exam|exams)\b/i;
+
+function isCommitmentSlot(state, cid, slot) {
+    if (!slot || !slot.locationId || !state.locations[slot.locationId]) return false;
+    const sch = state.schedules[cid];
+    if (sch && (slot.locationId === sch.workLocationId || slot.locationId === sch.schoolLocationId)) return true;
+    return COMMITMENT_WORD_RE.test(String(slot.activity || ""));
+}
+
+function getScheduledSlotForBlock(state, cid, blockId, clockObj) {
+    const sch = state.schedules[cid];
+    if (!sch) return null;
+    const weekend = isWeekendFromClock(clockObj);
+    const dayMap = weekend ? sch.weekend : sch.weekday;
+    const altMap = weekend ? sch.weekday : sch.weekend;
+    return (dayMap && dayMap[blockId]) || (altMap && altMap[blockId]) || null;
+}
+
+function isCharacterSickToday(state, cid) {
+    const pr = state.presence[cid];
+    const dayKey = getScheduleDayKey(_clockInfo.clock, _clockInfo.currTimestamp);
+    return !!(pr && pr.dayOverride && pr.dayOverride.dayKey === dayKey && pr.dayOverride.type === "sick");
+}
+
+// The block running now: { slot, loc, blockId, startTs, endTs, isCommitment }, or null.
+function getCurrentBlockPlan(state, cid) {
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const hour = typeof clk.hour === "number" ? clk.hour : 9;
+    const minute = typeof clk.minute === "number" ? clk.minute : 0;
+    const currTs = _clockInfo.currTimestamp || 0;
+    const blockId = getTimeBlockForHour(hour);
+    const tb = TIME_BLOCK_MAP[blockId];
+    const slot = getScheduledSlotForBlock(state, cid, blockId, clk);
+    if (!tb || !slot || !state.locations[slot.locationId]) return null;
+    const startTs = currTs - (((hour - tb.startHour) + 24) % 24) * 60 - minute;
+    return {
+        slot: slot, loc: state.locations[slot.locationId], blockId: blockId,
+        startTs: startTs, endTs: startTs + (((tb.endHour - tb.startHour) + 24) % 24) * 60, endHour: tb.endHour % 24,
+        isCommitment: isCommitmentSlot(state, cid, slot)
+    };
+}
+
+// Blocks after the current one, up to maxHours ahead, in time order.
+function getUpcomingBlockPlans(state, cid, maxHours) {
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const hour = typeof clk.hour === "number" ? clk.hour : 9;
+    const minute = typeof clk.minute === "number" ? clk.minute : 0;
+    const currTs = _clockInfo.currTimestamp || 0;
+    const out = [];
+    let prev = getTimeBlockForHour(hour);
+    for (let k = 1; k <= (maxHours || 12); k++) {
+        const b = getTimeBlockForHour(hour + k);
+        if (b === prev) continue;
+        prev = b;
+        const slot = getScheduledSlotForBlock(state, cid, b, clk);
+        if (!slot || !state.locations[slot.locationId]) continue;
+        out.push({
+            slot: slot, loc: state.locations[slot.locationId], blockId: b,
+            startTs: currTs + k * 60 - minute,
+            startHour: (hour + k) % 24,
+            isCommitment: isCommitmentSlot(state, cid, slot)
+        });
+    }
+    return out;
+}
+
+// When a pin set now for `minutes` should end: at the next commitment if sooner.
+function computePinUntilTs(state, cid, minutes) {
+    const now = _clockInfo.currTimestamp || 0;
+    let until = now + minutes;
+    if (isCharacterSickToday(state, cid)) return until;
+    const next = getUpcomingBlockPlans(state, cid, Math.ceil(minutes / 60) + 1).find(function (b) { return b.isCommitment; });
+    if (next && next.startTs > now && next.startTs < until) until = next.startTs;
+    return until;
+}
+
+function setCharacterPin(state, cid, minutes) {
+    const pr = state.presence[cid];
+    if (!pr) return;
+    pr.pinnedAtTs = _clockInfo.currTimestamp || 0;
+    pr.pinnedUntilTs = computePinUntilTs(state, cid, minutes);
+}
+
+// True when a commitment block started after the pin was set and the character
+// is not there: the pin then ends, so the schedule sends them to it.
+function commitmentBreaksPin(state, cid) {
+    const pr = state.presence[cid];
+    if (!pr || !pr.pinnedUntilTs) return false;
+    if (isCharacterSickToday(state, cid)) return false;
+    const cur = getCurrentBlockPlan(state, cid);
+    if (!cur || !cur.isCommitment || pr.locationId === cur.loc.id) return false;
+    const pinnedAt = typeof pr.pinnedAtTs === "number" ? pr.pinnedAtTs : (pr.pinnedUntilTs - 120);
+    return cur.startTs > pinnedAt;
+}
+
+function describeSlotPlan(plan) {
+    const act = String(plan.slot.activity || "").trim();
+    return plan.loc.name + (act ? (" (" + act + ")") : "");
+}
+
+// One short line for the story context, or "" with nothing worth saying.
+function describeSchedulePlans(state, cid) {
+    const pr = state.presence[cid];
+    const bits = [];
+    const cur = getCurrentBlockPlan(state, cid);
+    const sick = isCharacterSickToday(state, cid);
+    if (cur && cur.isCommitment) {
+        const until = formatHour12(cur.endHour, 0);
+        if (sick) bits.push("out sick, missing " + describeSlotPlan(cur));
+        else if (pr && pr.locationId === cur.loc.id) bits.push("busy at " + describeSlotPlan(cur) + " until " + until);
+        else bits.push("due now at " + describeSlotPlan(cur) + " until " + until);
+    }
+    const upcoming = getUpcomingBlockPlans(state, cid, 10);
+    const nextCommit = upcoming.find(function (b) { return b.isCommitment; });
+    if (nextCommit && !sick) bits.push("must be at " + describeSlotPlan(nextCommit) + " by " + formatHour12(nextCommit.startHour, 0));
+    const nextCasual = upcoming.find(function (b) { return !b.isCommitment; });
+    if (nextCasual && (!nextCommit || nextCasual.startTs < nextCommit.startTs) && nextCasual.startTs - (_clockInfo.currTimestamp || 0) <= 300) {
+        bits.push("casual plans at " + describeSlotPlan(nextCasual) + " from " + formatHour12(nextCasual.startHour, 0));
+    }
+    return bits.join(", ");
+}
+
 async function handleCharacterLeaveOldLocation(state, cid, prevLoc, nextDestLoc) {
     const pr = state.presence[cid];
     if (!pr || !prevLoc) return;
@@ -4921,6 +5080,30 @@ async function handleCharacterLeaveOldLocation(state, cid, prevLoc, nextDestLoc)
     }
 }
 
+// 1.0.24: private sub-zones (a bedroom) take only the people who live at the
+// place. Schedules, wandering and defaults send anyone else to the first open
+// sub-zone. A move you make yourself (Move window, invite, story text) passes
+// allowPrivate and is not checked.
+function isResidentOfLocation(state, cid, loc) {
+    if (!loc) return false;
+    if (Array.isArray(loc.residentIds) && loc.residentIds.indexOf(cid) !== -1) return true;
+    return findHomeLocationForCharacter(state, cid) === loc.id;
+}
+
+function isSubZoneOpenTo(state, cid, loc, sz) {
+    return !sz || sz.isPrivate !== true || isResidentOfLocation(state, cid, loc);
+}
+
+function guestSafeSubZoneId(state, cid, loc, wantedId) {
+    if (!loc || !Array.isArray(loc.subZones) || loc.subZones.length === 0) return wantedId || null;
+    const wanted = wantedId ? loc.subZones.find(function (s) { return s.id === wantedId; }) : null;
+    const sz = wanted || loc.subZones[0];
+    if (isSubZoneOpenTo(state, cid, loc, sz)) return sz.id;
+    const open = loc.subZones.find(function (s) { return s.isPrivate !== true; });
+    // Every room is private: keep the pick rather than leave them nowhere.
+    return open ? open.id : sz.id;
+}
+
 async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, arrivalActivity) {
     const pr = state.presence[cid];
     if (!pr || !destLoc) return;
@@ -4928,7 +5111,7 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
     pr.locationId = destLoc.id;
     pr.subZoneId = subZoneId && destLoc.subZones.some(function (s) { return s.id === subZoneId; })
         ? subZoneId
-        : (destLoc.subZones.length > 0 ? destLoc.subZones[0].id : null);
+        : guestSafeSubZoneId(state, cid, destLoc, null);
     pr.status = "present";
     pr.travelTargetLocationId = null;
     pr.travelFinalLocationId = null;
@@ -4990,6 +5173,7 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     const o = opts || {};
     const pr = state.presence[cid];
     if (!pr || !destLoc) return { arrived: false, totalEta: 0, detourHome: false };
+    if (o.allowPrivate !== true) destSubZoneId = guestSafeSubZoneId(state, cid, destLoc, destSubZoneId);
 
     const curLoc = state.locations[pr.locationId] || null;
     const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
@@ -5643,6 +5827,12 @@ async function processClockTick(payload) {
         // clock went back (clock set earlier, undo, new year), so drop the pin.
         if (pr.pinnedUntilTs && pr.pinnedUntilTs - currTs > PIN_MAX_AHEAD_MINUTES) {
             pr.pinnedUntilTs = null;
+            dirty = true;
+        }
+        if (pr.pinnedUntilTs && currTs < pr.pinnedUntilTs && commitmentBreaksPin(state, cid)) {
+            // 1.0.25: work or school started after the pin was set.
+            pr.pinnedUntilTs = null;
+            pr.pinnedAtTs = null;
             dirty = true;
         }
         if (pr.pinnedUntilTs && currTs < pr.pinnedUntilTs) {
@@ -7920,6 +8110,10 @@ async function syncCharactersToSchedules() {
         // 1.0.22: keep characters who are pinned (meetups, manual pins). Before,
         // Sync cleared every pin and ended accepted meetups with no warning.
         const prNow = state.presence[cid];
+        if (prNow && prNow.pinnedUntilTs && commitmentBreaksPin(state, cid)) {
+            prNow.pinnedUntilTs = null;
+            prNow.pinnedAtTs = null;
+        }
         if (prNow && prNow.pinnedUntilTs && prNow.pinnedUntilTs > (_clockInfo.currTimestamp || 0)
             && prNow.pinnedUntilTs - (_clockInfo.currTimestamp || 0) <= PIN_MAX_AHEAD_MINUTES) {
             pinnedCount++;
@@ -8218,7 +8412,8 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                     const tripRes = await initiateCharacterTravel(state, cid, dest, destSubZoneId, arrivalAct, {
                         overrideEta: eta,
                         deltaMinutes: 0,
-                        allowImmediateShortTrip: false
+                        allowImmediateShortTrip: false,
+                        allowPrivate: true
                     });
                     const shownEta = tripRes.totalEta || eta;
                     // Cap the 2-hour meet-up pin if an upcoming [School]/[Work] commitment starts sooner (leaving at least 20m together)
@@ -8232,6 +8427,7 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                         stayMinutes = Math.max(20, upcomingInfo.nextCommitmentMinutes - shownEta);
                     }
                     targetPr.pinnedUntilTs = (_clockInfo.currTimestamp || 0) + shownEta + stayMinutes;
+                    targetPr.pinnedAtTs = _clockInfo.currTimestamp || 0;
                     targetPr.lastUpdatedTs = Date.now();
                     const detourNote = tripRes.detourHome ? " (stopping home to change first)" : "";
                     appendTravelLog(state, cid, curLoc ? curLoc.id : null, dest.id, "walk", "Accepted invite (~" + shownEta + "m ETA)" + detourNote);
@@ -8294,7 +8490,11 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     const isSickToday = !!(pr.dayOverride && pr.dayOverride.dayKey === curDayKey && pr.dayOverride.type === "sick");
     const activeSlot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
     const activeProb = activeSlot ? clampNum(activeSlot.probability, 0.05, 1.0, 0.9) : 0.6;
-    const wanderChance = isSickToday ? 0 : Math.min(50, Math.round((1 - activeProb) * 100));
+    // 1.0.25: no wandering off during work or school, or in the hour before it.
+    const curPlan = getCurrentBlockPlan(state, cid);
+    const soonCommit = getUpcomingBlockPlans(state, cid, 2).find(function (b) { return b.isCommitment && b.startTs - (_clockInfo.currTimestamp || 0) <= 60; });
+    const committed = !!((curPlan && curPlan.isCommitment) || soonCommit);
+    const wanderChance = (isSickToday || committed) ? 0 : Math.min(50, Math.round((1 - activeProb) * 100));
     const withPlayer = pr.locationId === state.protagonistLocationId;
     if (!allowMoves || withPlayer) {
         // No move: only the activity text below changes.
@@ -8325,6 +8525,24 @@ async function runAmbientBackgroundTick(probabilityFactor) {
         }
     }
 
+    // 1.0.24: someone who stays put sometimes goes to another room of the same
+    // place. Never out of or into the player's room, and private rooms only for
+    // residents. Same-place moves log as "Moved to <room> at <place>".
+    const playerSub = state.protagonistSubZoneId || null;
+    const inPlayerSpot = withPlayer && (!playerSub || pr.subZoneId === playerSub);
+    if (allowMoves && !inPlayerSpot && !isSickToday && pr.locationId === loc.id && pr.status === "present" &&
+        loc.subZones.length >= 2 && randInt(1, 100) <= 30) {
+        const rooms = loc.subZones.filter(function (z) {
+            if (z.id === pr.subZoneId) return false;
+            if (withPlayer && z.id === playerSub) return false;
+            return isSubZoneOpenTo(state, cid, loc, z);
+        });
+        if (rooms.length > 0) {
+            const room = rooms[randInt(0, rooms.length - 1)];
+            await initiateCharacterTravel(state, cid, loc, room.id, "At " + loc.name, { instant: true });
+        }
+    }
+
     const activeLoc = state.locations[pr.locationId] || loc;
     const coLocatedNames = [];
     for (let i = 0; i < contacts.length; i++) {
@@ -8347,7 +8565,10 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     try {
         const promptText = renderTemplate(getPromptTemplate(state, "ambient_activity"), {
             CHAR_NAME: pick.displayName,
-            LOCATION_NAME: activeLoc.name,
+            LOCATION_NAME: (function () {
+                const z = pr.subZoneId ? activeLoc.subZones.find(function (x) { return x.id === pr.subZoneId; }) : null;
+                return z ? (z.name + " at " + activeLoc.name) : activeLoc.name;
+            })(),
             TIME_OF_DAY: _clockInfo.timeOfDay || "daytime",
             WEATHER: weatherLabel(_clockInfo.weather && _clockInfo.weather.condition),
             CO_LOCATED: coLocatedNames.length > 0 ? coLocatedNames.join(", ") : "nobody known"
@@ -8570,8 +8791,8 @@ async function runNarrativeMoveScan(data) {
         const subId = sub ? sub.id : (pr.locationId === loc.id ? pr.subZoneId : null);
         if (pr.status === "present" && pr.locationId === loc.id && (pr.subZoneId || null) === (subId || null)) continue;
         const act = activity || (pr.locationId === loc.id ? (pr.activityText || ("At " + loc.name)) : ("At " + loc.name));
-        await initiateCharacterTravel(fresh, cid, loc, subId, act, { instant: true });
-        pr.pinnedUntilTs = (_clockInfo.currTimestamp || 0) + 120;
+        await initiateCharacterTravel(fresh, cid, loc, subId, act, { instant: true, allowPrivate: true });
+        setCharacterPin(fresh, cid, 120);
         moved.push(getContactDisplayName(cid) + " → " + loc.name + (sub ? (" (" + sub.name + ")") : ""));
     }
 
@@ -9095,6 +9316,27 @@ function getOccupantsAtLocation(state, locationId, includeUnshared) {
         out.push({ contact: c, presence: pr });
     }
     return out;
+}
+
+// 1.0.24: map drawer line grouped by sub-zone, "Kitchen: Mia · Living Room: Priya, You".
+function formatOccupantsByRoom(state, loc, occupants, playerHere) {
+    const subs = (loc && loc.subZones) || [];
+    if (subs.length === 0) return occupants.map(function (o) { return o.contact.displayName; }).join(", ");
+    const groups = {};
+    const order = [];
+    const add = function (key, name) {
+        if (!groups[key]) { groups[key] = []; order.push(key); }
+        groups[key].push(name);
+    };
+    occupants.forEach(function (o) {
+        const sz = subs.find(function (z) { return z.id === o.presence.subZoneId; });
+        add(sz ? sz.name : "", o.contact.displayName);
+    });
+    if (playerHere) {
+        const psz = subs.find(function (z) { return z.id === state.protagonistSubZoneId; });
+        if (psz && groups[psz.name]) groups[psz.name].push("You");
+    }
+    return order.map(function (k) { return (k ? (k + ": ") : "") + groups[k].join(", "); }).join(" · ");
 }
 
 function uiButton(text, actionId, opts) {
@@ -9736,7 +9978,7 @@ function buildMapScreen(state) {
                 { fontSize: "0.7em", color: "#94a3b8", margin: "2px 0" }
             ),
             uiText(
-                occNames.length > 0 ? ("👥 Here now: " + occNames.join(", ")) : "👥 Nobody known here right now",
+                occNames.length > 0 ? ("👥 Here now: " + formatOccupantsByRoom(state, selectedLoc, occupants, isHere)) : "👥 Nobody known here right now",
                 { fontSize: "0.72em", color: occNames.length > 0 ? "#a7f3d0" : "#64748b", margin: "0 0 5px" }
             )
         ];
@@ -10122,7 +10364,9 @@ function buildRadarScreen(state) {
                     locLine = "🚶 En route to " + target.name + " (~" + rem + "m left)";
                 }
             } else {
-                locLine = "📍 " + loc.name + (sub ? (" · " + sub.name) : "") + (isSameAsYou ? " (With You)" : "");
+                // 1.0.24: "With You" only in the same sub-zone as the player.
+                const otherSpot = !!(isSameAsYou && sub && state.protagonistSubZoneId && sub.id !== state.protagonistSubZoneId);
+                locLine = "📍 " + loc.name + (sub ? (" · " + sub.name) : "") + (isSameAsYou ? (otherSpot ? " (Same Place)" : " (With You)") : "");
             }
         }
 
@@ -10458,7 +10702,7 @@ function buildHereScreen(state) {
             const selected = activeSub && activeSub.id === sz.id;
             // 1.0.23: when the player is elsewhere, the button takes them there,
             // into that sub-zone. Before, it did nothing.
-            return uiButton((sz.isIndoor === false ? "☀ " : "▪ ") + sz.name, isHere ? "here:select_subzone" : "travel:go", {
+            return uiButton(subZoneIcon(sz) + sz.name, isHere ? "here:select_subzone" : "travel:go", {
                 payload: isHere ? { locationId: loc.id, subZoneId: sz.id } : { locationId: loc.id, subZoneId: sz.id },
                 style: pillStyle(selected, "#10b981")
             });
@@ -11038,6 +11282,11 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
     const subZoneRows = _modalLocationSubZones.map(function (sz, idx) {
         return uiRow([
             uiText((sz.isIndoor ? "▪ " : "☀ ") + sz.name, { fontSize: "0.74em", color: "#e2e8f0", flex: "1", margin: "0" }),
+            // 1.0.24: a private room takes only residents, unless you move someone there yourself.
+            uiButton(sz.isPrivate ? "🔒 Private" : "Open", "modal:loc_toggle_sub_private", {
+                payload: { index: idx },
+                style: { height: "20px", padding: "0 6px", margin: "0", fontSize: "0.68em", background: sz.isPrivate ? "rgba(245,158,11,0.2)" : "rgba(255,255,255,0.06)", border: sz.isPrivate ? "1px solid rgba(245,158,11,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.isPrivate ? "#fde68a" : "#cbd5e1" }
+            }),
             uiButton("✕", "modal:loc_remove_subzone", {
                 payload: { index: idx },
                 style: { width: "22px", minWidth: "22px", height: "20px", padding: "0", margin: "0", fontSize: "0.72em", background: "rgba(239,68,68,0.2)", border: "1px solid rgba(239,68,68,0.45)", color: "#fecaca" }
@@ -11445,12 +11694,27 @@ function buildSubZonePickRow(loc, selectedId, actionId, color) {
     return [
         uiText("Sub-Zone", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
         uiRow(loc.subZones.map(function (sz) {
-            return uiButton((sz.isIndoor === false ? "☀ " : "▪ ") + sz.name, actionId, {
+            return uiButton(subZoneIcon(sz) + sz.name, actionId, {
                 payload: { subZoneId: sz.id },
                 style: pillStyle(selectedId === sz.id, color)
             });
         }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" })
     ];
+}
+
+// 1.0.24: 🔒 for a private room, else the indoor or outdoor mark.
+function subZoneIcon(sz) {
+    if (sz && sz.isPrivate === true) return "🔒 ";
+    return sz && sz.isIndoor === false ? "☀ " : "▪ ";
+}
+
+// 1.0.24: a note under the slot's sub-zone row when the schedule cannot use it.
+function buildPrivateSlotNote(state, cid, loc, subId) {
+    const sz = loc && subId ? (loc.subZones || []).find(function (s) { return s.id === subId; }) : null;
+    if (!sz || isSubZoneOpenTo(state, cid, loc, sz)) return [];
+    const altId = guestSafeSubZoneId(state, cid, loc, subId);
+    const alt = (loc.subZones || []).find(function (s) { return s.id === altId; });
+    return [uiText("🔒 " + sz.name + " is private. " + getContactDisplayName(cid) + " does not live here, so the schedule uses " + (alt && alt.id !== sz.id ? alt.name : "it anyway, as every room is private") + ".", { fontSize: "0.68em", color: "#fde68a", margin: "-4px 0 8px" })];
 }
 
 // 1.0.23: the chosen sub-zone if the place has it, else its first one, else null.
@@ -11584,6 +11848,7 @@ async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDraft
             uiText("Scheduled Location", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
             uiRow(locBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" }),
             ...buildSubZonePickRow(state.locations[_modalScheduleLocId], pickValidSubZoneId(state.locations[_modalScheduleLocId], _modalScheduleSubZoneId), "modal:slot_pick_sub", "#0ea5e9"),
+            ...buildPrivateSlotNote(state, charId, state.locations[_modalScheduleLocId], pickValidSubZoneId(state.locations[_modalScheduleLocId], _modalScheduleSubZoneId)),
             uiText("Activity", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
             {
                 kind: "textInput",
@@ -13315,10 +13580,14 @@ async function handleUiEvent(data) {
             const currTs = _clockInfo.currTimestamp || 0;
             if (pr.pinnedUntilTs && pr.pinnedUntilTs > currTs) {
                 pr.pinnedUntilTs = null;
+                pr.pinnedAtTs = null;
                 toast("Unpinned " + getContactDisplayName(cid) + ".", "info");
             } else {
-                pr.pinnedUntilTs = currTs + 240;
-                toast("Pinned " + getContactDisplayName(cid) + " for 4 hours.", "info");
+                setCharacterPin(state, cid, 240);
+                const pinMin = pr.pinnedUntilTs - currTs;
+                toast(pinMin < 240
+                    ? ("Pinned " + getContactDisplayName(cid) + " until " + formatHour12(Math.floor(((pr.pinnedUntilTs % 1440) + 1440) % 1440 / 60), pr.pinnedUntilTs % 60) + ", when work or school starts.")
+                    : ("Pinned " + getContactDisplayName(cid) + " for 4 hours."), "info");
             }
             await saveState(state);
             await renderApp();
@@ -13686,6 +13955,15 @@ async function handleUiEvent(data) {
             await openAddEditLocationModal(_modalEditingLocationId, true);
         } else {
             toast("Enter a sub-zone name first.", "warning");
+        }
+        return;
+    }
+
+    if (actionId === "modal:loc_toggle_sub_private") {
+        const idx = Number(payload.index);
+        if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
+            _modalLocationSubZones[idx].isPrivate = !_modalLocationSubZones[idx].isPrivate;
+            await openAddEditLocationModal(_modalEditingLocationId, true);
         }
         return;
     }
@@ -14162,8 +14440,8 @@ async function handleUiEvent(data) {
             }
             // 1.0.23: the chosen sub-zone. Before, it was always the first one.
             const subId = pickValidSubZoneId(dest, _modalMoveSubZoneId);
-            await initiateCharacterTravel(state, cid, dest, subId, act, { instant: true });
-            state.presence[cid].pinnedUntilTs = (_clockInfo.currTimestamp || 0) + 120;
+            await initiateCharacterTravel(state, cid, dest, subId, act, { instant: true, allowPrivate: true });
+            setCharacterPin(state, cid, 120);
             await saveState(state);
             await syncHostContextAndHooks(state);
             const subObj = subId ? dest.subZones.find(function (z) { return z.id === subId; }) : null;
@@ -14253,6 +14531,8 @@ async function handleUiEvent(data) {
                 state.presence[cid].blockDecision = null;
             }
             await saveState(state);
+            // 1.0.25: the context lists schedules now, so refresh it.
+            await syncHostContextAndHooks(state);
             toast("Updated schedule slot (" + Math.round(probPct) + "% follow" + (cleanDetours.length > 0 ? (", " + cleanDetours.length + " detour(s)") : "") + ").", "success");
             await renderApp();
         }

@@ -64,6 +64,7 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 *(Omit `<location_id> /` immediately below a `[LOCATION]` to attach to that location automatically.)*
 * `name` — Sub-zone name *(required)*.
 * `indoor` — `true` / `false` (inherits parent location if omitted).
+* `private` — `true` / `false` (default `false`). A private sub-zone, such as a bedroom, takes only the residents of the location. Schedules and wandering send anyone else to an open sub-zone. Moves you make yourself (the Move window, invites, story text) can still go there.
 * `prose` — Short natural-prose spot phrase.
 * `v5_tags` — Attribute-bound V5 tags for this specific sub-zone.
 

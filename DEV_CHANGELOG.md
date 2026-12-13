@@ -101,6 +101,23 @@ Fixes from a review of the whole script.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
 
+### Mapr 1.0.25
+Schedules and pins:
+- Commitments: a slot at the character's `workLocationId` / `schoolLocationId`, or with a work or school word in its activity (`COMMITMENT_WORD_RE`), is a commitment (`isCommitmentSlot`). Other slots are casual.
+- Pins store `pinnedAtTs`. `setCharacterPin` (Move window, story moves, Radar pin) ends the pin at the next commitment start if that comes first (`computePinUntilTs`). Invites keep their own cap and now set `pinnedAtTs`.
+- `commitmentBreaksPin`: in the clock tick and in Sync, a pin ends when the current block is a commitment that started after `pinnedAtTs` and the character is elsewhere. Sick days keep the pin. Pins from before 1.0.25 count as set 120 minutes before their end.
+- Ambient tick: no wandering during a commitment or in the hour before one.
+- Story context: a "Schedules" line per listed character (`describeSchedulePlans`): the current commitment (busy, due now, or out sick), the next commitment within 10 hours, and the next casual plan within 5 hours if it comes first.
+- The "same spot" group in the context no longer repeats the sub-zone name.
+- Saving a schedule slot now refreshes the story context.
+
+### Mapr 1.0.24
+Sub-zones:
+- Private sub-zones: `isPrivate` on the sub-zone object, `private:` in map data import and export, and a toggle in the location editor. `initiateCharacterTravel` sends non-residents (`isResidentOfLocation`: `residentIds` or the schedule home) to the first open sub-zone through `guestSafeSubZoneId`, unless `opts.allowPrivate` is set. The Move window, invites and story moves set it. Arrival with no sub-zone uses the same rule. The schedule slot editor shows a note when the slot's sub-zone is private for that character.
+- Story context: when the player has a sub-zone, people in the same sub-zone are listed apart from people elsewhere at the place ("In the same spot as …" / "Elsewhere at … (not in the same spot)"). The Radar shows "(Same Place)" instead of "(With You)" for another sub-zone.
+- Ambient tick: a character who stays at a place has a 30% chance to move to another open sub-zone there. A character never leaves or enters the player's sub-zone this way. The activity prompt names the sub-zone.
+- Map drawer: "Here now" groups people by sub-zone and adds "You".
+
 ### Mapr 1.0.23
 Sub-zones.
 - Story moves: Mapr handles `naiphone:narrative:passage`. Gate: a place or sub-zone name in the new text, plus a move word. Then one short `budgetGenerate` call returns `Name => Place > Sub-zone | activity` lines. Characters move through `initiateCharacterTravel` (instant, pinned 2 hours), the player through `travelProtagonistTo` (instant) or a sub-zone change. Queued one at a time. Setting `narrativeMoves` (default on). A returned line counts only when the person's name and the place or sub-zone name sit within three sentences in the new text (`textPlacesPersonNear`), and only the last line per person is used. The player is exempt, since the story often says "you" or "I".
