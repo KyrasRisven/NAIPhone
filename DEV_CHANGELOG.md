@@ -24,6 +24,8 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 - New outfit commands `naiphone:outfit:wearOutfit` / `releaseOutfit` (and `wearOutfit` / `releaseOutfit` RPCs), relayed to the highest-priority `handlesItems` provider with a 2.5 s timeout and no Core fallback. Acks carry `outfitId`, `outfitName`, `created`, `restored`.
 
+- `naiphone:narrative:passage` broadcast: new story text (from the narrative cursor) and each phone chat batch, with `source`, `text`, `priorText`, `characterIds`, `personaId`. Sent whatever the outfit sync settings are: the story cursor now runs with outfit sync off, texting chats are always buffered, and the outfit settings are checked when the batch is read. A SCENE `wearing:` line skips only the outfit read.
+- `runSideGeneration`: the narrative outfit extractor and the `budgetGenerate` RPC run one at a time. Without it, Mapr's story-move call and the outfit scan started together after a story generation, and NovelAI refused the second one ("A generation is already in progress").
 - Location snapshots take an optional `isHome` (true or false when the provider knows). Core keeps it, passes it on in `location:invalidated`, and returns it from `getEffectiveLocation` for the character's own snapshot (not the `"*"` one). Dressr already reads it before its name guess.
 
 ### Phone day
@@ -98,6 +100,17 @@ Fixes from a review of the whole script.
 - Handles `wearOutfit` / `releaseOutfit`: finds the saved outfit by `sourceKey`, else by name, makes it from the pieces if missing (new `uniform` category, `sourceKey` and `wearMode` on saved outfits), swaps the character into it and keeps what they wore in `wardrobe.uniform`. Release restores that only if the uniform is still worn. Location auto-match is skipped while a uniform is worn.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
+
+### Mapr 1.0.23
+Sub-zones.
+- Story moves: Mapr handles `naiphone:narrative:passage`. Gate: a place or sub-zone name in the new text, plus a move word. Then one short `budgetGenerate` call returns `Name => Place > Sub-zone | activity` lines. Characters move through `initiateCharacterTravel` (instant, pinned 2 hours), the player through `travelProtagonistTo` (instant) or a sub-zone change. Queued one at a time. Setting `narrativeMoves` (default on). A returned line counts only when the person's name and the place or sub-zone name sit within three sentences in the new text (`textPlacesPersonNear`), and only the last line per person is used. The player is exempt, since the story often says "you" or "I".
+- Move window and schedule slot editor have a sub-zone row (`buildSubZonePickRow`, `modal:move_pick_sub`, `modal:slot_pick_sub`). Both used to take the first sub-zone.
+- Who's Here rows have a 📍 button that opens the Move window.
+- Here screen: sub-zone buttons at a place the player is not at now travel there (`travel:go` takes `subZoneId`). Before, they did nothing and showed the first one as picked.
+- Invites to the player's place start in the player's sub-zone.
+- `dedupeSubZoneIds`: sub-zone ids come from names, so same-name sub-zones shared one id. Applied on load, save, Map Data import and generated places.
+- `repairSubZoneRefs`: ids of removed sub-zones in presence, travel, schedules and the player's spot fall back to the place's first sub-zone. Runs on load, place save and Map Data import.
+- The travel log says "Moved to X at Y" for a move inside one place.
 
 ### Mapr 1.0.22
 Fixes from a review against Mapr's intended use.

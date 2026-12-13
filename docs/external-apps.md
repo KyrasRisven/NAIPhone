@@ -135,6 +135,10 @@ Lets external map/location apps override or patch where a character (or the glob
 | `naiphone:location:result` | Provider → Core | `{ requestId, snapshot }` |
 | `naiphone:location:invalidated` | Core → Broadcast | `{ characterId, source ("provider" \| "base"), providerId, locationId, locationName, suggestedOutfitCategory, isHome?, updatedAt }` |
 
+### Story passages
+
+`naiphone:narrative:passage` (Core → Broadcast, since 9.1.5): `{ source ("story" \| "rp" \| "texting"), text, priorText, characterIds, personaId, updatedAt }`. Core sends one after each story generation (the new text) and after each chat batch (the player's line and the reply, each line labelled `Name: text`). `characterIds` lists the chat's characters (empty for story text). `priorText` is the lines just before, for context only. Image prompt blocks are removed. It is sent whatever the outfit sync settings are. Mapr uses it to move characters from the story.
+
 ## Host methods (`rpc:request`)
 
 | Method | Params | Returns |

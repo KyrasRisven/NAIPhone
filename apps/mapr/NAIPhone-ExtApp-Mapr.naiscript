@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.22
+version: 1.0.23
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.22";
+const APP_VERSION = "1.0.23";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -480,7 +480,9 @@ const DEFAULT_SETTINGS = {
     autoParseLoreMapData: true,
     ignoreLoreMapData: false,
     // 1.0.20: hand uniforms to the closet app (Dressr) as saved outfits.
-    uniformsToWardrobe: true
+    uniformsToWardrobe: true,
+    // 1.0.23: move characters (and the player) when the story or a chat says so.
+    narrativeMoves: true
 };
 
 let _hostScriptId = "";
@@ -589,6 +591,8 @@ let _modalSceneSelectedIds = [];
 let _modalSceneAspect = "H";
 let _modalMoveCharId = "";
 let _modalMoveLocationId = "";
+let _modalMoveSubZoneId = "";
+let _modalScheduleSubZoneId = "";
 let _modalScheduleCharId = "";
 let _modalScheduleDayKind = "weekday";
 let _modalScheduleBlock = "morning";
@@ -2806,7 +2810,7 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
         y: parsedLoc.y !== null ? parsedLoc.y : (existing ? existing.y : defY),
         openHour: parsedLoc.openHour !== null ? parsedLoc.openHour : (existing ? existing.openHour : 0),
         closeHour: parsedLoc.closeHour !== null ? parsedLoc.closeHour : (existing ? existing.closeHour : 24),
-        subZones: subZones.length > 0 ? subZones : (existing ? existing.subZones : []),
+        subZones: dedupeSubZoneIds(subZones.length > 0 ? subZones : (existing ? existing.subZones : [])),
         residentIds: residentIds,
         v5BaseTags: uOv.v5BaseTags || String(parsedLoc.v5BaseTags || "").trim() || (existing ? existing.v5BaseTags : ""),
         v5DayTags: uOv.v5DayTags || String(parsedLoc.v5DayTags || "").trim() || (existing ? existing.v5DayTags : ""),
@@ -3178,6 +3182,7 @@ async function syncMaprDataFromLorebook(state, opts) {
 
     state.lastMapDataHash = collection.hash;
     ensurePresenceForContacts(state);
+    repairSubZoneRefs(state);
 
     if (!o.skipSave) {
         await saveState(state);
@@ -3733,7 +3738,7 @@ function normalizeState(raw) {
                 y: clampNum(loc.y, 6, 94, 50),
                 openHour: clampNum(loc.openHour, 0, 23, 0),
                 closeHour: clampNum(loc.closeHour, 1, 24, 24),
-                subZones: subZones,
+                subZones: dedupeSubZoneIds(subZones),
                 residentIds: Array.isArray(loc.residentIds) ? loc.residentIds.map(String).filter(Boolean) : [],
                 v5BaseTags: String(loc.v5BaseTags || "").trim(),
                 v5DayTags: String(loc.v5DayTags || "").trim(),
@@ -3884,7 +3889,72 @@ function normalizeState(raw) {
         });
     }
 
+    repairSubZoneRefs(state);
     return state;
+}
+
+// 1.0.23: sub-zone ids come from their names, so two "Patio" sub-zones got the
+// same id and only the first could be picked. Later ones get _2, _3, ...
+function dedupeSubZoneIds(subZones) {
+    const seen = {};
+    const out = [];
+    for (let i = 0; i < (subZones || []).length; i++) {
+        const sz = subZones[i];
+        if (!sz) continue;
+        let id = String(sz.id || "").trim() || slugify(sz.name, "sub");
+        if (seen[id]) {
+            let n = 2;
+            while (seen[id + "_" + n]) n++;
+            id = id + "_" + n;
+        }
+        seen[id] = true;
+        out.push(Object.assign({}, sz, { id: id }));
+    }
+    return out;
+}
+
+// 1.0.23: a removed or renamed sub-zone left ids behind in presence, travel,
+// schedules and the player's spot. Those fall back to the place's first
+// sub-zone (or none). Returns true when something changed.
+function repairSubZoneRefs(state) {
+    if (!state || !state.locations) return false;
+    let changed = false;
+    const fix = function (locId, subId) {
+        const loc = state.locations[locId];
+        if (!loc || !subId) return subId;
+        return pickValidSubZoneId(loc, subId);
+    };
+    if (state.protagonistSubZoneId) {
+        const v = fix(state.protagonistLocationId, state.protagonistSubZoneId);
+        if (v !== state.protagonistSubZoneId) { state.protagonistSubZoneId = v; changed = true; }
+    }
+    Object.keys(state.presence || {}).forEach(function (cid) {
+        const pr = state.presence[cid];
+        if (!pr) return;
+        if (pr.subZoneId) {
+            const v = fix(pr.locationId, pr.subZoneId);
+            if (v !== pr.subZoneId) { pr.subZoneId = v; changed = true; }
+        }
+        if (pr.travelFinalSubZoneId && pr.travelFinalLocationId) {
+            const v = fix(pr.travelFinalLocationId, pr.travelFinalSubZoneId);
+            if (v !== pr.travelFinalSubZoneId) { pr.travelFinalSubZoneId = v; changed = true; }
+        }
+    });
+    Object.keys(state.schedules || {}).forEach(function (cid) {
+        const sch = state.schedules[cid];
+        ["weekday", "weekend"].forEach(function (dk) {
+            const map = sch && sch[dk];
+            if (!map || typeof map !== "object") return;
+            Object.keys(map).forEach(function (bk) {
+                const slot = map[bk];
+                if (slot && slot.subZoneId && slot.locationId) {
+                    const v = fix(slot.locationId, slot.subZoneId);
+                    if (v !== slot.subZoneId) { slot.subZoneId = v || undefined; changed = true; }
+                }
+            });
+        });
+    });
+    return changed;
 }
 
 function normalizeScheduleDayMap(rawMap, locations) {
@@ -4904,7 +4974,11 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
         }
     }
 
-    appendTravelLog(state, cid, fromId, destLoc.id, "walk", "Arrived at " + destLoc.name);
+    // 1.0.23: a move inside the same place says which sub-zone.
+    const arrivedSub = pr.subZoneId ? destLoc.subZones.find(function (s) { return s.id === pr.subZoneId; }) : null;
+    appendTravelLog(state, cid, fromId, destLoc.id, "walk", fromId === destLoc.id && arrivedSub
+        ? ("Moved to " + arrivedSub.name + " at " + destLoc.name)
+        : ("Arrived at " + destLoc.name + (arrivedSub ? (" (" + arrivedSub.name + ")") : "")));
 }
 
 /**
@@ -6189,7 +6263,7 @@ async function extractWorldFromLorebook() {
                         if (!existing.v5NightTags && l.v5NightTags) existing.v5NightTags = String(l.v5NightTags).trim();
                         if (!existing.v5WeatherIndoorTags && l.v5WeatherIndoorTags) existing.v5WeatherIndoorTags = String(l.v5WeatherIndoorTags).trim();
                         if (!existing.v5WeatherOutdoorTags && l.v5WeatherOutdoorTags) existing.v5WeatherOutdoorTags = String(l.v5WeatherOutdoorTags).trim();
-                        if (existing.subZones.length === 0 && subZones.length > 0) existing.subZones = subZones;
+                        if (existing.subZones.length === 0 && subZones.length > 0) existing.subZones = dedupeSubZoneIds(subZones);
                         for (let r = 0; r < residentIds.length; r++) {
                             if (existing.residentIds.indexOf(residentIds[r]) === -1) {
                                 existing.residentIds.push(residentIds[r]);
@@ -6218,7 +6292,7 @@ async function extractWorldFromLorebook() {
                         y: clampNum(l.y, 10, 90, 16 + ((i * 19) % 68)),
                         openHour: clampNum(l.openHour, 0, 23, 0),
                         closeHour: clampNum(l.closeHour, 1, 24, 24),
-                        subZones: subZones,
+                        subZones: dedupeSubZoneIds(subZones),
                         residentIds: residentIds,
                         v5BaseTags: String(l.v5BaseTags || "").trim(),
                         v5DayTags: String(l.v5DayTags || "").trim(),
@@ -6498,7 +6572,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
             y: existing && existing.isCustom ? existing.y : clampNum(locData.y, 10, 90, defY),
             openHour: clampNum(locData.openHour, 0, 23, 0),
             closeHour: clampNum(locData.closeHour, 1, 24, 24),
-            subZones: subZones.length > 0 ? subZones : (existing ? existing.subZones : []),
+            subZones: dedupeSubZoneIds(subZones.length > 0 ? subZones : (existing ? existing.subZones : [])),
             residentIds: residentIds,
             v5BaseTags: String(locData.v5BaseTags || "").trim() || (existing ? existing.v5BaseTags : ""),
             v5DayTags: String(locData.v5DayTags || "").trim() || (existing ? existing.v5DayTags : ""),
@@ -6697,7 +6771,7 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             y: clampNum(parsed.y, 10, 90, defaultY),
             openHour: clampNum(parsed.openHour, 0, 23, 8),
             closeHour: clampNum(parsed.closeHour, 1, 24, 22),
-            subZones: subZones,
+            subZones: dedupeSubZoneIds(subZones),
             residentIds: [],
             v5BaseTags: String(parsed.v5BaseTags || "").trim(),
             v5DayTags: String(parsed.v5DayTags || "").trim(),
@@ -8298,6 +8372,234 @@ async function runAmbientBackgroundTick(probabilityFactor) {
 
     await syncHostContextAndHooks(await loadState());
     if (_isOpen) await renderApp();
+}
+
+// ── Story-Driven Moves (1.0.23) ─────────────────────────────────────────────
+// Core sends naiphone:narrative:passage after each story generation and chat
+// batch. When the text names a place or sub-zone on the map and uses a move
+// word, one short model call says who is now where. Characters move there
+// (pinned for 2 hours, so the schedule does not pull them back at once), and
+// the player moves too. Without a named place nothing runs, so most passages
+// cost nothing.
+
+let _narrativeMoveQueue = Promise.resolve();
+
+function enqueueNarrativeMoveScan(data) {
+    const run = function () { return runNarrativeMoveScan(data); };
+    _narrativeMoveQueue = _narrativeMoveQueue.then(run, run).catch(function (e) {
+        logError("narrative move scan failed", e);
+    });
+}
+
+// Whole-word, case-blind test without building a regex from user text.
+function textHasWord(lowerText, word) {
+    const w = String(word || "").trim().toLowerCase();
+    if (w.length < 3) return false;
+    let i = lowerText.indexOf(w);
+    while (i !== -1) {
+        const before = i > 0 ? lowerText.charAt(i - 1) : " ";
+        const after = lowerText.charAt(i + w.length) || " ";
+        if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true;
+        i = lowerText.indexOf(w, i + 1);
+    }
+    return false;
+}
+
+const NARRATIVE_MOVE_WORD_RE = /\b(?:go|goes|going|went|gone|walk(?:s|ed|ing)?|head(?:s|ed|ing)?|step(?:s|ped|ping)?|mov(?:e|es|ed|ing)|enter(?:s|ed|ing)?|leav(?:e|es|ing)|left|arriv(?:e|es|ed|ing)|came|come|comes|coming|return(?:s|ed|ing)?|back|follow(?:s|ed|ing)?|led|lead(?:s|ing)?|drag(?:s|ged|ging)?|pull(?:s|ed|ing)?|wander(?:s|ed|ing)?|slip(?:s|ped|ping)?|duck(?:s|ed|ing)?|climb(?:s|ed|ing)?|run|ran|runs|rush(?:es|ed|ing)?|hurr(?:y|ies|ied)|drove|drive|drives|took|take|takes|sat|sit|sits|settl(?:e|es|ed|ing)|in|into|at|inside|outside|over|toward|towards)\b/i;
+
+function findPlaceByName(state, name) {
+    const q = String(name || "").trim().toLowerCase();
+    if (!q) return null;
+    const locs = Object.keys(state.locations).map(function (id) { return state.locations[id]; }).filter(Boolean);
+    return locs.find(function (l) { return String(l.name || "").toLowerCase() === q; })
+        || locs.find(function (l) { const n = String(l.name || "").toLowerCase(); return n.length >= 3 && (n.indexOf(q) !== -1 || q.indexOf(n) !== -1); })
+        || null;
+}
+
+function findSubZoneByName(loc, name) {
+    const q = String(name || "").trim().toLowerCase();
+    if (!loc || !q || !Array.isArray(loc.subZones)) return null;
+    return loc.subZones.find(function (z) { return String(z.name || "").toLowerCase() === q; })
+        || loc.subZones.find(function (z) { const n = String(z.name || "").toLowerCase(); return n.length >= 3 && (n.indexOf(q) !== -1 || q.indexOf(n) !== -1); })
+        || null;
+}
+
+// Exact name, else a unique first-name match. Returns "" when unsure.
+// 1.0.23: a story move counts only when the person's name and the place or
+// sub-zone appear close together: the sentence with the name and the next two.
+// In a test the model moved Priya to the kitchen because Mia walked there.
+function textPlacesPersonNear(text, displayName, loc, sub) {
+    const sentences = String(text || "").toLowerCase().match(/[^.!?\n]+[.!?"']*/g) || [];
+    const full = String(displayName || "").trim().toLowerCase();
+    const first = full.split(/\s+/)[0];
+    for (let i = 0; i < sentences.length; i++) {
+        if (!textHasWord(sentences[i], full) && !textHasWord(sentences[i], first)) continue;
+        const win = sentences.slice(i, i + 3).join(" ");
+        if (sub && textHasWord(win, sub.name)) return true;
+        if (textHasWord(win, loc.name)) return true;
+    }
+    return false;
+}
+
+function resolveNarrativeCharacter(name) {
+    const q = String(name || "").trim().toLowerCase();
+    if (q.length < 2) return "";
+    const contacts = getPersonalContacts();
+    const exact = contacts.find(function (c) { return String(c.displayName || "").trim().toLowerCase() === q; });
+    if (exact) return exact.lorebookId;
+    const qFirst = q.split(/\s+/)[0];
+    const hits = contacts.filter(function (c) { return String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0] === qFirst; });
+    return hits.length === 1 ? hits[0].lorebookId : "";
+}
+
+async function runNarrativeMoveScan(data) {
+    const state = await loadState();
+    if (state.settings.narrativeMoves === false) return;
+    const text = String((data && data.text) || "").trim();
+    if (!text) return;
+    const lower = text.toLowerCase();
+    if (!NARRATIVE_MOVE_WORD_RE.test(text)) return;
+
+    // Gate: a place or sub-zone on the map is named in the new text.
+    const locs = Object.keys(state.locations).map(function (id) { return state.locations[id]; }).filter(function (l) {
+        return l && !(l.adultOnly && !(_adultContentEnabled && state.settings.allowPrivateVenues));
+    });
+    const named = locs.filter(function (l) {
+        return textHasWord(lower, l.name) || (l.subZones || []).some(function (z) { return textHasWord(lower, z.name); });
+    });
+    if (named.length === 0) return;
+
+    await refreshHostContactsAndClock(state);
+    const contacts = getPersonalContacts();
+    const playerName = String((_personaInfo && _personaInfo.displayName) || "Player");
+    const focusIds = Array.isArray(data.characterIds) ? data.characterIds.map(String) : [];
+    const people = contacts.filter(function (c) {
+        if (focusIds.indexOf(c.lorebookId) !== -1) return true;
+        const dn = String(c.displayName || "");
+        return textHasWord(lower, dn) || textHasWord(lower, dn.split(/\s+/)[0]);
+    });
+    const source = String(data.source || "story");
+
+    // The places named, plus where the people in the text are now.
+    const placeIds = {};
+    named.forEach(function (l) { placeIds[l.id] = true; });
+    people.forEach(function (c) { const pr = state.presence[c.lorebookId]; if (pr && pr.locationId) placeIds[pr.locationId] = true; });
+    if (state.protagonistLocationId) placeIds[state.protagonistLocationId] = true;
+    const placeLines = Object.keys(placeIds).map(function (id) {
+        const l = state.locations[id];
+        if (!l) return "";
+        const subs = (l.subZones || []).map(function (z) { return z.name; });
+        return "- " + l.name + (subs.length ? (" (sub-zones: " + subs.join(", ") + ")") : "");
+    }).filter(Boolean);
+
+    const whereNow = function (locId, subId) {
+        const l = state.locations[locId];
+        if (!l) return "unknown";
+        const z = subId ? (l.subZones || []).find(function (s) { return s.id === subId; }) : null;
+        return l.name + (z ? (" > " + z.name) : "");
+    };
+    const peopleLines = people.map(function (c) {
+        const pr = state.presence[c.lorebookId];
+        return "- " + c.displayName + ": now at " + (pr ? whereNow(pr.locationId, pr.subZoneId) : "unknown");
+    });
+    peopleLines.unshift("- " + playerName + " (the player" + (source === "story" ? ", often \"you\" or \"I\" in the story" : ", the one texting") + "): now at " + whereNow(state.protagonistLocationId, state.protagonistSubZoneId));
+
+    const sys = "You track where people are on a map. Answer only with lines in the asked format.";
+    const user = [
+        "PLACES:",
+        placeLines.join("\n"),
+        "",
+        "PEOPLE:",
+        peopleLines.join("\n"),
+        "",
+        "EARLIER TEXT (context only, do not report moves from it):",
+        String(data.priorText || "").slice(-1200) || "(none)",
+        "",
+        "NEW TEXT (" + (source === "texting" ? "text messages" : source === "rp" ? "roleplay chat" : "story") + "):",
+        text.slice(-3500),
+        "",
+        "For each person whose own actions in the NEW TEXT take them to a different place or sub-zone than listed, write one line with where they are at the END of the NEW TEXT:",
+        "Name => Place > Sub-zone | short activity",
+        "Use only names from PEOPLE and places and sub-zones from PLACES. Leave out \"> Sub-zone\" when none fits.",
+        "At most one line per person. Plans, wishes, invitations, memories and talk about a place do not count. Someone who leaves for a place that is not named gets no line. In text messages, a person saying where they are right now counts.",
+        "If nobody moved, write NONE."
+    ].join("\n");
+
+    let out = "";
+    try {
+        out = await runLlmPrompt(sys, user, 160, "Mapr Story Moves");
+    } catch (e) {
+        logError("narrative move call failed", e);
+        return;
+    }
+    const lines = stripThinkAndFences(out).split("\n").map(function (x) { return x.trim().replace(/^[-*\s]+/, ""); })
+        .filter(function (x) { return x.indexOf("=>") !== -1; });
+    if (lines.length === 0) return;
+
+    const fresh = await loadState();
+    const moved = [];
+    let playerMove = null;
+    const seenWho = {};
+    // Last line per person wins, so read from the end.
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const parts = lines[i].split("=>");
+        const who = parts[0].trim();
+        if (seenWho[who.toLowerCase()]) continue;
+        seenWho[who.toLowerCase()] = true;
+        const rest = parts.slice(1).join("=>");
+        const actSplit = rest.split("|");
+        const where = actSplit[0].trim();
+        const activity = actSplit.slice(1).join("|").trim().slice(0, 90);
+        const placeBits = where.split(">");
+        const loc = findPlaceByName(fresh, placeBits[0]);
+        if (!loc) continue;
+        if (loc.adultOnly && !(_adultContentEnabled && fresh.settings.allowPrivateVenues)) continue;
+        const sub = placeBits.length > 1 ? findSubZoneByName(loc, placeBits.slice(1).join(">")) : null;
+        const whoLower = who.toLowerCase();
+        if (whoLower === playerName.toLowerCase() || whoLower === playerName.toLowerCase().split(/\s+/)[0] || whoLower === "player" || whoLower === "you") {
+            if (!playerMove) playerMove = { loc: loc, sub: sub };
+            continue;
+        }
+        const cid = resolveNarrativeCharacter(who);
+        if (!cid) continue;
+        if (!textPlacesPersonNear(text, getContactDisplayName(cid), loc, sub)) continue;
+        if (!fresh.presence[cid]) {
+            fresh.presence[cid] = createDefaultPresenceRecord(cid, loc.id, sub ? sub.id : null, activity || ("At " + loc.name));
+        }
+        const pr = fresh.presence[cid];
+        const subId = sub ? sub.id : (pr.locationId === loc.id ? pr.subZoneId : null);
+        if (pr.status === "present" && pr.locationId === loc.id && (pr.subZoneId || null) === (subId || null)) continue;
+        const act = activity || (pr.locationId === loc.id ? (pr.activityText || ("At " + loc.name)) : ("At " + loc.name));
+        await initiateCharacterTravel(fresh, cid, loc, subId, act, { instant: true });
+        pr.pinnedUntilTs = (_clockInfo.currTimestamp || 0) + 120;
+        moved.push(getContactDisplayName(cid) + " → " + loc.name + (sub ? (" (" + sub.name + ")") : ""));
+    }
+
+    if (playerMove) {
+        const sameLoc = fresh.protagonistLocationId === playerMove.loc.id;
+        if (sameLoc) {
+            const nextSub = playerMove.sub ? playerMove.sub.id : fresh.protagonistSubZoneId;
+            if (nextSub !== fresh.protagonistSubZoneId) {
+                fresh.protagonistSubZoneId = nextSub;
+                moved.push(playerName + " → " + (playerMove.sub ? playerMove.sub.name : playerMove.loc.name));
+            }
+        }
+        if (!sameLoc) moved.push(playerName + " → " + playerMove.loc.name + (playerMove.sub ? (" (" + playerMove.sub.name + ")") : ""));
+    }
+
+    if (moved.length === 0) return;
+    await saveState(fresh);
+    if (playerMove && fresh.protagonistLocationId !== playerMove.loc.id) {
+        // Saves and syncs on its own; "instant" so the story's own time is kept.
+        await travelProtagonistTo(playerMove.loc.id, "instant", playerMove.sub ? playerMove.sub.id : undefined);
+    } else {
+        await syncHostContextAndHooks(fresh);
+    }
+    logInfo("Story moves: " + moved.join("; "));
+    if (_isOpen) {
+        toast("📍 " + moved.join(", "), "info");
+        await renderApp();
+    }
 }
 
 // ── Bridge Image Generation (Postcards, Map Backdrop, Co-Located Scene Photos) ──
@@ -10097,7 +10399,8 @@ function buildHereScreen(state) {
     const occupants = getOccupantsAtLocation(state, loc.id, false);
     const outfitHint = suggestOutfitCategoryForLocation(loc, hour);
 
-    const activeSubId = isHere ? state.protagonistSubZoneId : (loc.subZones.length > 0 ? loc.subZones[0].id : null);
+    // 1.0.23: nothing is selected at a place the player is not at.
+    const activeSubId = isHere ? state.protagonistSubZoneId : null;
     const activeSub = activeSubId ? loc.subZones.find(function (s) { return s.id === activeSubId; }) : null;
 
     const blocks = [];
@@ -10153,8 +10456,10 @@ function buildHereScreen(state) {
         hdrItems.push(uiText("Sub-Zones", { fontSize: "0.68em", color: "#94a3b8", fontWeight: "600", margin: "4px 0 2px" }));
         hdrItems.push(uiRow(loc.subZones.map(function (sz) {
             const selected = activeSub && activeSub.id === sz.id;
-            return uiButton((sz.isIndoor ? "▪ " : "☀ ") + sz.name, "here:select_subzone", {
-                payload: { locationId: loc.id, subZoneId: sz.id },
+            // 1.0.23: when the player is elsewhere, the button takes them there,
+            // into that sub-zone. Before, it did nothing.
+            return uiButton((sz.isIndoor === false ? "☀ " : "▪ ") + sz.name, isHere ? "here:select_subzone" : "travel:go", {
+                payload: isHere ? { locationId: loc.id, subZoneId: sz.id } : { locationId: loc.id, subZoneId: sz.id },
                 style: pillStyle(selected, "#10b981")
             });
         }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0" }));
@@ -10264,6 +10569,11 @@ function buildHereScreen(state) {
                         fontSize: "0.68em", color: "#94a3b8", margin: "0"
                     })
                 ], { flex: "1", minWidth: "0", gap: "0", margin: "0" }),
+                // 1.0.23: move them to another sub-zone (or place) from here.
+                uiButton("📍", "modal:open_move_char", {
+                    payload: { characterId: oc.contact.lorebookId },
+                    style: { width: "26px", minWidth: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em", background: "rgba(16,185,129,0.18)", border: "1px solid rgba(52,211,153,0.4)", color: "#d1fae5" }
+                }),
                 uiButton("💬", "nav:chat", {
                     payload: { contactId: oc.contact.lorebookId },
                     style: { width: "26px", minWidth: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.4)", color: "#e0f2fe" }
@@ -10559,6 +10869,7 @@ function buildOptsScreen(state) {
             chk("Ignore <<<MAPR_DATA>>> (force traditional AI generations)", "ignoreLoreMapData", s.ignoreLoreMapData),
             chk("Sync spatial presence to NAIPhone Story Context", "storyContextSyncEnabled", s.storyContextSyncEnabled),
             chk("Send uniforms to the wardrobe app (Dressr makes and swaps the outfit)", "uniformsToWardrobe", s.uniformsToWardrobe !== false),
+            chk("Move characters when the story or a chat says they moved (short AI call, only when a place is named)", "narrativeMoves", s.narrativeMoves !== false),
             chk("Show toggleable V5 Image Prompt editor on cards", "showImagePromptEditor", s.showImagePromptEditor),
             chk("Auto-generate Location Postcard on first visit", "autoGeneratePostcards", s.autoGeneratePostcards),
             chk("Allow Private / Adult Venues" + (_adultContentEnabled ? "" : " (Requires NAIPhone Adult Mode)"), "allowPrivateVenues", s.allowPrivateVenues && _adultContentEnabled),
@@ -10977,7 +11288,8 @@ async function openInviteMeetupModal(locationId, preselectedCharId, preserveDraf
     if (!preserveDrafts) {
         _modalInviteLocationId = (locationId && state.locations[locationId]) ? locationId : state.protagonistLocationId;
         const dest = state.locations[_modalInviteLocationId];
-        _modalInviteSubZoneId = dest && dest.subZones.length > 0 ? dest.subZones[0].id : "";
+        // 1.0.23: inviting to where the player is starts in the player's sub-zone.
+        _modalInviteSubZoneId = pickValidSubZoneId(dest, _modalInviteLocationId === state.protagonistLocationId ? state.protagonistSubZoneId : "") || "";
         _modalInviteSelectedIds = preselectedCharId ? [preselectedCharId] : [];
     }
 
@@ -11127,6 +11439,27 @@ async function openScenePhotoModal(locationId, preserveDrafts) {
     }, false);
 }
 
+// 1.0.23: one row of sub-zone buttons for a picker modal. Empty when the place has none.
+function buildSubZonePickRow(loc, selectedId, actionId, color) {
+    if (!loc || !Array.isArray(loc.subZones) || loc.subZones.length === 0) return [];
+    return [
+        uiText("Sub-Zone", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
+        uiRow(loc.subZones.map(function (sz) {
+            return uiButton((sz.isIndoor === false ? "☀ " : "▪ ") + sz.name, actionId, {
+                payload: { subZoneId: sz.id },
+                style: pillStyle(selectedId === sz.id, color)
+            });
+        }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" })
+    ];
+}
+
+// 1.0.23: the chosen sub-zone if the place has it, else its first one, else null.
+function pickValidSubZoneId(loc, wantedId) {
+    if (!loc || !Array.isArray(loc.subZones) || loc.subZones.length === 0) return null;
+    if (wantedId && loc.subZones.some(function (s) { return s.id === wantedId; })) return wantedId;
+    return loc.subZones[0].id;
+}
+
 async function openMoveCharacterModal(charId, preserveDrafts) {
     const state = await loadState();
     const visibleLocs = getVisibleLocations(state);
@@ -11134,7 +11467,10 @@ async function openMoveCharacterModal(charId, preserveDrafts) {
     if (!preserveDrafts) {
         _modalMoveCharId = charId;
         _modalMoveLocationId = (pr && pr.locationId && state.locations[pr.locationId]) ? pr.locationId : state.protagonistLocationId;
+        _modalMoveSubZoneId = pr && pr.locationId === _modalMoveLocationId ? (pr.subZoneId || "") : "";
     }
+    const moveLoc = state.locations[_modalMoveLocationId];
+    _modalMoveSubZoneId = pickValidSubZoneId(moveLoc, _modalMoveSubZoneId) || "";
 
     const locBtns = visibleLocs.map(function (l) {
         return uiButton(categoryInfo(l.category).emoji + " " + l.name, "modal:move_pick_loc", {
@@ -11152,8 +11488,9 @@ async function openMoveCharacterModal(charId, preserveDrafts) {
         replaceExisting: true,
         initialDrafts: preserveDrafts ? undefined : { move_activity: pr ? pr.activityText : "" },
         content: [
-            uiText("Stage this character at any location (pins them for 2 hours):", { fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 6px" }),
+            uiText("Stage this character at any location or sub-zone (pins them for 2 hours):", { fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 6px" }),
             uiRow(locBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" }),
+            ...buildSubZonePickRow(moveLoc, _modalMoveSubZoneId, "modal:move_pick_sub", "#22c55e"),
             uiText("Activity Status", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
             {
                 kind: "textInput",
@@ -11184,6 +11521,7 @@ async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDraft
         _modalScheduleLocId = (existingSlot && state.locations[existingSlot.locationId])
             ? existingSlot.locationId
             : (visibleLocs[0] ? visibleLocs[0].id : "");
+        _modalScheduleSubZoneId = existingSlot && existingSlot.subZoneId ? String(existingSlot.subZoneId) : "";
         _modalScheduleDetours = (existingSlot && Array.isArray(existingSlot.detourOptions))
             ? existingSlot.detourOptions.map(function (d) { return Object.assign({}, d); })
             : [];
@@ -11245,6 +11583,7 @@ async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDraft
             }),
             uiText("Scheduled Location", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
             uiRow(locBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" }),
+            ...buildSubZonePickRow(state.locations[_modalScheduleLocId], pickValidSubZoneId(state.locations[_modalScheduleLocId], _modalScheduleSubZoneId), "modal:slot_pick_sub", "#0ea5e9"),
             uiText("Activity", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
             {
                 kind: "textInput",
@@ -12872,7 +13211,7 @@ async function handleUiEvent(data) {
 
     // ── Travel & Location Actions ───────────────────────────────────────────
     if (actionId === "travel:go") {
-        await travelProtagonistTo(String(payload.locationId || ""), String(payload.mode || state.settings.defaultTravelMode || "walk"));
+        await travelProtagonistTo(String(payload.locationId || ""), String(payload.mode || state.settings.defaultTravelMode || "walk"), payload.subZoneId ? String(payload.subZoneId) : undefined);
         return;
     }
 
@@ -13337,6 +13676,7 @@ async function handleUiEvent(data) {
         const szName = String(drafts.loc_new_sz_name || "").trim();
         if (szName) {
             _modalLocationSubZones.push({
+                // 1.0.23: made unique on save (dedupeSubZoneIds).
                 id: slugify(szName, "sub"),
                 name: szName,
                 isIndoor: _modalLocationIndoor,
@@ -13636,7 +13976,7 @@ async function handleUiEvent(data) {
             y: clampNum(drafts.loc_y, 6, 94, 50),
             openHour: clampNum(drafts.loc_open_hr, 0, 23, 8),
             closeHour: clampNum(drafts.loc_close_hr, 1, 24, 22),
-            subZones: _modalLocationSubZones.slice(),
+            subZones: dedupeSubZoneIds(_modalLocationSubZones),
             residentIds: existing ? existing.residentIds.slice() : [],
             v5BaseTags: String(drafts.loc_v5_base || "").trim(),
             v5DayTags: String(drafts.loc_v5_day || "").trim(),
@@ -13664,6 +14004,8 @@ async function handleUiEvent(data) {
         }
         _selectedPinId = lid;
         _inspectedLocationId = lid;
+        // 1.0.23: removed sub-zones must not stay in presence or schedules.
+        repairSubZoneRefs(state);
         await saveState(state);
         await syncHostContextAndHooks(state);
         await sendToHost({ type: "app:close-modal", appId: APP_ID, modalId: "edit_location" }, false);
@@ -13703,7 +14045,7 @@ async function handleUiEvent(data) {
     if (actionId === "modal:invite_pick_loc") {
         _modalInviteLocationId = String(payload.locationId || _modalInviteLocationId);
         const l = state.locations[_modalInviteLocationId];
-        _modalInviteSubZoneId = l && l.subZones.length > 0 ? l.subZones[0].id : "";
+        _modalInviteSubZoneId = pickValidSubZoneId(l, _modalInviteLocationId === state.protagonistLocationId ? state.protagonistSubZoneId : "") || "";
         await openInviteMeetupModal(_modalInviteLocationId, "", true);
         return;
     }
@@ -13773,7 +14115,15 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "modal:move_pick_loc") {
-        _modalMoveLocationId = String(payload.locationId || _modalMoveLocationId);
+        const nextLocId = String(payload.locationId || _modalMoveLocationId);
+        if (nextLocId !== _modalMoveLocationId) _modalMoveSubZoneId = "";
+        _modalMoveLocationId = nextLocId;
+        await openMoveCharacterModal(_modalMoveCharId, true);
+        return;
+    }
+
+    if (actionId === "modal:move_pick_sub") {
+        _modalMoveSubZoneId = String(payload.subZoneId || "");
         await openMoveCharacterModal(_modalMoveCharId, true);
         return;
     }
@@ -13810,12 +14160,14 @@ async function handleUiEvent(data) {
                     lastUpdatedTs: Date.now()
                 };
             }
-            const subId = dest.subZones.length > 0 ? dest.subZones[0].id : null;
+            // 1.0.23: the chosen sub-zone. Before, it was always the first one.
+            const subId = pickValidSubZoneId(dest, _modalMoveSubZoneId);
             await initiateCharacterTravel(state, cid, dest, subId, act, { instant: true });
             state.presence[cid].pinnedUntilTs = (_clockInfo.currTimestamp || 0) + 120;
             await saveState(state);
             await syncHostContextAndHooks(state);
-            toast("Moved " + getContactDisplayName(cid) + " to " + dest.name + ".", "success");
+            const subObj = subId ? dest.subZones.find(function (z) { return z.id === subId; }) : null;
+            toast("Moved " + getContactDisplayName(cid) + " to " + dest.name + (subObj ? (" (" + subObj.name + ")") : "") + ".", "success");
             await renderApp();
         }
         return;
@@ -13831,8 +14183,16 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "modal:slot_pick_sub") {
+        _modalScheduleSubZoneId = String(payload.subZoneId || "");
+        await openEditScheduleSlotModal(_modalScheduleCharId, _modalScheduleDayKind, _modalScheduleBlock, true);
+        return;
+    }
+
     if (actionId === "modal:slot_pick_loc") {
-        _modalScheduleLocId = String(payload.locationId || _modalScheduleLocId);
+        const nextSlotLoc = String(payload.locationId || _modalScheduleLocId);
+        if (nextSlotLoc !== _modalScheduleLocId) _modalScheduleSubZoneId = "";
+        _modalScheduleLocId = nextSlotLoc;
         await openEditScheduleSlotModal(_modalScheduleCharId, _modalScheduleDayKind, _modalScheduleBlock, true);
         return;
     }
@@ -13880,7 +14240,8 @@ async function handleUiEvent(data) {
             });
             dayMap[_modalScheduleBlock] = {
                 locationId: loc.id,
-                subZoneId: loc.subZones.length > 0 ? loc.subZones[0].id : undefined,
+                // 1.0.23: the chosen sub-zone. Before, it was always the first one.
+                subZoneId: pickValidSubZoneId(loc, _modalScheduleSubZoneId) || undefined,
                 activity: String(drafts.slot_activity || "").trim() || ("At " + loc.name),
                 probability: clampNum(probPct / 100, 0.05, 1.0, 0.9),
                 detourOptions: cleanDetours.length > 0 ? cleanDetours : undefined
@@ -14663,6 +15024,12 @@ async function handleIncomingMessage(arg0, arg1) {
             if (data.ok) pending.resolve(data.result);
             else pending.reject(new Error(String(data.error || "RPC failed")));
         }
+        return;
+    }
+
+    // 1.0.23: new story text or a chat batch from Core.
+    if (msgType === "naiphone:narrative:passage") {
+        enqueueNarrativeMoveScan(data);
         return;
     }
 

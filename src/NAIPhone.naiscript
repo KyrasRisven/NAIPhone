@@ -3606,6 +3606,17 @@ let _idleCount     = 0;
 let _idleRunToken  = 0;
 
 // ── Unified generation progress check ──────────────────────────────────────
+// 9.1.5: background generations (the outfit extractor, app budgetGenerate
+// calls) run one at a time. NovelAI refuses a second generation while one is
+// running, and Mapr's story-move call starts at the same moment as the
+// outfit scan after a story generation.
+let _sideGenerationChain: Promise<any> = Promise.resolve();
+function runSideGeneration<T>(fn: () => Promise<T>): Promise<T> {
+    const p = _sideGenerationChain.then(fn, fn);
+    _sideGenerationChain = p.catch(() => { });
+    return p;
+}
+
 function anyGenerationInProgress(): boolean {
     return (
         isGeneratingChat ||
@@ -8760,6 +8771,25 @@ async function isNarrativeOutfitSyncEnabled(): Promise<boolean> {
 
 let _narrativeOutfitQueue: Promise<void> = Promise.resolve();
 
+// 9.1.5: new story text and chat batches go to external apps as
+// naiphone:narrative:passage, whatever the outfit sync settings are. Mapr reads
+// moves from them ("she went into the kitchen").
+async function broadcastNarrativePassage(text: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+    const t = stripImagePromptsForNoImages(String(text || "")).trim().slice(-4000);
+    if (!t) return;
+    let personaId = "";
+    try { personaId = (await getChatState()).currentPersonaId || ""; } catch { }
+    await _broadcastHookMessage({
+        type: "naiphone:narrative:passage",
+        source,
+        text: t,
+        priorText: stripImagePromptsForNoImages(String(priorText || "")).trim().slice(-1500),
+        characterIds: (focusIds || []).slice(0, 12),
+        personaId,
+        updatedAt: Date.now()
+    });
+}
+
 // Serialized: one extractor call at a time, in the order the text arrived.
 function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[] = []): Promise<void> {
     const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds);
@@ -8837,7 +8867,7 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
     ].filter(Boolean).join("\n");
 
     const gp = await getEffectiveGenParams();
-    const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 200 });
+    const res = await runSideGeneration(() => routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 200 }));
     const raw = String(res?.choices?.[0]?.text || "");
     try { await appendOutputTokenUsage(raw, String(gp.model || ""), source === "texting" ? "Narrative outfit sync (texting)" : "Narrative outfit sync"); } catch { }
     const clean = stripReasoningArtifacts(raw);
@@ -8955,13 +8985,12 @@ async function _writeNarrativeCursor(c: NarrativeOutfitCursor | null): Promise<v
 // Called before a user story generation: the first time, start the cursor at
 // the current end so an old story is not read back in full.
 async function ensureNarrativeStoryCursor(): Promise<void> {
-    if (!(await isNarrativeOutfitSyncEnabled())) return;
     if (await _readNarrativeCursor()) return;
     await _writeNarrativeCursor(await _storyEndCursor(await api.v1.document.sectionIds()));
 }
 
 async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<void> {
-    if (!(await isNarrativeOutfitSyncEnabled())) return;
+    // 9.1.5: the cursor runs even with outfit sync off, for the passage broadcast.
     const ids: number[] = await api.v1.document.sectionIds();
     if (!ids.length) return;
     const cur = await _readNarrativeCursor();
@@ -8998,6 +9027,8 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
     await _writeNarrativeCursor(end);
     const delta = deltaParts.join("\n").trim();
     if (!delta) return;
+    void broadcastNarrativePassage(delta, priorParts.join("\n"), "story", []);
+    if (!(await isNarrativeOutfitSyncEnabled())) return;
     await enqueueNarrativeOutfitScan(delta, priorParts.join("\n"), "story");
 }
 
@@ -9034,10 +9065,9 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
     if (!b) return;
     _narrativePhoneBuffers.delete(contactId);
     const synced = _narrativeSceneSyncedAt.get(contactId) || 0;
-    if (synced && synced >= b.startedAt - 5000) {
-        _narrativeSceneSyncedAt.delete(contactId);
-        return;
-    }
+    // 9.1.5: a SCENE "wearing:" line skips only the outfit read, not the broadcast.
+    const sceneSynced = !!(synced && synced >= b.startedAt - 5000);
+    if (sceneSynced) _narrativeSceneSyncedAt.delete(contactId);
     let passage = "";
     let prior = "";
     const focus: string[] = [];
@@ -9071,6 +9101,9 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
         passage = b.texts.map(x => x.text).join("\n");
         focus.push(contactId);
     }
+    void broadcastNarrativePassage(passage, prior, b.mode, focus);
+    if (sceneSynced) return;
+    if (b.mode === "texting" && !(await isNarrativeTextingSyncEnabled())) return;
     if (!narrativeOutfitGate(passage, b.mode, prior)) return;
     await enqueueNarrativeOutfitScan(passage, prior, b.mode, focus);
 }
@@ -11530,7 +11563,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const baseGen = await getEffectiveGenParams();
             const mergedParams = { ...baseGen, ...(params.params && typeof params.params === "object" ? params.params : {}) };
-            const resp = await routedGenerate(messages, mergedParams);
+            const resp = await runSideGeneration(() => routedGenerate(messages, mergedParams));
             const rawText = String(resp?.choices?.[0]?.text || "");
             if (typeof params.logSource === "string" && params.logSource.trim()) {
                 await appendOutputTokenUsage(rawText, mergedParams.model, params.logSource.trim());
@@ -29047,7 +29080,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 const _rpContact = finalState.contacts.find(c => c.lorebookId === contactId);
                 if (_rpContact) {
                     const _isRp = _rpContact.allowRoleplay === true;
-                    if (_isRp ? !_isBackgroundActivity : await isNarrativeTextingSyncEnabled()) {
+                    // 9.1.5: texting chats are always queued for the passage broadcast.
+                    // The texting outfit setting is checked when the batch is read.
+                    if (_isRp ? !_isBackgroundActivity : true) {
                         const _mode: NarrativeScanMode = _isRp ? "rp" : "texting";
                         if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId);
                         queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId);
