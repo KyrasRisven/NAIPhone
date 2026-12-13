@@ -50,7 +50,8 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
   * `role` — `general` | `home` | `school` | `workplace` (`school` marks the venue as a school for automated kid/teen/student schedules).
   * `indoor` — `true` / `false` (default `true`).
   * `adult` — `true` / `false` (automatically `true` for `category: private`; respects Adult Mode + Private Venues gating).
-  * `clothes_source` — `true` / `false` (`true` = characters travel straight here and change on arrival; `false` = characters stop at home to change into uniform beforehand).
+  * `clothes_source` — `true` / `false` (`true` = characters travel straight here and change on arrival; `false` = characters stop at home to change into uniform beforehand). A sub-zone with `clothes_source: true` also makes the place a clothes source (v1.0.31+).
+  * `size` — `small` | `medium` | `large` | `huge` (default `medium`, v1.0.31+). This sets the walk time for each sub-zone move: 1, 2, 4 or 8 minutes.
   * `hours` — `open-close` in 24h format (e.g., `7-21`, `0-24`, `24h`, or `8am-5pm`; also accepts `open` / `close`).
   * `outfit_hint` — Suggested outfit category (`casual`, `loungewear`, `office`, `activewear`, `outdoor`, `formal`, `pool`, `sleepwear`, `intimate`).
   * `favorite` — `true` / `false`.
@@ -65,8 +66,12 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 * `name` — Sub-zone name *(required)*.
 * `indoor` — `true` / `false` (inherits parent location if omitted).
 * `private` — `true` / `false` (default `false`). A private sub-zone, such as a bedroom, takes only the residents of the location. Schedules and wandering send anyone else to an open sub-zone. Moves you make yourself (the Move window, invites, story text) can still go there.
+* `entry` — `public` | `staff` (v1.0.31+). A character who comes from another place first stands in an entry. People who work at the place, residents, and anyone with a staff uniform or their own uniform override there use a `staff` entry (such as a back door) when there is one. Everyone else uses a `public` entry. They leave through the same kind of entry.
+* `clothes_source` — `true` / `false` (default `false`, v1.0.31+). This sub-zone is a changing room. A character who needs the place's uniform walks here from the entry, changes, then walks to the target sub-zone. On the way out, they change back here.
 * `prose` — Short natural-prose spot phrase.
 * `v5_tags` — Attribute-bound V5 tags for this specific sub-zone.
+
+Each sub-zone move takes the place's `size` minutes. Moves you make yourself (the Move window, story text) and big time jumps skip the walk.
 
 ### `[UNIFORM: <location_id> / <role>]`
 *(Omit `<location_id> /` immediately below a `[LOCATION]` to attach automatically.)*

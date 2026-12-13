@@ -555,6 +555,8 @@ let _modalLocationAdult = false;
 let _modalLocationHiddenOnMap = false;
 let _modalLocationVenueRole = "general";
 let _modalLocationIsClothesSource = false;
+// 1.0.31: the place size picked in Edit Location.
+let _modalLocationSize = "medium";
 let _modalUniformLocId = "";
 let _modalUniformIsClothesSource = false;
 let _modalUniformActiveRole = "all"; // "all" | "staff" | "students"
@@ -1931,6 +1933,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         isIndoor: null,
                         adultOnly: null,
                         isClothesSource: null,
+                        size: "",
                         hiddenOnMap: null,
                         isOffMap: null,
                         offMapDistanceUnits: null,
@@ -1974,6 +1977,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         name: "",
                         isIndoor: null,
                         isPrivate: false,
+                        entry: "",
+                        isClothesSource: false,
                         v5Tags: "",
                         proseSummary: ""
                     };
@@ -2158,6 +2163,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "outdoor" || key === "is_outdoor") d.isIndoor = !parseMapDataBool(val, false);
                 else if (key === "adult" || key === "adult_only") d.adultOnly = parseMapDataBool(val, false);
                 else if (key === "clothes_source" || key === "is_clothes_source") d.isClothesSource = parseMapDataBool(val, false);
+                else if (key === "size" || key === "location_size") d.size = normalizeLocationSize(val);
                 else if (key === "hidden_on_map" || key === "hidden") d.hiddenOnMap = parseMapDataBool(val, false);
                 else if (key === "off_map" || key === "is_off_map") d.isOffMap = parseMapDataBool(val, false);
                 else if (key === "off_map_distance" || key === "off_map_distance_units" || key === "distance") {
@@ -2218,6 +2224,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "indoor" || key === "is_indoor") d.isIndoor = parseMapDataBool(val, true);
                 else if (key === "outdoor" || key === "is_outdoor") d.isIndoor = !parseMapDataBool(val, false);
                 else if (key === "private" || key === "is_private") d.isPrivate = parseMapDataBool(val, true);
+                else if (key === "entry" || key === "entrance") d.entry = normalizeSubZoneEntry(val);
+                else if (key === "clothes_source" || key === "is_clothes_source" || key === "changing_room") d.isClothesSource = parseMapDataBool(val, true);
                 else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
                 else if (key === "prose" || key === "prose_summary") d.proseSummary = val;
             } else if (curSection.kind === "UNIFORM") {
@@ -2820,6 +2828,8 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
                 name: szName,
                 isIndoor: sz.isIndoor !== null ? sz.isIndoor : isIndoor,
                 isPrivate: sz.isPrivate === true,
+                entry: normalizeSubZoneEntry(sz.entry),
+                isClothesSource: sz.isClothesSource === true,
                 v5Tags: String(sz.v5Tags || "").trim(),
                 proseSummary: String(sz.proseSummary || szName).trim()
             });
@@ -2912,6 +2922,7 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
         postcardImageId: existing ? existing.postcardImageId : null,
         postcardPrompt: existing ? existing.postcardPrompt : null,
         isClothesSource: parsedLoc.isClothesSource !== null ? parsedLoc.isClothesSource : (existing ? existing.isClothesSource === true : false),
+        size: parsedLoc.size ? normalizeLocationSize(parsedLoc.size) : (existing ? normalizeLocationSize(existing.size) : "medium"),
         uniformSlots: uniformSlots,
         uniformOverrides: uniformOverrides,
         hiddenOnMap: isOffMap ? true : (parsedLoc.hiddenOnMap !== null ? parsedLoc.hiddenOnMap : (existing ? existing.hiddenOnMap === true : false)),
@@ -3396,6 +3407,7 @@ function serializeStateToMaprData(state) {
         lines.push("indoor: " + (loc.isIndoor !== false ? "true" : "false"));
         if (loc.adultOnly) lines.push("adult: true");
         if (loc.isClothesSource) lines.push("clothes_source: true");
+        if (loc.size && normalizeLocationSize(loc.size) !== "medium") lines.push("size: " + normalizeLocationSize(loc.size));
         if (isOffMapLocation(loc)) {
             lines.push("off_map: true");
             lines.push("off_map_distance: " + getOffMapDistanceUnits(loc));
@@ -3431,6 +3443,8 @@ function serializeStateToMaprData(state) {
             lines.push("name: " + sz.name);
             lines.push("indoor: " + (sz.isIndoor !== false ? "true" : "false"));
             if (sz.isPrivate === true) lines.push("private: true");
+            if (sz.entry === "public" || sz.entry === "staff") lines.push("entry: " + sz.entry);
+            if (sz.isClothesSource === true) lines.push("clothes_source: true");
             if (sz.proseSummary && sz.proseSummary !== sz.name) lines.push("prose: " + sz.proseSummary);
             if (sz.v5Tags) lines.push("v5_tags: " + sz.v5Tags);
         }
@@ -3888,6 +3902,8 @@ function normalizeState(raw) {
                         name: String(sz.name).trim(),
                         isIndoor: sz.isIndoor !== false,
                         isPrivate: sz.isPrivate === true,
+                        entry: normalizeSubZoneEntry(sz.entry),
+                        isClothesSource: sz.isClothesSource === true,
                         v5Tags: String(sz.v5Tags || "").trim(),
                         proseSummary: String(sz.proseSummary || sz.name).trim()
                     });
@@ -3921,6 +3937,7 @@ function normalizeState(raw) {
                 isOffMap: isOffMap,
                 offMapDistanceUnits: isOffMap ? clampNum(loc.offMapDistanceUnits, 1, 10000, 50) : undefined,
                 isClothesSource: loc.isClothesSource === true,
+                size: normalizeLocationSize(loc.size),
                 uniformSlots: normalizeUniformSlotsForLocation(loc),
                 uniformOverrides: normalizeUniformOverridesMap(loc.uniformOverrides),
                 hiddenOnMap: isOffMap ? true : (loc.hiddenOnMap === true),
@@ -4010,6 +4027,13 @@ function normalizeState(raw) {
                 travelPurpose: typeof pr.travelPurpose === "string" ? pr.travelPurpose.trim() : "",
                 travelEtaMinutes: clampNum(pr.travelEtaMinutes, 0, 1440, 0),
                 travelElapsedMinutes: clampNum(pr.travelElapsedMinutes, 0, 1440, 0),
+                // 1.0.31: sub-zone steps left inside the place (entry, changing room, target).
+                innerPath: Array.isArray(pr.innerPath)
+                    ? pr.innerPath.filter(function (st) { return st && typeof st.subZoneId === "string" && st.subZoneId; }).slice(0, 6).map(function (st) {
+                        return { subZoneId: String(st.subZoneId), activity: String(st.activity || "").trim(), change: st.change === true };
+                    })
+                    : [],
+                innerElapsed: clampNum(pr.innerElapsed, 0, 1440, 0),
                 activeUniformLocationId: validUniLoc,
                 activeUniformRole: validUniLoc ? String(pr.activeUniformRole || "").trim() : "",
                 activeUniformName: validUniLoc ? String(pr.activeUniformName || getLocationUniformLabel(state.locations[validUniLoc])).trim() : "",
@@ -4070,6 +4094,88 @@ function normalizeState(raw) {
 
 // 1.0.23: sub-zone ids come from their names, so two "Patio" sub-zones got the
 // same id and only the first could be picked. Later ones get _2, _3, ...
+// ── Entries, changing rooms and place size (1.0.31) ─────────────────────────
+// A sub-zone can be an entry ("public", or "staff" for a back door) and/or a
+// changing room (a clothes source for that one room). A character who comes
+// from another place first stands in an entry. If the place has a uniform for
+// them and a changing room, they walk there and change, then walk on to the
+// target sub-zone. The place size sets the minutes for each sub-zone move.
+const LOCATION_SIZES = { small: 1, medium: 2, large: 4, huge: 8 };
+
+function normalizeLocationSize(v) {
+    const k = String(v || "").trim().toLowerCase();
+    if (LOCATION_SIZES[k]) return k;
+    if (k === "tiny" || k === "s") return "small";
+    if (k === "big" || k === "l") return "large";
+    if (k === "xl" || k === "very_large" || k === "giant") return "huge";
+    return "medium";
+}
+
+function locationStepMinutes(loc) {
+    return LOCATION_SIZES[normalizeLocationSize(loc && loc.size)];
+}
+
+function normalizeSubZoneEntry(v) {
+    const k = String(v || "").trim().toLowerCase();
+    if (k === "staff" || k === "back" || k === "employee" || k === "employees" || k === "private") return "staff";
+    if (k === "public" || k === "front" || k === "main" || k === "true" || k === "yes") return "public";
+    return "";
+}
+
+function findChangingSubZone(loc) {
+    if (!loc || !Array.isArray(loc.subZones)) return null;
+    return loc.subZones.find(function (sz) { return sz && sz.isClothesSource === true; }) || null;
+}
+
+// The whole place is a clothes source, or one of its rooms is.
+function locHasChangeSpot(loc) {
+    return !!loc && (loc.isClothesSource === true || !!findChangingSubZone(loc));
+}
+
+// Staff (people who work there) and residents use a staff entry when there is one.
+function pickEntrySubZone(state, cid, loc) {
+    if (!loc || !Array.isArray(loc.subZones)) return null;
+    const entries = loc.subZones.filter(function (sz) { return sz && (sz.entry === "public" || sz.entry === "staff"); });
+    if (entries.length === 0) return null;
+    const sch = state.schedules ? state.schedules[cid] : null;
+    // A staff uniform or a personal uniform override also marks someone who works there.
+    const uni = resolveLocationUniformForCharacter(state, cid, loc);
+    const insider = (sch && sch.workLocationId === loc.id) || isResidentOfLocation(state, cid, loc) ||
+        !!(uni && (uni.role === "staff" || uni.role === "override"));
+    const want = insider ? "staff" : "public";
+    return entries.find(function (sz) { return sz.entry === want; })
+        || entries.find(function (sz) { return sz.entry === "public"; })
+        || entries[0];
+}
+
+// Moves the character along pr.innerPath. Each step takes the place's step minutes.
+async function advanceInnerPath(state, cid, minutes) {
+    const pr = state.presence[cid];
+    if (!pr || !Array.isArray(pr.innerPath) || pr.innerPath.length === 0) return false;
+    const loc = state.locations[pr.locationId];
+    if (!loc) { pr.innerPath = []; pr.innerElapsed = 0; return true; }
+    const step = locationStepMinutes(loc);
+    pr.innerElapsed = (pr.innerElapsed || 0) + Math.max(0, minutes);
+    let moved = false;
+    while (pr.innerPath.length > 0 && pr.innerElapsed >= step) {
+        pr.innerElapsed -= step;
+        const st = pr.innerPath.shift();
+        const sz = loc.subZones.find(function (z) { return z.id === st.subZoneId; });
+        if (!sz) continue;
+        pr.subZoneId = sz.id;
+        moved = true;
+        appendTravelLog(state, cid, loc.id, loc.id, "walk", "Moved to " + sz.name + " at " + loc.name);
+        if (st.change) {
+            const uni = resolveLocationUniformForCharacter(state, cid, loc);
+            if (uni) await applyUniformForCharacter(state, cid, loc, loc.id, "Changed into " + uni.name + " in " + sz.name + " at " + loc.name);
+        }
+        pr.activityText = st.activity || ("At " + loc.name);
+    }
+    if (pr.innerPath.length === 0) pr.innerElapsed = 0;
+    pr.lastUpdatedTs = Date.now();
+    return moved || minutes > 0;
+}
+
 function dedupeSubZoneIds(subZones) {
     const seen = {};
     const out = [];
@@ -5476,19 +5582,30 @@ function describeSchedulePlans(state, cid) {
     return bits.join(", ");
 }
 
-async function handleCharacterLeaveOldLocation(state, cid, prevLoc, nextDestLoc) {
+// 1.0.31: returns the minutes the character walks inside prevLoc before they
+// leave (to the changing room, then to an entry). The caller adds them to the trip.
+async function handleCharacterLeaveOldLocation(state, cid, prevLoc, nextDestLoc, instant) {
     const pr = state.presence[cid];
-    if (!pr || !prevLoc) return;
+    if (!pr || !prevLoc) return 0;
+    pr.innerPath = [];
+    pr.innerElapsed = 0;
+    let moves = 0;
+    let here = pr.subZoneId;
     // If leaving a clothes-source location whose uniform the character is currently wearing (and not staying at it), change out before leaving
     if (
         pr.activeUniformLocationId &&
         pr.activeUniformLocationId === prevLoc.id &&
-        prevLoc.isClothesSource === true &&
+        locHasChangeSpot(prevLoc) &&
         (!nextDestLoc || nextDestLoc.id !== prevLoc.id)
     ) {
         const uName = pr.activeUniformName || getLocationUniformLabel(prevLoc);
-        await clearUniformForCharacter(state, cid, prevLoc.id, "Changed out of " + uName + " at " + prevLoc.name);
+        const room = findChangingSubZone(prevLoc);
+        if (room && here !== room.id) { moves++; here = room.id; }
+        await clearUniformForCharacter(state, cid, prevLoc.id, "Changed out of " + uName + (room ? (" in " + room.name) : "") + " at " + prevLoc.name);
     }
+    const exit = pickEntrySubZone(state, cid, prevLoc);
+    if (exit && here !== exit.id) moves++;
+    return instant ? 0 : moves * locationStepMinutes(prevLoc);
 }
 
 // 1.0.24: private sub-zones (a bedroom) take only the people who live at the
@@ -5515,14 +5632,18 @@ function guestSafeSubZoneId(state, cid, loc, wantedId) {
     return open ? open.id : sz.id;
 }
 
-async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, arrivalActivity) {
+async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, arrivalActivity, instant) {
     const pr = state.presence[cid];
     if (!pr || !destLoc) return;
     const fromId = pr.locationId;
+    const fromSubId = pr.subZoneId;
     pr.locationId = destLoc.id;
-    pr.subZoneId = subZoneId && destLoc.subZones.some(function (s) { return s.id === subZoneId; })
+    const targetSubId = subZoneId && destLoc.subZones.some(function (s) { return s.id === subZoneId; })
         ? subZoneId
         : guestSafeSubZoneId(state, cid, destLoc, null);
+    pr.subZoneId = targetSubId;
+    pr.innerPath = [];
+    pr.innerElapsed = 0;
     pr.status = "present";
     pr.travelTargetLocationId = null;
     pr.travelFinalLocationId = null;
@@ -5545,7 +5666,49 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
     );
     const homeId = findHomeLocationForCharacter(state, cid);
 
-    if (needsUni && !alreadyWearingExact) {
+    // 1.0.31: the walk inside the place (entry, changing room, target sub-zone).
+    const changeRoom = needsUni && !alreadyWearingExact ? findChangingSubZone(destLoc) : null;
+    let changeDone = false;
+    if (targetSubId || changeRoom) {
+        const fromOutside = fromId !== destLoc.id;
+        const finalAct = pr.activityText;
+        const path = [];
+        if (changeRoom) path.push({ subZoneId: changeRoom.id, activity: "Changing into " + resolvedUni.name + " in " + changeRoom.name, change: true });
+        if (targetSubId && (path.length === 0 || path[path.length - 1].subZoneId !== targetSubId)) {
+            path.push({ subZoneId: targetSubId, activity: finalAct, change: false });
+        }
+        const entry = fromOutside && !instant ? pickEntrySubZone(state, cid, destLoc) : null;
+        let start = null;
+        if (entry) start = entry.id;
+        else if (!fromOutside && !instant && fromSubId) start = fromSubId;
+        if (!start) {
+            // No walk: start at the first step.
+            const first = path.shift();
+            start = first ? first.subZoneId : targetSubId;
+            if (first && first.change) changeDone = true;
+        } else if (path.length > 0 && path[0].subZoneId === start && !path[0].change) {
+            path.shift();
+        }
+        if (instant) {
+            // A time jump or forced move: finish every step now.
+            for (let i = 0; i < path.length; i++) if (path[i].change) changeDone = true;
+            pr.subZoneId = targetSubId || start;
+        } else {
+            pr.subZoneId = start;
+            pr.innerPath = path;
+            if (path.length > 0) {
+                const sz0 = destLoc.subZones.find(function (z) { return z.id === start; });
+                pr.activityText = (fromOutside ? "Arriving at " + destLoc.name : "Walking to another room at " + destLoc.name) +
+                    (sz0 && sz0.entry === "staff" && fromOutside ? " through the staff entrance" : "");
+            }
+        }
+        // Change now, unless the change step is still ahead on the walk (advanceInnerPath does it).
+        if (changeRoom && changeDone) {
+            await applyUniformForCharacter(state, cid, destLoc, destLoc.id, "Changed into " + resolvedUni.name + " in " + changeRoom.name + " at " + destLoc.name);
+        }
+    }
+
+    if (needsUni && !alreadyWearingExact && !changeRoom) {
         const uName = resolvedUni.name;
         await applyUniformForCharacter(
             state,
@@ -5562,7 +5725,7 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
     } else if (!needsUni && pr.activeUniformLocationId) {
         // 1.0.22: with no home set, there is no place to change, so the uniform
         // comes off at the next place without one. Before, it stayed on for good.
-        if (!homeId || destLoc.id === homeId || destLoc.isClothesSource === true || destLoc.category === "home") {
+        if (!homeId || destLoc.id === homeId || locHasChangeSpot(destLoc) || destLoc.category === "home") {
             const oldUni = pr.activeUniformName || "uniform";
             await clearUniformForCharacter(state, cid, destLoc.id, "Changed out of " + oldUni + " at " + destLoc.name);
         }
@@ -5601,12 +5764,14 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
         pr.activeUniformV5Tags === String(resolvedUni.v5Tags || "").trim()
     );
 
+    const destIsChangeSpot = locHasChangeSpot(destLoc);
     if (curLoc && curLoc.id === destLoc.id) {
-        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant || skipClothingStep);
         return { arrived: true, totalEta: 0, detourHome: false };
     }
 
-    await handleCharacterLeaveOldLocation(state, cid, curLoc, destLoc);
+    // 1.0.31: minutes to walk out of the old place (changing room, exit).
+    const exitMin = await handleCharacterLeaveOldLocation(state, cid, curLoc, destLoc, forceInstant || skipClothingStep);
 
     // Large time jump (>= 30m forward or backward): skip home-changing detours / clothing travel legs
     // and force the character straight into the destination.
@@ -5615,18 +5780,18 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
             const oldUni = pr.activeUniformName || "uniform";
             await clearUniformForCharacter(state, cid, destLoc.id, "Changed out of " + oldUni + " for " + destLoc.name);
         }
-        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, true);
         return { arrived: true, totalEta: 0, detourHome: false };
     }
 
     // Case 1: Destination has a uniform AND is NOT a clothes source -> must change at home before traveling there
-    if (needsUni && !destLoc.isClothesSource && !alreadyWearing) {
+    if (needsUni && !destIsChangeSpot && !alreadyWearing) {
         const homeId = findHomeLocationForCharacter(state, cid);
         const homeLoc = homeId && state.locations[homeId] ? state.locations[homeId] : null;
         const uName = resolvedUni.name;
 
         // Subcase 1A: Already at home (or at a clothes source, or no home defined) -> change right here, then head to destLoc
-        if (!homeLoc || (curLoc && curLoc.id === homeLoc.id) || (curLoc && curLoc.isClothesSource === true)) {
+        if (!homeLoc || (curLoc && curLoc.id === homeLoc.id) || (curLoc && locHasChangeSpot(curLoc))) {
             const changeSpot = curLoc || homeLoc || destLoc;
             await applyUniformForCharacter(
                 state,
@@ -5638,9 +5803,9 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
             const rawEta = typeof o.overrideEta === "number"
                 ? o.overrideEta
                 : computeTravelMinutes(curLoc, destLoc, "walk", state.settings, hazardous);
-            const totalEta = forceInstant ? 0 : (rawEta + 3);
+            const totalEta = forceInstant ? 0 : (rawEta + 3 + exitMin);
             if (forceInstant || deltaMinutes >= totalEta || (o.allowImmediateShortTrip && totalEta <= 4)) {
-                await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+                await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant);
                 return { arrived: true, totalEta: totalEta, detourHome: false };
             }
             pr.status = "traveling";
@@ -5658,7 +5823,7 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
         }
 
         // Subcase 1B: Not at home -> 2-leg trip: Home (change into uniform) -> Dest
-        const leg1Eta = computeTravelMinutes(curLoc, homeLoc, "walk", state.settings, hazardous);
+        const leg1Eta = computeTravelMinutes(curLoc, homeLoc, "walk", state.settings, hazardous) + exitMin;
         const leg2Eta = computeTravelMinutes(homeLoc, destLoc, "walk", state.settings, hazardous) + 3;
         const combinedEta = leg1Eta + leg2Eta;
 
@@ -5672,7 +5837,7 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
                 homeLoc.id,
                 "Changed into " + uName + " at " + homeLoc.name + " before heading to " + destLoc.name
             );
-            await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+            await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant);
             return { arrived: true, totalEta: combinedEta, detourHome: true };
         }
 
@@ -5718,10 +5883,10 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     // Case 2: Clothes source uniform (change on arrival) OR normal travel
     const directEta = forceInstant
         ? 0
-        : (typeof o.overrideEta === "number" ? o.overrideEta : computeTravelMinutes(curLoc, destLoc, "walk", state.settings, hazardous));
+        : (typeof o.overrideEta === "number" ? o.overrideEta : computeTravelMinutes(curLoc, destLoc, "walk", state.settings, hazardous)) + exitMin;
 
     if (forceInstant || deltaMinutes >= directEta || (o.allowImmediateShortTrip && directEta <= 4)) {
-        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant);
         return { arrived: true, totalEta: directEta, detourHome: false };
     }
 
@@ -5730,11 +5895,11 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     pr.travelFinalLocationId = null;
     pr.travelFinalSubZoneId = null;
     pr.travelFinalActivity = arrivalActivity || "";
-    pr.travelPurpose = (needsUni && destLoc.isClothesSource) ? "change_on_arrival" : "direct";
+    pr.travelPurpose = (needsUni && destIsChangeSpot) ? "change_on_arrival" : "direct";
     pr.subZoneId = destSubZoneId || (destLoc.subZones.length > 0 ? destLoc.subZones[0].id : null);
     pr.travelEtaMinutes = directEta;
     pr.travelElapsedMinutes = Math.min(directEta - 1, deltaMinutes);
-    pr.activityText = (needsUni && destLoc.isClothesSource)
+    pr.activityText = (needsUni && destIsChangeSpot)
         ? ("Heading to " + destLoc.name + " (will change into " + resolvedUni.name + " there)")
         : ("Heading to " + destLoc.name);
     pr.lastUpdatedTs = Date.now();
@@ -6489,6 +6654,13 @@ async function processClockTick(payload) {
         const pr = state.presence[cid];
         if (!pr) continue;
 
+        // 1.0.31: a character on a walk inside a place (entry, changing room)
+        // finishes it before the schedule moves them again.
+        if (pr.status !== "traveling" && Array.isArray(pr.innerPath) && pr.innerPath.length > 0) {
+            if (await advanceInnerPath(state, cid, isLargeTimeJump ? 100000 : deltaMinutes)) dirty = true;
+            if (pr.innerPath.length > 0) continue;
+        }
+
         let jumpedTravelFallback = null;
         if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
             if (isLargeTimeJump) {
@@ -6734,7 +6906,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
     _selectedPinId = dest.id;
 
     let uniToastNote = "";
-    if (prevLoc && state.protagonistUniformLocationId === prevLoc.id && prevLoc.isClothesSource === true && prevLoc.id !== dest.id) {
+    if (prevLoc && state.protagonistUniformLocationId === prevLoc.id && locHasChangeSpot(prevLoc) && prevLoc.id !== dest.id) {
         state.protagonistUniformLocationId = null;
         state.protagonistUniformRole = null;
         await clearProtagonistUniformHook("travel");
@@ -6742,7 +6914,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
     const protagResolved = resolveLocationUniformForCharacter(state, _personaInfo.personaId || "__PROTAGONIST__", dest);
     if (protagResolved) {
         const uName = protagResolved.name;
-        if (dest.isClothesSource === true) {
+        if (locHasChangeSpot(dest)) {
             state.protagonistUniformLocationId = dest.id;
             state.protagonistUniformRole = protagResolved.role;
             uniToastNote = " • Changed into " + uName + " on arrival";
@@ -6751,7 +6923,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
             state.protagonistUniformRole = protagResolved.role;
             uniToastNote = " • Changed into " + uName + " before heading over";
         }
-    } else if (state.protagonistUniformLocationId && (dest.category === "home" || dest.isClothesSource === true)) {
+    } else if (state.protagonistUniformLocationId && (dest.category === "home" || locHasChangeSpot(dest))) {
         state.protagonistUniformLocationId = null;
         state.protagonistUniformRole = null;
         await clearProtagonistUniformHook("travel");
@@ -10980,7 +11152,7 @@ function buildPlacesScreen(state) {
                     : (dist ? dist.name : "Area")) +
                 (isSchoolLocation(loc) ? " • 🏫 School" : "") +
                 (hasLocationUniform(loc) ? " • 👔 Uniform" : "") +
-                (loc.isClothesSource ? " • 👗 Clothes" : "") +
+                (locHasChangeSpot(loc) ? " • 👗 Clothes" : "") +
                 (Array.isArray(loc.residentIds) && loc.residentIds.length > 0 ? (" • 🏠 " + loc.residentIds.length + " res") : "") +
                 " • " + (isOpen ? "Open" : "Closed") +
                 " (" + formatOperatingHours(loc) + ") • " +
@@ -11616,7 +11788,7 @@ function buildHereScreen(state) {
                 : ((dist ? dist.name : "District") + " • " + cat.label)) +
             (isSchoolLocation(loc) ? " • 🏫 School" : "") +
             (hasLocationUniform(loc) ? " • 👔 Uniform" : "") +
-            (loc.isClothesSource ? " • 👗 Clothes Source" : "") +
+            (locHasChangeSpot(loc) ? " • 👗 Clothes Source" : "") +
             " • " + (loc.isIndoor ? "Indoors" : "Outdoors") + " • " + formatOperatingHours(loc) +
             " • Dress Hint: " + outfitHint,
             { fontSize: "0.7em", color: "#94a3b8", margin: "2px 0 4px" }
@@ -11879,9 +12051,12 @@ function buildHereScreen(state) {
         ], { alignItems: "center", gap: "5px", width: "100%", margin: "0 0 4px" })
     ];
     if (hasUni || ovEntries.length > 0) {
-        const ruleText = loc.isClothesSource
-            ? "👗 Clothes Source: Characters travel straight here and change on arrival."
-            : "🏠 Not a Clothes Source: Characters change at home before traveling here.";
+        const changeRoomSz = findChangingSubZone(loc);
+        const ruleText = changeRoomSz
+            ? ("👗 Changing room: Characters travel straight here and change in " + changeRoomSz.name + ".")
+            : (loc.isClothesSource
+                ? "👗 Clothes Source: Characters travel straight here and change on arrival."
+                : "🏠 Not a Clothes Source: Characters change at home before traveling here.");
         uniCardItems.push(uiText(ruleText, { fontSize: "0.68em", color: "#bae6fd", margin: "0 0 4px", lineHeight: "1.3" }));
         for (let u = 0; u < configuredSlots.length; u++) {
             const sl = configuredSlots[u];
@@ -12229,6 +12404,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         _modalLocationHiddenOnMap = editing ? editing.hiddenOnMap === true : false;
         _modalLocationVenueRole = editing ? inferVenueRole(editing) : "general";
         _modalLocationIsClothesSource = editing ? editing.isClothesSource === true : false;
+        _modalLocationSize = editing ? normalizeLocationSize(editing.size) : "medium";
         _modalLocationSubZones = editing ? editing.subZones.map(function (s) { return Object.assign({}, s); }) : [];
         _modalDistrictPage = 0;
     }
@@ -12259,6 +12435,15 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
     const subZoneRows = _modalLocationSubZones.map(function (sz, idx) {
         return uiRow([
             uiText((sz.isIndoor ? "▪ " : "☀ ") + sz.name, { fontSize: "0.74em", color: "#e2e8f0", flex: "1", margin: "0" }),
+            // 1.0.31: entry role (none, public, staff) and changing room.
+            uiButton(sz.entry === "public" ? "🚪 Entry" : (sz.entry === "staff" ? "🚪 Staff" : "🚪 —"), "modal:loc_cycle_sub_entry", {
+                payload: { index: idx },
+                style: { height: "20px", padding: "0 5px", margin: "0", fontSize: "0.66em", background: sz.entry ? "rgba(56,189,248,0.2)" : "rgba(255,255,255,0.06)", border: sz.entry ? "1px solid rgba(56,189,248,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.entry ? "#bae6fd" : "#94a3b8" }
+            }),
+            uiButton(sz.isClothesSource ? "👗 Change" : "👗 —", "modal:loc_toggle_sub_changing", {
+                payload: { index: idx },
+                style: { height: "20px", padding: "0 5px", margin: "0", fontSize: "0.66em", background: sz.isClothesSource ? "rgba(16,185,129,0.22)" : "rgba(255,255,255,0.06)", border: sz.isClothesSource ? "1px solid rgba(16,185,129,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.isClothesSource ? "#d1fae5" : "#94a3b8" }
+            }),
             // 1.0.24: a private room takes only residents, unless you move someone there yourself.
             uiButton(sz.isPrivate ? "🔒 Private" : "Open", "modal:loc_toggle_sub_private", {
                 payload: { index: idx },
@@ -12411,6 +12596,15 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         { kind: "multilineTextInput", fieldKey: "loc_desc", placeholder: "Atmosphere and details...", style: { width: "100%", minHeight: "54px", margin: "0 0 6px" } },
         uiText("Prose Summary (story context phrase)", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
         { kind: "textInput", fieldKey: "loc_prose", placeholder: "e.g. the corner coffee shop in Town Center", style: { width: "100%", margin: "0 0 6px" } },
+        // 1.0.31: the size sets the walk time for each sub-zone move.
+        uiText("Size (walk time for each sub-zone move)", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
+        uiRow(Object.keys(LOCATION_SIZES).map(function (k) {
+            const on = normalizeLocationSize(_modalLocationSize) === k;
+            return uiButton(k.charAt(0).toUpperCase() + k.slice(1) + " (" + LOCATION_SIZES[k] + "m)", "modal:loc_pick_size", {
+                payload: { size: k },
+                style: { flex: "1", padding: "4px 2px", margin: "0", fontSize: "0.66em", fontWeight: on ? "700" : "500", background: on ? "rgba(56,189,248,0.22)" : "rgba(255,255,255,0.06)", border: on ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.16)", color: on ? "#e0f2fe" : "#cbd5e1" }
+            });
+        }), { gap: "4px", width: "100%", margin: "0 0 6px" }),
         uiText("Sub-Zones (" + _modalLocationSubZones.length + ")", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
         ...(subZoneBlocks.length > 0 ? subZoneBlocks : [uiText("None yet.", { fontSize: "0.7em", color: "#64748b", margin: "0 0 4px" })]),
         uiRow([
@@ -15102,6 +15296,31 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "modal:loc_cycle_sub_entry") {
+        const idx = Number(payload.index);
+        if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
+            const cur = _modalLocationSubZones[idx].entry || "";
+            _modalLocationSubZones[idx].entry = cur === "" ? "public" : (cur === "public" ? "staff" : "");
+            await openAddEditLocationModal(_modalEditingLocationId, true);
+        }
+        return;
+    }
+
+    if (actionId === "modal:loc_toggle_sub_changing") {
+        const idx = Number(payload.index);
+        if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
+            _modalLocationSubZones[idx].isClothesSource = !_modalLocationSubZones[idx].isClothesSource;
+            await openAddEditLocationModal(_modalEditingLocationId, true);
+        }
+        return;
+    }
+
+    if (actionId === "modal:loc_pick_size") {
+        _modalLocationSize = normalizeLocationSize(payload.size);
+        await openAddEditLocationModal(_modalEditingLocationId, true);
+        return;
+    }
+
     if (actionId === "modal:loc_toggle_sub_private") {
         const idx = Number(payload.index);
         if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
@@ -15413,6 +15632,7 @@ async function handleUiEvent(data) {
             postcardImageId: existing ? existing.postcardImageId : null,
             postcardPrompt: existing ? existing.postcardPrompt : null,
             isClothesSource: _modalLocationIsClothesSource === true,
+            size: normalizeLocationSize(_modalLocationSize),
             uniformSlots: existing ? normalizeUniformSlotsForLocation(existing) : normalizeUniformSlotsForLocation(null),
             uniformOverrides: existing ? normalizeUniformOverridesMap(existing.uniformOverrides) : {},
             hiddenOnMap: saveOffMap ? true : (_modalLocationHiddenOnMap === true),
