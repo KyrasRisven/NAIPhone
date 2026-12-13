@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.25
+version: 1.0.26
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.25";
+const APP_VERSION = "1.0.26";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -514,7 +514,9 @@ let _placesOnlyFav = false;
 let _placesOnlyHidden = false;
 
 let _expandedScheduleCharId = "";
-let _scheduleEditorDayKind = "weekday"; // "weekday" | "weekend"
+let _scheduleEditorDayKind = "weekday"; // "weekday" | "weekend" | "overrides"
+// 1.0.26: the override shown in the Radar's Overrides tab.
+let _scheduleEditorOverrideId = "";
 let _showPostcardPrompt = false;
 let _showScenePrompt = false;
 let _showBackdropPrompt = false;
@@ -599,6 +601,14 @@ let _modalScheduleBlock = "morning";
 let _modalScheduleLocId = "";
 let _modalScheduleDetours = [];
 let _modalScheduleAddDetourLocId = "";
+// 1.0.26: "" = a block slot, "__NEW__" or an id = a timed slot.
+let _modalScheduleTimedId = "";
+// 1.0.26: the override modal.
+let _modalOvCharId = "";
+let _modalOvId = "";
+let _modalOvRule = null;
+let _modalOvReplaceDay = false;
+let _modalOvEnabled = true;
 let _lastInviteBanner = "";
 
 // ============================================================================
@@ -951,11 +961,18 @@ function ensureScheduleRecord(state, charId) {
             loreWorkSchoolHint: "",
             weekday: {},
             weekend: {},
+            weekdayTimed: [],
+            weekendTimed: [],
+            overrides: [],
             isFromMapData: false,
             updatedAt: Date.now()
         };
     }
-    return state.schedules[charId];
+    const rec = state.schedules[charId];
+    if (!Array.isArray(rec.weekdayTimed)) rec.weekdayTimed = [];
+    if (!Array.isArray(rec.weekendTimed)) rec.weekendTimed = [];
+    if (!Array.isArray(rec.overrides)) rec.overrides = [];
+    return rec;
 }
 
 function assignCharacterHome(state, charId, locationId, lockFlag) {
@@ -1617,6 +1634,7 @@ function createDefaultPresenceRecord(charId, locId, subZoneId, activityText, pre
         activeUniformHeldBy: p.activeUniformLocationId ? String(p.activeUniformHeldBy || "") : "",
         dayOverride: (p.dayOverride && typeof p.dayOverride === "object") ? Object.assign({}, p.dayOverride) : null,
         blockDecision: (p.blockDecision && typeof p.blockDecision === "object") ? Object.assign({}, p.blockDecision) : null,
+        appliedSlotKey: String(p.appliedSlotKey || ""),
         lastUpdatedTs: Date.now()
     };
 }
@@ -2041,6 +2059,9 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         loreWorkSchoolHint: "",
                         weekday: {},
                         weekend: {},
+                        weekdayTimed: [],
+                        weekendTimed: [],
+                        overrides: [],
                         _sourceEntryId: sourceEntryId || ""
                     };
                     out.characters.push(obj);
@@ -2049,21 +2070,43 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 } else if (kind === "WEEKDAY" || kind === "WEEKEND") {
                     const dayKind = kind === "WEEKEND" ? "weekend" : "weekday";
                     if (!arg && curChar) {
-                        curSection = { kind: "CHAR_DAY", dayKind: dayKind, data: curChar[dayKind] };
+                        if (!Array.isArray(curChar[dayKind + "Timed"])) curChar[dayKind + "Timed"] = [];
+                        curSection = { kind: "CHAR_DAY", dayKind: dayKind, data: curChar[dayKind], timed: curChar[dayKind + "Timed"] };
                     } else {
                         const detached = {
                             charRef: arg,
                             dayKind: dayKind,
-                            slots: {}
+                            slots: {},
+                            timed: []
                         };
                         out.detachedSchedules.push(detached);
-                        curSection = { kind: "CHAR_DAY", dayKind: dayKind, data: detached.slots };
+                        curSection = { kind: "CHAR_DAY", dayKind: dayKind, data: detached.slots, timed: detached.timed };
                     }
+                } else if (kind === "SCHEDULE_OVERRIDE" && curChar) {
+                    // 1.0.26: [SCHEDULE_OVERRIDE: name] under a [CHARACTER] section.
+                    // ([OVERRIDE] already means a uniform override.)
+                    const ov = { name: arg || "Override", rule: null, replaceDay: false, enabled: true, blocks: {}, timed: [] };
+                    if (!Array.isArray(curChar.overrides)) curChar.overrides = [];
+                    curChar.overrides.push(ov);
+                    curSection = { kind: "CHAR_OVERRIDE", data: ov, timed: ov.timed };
                 }
                 continue;
             }
 
             if (!curSection) continue;
+            // 1.0.26: a timed line, "09:15-11:00: place | activity", in a day or override section.
+            if (curSection.timed) {
+                const tm = trimmed.match(/^(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|–|to)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*[:=]\s*(.+)$/i);
+                if (tm) {
+                    const tStart = parseTimeOfDay(tm[1]);
+                    const tEnd = parseTimeOfDay(tm[2]);
+                    const tSlot = parseMapDataScheduleSlot(tm[3]);
+                    if (tStart >= 0 && tEnd >= 0 && tStart !== tEnd && tSlot) {
+                        curSection.timed.push(Object.assign(tSlot, { startMin: tStart, endMin: tEnd }));
+                    }
+                    continue;
+                }
+            }
             const colonIdx = trimmed.indexOf(":");
             if (colonIdx === -1) continue;
             const key = trimmed.slice(0, colonIdx).trim().toLowerCase().replace(/[\s\-]+/g, "_");
@@ -2268,6 +2311,34 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 if (bid && slot) {
                     d[bid] = slot;
                 }
+            } else if (curSection.kind === "CHAR_OVERRIDE") {
+                const listOf = function (text) { return String(text).split(/[,;]/).map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean); };
+                const setRule = function (rule) { if (!d.rule) d.rule = rule; };
+                if (key === "days" || key === "weekdays") {
+                    setRule({ type: "weekdays", days: listOf(val).map(function (x) {
+                        return WEEKDAY_SHORT.findIndex(function (w) { return x.slice(0, 3) === w.toLowerCase(); });
+                    }) });
+                } else if (key === "dates") {
+                    setRule({ type: "dates", dates: listOf(val).map(function (x) {
+                        const dm = x.match(/^(\d{1,2})[-\/](\d{1,2})$/);
+                        return dm ? (Number(dm[1]) + "-" + Number(dm[2])) : "";
+                    }) });
+                } else if (key === "months") {
+                    setRule({ type: "months", months: listOf(val).map(function (x) {
+                        const n = Number(x);
+                        return isFinite(n) && n > 0 ? n : MONTH_SHORT.findIndex(function (m) { return x.slice(0, 3) === m.toLowerCase(); }) + 1;
+                    }) });
+                } else if (key === "seasons") {
+                    setRule({ type: "seasons", seasons: listOf(val).map(function (x) { return x === "fall" ? "autumn" : x; }) });
+                } else if (key === "whole_day" || key === "replace_day") {
+                    d.replaceDay = /^(?:yes|true|on|1)$/i.test(val);
+                } else if (key === "active" || key === "enabled") {
+                    d.enabled = !/^(?:no|false|off|0)$/i.test(val);
+                } else {
+                    const bid = normalizeMapDataTimeBlockKey(key);
+                    const slot = bid ? parseMapDataScheduleSlot(val) : null;
+                    if (bid && slot) d.blocks[bid] = slot;
+                }
             }
         }
     }
@@ -2439,6 +2510,9 @@ function collectMaprDataFromEntries(allEntries) {
                 loreWorkSchoolHint: "",
                 weekday: {},
                 weekend: {},
+                weekdayTimed: [],
+                weekendTimed: [],
+                overrides: [],
                 _sourceEntryId: ""
             };
             collection.characters.push(targetChar);
@@ -2449,6 +2523,9 @@ function collectMaprDataFromEntries(allEntries) {
             dayObj[sKeys[k]] = ds.slots[sKeys[k]];
         }
         targetChar[ds.dayKind] = dayObj;
+        // 1.0.26: timed lines of a detached day.
+        const tKey = ds.dayKind + "Timed";
+        targetChar[tKey] = (Array.isArray(targetChar[tKey]) ? targetChar[tKey] : []).concat(ds.timed || []);
     }
 
     // Resolve lorebookEntryRef on parsed characters
@@ -2939,11 +3016,42 @@ function findParsedCharacterInCollection(collection, allEntries, charId) {
     return null;
 }
 
+// A schedule slot from a parsed Map Data slot, or null when its place is unknown.
+function buildSlotFromMapData(state, slot) {
+    if (!slot) return null;
+    const loc = resolveLocationByMapDataRef(state, slot.locationRef);
+    if (!loc) return null;
+    const sz = slot.subZoneRef ? resolveSubZoneByMapDataRef(loc, slot.subZoneRef) : null;
+    const resolvedDetours = [];
+    if (Array.isArray(slot.detourOptions)) {
+        for (let di = 0; di < slot.detourOptions.length; di++) {
+            const dOpt = slot.detourOptions[di];
+            const dLoc = dOpt ? resolveLocationByMapDataRef(state, dOpt.locationRef) : null;
+            if (!dLoc) continue;
+            const dSz = dOpt.subZoneRef ? resolveSubZoneByMapDataRef(dLoc, dOpt.subZoneRef) : null;
+            resolvedDetours.push({
+                locationId: dLoc.id,
+                subZoneId: dSz ? dSz.id : (dLoc.subZones.length > 0 ? dLoc.subZones[0].id : undefined),
+                activity: String(dOpt.activity || "").trim()
+            });
+        }
+    }
+    return {
+        locationId: loc.id,
+        subZoneId: sz ? sz.id : (loc.subZones.length > 0 ? loc.subZones[0].id : undefined),
+        activity: String(slot.activity || "").trim() || ("At " + loc.name),
+        probability: clampNum(slot.probability, 0.05, 1.0, 0.9),
+        detourOptions: resolvedDetours.length > 0 ? resolvedDetours : undefined
+    };
+}
+
 function parsedCharacterHasScheduleSlots(parsedChar) {
     if (!parsedChar) return false;
     return (
         Object.keys(parsedChar.weekday || {}).length > 0 ||
-        Object.keys(parsedChar.weekend || {}).length > 0
+        Object.keys(parsedChar.weekend || {}).length > 0 ||
+        (parsedChar.weekdayTimed || []).length > 0 ||
+        (parsedChar.weekendTimed || []).length > 0
     );
 }
 
@@ -3065,35 +3173,51 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
         const dstDay = o.clearExistingSlots === true ? {} : (sch[dayKey] || {});
         for (let b = 0; b < bKeys.length; b++) {
             const bid = bKeys[b];
-            const slot = srcDay[bid];
-            if (!slot) continue;
-            const loc = resolveLocationByMapDataRef(state, slot.locationRef);
-            if (!loc) continue;
-            const sz = slot.subZoneRef ? resolveSubZoneByMapDataRef(loc, slot.subZoneRef) : null;
-            const resolvedDetours = [];
-            if (Array.isArray(slot.detourOptions)) {
-                for (let di = 0; di < slot.detourOptions.length; di++) {
-                    const dOpt = slot.detourOptions[di];
-                    const dLoc = dOpt ? resolveLocationByMapDataRef(state, dOpt.locationRef) : null;
-                    if (!dLoc) continue;
-                    const dSz = dOpt.subZoneRef ? resolveSubZoneByMapDataRef(dLoc, dOpt.subZoneRef) : null;
-                    resolvedDetours.push({
-                        locationId: dLoc.id,
-                        subZoneId: dSz ? dSz.id : (dLoc.subZones.length > 0 ? dLoc.subZones[0].id : undefined),
-                        activity: String(dOpt.activity || "").trim()
-                    });
-                }
-            }
-            dstDay[bid] = {
-                locationId: loc.id,
-                subZoneId: sz ? sz.id : (loc.subZones.length > 0 ? loc.subZones[0].id : undefined),
-                activity: String(slot.activity || "").trim() || ("At " + loc.name),
-                probability: clampNum(slot.probability, 0.05, 1.0, 0.9),
-                detourOptions: resolvedDetours.length > 0 ? resolvedDetours : undefined
-            };
+            const built = buildSlotFromMapData(state, srcDay[bid]);
+            if (!built) continue;
+            dstDay[bid] = built;
             importedSlotCount++;
         }
         sch[dayKey] = dstDay;
+    }
+
+    // 1.0.26: timed slots and override plans.
+    for (let dk = 0; dk < dayKinds.length; dk++) {
+        const tKey = dayKinds[dk] + "Timed";
+        const src = Array.isArray(parsedChar[tKey]) ? parsedChar[tKey] : [];
+        // Map Data syncs again on lorebook changes, so a list replaces the old one.
+        if (src.length === 0 && !(o.clearExistingSlots === true && parsedCharacterHasScheduleSlots(parsedChar))) continue;
+        const built = [];
+        src.forEach(function (t, idx) {
+            const b = buildSlotFromMapData(state, t);
+            if (b) built.push(Object.assign(b, { id: "t" + dk + "_" + idx, startMin: t.startMin, endMin: t.endMin }));
+        });
+        sch[tKey] = normalizeTimedSlots(built, state.locations);
+        importedSlotCount += built.length;
+    }
+    const srcOvs = Array.isArray(parsedChar.overrides) ? parsedChar.overrides : [];
+    if (srcOvs.length > 0) {
+        // An override with the same name as an imported one is replaced.
+        const names = srcOvs.map(function (ov) { return String(ov.name || "").trim().toLowerCase(); });
+        const kept = (sch.overrides || []).filter(function (ov) { return names.indexOf(String(ov.name || "").trim().toLowerCase()) === -1; });
+        const builtOvs = srcOvs.map(function (ov, oi) {
+            const blocks = {};
+            Object.keys(ov.blocks || {}).forEach(function (bid) {
+                const b = buildSlotFromMapData(state, ov.blocks[bid]);
+                if (b) blocks[bid] = b;
+            });
+            const timed = [];
+            (ov.timed || []).forEach(function (t, ti) {
+                const b = buildSlotFromMapData(state, t);
+                if (b) timed.push(Object.assign(b, { id: "t" + ti, startMin: t.startMin, endMin: t.endMin }));
+            });
+            return {
+                id: "ovmd_" + slugify(ov.name || ("override " + oi), "ov"),
+                name: ov.name, enabled: ov.enabled !== false, replaceDay: ov.replaceDay === true,
+                rule: ov.rule || { type: "weekdays", days: [] }, blocks: blocks, timed: timed
+            };
+        });
+        sch.overrides = normalizeOverrides(kept.concat(builtOvs), state.locations);
     }
 
     sch.isFromMapData = true;
@@ -3359,7 +3483,8 @@ function serializeStateToMaprData(state) {
             sch.loreHomeHint ||
             sch.loreWorkSchoolHint
         );
-        if (!hasAssignments && wdKeys.length === 0 && weKeys.length === 0) continue;
+        const hasExtras = (sch.weekdayTimed || []).length > 0 || (sch.weekendTimed || []).length > 0 || (sch.overrides || []).length > 0;
+        if (!hasAssignments && !hasExtras && wdKeys.length === 0 && weKeys.length === 0) continue;
 
         const charName = getContactDisplayName(cid);
         lines.push("[CHARACTER: " + charName + "]");
@@ -3389,30 +3514,48 @@ function serializeStateToMaprData(state) {
         if (sch.loreHomeHint) lines.push("lore_home_hint: " + sch.loreHomeHint.replace(/\r?\n/g, " "));
         if (sch.loreWorkSchoolHint) lines.push("lore_work_school_hint: " + sch.loreWorkSchoolHint.replace(/\r?\n/g, " "));
 
-        const formatDaySlots = function (dayLabel, dayMap) {
+        // 1.0.26: one slot as "place / room | activity | probability | detours".
+        const formatSlotValue = function (slot) {
+            const locRef = slot.locationId + (slot.subZoneId ? (" / " + slot.subZoneId) : "");
+            const act = String(slot.activity || "").replace(/\|/g, "-").replace(/\r?\n/g, " ").trim();
+            const prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
+            const detourParts = [];
+            if (Array.isArray(slot.detourOptions)) {
+                for (let di = 0; di < slot.detourOptions.length; di++) {
+                    const dOpt = slot.detourOptions[di];
+                    if (!dOpt || !dOpt.locationId || !state.locations[dOpt.locationId]) continue;
+                    const dLocRef = dOpt.locationId + (dOpt.subZoneId ? (" / " + dOpt.subZoneId) : "");
+                    const dAct = String(dOpt.activity || "").replace(/[|;:]/g, "-").replace(/\r?\n/g, " ").trim();
+                    detourParts.push(dAct ? (dLocRef + ":" + dAct) : dLocRef);
+                }
+            }
+            const hasDetours = detourParts.length > 0;
+            const probSuffix = (Math.abs(prob - 0.9) > 0.001 || hasDetours) ? (" | " + Number(prob.toFixed(2))) : "";
+            const detourSuffix = hasDetours ? (" | " + detourParts.join("; ")) : "";
+            return locRef + " | " + (act || ("At " + state.locations[slot.locationId].name)) + probSuffix + detourSuffix;
+        };
+        const hhmm = function (m) {
+            const h = Math.floor(m / 60);
+            const mi = m % 60;
+            return (h < 10 ? "0" : "") + h + ":" + (mi < 10 ? "0" : "") + mi;
+        };
+        // Block lines, then timed lines ("09:15-11:00: ...").
+        const slotLines = function (dayMap, timed) {
             const outLines = [];
             for (let b = 0; b < TIME_BLOCKS.length; b++) {
                 const bid = TIME_BLOCKS[b].id;
                 const slot = dayMap && dayMap[bid];
                 if (!slot || !slot.locationId || !state.locations[slot.locationId]) continue;
-                const locRef = slot.locationId + (slot.subZoneId ? (" / " + slot.subZoneId) : "");
-                const act = String(slot.activity || "").replace(/\|/g, "-").replace(/\r?\n/g, " ").trim();
-                const prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
-                const detourParts = [];
-                if (Array.isArray(slot.detourOptions)) {
-                    for (let di = 0; di < slot.detourOptions.length; di++) {
-                        const dOpt = slot.detourOptions[di];
-                        if (!dOpt || !dOpt.locationId || !state.locations[dOpt.locationId]) continue;
-                        const dLocRef = dOpt.locationId + (dOpt.subZoneId ? (" / " + dOpt.subZoneId) : "");
-                        const dAct = String(dOpt.activity || "").replace(/[|;:]/g, "-").replace(/\r?\n/g, " ").trim();
-                        detourParts.push(dAct ? (dLocRef + ":" + dAct) : dLocRef);
-                    }
-                }
-                const hasDetours = detourParts.length > 0;
-                const probSuffix = (Math.abs(prob - 0.9) > 0.001 || hasDetours) ? (" | " + Number(prob.toFixed(2))) : "";
-                const detourSuffix = hasDetours ? (" | " + detourParts.join("; ")) : "";
-                outLines.push(bid + ": " + locRef + " | " + (act || ("At " + state.locations[slot.locationId].name)) + probSuffix + detourSuffix);
+                outLines.push(bid + ": " + formatSlotValue(slot));
             }
+            (Array.isArray(timed) ? timed : []).forEach(function (t) {
+                if (!t || !state.locations[t.locationId]) return;
+                outLines.push(hhmm(t.startMin) + "-" + hhmm(t.endMin) + ": " + formatSlotValue(t));
+            });
+            return outLines;
+        };
+        const formatDaySlots = function (dayLabel, dayMap, timed) {
+            const outLines = slotLines(dayMap, timed);
             if (outLines.length > 0) {
                 lines.push("");
                 lines.push("[" + dayLabel + "]");
@@ -3420,8 +3563,20 @@ function serializeStateToMaprData(state) {
             }
         };
 
-        formatDaySlots("WEEKDAY", sch.weekday);
-        formatDaySlots("WEEKEND", sch.weekend);
+        formatDaySlots("WEEKDAY", sch.weekday, sch.weekdayTimed);
+        formatDaySlots("WEEKEND", sch.weekend, sch.weekendTimed);
+        (Array.isArray(sch.overrides) ? sch.overrides : []).forEach(function (ov) {
+            const r = ov.rule || {};
+            lines.push("");
+            lines.push("[SCHEDULE_OVERRIDE: " + String(ov.name || "Override").replace(/[\]\r\n]/g, " ") + "]");
+            if (r.type === "weekdays") lines.push("days: " + (r.days || []).map(function (d) { return WEEKDAY_SHORT[d]; }).join(", "));
+            else if (r.type === "dates") lines.push("dates: " + (r.dates || []).join(", "));
+            else if (r.type === "months") lines.push("months: " + (r.months || []).map(function (m) { return MONTH_SHORT[m - 1]; }).join(", "));
+            else if (r.type === "seasons") lines.push("seasons: " + (r.seasons || []).join(", "));
+            if (ov.replaceDay) lines.push("whole_day: yes");
+            if (ov.enabled === false) lines.push("active: no");
+            slotLines(ov.blocks, ov.timed).forEach(function (l) { lines.push(l); });
+        });
         lines.push("");
     }
 
@@ -3813,6 +3968,9 @@ function normalizeState(raw) {
                 loreWorkSchoolHint: String(sch.loreWorkSchoolHint || "").trim(),
                 weekday: normalizeScheduleDayMap(sch.weekday, state.locations),
                 weekend: normalizeScheduleDayMap(sch.weekend, state.locations),
+                weekdayTimed: normalizeTimedSlots(sch.weekdayTimed, state.locations),
+                weekendTimed: normalizeTimedSlots(sch.weekendTimed, state.locations),
+                overrides: normalizeOverrides(sch.overrides, state.locations),
                 isFromMapData: sch.isFromMapData === true,
                 updatedAt: clampNum(sch.updatedAt, 0, 9999999999999, Date.now())
             };
@@ -3859,6 +4017,7 @@ function normalizeState(raw) {
                         reason: String(pr.dayOverride.reason || "").trim()
                     }
                     : null,
+                appliedSlotKey: String(pr.appliedSlotKey || ""),
                 blockDecision: (pr.blockDecision && typeof pr.blockDecision === "object" && typeof pr.blockDecision.key === "string")
                     ? {
                         key: String(pr.blockDecision.key),
@@ -3948,17 +4107,12 @@ function repairSubZoneRefs(state) {
         }
     });
     Object.keys(state.schedules || {}).forEach(function (cid) {
-        const sch = state.schedules[cid];
-        ["weekday", "weekend"].forEach(function (dk) {
-            const map = sch && sch[dk];
-            if (!map || typeof map !== "object") return;
-            Object.keys(map).forEach(function (bk) {
-                const slot = map[bk];
-                if (slot && slot.subZoneId && slot.locationId) {
-                    const v = fix(slot.locationId, slot.subZoneId);
-                    if (v !== slot.subZoneId) { slot.subZoneId = v || undefined; changed = true; }
-                }
-            });
+        // 1.0.26: timed and override slots too.
+        forEachScheduleSlot(state.schedules[cid], function (slot) {
+            if (slot && slot.subZoneId && slot.locationId) {
+                const v = fix(slot.locationId, slot.subZoneId);
+                if (v !== slot.subZoneId) { slot.subZoneId = v || undefined; changed = true; }
+            }
         });
     });
     return changed;
@@ -3969,31 +4123,93 @@ function normalizeScheduleDayMap(rawMap, locations) {
     if (!rawMap || typeof rawMap !== "object") return out;
     for (let i = 0; i < TIME_BLOCKS.length; i++) {
         const bid = TIME_BLOCKS[i].id;
-        const slot = rawMap[bid];
-        if (!slot || typeof slot !== "object") continue;
-        const locId = String(slot.locationId || "").trim();
-        if (!locId || !locations[locId]) continue;
-        const normDetours = [];
-        if (Array.isArray(slot.detourOptions)) {
-            for (let d = 0; d < slot.detourOptions.length; d++) {
-                const dOpt = slot.detourOptions[d];
-                if (!dOpt || typeof dOpt !== "object") continue;
-                const dLocId = String(dOpt.locationId || "").trim();
-                if (!dLocId || !locations[dLocId]) continue;
-                normDetours.push({
-                    locationId: dLocId,
-                    subZoneId: typeof dOpt.subZoneId === "string" && dOpt.subZoneId.trim() ? dOpt.subZoneId.trim() : undefined,
-                    activity: String(dOpt.activity || "").trim()
-                });
-            }
+        const slot = normalizeScheduleSlot(rawMap[bid], locations);
+        if (slot) out[bid] = slot;
+    }
+    return out;
+}
+
+// One slot (block or timed), or null when it has no valid place.
+function normalizeScheduleSlot(slot, locations) {
+    if (!slot || typeof slot !== "object") return null;
+    const locId = String(slot.locationId || "").trim();
+    if (!locId || !locations[locId]) return null;
+    const normDetours = [];
+    if (Array.isArray(slot.detourOptions)) {
+        for (let d = 0; d < slot.detourOptions.length; d++) {
+            const dOpt = slot.detourOptions[d];
+            if (!dOpt || typeof dOpt !== "object") continue;
+            const dLocId = String(dOpt.locationId || "").trim();
+            if (!dLocId || !locations[dLocId]) continue;
+            normDetours.push({
+                locationId: dLocId,
+                subZoneId: typeof dOpt.subZoneId === "string" && dOpt.subZoneId.trim() ? dOpt.subZoneId.trim() : undefined,
+                activity: String(dOpt.activity || "").trim()
+            });
         }
-        out[bid] = {
-            locationId: locId,
-            subZoneId: typeof slot.subZoneId === "string" && slot.subZoneId.trim() ? slot.subZoneId.trim() : undefined,
-            activity: String(slot.activity || "Spending time here").trim(),
-            probability: clampNum(slot.probability, 0.05, 1.0, 0.9),
-            detourOptions: normDetours.length > 0 ? normDetours : undefined
-        };
+    }
+    return {
+        locationId: locId,
+        subZoneId: typeof slot.subZoneId === "string" && slot.subZoneId.trim() ? slot.subZoneId.trim() : undefined,
+        activity: String(slot.activity || "Spending time here").trim(),
+        probability: clampNum(slot.probability, 0.05, 1.0, 0.9),
+        detourOptions: normDetours.length > 0 ? normDetours : undefined
+    };
+}
+
+// 1.0.26: timed slots keep an id and start / end minutes of the day.
+function normalizeTimedSlots(list, locations) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const raw = list[i];
+        const slot = normalizeScheduleSlot(raw, locations);
+        if (!slot) continue;
+        const startMin = clampNum(raw.startMin, 0, 1439, -1);
+        const endMin = clampNum(raw.endMin, 0, 1439, -1);
+        if (startMin < 0 || endMin < 0 || startMin === endMin) continue;
+        out.push(Object.assign(slot, {
+            id: String(raw.id || ("t" + Date.now().toString(36) + i)).trim(),
+            startMin: Math.round(startMin),
+            endMin: Math.round(endMin)
+        }));
+    }
+    out.sort(function (a, b) { return a.startMin - b.startMin; });
+    return out;
+}
+
+function normalizeOverrideRule(rule) {
+    const r = rule && typeof rule === "object" ? rule : {};
+    const type = ["weekdays", "dates", "months", "seasons"].indexOf(r.type) !== -1 ? r.type : "weekdays";
+    const nums = function (arr, lo, hi) {
+        return (Array.isArray(arr) ? arr : []).map(Number).filter(function (n, i, a) {
+            return isFinite(n) && n >= lo && n <= hi && Math.floor(n) === n && a.indexOf(n) === i;
+        });
+    };
+    return {
+        type: type,
+        days: nums(r.days, 0, 6),
+        months: nums(r.months, 1, 12),
+        seasons: (Array.isArray(r.seasons) ? r.seasons : []).filter(function (s, i, a) { return SEASON_IDS.indexOf(s) !== -1 && a.indexOf(s) === i; }),
+        dates: (Array.isArray(r.dates) ? r.dates : []).map(String).filter(function (k, i, a) { return /^\d{1,2}-\d{1,2}$/.test(k) && a.indexOf(k) === i; })
+    };
+}
+
+function normalizeOverrides(list, locations) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const ov = list[i];
+        if (!ov || typeof ov !== "object") continue;
+        out.push({
+            id: String(ov.id || ("ov" + Date.now().toString(36) + i)).trim(),
+            name: String(ov.name || "Override").trim().slice(0, 40) || "Override",
+            enabled: ov.enabled !== false,
+            replaceDay: ov.replaceDay === true,
+            rule: normalizeOverrideRule(ov.rule),
+            blocks: normalizeScheduleDayMap(ov.blocks, locations),
+            timed: normalizeTimedSlots(ov.timed, locations)
+        });
     }
     return out;
 }
@@ -4928,14 +5144,210 @@ function findIndoorWeatherFallback(state, charId, fromLoc) {
 }
 
 function getCurrentScheduledSlot(state, charId, clockObj) {
-    const sch = state.schedules[charId];
-    if (!sch) return null;
+    // 1.0.26: overrides and timed slots come first (resolveScheduleAt).
     const hour = clockObj && typeof clockObj.hour === "number" ? clockObj.hour : 9;
-    const block = getTimeBlockForHour(hour);
-    const weekend = isWeekendFromClock(clockObj);
+    const minute = clockObj && typeof clockObj.minute === "number" ? clockObj.minute : 0;
+    return resolveScheduleAt(state, charId, clockObj, (((hour % 24) + 24) % 24) * 60 + minute, 0);
+}
+
+// ── Calendar, overrides and timed slots (1.0.26) ────────────────────────────
+// A schedule has block slots (weekday / weekend maps), timed slots with their
+// own start and end (weekdayTimed / weekendTimed), and override plans that
+// apply on chosen days of the week, dates, months or seasons. Order:
+// override timed > override block > (replaceDay: free) > timed > block.
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const SEASON_IDS = ["spring", "summer", "autumn", "winter"];
+const SEASON_LABELS = { spring: "Spring", summer: "Summer", autumn: "Autumn", winter: "Winter" };
+// The order overrides win in when several match the same day.
+const OVERRIDE_RULE_ORDER = ["dates", "weekdays", "months", "seasons"];
+
+function seasonForMonth(month) {
+    if (month >= 3 && month <= 5) return "spring";
+    if (month >= 6 && month <= 8) return "summer";
+    if (month >= 9 && month <= 11) return "autumn";
+    return "winter";
+}
+
+// { dow (0 = Sunday), month, day, hasDate } for today plus dayOffset days.
+// Months and dates are known only with the clock date on.
+function getCalendarInfo(clockObj, dayOffset) {
+    const off = Math.floor(Number(dayOffset) || 0);
+    if (clockObj && clockObj.enableDate) {
+        const d = new Date(2026, clampNum(clockObj.month, 1, 12, 5) - 1, clampNum(clockObj.day, 1, 31, 9) + off);
+        return { dow: d.getDay(), month: d.getMonth() + 1, day: d.getDate(), hasDate: true };
+    }
+    const ts = Number(_clockInfo && _clockInfo.currTimestamp);
+    const base = isFinite(ts) && ts > 0 ? Math.floor(ts / 1440) : 0;
+    const d = new Date(2026, 0, 1 + base + off);
+    return { dow: d.getDay(), month: 0, day: 0, hasDate: false };
+}
+
+function overrideRuleMatches(rule, cal) {
+    if (!rule) return false;
+    if (rule.type === "weekdays") return (rule.days || []).indexOf(cal.dow) !== -1;
+    if (!cal.hasDate) return false;
+    if (rule.type === "dates") return (rule.dates || []).indexOf(cal.month + "-" + cal.day) !== -1;
+    if (rule.type === "months") return (rule.months || []).indexOf(cal.month) !== -1;
+    if (rule.type === "seasons") return (rule.seasons || []).indexOf(seasonForMonth(cal.month)) !== -1;
+    return false;
+}
+
+function findActiveOverride(sch, cal) {
+    const list = sch && Array.isArray(sch.overrides) ? sch.overrides : [];
+    for (let r = 0; r < OVERRIDE_RULE_ORDER.length; r++) {
+        for (let i = 0; i < list.length; i++) {
+            const ov = list[i];
+            if (ov && ov.enabled !== false && ov.rule && ov.rule.type === OVERRIDE_RULE_ORDER[r] && overrideRuleMatches(ov.rule, cal)) return ov;
+        }
+    }
+    return null;
+}
+
+function describeOverrideRule(rule) {
+    if (!rule) return "No rule";
+    if (rule.type === "weekdays") return (rule.days || []).slice().sort().map(function (d) { return WEEKDAY_SHORT[d]; }).join(", ") || "No days picked";
+    if (rule.type === "dates") return (rule.dates || []).map(function (k) {
+        const bits = k.split("-");
+        return (MONTH_SHORT[Number(bits[0]) - 1] || "?") + " " + bits[1];
+    }).join(", ") || "No dates";
+    if (rule.type === "months") return (rule.months || []).slice().sort(function (a, b) { return a - b; }).map(function (m) { return MONTH_SHORT[m - 1]; }).join(", ") || "No months picked";
+    if (rule.type === "seasons") return (rule.seasons || []).map(function (s) { return SEASON_LABELS[s] || s; }).join(", ") || "No seasons picked";
+    return "No rule";
+}
+
+function timedSlotCovers(t, minuteOfDay) {
+    if (!t || typeof t.startMin !== "number" || typeof t.endMin !== "number" || t.startMin === t.endMin) return false;
+    if (t.startMin < t.endMin) return minuteOfDay >= t.startMin && minuteOfDay < t.endMin;
+    // Runs past midnight, for example 22:00-02:00.
+    return minuteOfDay >= t.startMin || minuteOfDay < t.endMin;
+}
+
+function findTimedSlotAt(list, minuteOfDay, locations) {
+    if (!Array.isArray(list)) return null;
+    for (let i = 0; i < list.length; i++) {
+        if (timedSlotCovers(list[i], minuteOfDay) && locations[list[i].locationId]) return list[i];
+    }
+    return null;
+}
+
+function formatMinuteOfDay(m) {
+    const mm = ((Math.round(Number(m) || 0) % 1440) + 1440) % 1440;
+    return formatHour12(Math.floor(mm / 60), mm % 60);
+}
+
+// The slot that applies at minuteOfDay, dayOffset days from today, as a copy
+// with _key (stable per slot, for the detour roll) and _overrideId. null = free.
+function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset) {
+    const sch = state && state.schedules ? state.schedules[cid] : null;
+    if (!sch) return null;
+    const locations = state.locations || {};
+    const m = ((Math.floor(minuteOfDay) % 1440) + 1440) % 1440;
+    const cal = getCalendarInfo(clockObj, dayOffset);
+    const weekend = cal.dow === 0 || cal.dow === 6;
+    const blockId = getTimeBlockForHour(Math.floor(m / 60));
+    const ov = findActiveOverride(sch, cal);
+    const pick = function (slot, key) {
+        return Object.assign({}, slot, { _key: key, _overrideId: ov ? ov.id : null });
+    };
+    if (ov) {
+        const ot = findTimedSlotAt(ov.timed, m, locations);
+        if (ot) return pick(ot, "ov:" + ov.id + ":t:" + ot.id);
+        const ob = ov.blocks ? ov.blocks[blockId] : null;
+        if (ob && locations[ob.locationId]) return pick(ob, "ov:" + ov.id + ":" + blockId);
+        if (ov.replaceDay) return null;
+    }
+    const t = findTimedSlotAt(weekend ? sch.weekendTimed : sch.weekdayTimed, m, locations);
+    if (t) return pick(t, "t:" + t.id);
     const dayMap = weekend ? sch.weekend : sch.weekday;
     const altMap = weekend ? sch.weekday : sch.weekend;
-    return (dayMap && dayMap[block]) || (altMap && altMap[block]) || null;
+    const b = (dayMap && dayMap[blockId]) || (altMap && altMap[blockId]) || null;
+    return b && locations[b.locationId] ? pick(b, blockId) : null;
+}
+
+// Every minute of the day where some slot can start or end.
+function getScheduleBoundaryMinutes(sch) {
+    const set = {};
+    TIME_BLOCKS.forEach(function (tb) { set[tb.startHour * 60] = true; });
+    const addTimed = function (list) {
+        (list || []).forEach(function (t) { set[t.startMin] = true; set[t.endMin] = true; });
+    };
+    if (sch) {
+        addTimed(sch.weekdayTimed);
+        addTimed(sch.weekendTimed);
+        (sch.overrides || []).forEach(function (ov) { addTimed(ov.timed); });
+    }
+    return Object.keys(set).map(Number);
+}
+
+// 1.0.26: true when a slot of any schedule starts or ends after fromTs, up to
+// and including toTs (now). The tick then checks schedules at once, so a slot
+// at 12:15 starts on time instead of up to 30 minutes late.
+function scheduleBoundaryCrossed(state, fromTs, toTs) {
+    if (typeof fromTs !== "number" || toTs <= fromTs) return false;
+    const span = toTs - fromTs;
+    if (span >= 1440) return true;
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+    const ids = Object.keys(state.schedules || {});
+    for (let i = 0; i < ids.length; i++) {
+        const bounds = getScheduleBoundaryMinutes(state.schedules[ids[i]]);
+        for (let j = 0; j < bounds.length; j++) {
+            if (((nowMin - bounds[j]) % 1440 + 1440) % 1440 < span) return true;
+        }
+    }
+    return false;
+}
+
+// 1.0.26: calls fn(slot) for every slot of a schedule: block maps, timed
+// lists, and the blocks and timed lists of each override.
+function forEachScheduleSlot(sch, fn) {
+    if (!sch) return;
+    const eachMap = function (map) {
+        if (!map || typeof map !== "object") return;
+        Object.keys(map).forEach(function (k) { if (map[k]) fn(map[k]); });
+    };
+    const eachList = function (list) { (Array.isArray(list) ? list : []).forEach(function (t) { if (t) fn(t); }); };
+    eachMap(sch.weekday);
+    eachMap(sch.weekend);
+    eachList(sch.weekdayTimed);
+    eachList(sch.weekendTimed);
+    (Array.isArray(sch.overrides) ? sch.overrides : []).forEach(function (ov) {
+        if (!ov) return;
+        eachMap(ov.blocks);
+        eachList(ov.timed);
+    });
+}
+
+// Stretches of the same slot from fromOff to toOff minutes around now:
+// [{ slot (or null), key, startOff, endOff }].
+function getScheduleSegments(state, cid, fromOff, toOff) {
+    const sch = state.schedules[cid];
+    if (!sch) return [];
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+    const bounds = getScheduleBoundaryMinutes(sch);
+    const offs = { };
+    offs[fromOff] = true;
+    for (let day = Math.floor((nowMin + fromOff) / 1440); day <= Math.floor((nowMin + toOff) / 1440); day++) {
+        for (let i = 0; i < bounds.length; i++) {
+            const o = day * 1440 + bounds[i] - nowMin;
+            if (o > fromOff && o < toOff) offs[o] = true;
+        }
+    }
+    const list = Object.keys(offs).map(Number).sort(function (a, b) { return a - b; });
+    const segs = [];
+    for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        const abs = nowMin + o;
+        const slot = resolveScheduleAt(state, cid, clk, abs, Math.floor(abs / 1440));
+        const key = slot ? slot._key + "@" + Math.floor(abs / 1440) : "none";
+        const last = segs[segs.length - 1];
+        if (last && last.key === key) continue;
+        if (last) last.endOff = o;
+        segs.push({ slot: slot, key: key, startOff: o, endOff: toOff });
+    }
+    return segs;
 }
 
 // ── Commitments and pins (1.0.25) ───────────────────────────────────────────
@@ -4953,12 +5365,8 @@ function isCommitmentSlot(state, cid, slot) {
 }
 
 function getScheduledSlotForBlock(state, cid, blockId, clockObj) {
-    const sch = state.schedules[cid];
-    if (!sch) return null;
-    const weekend = isWeekendFromClock(clockObj);
-    const dayMap = weekend ? sch.weekend : sch.weekday;
-    const altMap = weekend ? sch.weekday : sch.weekend;
-    return (dayMap && dayMap[blockId]) || (altMap && altMap[blockId]) || null;
+    const tb = TIME_BLOCK_MAP[blockId];
+    return tb ? resolveScheduleAt(state, cid, clockObj, tb.startHour * 60, 0) : null;
 }
 
 function isCharacterSickToday(state, cid) {
@@ -4967,46 +5375,37 @@ function isCharacterSickToday(state, cid) {
     return !!(pr && pr.dayOverride && pr.dayOverride.dayKey === dayKey && pr.dayOverride.type === "sick");
 }
 
-// The block running now: { slot, loc, blockId, startTs, endTs, isCommitment }, or null.
+// The slot running now: { slot, loc, startTs, endTs, startMin, endMin, isCommitment }, or null.
 function getCurrentBlockPlan(state, cid) {
-    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
-    const hour = typeof clk.hour === "number" ? clk.hour : 9;
-    const minute = typeof clk.minute === "number" ? clk.minute : 0;
+    // 1.0.26: built from schedule segments, so timed slots and overrides count.
     const currTs = _clockInfo.currTimestamp || 0;
-    const blockId = getTimeBlockForHour(hour);
-    const tb = TIME_BLOCK_MAP[blockId];
-    const slot = getScheduledSlotForBlock(state, cid, blockId, clk);
-    if (!tb || !slot || !state.locations[slot.locationId]) return null;
-    const startTs = currTs - (((hour - tb.startHour) + 24) % 24) * 60 - minute;
+    const segs = getScheduleSegments(state, cid, -720, 720);
+    const seg = segs.find(function (s) { return s.startOff <= 0 && s.endOff > 0; });
+    if (!seg || !seg.slot || !state.locations[seg.slot.locationId]) return null;
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
     return {
-        slot: slot, loc: state.locations[slot.locationId], blockId: blockId,
-        startTs: startTs, endTs: startTs + (((tb.endHour - tb.startHour) + 24) % 24) * 60, endHour: tb.endHour % 24,
-        isCommitment: isCommitmentSlot(state, cid, slot)
+        slot: seg.slot, loc: state.locations[seg.slot.locationId],
+        startTs: currTs + seg.startOff, endTs: currTs + seg.endOff,
+        startMin: nowMin + seg.startOff, endMin: nowMin + seg.endOff,
+        isCommitment: isCommitmentSlot(state, cid, seg.slot)
     };
 }
 
 // Blocks after the current one, up to maxHours ahead, in time order.
 function getUpcomingBlockPlans(state, cid, maxHours) {
-    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
-    const hour = typeof clk.hour === "number" ? clk.hour : 9;
-    const minute = typeof clk.minute === "number" ? clk.minute : 0;
     const currTs = _clockInfo.currTimestamp || 0;
-    const out = [];
-    let prev = getTimeBlockForHour(hour);
-    for (let k = 1; k <= (maxHours || 12); k++) {
-        const b = getTimeBlockForHour(hour + k);
-        if (b === prev) continue;
-        prev = b;
-        const slot = getScheduledSlotForBlock(state, cid, b, clk);
-        if (!slot || !state.locations[slot.locationId]) continue;
-        out.push({
-            slot: slot, loc: state.locations[slot.locationId], blockId: b,
-            startTs: currTs + k * 60 - minute,
-            startHour: (hour + k) % 24,
-            isCommitment: isCommitmentSlot(state, cid, slot)
-        });
-    }
-    return out;
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+    return getScheduleSegments(state, cid, 0, (maxHours || 12) * 60).filter(function (s) {
+        return s.startOff > 0 && s.slot && state.locations[s.slot.locationId];
+    }).map(function (s) {
+        return {
+            slot: s.slot, loc: state.locations[s.slot.locationId],
+            startTs: currTs + s.startOff, startMin: nowMin + s.startOff, endMin: nowMin + s.endOff,
+            isCommitment: isCommitmentSlot(state, cid, s.slot)
+        };
+    });
 }
 
 // When a pin set now for `minutes` should end: at the next commitment if sooner.
@@ -5050,17 +5449,17 @@ function describeSchedulePlans(state, cid) {
     const cur = getCurrentBlockPlan(state, cid);
     const sick = isCharacterSickToday(state, cid);
     if (cur && cur.isCommitment) {
-        const until = formatHour12(cur.endHour, 0);
+        const until = formatMinuteOfDay(cur.endMin);
         if (sick) bits.push("out sick, missing " + describeSlotPlan(cur));
         else if (pr && pr.locationId === cur.loc.id) bits.push("busy at " + describeSlotPlan(cur) + " until " + until);
         else bits.push("due now at " + describeSlotPlan(cur) + " until " + until);
     }
     const upcoming = getUpcomingBlockPlans(state, cid, 10);
     const nextCommit = upcoming.find(function (b) { return b.isCommitment; });
-    if (nextCommit && !sick) bits.push("must be at " + describeSlotPlan(nextCommit) + " by " + formatHour12(nextCommit.startHour, 0));
+    if (nextCommit && !sick) bits.push("must be at " + describeSlotPlan(nextCommit) + " by " + formatMinuteOfDay(nextCommit.startMin));
     const nextCasual = upcoming.find(function (b) { return !b.isCommitment; });
     if (nextCasual && (!nextCommit || nextCasual.startTs < nextCommit.startTs) && nextCasual.startTs - (_clockInfo.currTimestamp || 0) <= 300) {
-        bits.push("casual plans at " + describeSlotPlan(nextCasual) + " from " + formatHour12(nextCasual.startHour, 0));
+        bits.push("casual plans at " + describeSlotPlan(nextCasual) + " from " + formatMinuteOfDay(nextCasual.startMin));
     }
     return bits.join(", ");
 }
@@ -5565,7 +5964,8 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
     const block = getTimeBlockForHour(hour);
     const isWknd = isWeekendFromClock(clockObj);
     const dayKey = getScheduleDayKey(clockObj, currTs);
-    const blockKey = dayKey + ":" + block;
+    // 1.0.26: timed and override slots roll once per slot, not per block.
+    const blockKey = dayKey + ":" + (slot && slot._key ? slot._key : block);
 
     const scheduledLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
     if (!scheduledLoc) return null;
@@ -5729,7 +6129,8 @@ async function processClockTick(payload) {
             state.lastScheduleEvalTs === null ||
             state.lastScheduleEvalTs === undefined ||
             (currTs - state.lastScheduleEvalTs) >= 30 ||
-            currTs < state.lastScheduleEvalTs
+            currTs < state.lastScheduleEvalTs ||
+            scheduleBoundaryCrossed(state, state.lastScheduleEvalTs, currTs)
         )
     );
     if (shouldEvalSchedules) {
@@ -5872,7 +6273,14 @@ async function processClockTick(payload) {
                     }
                 }
 
-                if (pr.locationId !== targetLoc.id || isLargeTimeJump) {
+                // 1.0.26: a new slot at the same place still moves the character to
+                // its sub-zone and activity, once. Before, only a new place counted.
+                const appliedKey = getScheduleDayKey(_clockInfo.clock, currTs) + ":" + (slot._key || "");
+                // An empty key (first check after the update) only records the slot.
+                const newSlotHere = !!pr.appliedSlotKey && pr.appliedSlotKey !== appliedKey && pr.locationId === targetLoc.id &&
+                    ((!!targetSubId && pr.subZoneId !== targetSubId) || pr.activityText !== targetActivity);
+                pr.appliedSlotKey = appliedKey;
+                if (pr.locationId !== targetLoc.id || isLargeTimeJump || newSlotHere) {
                     await initiateCharacterTravel(state, cid, targetLoc, targetSubId, targetActivity, {
                         deltaMinutes: deltaMinutes,
                         allowImmediateShortTrip: true,
@@ -7712,8 +8120,8 @@ function enforceAgeAndHomeScheduleRules(state, charId, sch, loreText) {
 function getCharacterScheduleSlotCounts(state, charId) {
     const sch = state && state.schedules ? state.schedules[charId] : null;
     if (!sch) return { weekday: 0, weekend: 0, total: 0 };
-    const wd = Object.keys(sch.weekday || {}).length;
-    const we = Object.keys(sch.weekend || {}).length;
+    const wd = Object.keys(sch.weekday || {}).length + (sch.weekdayTimed || []).length;
+    const we = Object.keys(sch.weekend || {}).length + (sch.weekendTimed || []).length;
     return { weekday: wd, weekend: we, total: wd + we };
 }
 
@@ -7725,6 +8133,9 @@ function clearCharacterScheduleSlots(state, charId) {
     const sch = ensureScheduleRecord(state, charId);
     sch.weekday = {};
     sch.weekend = {};
+    // 1.0.26: timed slots go too. Override plans stay: they are made by hand.
+    sch.weekdayTimed = [];
+    sch.weekendTimed = [];
     sch.updatedAt = Date.now();
     if (state.presence && state.presence[charId]) {
         state.presence[charId].blockDecision = null;
@@ -7930,6 +8341,10 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         loreWorkSchoolHint: String(parsed.loreWorkSchoolHint || existingSch.loreWorkSchoolHint || "").trim(),
         weekday: weekday,
         weekend: weekend,
+        // 1.0.26: hand-made timed slots and overrides survive a new AI schedule.
+        weekdayTimed: Array.isArray(existingSch.weekdayTimed) ? existingSch.weekdayTimed : [],
+        weekendTimed: Array.isArray(existingSch.weekendTimed) ? existingSch.weekendTimed : [],
+        overrides: Array.isArray(existingSch.overrides) ? existingSch.overrides : [],
         updatedAt: Date.now()
     };
 
@@ -8138,6 +8553,8 @@ async function syncCharactersToSchedules() {
         }
 
         const pr = state.presence[cid];
+        // 1.0.26: Sync counts as applying this slot (see the clock tick).
+        if (pr) pr.appliedSlotKey = getScheduleDayKey(_clockInfo.clock, _clockInfo.currTimestamp || 0) + ":" + (slot._key || "");
         if (pr && pr.status === "present" && pr.locationId === targetLoc.id) {
             alreadyCount++;
             continue;
@@ -8201,55 +8618,30 @@ async function syncCharactersToSchedules() {
 }
 
 function buildUpcomingScheduleForInvite(state, cid, clockObj) {
+    // 1.0.26: from schedule segments, so timed slots and overrides show.
     const sch = state && state.schedules ? state.schedules[cid] : null;
     if (!sch) return { summary: "No fixed schedule on file.", nextCommitmentMinutes: null };
-
-    const hour = clockObj && typeof clockObj.hour === "number" ? clockObj.hour : 9;
-    const minute = clockObj && typeof clockObj.minute === "number" ? clockObj.minute : 0;
-    const nowMinutesOfDay = ((hour % 24) + 24) % 24 * 60 + clampNum(minute, 0, 59, 0);
-    const curBlock = getTimeBlockForHour(hour);
-    const isWknd = isWeekendFromClock(clockObj);
-    const dayMap = (isWknd ? sch.weekend : sch.weekday) || {};
-    const altMap = (isWknd ? sch.weekday : sch.weekend) || {};
-
-    let curIdx = 0;
-    for (let i = 0; i < TIME_BLOCKS.length; i++) {
-        if (TIME_BLOCKS[i].id === curBlock) {
-            curIdx = i;
-            break;
-        }
-    }
-
     const lines = [];
     let nextCommitmentMinutes = null;
-    // Show current block + up to 4 upcoming blocks in today's order
-    const maxLookahead = curBlock === "late_night" ? 3 : Math.min(5, TIME_BLOCKS.length - curIdx);
-    for (let offset = 0; offset < maxLookahead; offset++) {
-        const idx = (curIdx + offset) % TIME_BLOCKS.length;
-        const tb = TIME_BLOCKS[idx];
-        const slot = dayMap[tb.id] || altMap[tb.id];
-        if (!slot || !slot.locationId || !state.locations[slot.locationId]) continue;
-        const loc = state.locations[slot.locationId];
-        const isSchoolSlot = !!(sch.schoolLocationId && loc.id === sch.schoolLocationId);
-        const isWorkSlot = !!(sch.workLocationId && loc.id === sch.workLocationId);
-        const tag = isSchoolSlot ? " [School]" : (isWorkSlot ? " [Work]" : "");
-        const prefix = offset === 0 ? "NOW " : "LATER ";
-        lines.push(prefix + tb.label + " (" + tb.range + "): " + loc.name + tag + (slot.activity ? (" — " + slot.activity) : ""));
-
-        if (offset > 0 && (isSchoolSlot || isWorkSlot) && nextCommitmentMinutes === null) {
-            let startMin = tb.startHour * 60;
-            if (startMin <= nowMinutesOfDay) startMin += 1440;
-            nextCommitmentMinutes = Math.max(1, startMin - nowMinutesOfDay);
+    const cur = getCurrentBlockPlan(state, cid);
+    const tagOf = function (p) {
+        const isSchool = !!(sch.schoolLocationId && p.loc.id === sch.schoolLocationId) || (p.isCommitment && /\b(?:school|class|classes|lecture|lectures|exam|exams)\b/i.test(String(p.slot.activity || "")));
+        return isSchool ? " [School]" : (p.isCommitment ? " [Work]" : "");
+    };
+    const line = function (prefix, p) {
+        return prefix + formatMinuteOfDay(p.startMin) + "-" + formatMinuteOfDay(p.endMin) + ": " + p.loc.name + tagOf(p) + (p.slot.activity ? (" — " + p.slot.activity) : "");
+    };
+    if (cur) lines.push(line("NOW ", cur));
+    const upcoming = getUpcomingBlockPlans(state, cid, 14).slice(0, 4);
+    for (let i = 0; i < upcoming.length; i++) {
+        const p = upcoming[i];
+        lines.push(line("LATER ", p));
+        if (p.isCommitment && nextCommitmentMinutes === null) {
+            nextCommitmentMinutes = Math.max(1, p.startTs - (_clockInfo.currTimestamp || 0));
         }
     }
-
-    if (lines.length === 0) {
-        return { summary: "No upcoming scheduled blocks today.", nextCommitmentMinutes: null };
-    }
-    return {
-        summary: lines.join(" | "),
-        nextCommitmentMinutes: nextCommitmentMinutes
-    };
+    if (lines.length === 0) return { summary: "No upcoming scheduled blocks today.", nextCommitmentMinutes: null };
+    return { summary: lines.join(" | "), nextCommitmentMinutes: nextCommitmentMinutes };
 }
 
 function getInviteDayStatus(state, cid, dest, clockObj, currTs) {
@@ -10300,6 +10692,181 @@ function pillStyle(active, colorHex) {
     };
 }
 
+// ── Schedule rows in the Radar (1.0.26) ──────────────────────────────────────
+function scheduleSlotMeta(state, slot) {
+    const sLoc = slot && state.locations[slot.locationId] ? state.locations[slot.locationId] : null;
+    if (!sLoc) return "";
+    const pct = Math.round(clampNum(slot.probability, 0.05, 1.0, 0.9) * 100);
+    const dCnt = Array.isArray(slot.detourOptions) ? slot.detourOptions.length : 0;
+    return sLoc.name + (slot.activity ? (" — " + slot.activity) : "") + " (" + pct + "%" + (dCnt > 0 ? (" • 🔀" + dCnt) : "") + ")";
+}
+
+function scheduleEditBtnStyle() {
+    return {
+        padding: "1px 6px", height: "20px", margin: "0", fontSize: "0.64em",
+        background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", color: "#e2e8f0"
+    };
+}
+
+// The block rows, then the timed rows, of one slot set: "weekday", "weekend"
+// or "ov:<id>". Highlights run only when that set is the one in use today.
+function buildScheduleSlotRows(state, cid, dayKind, sch, nowMin, activeBlock) {
+    const rows = [];
+    const box = sch ? getSlotContainer(sch, dayKind, true) : null;
+    const blocks = box ? box.blocks : {};
+    const timed = box ? box.timed : [];
+    const cal = getCalendarInfo(_clockInfo.clock, 0);
+    const todayOv = sch ? findActiveOverride(sch, cal) : null;
+    const isWknd = cal.dow === 0 || cal.dow === 6;
+    const inUse = dayKind.indexOf("ov:") === 0
+        ? !!(todayOv && "ov:" + todayOv.id === dayKind)
+        : (!todayOv || !todayOv.replaceDay) && (dayKind === "weekend") === isWknd;
+    const liveTimed = inUse ? findTimedSlotAt(timed, nowMin, state.locations) : null;
+    for (let b = 0; b < TIME_BLOCKS.length; b++) {
+        const tb = TIME_BLOCKS[b];
+        const slot = blocks[tb.id];
+        const meta = scheduleSlotMeta(state, slot);
+        const live = inUse && !liveTimed && tb.id === activeBlock;
+        rows.push(uiRow([
+            uiText(tb.label, { fontSize: "0.68em", color: live ? "#38bdf8" : "#94a3b8", width: "86px", flexShrink: "0", margin: "0", fontWeight: live ? "700" : "400" }),
+            uiText(meta || (dayKind.indexOf("ov:") === 0 ? "(Not set)" : "(Unset)"), {
+                fontSize: "0.68em", color: meta ? "#e2e8f0" : "#64748b", margin: "0", flex: "1",
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
+            }),
+            uiButton("Edit", "modal:open_edit_slot", {
+                payload: { characterId: cid, dayKind: dayKind, blockId: tb.id },
+                style: scheduleEditBtnStyle()
+            })
+        ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" }));
+    }
+    rows.push(uiRow([
+        uiText("⏱ Timed Slots (" + timed.length + ")", { fontSize: "0.7em", fontWeight: "700", color: "#c4b5fd", flex: "1", margin: "0" }),
+        uiButton("+ Timed Slot", "modal:open_edit_slot", {
+            payload: { characterId: cid, dayKind: dayKind, blockId: "", timedId: "__NEW__" },
+            style: {
+                padding: "1px 7px", height: "20px", margin: "0", fontSize: "0.64em",
+                background: "rgba(168,85,247,0.2)", border: "1px solid rgba(192,132,252,0.5)", color: "#f3e8ff"
+            }
+        })
+    ], { alignItems: "center", gap: "4px", width: "100%", margin: "6px 0 2px" }));
+    if (timed.length === 0) {
+        rows.push(uiText("Timed slots use exact start and end times. Where one overlaps a block, the timed slot wins.", {
+            fontSize: "0.64em", color: "#64748b", margin: "0", lineHeight: "1.3"
+        }));
+    }
+    for (let t = 0; t < timed.length; t++) {
+        const ts = timed[t];
+        const live = !!(liveTimed && liveTimed.id === ts.id);
+        rows.push(uiRow([
+            uiText(formatMinuteOfDay(ts.startMin) + "–" + formatMinuteOfDay(ts.endMin), {
+                fontSize: "0.66em", color: live ? "#c084fc" : "#94a3b8", width: "86px", flexShrink: "0", margin: "0", fontWeight: live ? "700" : "400"
+            }),
+            uiText(scheduleSlotMeta(state, ts), {
+                fontSize: "0.68em", color: "#e2e8f0", margin: "0", flex: "1",
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
+            }),
+            uiButton("Edit", "modal:open_edit_slot", {
+                payload: { characterId: cid, dayKind: dayKind, blockId: "", timedId: ts.id },
+                style: scheduleEditBtnStyle()
+            })
+        ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" }));
+    }
+    return rows;
+}
+
+function buildOverrideListRows(state, cid, sch, todayOv, nowMin, activeBlock) {
+    const rows = [];
+    const list = sch && Array.isArray(sch.overrides) ? sch.overrides : [];
+    rows.push(uiRow([
+        uiText("Overrides replace the weekday or weekend schedule on the days they match.", {
+            fontSize: "0.64em", color: "#94a3b8", flex: "1", margin: "0", lineHeight: "1.3"
+        }),
+        uiButton("+ New", "modal:open_override", {
+            payload: { characterId: cid, overrideId: "__NEW__" },
+            style: {
+                padding: "1px 8px", height: "20px", margin: "0", fontSize: "0.64em",
+                background: "rgba(245,158,11,0.2)", border: "1px solid rgba(251,191,36,0.55)", color: "#fef3c7"
+            }
+        })
+    ], { alignItems: "center", gap: "4px", width: "100%", margin: "0 0 4px" }));
+    if (list.length === 0) {
+        rows.push(uiText("No overrides yet. Make one for a day of the week, a date, a month or a season.", {
+            fontSize: "0.66em", color: "#64748b", margin: "0 0 2px", lineHeight: "1.3"
+        }));
+        return rows;
+    }
+    if (!list.some(function (o) { return o.id === _scheduleEditorOverrideId; })) _scheduleEditorOverrideId = list[0].id;
+    for (let i = 0; i < list.length; i++) {
+        const ov = list[i];
+        const isSel = ov.id === _scheduleEditorOverrideId;
+        const isToday = !!(todayOv && todayOv.id === ov.id);
+        rows.push(uiRow([
+            uiButton((ov.enabled === false ? "○ " : "● ") + ov.name, "radar:select_override", {
+                payload: { overrideId: ov.id },
+                style: Object.assign(pillStyle(isSel, "#f59e0b"), { flexShrink: "0", maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis" })
+            }),
+            uiText(describeOverrideRule(ov.rule) + (isToday ? " • today" : "") + (ov.enabled === false ? " • off" : ""), {
+                fontSize: "0.64em", color: isToday ? "#fcd34d" : "#94a3b8", flex: "1", margin: "0",
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
+            }),
+            uiButton("Rules", "modal:open_override", {
+                payload: { characterId: cid, overrideId: ov.id },
+                style: scheduleEditBtnStyle()
+            })
+        ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" }));
+    }
+    const sel = list.find(function (o) { return o.id === _scheduleEditorOverrideId; });
+    if (sel) {
+        rows.push(uiText("Slots for \"" + sel.name + "\"" + (sel.replaceDay ? " (times left unset are free time)" : " (times left unset follow the normal schedule)"), {
+            fontSize: "0.68em", fontWeight: "700", color: "#fcd34d", margin: "6px 0 2px"
+        }));
+        buildScheduleSlotRows(state, cid, "ov:" + sel.id, sch, nowMin, activeBlock).forEach(function (r) { rows.push(r); });
+    }
+    return rows;
+}
+
+// The slot set for "weekday", "weekend" or "ov:<id>": { blocks, timed, label },
+// or null for a missing override. With readOnly, it never adds fields.
+function getSlotContainer(sch, dayKind, readOnly) {
+    if (!sch) return null;
+    if (String(dayKind).indexOf("ov:") === 0) {
+        const ov = (sch.overrides || []).find(function (o) { return o && o.id === dayKind.slice(3); });
+        if (!ov) return null;
+        if (!readOnly) {
+            if (!ov.blocks || typeof ov.blocks !== "object") ov.blocks = {};
+            if (!Array.isArray(ov.timed)) ov.timed = [];
+        }
+        return { blocks: ov.blocks || {}, timed: ov.timed || [], label: ov.name, override: ov };
+    }
+    const we = dayKind === "weekend";
+    const bk = we ? "weekend" : "weekday";
+    const tk = we ? "weekendTimed" : "weekdayTimed";
+    if (!readOnly) {
+        if (!sch[bk] || typeof sch[bk] !== "object") sch[bk] = {};
+        if (!Array.isArray(sch[tk])) sch[tk] = [];
+    }
+    return { blocks: sch[bk] || {}, timed: sch[tk] || [], label: we ? "Weekend" : "Weekday", override: null };
+}
+
+// "9", "9:15", "9:15 pm", "21:30", "noon", "midnight" -> minutes of the day, or -1.
+function parseTimeOfDay(text) {
+    const t = String(text || "").trim().toLowerCase().replace(/\./g, "");
+    if (t === "noon") return 720;
+    if (t === "midnight") return 0;
+    const m = t.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a|p)?$/);
+    if (!m) return -1;
+    let h = Number(m[1]);
+    const mi = m[2] ? Number(m[2]) : 0;
+    if (mi > 59) return -1;
+    if (m[3]) {
+        if (h < 1 || h > 12) return -1;
+        h = (h % 12) + (m[3].charAt(0) === "p" ? 12 : 0);
+    } else if (h > 24) {
+        return -1;
+    }
+    return (h % 24) * 60 + mi;
+}
+
 // ============================================================================
 // Screen 3: 👥 Radar (Live Character Locator & Daily Schedules)
 // ============================================================================
@@ -10548,7 +11115,6 @@ function buildRadarScreen(state) {
         ], { alignItems: "center", gap: "4px", width: "100%", margin: "3px 0 0" }));
 
         if (isExpanded) {
-            const dayMap = sch ? (sch[_scheduleEditorDayKind] || {}) : {};
             const slotRows = [];
             if (sch && (sch.loreHomeHint || sch.loreWorkSchoolHint)) {
                 slotRows.push(uiText(
@@ -10556,6 +11122,7 @@ function buildRadarScreen(state) {
                     { fontSize: "0.65em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3" }
                 ));
             }
+            const ovCount = sch && Array.isArray(sch.overrides) ? sch.overrides.length : 0;
             slotRows.push(
                 uiRow([
                     uiButton("Weekday", "radar:schedule_day_kind", {
@@ -10565,33 +11132,25 @@ function buildRadarScreen(state) {
                     uiButton("Weekend", "radar:schedule_day_kind", {
                         payload: { dayKind: "weekend" },
                         style: pillStyle(_scheduleEditorDayKind === "weekend", "#10b981")
-                    })
-                ], { gap: "5px", margin: "2px 0 4px" })
-            );
-
-            for (let b = 0; b < TIME_BLOCKS.length; b++) {
-                const tb = TIME_BLOCKS[b];
-                const slot = dayMap[tb.id];
-                const sLoc = slot && state.locations[slot.locationId] ? state.locations[slot.locationId] : null;
-                const sProbPct = slot ? Math.round(clampNum(slot.probability, 0.05, 1.0, 0.9) * 100) : 90;
-                const dCnt = slot && Array.isArray(slot.detourOptions) ? slot.detourOptions.length : 0;
-                const slotMeta = sLoc
-                    ? (sLoc.name + (slot.activity ? (" — " + slot.activity) : "") + " (" + sProbPct + "%" + (dCnt > 0 ? (" • 🔀" + dCnt) : "") + ")")
-                    : "(Unset)";
-                slotRows.push(uiRow([
-                    uiText(tb.label, { fontSize: "0.68em", color: tb.id === activeBlock ? "#38bdf8" : "#94a3b8", width: "86px", flexShrink: "0", margin: "0", fontWeight: tb.id === activeBlock ? "700" : "400" }),
-                    uiText(slotMeta, {
-                        fontSize: "0.68em", color: sLoc ? "#e2e8f0" : "#64748b", margin: "0", flex: "1",
-                        overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
                     }),
-                    uiButton("Edit", "modal:open_edit_slot", {
-                        payload: { characterId: cid, dayKind: _scheduleEditorDayKind, blockId: tb.id },
-                        style: {
-                            padding: "1px 6px", height: "20px", margin: "0", fontSize: "0.64em",
-                            background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)", color: "#e2e8f0"
-                        }
+                    uiButton("Overrides" + (ovCount > 0 ? (" (" + ovCount + ")") : ""), "radar:schedule_day_kind", {
+                        payload: { dayKind: "overrides" },
+                        style: pillStyle(_scheduleEditorDayKind === "overrides", "#f59e0b")
                     })
-                ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" }));
+                ], { gap: "5px", margin: "2px 0 4px", flexWrap: "wrap" })
+            );
+            // 1.0.26: say when an override replaces today's normal schedule.
+            const todayOv = sch ? findActiveOverride(sch, getCalendarInfo(_clockInfo.clock, 0)) : null;
+            if (todayOv) {
+                slotRows.push(uiText("📅 Today follows the \"" + todayOv.name + "\" override (" + describeOverrideRule(todayOv.rule) + ").", {
+                    fontSize: "0.65em", color: "#fcd34d", margin: "0 0 4px", lineHeight: "1.3"
+                }));
+            }
+            const nowMin = (((hour % 24) + 24) % 24) * 60 + (_clockInfo.clock && typeof _clockInfo.clock.minute === "number" ? _clockInfo.clock.minute : 0);
+            if (_scheduleEditorDayKind === "overrides") {
+                buildOverrideListRows(state, cid, sch, todayOv, nowMin, activeBlock).forEach(function (r) { slotRows.push(r); });
+            } else {
+                buildScheduleSlotRows(state, cid, _scheduleEditorDayKind, sch, nowMin, activeBlock).forEach(function (r) { slotRows.push(r); });
             }
 
             cardItems.push(uiCol(slotRows, {
@@ -11773,11 +12332,21 @@ async function openMoveCharacterModal(charId, preserveDrafts) {
     }, false);
 }
 
-async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDrafts) {
+async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDrafts, timedId) {
     const state = await loadState();
     const visibleLocs = getVisibleLocations(state);
     const sch = state.schedules[charId];
-    const existingSlot = sch && sch[dayKind] ? sch[dayKind][blockId] : null;
+    if (!preserveDrafts) _modalScheduleTimedId = timedId ? String(timedId) : "";
+    // 1.0.26: the slot set can be weekday, weekend or an override, and the slot
+    // a block slot or a timed slot.
+    const box = getSlotContainer(sch, dayKind, true);
+    const isTimed = !!_modalScheduleTimedId;
+    const timedSlot = box && isTimed && _modalScheduleTimedId !== "__NEW__"
+        ? box.timed.find(function (t) { return t.id === _modalScheduleTimedId; }) || null
+        : null;
+    // A new timed slot made from a block slot starts as a copy of it.
+    const existingSlot = timedSlot || (box && blockId ? box.blocks[blockId] : null) || null;
+    const isNewTimed = isTimed && !timedSlot;
     if (!preserveDrafts) {
         _modalScheduleCharId = charId;
         _modalScheduleDayKind = dayKind;
@@ -11828,23 +12397,52 @@ async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDraft
     });
 
     const initProbPct = existingSlot ? Math.round(clampNum(existingSlot.probability, 0.05, 1.0, 0.9) * 100) : 90;
+    const clkHour = _clockInfo.clock && typeof _clockInfo.clock.hour === "number" ? _clockInfo.clock.hour : 9;
+    const initStart = timedSlot ? timedSlot.startMin : (tb ? tb.startHour * 60 : clkHour * 60);
+    const initEnd = timedSlot ? timedSlot.endMin : (tb ? (tb.endHour % 24) * 60 : ((clkHour + 1) % 24) * 60);
+    const setLabel = box ? box.label : "Weekday";
+
+    const timeRows = [];
+    if (!timedSlot && blockId) {
+        // 1.0.26: switch a block slot to exact times, or back. A new slot from
+        // "+ Timed Slot" has no block, so it has no switch.
+        timeRows.push(uiButton(isTimed ? "⏱ Custom times: On" : "⏱ Use custom start/end times", "modal:slot_toggle_timed", {
+            style: Object.assign(pillStyle(isTimed, "#a855f7"), { margin: "0 0 6px" })
+        }));
+    }
+    if (isTimed) {
+        timeRows.push(uiRow([
+            uiText("Start", { fontSize: "0.72em", color: "#cbd5e1", margin: "0" }),
+            { kind: "textInput", fieldKey: "slot_start", placeholder: "9:15 AM", style: { flex: "1", margin: "0" } },
+            uiText("End", { fontSize: "0.72em", color: "#cbd5e1", margin: "0" }),
+            { kind: "textInput", fieldKey: "slot_end", placeholder: "11:00 AM", style: { flex: "1", margin: "0" } }
+        ], { alignItems: "center", gap: "5px", width: "100%", margin: "0 0 3px" }));
+        timeRows.push(uiText("Use times like 9:15 AM or 21:30. An end before the start runs past midnight." +
+            (isNewTimed && box && blockId && box.blocks[blockId] ? " Saving replaces the " + (tb ? tb.label : "block") + " block slot." : ""), {
+            fontSize: "0.64em", color: "#94a3b8", margin: "0 0 8px", lineHeight: "1.3"
+        }));
+    }
 
     await sendToHost({
         type: "app:open-modal",
         appId: APP_ID,
         modalId: "edit_slot",
-        title: getContactDisplayName(charId) + " — " + (tb ? tb.label : blockId),
+        title: getContactDisplayName(charId) + " — " + (isTimed ? "Timed Slot" : (tb ? tb.label : "Slot")),
         size: "small",
         replaceExisting: true,
-        initialDrafts: preserveDrafts ? undefined : {
+        // 1.0.26: an object in preserveDrafts refills the fields after a failed save.
+        initialDrafts: preserveDrafts && typeof preserveDrafts === "object" ? preserveDrafts : (preserveDrafts ? undefined : {
             slot_activity: existingSlot ? existingSlot.activity : "",
             slot_prob_pct: initProbPct,
-            slot_detour_activity: ""
-        },
+            slot_detour_activity: "",
+            slot_start: formatMinuteOfDay(initStart),
+            slot_end: formatMinuteOfDay(initEnd)
+        }),
         content: [
-            uiText((dayKind === "weekend" ? "Weekend" : "Weekday") + " (" + (tb ? tb.range : "") + ")", {
+            uiText(setLabel + (isTimed ? "" : (" (" + (tb ? tb.range : "") + ")")), {
                 fontSize: "0.74em", color: "#94a3b8", margin: "0 0 6px"
             }),
+            ...timeRows,
             uiText("Scheduled Location", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
             uiRow(locBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" }),
             ...buildSubZonePickRow(state.locations[_modalScheduleLocId], pickValidSubZoneId(state.locations[_modalScheduleLocId], _modalScheduleSubZoneId), "modal:slot_pick_sub", "#0ea5e9"),
@@ -11894,8 +12492,123 @@ async function openEditScheduleSlotModal(charId, dayKind, blockId, preserveDraft
             }),
             uiRow([
                 uiButton("Cancel", "noop", { closeModalId: "edit_slot", style: { flex: "1", padding: "6px", margin: "0" } }),
+                ...((timedSlot || (!isTimed && existingSlot)) ? [uiButton("🗑 Clear", "modal:slot_delete", {
+                    closeModalId: "edit_slot",
+                    style: { flex: "1", padding: "6px", margin: "0", background: "rgba(239,68,68,0.16)", border: "1px solid rgba(239,68,68,0.45)", color: "#fecaca" }
+                })] : []),
                 uiButton("✔️ Save Slot", "modal:slot_submit", {
                     closeModalId: "edit_slot",
+                    style: { flex: "2", padding: "6px", margin: "0", fontWeight: "700", background: "#14532d", border: "1px solid #22c55e", color: "#dcfce7" }
+                })
+            ], { gap: "6px", width: "100%" })
+        ]
+    }, false);
+}
+
+// 1.0.26: the rules of one override plan. Its slots are edited in the Radar.
+async function openOverrideModal(charId, overrideId, preserveDrafts) {
+    const state = await loadState();
+    const sch = state.schedules[charId];
+    const existing = sch && Array.isArray(sch.overrides)
+        ? sch.overrides.find(function (o) { return o.id === overrideId; }) || null
+        : null;
+    if (!preserveDrafts) {
+        _modalOvCharId = charId;
+        _modalOvId = existing ? existing.id : "__NEW__";
+        _modalOvRule = normalizeOverrideRule(existing ? existing.rule : { type: "weekdays" });
+        _modalOvReplaceDay = existing ? existing.replaceDay === true : false;
+        _modalOvEnabled = existing ? existing.enabled !== false : true;
+    }
+    const rule = _modalOvRule || normalizeOverrideRule(null);
+    const dateOn = !!(_clockInfo.clock && _clockInfo.clock.enableDate);
+    const typeBtn = function (type, label) {
+        return uiButton(label, "modal:ov_rule_type", { payload: { type: type }, style: pillStyle(rule.type === type, "#f59e0b") });
+    };
+    const picker = [];
+    if (rule.type === "weekdays") {
+        picker.push(uiRow(WEEKDAY_SHORT.map(function (d, i) {
+            return uiButton(d, "modal:ov_toggle", { payload: { field: "days", value: i }, style: pillStyle(rule.days.indexOf(i) !== -1, "#38bdf8") });
+        }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }));
+    } else if (rule.type === "months") {
+        picker.push(uiRow(MONTH_SHORT.map(function (m, i) {
+            return uiButton(m, "modal:ov_toggle", { payload: { field: "months", value: i + 1 }, style: pillStyle(rule.months.indexOf(i + 1) !== -1, "#38bdf8") });
+        }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }));
+    } else if (rule.type === "seasons") {
+        picker.push(uiRow(SEASON_IDS.map(function (sid) {
+            return uiButton(SEASON_LABELS[sid], "modal:ov_toggle", { payload: { field: "seasons", value: sid }, style: pillStyle(rule.seasons.indexOf(sid) !== -1, "#38bdf8") });
+        }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 3px" }));
+        picker.push(uiText("Spring is Mar–May, Summer Jun–Aug, Autumn Sep–Nov, Winter Dec–Feb.", {
+            fontSize: "0.64em", color: "#94a3b8", margin: "0 0 6px"
+        }));
+    } else {
+        rule.dates.forEach(function (k) {
+            picker.push(uiRow([
+                uiText(describeOverrideRule({ type: "dates", dates: [k] }), { fontSize: "0.72em", color: "#e2e8f0", flex: "1", margin: "0" }),
+                uiButton("✕", "modal:ov_toggle", {
+                    payload: { field: "dates", value: k },
+                    style: { width: "22px", minWidth: "22px", height: "20px", padding: "0", margin: "0", fontSize: "0.7em", background: "rgba(239,68,68,0.2)", border: "1px solid rgba(239,68,68,0.45)", color: "#fecaca" }
+                })
+            ], { alignItems: "center", gap: "4px", width: "100%", padding: "1px 0" }));
+        });
+        picker.push(uiRow([
+            uiText("Month", { fontSize: "0.7em", color: "#cbd5e1", margin: "0" }),
+            { kind: "numberInput", fieldKey: "ov_date_month", style: { width: "58px", margin: "0" } },
+            uiText("Day", { fontSize: "0.7em", color: "#cbd5e1", margin: "0" }),
+            { kind: "numberInput", fieldKey: "ov_date_day", style: { width: "58px", margin: "0" } },
+            uiButton("+ Add Date", "modal:ov_add_date", {
+                style: { padding: "4px 8px", height: "28px", margin: "0", fontSize: "0.7em", background: "rgba(245,158,11,0.2)", border: "1px solid rgba(251,191,36,0.55)", color: "#fef3c7" }
+            })
+        ], { alignItems: "center", gap: "5px", width: "100%", margin: "3px 0 6px" }));
+    }
+    if (rule.type !== "weekdays" && !dateOn) {
+        picker.push(uiText("⚠️ Dates, months and seasons need the clock date setting on. Until then, this override stays inactive.", {
+            fontSize: "0.66em", color: "#fca5a5", margin: "0 0 6px", lineHeight: "1.3"
+        }));
+    }
+    const curDate = _clockInfo.clock || { month: 1, day: 1 };
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "edit_override",
+        title: getContactDisplayName(charId) + " — " + (existing ? "Edit Override" : "New Override"),
+        size: "small",
+        replaceExisting: true,
+        initialDrafts: preserveDrafts ? undefined : {
+            ov_name: existing ? existing.name : "",
+            ov_date_month: clampNum(curDate.month, 1, 12, 1),
+            ov_date_day: clampNum(curDate.day, 1, 31, 1)
+        },
+        content: [
+            uiText("Name", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
+            { kind: "textInput", fieldKey: "ov_name", placeholder: "e.g. Summer break, Gym Tuesdays, Holidays", style: { width: "100%", margin: "0 0 8px" } },
+            uiText("Applies on", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 3px" }),
+            uiRow([typeBtn("weekdays", "Days of Week"), typeBtn("dates", "Dates"), typeBtn("months", "Months"), typeBtn("seasons", "Seasons")],
+                { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
+            ...picker,
+            uiButton(_modalOvReplaceDay ? "Unset times: free time" : "Unset times: normal schedule", "modal:ov_toggle_flag", {
+                payload: { flag: "replaceDay" },
+                style: Object.assign(pillStyle(_modalOvReplaceDay, "#a855f7"), { margin: "0 0 3px" })
+            }),
+            uiText(_modalOvReplaceDay
+                ? "The whole day follows this override. Times it leaves unset are free time."
+                : "Only the times this override sets change. Other times follow the weekday or weekend schedule.", {
+                fontSize: "0.64em", color: "#94a3b8", margin: "0 0 6px", lineHeight: "1.3"
+            }),
+            uiButton(_modalOvEnabled ? "● Active" : "○ Paused", "modal:ov_toggle_flag", {
+                payload: { flag: "enabled" },
+                style: Object.assign(pillStyle(_modalOvEnabled, "#10b981"), { margin: "0 0 6px" })
+            }),
+            uiText("When several overrides match a day, dates win, then days of the week, then months, then seasons.", {
+                fontSize: "0.64em", color: "#64748b", margin: "0 0 10px", lineHeight: "1.3"
+            }),
+            uiRow([
+                uiButton("Cancel", "noop", { closeModalId: "edit_override", style: { flex: "1", padding: "6px", margin: "0" } }),
+                ...(existing ? [uiButton("🗑 Delete", "modal:ov_delete", {
+                    closeModalId: "edit_override",
+                    style: { flex: "1", padding: "6px", margin: "0", background: "rgba(239,68,68,0.16)", border: "1px solid rgba(239,68,68,0.45)", color: "#fecaca" }
+                })] : []),
+                uiButton("✔️ Save", "modal:ov_submit", {
+                    closeModalId: "edit_override",
                     style: { flex: "2", padding: "6px", margin: "0", fontWeight: "700", background: "#14532d", border: "1px solid #22c55e", color: "#dcfce7" }
                 })
             ], { gap: "6px", width: "100%" })
@@ -13630,7 +14343,7 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "radar:schedule_day_kind") {
-        _scheduleEditorDayKind = payload.dayKind === "weekend" ? "weekend" : "weekday";
+        _scheduleEditorDayKind = payload.dayKind === "weekend" || payload.dayKind === "overrides" ? payload.dayKind : "weekday";
         await renderApp();
         return;
     }
@@ -14146,6 +14859,11 @@ async function handleUiEvent(data) {
                         }
                     }
                 }
+                // 1.0.26: the normalizers drop timed and override slots (and detours)
+                // that point at the deleted place.
+                sch.weekdayTimed = normalizeTimedSlots(sch.weekdayTimed, state.locations);
+                sch.weekendTimed = normalizeTimedSlots(sch.weekendTimed, state.locations);
+                sch.overrides = normalizeOverrides(sch.overrides, state.locations);
             }
             await saveState(state);
             await syncHostContextAndHooks(state);
@@ -14452,12 +15170,41 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "modal:open_edit_slot") {
+        const dk = String(payload.dayKind || "");
         await openEditScheduleSlotModal(
             String(payload.characterId || ""),
-            payload.dayKind === "weekend" ? "weekend" : "weekday",
-            String(payload.blockId || "morning"),
-            false
+            dk.indexOf("ov:") === 0 ? dk : (dk === "weekend" ? "weekend" : "weekday"),
+            payload.blockId === "" ? "" : String(payload.blockId || "morning"),
+            false,
+            payload.timedId ? String(payload.timedId) : ""
         );
+        return;
+    }
+
+    // 1.0.26: switch the slot editor between a block slot and custom times.
+    if (actionId === "modal:slot_toggle_timed") {
+        _modalScheduleTimedId = _modalScheduleTimedId ? "" : "__NEW__";
+        await openEditScheduleSlotModal(_modalScheduleCharId, _modalScheduleDayKind, _modalScheduleBlock, true);
+        return;
+    }
+
+    if (actionId === "modal:slot_delete") {
+        const cid = _modalScheduleCharId;
+        const box = getSlotContainer(state.schedules[cid], _modalScheduleDayKind, false);
+        if (box) {
+            if (_modalScheduleTimedId && _modalScheduleTimedId !== "__NEW__") {
+                const idx = box.timed.findIndex(function (t) { return t.id === _modalScheduleTimedId; });
+                if (idx !== -1) box.timed.splice(idx, 1);
+            } else if (_modalScheduleBlock) {
+                delete box.blocks[_modalScheduleBlock];
+            }
+            state.schedules[cid].updatedAt = Date.now();
+            if (state.presence[cid]) state.presence[cid].blockDecision = null;
+            await saveState(state);
+            await syncHostContextAndHooks(state);
+            toast("Cleared the schedule slot.", "info");
+            await renderApp();
+        }
         return;
     }
 
@@ -14511,12 +15258,17 @@ async function handleUiEvent(data) {
         const loc = state.locations[_modalScheduleLocId];
         if (cid && loc) {
             ensureScheduleRecord(state, cid);
-            const dayMap = state.schedules[cid][_modalScheduleDayKind] || {};
+            // 1.0.26: weekday, weekend or an override, as a block or a timed slot.
+            const box = getSlotContainer(state.schedules[cid], _modalScheduleDayKind, false);
+            if (!box) {
+                toast("That override no longer exists.", "error");
+                return;
+            }
             const probPct = clampNum(drafts.slot_prob_pct, 5, 100, 90);
             const cleanDetours = _modalScheduleDetours.filter(function (d) {
                 return d && d.locationId && state.locations[d.locationId];
             });
-            dayMap[_modalScheduleBlock] = {
+            const newSlot = {
                 locationId: loc.id,
                 // 1.0.23: the chosen sub-zone. Before, it was always the first one.
                 subZoneId: pickValidSubZoneId(loc, _modalScheduleSubZoneId) || undefined,
@@ -14524,7 +15276,37 @@ async function handleUiEvent(data) {
                 probability: clampNum(probPct / 100, 0.05, 1.0, 0.9),
                 detourOptions: cleanDetours.length > 0 ? cleanDetours : undefined
             };
-            state.schedules[cid][_modalScheduleDayKind] = dayMap;
+            let timeNote = "";
+            if (_modalScheduleTimedId) {
+                const startMin = parseTimeOfDay(drafts.slot_start);
+                const endMin = parseTimeOfDay(drafts.slot_end);
+                if (startMin < 0 || endMin < 0) {
+                    toast("Could not read the start or end time. Use a time like 9:15 AM or 21:30.", "error");
+                    await openEditScheduleSlotModal(cid, _modalScheduleDayKind, _modalScheduleBlock, Object.assign({}, drafts));
+                    return;
+                }
+                if (startMin === endMin) {
+                    toast("The start and end times must differ.", "error");
+                    await openEditScheduleSlotModal(cid, _modalScheduleDayKind, _modalScheduleBlock, Object.assign({}, drafts));
+                    return;
+                }
+                const isNew = _modalScheduleTimedId === "__NEW__";
+                const id = isNew ? ("t" + Date.now().toString(36) + randInt(100, 999)) : _modalScheduleTimedId;
+                const timed = Object.assign(newSlot, { id: id, startMin: startMin, endMin: endMin });
+                const idx = box.timed.findIndex(function (t) { return t.id === id; });
+                if (idx !== -1) box.timed[idx] = timed;
+                else box.timed.push(timed);
+                box.timed.sort(function (a, b) { return a.startMin - b.startMin; });
+                // A block slot switched to custom times no longer covers its block.
+                if (isNew && _modalScheduleBlock && box.blocks[_modalScheduleBlock]) delete box.blocks[_modalScheduleBlock];
+                const clash = box.timed.find(function (t) {
+                    return t.id !== id && (timedSlotCovers(t, startMin) || timedSlotCovers(timed, t.startMin));
+                });
+                timeNote = " " + formatMinuteOfDay(startMin) + "–" + formatMinuteOfDay(endMin) +
+                    (clash ? (". It overlaps " + formatMinuteOfDay(clash.startMin) + "–" + formatMinuteOfDay(clash.endMin) + ", and the earlier start wins") : "");
+            } else {
+                box.blocks[_modalScheduleBlock] = newSlot;
+            }
             state.schedules[cid].updatedAt = Date.now();
             // Clear any cached blockDecision for this character so the edited slot takes effect cleanly
             if (state.presence[cid] && state.presence[cid].blockDecision) {
@@ -14533,7 +15315,102 @@ async function handleUiEvent(data) {
             await saveState(state);
             // 1.0.25: the context lists schedules now, so refresh it.
             await syncHostContextAndHooks(state);
-            toast("Updated schedule slot (" + Math.round(probPct) + "% follow" + (cleanDetours.length > 0 ? (", " + cleanDetours.length + " detour(s)") : "") + ").", "success");
+            toast("Updated schedule slot" + timeNote + " (" + Math.round(probPct) + "% follow" + (cleanDetours.length > 0 ? (", " + cleanDetours.length + " detour(s)") : "") + ").", "success");
+            await renderApp();
+        }
+        return;
+    }
+
+    // ── 1.0.26: override plans ──
+    if (actionId === "radar:select_override") {
+        _scheduleEditorOverrideId = String(payload.overrideId || "");
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "modal:open_override") {
+        await openOverrideModal(String(payload.characterId || ""), String(payload.overrideId || "__NEW__"), false);
+        return;
+    }
+
+    if (actionId === "modal:ov_rule_type") {
+        if (_modalOvRule) _modalOvRule.type = ["weekdays", "dates", "months", "seasons"].indexOf(payload.type) !== -1 ? payload.type : "weekdays";
+        await openOverrideModal(_modalOvCharId, _modalOvId, true);
+        return;
+    }
+
+    if (actionId === "modal:ov_toggle") {
+        const field = ["days", "months", "seasons", "dates"].indexOf(payload.field) !== -1 ? payload.field : "";
+        if (_modalOvRule && field) {
+            const arr = _modalOvRule[field];
+            const val = field === "days" || field === "months" ? Number(payload.value) : String(payload.value);
+            const idx = arr.indexOf(val);
+            if (idx !== -1) arr.splice(idx, 1);
+            else arr.push(val);
+        }
+        await openOverrideModal(_modalOvCharId, _modalOvId, true);
+        return;
+    }
+
+    if (actionId === "modal:ov_add_date") {
+        const m = clampNum(drafts.ov_date_month, 1, 12, 0);
+        const d = clampNum(drafts.ov_date_day, 1, 31, 0);
+        const maxDay = new Date(2026, m, 0).getDate();
+        if (!m || !d || d > maxDay) {
+            toast("Enter a real month (1-12) and day.", "error");
+        } else if (_modalOvRule) {
+            const key = Math.round(m) + "-" + Math.round(d);
+            if (_modalOvRule.dates.indexOf(key) === -1) _modalOvRule.dates.push(key);
+        }
+        await openOverrideModal(_modalOvCharId, _modalOvId, true);
+        return;
+    }
+
+    if (actionId === "modal:ov_toggle_flag") {
+        if (payload.flag === "replaceDay") _modalOvReplaceDay = !_modalOvReplaceDay;
+        if (payload.flag === "enabled") _modalOvEnabled = !_modalOvEnabled;
+        await openOverrideModal(_modalOvCharId, _modalOvId, true);
+        return;
+    }
+
+    if (actionId === "modal:ov_submit") {
+        const cid = _modalOvCharId;
+        if (!cid || !_modalOvRule) return;
+        const sch = ensureScheduleRecord(state, cid);
+        const rule = normalizeOverrideRule(_modalOvRule);
+        const ruleSize = rule.type === "weekdays" ? rule.days.length : rule.type === "dates" ? rule.dates.length : rule.type === "months" ? rule.months.length : rule.seasons.length;
+        const name = String(drafts.ov_name || "").trim().slice(0, 40) || describeOverrideRule(rule);
+        let ov = sch.overrides.find(function (o) { return o.id === _modalOvId; });
+        if (!ov) {
+            ov = { id: "ov" + Date.now().toString(36) + randInt(100, 999), name: name, enabled: true, replaceDay: false, rule: rule, blocks: {}, timed: [] };
+            sch.overrides.push(ov);
+        }
+        ov.name = name;
+        ov.rule = rule;
+        ov.replaceDay = _modalOvReplaceDay;
+        ov.enabled = _modalOvEnabled;
+        sch.updatedAt = Date.now();
+        if (state.presence[cid]) state.presence[cid].blockDecision = null;
+        _scheduleEditorDayKind = "overrides";
+        _scheduleEditorOverrideId = ov.id;
+        await saveState(state);
+        await syncHostContextAndHooks(state);
+        toast(ruleSize === 0
+            ? "Saved \"" + name + "\", but it has no days picked, so it never applies."
+            : "Saved \"" + name + "\". Set its slots in the Radar.", ruleSize === 0 ? "info" : "success");
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "modal:ov_delete") {
+        const sch = state.schedules[_modalOvCharId];
+        if (sch && Array.isArray(sch.overrides)) {
+            sch.overrides = sch.overrides.filter(function (o) { return o.id !== _modalOvId; });
+            sch.updatedAt = Date.now();
+            if (state.presence[_modalOvCharId]) state.presence[_modalOvCharId].blockDecision = null;
+            await saveState(state);
+            await syncHostContextAndHooks(state);
+            toast("Deleted the override.", "info");
             await renderApp();
         }
         return;

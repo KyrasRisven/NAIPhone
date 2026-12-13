@@ -101,6 +101,17 @@ Fixes from a review of the whole script.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
 
+### Mapr 1.0.26
+Timed slots and override plans:
+- Schedule shape: `weekdayTimed` / `weekendTimed` lists of timed slots (`id`, `startMin`, `endMin` in minutes of the day, plus the normal slot fields), and `overrides`: `{ id, name, enabled, replaceDay, rule: { type: weekdays|dates|months|seasons, days, dates ("M-D"), months, seasons }, blocks, timed }`. The normalizer adds empty lists to old records, so no migration step is needed. AI schedule generation keeps both. "Clear slots" clears timed slots but keeps overrides.
+- One resolver, `resolveScheduleAt(state, cid, clock, minuteOfDay, dayOffset)`. Order: override timed slot, override block slot, then free time when the override has `replaceDay`, then the day's timed slot, then the block slot (with the old weekday/weekend fallback). `findActiveOverride` picks by rule type: dates, then weekdays, then months, then seasons. Dates, months and seasons match only with the clock date on. Seasons are northern (Mar–May spring). With the date off, the weekday comes from the timestamp, as in `isWeekendFromClock`.
+- `getCurrentScheduledSlot` and `getScheduledSlotForBlock` call the resolver. `getCurrentBlockPlan`, `getUpcomingBlockPlans`, `describeSchedulePlans` and `buildUpcomingScheduleForInvite` use `getScheduleSegments` (runs of the same slot, also across midnight), so pins, commitments, invites and the context see exact times. Plans carry `startMin` / `endMin`.
+- Detour rolls key on the slot (`slot._key`) instead of the block, so a timed slot rolls once.
+- Clock tick: schedules are checked when any slot boundary passes (`scheduleBoundaryCrossed`), not only every 30 minutes.
+- Radar: an Overrides tab, a timed-slot list under each slot set, and a note when an override runs today. The slot editor takes `ov:<id>` slot sets, has a custom-times toggle (a block slot switched to custom times is removed from its block), a Clear button, and warns about overlapping timed slots. New override editor (`modal:open_override`, `modal:ov_*`).
+- Map Data: timed lines (`09:15-11:00: place | activity`) in `[WEEKDAY]` / `[WEEKEND]` and override sections, and `[SCHEDULE_OVERRIDE: name]` under `[CHARACTER]` with `days`, `dates`, `months`, `seasons`, `whole_day`, `active`. Import replaces the timed lists and overrides of the same name. Export writes both.
+- Location delete and sub-zone fixes also cover timed and override slots (`forEachScheduleSlot`).
+
 ### Mapr 1.0.25
 Schedules and pins:
 - Commitments: a slot at the character's `workLocationId` / `schoolLocationId`, or with a work or school word in its activity (`COMMITMENT_WORD_RE`), is a commitment (`isCommitmentSlot`). Other slots are casual.

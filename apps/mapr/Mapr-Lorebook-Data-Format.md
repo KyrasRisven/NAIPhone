@@ -141,8 +141,44 @@ Each line inside `[WEEKDAY]` or `[WEEKEND]` uses pipe-delimited fields:
   * Mapr filters detour options for open hours, weather safety, and age rules, then picks among valid options weighted by social gravity (friends already present) and proximity.
   * If omitted (or if none of the listed detour options are open), Mapr automatically chooses a realistic context-aware detour (stopping at a nearby open cafe/shop instead of going straight home, lingering longer at their current spot, or heading home early).
 
+#### Timed Slots (v1.0.26+)
+A line that starts with a time range sets a slot with exact start and end times. It uses the same fields as a block line:
+
+```text
+09:15-11:00: corner_cafe / counter | Working the morning rush
+9:30pm-1am: night_club | Dancing | 0.8
+```
+
+* Times can be 24-hour (`21:30`) or 12-hour (`9:30 pm`). An end before the start runs past midnight.
+* Where a timed slot overlaps a block, the timed slot wins. If two timed slots overlap, the one that starts earlier in the day wins.
+
+#### `[SCHEDULE_OVERRIDE: <name>]` (v1.0.26+)
+Place under a `[CHARACTER]` section. An override replaces the weekday or weekend schedule on the days it matches. Use one rule key:
+
+* `days:` — days of the week, e.g. `Tue, Thu`.
+* `dates:` — month-day pairs, e.g. `12-24, 12-25`. Needs the clock date setting on.
+* `months:` — e.g. `Jun, Jul, Aug` or `6, 7, 8`. Needs the clock date setting on.
+* `seasons:` — `spring` (Mar–May), `summer` (Jun–Aug), `autumn` or `fall` (Sep–Nov), `winter` (Dec–Feb). Needs the clock date setting on.
+
+Other keys:
+
+* `whole_day: yes` — times the override leaves unset are free time. Without it, those times follow the normal schedule.
+* `active: no` — keep the override but do not use it.
+* Block lines and timed lines, as in `[WEEKDAY]`.
+
+When several overrides match a day, dates win, then days of the week, then months, then seasons. On import, an override replaces an existing override with the same name.
+
+```text
+[SCHEDULE_OVERRIDE: Summer Break]
+seasons: summer
+whole_day: yes
+morning: home | Sleeping in
+10:00-16:00: beach | Swimming with friends
+evening: home | Having dinner
+```
+
 #### How Runtime Evaluation Works (v1.0.14+)
-* **30-Minute Clock Interval:** `processClockTick` evaluates schedules, probabilities, and detours **once every 30 in-game minutes** (in-flight travel ETAs still update on every tick).
+* **30-Minute Clock Interval:** `processClockTick` evaluates schedules, probabilities, and detours **once every 30 in-game minutes**, and (v1.0.26+) as soon as any slot starts or ends (in-flight travel ETAs still update on every tick).
 * **Tier A — Whole-Day Overrides:** Rolled once per in-game calendar day on weekdays (configurable via **Weekday Sick-Day Chance** in **⚙️ Opts**, default `3%`). Characters who roll a **Sick Day (`🤒 Sick`)** stay home resting across daytime commitment blocks and skip ambient wandering; full-time adult workers also have a small chance of a **Personal Day Off (`🌴 Off`)**.
 * **Tier B — Per-Block Detours:** Rolled once per `(day, timeBlock)` against `probability` and locked for that block so characters never flip-flop mid-block. Active detours show a `🔀 Detour` badge on Radar cards and can also be edited per slot in **Radar › Daily Schedule › Edit**.
 
