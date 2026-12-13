@@ -4,6 +4,14 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.5
 
+### Lorebook data (`<<<NAIPHONE_DATA>>>`)
+- Profile pictures: `npdPicOut` / `npdPicIn` turn a base64 data URL into a `mime byte-count` line plus Z85 lines and back (about 6% shorter than base64, byte-exact, no `atob`). They go to a second entry, `NAIPhone Data (pictures)`, which `npdReadLorebook` reads last. The player profile is written as `lorebook_id: __PROTAGONIST__` and loaded onto `ensurePlayerProfileContact`. `npdParse` now collects value lines in an array, since QuickJS copies the whole string on each `+=`.
+- `<<<NAIPHONE_DATA>>>` lorebook blocks (new sub-section "Lorebook data" after `saveLustronData`): `buildNaiphoneLoreData` / `exportNaiphoneLoreData` write the `NAIPhone Data` entry (disabled, no keys, `## APP IGNORE`), and `importNaiphoneLoreData` merges `[CONTACT]`, `[BLOOMR]` and `[LUSTRON]` records by `lorebook_id`, then by name. Field lists are the `NPD_CONTACT` / `NPD_BLOOMR` / `NPD_LUSTRON` specs. Format: [docs/naiphone-lorebook-data.md](docs/naiphone-lorebook-data.md).
+- Writes need the `lorebookEdit` permission. `npdLorebookEdit` asks for it before Save, and before Load makes an entry for a contact that has none.
+- Export uses `api.v1.lorebook.updateEntry` when it exists, else `removeEntry` + `createEntry` with the same id.
+- New app cache keys `npd_hash` (FNV-1a hash of all block bodies, set on save and load) and `npd_auto` (default on). `renderPhoneHome` runs the auto-load once per session when the hash changed.
+
+
 ### Host hooks and API
 - New hooks for outfit, location, clock and gallery management from external apps (Hook API 1.5). See [docs/external-apps.md](docs/external-apps.md).
 - Story outfit layer: Core keeps its own `narrative_sync` outfit layer. By default it sits at priority 40, below the wardrobe app's 60, and story changes are sent to the wardrobe app as removals. The layer only shows for characters the wardrobe app has no outfit for. "Story changes can override the wardrobe app" moves it to priority 75. Manual changes in the wardrobe app (`reason: "user_action"`) drop the layer. A free regex check runs first, and one small low-temperature generation runs only when new text mentions clothes. A SCENE `wearing:` line in RP is used directly, with no generation. Undo/rewind never re-reads old story text.
