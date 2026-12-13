@@ -9728,6 +9728,8 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
     } else {
         const allowIntimate = adultVenuesAllowed() && loc.adultOnly;
         const charBlocks = [];
+        // 1.0.31: set when a character's outfit leaves them undressed.
+        let anyUndressed = false;
         let girls = 0;
         let boys = 0;
         let others = 0;
@@ -9760,6 +9762,7 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
             const act = pr && pr.activityText ? pr.activityText : "relaxed candid pose";
             const bits = ["⟨" + cname + "⟩"];
             if (outfitTags) bits.push(outfitTags);
+            if (/\b(?:nude|naked|topless|bottomless)\b/i.test(outfitTags)) anyUndressed = true;
             bits.push(act);
             charBlocks.push("⟬" + bits.join(", ") + "⟭");
         }
@@ -9785,6 +9788,10 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
             WEATHER_TAGS: weatherTags,
             POSE_TAGS: poseTags
         }).replace(/\n{2,}/g, "\n").trim();
+        // 1.0.31: the template says "rating:safe", which made the image model
+        // dress a nude character. Core gives nude tags only where intimate
+        // outfits are allowed (an adult venue with adult content on).
+        if (anyUndressed) prompt = prompt.replace(/rating:safe/i, "rating:questionable");
     }
 
     const newId = "mapr_scene_" + loc.id + "_" + Date.now();

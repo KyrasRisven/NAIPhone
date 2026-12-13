@@ -104,6 +104,11 @@ interface CharacterWardrobeState {
     // closet or the base outfit loads. Before, "Bob puts on a cap" made Bob
     // nude in a cap.
     storyOnly?: boolean;
+    // 1.1.7: the player put on an override outfit with no pieces (such as
+    // "Sleeps Nude"). With nothing worn, the snapshot is then "nude", not
+    // "default". Before, "default" told other apps that Dressr had no outfit,
+    // so a Mapr scene photo drew the lore clothes on a nude character.
+    wornEmpty?: boolean;
 }
 
 interface DressrSettings {
@@ -925,6 +930,8 @@ function normalizeState(raw: any): DressrState {
                 stickyAcrossApps: ww.stickyAcrossApps !== false,
                 intimateTopAppliesWhenUnknown: ww.intimateTopAppliesWhenUnknown === true,
                 ...(ww.storyOnly === true ? { storyOnly: true } : {}),
+                // 1.1.7: keep the "wears an empty outfit" flag across loads.
+                ...(ww.wornEmpty === true ? { wornEmpty: true } : {}),
                 recentOutfitIds: Array.isArray(ww.recentOutfitIds) ? Array.from(new Set(ww.recentOutfitIds.map((x: any) => String(x || "").trim()).filter(Boolean))) : [],
                 lastTryOnPhotoId: typeof ww.lastTryOnPhotoId === "string" && ww.lastTryOnPhotoId ? ww.lastTryOnPhotoId : null,
                 lastTryOnPrompt: typeof ww.lastTryOnPrompt === "string" && ww.lastTryOnPrompt ? ww.lastTryOnPrompt : null,
@@ -2092,6 +2099,26 @@ function assembleOutfitSnapshot(
     // Filter out intimate items if intimate tier is disallowed for this query
     const realWearable = wearable.filter(it => allowInt || !isIntimateItem(it));
 
+    // 1.1.7: an empty outfit worn on purpose means nude (adult content only).
+    if (w && w.wornEmpty && realWearable.length === 0 && allowInt) {
+        return {
+            providerId: DRESSR_PROVIDER_ID,
+            characterId,
+            mode: "override",
+            v5Tags: "nude",
+            equippedOnlyV5Tags: "",
+            emptySlotTags: ["nude"],
+            emptySlotLabels: { full_body: "nude", top: "nude", bottom: "nude" },
+            emptySlotProseNotes: ["nude"],
+            hiddenIntimateSlots: [],
+            suppressTags: [inferDefaultSuppressTags("full_body"), inferDefaultSuppressTags("top"), inferDefaultSuppressTags("bottom")].filter(Boolean).join(", "),
+            proseSummary: "nude",
+            tier: "intimate",
+            activeItemIds: [],
+            stickyAcrossApps: w.stickyAcrossApps,
+            updatedAt: w.updatedAt || nowMs()
+        };
+    }
     if (!w || realWearable.length === 0) {
         return {
             providerId: DRESSR_PROVIDER_ID,
@@ -3186,6 +3213,7 @@ async function pushWardrobeForCharacter(state: DressrState, characterId: string)
 
 function resetWardrobeToDefault(state: DressrState, characterId: string): void {
     const w = ensureWardrobe(state, characterId);
+    delete w.wornEmpty;
     const keepProp = w.equippedBySlot.room_prop;
     w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
 
@@ -5032,6 +5060,8 @@ async function loadSavedOutfitForCharacter(
     if (equippedCount === 0 && !emptyOverride) {
         return { ok: false, error: "This saved outfit has no wearable pieces." };
     }
+    if (equippedCount === 0 && emptyOverride) w.wornEmpty = true;
+    else delete w.wornEmpty;
 
     if (!Array.isArray(w.recentOutfitIds)) w.recentOutfitIds = [];
     if (!w.recentOutfitIds.includes(outfit.id)) {
