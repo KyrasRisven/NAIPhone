@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.3
+version: 1.1.4
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.1.3)
+// NAIPhone External App: Dressr (v1.1.4)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -76,6 +76,8 @@ interface DressrItem {
     isBaseItem?: boolean;
     /** 1.0.21: worn for now from a story change, not kept; dropped once it comes off */
     temporary?: boolean;
+    /** 1.1.4: built on the fly as locked default underwear while adult content is off; never stored */
+    lockedDefault?: boolean;
     createdAt: number;
     /** 1.1.0: always "owned" now that wishlists and gifts are gone */
     status: "owned";
@@ -291,6 +293,7 @@ function getClosetVisibleSlots(state: DressrState, bySlot?: Partial<Record<Dress
         out.push("room_prop");
         return out;
     }
+    // 1.1.4: the underwear rows show the locked plain underwear.
     return [
         "full_body",
         "overwear",
@@ -299,7 +302,8 @@ function getClosetVisibleSlots(state: DressrState, bySlot?: Partial<Record<Dress
         "socks",
         "footwear",
         "accessory",
-        "lingerie",
+        "intimate_top",
+        "intimate_bottom",
         "room_prop"
     ];
 }
@@ -734,11 +738,72 @@ function inferDefaultSuppressTags(slot: DressrSlot): string {
     }
 }
 
-function isIntimateAllowed(state: DressrState): boolean {
-    return _allowAdult && state.settings.allowIntimateTier;
+// 1.1.4: intimate items follow NAIPhone's Adult Content setting alone. The old
+// allowIntimateTier switch is no longer read.
+function isIntimateAllowed(_state?: DressrState): boolean {
+    return _allowAdult === true;
+}
+
+// 1.1.4: an intimate piece by tier or by slot.
+function isIntimateItem(it: DressrItem): boolean {
+    return it.tier === "intimate" || isIntimateSlot(it.slot);
+}
+
+// 1.1.4: while intimate items are off, every dressed character wears plain
+// underwear that cannot be removed, so no outfit can leave them nude. The
+// pieces are built here each time and never stored. Female: bra and panties.
+// Male: boxer briefs. Unknown: plain underwear, plus a bra when the closet's
+// "Braless" switch says a top applies.
+function getLockedUnderwear(state: DressrState, characterId: string, allowInt: boolean): Partial<Record<DressrSlot, DressrItem>> {
+    if (allowInt) return {};
+    const w = state.wardrobes[characterId];
+    const gender = getCharacterGender(characterId);
+    const mk = (slot: DressrSlot, name: string, v5Tags: string): DressrItem => ({
+        id: `locked_${slot}`,
+        characterId,
+        name,
+        description: "Plain underwear, locked while Adult Content is off in NAIPhone.",
+        slot,
+        tier: "everyday",
+        v5Tags,
+        suppressTags: "",
+        proseSummary: name.toLowerCase(),
+        isCustom: false,
+        lockedDefault: true,
+        createdAt: 0,
+        status: "owned"
+    });
+    const out: Partial<Record<DressrSlot, DressrItem>> = {};
+    if (doesEmptyIntimateTopApply(w, gender)) out.intimate_top = mk("intimate_top", "Plain white bra", "white bra");
+    out.intimate_bottom = gender === "female"
+        ? mk("intimate_bottom", "Plain white panties", "white panties")
+        : gender === "male"
+            ? mk("intimate_bottom", "Plain boxer briefs", "grey boxer briefs")
+            : mk("intimate_bottom", "Plain underwear", "plain underwear");
+    return out;
+}
+
+// 1.1.4: when the Adult Content setting changes, resend outfits and the
+// story text, so hidden pieces leave (or come back) at once.
+let _adultFlagSeen = false;
+function onAdultFlagMaybeChanged(before: boolean): void {
+    const first = !_adultFlagSeen;
+    _adultFlagSeen = true;
+    if (first || before === _allowAdult) return;
+    loadState().then(async st => {
+        await pushAllActiveOutfitSnapshots(st);
+        await syncDressrStoryContext(st);
+        if (_isOpen) await renderCurrentScreen(false);
+    }).catch(() => { });
 }
 
 function syncAdultFlagFromPayload(obj: any): void {
+    const before = _allowAdult;
+    syncAdultFlagFromPayloadInner(obj);
+    onAdultFlagMaybeChanged(before);
+}
+
+function syncAdultFlagFromPayloadInner(obj: any): void {
     if (!obj || typeof obj !== "object") return;
     if (typeof obj.adultContentEnabled === "boolean") {
         _allowAdult = obj.adultContentEnabled;
@@ -1185,6 +1250,7 @@ async function refreshHostData(): Promise<void> {
     if (!_selectedCharacterId || !_contacts.some(c => c.lorebookId === _selectedCharacterId)) {
         _selectedCharacterId = _contacts[0]?.lorebookId || "";
     }
+    await ensureLoreGenders();
 
     try {
         const hostInfo = await callHostRpc("getHostInfo", {}, 8000);
@@ -1206,10 +1272,48 @@ function getContactName(characterId: string): string {
     return c ? c.displayName : characterId || "Character";
 }
 
+// 1.1.4: gender read from each character's lorebook entry, for contacts with
+// no gender set. A "Gender:" line wins; else the pronoun count decides.
+const _loreGenderById: Record<string, "female" | "male"> = {};
+let _loreGenderLoaded = false;
+
+function noteLoreGenders(entries: any[]): void {
+    const he = /\b(he|him|his|himself|boy|man|male)\b/gi;
+    const she = /\b(she|her|hers|herself|girl|woman|female)\b/gi;
+    for (const e of entries || []) {
+        const id = String(e?.id || "");
+        const text = String(e?.text || "");
+        if (!id || !text) continue;
+        const line = /\b(?:gender|sex)\s*:\s*([a-z]+)/i.exec(text);
+        const word = line ? line[1].toLowerCase() : "";
+        let g: "female" | "male" | "" = "";
+        if (word === "female" || word === "f" || word === "woman" || word === "girl") g = "female";
+        else if (word === "male" || word === "m" || word === "man" || word === "boy") g = "male";
+        else {
+            const m = (text.match(he) || []).length;
+            const f = (text.match(she) || []).length;
+            if (f > 0 && f - m >= 2) g = "female";
+            else if (m > 0 && m - f >= 2) g = "male";
+        }
+        if (g) _loreGenderById[id] = g;
+        else delete _loreGenderById[id];
+    }
+    _loreGenderLoaded = true;
+}
+
+// 1.1.4: load the lorebook genders once, when some contact has no gender.
+async function ensureLoreGenders(): Promise<void> {
+    if (_loreGenderLoaded || !_contacts.some(c => !c.gender)) return;
+    try {
+        const res = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 15000);
+        if (Array.isArray(res?.entries)) noteLoreGenders(res.entries);
+    } catch { }
+}
+
 function getCharacterGender(characterId: string): "female" | "male" | "unknown" {
     const c = getContactById(characterId);
     const raw = String(c?.gender || "").trim().toLowerCase();
-    if (!raw) return "unknown";
+    if (!raw) return _loreGenderById[characterId] || "unknown";
     if (raw === "female" || raw === "f" || raw === "woman" || raw === "girl") return "female";
     if (raw === "male" || raw === "m" || raw === "man" || raw === "boy") return "male";
     return "unknown";
@@ -1493,12 +1597,12 @@ function assembleOutfitSnapshot(
 } {
     const w = state.wardrobes[characterId];
     const allowInt = opts?.allowIntimate !== undefined ? opts.allowIntimate : isIntimateAllowed(state);
-    const { wearable, bySlot } = getEquippedItemsForCharacter(state, characterId);
+    const { wearable, bySlot: rawBySlot } = getEquippedItemsForCharacter(state, characterId);
 
     // Filter out intimate items if intimate tier is disallowed for this query
-    const filteredWearable = wearable.filter(it => allowInt || (it.tier !== "intimate" && !isIntimateSlot(it.slot)));
+    const realWearable = wearable.filter(it => allowInt || !isIntimateItem(it));
 
-    if (!w || filteredWearable.length === 0) {
+    if (!w || realWearable.length === 0) {
         return {
             providerId: DRESSR_PROVIDER_ID,
             characterId,
@@ -1517,6 +1621,14 @@ function assembleOutfitSnapshot(
             updatedAt: nowMs()
         };
     }
+
+    // 1.1.4: with intimate items off, locked plain underwear fills the two
+    // underwear slots (and replaces any hidden intimate piece in them).
+    const locked = getLockedUnderwear(state, characterId, allowInt);
+    const lockedItems = Object.values(locked) as DressrItem[];
+    const bySlot: Partial<Record<DressrSlot, DressrItem>> = { ...rawBySlot, ...locked };
+    if (!allowInt && bySlot.lingerie && isIntimateItem(bySlot.lingerie)) delete bySlot.lingerie;
+    const filteredWearable = realWearable.concat(lockedItems);
 
     const hasBaseItems = Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0;
     const gender = getCharacterGender(characterId);
@@ -1552,13 +1664,16 @@ function assembleOutfitSnapshot(
 
     // Determine effective tier (highest specificity among VISIBLE items / exposed undressed states)
     let tier: DressrTier = "everyday";
-    if (visibleWearable.some(i => i.tier === "intimate" || isIntimateSlot(i.slot)) || emptyState.hasUndressedState) {
+    if (visibleWearable.some(i => !i.lockedDefault && isIntimateItem(i)) || emptyState.hasUndressedState) {
         tier = "intimate";
     } else if (visibleWearable.some(i => i.tier === "cosplay")) {
         tier = "cosplay";
     } else if (visibleWearable.some(i => i.tier === "dressy")) {
         tier = "dressy";
     }
+
+    // 1.1.4: with intimate items off, an underwear-only look is not "intimate".
+    if (!allowInt && tier === "intimate") tier = "everyday";
 
     // Use override mode whenever Dressr has active wearable items so empty-slot state tags
     // are never contradicted by lore defaults.
@@ -1587,8 +1702,11 @@ function assembleOutfitSnapshot(
     const orderedWearable = [...filteredWearable].sort((a, b) => (slotRenderOrder[a.slot] || 99) - (slotRenderOrder[b.slot] || 99));
 
     for (const item of orderedWearable) {
-        activeIds.push(item.id);
-        activeIdSet.add(item.id);
+        // 1.1.4: locked underwear is not a stored item, so Core never gets its id.
+        if (!item.lockedDefault) {
+            activeIds.push(item.id);
+            activeIdSet.add(item.id);
+        }
         if (!isItemTagVisible(item)) {
             // Item remains equipped in wardrobe, but its V5 tags are omitted while covered by opaque outer clothing
             continue;
@@ -2174,7 +2292,7 @@ async function handleHookAddItemCommand(fromScriptId: string, data: any): Promis
 
     const slot: DressrSlot = (src.slot && tryResolveSlotKeyword(src.slot)) || tryResolveSlotKeyword(name) || tryResolveSlotKeyword(src.v5Tags) || "accessory";
     const tier = sanitizeTier(src.tier, slot);
-    if (tier === "intimate" && !isIntimateAllowed(state)) { await ack(false, [], "Intimate items are switched off"); return; }
+    // 1.1.4: intimate pieces are kept even while Adult Content is off. They stay hidden until it is on.
     const isNewWardrobe = !state.wardrobes[cid];
     const w = ensureWardrobe(state, cid);
     if (isNewWardrobe) w.storyOnly = true;
@@ -2304,7 +2422,6 @@ async function handleHookWearOutfitCommand(fromScriptId: string, data: any): Pro
                 || (mode === "patch" ? "overwear" : "full_body");
             if (slot === "room_prop") continue;
             const tier = sanitizeTier(pc.tier, slot);
-            if (tier === "intimate" && !isIntimateAllowed(state)) continue;
             const plc = name.toLowerCase();
             let item = w.ownedItemIds.map(id => state.itemsById[id]).find(it => !!it && it.name.toLowerCase() === plc && it.slot === slot) || null;
             if (!item) {
@@ -2557,7 +2674,7 @@ async function pushWardrobeForCharacter(state: DressrState, characterId: string)
     if (!w) return;
     const allowInt = isIntimateAllowed(state);
     const worn = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
-    const owned = w.ownedItemIds.map(id => state.itemsById[id]).filter((it): it is DressrItem => !!it && it.slot !== "room_prop" && (allowInt || it.tier !== "intimate"));
+    const owned = w.ownedItemIds.map(id => state.itemsById[id]).filter((it): it is DressrItem => !!it && it.slot !== "room_prop" && (allowInt || !isIntimateItem(it)));
     const loc = await fetchCharacterLocationStatus(characterId);
     const away = loc.known && !loc.isHome;
     await sendToHost({
@@ -3166,7 +3283,8 @@ function applyParsedDressrCharacterToState(
             if (!bi.name && !bi.v5Tags) continue;
             const slot = sanitizeSlot(bi.slot);
             if (slot === "room_prop") continue;
-            if (!allowInt && isIntimateSlot(slot)) continue;
+            // 1.1.4: intimate pieces always import. They stay hidden while
+            // Adult Content is off in NAIPhone.
 
             const name = (bi.name || bi.v5Tags.split(",")[0] || SLOT_META[slot].label).trim();
             const v5Tags = cleanTagList(bi.v5Tags || name).join(", ");
@@ -3235,7 +3353,6 @@ function applyParsedDressrCharacterToState(
         for (const ofDef of parsedChar.outfits) {
             if (!ofDef.name || ofDef.items.length === 0) continue;
             const cat = sanitizeOutfitCategory(ofDef.category);
-            if (!allowInt && OUTFIT_CATEGORY_META[cat].adultOnly) continue;
 
             const nameLower = ofDef.name.trim().toLowerCase();
             const srcKey = String(ofDef.sourceKey || "").trim();
@@ -3258,7 +3375,6 @@ function applyParsedDressrCharacterToState(
                 if (!piece.name && !piece.v5Tags) continue;
                 const slot = sanitizeSlot(piece.slot);
                 if (slot === "room_prop") continue;
-                if (!allowInt && isIntimateSlot(slot)) continue;
 
                 const name = (piece.name || piece.v5Tags.split(",")[0] || SLOT_META[slot].label).trim();
                 const v5Tags = cleanTagList(piece.v5Tags || name).join(", ");
@@ -3393,6 +3509,7 @@ async function syncDressrDataFromLorebook(
         try {
             const rawRes = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 20000);
             entries = Array.isArray(rawRes?.entries) ? rawRes.entries : [];
+            noteLoreGenders(entries!);
         } catch (e) {
             api.v1.error(`[Dressr] syncDressrDataFromLorebook getLorebookEntries failed: ${formatErr(e)}`);
             if (!o.quiet) _statusToast = "❌ Could not read Lorebook entries.";
@@ -4737,7 +4854,14 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
         const snap = assembleOutfitSnapshot(state, cid);
         const extOv = _externalOverrideByChar[cid];
         const suppressedByExternalOverride = !!(extOv && extOv.mode === "override");
-        const closetWearable = wearable.filter(it => !it.isBaseItem);
+        // 1.1.4: hidden intimate pieces never reach the story text. Locked
+        // underwear shows only when it is what the outfit shows.
+        const closetWearable = wearable.filter(it => !it.isBaseItem && (isIntimateAllowed(state) || !isIntimateItem(it)));
+        if (!isIntimateAllowed(state) && closetWearable.length > 0) {
+            const lockedShown = Object.values(getLockedUnderwear(state, cid, false))
+                .filter(it => !snap.hiddenIntimateSlots.includes(it!.slot)) as DressrItem[];
+            closetWearable.push(...lockedShown);
+        }
         const stateNoteStr = snap.emptySlotProseNotes.length > 0 ? ` (${snap.emptySlotProseNotes.join(", ")})` : "";
         if (!suppressedByExternalOverride) {
             if (closetWearable.length > 0) {
@@ -4754,7 +4878,7 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
         // 1.0.21: the rest of the closet, and whether they can get to it from where they are.
         const wornIds = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
         const spare = w.ownedItemIds.map(id => state.itemsById[id])
-            .filter((it): it is DressrItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state) || it.tier !== "intimate"))
+            .filter((it): it is DressrItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state) || !isIntimateItem(it)))
             .map(it => it.name);
         if (spare.length > 0) {
             const loc = _characterLocationCache[cid];
@@ -5685,7 +5809,16 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     const charName = getContactName(_selectedCharacterId);
     const w = ensureWardrobe(state, _selectedCharacterId);
     const snap = assembleOutfitSnapshot(state, _selectedCharacterId);
-    const { bySlot } = getEquippedItemsForCharacter(state, _selectedCharacterId);
+    const { bySlot: rawBySlot } = getEquippedItemsForCharacter(state, _selectedCharacterId);
+    // 1.1.4: while Adult Content is off, the underwear rows show the locked
+    // plain underwear instead of any hidden intimate piece.
+    const bySlot: Partial<Record<DressrSlot, DressrItem>> = { ...rawBySlot };
+    if (!isIntimateAllowed(state)) {
+        delete bySlot.intimate_top;
+        delete bySlot.intimate_bottom;
+        delete bySlot.lingerie;
+        Object.assign(bySlot, getLockedUnderwear(state, _selectedCharacterId, false));
+    }
     const validation = _slotValidationCache[_selectedCharacterId] || null;
     const hasBaseItems = Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0;
     const hasEquippedWearable = snap.activeItemIds.length > 0;
@@ -5974,7 +6107,8 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         const sm = SLOT_META[slot];
         const emptyTag = (!equipped && hasEquippedWearable) ? (snap.emptySlotLabels[slot] || "") : "";
         const isHiddenIntimate = !!(equipped && snap.hiddenIntimateSlots.includes(slot));
-        const showUnknownIntimateTopToggle = !equipped && slot === "intimate_top" && isIntimateAllowed(state) && charGender === "unknown";
+        const isLocked = !!(equipped && equipped.lockedDefault);
+        const showUnknownIntimateTopToggle = (!equipped || isLocked) && slot === "intimate_top" && charGender === "unknown";
         const unknownToggleOn = w.intimateTopAppliesWhenUnknown === true;
 
         return {
@@ -5991,19 +6125,22 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
             content: [
                 {
                     kind: "text",
-                    text: `${sm.emoji} ${sm.label}: ${equipped ? `${equipped.name}${equipped.isBaseItem ? " [Base]" : ""}${equipped.temporary ? " [Borrowed]" : ""}${isHiddenIntimate ? " [Hidden]" : ""}` : (emptyTag ? `— (${emptyTag})` : "—")}`,
+                    text: `${sm.emoji} ${sm.label}: ${equipped ? `${isLocked ? "🔒 " : ""}${equipped.name}${equipped.isBaseItem ? " [Base]" : ""}${equipped.temporary ? " [Borrowed]" : ""}${isLocked ? " [Locked: Adult Content off]" : (isHiddenIntimate ? " [Hidden]" : "")}` : (emptyTag ? `— (${emptyTag})` : "—")}`,
                     style: { fontSize: "11px", color: equipped ? (isHiddenIntimate ? "rgba(226,232,240,0.72)" : "#ffffff") : (emptyTag ? "rgba(251,191,36,0.72)" : "rgba(255,255,255,0.45)"), flex: "1", fontWeight: equipped ? "600" : "400" }
                 },
                 ...(showUnknownIntimateTopToggle ? [{
                     kind: "button",
-                    text: unknownToggleOn ? "Braless: ON" : "Braless: OFF",
+                    // 1.1.4: with Adult Content off, the switch decides the locked bra.
+                    text: isIntimateAllowed(state)
+                        ? (unknownToggleOn ? "Braless: ON" : "Braless: OFF")
+                        : (unknownToggleOn ? "Bra: ON" : "Bra: OFF"),
                     actionId: "toggle_unknown_intimate_top",
                     payload: { characterId: _selectedCharacterId },
                     style: unknownToggleOn
                         ? { ...UI_STYLES.pillBtn(true), padding: "3px 7px", fontSize: "10px" }
                         : { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px", opacity: "0.75" }
                 }] : []),
-                ...(!equipped && sm.wearable && slot !== "lingerie" ? [{
+                ...(!equipped && sm.wearable && slot !== "lingerie" && (isIntimateAllowed(state) || !isIntimateSlot(slot)) ? [{
                     kind: "button",
                     text: "✨ Gen",
                     actionId: "force_generate_slot",
@@ -6019,7 +6156,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                     payload: { characterId: _selectedCharacterId, itemId: equipped.id },
                     style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
                 }] : []),
-                ...(equipped ? [{
+                ...(equipped && !isLocked ? [{
                     kind: "button",
                     text: "Unequip",
                     actionId: "unequip_slot",
@@ -6032,9 +6169,10 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     nodes.push({ kind: "column", style: { gap: "4px", width: "100%" }, content: slotRows });
 
     // Owned Inventory
+    // 1.1.4: intimate pieces stay hidden while Adult Content is off.
     const ownedItems = w.ownedItemIds
         .map(id => state.itemsById[id])
-        .filter((it): it is DressrItem => !!it);
+        .filter((it): it is DressrItem => !!it && (isIntimateAllowed(state) || !isIntimateItem(it)));
 
     // 1.1.0: the Add Clothing button moved here from the old wishlist screen.
     nodes.push({
@@ -6657,13 +6795,11 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                     changeActionId: "toggle_setting",
                     payload: { key: "autoMatchLocationOutfits" }
                 },
+                // 1.1.4: follows NAIPhone's Adult Content setting; no switch here.
                 {
-                    kind: "checkboxInput",
-                    fieldKey: "opt_allowIntimateTier",
-                    label: "Enable Intimate / Lingerie tier (requires NAIPhone Adult Mode)",
-                    initialValue: s.allowIntimateTier,
-                    changeActionId: "toggle_setting",
-                    payload: { key: "allowIntimateTier" }
+                    kind: "text",
+                    text: `Intimate / lingerie items: ${isIntimateAllowed(state) ? "On" : "Off (hidden; characters wear locked plain underwear)"}. Follows Adult Content in NAIPhone Settings.`,
+                    style: { fontSize: "11px", color: isIntimateAllowed(state) ? "#86efac" : "rgba(255,255,255,0.6)", margin: "2px 0 4px" }
                 },
                 {
                     kind: "checkboxInput",
@@ -7403,7 +7539,9 @@ async function handleUiEvent(data: any): Promise<void> {
         w.updatedAt = nowMs();
         await saveState(state);
         await pushOutfitSnapshotForCharacter(state, cid);
-        _statusToast = `Empty Intimate Top for ${getContactName(cid)}: ${w.intimateTopAppliesWhenUnknown ? "counts as braless" : "ignored"}.`;
+        _statusToast = isIntimateAllowed(state)
+            ? `Empty Intimate Top for ${getContactName(cid)}: ${w.intimateTopAppliesWhenUnknown ? "counts as braless" : "ignored"}.`
+            : `Locked bra for ${getContactName(cid)}: ${w.intimateTopAppliesWhenUnknown ? "on" : "off"}.`;
         await renderCurrentScreen();
         return;
     }
@@ -7999,9 +8137,6 @@ async function handleUiEvent(data: any): Promise<void> {
             await saveState(state);
             if (key === "storyContextSyncEnabled") {
                 await syncDressrStoryContext(state);
-            }
-            if (key === "allowIntimateTier") {
-                await pushAllActiveOutfitSnapshots(state);
             }
         }
         await renderCurrentScreen();

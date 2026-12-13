@@ -37,6 +37,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - The day key changed, so existing daily outfits are picked once more.
 - Clock tick `currTimestamp` now moves one day (1440) per phone day when date tracking is off, from `virtualClock.dayIndex`. Before, it stayed inside one day, so apps that count days by timestamp saw the same day forever. The chat-message clock edit now carries the day count into its tick. Documented in `docs/external-apps.md`.
 
+### Dressr 1.1.4
+Intimate items follow NAIPhone's Adult Content setting, and a character can no longer show as nude while it is off.
+- `isIntimateAllowed()` returns `_allowAdult === true`. The `allowIntimateTier` setting stays in the settings shape but is no longer read. The Opts switch became a status line.
+- Lorebook import (`applyParsedDressrCharacterToState`), `addItem` and `wearOutfit` always keep intimate pieces and intimate-category outfits. Before, they were dropped while the setting was off.
+- While adult content is off, `getLockedUnderwear()` builds plain underwear on the fly for `intimate_top` / `intimate_bottom`: a white bra and white panties (female), grey boxer briefs (male), or plain underwear plus a bra when the closet's unknown-gender switch is on. `assembleOutfitSnapshot` puts these pieces in place of any hidden intimate piece and drops an intimate `lingerie` piece. They are never stored, carry `lockedDefault: true`, never reach `activeItemIds`, and do not raise the tier to `intimate`.
+- The closet shows the locked pieces with 🔒 and no Unequip or Gen button. The owned list, the story text and `pushWardrobe` hide intimate pieces.
+- `getCharacterGender` falls back to the character's lorebook entry when the contact has no gender: a `Gender:` / `Sex:` line first, else a pronoun count (`noteLoreGenders`, loaded once by `ensureLoreGenders` from `refreshHostData`, and refreshed by each lorebook sync).
+- `syncAdultFlagFromPayload` now notices a change to the flag after the first read and resends every outfit and the story text.
+
 ### Dressr 1.1.3
 - `placePhrase()`: a location label that starts with "On the way" (Mapr trips) reads "on the way to X", not "at On the way to X", in the closet line and the story text.
 
