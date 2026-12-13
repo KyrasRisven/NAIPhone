@@ -159,7 +159,7 @@ const SCRIPT_VERSION = "9.1.5";
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
 
-let updateNote = "NEW in 9.1.5\nNew: Wishbox! An all-in-one gift system and outfit manager for characters. Characters make wishlists and you can buy them items anonymously or with your name on it, and if they accept the gift they will add it to their closet. Also has an outfit system that integrates with the other new app:\nNew: Mapr! A location and travel management app. Characters can have schedules including work, school, and free time. Characters will travel to locations based on their schedule and each location has an outfit hint that tells the character what to wear at that location. Synced with the NaiPhone clock.\nFeature: Only want the locations or outfits in some apps? You can toggle which apps listen to the new outfit and location hooks in the settings.\nFeature: Wishbox - Save/Load from a special lorebook entry a <<WISHBOX_DATA>> entry that stores characters gift lists and outfits for easy transport or for generating in an external AI.\nFeature: Mapr - Like above <<MAPR_DATA>> saves places and schedules for easy transport or for letting an external AI generate them.\nBackend: New hooks for outfit management, location management, clock management, and gallery management from external apps.\nFeature: Outfits follow the story. When the story or a roleplay chat says someone takes clothes off or changes, their photos follow (one small generation, only when the text mentions clothes). Manual changes in Wishbox still win. Toggle and a Clear button are under Settings › Apps › Clothing providers.\nBackend: Core relays outfit removeItem commands to the wardrobe app (with a fallback when none answers) and adds removeOutfitItem / unequipOutfitItem RPCs.\n\nNEW in 9.1.4 (9.1.3 merged with the helper-script and Lustron branch):\n・Generation helpers: when this script's 2048-token budget runs out, requests go to installed helper scripts (install Helper v2.1.1). A helper's panel has a Tap to refill button, since NovelAI only returns used tokens after 4 minutes and after you touch that script's panel; the phone shows the same under the output-token info. A helper with some tokens left but fewer than a request needs no longer shows as ready. External apps such as Discard also use the helpers, because their text generation goes through this script. Turn it off with Use Generation Helpers in the script settings\n・Lustron: comments on posts and their settings, clickable creator profiles; Edit mode (or the Lustron Debug Panel option) edits creator profiles (bio, tiers, tags, collab and more)\n・Refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact\n・Fixed: leaked </think> tags in comments, Do lines and snapshots; Camera Rewrite and Reshoot no longer borrow the newest photo's conditions\n\nNEW in 9.1.3: YOUR SETTINGS NOW SURVIVE UPDATES\n・NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) every time a new version is uploaded. NAIPhone now remembers them and keeps using your choices after an update, even though the panel shows the defaults. Changing a setting in the panel always wins.\n・This starts working from this version on: set your panel settings once more after installing 9.1.3, and future updates will keep them.\n・Phone settings are also saved into the story, so they come back if you delete the script and add it again.\n\nNEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recommended\n・Saved data is written the way 9.1.0 wrote it again. 9.1.1 changed the format of everything at once, and after that some players saw Scrollr stall and messages vanish. Data saved by 9.1.1 still loads.\n・A save that would wipe the messages of several chats at once is now blocked, with a warning to refresh or restore a backup.\n・A background reply that failed could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries.\n・Unread badges write less and can never stop an app from opening.\n・Characters under 18 can no longer be added to Bloomr or Lustron, whether the age comes from their character sheet, Bloomr profile or lorebook entry. Character sheets themselves no longer require an adult age (Kyras).\n・New separate app: OurSpace, an all-ages retro social network. Add its script to the same story to get the icon (Kyras).\n\nNEW in 9.1.1: FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended\n・Messages ending in \":)\" or containing \"me:\" / \"re:\" mid-sentence no longer get swallowed and answered by your persona. me: and re: only work at the start of a message now.\n・Contact list corruption (\"DATA CORRUPTION DETECTED ... contacts_data\") is fixed at the source: nothing can write a broken value to storage any more, and a broken list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).\n・Red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list.\n・Saying good night, brb or talk later: the character answers in the same moment instead of jumping to \"good morning\".\n・Settings pages no longer error with ACTIVITY_VALS (Kyras).\n・Story passage tools, shared photo adjust, colour picker and other clean-ups from Kyras's fork.\n\nNEW in 9.1.0: APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended\n・NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings \u203a Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)\n・Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit\n・Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two\n・Fixed: the gallery's Go to message stopped with an error since 8.90\n\nNEW in 9.0.2: FIX FOR PHOTOS, LUSTRON AND SCROLLR ERRORS. Optional bridge 8.4.19\n・Fixed the error when revealing a new Lustron photo, making a Scrollr media post, or sending photos in chats (and Lustron or Scrollr then refusing to open). Shrinking the file in 9.0 had glued a word together in a way NovelAI could not run. Thanks to Kyras for finding it\n・New Lustron and Scrollr photos are filed under their app again, so they are backed up and cleaned up with it\n・Bridge 8.4.19: pop-ups opened from a narrow phone window no longer hang off the right edge of the screen\n\nNEW in 9.0.1: ACT, AND CHARACTERS WHO HEX YOU\n・Act button (roleplay chats, next to Move): their next reply is something they do, posted as a story blurb instead of a text\n・*Actions in asterisks* become blurbs when Actions as blurbs is on: whole lines, and ones at the start or end of a message (*leans in* hey). A single *word* mid-sentence stays as emphasis\n・Characters can hex you: switch it on in Settings \u203a Chats \u203a Roleplay. Rarely, when it fits who they are, a character casts a hex on you and a pink \ud83d\udd2e blurb says what changed. Tap \ud83d\udd2e to see or lift it\n・Characters now know about a hex on you, whoever cast it, and it wears off as they reply\n\nNEW in 9.0.0: THE MENU REWORK. Bridge 8.4.18 recommended\n・Every pop-up has a \u2039 back button that returns to the screen you came from\n・Character pages: tap someone's picture in a chat. Identity, Looks and photos, Texting, Roleplay, Right now, What they know, Social apps, Remove. You have one too\n・The gear opens one Settings page: You, Chats, Memory and model, Pictures, Look, Apps, Sounds and alerts, Data. Inside an app, that app's settings come first\n・The chat menu is now This chat: Situation, What they know, Language, How they text, the Director, Story, Under the hood\n・The Director opens to groups: Steer the next reply, Insert into the chat, Photo with the next reply, Plan ahead, Move time, Other people, Picture and summary\n・A calmer chat header. Compact view, Scrollr in chats and images on or off are in Settings \u203a Chats\n・Nothing you set was reset; only where you find it moved\n\nROLEPLAY\n・Scene card under the chat header: where you are, who is there, what they wear, together or apart. It updates itself as the scene moves\n・End scene folds a finished scene into a summary; Past scenes brings one back\n・Conditions (drunk, soaked, hurt) on the character sheet, which they act out until they wear off\n・Move button: one reply where they start something. Do mode actions can fail or only partly work (switches in Settings \u203a Chats). Do mode goes back to Say after each reply\n\nFIXES\n・A long list from a user report: photos lost on retries, photos made twice after reloads, contact backups, Delete everything, Bloomr ages and photos, Lustron views, free access and context, props and outfits, the clock, the status bar, and more\n・The script is smaller, to stay under NovelAI's 2 MB limit\n\nNEW in 8.65.0: FIXES FROM YOUR REPORTS\n・Contacts: the contact list now keeps a second copy and restores itself if the main one comes back unreadable, instead of everything being lost. If it happens, the console says what the damaged data looked like\n・Delete Contact has a new \"Delete everything\" button: the contact, their chats, Hex spell, character sheet and relationships. Purge Contacts now also clears Hex spells, automatic sheets and leftover photo records, and every purge clears the photo records it orphans\n・Hex spells are included in contact backups and come back on import\n・Style reference: replacing, removing or switching it off now takes effect on the very next image (it used to keep sending the old one until the home screen was redrawn)\n・Lustron: a collab poll won by a contact who is not on Lustron now keeps that person instead of \"unnamed male/female\"; editing a photo prompt keeps the shape you picked; no more stray </think> in subscriber tiers\n・Edit Contact: tags you typed but had not saved no longer vanish when another button redraws the screen\n\nNEW in 8.64.0: SNAPSHOTS SAY WHAT IS HAPPENING\n・Snapshots now add one plain sentence about what the person is doing (\"She holds it up to her lips with one hand\"), which V5 follows better than tags alone. Looks, clothes and place stay as tags. Switch it off under Texting Habits \u203a Allow Roleplay to compare\n・Props: a prop set to one character now applies even when their Activation Tags leave their name out, and no longer swallows the general prop when that character is not in the photo\n\nNEW in 8.63.1: Fixed the \u26a1 (tags from lorebook) button sitting under the \u2715 next to Activation Tags, so it could not be tapped\n\nNEW in 8.63.0: STEADIER SNAPSHOTS\n・Clothes stay the same from snapshot to snapshot: the model only says what changed (something came off, they got changed), and the script fills in the rest from their Cast outfit, daily outfit or the last snapshot in that chat\n・Each chat remembers where its last snapshot was, so the place doesn't jump around\n・No more made-up places: if the story never says where they are, the photo says indoors or outdoors and the lighting, and a character's job or hobbies are no longer taken as the location\n・The moment uses the time of the tapped message, and what happens after it is marked as not happened yet\n\nNEW in 8.62.3: PROPS\n・Settings \u203a Image Generation \u203a Props: give an object the image model draws differently every time (a guitar, a car, a weapon, a piece of jewellery) one fixed set of tags. Whenever its words show up in a photo prompt (texts, Camera, snapshots, Lustron, Bloomr) they are swapped for those tags, and its Never tags keep the wrong object out. A prop can belong to one character, so each can have their own. Example buttons fill one in. Keep the tags short: the more tags describe an object, the bigger it is drawn A prop always goes with a character, never loose in the scene, and a held prop is left out when their hands are busy (crossed arms, hands in pockets)\n\nNEW in 8.61.0: LONG CHATS, FASTER\n・\u23ee Start next to Load Older jumps straight to the first messages of a chat; \u2B07 Newer and \u23EC Latest bring you back\n・Search (magnifier next to Load Older): find any word or phrase in the whole chat, newest first, and tap a result to jump there. The message is outlined in yellow\n\nNEW in 8.60.0: Snapshot POV moved to the roleplay settings (Texting Habits, under Allow Roleplay). Optional bridge 8.4.16 adds Full page mode (\u2922 on the phone window)\n\nOlder notes were trimmed to keep the script under the 2 MB limit.";
+let updateNote = "NEW in 9.1.5\nNew: Wishbox! An all-in-one gift system and outfit manager for characters. Characters make wishlists and you can buy them items anonymously or with your name on it, and if they accept the gift they will add it to their closet. Also has an outfit system that integrates with the other new app:\nNew: Mapr! A location and travel management app. Characters can have schedules including work, school, and free time. Characters will travel to locations based on their schedule and each location has an outfit hint that tells the character what to wear at that location. Synced with the NaiPhone clock.\nFeature: Only want the locations or outfits in some apps? You can toggle which apps listen to the new outfit and location hooks in the settings.\nFeature: Wishbox - Save/Load from a special lorebook entry a <<WISHBOX_DATA>> entry that stores characters gift lists and outfits for easy transport or for generating in an external AI.\nFeature: Mapr - Like above <<MAPR_DATA>> saves places and schedules for easy transport or for letting an external AI generate them.\nBackend: New hooks for outfit management, location management, clock management, and gallery management from external apps.\nFeature: Outfits follow the story. When the story or a roleplay chat says someone takes clothes off or changes, their photos follow (one small generation, only when the text mentions clothes). Manual changes in Wishbox still win. Toggle and a Clear button are under Settings › Apps › Clothing providers.\nFeature: Texting chats too. When a character texts that they changed (\"just got into my pjs\"), their photos and replies follow until 4 am on the phone's clock.\nChange: The phone's day now turns over at 4 am on the phone's clock, daily outfits included. Setting the clock from evening (6 pm or later) to morning (before noon), by a time skip or by editing a time, now counts as the next day and moves the tracked date. Own toggle in the same place. Story outfits also reset when a character's location changes (Mapr).\nBackend: Core relays outfit removeItem commands to the wardrobe app (with a fallback when none answers) and adds removeOutfitItem / unequipOutfitItem RPCs.\n\nNEW in 9.1.4 (9.1.3 merged with the helper-script and Lustron branch):\n・Generation helpers: when this script's 2048-token budget runs out, requests go to installed helper scripts (install Helper v2.1.1). A helper's panel has a Tap to refill button, since NovelAI only returns used tokens after 4 minutes and after you touch that script's panel; the phone shows the same under the output-token info. A helper with some tokens left but fewer than a request needs no longer shows as ready. External apps such as Discard also use the helpers, because their text generation goes through this script. Turn it off with Use Generation Helpers in the script settings\n・Lustron: comments on posts and their settings, clickable creator profiles; Edit mode (or the Lustron Debug Panel option) edits creator profiles (bio, tiers, tags, collab and more)\n・Refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact\n・Fixed: leaked </think> tags in comments, Do lines and snapshots; Camera Rewrite and Reshoot no longer borrow the newest photo's conditions\n\nNEW in 9.1.3: YOUR SETTINGS NOW SURVIVE UPDATES\n・NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) every time a new version is uploaded. NAIPhone now remembers them and keeps using your choices after an update, even though the panel shows the defaults. Changing a setting in the panel always wins.\n・This starts working from this version on: set your panel settings once more after installing 9.1.3, and future updates will keep them.\n・Phone settings are also saved into the story, so they come back if you delete the script and add it again.\n\nNEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recommended\n・Saved data is written the way 9.1.0 wrote it again. 9.1.1 changed the format of everything at once, and after that some players saw Scrollr stall and messages vanish. Data saved by 9.1.1 still loads.\n・A save that would wipe the messages of several chats at once is now blocked, with a warning to refresh or restore a backup.\n・A background reply that failed could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries.\n・Unread badges write less and can never stop an app from opening.\n・Characters under 18 can no longer be added to Bloomr or Lustron, whether the age comes from their character sheet, Bloomr profile or lorebook entry. Character sheets themselves no longer require an adult age (Kyras).\n・New separate app: OurSpace, an all-ages retro social network. Add its script to the same story to get the icon (Kyras).\n\nNEW in 9.1.1: FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended\n・Messages ending in \":)\" or containing \"me:\" / \"re:\" mid-sentence no longer get swallowed and answered by your persona. me: and re: only work at the start of a message now.\n・Contact list corruption (\"DATA CORRUPTION DETECTED ... contacts_data\") is fixed at the source: nothing can write a broken value to storage any more, and a broken list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).\n・Red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list.\n・Saying good night, brb or talk later: the character answers in the same moment instead of jumping to \"good morning\".\n・Settings pages no longer error with ACTIVITY_VALS (Kyras).\n・Story passage tools, shared photo adjust, colour picker and other clean-ups from Kyras's fork.\n\nNEW in 9.1.0: APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended\n・NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings \u203a Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)\n・Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit\n・Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two\n・Fixed: the gallery's Go to message stopped with an error since 8.90\n\nNEW in 9.0.2: FIX FOR PHOTOS, LUSTRON AND SCROLLR ERRORS. Optional bridge 8.4.19\n・Fixed the error when revealing a new Lustron photo, making a Scrollr media post, or sending photos in chats (and Lustron or Scrollr then refusing to open). Shrinking the file in 9.0 had glued a word together in a way NovelAI could not run. Thanks to Kyras for finding it\n・New Lustron and Scrollr photos are filed under their app again, so they are backed up and cleaned up with it\n・Bridge 8.4.19: pop-ups opened from a narrow phone window no longer hang off the right edge of the screen\n\nNEW in 9.0.1: ACT, AND CHARACTERS WHO HEX YOU\n・Act button (roleplay chats, next to Move): their next reply is something they do, posted as a story blurb instead of a text\n・*Actions in asterisks* become blurbs when Actions as blurbs is on: whole lines, and ones at the start or end of a message (*leans in* hey). A single *word* mid-sentence stays as emphasis\n・Characters can hex you: switch it on in Settings \u203a Chats \u203a Roleplay. Rarely, when it fits who they are, a character casts a hex on you and a pink \ud83d\udd2e blurb says what changed. Tap \ud83d\udd2e to see or lift it\n・Characters now know about a hex on you, whoever cast it, and it wears off as they reply\n\nNEW in 9.0.0: THE MENU REWORK. Bridge 8.4.18 recommended\n・Every pop-up has a \u2039 back button that returns to the screen you came from\n・Character pages: tap someone's picture in a chat. Identity, Looks and photos, Texting, Roleplay, Right now, What they know, Social apps, Remove. You have one too\n・The gear opens one Settings page: You, Chats, Memory and model, Pictures, Look, Apps, Sounds and alerts, Data. Inside an app, that app's settings come first\n・The chat menu is now This chat: Situation, What they know, Language, How they text, the Director, Story, Under the hood\n・The Director opens to groups: Steer the next reply, Insert into the chat, Photo with the next reply, Plan ahead, Move time, Other people, Picture and summary\n・A calmer chat header. Compact view, Scrollr in chats and images on or off are in Settings \u203a Chats\n・Nothing you set was reset; only where you find it moved\n\nROLEPLAY\n・Scene card under the chat header: where you are, who is there, what they wear, together or apart. It updates itself as the scene moves\n・End scene folds a finished scene into a summary; Past scenes brings one back\n・Conditions (drunk, soaked, hurt) on the character sheet, which they act out until they wear off\n・Move button: one reply where they start something. Do mode actions can fail or only partly work (switches in Settings \u203a Chats). Do mode goes back to Say after each reply\n\nFIXES\n・A long list from a user report: photos lost on retries, photos made twice after reloads, contact backups, Delete everything, Bloomr ages and photos, Lustron views, free access and context, props and outfits, the clock, the status bar, and more\n・The script is smaller, to stay under NovelAI's 2 MB limit\n\nNEW in 8.65.0: FIXES FROM YOUR REPORTS\n・Contacts: the contact list now keeps a second copy and restores itself if the main one comes back unreadable, instead of everything being lost. If it happens, the console says what the damaged data looked like\n・Delete Contact has a new \"Delete everything\" button: the contact, their chats, Hex spell, character sheet and relationships. Purge Contacts now also clears Hex spells, automatic sheets and leftover photo records, and every purge clears the photo records it orphans\n・Hex spells are included in contact backups and come back on import\n・Style reference: replacing, removing or switching it off now takes effect on the very next image (it used to keep sending the old one until the home screen was redrawn)\n・Lustron: a collab poll won by a contact who is not on Lustron now keeps that person instead of \"unnamed male/female\"; editing a photo prompt keeps the shape you picked; no more stray </think> in subscriber tiers\n・Edit Contact: tags you typed but had not saved no longer vanish when another button redraws the screen\n\nNEW in 8.64.0: SNAPSHOTS SAY WHAT IS HAPPENING\n・Snapshots now add one plain sentence about what the person is doing (\"She holds it up to her lips with one hand\"), which V5 follows better than tags alone. Looks, clothes and place stay as tags. Switch it off under Texting Habits \u203a Allow Roleplay to compare\n・Props: a prop set to one character now applies even when their Activation Tags leave their name out, and no longer swallows the general prop when that character is not in the photo\n\nNEW in 8.63.1: Fixed the \u26a1 (tags from lorebook) button sitting under the \u2715 next to Activation Tags, so it could not be tapped\n\nNEW in 8.63.0: STEADIER SNAPSHOTS\n・Clothes stay the same from snapshot to snapshot: the model only says what changed (something came off, they got changed), and the script fills in the rest from their Cast outfit, daily outfit or the last snapshot in that chat\n・Each chat remembers where its last snapshot was, so the place doesn't jump around\n・No more made-up places: if the story never says where they are, the photo says indoors or outdoors and the lighting, and a character's job or hobbies are no longer taken as the location\n・The moment uses the time of the tapped message, and what happens after it is marked as not happened yet\n\nNEW in 8.62.3: PROPS\n・Settings \u203a Image Generation \u203a Props: give an object the image model draws differently every time (a guitar, a car, a weapon, a piece of jewellery) one fixed set of tags. Whenever its words show up in a photo prompt (texts, Camera, snapshots, Lustron, Bloomr) they are swapped for those tags, and its Never tags keep the wrong object out. A prop can belong to one character, so each can have their own. Example buttons fill one in. Keep the tags short: the more tags describe an object, the bigger it is drawn A prop always goes with a character, never loose in the scene, and a held prop is left out when their hands are busy (crossed arms, hands in pockets)\n\nNEW in 8.61.0: LONG CHATS, FASTER\n・\u23ee Start next to Load Older jumps straight to the first messages of a chat; \u2B07 Newer and \u23EC Latest bring you back\n・Search (magnifier next to Load Older): find any word or phrase in the whole chat, newest first, and tap a result to jump there. The message is outlined in yellow\n\nNEW in 8.60.0: Snapshot POV moved to the roleplay settings (Texting Habits, under Allow Roleplay). Optional bridge 8.4.16 adds Full page mode (\u2922 on the phone window)\n\nOlder notes were trimmed to keep the script under the 2 MB limit.";
 
 
 async function isSpeedOverSafetyEnabled(): Promise<boolean> {
@@ -2003,6 +2003,8 @@ type VirtualClock = {
     hour: number;
     minute: number;
     enabled: boolean;
+    /** 9.1.5: midnights the phone clock has passed; the day key when the date is not tracked */
+    dayIndex?: number;
 };
 
 type ChatStorage = {
@@ -2141,6 +2143,8 @@ type UserPrefs = {
     hookADisabledApps?:      Record<string, boolean>;
     /** 9.1.5: read story / phone RP clothing changes into the narrative_sync outfit layer (default on) */
     autoNarrativeOutfitSync?: boolean;
+    /** 9.1.5: also read clothing changes from texting-only (roleplay off) chats (default on) */
+    narrativeOutfitTexting?: boolean;
     /** Per-app opt-out for Hook D external location providers (appId -> true when disabled) */
     hookDDisabledApps?:      Record<string, boolean>;
 };
@@ -2353,6 +2357,7 @@ const DEFAULT_PREFS: UserPrefs = {
     llm_instructions_filter_models:      ["glm-4-6"],
     hookADisabledApps:                   {},
     autoNarrativeOutfitSync:             true,
+    narrativeOutfitTexting:              true,
     hookDDisabledApps:                   {},
 };
 
@@ -7225,6 +7230,8 @@ type ExtOutfitSnapshot = {
     priority?: number;
     reason?: string;
     slotCoverage?: OutfitSlotCoverageResult;
+    /** 9.1.5: narrative_sync layers from texting chats only hold for this phoneDayKey() (rolls over at 4 am) */
+    dayKey?: string;
 };
 
 type ResolveEffectiveOutfitOptions = {
@@ -7741,7 +7748,8 @@ function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
         stickyAcrossApps: raw.stickyAcrossApps !== false,
         updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
         priority,
-        reason
+        reason,
+        ...(typeof raw.dayKey === "string" && raw.dayKey ? { dayKey: raw.dayKey } : {})
     };
 }
 
@@ -8051,18 +8059,27 @@ async function _resolveOutfitCharacterId(payload: any): Promise<string> {
     return raw;
 }
 
+// Set while a texting-chat scan runs (scans run one at a time), so every layer
+// that scan writes, removal fallbacks included, expires with the phone day.
+let _narrativeScanDayKey = "";
+
 async function _getNarrativeLayer(characterId: string): Promise<ExtOutfitSnapshot | null> {
     await _hydrateOutfitSnapshotCache();
     const m = _outfitSnapshotCache.get(characterId);
-    return (m && m.get(NARRATIVE_SYNC_PROVIDER_ID)) || null;
+    const layer = (m && m.get(NARRATIVE_SYNC_PROVIDER_ID)) || null;
+    // A texting layer from an earlier day is no longer in effect: do not build on it.
+    if (layer && layer.dayKey && layer.dayKey !== await phoneDayKey()) return null;
+    return layer;
 }
 
 async function pushNarrativeOutfit(
     characterId: string,
-    snap: { mode: ExtOutfitMode; v5Tags?: string; suppressTags?: string; proseSummary?: string; tier?: ExtOutfitTier }
+    snap: { mode: ExtOutfitMode; v5Tags?: string; suppressTags?: string; proseSummary?: string; tier?: ExtOutfitTier; dayKey?: string }
 ): Promise<void> {
     if (!characterId) return;
+    const dayKey = _narrativeScanDayKey || snap.dayKey || "";
     await upsertOutfitSnapshot("", {
+        ...(dayKey ? { dayKey } : {}),
         providerId: NARRATIVE_SYNC_PROVIDER_ID,
         characterId,
         mode: snap.mode,
@@ -8266,12 +8283,18 @@ async function handleOutfitRemoveAck(fromScriptId: string, data: any): Promise<v
 const NARRATIVE_STRIP_VERB_RE = /\b(?:strip(?:s|ped|ping)?|undress(?:es|ed|ing)?|disrob(?:e|es|ed|ing)|(?:got|gets|getting)\s+naked)\b/i;
 const NARRATIVE_CHANGE_VERB_RE = /\b(?:puts?\s+on|putting\s+on|pull(?:s|ed|ing)?\s+(?:on|off|down|up)|took\s+off|takes?\s+off|taking\s+off|slip(?:s|ped|ping)?\s+(?:on|off|into|out\s+of)|chang(?:e|es|ed|ing)\s+(?:into|out\s+of|clothes)|unbutton(?:s|ed|ing)?|unzip(?:s|ped|ping)?|unclasp(?:s|ed|ing)?|unhook(?:s|ed|ing)?|shrug(?:s|ged|ging)?\s+(?:on|off|out\s+of)|kick(?:s|ed|ing)?\s+off|peel(?:s|ed|ing)?\s+off|toss(?:es|ed|ing)?\s+(?:aside|off)|remov(?:e|es|ed|ing)|dress(?:es|ed|ing)?\s+in|(?:now|instead)\s+wearing|don(?:s|ned|ning)|tore\s+off|rip(?:s|ped|ping)?\s+off|threw\s+on|throws?\s+on|throwing\s+on|button(?:s|ed|ing)?\s+up|zip(?:s|ped|ping)?\s+up|(?:got|gets|getting)\s+dressed|fell\s+(?:off|away|to\s+the\s+floor)|falls?\s+(?:off|away|to\s+the\s+floor))\b/i;
 
-function narrativeOutfitGate(text: string): boolean {
+// 9.1.5: texting talks about clothes in the first person and present tense
+// ("im in my pjs", "just got changed"), which the story verbs above miss.
+const NARRATIVE_TEXTING_SELF_RE = /\b(?:i'?m|im|i\s+am|just|now|currently|rn)\s+(?:wearing|in\s+(?:my|a|an|the|nothing|just)|changed|changing|got\s+(?:changed|dressed|undressed|out\s+of))\b/i;
+
+type NarrativeScanMode = "story" | "rp" | "texting";
+
+function narrativeOutfitGate(text: string, mode: NarrativeScanMode = "story"): boolean {
     // Image prompt blocks are full of clothing tags; they must never trigger a scan.
     const t = stripImagePromptsForNoImages(String(text || ""));
     if (!t.trim()) return false;
     if (OUTFIT_UNDRESSED_FULL_RE.test(t) || OUTFIT_TOPLESS_RE.test(t) || OUTFIT_BOTTOMLESS_RE.test(t) || NARRATIVE_STRIP_VERB_RE.test(t)) return true;
-    if (!NARRATIVE_CHANGE_VERB_RE.test(t)) return false;
+    if (!NARRATIVE_CHANGE_VERB_RE.test(t) && !(mode === "texting" && NARRATIVE_TEXTING_SELF_RE.test(t))) return false;
     if (OUTFIT_COMPOUND_TOP_RE.test(t) || OUTFIT_COMPOUND_BOTTOM_RE.test(t) || OUTFIT_COMPOUND_FULL_BODY_RE.test(t)) return true;
     if (OUTFIT_SINGLE_FULL_BODY_RE.test(t) || OUTFIT_SINGLE_TOP_RE.test(t) || OUTFIT_SINGLE_BOTTOM_RE.test(t) || OUTFIT_FOOTWEAR_ACCESSORY_RE.test(t)) return true;
     return t.toLowerCase().split(/[^a-z\-]+/).some(w => !!w && CLOTHING_WORDS.indexOf(w) !== -1);
@@ -8284,7 +8307,7 @@ async function isNarrativeOutfitSyncEnabled(): Promise<boolean> {
 let _narrativeOutfitQueue: Promise<void> = Promise.resolve();
 
 // Serialized: one extractor call at a time, in the order the text arrived.
-function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: string, focusIds: string[] = []): Promise<void> {
+function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[] = []): Promise<void> {
     const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds);
     _narrativeOutfitQueue = _narrativeOutfitQueue.then(run, run).catch(e => {
         api.v1.error("[NarrativeOutfit] scan failed:", e);
@@ -8306,10 +8329,20 @@ function _nameInText(lowerText: string, name: string): boolean {
     return false;
 }
 
-async function _runNarrativeOutfitScan(newText: string, priorText: string, source: string, focusIds: string[]): Promise<void> {
+async function _runNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
     if (!(await isNarrativeOutfitSyncEnabled())) return;
     const passage = stripImagePromptsForNoImages(newText).trim().slice(-6000);
-    if (!passage || !narrativeOutfitGate(passage)) return;
+    if (!passage || !narrativeOutfitGate(passage, source)) return;
+    if (source !== "texting") return await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds);
+    _narrativeScanDayKey = await phoneDayKey();
+    try {
+        await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds);
+    } finally {
+        _narrativeScanDayKey = "";
+    }
+}
+
+async function _scanNarrativeOutfitPassage(passage: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
     const prior = stripImagePromptsForNoImages(priorText || "").trim().slice(-1800);
     const contacts = await _cameraContacts();
     if (!contacts.length) return;
@@ -8332,7 +8365,9 @@ async function _runNarrativeOutfitScan(newText: string, priorText: string, sourc
         outfitLines.push(`- ${c.displayName}: ${cur || "unknown (their usual clothes)"}`);
     }
     const prompt = [
-        "You track what characters are wearing. Report only clothing changes that happen in the NEW PASSAGE.",
+        source === "texting"
+            ? "You track what characters are wearing. The NEW PASSAGE is a text-message chat; each line is \"Sender: message\", and I/me/my means that sender. Report only clothing changes that are happening now or just happened. Ignore plans (\"gonna change later\"), other days, hypotheticals, what they would wear, and what someone in a photo or picture is wearing."
+            : "You track what characters are wearing. Report only clothing changes that happen in the NEW PASSAGE.",
         `Known characters: ${roster.join(", ")}`,
         "Current outfits:",
         outfitLines.join("\n"),
@@ -8349,7 +8384,7 @@ async function _runNarrativeOutfitScan(newText: string, priorText: string, sourc
     const gp = await getEffectiveGenParams();
     const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 160 });
     const raw = String(res?.choices?.[0]?.text || "");
-    try { await appendOutputTokenUsage(raw, String(gp.model || ""), "Narrative outfit sync"); } catch { }
+    try { await appendOutputTokenUsage(raw, String(gp.model || ""), source === "texting" ? "Narrative outfit sync (texting)" : "Narrative outfit sync"); } catch { }
     const clean = stripReasoningArtifacts(raw);
     if (!clean || /^\s*NONE\b/i.test(clean)) return;
 
@@ -8480,23 +8515,31 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
     await enqueueNarrativeOutfitScan(delta, priorParts.join("\n"), "story");
 }
 
-// Phone RP: texts for one chat are collected for a moment (reply, player
-// message, blurbs) and scanned together. A SCENE "wearing:" line already
-// set the outfit for free, so that turn skips the extractor.
-const _narrativePhoneBuffers = new Map<string, { texts: string[]; startedAt: number; timerId: any }>();
+// Phone chats: texts for one chat are collected for a moment (reply, player
+// message, blurbs) and scanned together, each labelled with who sent it.
+// RP: a SCENE "wearing:" line already set the outfit for free, so that turn
+// skips the extractor. 9.1.5: texting-only chats use the "texting" mode.
+const _narrativePhoneBuffers = new Map<string, { texts: { senderId: string; text: string }[]; mode: NarrativeScanMode; startedAt: number; timerId: any }>();
 const _narrativeSceneSyncedAt = new Map<string, number>();
 
-function queueNarrativeOutfitText(contactId: string, text: string): void {
+async function isNarrativeTextingSyncEnabled(): Promise<boolean> {
+    try {
+        const p = await getPrefs();
+        return p.autoNarrativeOutfitSync !== false && p.narrativeOutfitTexting !== false;
+    } catch { return true; }
+}
+
+function queueNarrativeOutfitText(contactId: string, text: string, mode: NarrativeScanMode = "rp", senderId: string = ""): void {
     const t = String(text || "").trim();
     if (!t || !contactId) return;
     let b = _narrativePhoneBuffers.get(contactId);
     if (b) {
         try { api.v1.timers.clearTimeout(b.timerId); } catch { }
     } else {
-        b = { texts: [], startedAt: Date.now(), timerId: null };
+        b = { texts: [], mode, startedAt: Date.now(), timerId: null };
         _narrativePhoneBuffers.set(contactId, b);
     }
-    b.texts.push(t);
+    b.texts.push({ senderId, text: t });
     b.timerId = api.v1.timers.setTimeout(() => { void flushNarrativePhoneBuffer(contactId); }, 1200);
 }
 
@@ -8509,18 +8552,37 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
         _narrativeSceneSyncedAt.delete(contactId);
         return;
     }
-    const passage = b.texts.join("\n");
-    if (!narrativeOutfitGate(passage)) return;
+    if (!narrativeOutfitGate(b.texts.map(x => x.text).join("\n"), b.mode)) return;
+    let passage = "";
     let prior = "";
+    const focus: string[] = [];
     try {
         const state = await getChatState();
         const contact = state.contacts.find(c => c.lorebookId === contactId);
-        if (contact) {
-            const thread = state.threads[getThreadId(state.currentPersonaId, contactId, !!contact.isGroup)] || [];
-            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt).slice(-8).map(m => String(m.text || "")).join("\n");
+        const meName = state.contacts.find(c => c.lorebookId === state.currentPersonaId)?.displayName || String((await getPrefs()).protagonistName || "Player");
+        const nameOf = (id: string): string => {
+            if (!id || id === SYSTEM_ID) return "";
+            if (id === state.currentPersonaId) return meName;
+            return String(state.contacts.find(c => c.lorebookId === id)?.displayName || "");
+        };
+        const label = (id: string, text: string): string => {
+            const n = nameOf(id);
+            return n ? `${n}: ${text}` : text;
+        };
+        passage = b.texts.map(x => label(x.senderId, x.text)).join("\n");
+        for (const x of b.texts) {
+            if (x.senderId && x.senderId !== state.currentPersonaId && x.senderId !== SYSTEM_ID && focus.indexOf(x.senderId) === -1) focus.push(x.senderId);
         }
-    } catch { }
-    await enqueueNarrativeOutfitScan(passage, prior, "phone", [contactId]);
+        if (contact) {
+            if (!contact.isGroup && focus.indexOf(contactId) === -1) focus.push(contactId);
+            const thread = state.threads[getThreadId(state.currentPersonaId, contactId, !!contact.isGroup)] || [];
+            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt).slice(-8).map(m => label(String(m.senderId || ""), String(m.text || ""))).join("\n");
+        }
+    } catch {
+        passage = b.texts.map(x => x.text).join("\n");
+        focus.push(contactId);
+    }
+    await enqueueNarrativeOutfitScan(passage, prior, b.mode, focus);
 }
 
 // SCENE fast path: the reply's own "wearing:" line goes straight in, no extra generation.
@@ -8765,10 +8827,17 @@ async function resolveEffectiveOutfit(
         let adultEligibleChecked = false;
         let adultEligible = false;
         const eligible: ExtOutfitSnapshot[] = [];
+        let todayKey: string | null = null;
 
         for (const snap of sortedLayers) {
             if (!snap || snap.mode === "default") continue;
             if (!snap.v5Tags && !snap.proseSummary) continue;
+            // 9.1.5: what a character said in a text ("changed into my pjs") lasts
+            // until the phone's day turns over at 4 am.
+            if (snap.dayKey) {
+                if (todayKey === null) todayKey = await phoneDayKey();
+                if (snap.dayKey !== todayKey) continue;
+            }
             if (!snap.stickyAcrossApps && appId !== "core" && appId !== snap.providerId) continue;
             if (snap.tier === "intimate") {
                 if (!allowIntimate) continue;
@@ -9101,12 +9170,20 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
             });
         }
         const hasContent = !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
+        const prevLoc = _locationSnapshotCache.get(snap.characterId) || null;
         if (snap.mode === "default" && !hasContent) {
             _locationSnapshotCache.delete(snap.characterId);
         } else {
             _locationSnapshotCache.set(snap.characterId, snap);
         }
         await _persistLocationSnapshotCache();
+        // 9.1.5: a character who moved somewhere else is no longer in the clothes
+        // the story/texts left them in: drop their narrative_sync outfit layer.
+        // Only a real move counts (a known place before, a different one now);
+        // the same place pushed again, or a cleared location, changes nothing.
+        if (prevLoc && hasContent && _locationKey(prevLoc) && _locationKey(prevLoc) !== _locationKey(snap)) {
+            void resetNarrativeOutfitForMove(snap.characterId, _locationKey(prevLoc), _locationKey(snap));
+        }
         await _broadcastHookMessage({
             type: "naiphone:location:invalidated",
             characterId: snap.characterId,
@@ -9121,6 +9198,22 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
     } catch (e) {
         api.v1.error(`[ExtHooks] upsertLocationSnapshot failed: ${formatExtHostError(e)}`);
         return null;
+    }
+}
+
+function _locationKey(snap: ExtLocationSnapshot): string {
+    return String(snap.locationId || [snap.locationName, snap.areaName].filter(Boolean).join("|") || "").trim().toLowerCase();
+}
+
+async function resetNarrativeOutfitForMove(characterId: string, fromKey: string, toKey: string): Promise<void> {
+    try {
+        // "*" is a location for everyone (the shared scene), so everyone's story outfit resets.
+        const target = characterId === "*" || characterId === "__all__" ? "__all__" : characterId;
+        if (target !== "__all__" && !(await _getNarrativeLayer(target))) return;
+        const cleared = await clearNarrativeOutfit(target);
+        if (cleared.length) api.v1.log(`[NarrativeOutfit] location ${fromKey} \u2192 ${toKey}: reset story outfit for ${cleared.join(", ")}`);
+    } catch (e) {
+        api.v1.error("[NarrativeOutfit] location reset failed:", e);
     }
 }
 
@@ -14487,6 +14580,33 @@ function clockEmoji(hour: number, minute: number): string {
 }
 
 
+// 9.1.5: a clock that is SET (not advanced by minutes) does not say whether it
+// went forward past midnight or back. Moving it backwards is rare, so: from
+// 6 pm or later to before noon means a midnight was passed. Crossing 4 am from
+// before 4 am needs no rule: phoneDayKey() already counts hours before 4 am
+// as the previous day, so that move lands on the new day by itself.
+function inferClockDayDelta(prevHour: number, nextHour: number): number {
+    return prevHour >= 18 && nextHour < 12 ? 1 : 0;
+}
+
+// Sets the clock's time and returns the midnights it inferred (0 or 1).
+function setVirtualClockTime(vc: VirtualClock, hour: number, minute: number): number {
+    const d = inferClockDayDelta(vc.hour, hour);
+    vc.hour = hour;
+    vc.minute = minute;
+    if (d) vc.dayIndex = (vc.dayIndex || 0) + d;
+    return d;
+}
+
+// Moves the tracked date along with the clock (only when date tracking is on).
+async function shiftTrackedDateForClock(dayDelta: number): Promise<void> {
+    if (!dayDelta) return;
+    const prefs = await getPrefs();
+    if (prefs.enableDate !== true) return;
+    const shifted = shiftTrackedDate(prefs.currentMonth ?? 5, prefs.currentDay ?? 9, dayDelta);
+    await savePrefs({ ...prefs, currentMonth: shifted.month, currentDay: shifted.day });
+}
+
 // Advances the virtual clock by the given number of minutes, wrapping at 24 h.
 // Returns the new formatted time string, or "" if clock is disabled.
 async function advanceClock(
@@ -14515,6 +14635,7 @@ async function advanceClock(
 
     state.virtualClock.hour = hour;
     state.virtualClock.minute = minute;
+    if (dayDelta !== 0) state.virtualClock.dayIndex = (state.virtualClock.dayIndex || 0) + dayDelta;
 
     let prefsAfter = prefsBefore;
     if (dayDelta !== 0) {
@@ -14551,6 +14672,7 @@ async function rollbackClockToMessage(displayTime: string | undefined, state: Ch
     const previousTotal = previousHour * 60 + previousMinute;
     const targetTotal = targetHour * 60 + targetMinute;
     if (targetTotal > previousTotal) {
+        state.virtualClock.dayIndex = (state.virtualClock.dayIndex || 0) - 1;
         const prefs = await getPrefs();
         if (prefs.enableDate === true) {
             const currentMonth = prefs.currentMonth ?? 5;
@@ -14777,7 +14899,17 @@ async function openClockModal(refreshCallback: () => void, contactId?: string) {
         const stateToSave = await getChatState();
         const _savedPrefs = await getPrefs();
         const _prevClockTs = computeWorldTimestampMinutes(stateToSave.virtualClock, _savedPrefs);
-        stateToSave.virtualClock = { hour: tempHour, minute: tempMinute, enabled: tempEnabled };
+        // 9.1.5: a time typed past midnight counts as the next day (see inferClockDayDelta).
+        // The nudge buttons already move the date when they cross midnight, so the
+        // date is only moved here when it was left as it was.
+        const _prevVc = stateToSave.virtualClock;
+        const _clockDayDelta = _prevVc && _prevVc.enabled && tempEnabled ? inferClockDayDelta(_prevVc.hour, tempHour) : 0;
+        stateToSave.virtualClock = { hour: tempHour, minute: tempMinute, enabled: tempEnabled, dayIndex: ((_prevVc && _prevVc.dayIndex) || 0) + _clockDayDelta };
+        if (_clockDayDelta && tempEnableDate && tempCurrentMonth === (_savedPrefs.currentMonth ?? 5) && tempCurrentDay === (_savedPrefs.currentDay ?? 9)) {
+            const _sh = shiftTrackedDate(tempCurrentMonth, tempCurrentDay, _clockDayDelta);
+            tempCurrentMonth = _sh.month;
+            tempCurrentDay = _sh.day;
+        }
         await saveChatState(stateToSave);
         // Update global pool in-place and persist into user_preferences
         CLOCK_ADVANCE_POOL.length = 0;
@@ -19145,8 +19277,17 @@ async function openHookAOutfitSettingsModal(refresh: () => void): Promise<void> 
                 await savePrefs({ ...fresh, autoNarrativeOutfitSync: !!val });
             }
         }),
+        api.v1.ui.part.checkboxInput({
+            label: "\u{1F4AC} Also follow clothing mentioned in texting chats",
+            initialValue: p.narrativeOutfitTexting !== false,
+            style: { background: "transparent", border: "none", margin: "2px 0" },
+            onChange: async (val) => {
+                const fresh = await getPrefs();
+                await savePrefs({ ...fresh, narrativeOutfitTexting: !!val });
+            }
+        }),
         api.v1.ui.part.text({
-            text: "Costs one small generation only when new text mentions clothes coming off or going on.",
+            text: "Costs one small generation only when new text mentions clothes coming off or going on. Clothes from texting chats last until 4 am on the phone's clock (the daily outfit changes then too); story outfits reset when a character changes location.",
             style: { fontSize: "0.74em", opacity: "0.65", margin: "0 0 4px", lineHeight: "1.35" }
         }),
         api.v1.ui.part.button({
@@ -25498,11 +25639,13 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
         if (st.virtualClock && st.virtualClock.enabled) {
             const _tsPrefs = await getPrefs();
             const _prevTs = computeWorldTimestampMinutes(st.virtualClock, _tsPrefs);
-            st.virtualClock.hour = span.hour;
-            st.virtualClock.minute = 0;
+            // 9.1.5: a skip from evening to morning is the next day.
+            const _skipDays = setVirtualClockTime(st.virtualClock, span.hour, 0);
             await saveChatState(st);
-            const _currTs = computeWorldTimestampMinutes(st.virtualClock, _tsPrefs);
-            await emitClockTick(_prevTs, _currTs, "manual_advance", st.virtualClock, _tsPrefs);
+            await shiftTrackedDateForClock(_skipDays);
+            const _skipPrefs = _skipDays ? await getPrefs() : _tsPrefs;
+            const _currTs = computeWorldTimestampMinutes(st.virtualClock, _skipPrefs);
+            await emitClockTick(_prevTs, _currTs, "manual_advance", st.virtualClock, _skipPrefs);
         }
     }
 
@@ -28169,12 +28312,18 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
             await saveChatState(finalState, { fastPath: true });
 
-            // 9.1.5: RP chats feed the narrative outfit sync (player line + reply, batched with blurbs).
+            // 9.1.5: phone chats feed the narrative outfit sync (player line + reply,
+            // batched with blurbs). Texting-only chats also count background
+            // replies: a character texting on their own is often changing clothes.
             try {
                 const _rpContact = finalState.contacts.find(c => c.lorebookId === contactId);
-                if (_rpContact && _rpContact.allowRoleplay === true && !_isBackgroundActivity) {
-                    if (userMessage) queueNarrativeOutfitText(contactId, userMessage);
-                    queueNarrativeOutfitText(contactId, markedText);
+                if (_rpContact) {
+                    const _isRp = _rpContact.allowRoleplay === true;
+                    if (_isRp ? !_isBackgroundActivity : await isNarrativeTextingSyncEnabled()) {
+                        const _mode: NarrativeScanMode = _isRp ? "rp" : "texting";
+                        if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId);
+                        queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId);
+                    }
                 }
             } catch { }
 
@@ -37348,14 +37497,17 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                     const _mcStateBefore = await getChatState();
                                     const _mcPrefs = await getPrefs();
                                     const _mcPrevTs = computeWorldTimestampMinutes(_mcStateBefore.virtualClock, _mcPrefs);
+                                    let _mcDays = 0;
                                     await _saveAndClose((s, thread, idx) => {
                                         thread[idx].displayTime = _draftTime;
-                                        s.virtualClock.hour = _parsed.h;
-                                        s.virtualClock.minute = _parsed.m;
+                                        // 9.1.5: evening to morning counts as the next day.
+                                        _mcDays = setVirtualClockTime(s.virtualClock, _parsed.h, _parsed.m);
                                     });
+                                    await shiftTrackedDateForClock(_mcDays);
+                                    const _mcPrefsAfter = _mcDays ? await getPrefs() : _mcPrefs;
                                     const _mcNextClock = { ..._mcStateBefore.virtualClock, hour: _parsed.h, minute: _parsed.m };
-                                    const _mcCurrTs = computeWorldTimestampMinutes(_mcNextClock, _mcPrefs);
-                                    await emitClockTick(_mcPrevTs, _mcCurrTs, "manual_advance", _mcNextClock, _mcPrefs);
+                                    const _mcCurrTs = computeWorldTimestampMinutes(_mcNextClock, _mcPrefsAfter);
+                                    await emitClockTick(_mcPrevTs, _mcCurrTs, "manual_advance", _mcNextClock, _mcPrefsAfter);
                                 }
                             }),
                             _modeBtn("disc", `Set all messages above to ${_draftTime}`, async () => {
@@ -49456,11 +49608,30 @@ type CameraCastEntry = { look?: string; always?: string; never?: string; outfit?
 const DAILY_PALETTES = ["all black", "black and white", "navy and cream", "charcoal and grey", "earth tones", "olive and tan", "burgundy accents", "deep jewel tones", "soft pastels", "muted blues", "warm neutrals", "camel and white", "forest green accents", "one bold red piece", "denim tones", "rust and mustard", "monochrome beige", "cool greys with silver", "plum and black", "bright summer colours"];
 const DAILY_MOODS = ["relaxed", "sharp and polished", "understated", "a little bolder than usual", "comfortable", "put-together", "layered", "minimal", "playful", "their favourite go-to look", "one statement piece", "practical"];
 type DailyOutfitRec = { day: string; tags: string; recent: string[] };
+// 9.1.5: the phone's day (daily outfits, texting outfits) turns over at 4 am
+// on the phone's own clock, not at midnight: a lot of texting happens around
+// midnight and still belongs to the evening before. With the date tracked,
+// the key is that date (the one before it until 4 am); without it, the
+// clock's own midnight count (dayIndex). Real time only when the clock is off.
+const PHONE_DAY_ROLLOVER_HOUR = 4;
 async function phoneDayKey(): Promise<string> {
     const prefs = await getPrefs();
-    if (prefs.enableDate) return `d${prefs.currentMonth ?? 5}-${prefs.currentDay ?? 9}`;
-    const d = new Date();
-    return `r${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    let vc: VirtualClock | null = null;
+    try {
+        const st = await getChatState();
+        if (st.virtualClock && st.virtualClock.enabled) vc = st.virtualClock;
+    } catch { }
+    if (vc) {
+        const early = vc.hour < PHONE_DAY_ROLLOVER_HOUR;
+        if (prefs.enableDate) {
+            const m = prefs.currentMonth ?? 5, d = prefs.currentDay ?? 9;
+            const sh = early ? shiftTrackedDate(m, d, -1) : { month: m, day: d };
+            return `d${sh.month}-${sh.day}`;
+        }
+        return `p${(vc.dayIndex || 0) - (early ? 1 : 0)}`;
+    }
+    const t = new Date(Date.now() - PHONE_DAY_ROLLOVER_HOUR * 3600 * 1000);
+    return `r${t.getFullYear()}-${t.getMonth() + 1}-${t.getDate()}`;
 }
 async function getDailyOutfits(): Promise<Record<string, DailyOutfitRec>> {
     const v = (await getAppCache() as any).daily_outfits;
