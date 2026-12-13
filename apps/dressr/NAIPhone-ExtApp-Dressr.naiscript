@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.2
+version: 1.1.3
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.1.2)
+// NAIPhone External App: Dressr (v1.1.3)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -4761,7 +4761,7 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
             const away = !!(loc && loc.known && !loc.isHome);
             const listed = spare.length > 12 ? `${spare.slice(0, 12).join(", ")} and ${spare.length - 12} more` : spare.join(", ");
             lines.push(away
-                ? `${charName}'s other clothes are at home, out of reach while they are at ${loc!.locationLabel || "another place"}: ${listed}.`
+                ? `${charName}'s other clothes are at home, out of reach while they are ${placePhrase(loc!.locationLabel)}: ${listed}.`
                 : `${charName}'s other clothes, at home: ${listed}.`);
         }
     }
@@ -4850,6 +4850,13 @@ function parseLocationStatusFromPayload(characterId: string, raw: any): Characte
     }
 
     return unknownFallback;
+}
+
+// 1.1.3: Mapr labels a trip "On the way to X". Say "on the way to X", not "at On the way to X".
+function placePhrase(label: string): string {
+    const l = String(label || "").trim();
+    if (!l) return "at another place";
+    return /^on the way\b/i.test(l) ? "o" + l.slice(1) : "at " + l;
 }
 
 async function fetchCharacterLocationStatus(characterId: string, forceRefresh = false): Promise<CharacterLocationStatus> {
@@ -5800,7 +5807,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     if (reach && reach.known && !reach.isHome) {
         summaryChildren.push({
             kind: "text",
-            text: `🏠 Away from home${reach.locationLabel ? ` (at ${reach.locationLabel})` : ""}: they cannot change into closet clothes until they are back.`,
+            text: `🏠 Away from home${reach.locationLabel ? ` (${placePhrase(reach.locationLabel)})` : ""}: they cannot change into closet clothes until they are back.`,
             style: { fontSize: "10px", color: "#fcd34d" }
         });
     }

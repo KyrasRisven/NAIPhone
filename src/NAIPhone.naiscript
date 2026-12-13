@@ -10072,7 +10072,7 @@ function cameraProviderLocationInstruction(loc: ResolvedEffectiveLocation | null
 // ── Hook B: World Clock Tick Bus ────────────────────────────────────────────
 
 function computeWorldTimestampMinutes(
-    clock: { hour: number; minute: number } | null | undefined,
+    clock: { hour: number; minute: number; dayIndex?: number } | null | undefined,
     prefs: UserPrefs | null | undefined
 ): number {
     const h = clock && typeof clock.hour === "number" && isFinite(clock.hour) ? Math.max(0, Math.min(23, Math.trunc(clock.hour))) : 9;
@@ -10086,6 +10086,12 @@ function computeWorldTimestampMinutes(
     let dayOfYear = day - 1;
     for (let mo = 1; mo < month; mo++) {
         dayOfYear += getMaxDaysInMonth(mo);
+    }
+    // 9.1.5: with the date off, the stored date never moves, so count days with
+    // dayIndex instead. Otherwise every phone day had the same timestamp range.
+    if (!prefs || prefs.enableDate !== true) {
+        const di = clock && typeof clock.dayIndex === "number" && isFinite(clock.dayIndex) ? Math.trunc(clock.dayIndex) : 0;
+        dayOfYear += di;
     }
     return dayOfYear * 1440 + h * 60 + m;
 }
@@ -38235,7 +38241,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                     });
                                     await shiftTrackedDateForClock(_mcDays);
                                     const _mcPrefsAfter = _mcDays ? await getPrefs() : _mcPrefs;
-                                    const _mcNextClock = { ..._mcStateBefore.virtualClock, hour: _parsed.h, minute: _parsed.m };
+                                    const _mcNextClock = { ..._mcStateBefore.virtualClock, hour: _parsed.h, minute: _parsed.m, dayIndex: (_mcStateBefore.virtualClock.dayIndex || 0) + _mcDays };
                                     const _mcCurrTs = computeWorldTimestampMinutes(_mcNextClock, _mcPrefsAfter);
                                     await emitClockTick(_mcPrevTs, _mcCurrTs, "manual_advance", _mcNextClock, _mcPrefsAfter);
                                 }

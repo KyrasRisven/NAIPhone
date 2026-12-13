@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.21
+version: 1.0.22
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.20";
+const APP_VERSION = "1.0.22";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -1018,11 +1018,22 @@ function getTimeBlockForHour(hour) {
     return "late_night";
 }
 
+// 1.0.22: the longest pin (invite travel plus stay) is well under this.
+const PIN_MAX_AHEAD_MINUTES = 720;
+
 function isWeekendFromClock(clockObj) {
-    if (!clockObj || !clockObj.enableDate) return false;
-    const month = clampNum(clockObj.month, 1, 12, 5);
-    const day = clampNum(clockObj.day, 1, 31, 9);
-    const d = new Date(2026, month - 1, day);
+    let d;
+    if (!clockObj || !clockObj.enableDate) {
+        // 1.0.22: with the date off, Core's timestamp still moves one day (1440)
+        // per phone day, so take the weekday from it. Before, every day was a weekday.
+        const ts = Number(_clockInfo && _clockInfo.currTimestamp);
+        if (!isFinite(ts) || ts <= 0) return false;
+        d = new Date(2026, 0, 1 + Math.floor(ts / 1440));
+    } else {
+        const month = clampNum(clockObj.month, 1, 12, 5);
+        const day = clampNum(clockObj.day, 1, 31, 9);
+        d = new Date(2026, month - 1, day);
+    }
     const dow = d.getDay();
     return dow === 0 || dow === 6;
 }
@@ -4146,6 +4157,30 @@ function buildLocationSnapshotForCharacter(state, characterId) {
         }
         locId = pr.locationId;
         subZoneId = pr.subZoneId;
+        // 1.0.22: during travel, report the trip, not the place they left.
+        // Before, photos and replies showed them at the old place until arrival.
+        if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
+            const dest = state.locations[pr.travelTargetLocationId];
+            const destDist = state.districts[dest.districtId];
+            const rem = Math.max(1, (pr.travelEtaMinutes || 10) - (pr.travelElapsedMinutes || 0));
+            return {
+                providerId: APP_ID,
+                characterId: characterId,
+                mode: "override",
+                locationId: "travel:" + dest.id,
+                locationName: "On the way to " + dest.name,
+                areaName: destDist ? destDist.name : "",
+                v5Tags: ["street", getWeatherTagsForLocation(dest, null, _clockInfo.weather)].filter(Boolean).join(", "),
+                suppressTags: "indoors",
+                proseSummary: "on the way to " + dest.name + ", about " + rem + " minutes away",
+                lightingTags: getLightingTagsForLocation(dest, hour),
+                indoorOutdoor: "outdoors",
+                suggestedOutfitCategory: suggestOutfitCategoryForLocation(dest, hour),
+                isHome: false,
+                stickyAcrossApps: true,
+                updatedAt: Date.now()
+            };
+        }
     }
 
     const loc = state.locations[locId];
@@ -4394,6 +4429,8 @@ async function applyUniformForCharacter(state, charId, loc, logLocId, logReason,
         String(pr.activeUniformSuppressTags || "").trim() === nextSuppress
     );
 
+    const prevHeldName = pr.activeUniformName;
+    const prevHeldKey = pr.activeUniformLocationId ? uniformSourceKey(pr.activeUniformLocationId, pr.activeUniformRole) : "";
     pr.activeUniformLocationId = loc.id;
     pr.activeUniformRole = resolved.role;
     pr.activeUniformName = uName;
@@ -4405,6 +4442,22 @@ async function applyUniformForCharacter(state, charId, loc, logLocId, logReason,
     pr.lastUpdatedTs = Date.now();
 
     if (_hostConnected) {
+        // 1.0.22: if the setting went off while a wardrobe app held the uniform,
+        // release it there first, so it is not left on with no owner.
+        if (state.settings.uniformsToWardrobe === false && pr.activeUniformHeldBy && prevHeldName) {
+            try {
+                await rpcCall("releaseOutfit", {
+                    characterId: charId,
+                    outfitName: prevHeldName,
+                    sourceKey: prevHeldKey,
+                    targetProviderId: pr.activeUniformHeldBy,
+                    reason: pushReason || "travel"
+                }, 5000);
+            } catch (e) {
+                logError("releaseOutfit failed", e);
+            }
+            pr.activeUniformHeldBy = "";
+        }
         // 1.0.20: a closet app (Dressr) gets the uniform as a named outfit it makes
         // once and swaps them into. Only when none takes it does Mapr push its own
         // priority-75 layer, as before.
@@ -4426,6 +4479,47 @@ async function applyUniformForCharacter(state, charId, loc, logLocId, logReason,
         appendTravelLog(state, charId, logLocId || pr.locationId, logLocId || pr.locationId, "instant", logReason);
     }
     return true;
+}
+
+async function reclaimWardrobeUniforms(state) {
+    const cids = Object.keys(state.presence || {});
+    for (let i = 0; i < cids.length; i++) {
+        const pr = state.presence[cids[i]];
+        if (!pr || !pr.activeUniformHeldBy || !pr.activeUniformLocationId) continue;
+        const loc = state.locations[pr.activeUniformLocationId];
+        await clearUniformForCharacter(state, cids[i], "", "", "user_action");
+        if (loc) await applyUniformForCharacter(state, cids[i], loc, "", "", "user_action");
+    }
+}
+
+// 1.0.22: removes Mapr's record for contacts that were deleted from the phone,
+// after their uniform goes back. Before, a deleted contact kept moving, kept a
+// location, and kept a uniform in the wardrobe app. Hidden contacts and the
+// current persona are not in the normal list, so check the full list first.
+async function pruneRemovedContacts(state) {
+    const listed = new Set(_contactsCache.map(function (c) { return c && c.lorebookId; }));
+    const missing = Object.keys(state.presence || {}).filter(function (cid) {
+        return !listed.has(cid) && cid !== _personaInfo.personaId;
+    });
+    if (missing.length === 0) return false;
+    let full;
+    try {
+        const res = await rpcCall("getContacts", { includeHidden: true, avatarSize: 24 }, 15000);
+        if (!res || !Array.isArray(res.contacts)) return false;
+        full = new Set(res.contacts.map(function (c) { return c && c.lorebookId; }));
+        if (res.currentPersonaId) full.add(res.currentPersonaId);
+    } catch (e) {
+        return false;
+    }
+    let changed = false;
+    for (let i = 0; i < missing.length; i++) {
+        const cid = missing[i];
+        if (full.has(cid)) continue;
+        await clearUniformForCharacter(state, cid, "", "", "clear");
+        delete state.presence[cid];
+        changed = true;
+    }
+    return changed;
 }
 
 async function clearUniformForCharacter(state, charId, logLocId, logReason, pushReason) {
@@ -4636,6 +4730,7 @@ async function refreshHostContactsAndClock(state) {
                 isProtagonist: (res.currentPersonaId || "__PROTAGONIST__") === "__PROTAGONIST__"
             };
         }
+        if (res && Array.isArray(res.contacts) && state) await pruneRemovedContacts(state);
     } catch (e) {
         logError("getContacts failed", e);
     }
@@ -4801,7 +4896,9 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
             pr.activityText = "Changed into " + uName + " at " + destLoc.name;
         }
     } else if (!needsUni && pr.activeUniformLocationId) {
-        if (destLoc.id === homeId || destLoc.isClothesSource === true || destLoc.category === "home") {
+        // 1.0.22: with no home set, there is no place to change, so the uniform
+        // comes off at the next place without one. Before, it stayed on for good.
+        if (!homeId || destLoc.id === homeId || destLoc.isClothesSource === true || destLoc.category === "home") {
             const oldUni = pr.activeUniformName || "uniform";
             await clearUniformForCharacter(state, cid, destLoc.id, "Changed out of " + oldUni + " at " + destLoc.name);
         }
@@ -5468,6 +5565,12 @@ async function processClockTick(payload) {
             }
         }
 
+        // 1.0.22: pins last at most a few hours. An end time far ahead means the
+        // clock went back (clock set earlier, undo, new year), so drop the pin.
+        if (pr.pinnedUntilTs && pr.pinnedUntilTs - currTs > PIN_MAX_AHEAD_MINUTES) {
+            pr.pinnedUntilTs = null;
+            dirty = true;
+        }
         if (pr.pinnedUntilTs && currTs < pr.pinnedUntilTs) {
             if (jumpedTravelFallback && jumpedTravelFallback.destLoc) {
                 await initiateCharacterTravel(state, cid, jumpedTravelFallback.destLoc, jumpedTravelFallback.subZoneId, jumpedTravelFallback.activity, {
@@ -5516,12 +5619,8 @@ async function processClockTick(payload) {
                 } else if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
                     const fallback = findIndoorWeatherFallback(state, cid, targetLoc);
                     if (fallback && fallback.id !== pr.locationId) {
-                        const prevId = pr.locationId;
-                        pr.locationId = fallback.id;
-                        pr.subZoneId = fallback.subZones.length > 0 ? fallback.subZones[0].id : null;
-                        pr.activityText = "Taking shelter from the " + wCondLabel;
-                        pr.lastUpdatedTs = Date.now();
-                        appendTravelLog(state, cid, prevId, fallback.id, "walk", pr.activityText);
+                        // 1.0.22: a real (instant) trip, so the uniform rules run.
+                        await initiateCharacterTravel(state, cid, fallback, fallback.subZones.length > 0 ? fallback.subZones[0].id : null, "Taking shelter from the " + wCondLabel, { instant: true });
                         dirty = true;
                     }
                 }
@@ -5530,12 +5629,8 @@ async function processClockTick(payload) {
                 if (curLoc && !curLoc.isIndoor) {
                     const fallback = findIndoorWeatherFallback(state, cid, curLoc);
                     if (fallback && fallback.id !== pr.locationId) {
-                        const prevId = pr.locationId;
-                        pr.locationId = fallback.id;
-                        pr.subZoneId = fallback.subZones.length > 0 ? fallback.subZones[0].id : null;
-                        pr.activityText = "Ducking out of the " + wCondLabel + " at " + fallback.name;
-                        pr.lastUpdatedTs = Date.now();
-                        appendTravelLog(state, cid, prevId, fallback.id, "walk", pr.activityText);
+                        // 1.0.22: a real (instant) trip, so the uniform rules run.
+                        await initiateCharacterTravel(state, cid, fallback, fallback.subZones.length > 0 ? fallback.subZones[0].id : null, "Ducking out of the " + wCondLabel + " at " + fallback.name, { instant: true });
                         dirty = true;
                     }
                 }
@@ -7742,16 +7837,28 @@ async function syncCharactersToSchedules() {
     let movedCount = 0;
     let alreadyCount = 0;
     let eligibleCount = 0;
+    let pinnedCount = 0;
 
     for (let i = 0; i < scheduledIds.length; i++) {
         const cid = scheduledIds[i];
         const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
         if (!slot || !state.locations[slot.locationId]) continue;
+        // 1.0.22: keep characters who are pinned (meetups, manual pins). Before,
+        // Sync cleared every pin and ended accepted meetups with no warning.
+        const prNow = state.presence[cid];
+        if (prNow && prNow.pinnedUntilTs && prNow.pinnedUntilTs > (_clockInfo.currTimestamp || 0)
+            && prNow.pinnedUntilTs - (_clockInfo.currTimestamp || 0) <= PIN_MAX_AHEAD_MINUTES) {
+            pinnedCount++;
+            continue;
+        }
         eligibleCount++;
 
-        let targetLoc = state.locations[slot.locationId];
-        let targetSubId = slot.subZoneId || (targetLoc.subZones.length > 0 ? targetLoc.subZones[0].id : null);
-        let targetActivity = slot.activity || ("At " + targetLoc.name);
+        // 1.0.22: the same choice the clock tick makes (sick days, detours).
+        // Before, Sync used the plain slot and sent sick characters to work.
+        const resolved = prNow ? resolveEffectiveSlotWithDetours(state, cid, slot, _clockInfo.clock, _clockInfo.currTimestamp || 0, hazardous) : null;
+        let targetLoc = resolved && resolved.targetLoc ? resolved.targetLoc : state.locations[slot.locationId];
+        let targetSubId = resolved && resolved.targetLoc ? resolved.targetSubId : (slot.subZoneId || (targetLoc.subZones.length > 0 ? targetLoc.subZones[0].id : null));
+        let targetActivity = resolved && resolved.targetLoc ? resolved.targetActivity : (slot.activity || ("At " + targetLoc.name));
 
         if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
             const fallback = findIndoorWeatherFallback(state, cid, targetLoc);
@@ -7803,20 +7910,23 @@ async function syncCharactersToSchedules() {
     }
 
     if (eligibleCount === 0) {
-        toast("No characters have a scheduled location for this time block.", "warning");
+        toast(pinnedCount > 0
+            ? "Everyone with a schedule is pinned (meetup or manual pin) and stays put."
+            : "No characters have a scheduled location for this time block.", pinnedCount > 0 ? "info" : "warning");
         return;
     }
+    const pinNote = pinnedCount > 0 ? (" " + pinnedCount + " pinned character" + (pinnedCount === 1 ? " stays" : "s stay") + " put.") : "";
 
     if (movedCount > 0) {
         await saveState(state);
         await syncHostContextAndHooks(state);
         toast(
             "Synced " + movedCount + " character" + (movedCount === 1 ? "" : "s") + " to scheduled locations" +
-            (alreadyCount > 0 ? (" (" + alreadyCount + " already there)") : "") + ".",
+            (alreadyCount > 0 ? (" (" + alreadyCount + " already there)") : "") + "." + pinNote,
             "success"
         );
     } else {
-        toast("All " + alreadyCount + " scheduled character" + (alreadyCount === 1 ? " is" : "s are") + " already at their scheduled location.", "info");
+        toast("All " + alreadyCount + " scheduled character" + (alreadyCount === 1 ? " is" : "s are") + " already at their scheduled location." + pinNote, "info");
     }
 
     if (_isOpen) await renderApp();
@@ -8087,6 +8197,10 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     const contacts = getPersonalContacts();
     if (contacts.length === 0) return;
 
+    // 1.0.22: background moves follow the "Auto-advance character schedules"
+    // setting, and never take someone away from the player in the middle of a
+    // scene. With moves off, the tick only refreshes activity text.
+    const allowMoves = state.settings.autoAdvanceScheduleOnTick !== false;
     const candidates = contacts.filter(function (c) {
         const pr = state.presence[c.lorebookId];
         return pr && pr.status === "present" && (!pr.pinnedUntilTs || pr.pinnedUntilTs <= (_clockInfo.currTimestamp || 0));
@@ -8107,14 +8221,15 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     const activeSlot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
     const activeProb = activeSlot ? clampNum(activeSlot.probability, 0.05, 1.0, 0.9) : 0.6;
     const wanderChance = isSickToday ? 0 : Math.min(50, Math.round((1 - activeProb) * 100));
-    if (pickIsChild && (pickHour >= 21 || pickHour < 7) && pickHomeId && state.locations[pickHomeId]) {
+    const withPlayer = pr.locationId === state.protagonistLocationId;
+    if (!allowMoves || withPlayer) {
+        // No move: only the activity text below changes.
+    } else if (pickIsChild && (pickHour >= 21 || pickHour < 7) && pickHomeId && state.locations[pickHomeId]) {
         if (pr.locationId !== pickHomeId) {
-            const prevId = pr.locationId;
-            pr.locationId = pickHomeId;
-            pr.subZoneId = state.locations[pickHomeId].subZones.length > 0 ? state.locations[pickHomeId].subZones[0].id : null;
-            pr.activityText = "At home for the night";
-            pr.lastUpdatedTs = Date.now();
-            appendTravelLog(state, cid, prevId, pickHomeId, "walk", "Returned home for the night");
+            // 1.0.22: a real trip, so the uniform rules run. Before, the place
+            // changed directly and a uniform stayed on at home.
+            const homeLoc = state.locations[pickHomeId];
+            await initiateCharacterTravel(state, cid, homeLoc, homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null, "At home for the night", { instant: true });
         }
     } else if (wanderChance > 0 && randInt(1, 100) <= wanderChance) {
         const hour = pickHour;
@@ -8122,6 +8237,9 @@ async function runAmbientBackgroundTick(probabilityFactor) {
         const openLocs = Object.keys(state.locations).map(function (id) { return state.locations[id]; }).filter(function (l) {
             if (!l || l.id === loc.id) return false;
             if (l.adultOnly || isOffMapLocation(l)) return false;
+            // 1.0.22: no wandering into homes (someone else's, or the player's).
+            if (l.category === "home" || (Array.isArray(l.residentIds) && l.residentIds.length > 0)) return false;
+            if (l.id === state.protagonistLocationId) return false;
             if (pickIsChild && (l.category === "nightlife" || l.category === "private")) return false;
             if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !l.isIndoor) return false;
             return isLocationOpenNow(l, hour);
@@ -8147,6 +8265,11 @@ async function runAmbientBackgroundTick(probabilityFactor) {
         coLocatedNames.push(_personaInfo.displayName || "Player");
     }
 
+    // 1.0.22: save the move now. The model call below takes seconds, and a clock
+    // tick can save in that time, so the text goes onto a fresh copy afterward.
+    await saveState(state);
+    const activeLocId = activeLoc.id;
+
     try {
         const promptText = renderTemplate(getPromptTemplate(state, "ambient_activity"), {
             CHAR_NAME: pick.displayName,
@@ -8163,13 +8286,17 @@ async function runAmbientBackgroundTick(probabilityFactor) {
         );
         const cleanAct = stripThinkAndFences(actOut).replace(/^["']|["']$/g, "").split("\n")[0].trim().slice(0, 90);
         if (cleanAct) {
-            pr.activityText = cleanAct;
-            pr.lastUpdatedTs = Date.now();
+            const fresh = await loadState();
+            const fpr = fresh.presence[cid];
+            if (fpr && fpr.status === "present" && fpr.locationId === activeLocId) {
+                fpr.activityText = cleanAct;
+                fpr.lastUpdatedTs = Date.now();
+                await saveState(fresh);
+            }
         }
     } catch (e) {}
 
-    await saveState(state);
-    await syncHostContextAndHooks(state);
+    await syncHostContextAndHooks(await loadState());
     if (_isOpen) await renderApp();
 }
 
@@ -9728,7 +9855,10 @@ function buildRadarScreen(state) {
                                 badges.push(uiText("🔀 Detour", { fontSize: "0.64em", color: "#c4b5fd", margin: "0" }));
                             }
                             if (isPinned) {
-                                badges.push(uiText("📌 Pinned", { fontSize: "0.66em", color: "#fbbf24", margin: "0" }));
+                                // 1.0.22: show when the pin ends, so the player knows when they leave.
+                                const pinEnd = pr.pinnedUntilTs;
+                                const pinEndMin = ((pinEnd % 1440) + 1440) % 1440;
+                                badges.push(uiText("📌 Until " + formatHour12(Math.floor(pinEndMin / 60), pinEndMin % 60), { fontSize: "0.66em", color: "#fbbf24", margin: "0" }));
                             }
                             return badges;
                         })())
@@ -10754,7 +10884,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         { kind: "textInput", fieldKey: "loc_v5_w_in", placeholder: "Indoor weather tags", style: { width: "100%", margin: "0 0 4px" } },
         { kind: "textInput", fieldKey: "loc_v5_w_out", placeholder: "Outdoor weather tags", style: { width: "100%", margin: "0 0 8px" } },
         uiRow([
-            ...(editing && Object.keys(state.locations).length > 1 ? [uiButton("🗑️ Delete", "modal:loc_delete", {
+            ...(editing && Object.keys(state.locations).length > 1 ? [uiButton("🗑️ Delete", "modal:loc_delete_ask", {
                 payload: { locationId: editing.id },
                 closeModalId: "edit_location",
                 style: { padding: "6px 10px", margin: "0", fontSize: "0.76em", background: "rgba(239,68,68,0.22)", border: "1px solid rgba(239,68,68,0.5)", color: "#fecaca" }
@@ -13015,6 +13145,12 @@ async function handleUiEvent(data) {
                 return;
             }
             state.settings[k] = value === true;
+            // 1.0.22: turning this off takes the uniforms back from the wardrobe
+            // app (it puts their clothes back), then Mapr dresses them itself.
+            // Before, Dressr kept the uniform on with nothing left to release it.
+            if (k === "uniformsToWardrobe" && value !== true) {
+                await reclaimWardrobeUniforms(state);
+            }
             await saveState(state);
             await syncHostContextAndHooks(state);
             await renderApp();
@@ -13279,6 +13415,52 @@ async function handleUiEvent(data) {
         return;
     }
 
+    // 1.0.22: ask first. One tap used to delete the place, its postcard and
+    // every schedule slot that uses it.
+    if (actionId === "modal:loc_delete_ask") {
+        const askId = String(payload.locationId || "");
+        const askLoc = state.locations[askId];
+        if (!askLoc) return;
+        const hereCount = Object.keys(state.presence).filter(function (cid) {
+            const p = state.presence[cid];
+            return p && (p.locationId === askId || p.travelTargetLocationId === askId);
+        }).length;
+        const schedCount = Object.keys(state.schedules || {}).filter(function (cid) {
+            return JSON.stringify(state.schedules[cid] || {}).indexOf('"' + askId + '"') !== -1;
+        }).length;
+        const bits = [];
+        if (schedCount > 0) bits.push(schedCount + (schedCount === 1 ? " schedule loses its slots" : " schedules lose their slots") + " here");
+        if (hereCount > 0) bits.push(hereCount + " character" + (hereCount === 1 ? " here moves" : "s here move") + " to their home, or to another place");
+        if (askLoc.postcardImageId) bits.push("its postcard is deleted");
+        await sendToHost({
+            type: "app:open-modal",
+            appId: APP_ID,
+            modalId: "confirm_loc_delete",
+            title: "🗑️ Delete " + askLoc.name + "?",
+            size: "small",
+            replaceExisting: true,
+            content: [
+                uiText((bits.length ? bits.join(", ") + ". " : "") + "This cannot be undone.",
+                    { fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 10px", lineHeight: "1.4" }),
+                uiRow([
+                    uiButton("Cancel", "noop", {
+                        closeModalId: "confirm_loc_delete",
+                        style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em" }
+                    }),
+                    uiButton("🗑️ Delete Place", "modal:loc_delete", {
+                        payload: { locationId: askId },
+                        closeModalId: "confirm_loc_delete",
+                        style: {
+                            flex: "1.4", padding: "6px", margin: "0", fontSize: "0.74em", fontWeight: "700",
+                            background: "rgba(220,38,38,0.45)", border: "1px solid #ef4444", color: "#fef2f2"
+                        }
+                    })
+                ], { gap: "6px", width: "100%" })
+            ]
+        }, false);
+        return;
+    }
+
     if (actionId === "modal:loc_delete") {
         const delId = String(payload.locationId || "");
         if (delId && state.locations[delId] && Object.keys(state.locations).length > 1) {
@@ -13306,7 +13488,9 @@ async function handleUiEvent(data) {
                 const pr = state.presence[cids[i]];
                 if (!pr) continue;
                 if (pr.locationId === delId) {
-                    pr.locationId = fallbackId;
+                    // 1.0.22: send them home when they have one (not the first place in the list).
+                    const homeId = findHomeLocationForCharacter(state, cids[i]);
+                    pr.locationId = homeId && state.locations[homeId] ? homeId : fallbackId;
                     pr.subZoneId = null;
                 }
                 if (pr.travelTargetLocationId === delId || pr.travelFinalLocationId === delId) {

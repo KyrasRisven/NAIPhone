@@ -33,6 +33,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
   - real time only when the clock is off.
 - A clock that is set rather than advanced counts as passing midnight when it goes from 6 pm or later to before noon, and the tracked date moves with it. Crossing 4 am from before 4 am lands on the new day by itself. Moving the clock backwards is assumed to be rare.
 - The day key changed, so existing daily outfits are picked once more.
+- Clock tick `currTimestamp` now moves one day (1440) per phone day when date tracking is off, from `virtualClock.dayIndex`. Before, it stayed inside one day, so apps that count days by timestamp saw the same day forever. The chat-message clock edit now carries the day count into its tick. Documented in `docs/external-apps.md`.
+
+### Dressr 1.1.3
+- `placePhrase()`: a location label that starts with "On the way" (Mapr trips) reads "on the way to X", not "at On the way to X", in the closet line and the story text.
 
 ### Dressr 1.1.2
 Fixes from a review against Dressr's intended use.
@@ -94,6 +98,20 @@ Fixes from a review of the whole script.
 - Handles `wearOutfit` / `releaseOutfit`: finds the saved outfit by `sourceKey`, else by name, makes it from the pieces if missing (new `uniform` category, `sourceKey` and `wearMode` on saved outfits), swaps the character into it and keeps what they wore in `wardrobe.uniform`. Release restores that only if the uniform is still worn. Location auto-match is skipped while a uniform is worn.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
+
+### Mapr 1.0.22
+Fixes from a review against Mapr's intended use.
+- Weekend from the timestamp when the date is off (was always a weekday). Sick days and detours now change per day too, through the Core timestamp fix.
+- Pins more than 12 hours ahead (`PIN_MAX_AHEAD_MINUTES`) are dropped on the next tick: the clock went back.
+- During travel, the Hook D snapshot is the trip ("On the way to X", outdoors, `isHome: false`, `locationId: "travel:<id>"`), not the old place.
+- Ambient tick: no moves when `autoAdvanceScheduleOnTick` is off or the character is with the player; no wandering into homes or to the player's place; the child "home for the night" move and both weather shelter moves go through `initiateCharacterTravel`, so uniform rules run. The move is saved before the model call, and the activity text goes onto a fresh state afterward (only if the character did not move).
+- Sync to Schedules uses `resolveEffectiveSlotWithDetours` and skips pinned characters.
+- No home set: a uniform comes off at the next place without one.
+- `pruneRemovedContacts`: presence for contacts missing from `getContacts` (checked again with `includeHidden`) is removed after its uniform is released.
+- `uniformsToWardrobe` off: held uniforms are released in the wardrobe app (`reclaimWardrobeUniforms`) and Mapr pushes its own layer. `applyUniformForCharacter` also releases a held one first.
+- Place delete asks first (`modal:loc_delete_ask`), and people there go to their home.
+- Radar shows the pin end time.
+- `APP_VERSION` now matches the header (it still said 1.0.20, so the boot log showed the wrong version).
 
 ### Mapr 1.0.21
 - Location snapshots carry `isHome`: when the character lives somewhere, true only there. When they live nowhere, false at a place with other residents. Otherwise left out.
