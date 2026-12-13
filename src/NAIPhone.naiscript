@@ -8689,6 +8689,13 @@ const NARRATIVE_SPLIT_VERB_RE = /\b(?:take|takes|taking|took|pull(?:s|ed|ing)?|p
 // "put it on"): the garment was named earlier, so no garment word is needed.
 const NARRATIVE_PRONOUN_OBJECT_RE = /\b(?:take|takes|taking|took|pull(?:s|ed|ing)?|put(?:s|ting)?|slip(?:s|ped|ping)?|peel(?:s|ed|ing)?|kick(?:s|ed|ing)?|rip(?:s|ped|ping)?|tear(?:s|ing)?|tore|throw(?:s|ing)?|threw|get(?:s|ting)?|got)\s+(?:it|them|this|that|these|those|everything|all\s+of\s+it|all|em|'em)\s+(?:(?:right|back|all)\s+)?(?:off|on)\b/i;
 
+// 9.1.5: texts answer a request or question in few words ("changed.", "just the
+// hoodie and joggers like you said"), with no change verb at all. In texting, a
+// garment named after someone asked about clothes counts, and so does a bare
+// "changed" / "done" when the clothes were named in the lines before.
+const NARRATIVE_TEXTING_ASK_RE = /\b(?:chang(?:e|es|ed|ing)|put(?:ting)?\s+on|wear(?:s|ing)?|wore|get(?:ting)?\s+dressed|dress(?:ed)?|outfit|clothes)\b/i;
+const NARRATIVE_TEXTING_DONE_RE = /\b(?:changed|done|dressed|switched|swapped)\b/i;
+
 type NarrativeScanMode = "story" | "rp" | "texting";
 
 function _hasGarmentWord(t: string): boolean {
@@ -8710,10 +8717,15 @@ function narrativeOutfitGate(text: string, mode: NarrativeScanMode = "story", co
     if (OUTFIT_UNDRESSED_FULL_RE.test(t) || OUTFIT_TOPLESS_RE.test(t) || OUTFIT_BOTTOMLESS_RE.test(t) || NARRATIVE_STRIP_VERB_RE.test(t)) return true;
     if (NARRATIVE_PRONOUN_OBJECT_RE.test(t)) return true;
     const changed = NARRATIVE_CHANGE_VERB_RE.test(t) || NARRATIVE_SPLIT_VERB_RE.test(t) || (mode === "texting" && NARRATIVE_TEXTING_SELF_RE.test(t));
+    const ctx = stripImagePromptsForNoImages(String(context || "")).slice(-1200);
+    if (!changed && mode === "texting") {
+        const asked = NARRATIVE_TEXTING_ASK_RE.test(t) || NARRATIVE_TEXTING_ASK_RE.test(ctx);
+        if (asked && _hasGarmentWord(t)) return true;
+        if (asked && NARRATIVE_TEXTING_DONE_RE.test(t) && !!ctx.trim() && _hasGarmentWord(ctx)) return true;
+    }
     // Gaining or losing a piece only counts when the garment is named in the same text.
     if (!changed) return NARRATIVE_GAIN_LOSS_RE.test(t) && _hasGarmentWord(t);
     if (_hasGarmentWord(t)) return true;
-    const ctx = stripImagePromptsForNoImages(String(context || "")).slice(-1200);
     return !!ctx.trim() && _hasGarmentWord(ctx);
 }
 
@@ -8983,7 +8995,7 @@ function queueNarrativeOutfitText(contactId: string, text: string, mode: Narrati
     if (!t || !contactId) return;
     let b = _narrativePhoneBuffers.get(contactId);
     if (b) {
-        try { api.v1.timers.clearTimeout(b.timerId); } catch { }
+        clearPendingTimer(b.timerId);
     } else {
         b = { texts: [], mode, startedAt: Date.now(), timerId: null };
         _narrativePhoneBuffers.set(contactId, b);
@@ -9024,7 +9036,11 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
         if (contact) {
             if (!contact.isGroup && focus.indexOf(contactId) === -1) focus.push(contactId);
             const thread = state.threads[getThreadId(state.currentPersonaId, contactId, !!contact.isGroup)] || [];
-            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt).slice(-8).map(m => label(String(m.senderId || ""), String(m.text || ""))).join("\n");
+            // 9.1.5: the batch's own messages are saved before the buffer starts, so the
+            // time filter alone kept them in PRIOR CONTEXT, and the extractor, told not
+            // to report changes from it, answered NONE. Leave them out by text as well.
+            const inBatch = new Set(b.texts.map(x => x.text.trim().toLowerCase()));
+            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt && !inBatch.has(String(m.text || "").trim().toLowerCase())).slice(-8).map(m => label(String(m.senderId || ""), String(m.text || ""))).join("\n");
         }
     } catch {
         passage = b.texts.map(x => x.text).join("\n");
