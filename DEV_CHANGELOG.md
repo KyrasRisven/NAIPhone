@@ -101,6 +101,9 @@ Fixes from a review of the whole script.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
 
+### Mapr 1.0.27
+- GPS Off (`sharingLocation: false`) now hides a character only from the player's screens: Radar, map, Places, Here and scene photos. `buildContextProse` lists the character in "Other known locations" with a "(GPS off: <player> does not know this)" tag, and the Schedules line includes them. Before, GPS Off (with "GM Omniscient Radar" off) left them out of the context, so the AI had no word that they were elsewhere.
+
 ### Mapr 1.0.26
 Timed slots and override plans:
 - Schedule shape: `weekdayTimed` / `weekendTimed` lists of timed slots (`id`, `startMin`, `endMin` in minutes of the day, plus the normal slot fields), and `overrides`: `{ id, name, enabled, replaceDay, rule: { type: weekdays|dates|months|seasons, days, dates ("M-D"), months, seasons }, blocks, timed }`. The normalizer adds empty lists to old records, so no migration step is needed. AI schedule generation keeps both. "Clear slots" clears timed slots but keeps overrides.

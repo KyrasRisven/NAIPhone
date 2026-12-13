@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.26
+version: 1.0.27
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.26";
+const APP_VERSION = "1.0.27";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -4963,9 +4963,12 @@ function buildContextProse(state) {
             if (playerSubId && sub && sub.id !== playerSubId) otherRooms.push(c.displayName + spot + uniTxt + act);
             else coLocated.push(c.displayName + (playerSubId ? "" : spot) + uniTxt + act);
         } else {
-            if (!pr.sharingLocation && !state.settings.showUnsharedCharactersOnMap) continue;
+            // 1.0.27: GPS Off hides a character from the player's screens only.
+            // The AI still learns where they are, so it does not put them into
+            // the player's scene. A tag says the player cannot see it.
             const otherLoc = state.locations[pr.locationId];
             if (!otherLoc) continue;
+            const gpsTag = pr.sharingLocation === false ? " (GPS off: " + (_personaInfo.displayName || "Player") + " does not know this)" : "";
             if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
                 const dest = state.locations[pr.travelTargetLocationId];
                 const rem = Math.max(1, (pr.travelEtaMinutes || 10) - (pr.travelElapsedMinutes || 0));
@@ -4973,14 +4976,14 @@ function buildContextProse(state) {
                     const finalDest = state.locations[pr.travelFinalLocationId];
                     const resDetour = resolveLocationUniformForCharacter(state, c.lorebookId, finalDest);
                     const detourUniName = resDetour ? resDetour.name : getLocationUniformLabel(finalDest);
-                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (~" + rem + "m)");
+                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (~" + rem + "m)" + gpsTag);
                 } else {
-                    elsewhere.push(c.displayName + " is en route to " + dest.name + " (~" + rem + "m away)");
+                    elsewhere.push(c.displayName + " is en route to " + dest.name + " (~" + rem + "m away)" + gpsTag);
                 }
             } else {
                 const uniTxt = pr.activeUniformLocationId ? (" [" + (pr.activeUniformProse || ("wearing " + pr.activeUniformName)) + "]") : "";
                 const act = pr.activityText ? (" — " + pr.activityText) : "";
-                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act);
+                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act + gpsTag);
             }
         }
     }
@@ -5007,7 +5010,7 @@ function buildContextProse(state) {
         const c = contacts[i];
         const pr = state.presence[c.lorebookId];
         if (!pr || pr.status === "unknown") continue;
-        if (pr.locationId !== protagLoc.id && !pr.sharingLocation && !state.settings.showUnsharedCharactersOnMap) continue;
+        // 1.0.27: GPS Off no longer hides plans from the AI (see above).
         const plan = describeSchedulePlans(state, c.lorebookId);
         if (plan) planLines.push(c.displayName + ": " + plan);
     }
