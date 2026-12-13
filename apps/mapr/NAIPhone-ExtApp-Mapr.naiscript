@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.19
+version: 1.0.20
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -1106,7 +1106,7 @@ function inferDefaultUniformSuppressTags(uniformMode, v5Tags, explicitSuppress) 
     const cleanedExplicit = String(explicitSuppress || "").trim();
     if (cleanedExplicit) return cleanedExplicit;
     if (normalizeUniformMode(uniformMode) === "patch") {
-        // Patch uniforms (e.g. aprons, lab coats, vests) layer over WishBox clothes via Core slot-merging
+        // Patch uniforms (e.g. aprons, lab coats, vests) layer over Dressr clothes via Core slot-merging
         return "";
     }
     const baseSuppressList = [
@@ -4247,7 +4247,7 @@ async function clearUniformForCharacter(state, charId, logLocId, logReason, push
     pr.activeUniformSuppressTags = "";
     pr.lastUpdatedTs = Date.now();
 
-    // Clear ONLY Mapr's priority-75 layer; NAIPhone Core automatically resolves back to WishBox or Base Lore.
+    // Clear ONLY Mapr's priority-75 layer; NAIPhone Core automatically resolves back to Dressr or Base Lore.
     if (_hostConnected) {
         await sendToHost({
             type: "naiphone:outfit:clear",
@@ -10746,7 +10746,7 @@ async function openScenePhotoModal(locationId, preserveDrafts) {
         replaceExisting: true,
         initialDrafts: preserveDrafts ? undefined : { scene_pose_hint: "" },
         content: [
-            uiText("Combines live WishBox/Core outfits (Hook A) with " + loc.name + " V5 scenery, lighting, and weather.", {
+            uiText("Combines live Dressr/Core outfits (Hook A) with " + loc.name + " V5 scenery, lighting, and weather.", {
                 fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 8px", lineHeight: "1.35"
             }),
             uiText("Characters Present Here", { fontSize: "0.72em", color: "#94a3b8", margin: "0 0 4px" }),
@@ -11825,7 +11825,7 @@ async function openLocationUniformModal(locationId, reloadFromState, preferredRo
                             : (_modalUniformActiveRole === "students" ? "e.g. Academy Sailor Uniform" : "e.g. Dress Code Outfit"),
                         style: { width: "100%", margin: "0 0 5px" }
                     },
-                    uiText("Layer Mode (How it interacts with WishBox wardrobe)", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
+                    uiText("Layer Mode (How it interacts with Dressr wardrobe)", { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 2px" }),
                     uiRow([
                         uiButton("🧥 Full Uniform (Override)", "modal:uni_pick_mode", {
                             payload: { uniformMode: "override" },

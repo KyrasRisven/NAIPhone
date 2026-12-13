@@ -72,7 +72,7 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 * `<role>` — `all` (or `everyone`), `staff`, or `students`.
 * `enabled` — `true` / `false` (default `true`).
 * `name` — Uniform display name.
-* `mode` — `override` (full uniform replacing base clothes) or `patch` (apron/overwear layered over WishBox clothes).
+* `mode` — `override` (full uniform replacing base clothes) or `patch` (apron/overwear layered over Dressr clothes).
 * `tier` — `everyday` | `dressy` | `cosplay` | `intimate`.
 * `v5_tags` — Attribute-bound V5 outfit tags (no hair/face/body tags).
 * `prose` — Natural-prose clothing phrase (e.g., `wearing a dark green barista apron over a white shirt`).
