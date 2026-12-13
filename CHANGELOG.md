@@ -1,57 +1,72 @@
 # Changelog
 
-Newest first. The same notes show in the phone after an update.
+Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
+
+## 9.1.5
+- New: Dressr! A closet manager for your characters: what each one owns and is wearing, saved outfits for different occasions, and try-on photos. Add it to the story as a second script (`apps/dressr/`).
+- New: Mapr! A location and travel app. Characters can have schedules (work, school, free time) and travel between places on the phone's clock, and each place can suggest what to wear there. Dressr can switch someone into a matching saved outfit when they arrive, and work and school uniforms become saved outfits in Dressr that characters change into when they arrive and out of when they leave. A uniform can list its pieces slot by slot (shirt, pants, shoes...) and can keep the clothes it does not replace, such as underwear (`apps/mapr/`).
+- New: Save closets, outfits, places and schedules in a lorebook entry (<<<DRESSR_DATA>>> and <<<MAPR_DATA>>>), to carry them to another story or let another AI write them.
+- New: Save your contacts (with their character sheets and Activation Tags), Bloomr profiles and Lustron creators to a lorebook entry, and load them back: Settings › Data › Lorebook data. The entry is plain text (<<<NAIPHONE_DATA>>>), off for the story AI, so you can carry it to another story or let another AI write it. Loading adds new ones and updates the ones you have, matched by lorebook entry or by name. Format: [docs/naiphone-lorebook-data.md](docs/naiphone-lorebook-data.md).
+- New: When the entry changes, the phone loads it the next time it opens. Turn this off with the checkbox under the buttons.
+- New: Profile pictures, yours too, are saved with them, in a second entry ("NAIPhone Data (pictures)"), and come back as the same picture.
+- New: Choose which apps use outfits and locations from Dressr and Mapr, under Settings › Apps.
+- New: Outfits follow the story. When the story or a roleplay chat says someone takes clothes off or changes, their photos follow (one small generation, only when the text mentions clothes). Dressr has the final say for characters it dresses; switch on "Story changes can override the wardrobe app" to let the story win instead. Toggle and a Clear button are under Settings › Apps › Clothing providers.
+- New: Texting chats too. When a character texts that they changed ("just got into my pjs", "okay it's on"), their photos and replies follow until 4 am on the phone's clock. Own toggle in the same place.
+- New: Story outfits reset when a character goes somewhere else in Mapr.
+- New: Characters know their closet. Away from home, they know what they own but can't change into it until they're back. Shows in chat replies and the story.
+- New: The story can give and take clothes. Things a character gets to keep (bought, a gift) go in their Dressr closet, things lost for good (ruined, lost, given away) leave it, and borrowed pieces are dropped when they come off.
+- New: Optional 👕 button in the phone's top bar (Settings › Apps › Clothing providers): see what everyone in the chat is wearing, which app it comes from, and what NAIPhone changed itself and why, with an undo button.
+- Change: Daily outfits and outfit changes from texting now last until 4 am on the phone's clock, so late-night chats still count as the same evening. When you set the clock from evening (6 pm or later) to morning (before noon), the phone's date now moves to the next day. Daily outfits are picked once more after updating.
+- Fixed: Some outfits from an outfit app left the character's usual clothes in photos as well.
 
 ## 9.1.4
 
-From LazinessInPerson's pull request #6, cleaned up for merging (line endings, file location, one type fix; see below).
+Thanks to LazinessInPerson for the generation helpers and Lustron comments.
 
 - New: generation helpers. When NAIPhone's own output budget (2048 tokens per 4 minutes) runs out, text generation falls back to installed helper scripts (`apps/helper/NAIPhone-Helper.naiscript`), each with its own budget. Applies to plain and story generation and to external apps' requests. Each helper's panel has a Tap to refill button, because NovelAI only returns a script's used tokens after 4 minutes and after its panel is touched; the output-token info shows each helper's state. On by default; turn off with Use Generation Helpers in the script settings
 - New: Lustron comments on posts (fans, creator replies, contacts; add, edit, delete, regenerate; per-post settings) and clickable creator profiles, editable in Edit mode or with the Lustron Debug Panel option
 - New: the refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact
 - Fixed: leftover `</think>` tags in comments, rewrites and snapshot descriptions
 - Fixed: Camera Rewrite and Reshoot continue from the photo's own scene, not the newest photo's
-- Fixed: Bloomr and Lustron image requests carry the model and generation settings, so Bloomr overlay images use V5 when set
-- Repo: added the Story Painter userscript (`bridge/NAIPhone-story-painter.user.js`, v1.6.1). It was never in the repo or the release downloads, so anyone who installed from GitHub had Camera photos stuck on "Developing" and no phone sounds. README install steps now include it
-- Cleanup when merging: line endings converted from Windows (CRLF) to Unix (LF), the helper moved from `src/` to `apps/helper/`, and a cast added in the helper router so `tools/check.mjs` passes
+- Fixed: Bloomr overlay images use V5 when it is set
+- Fixed: Camera photos stuck on "Developing" and no phone sounds for anyone who installed from GitHub: the Story Painter userscript (`bridge/NAIPhone-story-painter.user.js`) is now in the downloads and the README install steps
 
 ## 9.1.3
 
 YOUR SETTINGS NOW SURVIVE UPDATES
 
-- New: NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) to its defaults whenever a new version is uploaded, and scripts can't change the panel. NAIPhone now remembers every panel value (`config_memory`, in script storage with a copy in the story). When a new version starts and a panel value has changed since the last version, the previous choice is used until that setting is changed in the panel. A toast lists the settings that were kept. All `api.v1.config.get` calls go through `getConfigValue`
+- New: NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) to its defaults whenever a new version is uploaded, and scripts can't change the panel. NAIPhone now remembers your panel settings and keeps using them after an update until you change that setting in the panel. A toast lists the settings that were kept
 - This takes effect from 9.1.3 on, so panel settings need setting once more after installing it
-- New: phone settings (`user_preferences`) are copied into the story (`user_preferences_backup`) and restored from there if script storage is empty, for example after deleting and re-adding the script
+- New: phone settings are also saved into the story, so they come back if you delete the script and add it again
 
 ## 9.1.2
 
 SAFETY FIX. Please update. Bridge 8.4.20 recommended
 
-- Fixed: saved data is written the way 9.1.0 wrote it again. 9.1.1 turned every saved value into text and replaced NovelAI's storage functions for all callers; after that, players reported Scrollr stalling and messages vanishing. Only the contact list (and its backup) stays as text, since that is the key that was getting corrupted. Data saved by 9.1.1 still loads
-- New: a save that would empty two or more chats whose contact still exists, or overwrite a message store that exists but cannot be read, is blocked with a warning
-- Fixed: a failed background reply re-drew the contact list, which rolled for background activity again, so failures could chain until a reload. Background rolls are now at least 15 seconds apart
-- Unread badges only write when something new was seen, and a failure in them can no longer stop Scrollr, a chat or the contact list from opening
+- Fixed: saved data is written the way 9.1.0 wrote it again. After 9.1.1 changed the format, players reported Scrollr stalling and messages vanishing. Data saved by 9.1.1 still loads
+- New: a save that would wipe several chats at once is blocked, with a warning to refresh or restore a backup
+- Fixed: a failed background reply could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries
+- Fixed: unread badges can no longer stop Scrollr, a chat or the contact list from opening
 - Changed: characters under 18 can no longer be added to Bloomr or Lustron. The age is read from the character sheet, the Bloomr profile or the lorebook entry ("Age: 16", "16 years old"). Character sheets no longer require an adult age (Kyras)
-- New app: OurSpace (`apps/ourspace/`), an all-ages retro social network that runs as its own script (Kyras)
+- New app: OurSpace, an all-ages retro social network. Add its script (`apps/ourspace/`) to the same story to get the icon (Kyras)
 
 ## 9.1.1
 
 FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended
 
 - Fixed: a message ending in ":)" (or with "me:" / "re:" anywhere in it, like "I'm here :)" or "score: 5") was swallowed and your persona replied instead. me: and re: now only work at the start of a message
-- Fixed: "DATA CORRUPTION DETECTED IN STORY STORAGE KEY: contacts_data" coming back every few messages. Nothing can write a broken value to storage now, and a broken contact list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras). If none of those work, the unreadable value is kept under contacts_data_quarantine before the list is reset
+- Fixed: "DATA CORRUPTION DETECTED IN STORY STORAGE KEY: contacts_data" coming back every few messages. Nothing can write a broken value to storage now, and a broken contact list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).
 - Fixed: "ACTIVITY_VALS is not defined" on some settings pages (Kyras)
 - New: red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list. Existing chats start as read
 - New: when you say good night, brb or talk later, the character answers in the same moment instead of jumping ahead to "good morning"
-- From Kyras's fork: story passage tools, shared photo adjust, colour picker, one shared window for the contact on/off lists, and removal of unused code
-- Repo: tools/check.mjs now pins TypeScript 5.9 settings, so the check gives the same result after a fresh npm install
+- From Kyras's fork: story passage tools, shared photo adjust, colour picker and one shared window for the contact on/off lists
 
 ## 9.1.0
 
 APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended
 
-- NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings › Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)
-- Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit
+- NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings › Apps, background activity and story context. Built by Kyras
+- Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data, so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit
 - Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two
 - Fixed: the gallery's Go to message stopped with an error since 8.90
 

@@ -19,7 +19,7 @@ Edit `src/NAIPhone.naiscript`, never the built file. The build strips comments a
 
 ## Releasing
 
-Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote`. Then `npm run check`, and attach `dist/NAIPhone.naiscript` (renamed `NAIPhone-vX.Y.Z.naiscript`) to a GitHub release. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
+Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. Then `npm run check`, and attach `dist/NAIPhone.naiscript` (renamed `NAIPhone-vX.Y.Z.naiscript`) to a GitHub release. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
 
 ## Things that have bitten us
 

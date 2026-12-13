@@ -1,0 +1,222 @@
+# Developer changelog
+
+Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
+
+## 9.1.5
+
+### Lorebook data (`<<<NAIPHONE_DATA>>>`)
+- Profile pictures: `npdPicOut` / `npdPicIn` turn a base64 data URL into a `mime byte-count` line plus Z85 lines and back (about 6% shorter than base64, byte-exact, no `atob`). They go to a second entry, `NAIPhone Data (pictures)`, which `npdReadLorebook` reads last. The player profile is written as `lorebook_id: __PROTAGONIST__` and loaded onto `ensurePlayerProfileContact`. `npdParse` now collects value lines in an array, since QuickJS copies the whole string on each `+=`.
+- `<<<NAIPHONE_DATA>>>` lorebook blocks (new sub-section "Lorebook data" after `saveLustronData`): `buildNaiphoneLoreData` / `exportNaiphoneLoreData` write the `NAIPhone Data` entry (disabled, no keys, `## APP IGNORE`), and `importNaiphoneLoreData` merges `[CONTACT]`, `[BLOOMR]` and `[LUSTRON]` records by `lorebook_id`, then by name. Field lists are the `NPD_CONTACT` / `NPD_BLOOMR` / `NPD_LUSTRON` specs. Format: [docs/naiphone-lorebook-data.md](docs/naiphone-lorebook-data.md).
+- Writes need the `lorebookEdit` permission. `npdLorebookEdit` asks for it before Save, and before Load makes an entry for a contact that has none.
+- Export uses `api.v1.lorebook.updateEntry` when it exists, else `removeEntry` + `createEntry` with the same id.
+- New app cache keys `npd_hash` (FNV-1a hash of all block bodies, set on save and load) and `npd_auto` (default on). `renderPhoneHome` runs the auto-load once per session when the hash changed.
+
+
+### Host hooks and API
+- New hooks for outfit, location, clock and gallery management from external apps (Hook API 1.5). See [docs/external-apps.md](docs/external-apps.md).
+- Story outfit layer: Core keeps its own `narrative_sync` outfit layer. By default it sits at priority 40, below the wardrobe app's 60, and story changes are sent to the wardrobe app as removals. The layer only shows for characters the wardrobe app has no outfit for. "Story changes can override the wardrobe app" moves it to priority 75. Manual changes in the wardrobe app (`reason: "user_action"`) drop the layer. A free regex check runs first, and one small low-temperature generation runs only when new text mentions clothes. A SCENE `wearing:` line in RP is used directly, with no generation. Undo/rewind never re-reads old story text.
+- Core handles `naiphone:outfit:removeItem` addressed to it, plus the aliases `naiphone:outfit:unequip`, `dressr:outfit:removeItem` and `dressr:outfit:unequip`. It forwards to the matching or highest-priority outfit provider and relays the `removeItemAck`. If no provider answers within ~450 ms, it falls back to the story layer. New RPCs `removeOutfitItem` / `unequipOutfitItem`.
+- New `naiphone:outfit:pushWardrobe`: a provider tells Core what each character owns and whether it is in reach. It feeds chat replies and story context.
+- New `naiphone:outfit:addItem` / `discardItem` hooks: Core sends story gains and losses of clothes to the wardrobe app.
+- Texting-only chats (roleplay off, groups included) feed the story layer:
+  - Messages are labelled by sender.
+  - The regex check catches first-person texting phrases.
+  - Short replies count ("okay it's on", "done") when an earlier message asked about clothes or named them.
+  - The batch buffer timer is cleared with `clearPendingTimer`.
+  - The PRIOR CONTEXT block leaves out the batch's own messages.
+  - Texting outfits carry a `dayKey` and lapse at 4 am on the phone's clock.
+- A location provider moving a character resets that character's story layer. A `"*"` location resets everyone's.
+- Fixed: an outfit layer's `suppressTags` now apply even when it has no `v5Tags`.
+
+- Outfit providers can register with `handlesItems: true`. Untargeted `removeItem` / `addItem` / `discardItem` go only to the highest-priority provider that set it, and only those providers' outfits count as "the wardrobe owns this outfit". Before, Mapr (priority 75, uniforms only) took every story clothing command and Dressr never got them. Dressr sets the flag.
+
+- New outfit commands `naiphone:outfit:wearOutfit` / `releaseOutfit` (and `wearOutfit` / `releaseOutfit` RPCs), relayed to the highest-priority `handlesItems` provider with a 2.5 s timeout and no Core fallback. Acks carry `outfitId`, `outfitName`, `created`, `restored`.
+
+- `naiphone:narrative:passage` broadcast: new story text (from the narrative cursor) and each phone chat batch, with `source`, `text`, `priorText`, `characterIds`, `personaId`. Sent whatever the outfit sync settings are: the story cursor now runs with outfit sync off, texting chats are always buffered, and the outfit settings are checked when the batch is read. A SCENE `wearing:` line skips only the outfit read.
+- `runSideGeneration`: the narrative outfit extractor and the `budgetGenerate` RPC run one at a time. Without it, Mapr's story-move call and the outfit scan started together after a story generation, and NovelAI refused the second one ("A generation is already in progress").
+- Location snapshots take an optional `isHome` (true or false when the provider knows). Core keeps it, passes it on in `location:invalidated`, and returns it from `getEffectiveLocation` for the character's own snapshot (not the `"*"` one). Dressr already reads it before its name guess.
+
+### Phone day
+- `phoneDayKey` turns over at 4 am and follows the phone's clock:
+  - when date tracking is on, the tracked date;
+  - otherwise, a new midnight counter on the clock (`virtualClock.dayIndex`);
+  - real time only when the clock is off.
+- A clock that is set rather than advanced counts as passing midnight when it goes from 6 pm or later to before noon, and the tracked date moves with it. Crossing 4 am from before 4 am lands on the new day by itself. Moving the clock backwards is assumed to be rare.
+- The day key changed, so existing daily outfits are picked once more.
+- Clock tick `currTimestamp` now moves one day (1440) per phone day when date tracking is off, from `virtualClock.dayIndex`. Before, it stayed inside one day, so apps that count days by timestamp saw the same day forever. The chat-message clock edit now carries the day count into its tick. Documented in `docs/external-apps.md`.
+
+### Dressr 1.1.5
+- `evaluateIntimateExposure`: a worn `full_body` piece now decides cover on its own. It shows the underwear only for reveal words in its name or tags (`FULL_BODY_UPPER_REVEAL_RE` / `FULL_BODY_LOWER_REVEAL_RE`: see-through, sheer, wet, unbuttoned, skirt lift, visible panties and similar). Before, the broad top and bottom word lists ran on dress tags, so "v-neck", "lace trim" or "fitted" put the bra and panties into the image tags. "modest" in the name or tags always covers.
+- `COVER_ALL_RE` (modest, conservative, full coverage, full body) in a piece's name or tags always hides the underwear under it, over any reveal word: both pieces under a full-body item, the bra under a top, the panties under a bottom. `MAXI_RE` ("maxi") always hides the panties under a full-body item or a bottom.
+
+### Dressr 1.1.4
+Intimate items follow NAIPhone's Adult Content setting, and a character can no longer show as nude while it is off.
+- `isIntimateAllowed()` returns `_allowAdult === true`. The `allowIntimateTier` setting stays in the settings shape but is no longer read. The Opts switch became a status line.
+- Lorebook import (`applyParsedDressrCharacterToState`), `addItem` and `wearOutfit` always keep intimate pieces and intimate-category outfits. Before, they were dropped while the setting was off.
+- While adult content is off, `getLockedUnderwear()` builds plain underwear on the fly for `intimate_top` / `intimate_bottom`: a white bra and white panties (female), grey boxer briefs (male), or plain underwear plus a bra when the closet's unknown-gender switch is on. `assembleOutfitSnapshot` puts these pieces in place of any hidden intimate piece and drops an intimate `lingerie` piece. They are never stored, carry `lockedDefault: true`, never reach `activeItemIds`, and do not raise the tier to `intimate`.
+- The closet shows the locked pieces with 🔒 and no Unequip or Gen button. The owned list, the story text and `pushWardrobe` hide intimate pieces.
+- `getCharacterGender` falls back to the character's lorebook entry when the contact has no gender: a `Gender:` / `Sex:` line first, else a pronoun count (`noteLoreGenders`, loaded once by `ensureLoreGenders` from `refreshHostData`, and refreshed by each lorebook sync).
+- `syncAdultFlagFromPayload` now notices a change to the flag after the first read and resends every outfit and the story text.
+
+### Dressr 1.1.3
+- `placePhrase()`: a location label that starts with "On the way" (Mapr trips) reads "on the way to X", not "at On the way to X", in the closet line and the story text.
+
+### Dressr 1.1.2
+Fixes from a review against Dressr's intended use.
+- Closet screen status lines: the worn saved outfit, a worn uniform with an End Uniform button (`end_worn_uniform`, for a uniform that its app never ends), and "away from home" when the closet is out of reach.
+- Release logic moved to `endUniformInWardrobe`, shared by `releaseOutfit` and End Uniform.
+- `forgetItemEverywhere` is shared by `discardItem` and the 🗑 button. Before, the button left the item in saved outfits and the uniform's restore list, so it came back.
+- Owned items have an edit button (`edit_owned_item`). The Add Clothing modal edits the item in place (`_customDraft.editItemId`). A slot change moves the item in saved outfits and in what is worn.
+- Borrowed (`temporary`) pieces show [Borrowed] and a Keep button (`keep_borrowed_item`).
+- `wardrobe.storyOnly`: a closet that `addItem` or `wearOutfit` creates for an unknown character snapshots as `patch` with no empty-slot state tags, so the story's piece layers over the lore outfit. Before, "Bob puts on a cap" made Bob nude in a cap. A player change (`user_action` push) or a loaded base outfit clears the flag.
+- `location:invalidated` also refreshes the story context, and an unknown location (from the message or from `getEffectiveLocation`) drops the cached place, so "away" no longer sticks.
+
+Fixes from a review of the whole script.
+- State:
+  - `loadState` shares one in-flight load, so two handlers at startup no longer each change their own copy and erase each other's save.
+  - A failed load is no longer cached as an empty state. Saves are blocked until the closet loads, so a read error cannot overwrite the stored closet.
+- Hook acks go out right after the outfit snapshot (new `afterSnapshot` argument of `pushOutfitSnapshotForCharacter`), before the wardrobe push, which can wait up to 4.5 s for a location lookup. Before, Core often timed out (~450 ms) and applied a story change a second time.
+- Uniforms:
+  - `wardrobe.uniform.touchedSlots` records the slots that the wear changed. Release restores only those, and a slot that the uniform emptied only if it is still empty. Uniforms worn before 1.1.1 restore every slot, as before.
+  - The name lookup in `wearOutfit` skips outfits with another app's `sourceKey`, so two places with a uniform of the same name no longer share one outfit.
+  - A revision rebuild keeps the player's `wearMode`.
+  - `discardItem` also removes the piece from saved outfits and from the uniform's `previousEquipped`, so release and saved outfits no longer bring it back.
+- `removeItem` and `discardItem` match text by whole words (`textHasPhrase`), so "bra" no longer matches "zebra" or "bracelet".
+- `<<<DRESSR_DATA>>>`:
+  - Outfit names with "/", "[" or "]" export as `[OUTFIT]` with a `name:` line.
+  - Outfits export `source:` and `source_revision:`, and import restores them.
+  - Each saved outfit matches at most one block per import, so outfits with the same name no longer merge.
+  - A forced re-import edits a piece in place only when no other saved outfit uses it.
+  - Character names match by whole words ("Ana" no longer matches "Diana"), and an empty character reference no longer merges into the first character with no lorebook entry.
+  - The base-outfit fast path follows the adult-content and dress-over-top-and-bottom rules.
+- UI:
+  - A silent try-on photo refresh no longer clears another action's busy message.
+  - "Save Changes" waits for an AI re-tag, and a re-tag answer no longer writes into a closed or replaced edit draft.
+  - Outfit generation keeps the character chosen at the tap.
+  - "Sync all base outfits" sets the busy message before its first await, so a double tap runs one scan.
+- Story context: `syncDressrStoryContext` waits for the contact list (`ensureContactsLoaded`) and skips wardrobes with no contact. Before, after each reload it wrote raw character ids in place of names until the app was opened.
+
+### Dressr (formerly WishBox) 1.1.0
+- Renamed WishBox to Dressr. Everything below changed name:
+
+  | What | Before | Now |
+  | --- | --- | --- |
+  | Folder | `apps/wishbox/` | `apps/dressr/` |
+  | Script id | `naiphone-ext-wishbox` | `naiphone-ext-dressr` |
+  | App and provider id | `wishbox` | `dressr` |
+  | Storage key | `wishbox_state_v1` | `dressr_state_v1` |
+  | Lorebook markers | `<<<WISHBOX_DATA>>>` | `<<<DRESSR_DATA>>>` |
+  | Message aliases | `wishbox:outfit:*` | `dressr:outfit:*` |
+
+  Data saved under the WishBox key is not migrated, since WishBox never shipped.
+- Removed the gift features:
+  - wishlists, checkout, Clickr credits, shipping and delivery, and unboxing;
+  - the background tick, the clock-tick handler and `hasBackgroundActivity`;
+  - the `wishlist_gen`, `unbox_reaction` and `product_photo` prompts.
+- State version 2:
+  - wishlisted and refused items are dropped;
+  - items in unopened shipments become owned items in their owner's wardrobe;
+  - settings keep only known keys.
+- `[WISHLIST_ITEM]` / `[WISHLIST]` / `[WISH]` lorebook blocks are skipped and no longer exported.
+- Handles `wearOutfit` / `releaseOutfit`: finds the saved outfit by `sourceKey`, else by name, makes it from the pieces if missing (new `uniform` category, `sourceKey` and `wearMode` on saved outfits), swaps the character into it and keeps what they wore in `wardrobe.uniform`. Release restores that only if the uniform is still worn. Location auto-match is skipped while a uniform is worn.
+- Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
+- Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
+
+### Mapr 1.0.29
+- Private / adult venues follow NAIPhone's adult content setting through `adultVenuesAllowed()` (`_adultContentEnabled`, from `host:ready`, the context sync and background ticks). The `allowPrivateVenues` switch is gone from Opts and its key is no longer read. It stays in `DEFAULT_SETTINGS` so old saves load. The Opts card shows the current state as text. The same check gates the private category, 18+ places, intimate uniforms and the 18+ toggle in the location editor.
+
+### Mapr 1.0.28
+- Opts screen: the settings and action buttons sit in cards by purpose (`optsCard`): Schedules & Movement, Travel, Story & Other Apps, Map, Radar & Images, and Lorebook Map Data. The old "World Sync, Districts & Media" card is gone, and its buttons moved into these cards. Two labels now match current behavior: the schedule switch mentions slot starts, and "GM view" covers the Radar and map only.
+
+### Mapr 1.0.27
+- GPS Off (`sharingLocation: false`) now hides a character only from the player's screens: Radar, map, Places, Here and scene photos. `buildContextProse` lists the character in "Other known locations" with a "(GPS off: <player> does not know this)" tag, and the Schedules line includes them. Before, GPS Off (with "GM Omniscient Radar" off) left them out of the context, so the AI had no word that they were elsewhere.
+
+### Mapr 1.0.26
+Timed slots and override plans:
+- Schedule shape: `weekdayTimed` / `weekendTimed` lists of timed slots (`id`, `startMin`, `endMin` in minutes of the day, plus the normal slot fields), and `overrides`: `{ id, name, enabled, replaceDay, rule: { type: weekdays|dates|months|seasons, days, dates ("M-D"), months, seasons }, blocks, timed }`. The normalizer adds empty lists to old records, so no migration step is needed. AI schedule generation keeps both. "Clear slots" clears timed slots but keeps overrides.
+- One resolver, `resolveScheduleAt(state, cid, clock, minuteOfDay, dayOffset)`. Order: override timed slot, override block slot, then free time when the override has `replaceDay`, then the day's timed slot, then the block slot (with the old weekday/weekend fallback). `findActiveOverride` picks by rule type: dates, then weekdays, then months, then seasons. Dates, months and seasons match only with the clock date on. Seasons are northern (Mar–May spring). With the date off, the weekday comes from the timestamp, as in `isWeekendFromClock`.
+- `getCurrentScheduledSlot` and `getScheduledSlotForBlock` call the resolver. `getCurrentBlockPlan`, `getUpcomingBlockPlans`, `describeSchedulePlans` and `buildUpcomingScheduleForInvite` use `getScheduleSegments` (runs of the same slot, also across midnight), so pins, commitments, invites and the context see exact times. Plans carry `startMin` / `endMin`.
+- Detour rolls key on the slot (`slot._key`) instead of the block, so a timed slot rolls once.
+- Clock tick: schedules are checked when any slot boundary passes (`scheduleBoundaryCrossed`), not only every 30 minutes.
+- Radar: an Overrides tab, a timed-slot list under each slot set, and a note when an override runs today. The slot editor takes `ov:<id>` slot sets, has a custom-times toggle (a block slot switched to custom times is removed from its block), a Clear button, and warns about overlapping timed slots. New override editor (`modal:open_override`, `modal:ov_*`).
+- Map Data: timed lines (`09:15-11:00: place | activity`) in `[WEEKDAY]` / `[WEEKEND]` and override sections, and `[SCHEDULE_OVERRIDE: name]` under `[CHARACTER]` with `days`, `dates`, `months`, `seasons`, `whole_day`, `active`. Import replaces the timed lists and overrides of the same name. Export writes both.
+- Location delete and sub-zone fixes also cover timed and override slots (`forEachScheduleSlot`).
+
+### Mapr 1.0.25
+Schedules and pins:
+- Commitments: a slot at the character's `workLocationId` / `schoolLocationId`, or with a work or school word in its activity (`COMMITMENT_WORD_RE`), is a commitment (`isCommitmentSlot`). Other slots are casual.
+- Pins store `pinnedAtTs`. `setCharacterPin` (Move window, story moves, Radar pin) ends the pin at the next commitment start if that comes first (`computePinUntilTs`). Invites keep their own cap and now set `pinnedAtTs`.
+- `commitmentBreaksPin`: in the clock tick and in Sync, a pin ends when the current block is a commitment that started after `pinnedAtTs` and the character is elsewhere. Sick days keep the pin. Pins from before 1.0.25 count as set 120 minutes before their end.
+- Ambient tick: no wandering during a commitment or in the hour before one.
+- Story context: a "Schedules" line per listed character (`describeSchedulePlans`): the current commitment (busy, due now, or out sick), the next commitment within 10 hours, and the next casual plan within 5 hours if it comes first.
+- The "same spot" group in the context no longer repeats the sub-zone name.
+- Saving a schedule slot now refreshes the story context.
+
+### Mapr 1.0.24
+Sub-zones:
+- Private sub-zones: `isPrivate` on the sub-zone object, `private:` in map data import and export, and a toggle in the location editor. `initiateCharacterTravel` sends non-residents (`isResidentOfLocation`: `residentIds` or the schedule home) to the first open sub-zone through `guestSafeSubZoneId`, unless `opts.allowPrivate` is set. The Move window, invites and story moves set it. Arrival with no sub-zone uses the same rule. The schedule slot editor shows a note when the slot's sub-zone is private for that character.
+- Story context: when the player has a sub-zone, people in the same sub-zone are listed apart from people elsewhere at the place ("In the same spot as …" / "Elsewhere at … (not in the same spot)"). The Radar shows "(Same Place)" instead of "(With You)" for another sub-zone.
+- Ambient tick: a character who stays at a place has a 30% chance to move to another open sub-zone there. A character never leaves or enters the player's sub-zone this way. The activity prompt names the sub-zone.
+- Map drawer: "Here now" groups people by sub-zone and adds "You".
+
+### Mapr 1.0.23
+Sub-zones.
+- Story moves: Mapr handles `naiphone:narrative:passage`. Gate: a place or sub-zone name in the new text, plus a move word. Then one short `budgetGenerate` call returns `Name => Place > Sub-zone | activity` lines. Characters move through `initiateCharacterTravel` (instant, pinned 2 hours), the player through `travelProtagonistTo` (instant) or a sub-zone change. Queued one at a time. Setting `narrativeMoves` (default on). A returned line counts only when the person's name and the place or sub-zone name sit within three sentences in the new text (`textPlacesPersonNear`), and only the last line per person is used. The player is exempt, since the story often says "you" or "I".
+- Move window and schedule slot editor have a sub-zone row (`buildSubZonePickRow`, `modal:move_pick_sub`, `modal:slot_pick_sub`). Both used to take the first sub-zone.
+- Who's Here rows have a 📍 button that opens the Move window.
+- Here screen: sub-zone buttons at a place the player is not at now travel there (`travel:go` takes `subZoneId`). Before, they did nothing and showed the first one as picked.
+- Invites to the player's place start in the player's sub-zone.
+- `dedupeSubZoneIds`: sub-zone ids come from names, so same-name sub-zones shared one id. Applied on load, save, Map Data import and generated places.
+- `repairSubZoneRefs`: ids of removed sub-zones in presence, travel, schedules and the player's spot fall back to the place's first sub-zone. Runs on load, place save and Map Data import.
+- The travel log says "Moved to X at Y" for a move inside one place.
+
+### Mapr 1.0.22
+Fixes from a review against Mapr's intended use.
+- Weekend from the timestamp when the date is off (was always a weekday). Sick days and detours now change per day too, through the Core timestamp fix.
+- Pins more than 12 hours ahead (`PIN_MAX_AHEAD_MINUTES`) are dropped on the next tick: the clock went back.
+- During travel, the Hook D snapshot is the trip ("On the way to X", outdoors, `isHome: false`, `locationId: "travel:<id>"`), not the old place.
+- Ambient tick: no moves when `autoAdvanceScheduleOnTick` is off or the character is with the player; no wandering into homes or to the player's place; the child "home for the night" move and both weather shelter moves go through `initiateCharacterTravel`, so uniform rules run. The move is saved before the model call, and the activity text goes onto a fresh state afterward (only if the character did not move).
+- Sync to Schedules uses `resolveEffectiveSlotWithDetours` and skips pinned characters.
+- No home set: a uniform comes off at the next place without one.
+- `pruneRemovedContacts`: presence for contacts missing from `getContacts` (checked again with `includeHidden`) is removed after its uniform is released.
+- `uniformsToWardrobe` off: held uniforms are released in the wardrobe app (`reclaimWardrobeUniforms`) and Mapr pushes its own layer. `applyUniformForCharacter` also releases a held one first.
+- Place delete asks first (`modal:loc_delete_ask`), and people there go to their home.
+- Radar shows the pin end time.
+- `APP_VERSION` now matches the header (it still said 1.0.20, so the boot log showed the wrong version).
+
+### Mapr 1.0.21
+- Location snapshots carry `isHome`: when the character lives somewhere, true only there. When they live nowhere, false at a place with other residents. Otherwise left out.
+
+### Mapr 1.0.20
+- Text mentions of WishBox now say Dressr.
+- Uniforms go to the closet app through `wearOutfit` (setting `uniformsToWardrobe`, on by default). The presence record keeps `activeUniformHeldBy`. While a closet app holds the uniform, Mapr pushes no layer of its own. Leaving calls `releaseOutfit`.
+- Uniforms and custom overrides can list `pieces` per Dressr slot (top, bottom, full_body, overwear, footwear, socks, accessory), in both editors and in `[UNIFORM]` / `[UNIFORM_OVERRIDE]` lines (`top: black polo shirt`). Each goes to Dressr as its own piece, with a `revision` hash. With pieces and no V5 tags, the uniform's tags are the pieces joined. One `buildResolvedUniform` replaces four copies of the resolved shape.
+- Sends `naiphone:location:clear` for every character (and `"*"`) with no snapshot when it pushes Hook D, and for ids it pushed before that are gone. Deleted places and Clear All no longer leave stale location tags in Core.
+- `loadState` shares the in-flight load, so startup callers no longer build separate state objects (the last save used to win).
+- Schedule sync claims the busy flag before its host round-trips, so no second job can start in that gap.
+- New place and district ids use `uniqueId`, which checks the id is free. The old random `_10`–`_99` suffix could overwrite an existing place.
+- `APP_VERSION` matches the header (it was still 1.0.19).
+- `clearScriptTimer` waits for the id: `api.v1.timers.setTimeout` returns a Promise, so clearing it threw "timerId must be a number" and the timer still fired.
+
+## 9.1.4
+- Merged LazinessInPerson's pull request #6. Line endings were converted from CRLF to LF, and the helper moved from `src/` to `apps/helper/`. A cast was added in the helper router so `tools/check.mjs` passes.
+- Added the Story Painter userscript to the repo (`bridge/NAIPhone-story-painter.user.js`, v1.6.1). It was missing from the repo and the release downloads. The README install steps now include it.
+- Bloomr and Lustron image requests now carry the model and generation settings.
+
+## 9.1.3
+- Panel values are remembered in `config_memory` (script storage, with a copy in the story). All `api.v1.config.get` calls go through `getConfigValue`.
+- `user_preferences` is copied to `user_preferences_backup` in the story and restored from there when script storage is empty.
+
+## 9.1.2
+- Storage writes are back to 9.1.0's format. 9.1.1 had stored every value as text and replaced NovelAI's storage functions for all callers. Only `contacts_data` and its backup stay as text. Data saved by 9.1.1 still loads.
+- The save guard blocks emptying two or more chats whose contact still exists. It also blocks overwriting a message store that exists but cannot be read.
+- A failed background reply no longer re-draws the contact list, which used to roll background activity again. Rolls are at least 15 seconds apart.
+
+## 9.1.1
+- `tools/check.mjs` pins TypeScript 5.9 settings, so the check gives the same result after a fresh `npm install`.
+- An unreadable contact list is kept under `contacts_data_quarantine` before the list is reset.
+- Removed unused code from Kyras's fork.
+
+## 9.1.0
+- External app API `naiphone-ext/1.0`, host v1.3 (built by Kyras).
+- Discard moved to `apps/discard/` and keeps the `discard_data` storage key.
