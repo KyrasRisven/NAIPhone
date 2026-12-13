@@ -10561,7 +10561,7 @@ async function unregisterExternalGalleryEntries(fromScriptId: string, payload: a
     const requestId = String((payload && payload.requestId) || "").trim();
     try {
         const rawIds = Array.isArray(payload && payload.imageIds) ? payload.imageIds : [];
-        const cleanIds = Array.from(new Set(rawIds.map((x: any) => String(x || "").trim()).filter(Boolean)));
+        const cleanIds: string[] = Array.from(new Set<string>(rawIds.map((x: any) => String(x || "").trim()).filter(Boolean)));
         const sourceApp = String((payload && payload.sourceApp) || "external").trim();
         const deleteFromBridge = !!(payload && payload.deleteFromBridge === true);
 
