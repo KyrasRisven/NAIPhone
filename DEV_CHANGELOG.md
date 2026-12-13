@@ -101,6 +101,12 @@ Fixes from a review of the whole script.
 - Saved outfits have a `wearMode`. `patch` outfits change only their own slots (through `equipItemInWardrobe`) and keep the rest. `[OUTFIT]` takes `mode: patch` and exports it, and the outfit editor has a toggle. `wearOutfit` rebuilds an app-made outfit when its `revision` changes (`sourceRevision`).
 - Custom Gift became Add Clothing. Its action ids keep the old `custom_gift` / `cg_*` names.
 
+### Mapr 1.0.29
+- Private / adult venues follow NAIPhone's adult content setting through `adultVenuesAllowed()` (`_adultContentEnabled`, from `host:ready`, the context sync and background ticks). The `allowPrivateVenues` switch is gone from Opts and its key is no longer read. It stays in `DEFAULT_SETTINGS` so old saves load. The Opts card shows the current state as text. The same check gates the private category, 18+ places, intimate uniforms and the 18+ toggle in the location editor.
+
+### Mapr 1.0.28
+- Opts screen: the settings and action buttons sit in cards by purpose (`optsCard`): Schedules & Movement, Travel, Story & Other Apps, Map, Radar & Images, and Lorebook Map Data. The old "World Sync, Districts & Media" card is gone, and its buttons moved into these cards. Two labels now match current behavior: the schedule switch mentions slot starts, and "GM view" covers the Radar and map only.
+
 ### Mapr 1.0.27
 - GPS Off (`sharingLocation: false`) now hides a character only from the player's screens: Radar, map, Places, Here and scene photos. `buildContextProse` lists the character in "Other known locations" with a "(GPS off: <player> does not know this)" tag, and the Schedules line includes them. Before, GPS Off (with "GM Omniscient Radar" off) left them out of the context, so the AI had no word that they were elsewhere.
 

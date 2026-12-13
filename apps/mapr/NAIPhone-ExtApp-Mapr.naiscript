@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1796834000000
-version: 1.0.27
+version: 1.0.29
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.27";
+const APP_VERSION = "1.0.29";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -472,6 +472,8 @@ const DEFAULT_SETTINGS = {
     defaultTravelMode: "walk",
     mapScaleMinutesPerUnit: 0.45,
     showUnsharedCharactersOnMap: true,
+    // 1.0.29: no longer read. Private / adult venues follow NAIPhone's adult
+    // content setting (adultVenuesAllowed). Kept so old saves load as before.
     allowPrivateVenues: false,
     autoGeneratePostcards: false,
     showImagePromptEditor: false,
@@ -490,6 +492,12 @@ let _hostConnected = false;
 let _hookDRegistered = false;
 let _hookARegistered = false;
 let _adultContentEnabled = false;
+
+// 1.0.29: private / adult venues, intimate uniforms and 18+ places follow
+// NAIPhone's adult content setting. Before, they also needed a Mapr switch.
+function adultVenuesAllowed() {
+    return _adultContentEnabled === true;
+}
 let _isOpen = false;
 let _isBusy = false;
 let _busyMessage = "";
@@ -1449,7 +1457,7 @@ function getCharacterOverrideForLocation(loc, charId) {
 }
 
 function isUniformTierAllowed(state, tier) {
-    return normalizeUniformTier(tier) !== "intimate" || !!(_adultContentEnabled && state && state.settings && state.settings.allowPrivateVenues);
+    return normalizeUniformTier(tier) !== "intimate" || adultVenuesAllowed();
 }
 
 function resolveDefaultRoleUniformForCharacter(state, charId, loc) {
@@ -2740,7 +2748,7 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
     if (!parsedLoc || (!parsedLoc.name && !parsedLoc.id)) {
         return { location: null, status: "skipped" };
     }
-    const allowPrivate = _adultContentEnabled && state.settings.allowPrivateVenues;
+    const allowPrivate = adultVenuesAllowed();
     const cat = CATEGORY_MAP[parsedLoc.category] ? parsedLoc.category : (parsedLoc.isOffMap ? "off_map" : "dining");
     const isOffMap = cat === "off_map" || parsedLoc.isOffMap === true;
     const isAdult = parsedLoc.adultOnly === true || cat === "private";
@@ -5135,7 +5143,7 @@ function findIndoorWeatherFallback(state, charId, fromLoc) {
         const loc = state.locations[locIds[i]];
         if (!loc || !loc.isIndoor || isOffMapLocation(loc)) continue;
         if (isChild && (loc.category === "nightlife" || loc.category === "private" || loc.adultOnly)) continue;
-        if (loc.adultOnly && !(_adultContentEnabled && state.settings.allowPrivateVenues)) continue;
+        if (loc.adultOnly && !(adultVenuesAllowed())) continue;
         const d = computeDistanceUnits(fromLoc || loc, loc);
         const bonus = (loc.category === "dining" || loc.category === "shopping") ? -12 : 0;
         if (d + bonus < bestDist) {
@@ -5746,7 +5754,7 @@ function getScheduleDayKey(clockObj, currTs) {
 function isLocationAllowedForDetour(state, cid, sch, loc, hour, hazardous, allowOffMap) {
     if (!loc) return false;
     if (!allowOffMap && isOffMapLocation(loc)) return false;
-    if (loc.adultOnly && !(_adultContentEnabled && state.settings.allowPrivateVenues)) return false;
+    if (loc.adultOnly && !(adultVenuesAllowed())) return false;
     const isChild = !!(sch && (sch.ageGroup === "child" || (typeof sch.age === "number" && sch.age > 0 && sch.age <= 12)));
     if (isChild && (loc.category === "nightlife" || loc.category === "private" || loc.adultOnly)) return false;
     if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !loc.isIndoor) return false;
@@ -6372,7 +6380,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
         toast("Location not found.", "error");
         return;
     }
-    if (dest.adultOnly && !(_adultContentEnabled && state.settings.allowPrivateVenues)) {
+    if (dest.adultOnly && !(adultVenuesAllowed())) {
         toast("Private venue requires Adult Mode and Mapr Private Venues enabled.", "warning");
         return;
     }
@@ -6722,7 +6730,7 @@ async function extractWorldFromLorebook() {
             return { id: l.id, name: l.name, districtId: l.districtId, category: l.category, isCustom: l.isCustom, isFromMapData: l.isFromMapData === true };
         });
 
-        const allowPrivate = _adultContentEnabled && state.settings.allowPrivateVenues;
+        const allowPrivate = adultVenuesAllowed();
         const promptText = renderTemplate(getPromptTemplate(state, "world_extract"), {
             LORE_ENTRIES: loreChunks.join("\n"),
             EXISTING_LOCATIONS: JSON.stringify(existingSummary),
@@ -7040,7 +7048,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
             ? state.districts[targetDistrictId]
             : null;
         const charNames = getPersonalContacts().map(function (c) { return c.displayName; }).join(", ");
-        const allowPrivate = _adultContentEnabled && state.settings.allowPrivateVenues;
+        const allowPrivate = adultVenuesAllowed();
 
         const promptText = renderTemplate(getPromptTemplate(state, "single_location_extract"), {
             ENTRY_TITLE: entry.displayName || entry.id,
@@ -8688,7 +8696,7 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
         toast("Destination not found.", "error");
         return;
     }
-    if (dest.adultOnly && !(_adultContentEnabled && state.settings.allowPrivateVenues)) {
+    if (dest.adultOnly && !(adultVenuesAllowed())) {
         toast("Private venue requires Adult Mode and Mapr Private Venues enabled.", "warning");
         return;
     }
@@ -9078,7 +9086,7 @@ async function runNarrativeMoveScan(data) {
 
     // Gate: a place or sub-zone on the map is named in the new text.
     const locs = Object.keys(state.locations).map(function (id) { return state.locations[id]; }).filter(function (l) {
-        return l && !(l.adultOnly && !(_adultContentEnabled && state.settings.allowPrivateVenues));
+        return l && !(l.adultOnly && !(adultVenuesAllowed()));
     });
     const named = locs.filter(function (l) {
         return textHasWord(lower, l.name) || (l.subZones || []).some(function (z) { return textHasWord(lower, z.name); });
@@ -9169,7 +9177,7 @@ async function runNarrativeMoveScan(data) {
         const placeBits = where.split(">");
         const loc = findPlaceByName(fresh, placeBits[0]);
         if (!loc) continue;
-        if (loc.adultOnly && !(_adultContentEnabled && fresh.settings.allowPrivateVenues)) continue;
+        if (loc.adultOnly && !(adultVenuesAllowed())) continue;
         const sub = placeBits.length > 1 ? findSubZoneByName(loc, placeBits.slice(1).join(">")) : null;
         const whoLower = who.toLowerCase();
         if (whoLower === playerName.toLowerCase() || whoLower === playerName.toLowerCase().split(/\s+/)[0] || whoLower === "player" || whoLower === "you") {
@@ -9353,7 +9361,7 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
     if (typeof customPromptOverride === "string" && customPromptOverride.trim()) {
         prompt = customPromptOverride.trim();
     } else {
-        const allowIntimate = _adultContentEnabled && state.settings.allowPrivateVenues && loc.adultOnly;
+        const allowIntimate = adultVenuesAllowed() && loc.adultOnly;
         const charBlocks = [];
         let girls = 0;
         let boys = 0;
@@ -9688,7 +9696,7 @@ function buildProceduralMapSvg(state) {
 }
 
 function getVisibleLocations(state) {
-    const allowPrivate = _adultContentEnabled && state.settings.allowPrivateVenues;
+    const allowPrivate = adultVenuesAllowed();
     const out = [];
     const keys = Object.keys(state.locations || {});
     for (let i = 0; i < keys.length; i++) {
@@ -10524,7 +10532,7 @@ function buildPlacesScreen(state) {
     ];
     for (let i = 0; i < LOCATION_CATEGORIES.length; i++) {
         const cat = LOCATION_CATEGORIES[i];
-        if (cat.id === "private" && !(_adultContentEnabled && state.settings.allowPrivateVenues)) continue;
+        if (cat.id === "private" && !(adultVenuesAllowed())) continue;
         catPills.push(uiButton(cat.emoji + " " + cat.label, "places:filter_category", {
             payload: { category: cat.id },
             style: pillStyle(_placesCategoryFilter === cat.id, cat.color)
@@ -11593,6 +11601,14 @@ function buildHereScreen(state) {
 // Screen 5: ⚙️ Opts (Settings, Overridable Prompts & Hook Diagnostics)
 // ============================================================================
 
+// 1.0.28: one titled card of the Opts screen.
+function optsCard(title, color, items) {
+    return uiCol([uiText(title, { fontSize: "0.8em", fontWeight: "700", color: color, margin: "0 0 4px" })].concat(items), {
+        width: "100%", padding: "9px 10px", borderRadius: "10px",
+        background: "rgba(15,23,42,0.85)", border: "1px solid rgba(255,255,255,0.1)", boxSizing: "border-box"
+    });
+}
+
 function buildOptsScreen(state) {
     const s = state.settings;
     const chk = function (label, key, val) {
@@ -11662,23 +11678,38 @@ function buildOptsScreen(state) {
     const distCount = Object.keys(state.districts).length;
     const schCount = Object.keys(state.schedules).length;
 
+    // 1.0.28: the options are grouped by what they do. Before, one card held
+    // fourteen switches.
     return uiCol([
-        uiCol([
-            uiText("World & Simulation", { fontSize: "0.8em", fontWeight: "700", color: "#38bdf8", margin: "0 0 4px" }),
-            chk("Auto-advance character schedules on World Clock tick (every 30m)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
+        optsCard("📅 Schedules & Movement", "#38bdf8", [
+            chk("Move characters by their schedules as the clock runs (checks every 30m and at each slot start)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
             chk("Enable schedule probability rolls & realistic detours / sick days", "enableScheduleDetours", s.enableScheduleDetours),
+            uiRow([
+                uiText("Weekday Sick-Day Chance (0-25%)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
+                {
+                    kind: "numberInput",
+                    fieldKey: "opt_sick_chance",
+                    initialValue: clampNum(s.sickDayChancePercent, 0, 25, 3),
+                    style: { width: "72px", margin: "0" }
+                },
+                uiButton("Save", "opts:save_sick_chance", {
+                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
+                })
+            ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0" }),
             chk("Hazardous weather diverts outdoor characters indoors", "weatherDivertsOutdoorCharacters", s.weatherDivertsOutdoorCharacters),
-            chk("Advance World Clock on protagonist travel", "advanceClockOnProtagonistTravel", s.advanceClockOnProtagonistTravel),
-            chk("Notify banner when invited characters arrive", "notifyOnMeetupArrival", s.notifyOnMeetupArrival),
-            chk("GM Omniscient Radar (show unshared GPS contacts)", "showUnsharedCharactersOnMap", s.showUnsharedCharactersOnMap),
-            chk("Auto-parse <<<MAPR_DATA>>> from Lorebook on open (No AI)", "autoParseLoreMapData", s.autoParseLoreMapData),
-            chk("Ignore <<<MAPR_DATA>>> (force traditional AI generations)", "ignoreLoreMapData", s.ignoreLoreMapData),
-            chk("Sync spatial presence to NAIPhone Story Context", "storyContextSyncEnabled", s.storyContextSyncEnabled),
-            chk("Send uniforms to the wardrobe app (Dressr makes and swaps the outfit)", "uniformsToWardrobe", s.uniformsToWardrobe !== false),
             chk("Move characters when the story or a chat says they moved (short AI call, only when a place is named)", "narrativeMoves", s.narrativeMoves !== false),
-            chk("Show toggleable V5 Image Prompt editor on cards", "showImagePromptEditor", s.showImagePromptEditor),
-            chk("Auto-generate Location Postcard on first visit", "autoGeneratePostcards", s.autoGeneratePostcards),
-            chk("Allow Private / Adult Venues" + (_adultContentEnabled ? "" : " (Requires NAIPhone Adult Mode)"), "allowPrivateVenues", s.allowPrivateVenues && _adultContentEnabled),
+            uiButton("⚡ Sync to Schedules (Teleport to Current Slot)", "radar:teleport_to_schedules", {
+                disabled: _isBusy,
+                style: { width: "100%", padding: "6px", margin: "6px 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
+            }),
+            uiButton("📅 Generate All Character Schedules (from Lore)", "radar:sync_all_schedules", {
+                disabled: _isBusy,
+                style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.42)", color: "#e0f2fe" }
+            })
+        ]),
+
+        optsCard("🚶 Travel", "#f59e0b", [
+            chk("Advance World Clock on protagonist travel", "advanceClockOnProtagonistTravel", s.advanceClockOnProtagonistTravel),
             uiText("Default Travel Mode", { fontSize: "0.72em", color: "#94a3b8", margin: "6px 0 2px" }),
             modePills,
             uiRow([
@@ -11692,55 +11723,45 @@ function buildOptsScreen(state) {
                 uiButton("Save", "opts:save_scale", {
                     style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
                 })
-            ], { alignItems: "center", gap: "6px", width: "100%", margin: "0 0 6px" }),
-            uiRow([
-                uiText("Weekday Sick-Day Chance (0-25%)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
-                {
-                    kind: "numberInput",
-                    fieldKey: "opt_sick_chance",
-                    initialValue: clampNum(s.sickDayChancePercent, 0, 25, 3),
-                    style: { width: "72px", margin: "0" }
-                },
-                uiButton("Save", "opts:save_sick_chance", {
-                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
-                })
             ], { alignItems: "center", gap: "6px", width: "100%", margin: "0" })
-        ], {
-            width: "100%", padding: "9px 10px", borderRadius: "10px",
-            background: "rgba(15,23,42,0.85)", border: "1px solid rgba(255,255,255,0.1)", boxSizing: "border-box"
-        }),
+        ]),
 
-        uiCol([
-            uiText("World Sync, Districts & Media", { fontSize: "0.8em", fontWeight: "700", color: "#10b981", margin: "0 0 6px" }),
+        optsCard("📖 Story & Other Apps", "#a78bfa", [
+            chk("Sync spatial presence to NAIPhone Story Context", "storyContextSyncEnabled", s.storyContextSyncEnabled),
+            chk("Notify banner when invited characters arrive", "notifyOnMeetupArrival", s.notifyOnMeetupArrival),
+            chk("Send uniforms to the wardrobe app (Dressr makes and swaps the outfit)", "uniformsToWardrobe", s.uniformsToWardrobe !== false),
+            uiText("Private / adult venues: " + (adultVenuesAllowed() ? "On" : "Off") + " (follows Adult Content in NAIPhone Settings)", {
+                fontSize: "0.72em", color: adultVenuesAllowed() ? "#86efac" : "#94a3b8", margin: "4px 0 0", lineHeight: "1.3"
+            })
+        ]),
+
+        optsCard("🗺️ Map, Radar & Images", "#10b981", [
+            chk("GM view: show GPS-off characters on the Radar and map", "showUnsharedCharactersOnMap", s.showUnsharedCharactersOnMap),
+            chk("Show toggleable V5 Image Prompt editor on cards", "showImagePromptEditor", s.showImagePromptEditor),
+            chk("Auto-generate Location Postcard on first visit", "autoGeneratePostcards", s.autoGeneratePostcards),
             uiButton("🏘️ Manage Districts (Create / Move / Delete)", "modal:open_district_mgr", {
-                style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.45)", color: "#fef3c7" }
+                style: { width: "100%", padding: "6px", margin: "6px 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.45)", color: "#fef3c7" }
             }),
+            uiButton("🧹 Purge Postcard & Map Thumbnails", "opts:purge_postcards", {
+                style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", background: "rgba(239,68,68,0.16)", border: "1px solid rgba(239,68,68,0.42)", color: "#fecaca" }
+            })
+        ]),
+
+        optsCard("📦 Lorebook Map Data", "#2dd4bf", [
+            chk("Auto-parse <<<MAPR_DATA>>> from Lorebook on open (No AI)", "autoParseLoreMapData", s.autoParseLoreMapData),
+            chk("Ignore <<<MAPR_DATA>>> (force traditional AI generations)", "ignoreLoreMapData", s.ignoreLoreMapData),
             uiButton("📦 Parse <<<MAPR_DATA>>> from Lorebook (No AI)", "world:parse_map_data", {
                 disabled: _isBusy,
-                style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(20,184,166,0.2)", border: "1px solid rgba(45,212,191,0.48)", color: "#ccfbf1" }
+                style: { width: "100%", padding: "6px", margin: "6px 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(20,184,166,0.2)", border: "1px solid rgba(45,212,191,0.48)", color: "#ccfbf1" }
             }),
             uiButton("📤 Export Map to <<<MAPR_DATA>>> (Copy to Lorebook)", "modal:open_export_map_data", {
                 style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(129,140,248,0.18)", border: "1px solid rgba(129,140,248,0.45)", color: "#e0e7ff" }
             }),
             uiButton("📖 Sync World & Locations from Lorebook (AI)", "world:sync_lore", {
                 disabled: _isBusy,
-                style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
-            }),
-            uiButton("⚡ Sync to Schedules (Teleport to Current Slot)", "radar:teleport_to_schedules", {
-                disabled: _isBusy,
-                style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
-            }),
-            uiButton("📅 Generate All Character Schedules (from Lore)", "radar:sync_all_schedules", {
-                disabled: _isBusy,
-                style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.42)", color: "#e0f2fe" }
-            }),
-            uiButton("🧹 Purge Postcard & Map Thumbnails", "opts:purge_postcards", {
-                style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", background: "rgba(239,68,68,0.16)", border: "1px solid rgba(239,68,68,0.42)", color: "#fecaca" }
+                style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
             })
-        ], {
-            width: "100%", padding: "9px 10px", borderRadius: "10px",
-            background: "rgba(15,23,42,0.85)", border: "1px solid rgba(255,255,255,0.1)", boxSizing: "border-box"
-        }),
+        ]),
 
         uiCol([
             {
@@ -11834,7 +11855,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
     const catBtns = [];
     for (let i = 0; i < LOCATION_CATEGORIES.length; i++) {
         const c = LOCATION_CATEGORIES[i];
-        if (c.id === "private" && !(_adultContentEnabled && state.settings.allowPrivateVenues)) continue;
+        if (c.id === "private" && !(adultVenuesAllowed())) continue;
         catBtns.push(uiButton(c.emoji + " " + c.label, "modal:loc_pick_cat", {
             payload: { category: c.id },
             style: pillStyle(_modalLocationCategory === c.id, c.color)
@@ -11922,7 +11943,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
                     color: _modalLocationHiddenOnMap ? "#fef3c7" : "#e2e8f0"
                 }
             })] : []),
-            ...(_adultContentEnabled && state.settings.allowPrivateVenues ? [uiButton(_modalLocationAdult ? "🔒 18+" : "🌐 Public", "modal:loc_toggle_adult", {
+            ...(adultVenuesAllowed() ? [uiButton(_modalLocationAdult ? "🔒 18+" : "🌐 Public", "modal:loc_toggle_adult", {
                 style: { padding: "5px 8px", margin: "0", fontSize: "0.72em", background: _modalLocationAdult ? "rgba(244,63,94,0.22)" : "rgba(255,255,255,0.06)", border: _modalLocationAdult ? "1px solid #f43f5e" : "1px solid rgba(255,255,255,0.16)", color: "#f8fafc" }
             })] : [])
         ], { gap: "5px", width: "100%", margin: "0 0 6px" }),
@@ -12054,7 +12075,7 @@ async function openGenerateLocationModal(preserveDrafts) {
     const catBtns = [];
     for (let i = 0; i < LOCATION_CATEGORIES.length; i++) {
         const c = LOCATION_CATEGORIES[i];
-        if (c.id === "private" && !(_adultContentEnabled && state.settings.allowPrivateVenues)) continue;
+        if (c.id === "private" && !(adultVenuesAllowed())) continue;
         catBtns.push(uiButton(c.emoji + " " + c.label, "modal:gen_pick_cat", {
             payload: { category: c.id },
             style: pillStyle(_modalGenCategory === c.id, c.color)
@@ -13412,7 +13433,7 @@ async function openLocationUniformModal(locationId, reloadFromState, preferredRo
     });
 
     const tierBtns = UNIFORM_TIERS.filter(function (ut) {
-        return ut.id !== "intimate" || (_adultContentEnabled && state.settings.allowPrivateVenues);
+        return ut.id !== "intimate" || (adultVenuesAllowed());
     }).map(function (ut) {
         return uiButton(ut.emoji + " " + ut.label, "modal:uni_pick_tier", {
             payload: { tier: ut.id },
@@ -13639,7 +13660,7 @@ async function openUniformOverridesModal(locationId, reloadChar, preserveInputs)
         });
 
         const tierBtns = UNIFORM_TIERS.filter(function (ut) {
-            return ut.id !== "intimate" || (_adultContentEnabled && state.settings.allowPrivateVenues);
+            return ut.id !== "intimate" || (adultVenuesAllowed());
         }).map(function (ut) {
             return uiButton(ut.emoji + " " + ut.label, "modal:ov_pick_tier", {
                 payload: { tier: ut.id },
@@ -14461,13 +14482,6 @@ async function handleUiEvent(data) {
     if (actionId === "opts:toggle_bool") {
         const k = String(payload.key || "");
         if (k && Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) {
-            if (k === "allowPrivateVenues" && value === true && !_adultContentEnabled) {
-                toast("Enable Adult Content in NAIPhone Settings first.", "warning");
-                state.settings.allowPrivateVenues = false;
-                await saveState(state);
-                await renderApp();
-                return;
-            }
             state.settings[k] = value === true;
             // 1.0.22: turning this off takes the uniforms back from the wardrobe
             // app (it puts their clothes back), then Mapr dresses them itself.
