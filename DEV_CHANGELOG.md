@@ -32,6 +32,32 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - A clock that is set rather than advanced counts as passing midnight when it goes from 6 pm or later to before noon, and the tracked date moves with it. Crossing 4 am from before 4 am lands on the new day by itself. Moving the clock backwards is assumed to be rare.
 - The day key changed, so existing daily outfits are picked once more.
 
+### Dressr 1.1.1
+Fixes from a review of the whole script.
+- State:
+  - `loadState` shares one in-flight load, so two handlers at startup no longer each change their own copy and erase each other's save.
+  - A failed load is no longer cached as an empty state. Saves are blocked until the closet loads, so a read error cannot overwrite the stored closet.
+- Hook acks go out right after the outfit snapshot (new `afterSnapshot` argument of `pushOutfitSnapshotForCharacter`), before the wardrobe push, which can wait up to 4.5 s for a location lookup. Before, Core often timed out (~450 ms) and applied a story change a second time.
+- Uniforms:
+  - `wardrobe.uniform.touchedSlots` records the slots that the wear changed. Release restores only those, and a slot that the uniform emptied only if it is still empty. Uniforms worn before 1.1.1 restore every slot, as before.
+  - The name lookup in `wearOutfit` skips outfits with another app's `sourceKey`, so two places with a uniform of the same name no longer share one outfit.
+  - A revision rebuild keeps the player's `wearMode`.
+  - `discardItem` also removes the piece from saved outfits and from the uniform's `previousEquipped`, so release and saved outfits no longer bring it back.
+- `removeItem` and `discardItem` match text by whole words (`textHasPhrase`), so "bra" no longer matches "zebra" or "bracelet".
+- `<<<DRESSR_DATA>>>`:
+  - Outfit names with "/", "[" or "]" export as `[OUTFIT]` with a `name:` line.
+  - Outfits export `source:` and `source_revision:`, and import restores them.
+  - Each saved outfit matches at most one block per import, so outfits with the same name no longer merge.
+  - A forced re-import edits a piece in place only when no other saved outfit uses it.
+  - Character names match by whole words ("Ana" no longer matches "Diana"), and an empty character reference no longer merges into the first character with no lorebook entry.
+  - The base-outfit fast path follows the adult-content and dress-over-top-and-bottom rules.
+- UI:
+  - A silent try-on photo refresh no longer clears another action's busy message.
+  - "Save Changes" waits for an AI re-tag, and a re-tag answer no longer writes into a closed or replaced edit draft.
+  - Outfit generation keeps the character chosen at the tap.
+  - "Sync all base outfits" sets the busy message before its first await, so a double tap runs one scan.
+- Story context: `syncDressrStoryContext` waits for the contact list (`ensureContactsLoaded`) and skips wardrobes with no contact. Before, after each reload it wrote raw character ids in place of names until the app was opened.
+
 ### Dressr (formerly WishBox) 1.1.0
 - Renamed WishBox to Dressr. Everything below changed name:
 
