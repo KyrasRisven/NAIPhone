@@ -9,6 +9,9 @@ Newest first. The same notes show in the phone after an update.
 - Feature: Wishbox - Save/Load from a special lorebook entry a <<WISHBOX_DATA>> entry that stores characters gift lists and outfits for easy transport or for generating in an external AI.
 - Feature: Mapr - Like above <<MAPR_DATA>> saves places and schedules for easy transport or for letting an external AI generate them.
 - Backend: New hooks for outfit management, location management, clock management, and gallery management from external apps.
+- Feature: Outfits follow the story. When the story or a roleplay chat says someone takes clothes off or changes, Core keeps a `narrative_sync` outfit layer (priority 75) so photos follow. A free regex check runs first; one small low-temperature generation runs only when the new text mentions clothes. A SCENE `wearing:` line in RP is used directly with no generation. Undo/rewind never re-reads old story text. Manual changes in Wishbox (`reason: "user_action"`) drop the story layer. Toggle and a Clear button are under Settings › Apps › Clothing providers (Hook A).
+- Backend: Core handles `naiphone:outfit:removeItem` (and the `unequip` / `wishbox:*` aliases) addressed to it: it forwards to the matching or highest-priority outfit provider, relays the `removeItemAck`, and falls back to the story layer after ~450 ms. New RPCs `removeOutfitItem` / `unequipOutfitItem`.
+- Fixed: an outfit layer's `suppressTags` now apply even when it has no `v5Tags`.
 
 ## 9.1.4
 

@@ -159,7 +159,7 @@ const SCRIPT_VERSION = "9.1.5";
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
 
-let updateNote = "NEW in 9.1.5\nNew: Wishbox! An all-in-one gift system and outfit manager for characters. Characters make wishlists and you can buy them items anonymously or with your name on it, and if they accept the gift they will add it to their closet. Also has an outfit system that integrates with the other new app:\nNew: Mapr! A location and travel management app. Characters can have schedules including work, school, and free time. Characters will travel to locations based on their schedule and each location has an outfit hint that tells the character what to wear at that location. Synced with the NaiPhone clock.\nFeature: Only want the locations or outfits in some apps? You can toggle which apps listen to the new outfit and location hooks in the settings.\nFeature: Wishbox - Save/Load from a special lorebook entry a <<WISHBOX_DATA>> entry that stores characters gift lists and outfits for easy transport or for generating in an external AI.\nFeature: Mapr - Like above <<MAPR_DATA>> saves places and schedules for easy transport or for letting an external AI generate them.\nBackend: New hooks for outfit management, location management, clock management, and gallery management from external apps.\n\nNEW in 9.1.4 (9.1.3 merged with the helper-script and Lustron branch):\n・Generation helpers: when this script's 2048-token budget runs out, requests go to installed helper scripts (install Helper v2.1.1). A helper's panel has a Tap to refill button, since NovelAI only returns used tokens after 4 minutes and after you touch that script's panel; the phone shows the same under the output-token info. A helper with some tokens left but fewer than a request needs no longer shows as ready. External apps such as Discard also use the helpers, because their text generation goes through this script. Turn it off with Use Generation Helpers in the script settings\n・Lustron: comments on posts and their settings, clickable creator profiles; Edit mode (or the Lustron Debug Panel option) edits creator profiles (bio, tiers, tags, collab and more)\n・Refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact\n・Fixed: leaked </think> tags in comments, Do lines and snapshots; Camera Rewrite and Reshoot no longer borrow the newest photo's conditions\n\nNEW in 9.1.3: YOUR SETTINGS NOW SURVIVE UPDATES\n・NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) every time a new version is uploaded. NAIPhone now remembers them and keeps using your choices after an update, even though the panel shows the defaults. Changing a setting in the panel always wins.\n・This starts working from this version on: set your panel settings once more after installing 9.1.3, and future updates will keep them.\n・Phone settings are also saved into the story, so they come back if you delete the script and add it again.\n\nNEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recommended\n・Saved data is written the way 9.1.0 wrote it again. 9.1.1 changed the format of everything at once, and after that some players saw Scrollr stall and messages vanish. Data saved by 9.1.1 still loads.\n・A save that would wipe the messages of several chats at once is now blocked, with a warning to refresh or restore a backup.\n・A background reply that failed could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries.\n・Unread badges write less and can never stop an app from opening.\n・Characters under 18 can no longer be added to Bloomr or Lustron, whether the age comes from their character sheet, Bloomr profile or lorebook entry. Character sheets themselves no longer require an adult age (Kyras).\n・New separate app: OurSpace, an all-ages retro social network. Add its script to the same story to get the icon (Kyras).\n\nNEW in 9.1.1: FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended\n・Messages ending in \":)\" or containing \"me:\" / \"re:\" mid-sentence no longer get swallowed and answered by your persona. me: and re: only work at the start of a message now.\n・Contact list corruption (\"DATA CORRUPTION DETECTED ... contacts_data\") is fixed at the source: nothing can write a broken value to storage any more, and a broken list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).\n・Red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list.\n・Saying good night, brb or talk later: the character answers in the same moment instead of jumping to \"good morning\".\n・Settings pages no longer error with ACTIVITY_VALS (Kyras).\n・Story passage tools, shared photo adjust, colour picker and other clean-ups from Kyras's fork.\n\nNEW in 9.1.0: APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended\n・NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings \u203a Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)\n・Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit\n・Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two\n・Fixed: the gallery's Go to message stopped with an error since 8.90\n\nNEW in 9.0.2: FIX FOR PHOTOS, LUSTRON AND SCROLLR ERRORS. Optional bridge 8.4.19\n・Fixed the error when revealing a new Lustron photo, making a Scrollr media post, or sending photos in chats (and Lustron or Scrollr then refusing to open). Shrinking the file in 9.0 had glued a word together in a way NovelAI could not run. Thanks to Kyras for finding it\n・New Lustron and Scrollr photos are filed under their app again, so they are backed up and cleaned up with it\n・Bridge 8.4.19: pop-ups opened from a narrow phone window no longer hang off the right edge of the screen\n\nNEW in 9.0.1: ACT, AND CHARACTERS WHO HEX YOU\n・Act button (roleplay chats, next to Move): their next reply is something they do, posted as a story blurb instead of a text\n・*Actions in asterisks* become blurbs when Actions as blurbs is on: whole lines, and ones at the start or end of a message (*leans in* hey). A single *word* mid-sentence stays as emphasis\n・Characters can hex you: switch it on in Settings \u203a Chats \u203a Roleplay. Rarely, when it fits who they are, a character casts a hex on you and a pink \ud83d\udd2e blurb says what changed. Tap \ud83d\udd2e to see or lift it\n・Characters now know about a hex on you, whoever cast it, and it wears off as they reply\n\nNEW in 9.0.0: THE MENU REWORK. Bridge 8.4.18 recommended\n・Every pop-up has a \u2039 back button that returns to the screen you came from\n・Character pages: tap someone's picture in a chat. Identity, Looks and photos, Texting, Roleplay, Right now, What they know, Social apps, Remove. You have one too\n・The gear opens one Settings page: You, Chats, Memory and model, Pictures, Look, Apps, Sounds and alerts, Data. Inside an app, that app's settings come first\n・The chat menu is now This chat: Situation, What they know, Language, How they text, the Director, Story, Under the hood\n・The Director opens to groups: Steer the next reply, Insert into the chat, Photo with the next reply, Plan ahead, Move time, Other people, Picture and summary\n・A calmer chat header. Compact view, Scrollr in chats and images on or off are in Settings \u203a Chats\n・Nothing you set was reset; only where you find it moved\n\nROLEPLAY\n・Scene card under the chat header: where you are, who is there, what they wear, together or apart. It updates itself as the scene moves\n・End scene folds a finished scene into a summary; Past scenes brings one back\n・Conditions (drunk, soaked, hurt) on the character sheet, which they act out until they wear off\n・Move button: one reply where they start something. Do mode actions can fail or only partly work (switches in Settings \u203a Chats). Do mode goes back to Say after each reply\n\nFIXES\n・A long list from a user report: photos lost on retries, photos made twice after reloads, contact backups, Delete everything, Bloomr ages and photos, Lustron views, free access and context, props and outfits, the clock, the status bar, and more\n・The script is smaller, to stay under NovelAI's 2 MB limit\n\nNEW in 8.65.0: FIXES FROM YOUR REPORTS\n・Contacts: the contact list now keeps a second copy and restores itself if the main one comes back unreadable, instead of everything being lost. If it happens, the console says what the damaged data looked like\n・Delete Contact has a new \"Delete everything\" button: the contact, their chats, Hex spell, character sheet and relationships. Purge Contacts now also clears Hex spells, automatic sheets and leftover photo records, and every purge clears the photo records it orphans\n・Hex spells are included in contact backups and come back on import\n・Style reference: replacing, removing or switching it off now takes effect on the very next image (it used to keep sending the old one until the home screen was redrawn)\n・Lustron: a collab poll won by a contact who is not on Lustron now keeps that person instead of \"unnamed male/female\"; editing a photo prompt keeps the shape you picked; no more stray </think> in subscriber tiers\n・Edit Contact: tags you typed but had not saved no longer vanish when another button redraws the screen\n\nNEW in 8.64.0: SNAPSHOTS SAY WHAT IS HAPPENING\n・Snapshots now add one plain sentence about what the person is doing (\"She holds it up to her lips with one hand\"), which V5 follows better than tags alone. Looks, clothes and place stay as tags. Switch it off under Texting Habits \u203a Allow Roleplay to compare\n・Props: a prop set to one character now applies even when their Activation Tags leave their name out, and no longer swallows the general prop when that character is not in the photo\n\nNEW in 8.63.1: Fixed the \u26a1 (tags from lorebook) button sitting under the \u2715 next to Activation Tags, so it could not be tapped\n\nNEW in 8.63.0: STEADIER SNAPSHOTS\n・Clothes stay the same from snapshot to snapshot: the model only says what changed (something came off, they got changed), and the script fills in the rest from their Cast outfit, daily outfit or the last snapshot in that chat\n・Each chat remembers where its last snapshot was, so the place doesn't jump around\n・No more made-up places: if the story never says where they are, the photo says indoors or outdoors and the lighting, and a character's job or hobbies are no longer taken as the location\n・The moment uses the time of the tapped message, and what happens after it is marked as not happened yet\n\nNEW in 8.62.3: PROPS\n・Settings \u203a Image Generation \u203a Props: give an object the image model draws differently every time (a guitar, a car, a weapon, a piece of jewellery) one fixed set of tags. Whenever its words show up in a photo prompt (texts, Camera, snapshots, Lustron, Bloomr) they are swapped for those tags, and its Never tags keep the wrong object out. A prop can belong to one character, so each can have their own. Example buttons fill one in. Keep the tags short: the more tags describe an object, the bigger it is drawn A prop always goes with a character, never loose in the scene, and a held prop is left out when their hands are busy (crossed arms, hands in pockets)\n\nNEW in 8.61.0: LONG CHATS, FASTER\n・\u23ee Start next to Load Older jumps straight to the first messages of a chat; \u2B07 Newer and \u23EC Latest bring you back\n・Search (magnifier next to Load Older): find any word or phrase in the whole chat, newest first, and tap a result to jump there. The message is outlined in yellow\n\nNEW in 8.60.0: Snapshot POV moved to the roleplay settings (Texting Habits, under Allow Roleplay). Optional bridge 8.4.16 adds Full page mode (\u2922 on the phone window)\n\nOlder notes were trimmed to keep the script under the 2 MB limit.";
+let updateNote = "NEW in 9.1.5\nNew: Wishbox! An all-in-one gift system and outfit manager for characters. Characters make wishlists and you can buy them items anonymously or with your name on it, and if they accept the gift they will add it to their closet. Also has an outfit system that integrates with the other new app:\nNew: Mapr! A location and travel management app. Characters can have schedules including work, school, and free time. Characters will travel to locations based on their schedule and each location has an outfit hint that tells the character what to wear at that location. Synced with the NaiPhone clock.\nFeature: Only want the locations or outfits in some apps? You can toggle which apps listen to the new outfit and location hooks in the settings.\nFeature: Wishbox - Save/Load from a special lorebook entry a <<WISHBOX_DATA>> entry that stores characters gift lists and outfits for easy transport or for generating in an external AI.\nFeature: Mapr - Like above <<MAPR_DATA>> saves places and schedules for easy transport or for letting an external AI generate them.\nBackend: New hooks for outfit management, location management, clock management, and gallery management from external apps.\nFeature: Outfits follow the story. When the story or a roleplay chat says someone takes clothes off or changes, their photos follow (one small generation, only when the text mentions clothes). Manual changes in Wishbox still win. Toggle and a Clear button are under Settings › Apps › Clothing providers.\nBackend: Core relays outfit removeItem commands to the wardrobe app (with a fallback when none answers) and adds removeOutfitItem / unequipOutfitItem RPCs.\n\nNEW in 9.1.4 (9.1.3 merged with the helper-script and Lustron branch):\n・Generation helpers: when this script's 2048-token budget runs out, requests go to installed helper scripts (install Helper v2.1.1). A helper's panel has a Tap to refill button, since NovelAI only returns used tokens after 4 minutes and after you touch that script's panel; the phone shows the same under the output-token info. A helper with some tokens left but fewer than a request needs no longer shows as ready. External apps such as Discard also use the helpers, because their text generation goes through this script. Turn it off with Use Generation Helpers in the script settings\n・Lustron: comments on posts and their settings, clickable creator profiles; Edit mode (or the Lustron Debug Panel option) edits creator profiles (bio, tiers, tags, collab and more)\n・Refresh button on Scrollr and Lustron comments opens a picker: follow settings, a random commenter, or a specific contact\n・Fixed: leaked </think> tags in comments, Do lines and snapshots; Camera Rewrite and Reshoot no longer borrow the newest photo's conditions\n\nNEW in 9.1.3: YOUR SETTINGS NOW SURVIVE UPDATES\n・NovelAI resets the script settings panel (Display Adult Content, Phone Sounds, token limits and the rest) every time a new version is uploaded. NAIPhone now remembers them and keeps using your choices after an update, even though the panel shows the defaults. Changing a setting in the panel always wins.\n・This starts working from this version on: set your panel settings once more after installing 9.1.3, and future updates will keep them.\n・Phone settings are also saved into the story, so they come back if you delete the script and add it again.\n\nNEW in 9.1.2: SAFETY FIX. Please update. Bridge 8.4.20 recommended\n・Saved data is written the way 9.1.0 wrote it again. 9.1.1 changed the format of everything at once, and after that some players saw Scrollr stall and messages vanish. Data saved by 9.1.1 still loads.\n・A save that would wipe the messages of several chats at once is now blocked, with a warning to refresh or restore a backup.\n・A background reply that failed could start the next one straight away, over and over, freezing the phone until a reload. Background activity now waits at least 15 seconds between tries.\n・Unread badges write less and can never stop an app from opening.\n・Characters under 18 can no longer be added to Bloomr or Lustron, whether the age comes from their character sheet, Bloomr profile or lorebook entry. Character sheets themselves no longer require an adult age (Kyras).\n・New separate app: OurSpace, an all-ages retro social network. Add its script to the same story to get the icon (Kyras).\n\nNEW in 9.1.1: FIXES + UNREAD BADGES. Merged Kyras's fixes. Bridge 8.4.20 recommended\n・Messages ending in \":)\" or containing \"me:\" / \"re:\" mid-sentence no longer get swallowed and answered by your persona. me: and re: only work at the start of a message now.\n・Contact list corruption (\"DATA CORRUPTION DETECTED ... contacts_data\") is fixed at the source: nothing can write a broken value to storage any more, and a broken list repairs itself from the backup, a session snapshot, or your chats and lorebook (Kyras).\n・Red unread counts on the Messenger, Scrollr and Lustron icons and on each chat in the contact list.\n・Saying good night, brb or talk later: the character answers in the same moment instead of jumping to \"good morning\".\n・Settings pages no longer error with ACTIVITY_VALS (Kyras).\n・Story passage tools, shared photo adjust, colour picker and other clean-ups from Kyras's fork.\n\nNEW in 9.1.0: APPS AS SEPARATE SCRIPTS. Card games moved out. Bridge 8.4.20 recommended\n・NAIPhone can now host apps that live in their own .naiscript file: a home-screen icon, screens and pop-ups inside the phone, settings under Settings \u203a Apps, background activity and story context. Built by Kyras (external app API naiphone-ext/1.0, host v1.3)\n・Discard (Hold'em, Blackjack, Durak, Strip Poker) is now NAIPhone-ExtApp-Discard.naiscript. Add it to the story as a second script to keep playing; it keeps using the same saved data (discard_data), so your progress should carry over. This freed about 300 KB, so NAIPhone has room to grow under NovelAI's 2 MB limit\n・Bloomr stays built in. Do not also add the separate Bloomr app from Kyras's 9.3 test build, or you will have two\n・Fixed: the gallery's Go to message stopped with an error since 8.90\n\nNEW in 9.0.2: FIX FOR PHOTOS, LUSTRON AND SCROLLR ERRORS. Optional bridge 8.4.19\n・Fixed the error when revealing a new Lustron photo, making a Scrollr media post, or sending photos in chats (and Lustron or Scrollr then refusing to open). Shrinking the file in 9.0 had glued a word together in a way NovelAI could not run. Thanks to Kyras for finding it\n・New Lustron and Scrollr photos are filed under their app again, so they are backed up and cleaned up with it\n・Bridge 8.4.19: pop-ups opened from a narrow phone window no longer hang off the right edge of the screen\n\nNEW in 9.0.1: ACT, AND CHARACTERS WHO HEX YOU\n・Act button (roleplay chats, next to Move): their next reply is something they do, posted as a story blurb instead of a text\n・*Actions in asterisks* become blurbs when Actions as blurbs is on: whole lines, and ones at the start or end of a message (*leans in* hey). A single *word* mid-sentence stays as emphasis\n・Characters can hex you: switch it on in Settings \u203a Chats \u203a Roleplay. Rarely, when it fits who they are, a character casts a hex on you and a pink \ud83d\udd2e blurb says what changed. Tap \ud83d\udd2e to see or lift it\n・Characters now know about a hex on you, whoever cast it, and it wears off as they reply\n\nNEW in 9.0.0: THE MENU REWORK. Bridge 8.4.18 recommended\n・Every pop-up has a \u2039 back button that returns to the screen you came from\n・Character pages: tap someone's picture in a chat. Identity, Looks and photos, Texting, Roleplay, Right now, What they know, Social apps, Remove. You have one too\n・The gear opens one Settings page: You, Chats, Memory and model, Pictures, Look, Apps, Sounds and alerts, Data. Inside an app, that app's settings come first\n・The chat menu is now This chat: Situation, What they know, Language, How they text, the Director, Story, Under the hood\n・The Director opens to groups: Steer the next reply, Insert into the chat, Photo with the next reply, Plan ahead, Move time, Other people, Picture and summary\n・A calmer chat header. Compact view, Scrollr in chats and images on or off are in Settings \u203a Chats\n・Nothing you set was reset; only where you find it moved\n\nROLEPLAY\n・Scene card under the chat header: where you are, who is there, what they wear, together or apart. It updates itself as the scene moves\n・End scene folds a finished scene into a summary; Past scenes brings one back\n・Conditions (drunk, soaked, hurt) on the character sheet, which they act out until they wear off\n・Move button: one reply where they start something. Do mode actions can fail or only partly work (switches in Settings \u203a Chats). Do mode goes back to Say after each reply\n\nFIXES\n・A long list from a user report: photos lost on retries, photos made twice after reloads, contact backups, Delete everything, Bloomr ages and photos, Lustron views, free access and context, props and outfits, the clock, the status bar, and more\n・The script is smaller, to stay under NovelAI's 2 MB limit\n\nNEW in 8.65.0: FIXES FROM YOUR REPORTS\n・Contacts: the contact list now keeps a second copy and restores itself if the main one comes back unreadable, instead of everything being lost. If it happens, the console says what the damaged data looked like\n・Delete Contact has a new \"Delete everything\" button: the contact, their chats, Hex spell, character sheet and relationships. Purge Contacts now also clears Hex spells, automatic sheets and leftover photo records, and every purge clears the photo records it orphans\n・Hex spells are included in contact backups and come back on import\n・Style reference: replacing, removing or switching it off now takes effect on the very next image (it used to keep sending the old one until the home screen was redrawn)\n・Lustron: a collab poll won by a contact who is not on Lustron now keeps that person instead of \"unnamed male/female\"; editing a photo prompt keeps the shape you picked; no more stray </think> in subscriber tiers\n・Edit Contact: tags you typed but had not saved no longer vanish when another button redraws the screen\n\nNEW in 8.64.0: SNAPSHOTS SAY WHAT IS HAPPENING\n・Snapshots now add one plain sentence about what the person is doing (\"She holds it up to her lips with one hand\"), which V5 follows better than tags alone. Looks, clothes and place stay as tags. Switch it off under Texting Habits \u203a Allow Roleplay to compare\n・Props: a prop set to one character now applies even when their Activation Tags leave their name out, and no longer swallows the general prop when that character is not in the photo\n\nNEW in 8.63.1: Fixed the \u26a1 (tags from lorebook) button sitting under the \u2715 next to Activation Tags, so it could not be tapped\n\nNEW in 8.63.0: STEADIER SNAPSHOTS\n・Clothes stay the same from snapshot to snapshot: the model only says what changed (something came off, they got changed), and the script fills in the rest from their Cast outfit, daily outfit or the last snapshot in that chat\n・Each chat remembers where its last snapshot was, so the place doesn't jump around\n・No more made-up places: if the story never says where they are, the photo says indoors or outdoors and the lighting, and a character's job or hobbies are no longer taken as the location\n・The moment uses the time of the tapped message, and what happens after it is marked as not happened yet\n\nNEW in 8.62.3: PROPS\n・Settings \u203a Image Generation \u203a Props: give an object the image model draws differently every time (a guitar, a car, a weapon, a piece of jewellery) one fixed set of tags. Whenever its words show up in a photo prompt (texts, Camera, snapshots, Lustron, Bloomr) they are swapped for those tags, and its Never tags keep the wrong object out. A prop can belong to one character, so each can have their own. Example buttons fill one in. Keep the tags short: the more tags describe an object, the bigger it is drawn A prop always goes with a character, never loose in the scene, and a held prop is left out when their hands are busy (crossed arms, hands in pockets)\n\nNEW in 8.61.0: LONG CHATS, FASTER\n・\u23ee Start next to Load Older jumps straight to the first messages of a chat; \u2B07 Newer and \u23EC Latest bring you back\n・Search (magnifier next to Load Older): find any word or phrase in the whole chat, newest first, and tap a result to jump there. The message is outlined in yellow\n\nNEW in 8.60.0: Snapshot POV moved to the roleplay settings (Texting Habits, under Allow Roleplay). Optional bridge 8.4.16 adds Full page mode (\u2922 on the phone window)\n\nOlder notes were trimmed to keep the script under the 2 MB limit.";
 
 
 async function isSpeedOverSafetyEnabled(): Promise<boolean> {
@@ -2139,6 +2139,8 @@ type UserPrefs = {
     llm_instructions_filter_models?: string[];
     /** Per-app opt-out for Hook A external outfit/clothing providers (appId -> true when disabled) */
     hookADisabledApps?:      Record<string, boolean>;
+    /** 9.1.5: read story / phone RP clothing changes into the narrative_sync outfit layer (default on) */
+    autoNarrativeOutfitSync?: boolean;
     /** Per-app opt-out for Hook D external location providers (appId -> true when disabled) */
     hookDDisabledApps?:      Record<string, boolean>;
 };
@@ -2350,6 +2352,7 @@ const DEFAULT_PREFS: UserPrefs = {
     llm_instructions_filter_category: "global",
     llm_instructions_filter_models:      ["glm-4-6"],
     hookADisabledApps:                   {},
+    autoNarrativeOutfitSync:             true,
     hookDDisabledApps:                   {},
 };
 
@@ -6612,6 +6615,8 @@ async function insertBlurbMessage(contactId: string, text: string, source: strin
     history.push({ id, senderId: SYSTEM_ID, text: t, timestamp: Date.now(), displayTime: state.virtualClock.enabled ? formatClockTime(state.virtualClock) : undefined, blurb: hex ? { source, hex: true } : { source } });
     state.threads[threadId] = history;
     await saveChatState(state);
+    // 9.1.5: narration can undress someone too.
+    if (contact.allowRoleplay === true) queueNarrativeOutfitText(contactId, t);
     const _cache = await getAppCache();
     if (!_cache.chat_sim_force_scroll_bottom) _cache.chat_sim_force_scroll_bottom = {};
     _cache.chat_sim_force_scroll_bottom[contactId] = true;
@@ -7678,6 +7683,8 @@ function _normalizeOutfitTier(raw: unknown): ExtOutfitTier {
 }
 
 function _getOutfitProviderPriority(providerId: string, snap?: ExtOutfitSnapshot | null): number {
+    // 9.1.5: Core's story layer is never registered, so its priority is fixed here.
+    if (providerId === NARRATIVE_SYNC_PROVIDER_ID) return NARRATIVE_SYNC_PRIORITY;
     const reg = outfitProviders.get(providerId);
     if (reg && typeof reg.priority === "number" && isFinite(reg.priority)) {
         return reg.priority;
@@ -7930,6 +7937,10 @@ async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise
         } else {
             _setCachedOutfitSnapshot(snap);
         }
+        // 9.1.5: a manual equip/reset in a wardrobe app beats the story's layer.
+        if (snap.providerId !== NARRATIVE_SYNC_PROVIDER_ID && _isOverrideClearingReason(payload)) {
+            _deleteCachedOutfitSnapshot(snap.characterId, NARRATIVE_SYNC_PROVIDER_ID);
+        }
         await _persistOutfitSnapshotCache();
         await _broadcastOutfitInvalidated(snap.characterId, snap.providerId, snap.reason || "sync", snap.updatedAt);
         return snap;
@@ -7954,14 +7965,19 @@ async function clearOutfitSnapshot(fromScriptId: string, payload?: any): Promise
             ? payload.reason.trim()
             : "clear";
         const clearedIds: string[] = [];
+        // 9.1.5: a wardrobe reset by the user also drops the story's layer for those characters.
+        const dropNarrative = providerId !== NARRATIVE_SYNC_PROVIDER_ID && _isOverrideClearingReason(payload);
         if (cid && cid !== "__all__") {
-            if (_deleteCachedOutfitSnapshot(cid, providerId)) {
+            const a = _deleteCachedOutfitSnapshot(cid, providerId);
+            const b = dropNarrative && _deleteCachedOutfitSnapshot(cid, NARRATIVE_SYNC_PROVIDER_ID);
+            if (a || b) {
                 clearedIds.push(cid);
             }
         } else {
             for (const [k, charMap] of Array.from(_outfitSnapshotCache.entries())) {
                 if (charMap && charMap.has(providerId)) {
                     if (_deleteCachedOutfitSnapshot(k, providerId)) {
+                        if (dropNarrative) _deleteCachedOutfitSnapshot(k, NARRATIVE_SYNC_PROVIDER_ID);
                         clearedIds.push(k);
                     }
                 }
@@ -7979,6 +7995,541 @@ async function clearOutfitSnapshot(fromScriptId: string, payload?: any): Promise
         api.v1.error(`[ExtHooks] clearOutfitSnapshot failed: ${formatExtHostError(e)}`);
         return { ok: false, clearedIds: [] };
     }
+}
+
+// ── Hook A: removeItem relay & narrative_sync layer ──
+// 9.1.5: Core keeps its own outfit layer, "narrative_sync", fed by what the
+// story and phone RP say. Priority 75 sits above WishBox's default 60 so a
+// story change is not hidden under an older wardrobe snapshot. Any other
+// provider that pushes or clears with reason "user_action" (or
+// clearExternalOverride: true) drops it again: a manual equip/reset wins.
+// It has no script, so it is never live-queried and never sent commands.
+const NARRATIVE_SYNC_PROVIDER_ID = "narrative_sync";
+const NARRATIVE_SYNC_PRIORITY = 75;
+const OUTFIT_REMOVE_ACK_TIMEOUT_MS = 450;
+const OUTFIT_REMOVE_MSG_TYPES = ["naiphone:outfit:removeItem", "naiphone:outfit:unequip", "wishbox:outfit:removeItem", "wishbox:outfit:unequip"];
+
+type OutfitRemovalResult = {
+    ok: boolean;
+    requestId: string;
+    characterId: string;
+    removed: any[];
+    snapshot?: any;
+    error?: string;
+    fallback?: boolean;
+    providerId?: string;
+};
+
+const pendingOutfitRemovals = new Map<string, {
+    callerScriptId: string;
+    payload: any;
+    characterId: string;
+    providerId: string;
+    timerId: any;
+    finish: (r: OutfitRemovalResult) => void;
+    runFallback: (why: string) => Promise<OutfitRemovalResult>;
+}>();
+
+function _isOverrideClearingReason(payload: any): boolean {
+    const reason = typeof (payload && payload.reason) === "string" ? payload.reason.trim() : "";
+    return reason === "user_action" || !!(payload && payload.clearExternalOverride === true);
+}
+
+function _isRemoveAllPayload(p: any): boolean {
+    return !!p && (p.removeAll === true || String(p.slot || "").trim().toLowerCase() === "all");
+}
+
+async function _resolveOutfitCharacterId(payload: any): Promise<string> {
+    const raw = String((payload && (payload.characterId || payload.contactId || payload.characterName)) || "").trim();
+    if (!raw) return "";
+    try {
+        const contacts = await _cameraContacts();
+        if (contacts.some(c => c.lorebookId === raw)) return raw;
+        const hit = bestContactForImageName(raw, contacts);
+        if (hit && hit.lorebookId) return hit.lorebookId;
+    } catch { }
+    return raw;
+}
+
+async function _getNarrativeLayer(characterId: string): Promise<ExtOutfitSnapshot | null> {
+    await _hydrateOutfitSnapshotCache();
+    const m = _outfitSnapshotCache.get(characterId);
+    return (m && m.get(NARRATIVE_SYNC_PROVIDER_ID)) || null;
+}
+
+async function pushNarrativeOutfit(
+    characterId: string,
+    snap: { mode: ExtOutfitMode; v5Tags?: string; suppressTags?: string; proseSummary?: string; tier?: ExtOutfitTier }
+): Promise<void> {
+    if (!characterId) return;
+    await upsertOutfitSnapshot("", {
+        providerId: NARRATIVE_SYNC_PROVIDER_ID,
+        characterId,
+        mode: snap.mode,
+        v5Tags: snap.v5Tags || "",
+        suppressTags: snap.suppressTags || "",
+        proseSummary: snap.proseSummary || snap.v5Tags || "",
+        tier: snap.tier || "everyday",
+        stickyAcrossApps: true,
+        priority: NARRATIVE_SYNC_PRIORITY,
+        reason: "narrative"
+    });
+}
+
+// An explicit "nothing on" layer, so image prompts do not fall back to the
+// lorebook clothes once a wardrobe app has emptied its snapshot.
+async function pushNarrativeUndressed(characterId: string): Promise<void> {
+    await pushNarrativeOutfit(characterId, { mode: "override", v5Tags: "nude", proseSummary: "naked", tier: "intimate" });
+}
+
+async function clearNarrativeOutfit(characterId: string): Promise<string[]> {
+    const res = await clearOutfitSnapshot("", {
+        providerId: NARRATIVE_SYNC_PROVIDER_ID,
+        characterId: characterId || "__all__",
+        reason: "narrative_clear"
+    });
+    return res.clearedIds;
+}
+
+// Core-side removal when no wardrobe provider answers: take the pieces off the
+// character's current effective outfit and store the rest as a narrative layer.
+async function _applyNarrativeRemovalFallback(characterId: string, p: any): Promise<{ removed: any[] }> {
+    if (_isRemoveAllPayload(p)) {
+        await pushNarrativeUndressed(characterId);
+        return { removed: [{ slot: "all", itemId: "", name: "all clothing" }] };
+    }
+    const wanted: string[] = [];
+    for (const v of [p.slot, ...(Array.isArray(p.slots) ? p.slots : []), p.itemName, p.piece, p.query, p.tag]) {
+        const s = String(v || "").trim().toLowerCase();
+        if (s && wanted.indexOf(s) === -1) wanted.push(s);
+    }
+    if (!wanted.length) return { removed: [] };
+    const slotNames: Record<string, OutfitSlotKind> = { top: "top", tops: "top", upper: "top", outerwear: "top", bottom: "bottom", bottoms: "bottom", lower: "bottom", full_body: "full_body", "full body": "full_body", footwear: "footwear", shoes: "footwear" };
+    const kinds = new Set<OutfitSlotKind>();
+    const words: string[] = [];
+    for (const w of wanted) {
+        if (slotNames[w]) kinds.add(slotNames[w]);
+        else words.push(w.replace(/s$/, ""));
+    }
+    let current = "";
+    try {
+        const eff = await resolveEffectiveOutfit(characterId, { appId: "core", allowIntimate: true, allowLiveQuery: false });
+        current = eff.source === "provider" ? (eff.v5Tags || "") : "";
+        if (!current) {
+            const c = (await _cameraContacts()).find(x => x.lorebookId === characterId);
+            current = await outfitFor(characterId, c ? String(c.displayName || "") : "", undefined, "core");
+        }
+    } catch { }
+    const tags = String(current || "").split(",").map(t => t.trim()).filter(Boolean);
+    const kept: string[] = [];
+    const removed: any[] = [];
+    for (const tag of tags) {
+        const lc = tag.toLowerCase();
+        const hit = kinds.has(classifyOutfitTagSlot(tag)) || words.some(w => w.length >= 3 && lc.indexOf(w) !== -1);
+        if (hit) removed.push({ slot: classifyOutfitTagSlot(tag), itemId: "", name: tag });
+        else kept.push(tag);
+    }
+    if (removed.length && !kept.some(t => isClothingTag(t))) {
+        await pushNarrativeUndressed(characterId);
+        return { removed };
+    }
+    if (removed.length) {
+        await pushNarrativeOutfit(characterId, { mode: "override", v5Tags: kept.join(", "), suppressTags: removed.map(r => r.name).join(", ") });
+        return { removed };
+    }
+    // The current tags are unknown (lorebook prose only): just keep the pieces out of the picture.
+    const sup = wanted.filter(w => !slotNames[w]);
+    if (!sup.length) return { removed: [] };
+    await pushNarrativeOutfit(characterId, { mode: "patch", v5Tags: "", suppressTags: sup.join(", "), proseSummary: `not wearing ${sup.join(", ")}` });
+    return { removed: sup.map(s => ({ slot: "", itemId: "", name: s })) };
+}
+
+async function _reconcileNarrativeAfterRemoval(characterId: string, payload: any, ack: any): Promise<void> {
+    if (!characterId) return;
+    const snap = ack && ack.snapshot ? _normalizeOutfitSnapshot({ characterId, ...ack.snapshot }) : null;
+    if (_isRemoveAllPayload(payload) && (!snap || (snap.mode === "default" && !snap.v5Tags && !snap.proseSummary))) {
+        await pushNarrativeUndressed(characterId);
+        return;
+    }
+    // The provider's fresh snapshot is now the truth; a narrative layer above it would hide it.
+    if (await _getNarrativeLayer(characterId)) await clearNarrativeOutfit(characterId);
+}
+
+/**
+ * 9.1.5: Forwards a removeItem command to the matching (targetProviderId) or
+ * highest-priority outfit provider, waits ~450 ms for its removeItemAck, and
+ * falls back to the narrative_sync layer when nobody answers.
+ * callerScriptId: the app that asked (gets the ack relayed), or "" for Core/RPC.
+ */
+async function requestOutfitItemRemoval(payload: any, callerScriptId: string): Promise<OutfitRemovalResult> {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const callerReqId = String(p.requestId || "").trim();
+    const requestId = callerReqId || `outfit_rm_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
+    const wantsAck = !!callerScriptId && (!!callerReqId || p.expectAck === true);
+    const characterId = await _resolveOutfitCharacterId(p);
+    const sendCallerAck = async (r: OutfitRemovalResult): Promise<void> => {
+        if (!wantsAck) return;
+        await _sendDirectHookMessage(callerScriptId, { ...r, type: "naiphone:outfit:removeItemAck" });
+    };
+    const runFallback = async (why: string): Promise<OutfitRemovalResult> => {
+        let removed: any[] = [];
+        try { removed = (await _applyNarrativeRemovalFallback(characterId, p)).removed; } catch { }
+        const r: OutfitRemovalResult = {
+            ok: removed.length > 0,
+            requestId,
+            characterId,
+            removed,
+            fallback: true,
+            providerId: NARRATIVE_SYNC_PROVIDER_ID,
+            ...(removed.length ? {} : { error: why })
+        };
+        await sendCallerAck(r);
+        return r;
+    };
+    if (!characterId) {
+        const r: OutfitRemovalResult = { ok: false, requestId, characterId: "", removed: [], error: "Missing characterId" };
+        await sendCallerAck(r);
+        return r;
+    }
+    const selfId = getNaiphoneHostScriptId();
+    const targetPid = String(p.targetProviderId || "").trim();
+    const candidates = Array.from(outfitProviders.values())
+        .filter(x => x.capability === "outfit_provider" && !!x.scriptId && x.scriptId !== selfId && x.providerId !== NARRATIVE_SYNC_PROVIDER_ID)
+        .sort((a, b) => b.priority - a.priority);
+    const provider = targetPid ? (candidates.find(x => x.providerId === targetPid) || null) : (candidates[0] || null);
+    if (!provider) return await runFallback(targetPid ? `Outfit provider ${targetPid} is not registered` : "No outfit provider registered");
+
+    return await new Promise<OutfitRemovalResult>((resolve) => {
+        let settled = false;
+        const finish = (r: OutfitRemovalResult) => {
+            if (settled) return;
+            settled = true;
+            resolve(r);
+        };
+        const timerId = api.v1.timers.setTimeout(() => {
+            if (!pendingOutfitRemovals.has(requestId)) return;
+            pendingOutfitRemovals.delete(requestId);
+            void runFallback(`${provider.providerId} did not answer`).then(finish, () => finish({ ok: false, requestId, characterId, removed: [], error: "Fallback failed" }));
+        }, OUTFIT_REMOVE_ACK_TIMEOUT_MS);
+        pendingOutfitRemovals.set(requestId, { callerScriptId: wantsAck ? callerScriptId : "", payload: p, characterId, providerId: provider.providerId, timerId, finish, runFallback });
+        void (async () => {
+            try {
+                await _sendDirectHookMessage(provider.scriptId, {
+                    ...p,
+                    type: "naiphone:outfit:removeItem",
+                    requestId,
+                    expectAck: true,
+                    characterId,
+                    targetProviderId: provider.providerId
+                });
+            } catch { }
+        })();
+    });
+}
+
+async function handleOutfitRemoveAck(fromScriptId: string, data: any): Promise<void> {
+    const requestId = String((data && data.requestId) || "").trim();
+    const pending = requestId ? pendingOutfitRemovals.get(requestId) : undefined;
+    if (!pending) return;
+    pendingOutfitRemovals.delete(requestId);
+    try { api.v1.timers.clearTimeout(pending.timerId); } catch { }
+    try {
+        if (data.ok !== true) {
+            // The wardrobe had no such piece (lorebook clothes, say): Core takes it off instead.
+            pending.finish(await pending.runFallback(String(data.error || "Provider could not remove it")));
+            return;
+        }
+        const characterId = String(data.characterId || pending.characterId || "").trim();
+        await _reconcileNarrativeAfterRemoval(characterId, pending.payload, data);
+        const r: OutfitRemovalResult = {
+            ok: true,
+            requestId,
+            characterId,
+            removed: Array.isArray(data.removed) ? data.removed : [],
+            ...(data.snapshot ? { snapshot: data.snapshot } : {}),
+            providerId: pending.providerId
+        };
+        if (pending.callerScriptId) {
+            await _sendDirectHookMessage(pending.callerScriptId, { ...r, type: "naiphone:outfit:removeItemAck" });
+        }
+        pending.finish(r);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] removeItemAck from ${fromScriptId || "?"} failed: ${formatExtHostError(e)}`);
+        pending.finish({ ok: false, requestId, characterId: pending.characterId, removed: [], error: "Ack handling failed" });
+    }
+}
+
+// ── Narrative outfit sync ──
+// 9.1.5: notices clothing changes in the story and in phone RP.
+// Stage 1 (free): a regex gate. Stage 2 (one small generation, only when the
+// gate passes): a low-temperature extractor that writes flat CHANGE lines.
+const NARRATIVE_STRIP_VERB_RE = /\b(?:strip(?:s|ped|ping)?|undress(?:es|ed|ing)?|disrob(?:e|es|ed|ing)|(?:got|gets|getting)\s+naked)\b/i;
+const NARRATIVE_CHANGE_VERB_RE = /\b(?:puts?\s+on|putting\s+on|pull(?:s|ed|ing)?\s+(?:on|off|down|up)|took\s+off|takes?\s+off|taking\s+off|slip(?:s|ped|ping)?\s+(?:on|off|into|out\s+of)|chang(?:e|es|ed|ing)\s+(?:into|out\s+of|clothes)|unbutton(?:s|ed|ing)?|unzip(?:s|ped|ping)?|unclasp(?:s|ed|ing)?|unhook(?:s|ed|ing)?|shrug(?:s|ged|ging)?\s+(?:on|off|out\s+of)|kick(?:s|ed|ing)?\s+off|peel(?:s|ed|ing)?\s+off|toss(?:es|ed|ing)?\s+(?:aside|off)|remov(?:e|es|ed|ing)|dress(?:es|ed|ing)?\s+in|(?:now|instead)\s+wearing|don(?:s|ned|ning)|tore\s+off|rip(?:s|ped|ping)?\s+off|threw\s+on|throws?\s+on|throwing\s+on|button(?:s|ed|ing)?\s+up|zip(?:s|ped|ping)?\s+up|(?:got|gets|getting)\s+dressed|fell\s+(?:off|away|to\s+the\s+floor)|falls?\s+(?:off|away|to\s+the\s+floor))\b/i;
+
+function narrativeOutfitGate(text: string): boolean {
+    // Image prompt blocks are full of clothing tags; they must never trigger a scan.
+    const t = stripImagePromptsForNoImages(String(text || ""));
+    if (!t.trim()) return false;
+    if (OUTFIT_UNDRESSED_FULL_RE.test(t) || OUTFIT_TOPLESS_RE.test(t) || OUTFIT_BOTTOMLESS_RE.test(t) || NARRATIVE_STRIP_VERB_RE.test(t)) return true;
+    if (!NARRATIVE_CHANGE_VERB_RE.test(t)) return false;
+    if (OUTFIT_COMPOUND_TOP_RE.test(t) || OUTFIT_COMPOUND_BOTTOM_RE.test(t) || OUTFIT_COMPOUND_FULL_BODY_RE.test(t)) return true;
+    if (OUTFIT_SINGLE_FULL_BODY_RE.test(t) || OUTFIT_SINGLE_TOP_RE.test(t) || OUTFIT_SINGLE_BOTTOM_RE.test(t) || OUTFIT_FOOTWEAR_ACCESSORY_RE.test(t)) return true;
+    return t.toLowerCase().split(/[^a-z\-]+/).some(w => !!w && CLOTHING_WORDS.indexOf(w) !== -1);
+}
+
+async function isNarrativeOutfitSyncEnabled(): Promise<boolean> {
+    try { return (await getPrefs()).autoNarrativeOutfitSync !== false; } catch { return true; }
+}
+
+let _narrativeOutfitQueue: Promise<void> = Promise.resolve();
+
+// Serialized: one extractor call at a time, in the order the text arrived.
+function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: string, focusIds: string[] = []): Promise<void> {
+    const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds);
+    _narrativeOutfitQueue = _narrativeOutfitQueue.then(run, run).catch(e => {
+        api.v1.error("[NarrativeOutfit] scan failed:", e);
+    });
+    return _narrativeOutfitQueue;
+}
+
+function _nameInText(lowerText: string, name: string): boolean {
+    const n = String(name || "").trim().toLowerCase();
+    const first = n.split(/\s+/)[0] || "";
+    if (first.length < 2) return false;
+    let i = lowerText.indexOf(first);
+    while (i !== -1) {
+        const before = i > 0 ? lowerText.charAt(i - 1) : " ";
+        const after = lowerText.charAt(i + first.length) || " ";
+        if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true;
+        i = lowerText.indexOf(first, i + 1);
+    }
+    return false;
+}
+
+async function _runNarrativeOutfitScan(newText: string, priorText: string, source: string, focusIds: string[]): Promise<void> {
+    if (!(await isNarrativeOutfitSyncEnabled())) return;
+    const passage = stripImagePromptsForNoImages(newText).trim().slice(-6000);
+    if (!passage || !narrativeOutfitGate(passage)) return;
+    const prior = stripImagePromptsForNoImages(priorText || "").trim().slice(-1800);
+    const contacts = await _cameraContacts();
+    if (!contacts.length) return;
+    const scanLower = `${prior.slice(-800)}\n${passage}`.toLowerCase();
+    const relevant: ChatContact[] = [];
+    for (const c of contacts) {
+        if (relevant.length >= 6) break;
+        if (focusIds.indexOf(c.lorebookId) !== -1 || _nameInText(scanLower, String(c.displayName || ""))) relevant.push(c);
+    }
+    if (!relevant.length) return;
+
+    const roster = (await getCameraRoster()).slice(0, 40);
+    const outfitLines: string[] = [];
+    for (const c of relevant) {
+        let cur = "";
+        try {
+            const eff = await resolveEffectiveOutfit(c.lorebookId, { appId: "core", allowIntimate: true, allowLiveQuery: false });
+            if (eff.source === "provider") cur = eff.proseSummary || eff.v5Tags || "";
+        } catch { }
+        outfitLines.push(`- ${c.displayName}: ${cur || "unknown (their usual clothes)"}`);
+    }
+    const prompt = [
+        "You track what characters are wearing. Report only clothing changes that happen in the NEW PASSAGE.",
+        `Known characters: ${roster.join(", ")}`,
+        "Current outfits:",
+        outfitLines.join("\n"),
+        prior ? `PRIOR CONTEXT (only to tell who is who; do not report changes from it):\n"""\n${prior}\n"""` : "",
+        `[NEW PASSAGE]\n"""\n${passage}\n"""`,
+        "Output rules:",
+        "- If no one's clothing changes in the NEW PASSAGE, output exactly: NONE",
+        "- Otherwise one line per changed character, exactly:",
+        "CHANGE | char: <name from Known characters> | op: <remove|remove_all|patch|override> | slots: <pieces taken off> | tags: <clothing tags now put on> | suppress: <clothing tags that must not show>",
+        "- remove: some pieces came off (list them in slots). remove_all: fully naked. patch: put on or swapped some pieces (tags = only the new pieces). override: changed into a whole new outfit (tags = the whole outfit).",
+        "- Lower-case danbooru-style clothing tags with colours, comma separated. Only what the passage states. No other text."
+    ].filter(Boolean).join("\n");
+
+    const gp = await getEffectiveGenParams();
+    const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 160 });
+    const raw = String(res?.choices?.[0]?.text || "");
+    try { await appendOutputTokenUsage(raw, String(gp.model || ""), "Narrative outfit sync"); } catch { }
+    const clean = stripReasoningArtifacts(raw);
+    if (!clean || /^\s*NONE\b/i.test(clean)) return;
+
+    for (const line of clean.split("\n")) {
+        if (!/^\s*CHANGE\s*\|/i.test(line)) continue;
+        const f: Record<string, string> = {};
+        for (const part of line.split("|").slice(1)) {
+            const m = part.match(/^\s*([a-z_]+)\s*:\s*([\s\S]*)$/i);
+            if (m) f[m[1].toLowerCase()] = m[2].trim().replace(/^<|>$/g, "").trim();
+        }
+        const name = f.char || "";
+        if (!name) continue;
+        const nameLc = name.toLowerCase();
+        const contact = bestContactForImageName(name, relevant)
+            || contacts.find(c => String(c.displayName || "").toLowerCase() === nameLc)
+            || null;
+        if (!contact || !_nameInText(String(contact.displayName || "").toLowerCase(), name)) continue;
+        const cid = contact.lorebookId;
+        const op = (f.op || "").toLowerCase().replace(/[^a-z_]/g, "");
+        const listOf = (s: string) => String(s || "").split(",").map(x => x.trim()).filter(x => !!x && !/^(?:none|n\/a|-)$/i.test(x));
+        const tags = listOf(f.tags);
+        const suppress = listOf(f.suppress);
+        const slots = listOf(f.slots);
+        api.v1.log(`[NarrativeOutfit] ${source}: ${contact.displayName} ${op} slots=[${slots.join(", ")}] tags=[${tags.join(", ")}]`);
+        if (op === "remove_all") {
+            await requestOutfitItemRemoval({ characterId: cid, removeAll: true, reason: "narrative" }, "");
+            await pushNarrativeUndressed(cid);
+        } else if (op === "remove") {
+            if (!slots.length) continue;
+            const r = await requestOutfitItemRemoval({ characterId: cid, slots, itemName: slots[0], reason: "narrative" }, "");
+            if (r.ok && suppress.length) {
+                const layer = await _getNarrativeLayer(cid);
+                if (layer) await pushNarrativeOutfit(cid, { ...layer, suppressTags: [layer.suppressTags, ...suppress].filter(Boolean).join(", ") });
+            }
+        } else if (op === "patch" || op === "override") {
+            if (!tags.length) continue;
+            const layer = await _getNarrativeLayer(cid);
+            if (op === "patch" && layer && layer.v5Tags && layer.tier !== "intimate") {
+                // Keep earlier story changes and swap only the slots this one touches.
+                const merged = mergeOutfitTagsBySlot(layer.v5Tags.split(",").map(t => t.trim()).filter(Boolean), tags);
+                await pushNarrativeOutfit(cid, { mode: layer.mode, v5Tags: merged.merged.join(", "), suppressTags: suppress.join(", "), tier: layer.tier });
+            } else {
+                // Dressing again after an undressed layer: what they put on is all they wear.
+                const mode: ExtOutfitMode = op === "patch" && layer && layer.tier === "intimate" ? "override" : (op as ExtOutfitMode);
+                await pushNarrativeOutfit(cid, { mode, v5Tags: tags.join(", "), suppressTags: suppress.join(", ") });
+            }
+        }
+    }
+}
+
+// Main story: a cursor in historyStorage marks how far the story was scanned,
+// so undo/rewind brings back the matching cursor and old text is never re-read.
+const STORAGE_KEY_NARRATIVE_OUTFIT_CURSOR = "naiphone_narrative_outfit_cursor";
+type NarrativeOutfitCursor = { sectionId: number; sectionIndex: number; offset: number; sectionCount: number; generationNodeId?: number };
+
+async function _readNarrativeCursor(): Promise<NarrativeOutfitCursor | null> {
+    try {
+        const raw = await guardedHistoryStorageGet(STORAGE_KEY_NARRATIVE_OUTFIT_CURSOR);
+        const v = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (v && typeof v === "object" && typeof v.sectionId === "number") return v as NarrativeOutfitCursor;
+    } catch { }
+    return null;
+}
+
+async function _storyEndCursor(ids: number[], generationNodeId?: number): Promise<NarrativeOutfitCursor | null> {
+    if (!ids.length) return null;
+    const lastId = ids[ids.length - 1];
+    let lastLen = 0;
+    try {
+        const s = await api.v1.document.scan(undefined, { from: lastId });
+        const last = s && s.length ? s[s.length - 1] : null;
+        lastLen = String((last && last.section && last.section.text) || "").length;
+    } catch { }
+    return { sectionId: lastId, sectionIndex: ids.length - 1, offset: lastLen, sectionCount: ids.length, generationNodeId };
+}
+
+async function _writeNarrativeCursor(c: NarrativeOutfitCursor | null): Promise<void> {
+    if (!c) return;
+    try { await guardedHistoryStorageSet(STORAGE_KEY_NARRATIVE_OUTFIT_CURSOR, c); } catch { }
+}
+
+// Called before a user story generation: the first time, start the cursor at
+// the current end so an old story is not read back in full.
+async function ensureNarrativeStoryCursor(): Promise<void> {
+    if (!(await isNarrativeOutfitSyncEnabled())) return;
+    if (await _readNarrativeCursor()) return;
+    await _writeNarrativeCursor(await _storyEndCursor(await api.v1.document.sectionIds()));
+}
+
+async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<void> {
+    if (!(await isNarrativeOutfitSyncEnabled())) return;
+    const ids: number[] = await api.v1.document.sectionIds();
+    if (!ids.length) return;
+    const cur = await _readNarrativeCursor();
+    const end = await _storyEndCursor(ids, generationNodeId);
+    if (!cur || cur.generationNodeId === generationNodeId) {
+        await _writeNarrativeCursor(end);
+        return;
+    }
+    const idx = ids.indexOf(cur.sectionId);
+    if (idx === -1) {
+        // The paragraph the cursor sat on is gone (rewound or deleted): restart at the end.
+        await _writeNarrativeCursor(end);
+        return;
+    }
+    const start = Math.max(0, idx - 8);
+    let sections: any[] = [];
+    try { sections = await api.v1.document.scan(undefined, { from: ids[start] }); } catch { return; }
+    // Align from the end so it does not matter whether "from" is inclusive.
+    const textAt = (k: number): string => {
+        const r = sections[sections.length - (ids.length - k)];
+        return String((r && r.section && r.section.text) || "");
+    };
+    const curText = textAt(idx);
+    if (cur.offset > curText.length) {
+        // The paragraph was edited shorter: nothing reliable to diff.
+        await _writeNarrativeCursor(end);
+        return;
+    }
+    const deltaParts = [curText.slice(cur.offset)];
+    for (let k = idx + 1; k < ids.length; k++) deltaParts.push(textAt(k));
+    const priorParts: string[] = [];
+    for (let k = start; k < idx; k++) priorParts.push(textAt(k));
+    priorParts.push(curText.slice(0, cur.offset));
+    await _writeNarrativeCursor(end);
+    const delta = deltaParts.join("\n").trim();
+    if (!delta) return;
+    await enqueueNarrativeOutfitScan(delta, priorParts.join("\n"), "story");
+}
+
+// Phone RP: texts for one chat are collected for a moment (reply, player
+// message, blurbs) and scanned together. A SCENE "wearing:" line already
+// set the outfit for free, so that turn skips the extractor.
+const _narrativePhoneBuffers = new Map<string, { texts: string[]; startedAt: number; timerId: any }>();
+const _narrativeSceneSyncedAt = new Map<string, number>();
+
+function queueNarrativeOutfitText(contactId: string, text: string): void {
+    const t = String(text || "").trim();
+    if (!t || !contactId) return;
+    let b = _narrativePhoneBuffers.get(contactId);
+    if (b) {
+        try { api.v1.timers.clearTimeout(b.timerId); } catch { }
+    } else {
+        b = { texts: [], startedAt: Date.now(), timerId: null };
+        _narrativePhoneBuffers.set(contactId, b);
+    }
+    b.texts.push(t);
+    b.timerId = api.v1.timers.setTimeout(() => { void flushNarrativePhoneBuffer(contactId); }, 1200);
+}
+
+async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
+    const b = _narrativePhoneBuffers.get(contactId);
+    if (!b) return;
+    _narrativePhoneBuffers.delete(contactId);
+    const synced = _narrativeSceneSyncedAt.get(contactId) || 0;
+    if (synced && synced >= b.startedAt - 5000) {
+        _narrativeSceneSyncedAt.delete(contactId);
+        return;
+    }
+    const passage = b.texts.join("\n");
+    if (!narrativeOutfitGate(passage)) return;
+    let prior = "";
+    try {
+        const state = await getChatState();
+        const contact = state.contacts.find(c => c.lorebookId === contactId);
+        if (contact) {
+            const thread = state.threads[getThreadId(state.currentPersonaId, contactId, !!contact.isGroup)] || [];
+            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt).slice(-8).map(m => String(m.text || "")).join("\n");
+        }
+    } catch { }
+    await enqueueNarrativeOutfitScan(passage, prior, "phone", [contactId]);
+}
+
+// SCENE fast path: the reply's own "wearing:" line goes straight in, no extra generation.
+async function applySceneWearingToNarrative(contactId: string, wearing: string): Promise<void> {
+    const w = String(wearing || "").trim();
+    if (!w || !contactId || !(await isNarrativeOutfitSyncEnabled())) return;
+    _narrativeSceneSyncedAt.set(contactId, Date.now());
+    if (OUTFIT_UNDRESSED_FULL_RE.test(w) || /^(?:nothing|none)\b/i.test(w)) await pushNarrativeUndressed(contactId);
+    else await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: w, proseSummary: w });
 }
 
 function handleOutfitQueryResult(fromScriptId: string, payload: any): void {
@@ -10852,6 +11403,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             await reply(res.ok, res);
             return;
         }
+        if (method === "removeOutfitItem" || method === "unequipOutfitItem") {
+            // 9.1.5: same relay as the naiphone:outfit:removeItem message; the RPC reply carries the ack.
+            const res = await requestOutfitItemRemoval(params, "");
+            await reply(res.ok, res, res.ok ? undefined : (res.error || "Nothing was removed"));
+            return;
+        }
         if (method === "getOutfitStack") {
             const characterId = String(params.characterId || "").trim();
             if (!characterId) {
@@ -10938,7 +11495,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         return;
     const data = env.data;
     const t = String(data.type || "");
-    const isNaiphoneHookMsg = t.startsWith("naiphone:");
+    // 9.1.5: WishBox's own aliases for removeItem/unequip are hook messages too.
+    const isNaiphoneHookMsg = t.startsWith("naiphone:") || t.startsWith("wishbox:outfit:");
     if (data.protocol !== NAIPHONE_EXT_PROTOCOL && !isNaiphoneHookMsg)
         return;
     const selfId = getNaiphoneHostScriptId();
@@ -10966,6 +11524,17 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
     }
     if (t === "naiphone:outfit:result") {
         handleOutfitQueryResult(fromId, data);
+        return;
+    }
+    if (OUTFIT_REMOVE_MSG_TYPES.indexOf(t) !== -1) {
+        // 9.1.5: relay only when the command is addressed to Core. A plain
+        // broadcast already reaches every provider; relaying it too would
+        // remove the piece twice.
+        if (data.targetScriptId === selfId) await requestOutfitItemRemoval(data, fromId);
+        return;
+    }
+    if (t === "naiphone:outfit:removeItemAck") {
+        await handleOutfitRemoveAck(fromId, data);
         return;
     }
     if (t === "naiphone:location:pushSnapshot") {
@@ -12060,28 +12629,30 @@ async function upsertImgRequest(
                         charPromptFinal = _o.prompt;
                         _charNeg = _o.negative;
                     }
-                    if (_resolvedOutfit.suppressTags) {
-                        const _supParts = _resolvedOutfit.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
-                        const _negCur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
-                        const _posSup: string[] = [];
-                        for (const _st of _supParts) {
-                            if (/^-\d+(?:\.\d+)?::/.test(_st)) {
-                                if (charPromptFinal.toLowerCase().indexOf(_st.toLowerCase()) === -1) _posSup.push(_st);
-                            } else if (_negCur.indexOf(_st) === -1) {
-                                _negCur.push(_st);
-                            }
-                        }
-                        if (_posSup.length) {
-                            charPromptFinal = `${charPromptFinal.replace(/[\s,]+$/, "")}, ${_posSup.join(", ")}`;
-                        }
-                        _charNeg = _negCur.join(", ");
-                    }
                 } else {
                     const _wear = await outfitFor(_charIdForOutfit, _charLabelForOutfit, _castE, _outfitAppId);
                     if (_wear) {
                         const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _wear);
                         charPromptFinal = _o.prompt; _charNeg = _o.negative;
                     }
+                }
+                // 9.1.5: suppressTags apply even when the top layer only took pieces
+                // off and carries no v5Tags (e.g. a narrative "not wearing jacket" patch).
+                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.suppressTags) {
+                    const _supParts = _resolvedOutfit.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+                    const _negCur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
+                    const _posSup: string[] = [];
+                    for (const _st of _supParts) {
+                        if (/^-\d+(?:\.\d+)?::/.test(_st)) {
+                            if (charPromptFinal.toLowerCase().indexOf(_st.toLowerCase()) === -1) _posSup.push(_st);
+                        } else if (_negCur.indexOf(_st) === -1) {
+                            _negCur.push(_st);
+                        }
+                    }
+                    if (_posSup.length) {
+                        charPromptFinal = `${charPromptFinal.replace(/[\s,]+$/, "")}, ${_posSup.join(", ")}`;
+                    }
+                    _charNeg = _negCur.join(", ");
                 }
             }
             if (_castE) {
@@ -18448,6 +19019,7 @@ function resolveHookProviderAppLabel(providerId: string, scriptId?: string): str
     const pid = String(providerId || "").trim();
     const sid = String(scriptId || "").trim();
     const pidLower = pid.toLowerCase();
+    if (pid === NARRATIVE_SYNC_PROVIDER_ID) return "\u{1F4D6} Story (narrative sync)";
 
     let match = _externalApps.get(pid);
     if (!match) {
@@ -18563,6 +19135,29 @@ async function openHookAOutfitSettingsModal(refresh: () => void): Promise<void> 
                 await setHookAOutfitDisabledForApp(item.id, !val);
             }
         })),
+        // 9.1.5: story / phone RP clothing changes (the narrative_sync layer).
+        api.v1.ui.part.checkboxInput({
+            label: "\u{1F4D6} Follow clothing changes in the story and RP chats",
+            initialValue: p.autoNarrativeOutfitSync !== false,
+            style: { background: "transparent", border: "none", margin: "8px 0 2px" },
+            onChange: async (val) => {
+                const fresh = await getPrefs();
+                await savePrefs({ ...fresh, autoNarrativeOutfitSync: !!val });
+            }
+        }),
+        api.v1.ui.part.text({
+            text: "Costs one small generation only when new text mentions clothes coming off or going on.",
+            style: { fontSize: "0.74em", opacity: "0.65", margin: "0 0 4px", lineHeight: "1.35" }
+        }),
+        api.v1.ui.part.button({
+            text: "Clear narrative outfit overrides",
+            style: { width: "100%", padding: "6px", fontSize: "0.82em", margin: "4px 0 0" },
+            callback: async () => {
+                const cleared = await clearNarrativeOutfit("__all__");
+                api.v1.ui.toast(cleared.length ? `Cleared story outfits for ${cleared.length} character${cleared.length === 1 ? "" : "s"}` : "No story outfits to clear", { type: "info" });
+                await reopen();
+            }
+        }),
         api.v1.ui.part.row({
             style: { gap: "6px", margin: "10px 0 0", width: "100%" },
             content: [
@@ -26834,6 +27429,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                             await saveSceneCard(_stid, { ..._card, ..._sm.patch });
                             api.v1.log(`[Scene] updated: ${Object.keys(_sm.patch).map(k => k + " \u2192 " + (_sm.patch as any)[k]).join("; ")}`);
                         }
+                        // 9.1.5: zero-token outfit sync; this turn then skips the extractor.
+                        if (_sm.patch.wearing) {
+                            const _wearNow = _sm.patch.wearing;
+                            void applySceneWearingToNarrative(contactId, _wearNow).catch(() => {});
+                        }
                     }
                 }
             } catch (e) { /* never let the card break a reply */ }
@@ -27568,6 +28168,15 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
 
             await saveChatState(finalState, { fastPath: true });
+
+            // 9.1.5: RP chats feed the narrative outfit sync (player line + reply, batched with blurbs).
+            try {
+                const _rpContact = finalState.contacts.find(c => c.lorebookId === contactId);
+                if (_rpContact && _rpContact.allowRoleplay === true && !_isBackgroundActivity) {
+                    if (userMessage) queueNarrativeOutfitText(contactId, userMessage);
+                    queueNarrativeOutfitText(contactId, markedText);
+                }
+            } catch { }
 
             // Global background incoming-message notice: emit once at the common write path.
             // This covers heart/mentions/Receive/Oopsie/Give A Hand/regular gen when user is off-chat.
@@ -48934,7 +49543,9 @@ async function outfitFor(lorebookId: string | undefined, name: string, castE: Ca
             allowLiveQuery: false
         });
         if (resolved && resolved.source === "provider") {
-            const fromProvider = (resolved.v5Tags || resolved.proseSummary || "").trim();
+            // 9.1.5: a layer that only takes pieces off ("not wearing jacket", tags in
+            // suppressTags) has prose but no clothes; that prose is not an outfit.
+            const fromProvider = (resolved.v5Tags || (resolved.suppressTags ? "" : resolved.proseSummary) || "").trim();
             if (fromProvider) return fromProvider;
         }
     } catch {}
@@ -51095,6 +51706,9 @@ async function onGenerationEndBackgroundHook(params: {
     if (generationNodeId === undefined || generationNodeId === tracked.previousGenerationNodeId) return;
     if (tracked.sawResponse && !tracked.sawFinalResponse) return;
 
+    // 9.1.5: story clothing changes → narrative_sync layer. Not awaited, so a
+    // slow extractor never holds up background activity.
+    void runStoryNarrativeOutfitScan(generationNodeId).catch(e => api.v1.error("[NarrativeOutfit] story scan failed:", e));
     await maybeRunBackgroundActivity(2, generationNodeId);
 }
 
@@ -51110,6 +51724,7 @@ async function onGenerationRequestedBackgroundHook(params: {
             sawFinalResponse: false
         });
     } catch {}
+    try { await ensureNarrativeStoryCursor(); } catch {}
 }
 
 function onResponseBackgroundHook(params: {
