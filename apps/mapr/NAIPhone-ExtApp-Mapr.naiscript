@@ -12197,6 +12197,19 @@ function buildOptsScreen(state) {
 // Modals (Add/Edit Location, Generate Location, Invite, Scene Photo, Move, Slot, District)
 // ============================================================================
 
+// 1.0.31: draft key prefix for the tag field of each sub-zone row.
+const SUBZONE_TAG_DRAFT = "loc_sz_tags_";
+
+// 1.0.31: copy the typed sub-zone tags back into the modal's sub-zone list.
+// Call it before the list changes or the place saves.
+function syncSubZoneTagDrafts(drafts) {
+    if (!drafts) return;
+    for (let i = 0; i < _modalLocationSubZones.length; i++) {
+        const v = drafts[SUBZONE_TAG_DRAFT + i];
+        if (typeof v === "string") _modalLocationSubZones[i].v5Tags = v.trim();
+    }
+}
+
 async function openAddEditLocationModal(locationId, preserveDrafts) {
     const state = await loadState();
     const editing = locationId ? state.locations[locationId] : null;
@@ -12250,6 +12263,13 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
             })
         ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" });
     });
+    // 1.0.31: each sub-zone shows its V5 tags in a field you can edit. Before,
+    // you could set them only when you added the sub-zone.
+    const subZoneBlocks = [];
+    for (let i = 0; i < subZoneRows.length; i++) {
+        subZoneBlocks.push(subZoneRows[i]);
+        subZoneBlocks.push({ kind: "textInput", fieldKey: SUBZONE_TAG_DRAFT + i, placeholder: "Sub-zone V5 tags", style: { width: "100%", margin: "0 0 4px", fontSize: "0.72em" } });
+    }
 
     const initialDrafts = preserveDrafts ? undefined : {
         loc_name: editing ? editing.name : "",
@@ -12269,6 +12289,12 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         loc_new_sz_name: "",
         loc_new_sz_tags: ""
     };
+    // 1.0.31: the tag fields go by row number, so refill them on every draw.
+    // A row removal shifts the numbers, and the host merges these values in.
+    const subZoneTagDrafts = {};
+    for (let i = 0; i < _modalLocationSubZones.length; i++) {
+        subZoneTagDrafts[SUBZONE_TAG_DRAFT + i] = String(_modalLocationSubZones[i].v5Tags || "");
+    }
 
     const content = [
         uiText("Location Name", { fontSize: "0.74em", color: "#94a3b8", margin: "0 0 2px" }),
@@ -12379,7 +12405,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         uiText("Prose Summary (story context phrase)", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
         { kind: "textInput", fieldKey: "loc_prose", placeholder: "e.g. the corner coffee shop in Town Center", style: { width: "100%", margin: "0 0 6px" } },
         uiText("Sub-Zones (" + _modalLocationSubZones.length + ")", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
-        ...(subZoneRows.length > 0 ? subZoneRows : [uiText("None yet.", { fontSize: "0.7em", color: "#64748b", margin: "0 0 4px" })]),
+        ...(subZoneBlocks.length > 0 ? subZoneBlocks : [uiText("None yet.", { fontSize: "0.7em", color: "#64748b", margin: "0 0 4px" })]),
         uiRow([
             { kind: "textInput", fieldKey: "loc_new_sz_name", placeholder: "New sub-zone name", style: { flex: "1", margin: "0" } },
             uiButton("+ Add", "modal:loc_add_subzone", {
@@ -12423,7 +12449,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         title: editing ? ("Edit: " + editing.name) : "Add New Place",
         size: "small",
         replaceExisting: true,
-        initialDrafts: initialDrafts,
+        initialDrafts: Object.assign({}, initialDrafts || {}, subZoneTagDrafts),
         content: content
     }, false);
 }
@@ -14432,6 +14458,9 @@ async function handleUiEvent(data) {
     const payload = (data && data.payload && typeof data.payload === "object") ? data.payload : {};
     const drafts = (data && data.drafts && typeof data.drafts === "object") ? data.drafts : {};
     const value = data ? data.value : undefined;
+    // 1.0.31: every Edit Location button can redraw the window, and a redraw
+    // refills the sub-zone tag fields. Keep what the player typed first.
+    if (actionId.indexOf("modal:loc_") === 0 && _modalLocationSubZones.length > 0) syncSubZoneTagDrafts(drafts);
     if (!actionId || actionId === "noop") return;
 
     const state = await loadState();
