@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.20
+version: 1.0.21
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: WishBox (v1.0.20)
+// NAIPhone External App: WishBox (v1.0.21)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -82,6 +82,8 @@ interface WishBoxItem {
     productPrompt: string | null;
     isCustom: boolean;
     isBaseItem?: boolean;
+    /** 1.0.21: worn for now from a story change, not kept; dropped once it comes off */
+    temporary?: boolean;
     createdAt: number;
     status: "wishlisted" | "ordered" | "owned" | "refused";
 }
@@ -913,6 +915,7 @@ function normalizeState(raw: any): WishBoxState {
                     productPrompt: typeof it.productPrompt === "string" && it.productPrompt ? it.productPrompt : null,
                     isCustom: it.isCustom === true,
                     isBaseItem: it.isBaseItem === true,
+                    ...(it.temporary === true ? { temporary: true } : {}),
                     createdAt: Number(it.createdAt) || nowMs(),
                     status: (it.status === "ordered" || it.status === "owned" || it.status === "refused") ? it.status : "wishlisted"
                 };
@@ -1887,6 +1890,7 @@ async function pushOutfitSnapshotForCharacter(
     characterId: string,
     reason: string = "user_action"
 ): Promise<void> {
+    pruneTemporaryItems(state, characterId);
     const snap = assembleOutfitSnapshot(state, characterId);
     if (reason === "user_action") {
         delete _externalOverrideByChar[characterId];
@@ -1895,6 +1899,7 @@ async function pushOutfitSnapshotForCharacter(
         type: "naiphone:outfit:pushSnapshot",
         ...buildCorePushSnapshotPayload(snap, reason)
     });
+    await pushWardrobeForCharacter(state, characterId);
     await syncWishBoxStoryContext(state);
 }
 
@@ -1910,6 +1915,7 @@ async function pushAllActiveOutfitSnapshots(
                 ...buildCorePushSnapshotPayload(snap, reason)
             });
         }
+        await pushWardrobeForCharacter(state, cid);
     }
     await syncWishBoxStoryContext(state);
 }
@@ -2025,13 +2031,41 @@ function tryResolveSlotKeyword(raw: any): WishBoxSlot | null {
     if (s.includes("overwear") || s.includes("outerwear") || s.includes("outer") || s.includes("jacket") || s.includes("coat") || s.includes("blazer") || s.includes("cardigan") || s.includes("parka") || s.includes("cloak") || s.includes("cape") || s.includes("vest") || s.includes("shrug") || s.includes("bolero") || s.includes("poncho")) return "overwear";
     if (s.includes("sock") || s.includes("thigh") || s.includes("knee-high") || s.includes("kneehigh") || s.includes("stocking") || s.includes("pantyhose") || s.includes("tight") || s.includes("garter") || s.includes("legwear") || s.includes("fishnet") || s.includes("leg warmer")) return "socks";
     if (s.includes("dress") || s.includes("full_body") || s.includes("full body") || s.includes("jumpsuit") || s.includes("bodysuit") || s.includes("romper") || s.includes("kimono") || s.includes("suit")) return "full_body";
-    if (s.includes("shirt") || s.includes("blouse") || s.includes("sweater") || s.includes("hoodie") || s.includes("camisole") || s.includes("tank") || /\btop\b/.test(s)) return "top";
+    if (s.includes("shirt") || s.includes("blouse") || s.includes("sweater") || s.includes("hoodie") || s.includes("camisole") || s.includes("tank") || /\btop\b/.test(s) || /\btees?\b/.test(s)) return "top";
     if (s.includes("skirt") || s.includes("pant") || s.includes("short") || s.includes("jean") || s.includes("trouser") || s.includes("legging") || /\bbottom\b/.test(s)) return "bottom";
     if (s.includes("shoe") || s.includes("boot") || s.includes("heel") || s.includes("sneaker") || s.includes("sandal") || s.includes("loafer") || s.includes("slipper") || s.includes("footwear")) return "footwear";
     if (s.includes("linger") || s.includes("intimate")) return "lingerie";
     if (s.includes("accessory") || s.includes("ribbon") || s.includes("glasses") || s.includes("choker") || s.includes("scarf") || s.includes("hat") || s.includes("jewelry") || s.includes("necklace") || s.includes("earring") || s.includes("bracelet") || s.includes("bag")) return "accessory";
     if (s.includes("room_prop") || s.includes("room prop") || s.includes("prop") || s.includes("plush")) return "room_prop";
     return null;
+}
+
+// 1.0.21: story text names a piece in its own words ("faded black band tee"), which is rarely a
+// substring of the item ("Faded Band Tee" / "black faded band t-shirt"). Score by shared words
+// instead: the share of the query's words found in the item's name, prose and tags.
+const PIECE_MATCH_STOPWORDS = new Set(["a", "an", "the", "her", "his", "their", "my", "your", "of", "with", "and", "new", "old", "pair", "some"]);
+function pieceMatchWords(raw: string): string[] {
+    return String(raw || "").toLowerCase()
+        .replace(/\bt[\s-]?shirts?\b|\btees?\b/g, "shirt")
+        .replace(/[^a-z0-9]+/g, " ")
+        .split(" ")
+        .map(w => w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w)
+        .filter(w => w.length > 1 && !PIECE_MATCH_STOPWORDS.has(w));
+}
+function pieceMatchScore(it: WishBoxItem, query: string): number {
+    const q = pieceMatchWords(query);
+    if (q.length === 0) return 0;
+    const hay = new Set(pieceMatchWords(`${it.name} ${it.proseSummary || ""} ${it.v5Tags || ""}`));
+    return q.filter(w => hay.has(w)).length / q.length;
+}
+/** Best match at or above `min` (first wins on ties, so put worn pieces first), or null. */
+function bestPieceMatch<T extends WishBoxItem>(items: T[], query: string, min = 0.6): T | null {
+    let best: T | null = null, bestScore = min - 1e-9;
+    for (const it of items) {
+        const s = pieceMatchScore(it, query);
+        if (s > bestScore) { best = it; bestScore = s; }
+    }
+    return best;
 }
 
 async function sendHookReply(targetScriptId: string, payload: Record<string, any>): Promise<void> {
@@ -2162,6 +2196,16 @@ async function handleHookRemoveClothingCommand(fromScriptId: string, data: any):
             }
         }
         if (!matchedByText) {
+            // 1.0.21: same piece in other words ("faded black band tee").
+            const worn = SLOT_ORDER.filter(sl => (includeProps || sl !== "room_prop") && !!bySlot[sl]).map(sl => bySlot[sl]!);
+            const best = bestPieceMatch(worn, rawQuery);
+            const bestSlot = best ? SLOT_ORDER.find(sl => bySlot[sl] === best) : undefined;
+            if (bestSlot) {
+                slotsToRemove.add(bestSlot);
+                matchedByText = true;
+            }
+        }
+        if (!matchedByText) {
             const resolved = tryResolveSlotKeyword(rawQuery);
             if (resolved && bySlot[resolved]) {
                 slotsToRemove.add(resolved);
@@ -2193,6 +2237,184 @@ async function handleHookRemoveClothingCommand(fromScriptId: string, data: any):
     }
 
     await sendAck(true, removed);
+}
+
+// 1.0.21: Hook A item commands from Core or other apps.
+// naiphone:outfit:addItem: a piece the story adds. action "wear" puts it on
+// for now (a temporary item: it is not in the closet and is dropped once it
+// comes off), "wear_keep" puts it on and keeps it, "keep" only keeps it.
+// naiphone:outfit:discardItem: a piece gone for good (destroyed, lost, given
+// away): it leaves the closet and comes off if worn.
+function resolveHookCharacterId(state: WishBoxState, data: any): string {
+    const raw = String(data.characterId || data.contactId || data.characterName || "").trim();
+    if (!raw) return "";
+    if (state.wardrobes[raw] || _contacts.some(c => c.lorebookId === raw)) return raw;
+    return matchContactIdByWishBoxName(raw) || raw;
+}
+
+async function handleHookAddItemCommand(fromScriptId: string, data: any): Promise<void> {
+    const reqId = String(data.requestId || "").trim();
+    const targetPid = String(data.targetProviderId || "").trim();
+    if (targetPid && targetPid !== WISHBOX_PROVIDER_ID) return;
+    const state = await loadState();
+    const cid = resolveHookCharacterId(state, data);
+    const src = data.item && typeof data.item === "object" ? data.item : data;
+    const name = String(src.name || src.itemName || data.itemName || src.v5Tags || "").trim().slice(0, 80);
+    const actionRaw = String(data.action || "").trim().toLowerCase();
+    const action = actionRaw === "keep" ? "keep" : (actionRaw === "wear_keep" || actionRaw === "wear_and_keep") ? "wear_keep" : "wear";
+    const ack = async (ok: boolean, items: any[], error?: string) => {
+        if (!reqId && !data.expectAck) return;
+        const snap = cid && ok ? assembleOutfitSnapshot(state, cid) : null;
+        await sendHookReply(fromScriptId, {
+            type: "naiphone:outfit:addItemAck",
+            requestId: reqId,
+            ok,
+            characterId: cid,
+            action,
+            items,
+            ...(snap ? { snapshot: buildCorePushSnapshotPayload(snap, String(data.reason || "hook_command")) } : {}),
+            ...(error ? { error } : {})
+        });
+    };
+    if (!cid) { await ack(false, [], "Missing characterId"); return; }
+    if (!name) { await ack(false, [], "Missing item name"); return; }
+
+    const slot: WishBoxSlot = (src.slot && tryResolveSlotKeyword(src.slot)) || tryResolveSlotKeyword(name) || tryResolveSlotKeyword(src.v5Tags) || "accessory";
+    const tier = sanitizeTier(src.tier, slot);
+    if (tier === "intimate" && !isIntimateAllowed(state)) { await ack(false, [], "Intimate items are switched off"); return; }
+    const w = ensureWardrobe(state, cid);
+
+    // Already owns one by that name: reuse it instead of making a copy.
+    const lc = name.toLowerCase();
+    let item = w.ownedItemIds.map(id => state.itemsById[id]).find(it => !!it && it.name.toLowerCase() === lc) || null;
+    if (!item) {
+        item = {
+            id: makeId("item"),
+            characterId: cid,
+            name,
+            description: String(src.description || src.proseSummary || "").slice(0, 300),
+            slot,
+            tier,
+            priceCredits: 0,
+            v5Tags: String(src.v5Tags || name).trim(),
+            suppressTags: String(src.suppressTags || inferDefaultSuppressTags(slot)),
+            proseSummary: String(src.proseSummary || name),
+            productImageId: null,
+            productPrompt: null,
+            isCustom: true,
+            createdAt: nowMs(),
+            status: "owned",
+            ...(action === "wear" ? { temporary: true } : {})
+        };
+        state.itemsById[item.id] = item;
+    } else if (action !== "wear") {
+        delete item.temporary;
+    }
+
+    if (action !== "keep") {
+        if (data.replaceOutfit === true) {
+            const keepProp = w.equippedBySlot.room_prop;
+            w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
+        }
+        equipItemInWardrobe(state, cid, item.id);
+    }
+    if (item.temporary) {
+        // equipItemInWardrobe adds it to the closet; a borrowed piece is not kept.
+        w.ownedItemIds = w.ownedItemIds.filter(id => id !== item!.id);
+    } else if (!w.ownedItemIds.includes(item.id)) {
+        w.ownedItemIds.push(item.id);
+    }
+    w.updatedAt = nowMs();
+    delete _slotValidationCache[cid];
+    await saveState(state);
+    await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"));
+    if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
+    await ack(true, [{ itemId: item.id, name: item.name, slot: item.slot, worn: action !== "keep", kept: !item.temporary }]);
+}
+
+async function handleHookDiscardItemCommand(fromScriptId: string, data: any): Promise<void> {
+    const reqId = String(data.requestId || "").trim();
+    const targetPid = String(data.targetProviderId || "").trim();
+    if (targetPid && targetPid !== WISHBOX_PROVIDER_ID) return;
+    const state = await loadState();
+    const cid = resolveHookCharacterId(state, data);
+    const why = String(data.why || "gone").trim().slice(0, 40);
+    const ack = async (ok: boolean, items: any[], error?: string) => {
+        if (!reqId && !data.expectAck) return;
+        const snap = cid && ok ? assembleOutfitSnapshot(state, cid) : null;
+        await sendHookReply(fromScriptId, {
+            type: "naiphone:outfit:discardItemAck",
+            requestId: reqId,
+            ok,
+            characterId: cid,
+            items,
+            ...(snap ? { snapshot: buildCorePushSnapshotPayload(snap, String(data.reason || "hook_command")) } : {}),
+            ...(error ? { error } : {})
+        });
+    };
+    const w = cid ? state.wardrobes[cid] : undefined;
+    if (!cid || !w) { await ack(false, [], cid ? `No WishBox wardrobe found for ${cid}` : "Missing characterId"); return; }
+
+    // Worn pieces first: "her shirt got ruined" means the one she has on.
+    const worn = SLOT_ORDER.map(sl => w.equippedBySlot[sl]).filter(Boolean) as string[];
+    const pool = Array.from(new Set<string>([...worn, ...w.ownedItemIds])).map(id => state.itemsById[id]).filter((it): it is WishBoxItem => !!it);
+    const itemId = String(data.itemId || "").trim();
+    const query = String(data.itemName || data.piece || data.query || data.tag || "").trim().toLowerCase();
+    let hit = itemId ? pool.find(it => it.id === itemId) : undefined;
+    if (!hit && query) hit = pool.find(it => `${it.name} ${it.v5Tags}`.toLowerCase().includes(query));
+    if (!hit && query) hit = bestPieceMatch(pool, query) || undefined;
+    if (!hit && (query || data.slot)) {
+        const sl = tryResolveSlotKeyword(data.slot || query);
+        if (sl) hit = pool.find(it => it.slot === sl);
+    }
+    if (!hit) { await ack(false, [], "No matching piece in the closet"); return; }
+
+    w.ownedItemIds = w.ownedItemIds.filter(id => id !== hit!.id);
+    if (Array.isArray(w.baseItemIds)) w.baseItemIds = w.baseItemIds.filter(id => id !== hit!.id);
+    for (const sl of SLOT_ORDER) if (w.equippedBySlot[sl] === hit.id) delete w.equippedBySlot[sl];
+    w.updatedAt = nowMs();
+    delete _slotValidationCache[cid];
+    await saveState(state);
+    await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"));
+    if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
+    await ack(true, [{ itemId: hit.id, name: hit.name, slot: hit.slot, why }]);
+}
+
+// 1.0.21: borrowed pieces (temporary) leave once they come off.
+function pruneTemporaryItems(state: WishBoxState, characterId: string): void {
+    const w = state.wardrobes[characterId];
+    if (!w) return;
+    const worn = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
+    for (const id of Object.keys(state.itemsById)) {
+        const it = state.itemsById[id];
+        if (it && it.temporary && it.characterId === characterId && !worn.has(id)) delete state.itemsById[id];
+    }
+}
+
+// 1.0.21: tells Core what each character owns and where it is, so replies know
+// what they can change into from where they are. Everything not worn is at
+// home; when the location says they are out, the home closet is out of reach.
+async function pushWardrobeForCharacter(state: WishBoxState, characterId: string): Promise<void> {
+    const w = state.wardrobes[characterId];
+    if (!w) return;
+    const allowInt = isIntimateAllowed(state);
+    const worn = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
+    const owned = w.ownedItemIds.map(id => state.itemsById[id]).filter((it): it is WishBoxItem => !!it && it.slot !== "room_prop" && (allowInt || it.tier !== "intimate"));
+    const loc = await fetchCharacterLocationStatus(characterId);
+    const away = loc.known && !loc.isHome;
+    await sendToHost({
+        type: "naiphone:outfit:pushWardrobe",
+        providerId: WISHBOX_PROVIDER_ID,
+        characterId,
+        here: away ? loc.locationLabel : "",
+        places: [{
+            place: "home",
+            label: "At home",
+            reachable: !away,
+            items: owned.map(it => ({ name: it.name, slot: it.slot, tier: it.tier, worn: worn.has(it.id) }))
+        }],
+        updatedAt: nowMs()
+    });
 }
 
 function resetWardrobeToDefault(state: WishBoxState, characterId: string): void {
@@ -4418,6 +4640,19 @@ async function syncWishBoxStoryContext(state: WishBoxState): Promise<void> {
         if (props.length > 0) {
             const propDesc = props.map(it => it.proseSummary || it.name).join(", ");
             lines.push(`${charName} has gifted WishBox items in their room: ${propDesc}.`);
+        }
+        // 1.0.21: the rest of the closet, and whether they can get to it from where they are.
+        const wornIds = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
+        const spare = w.ownedItemIds.map(id => state.itemsById[id])
+            .filter((it): it is WishBoxItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state) || it.tier !== "intimate"))
+            .map(it => it.name);
+        if (spare.length > 0) {
+            const loc = _characterLocationCache[cid];
+            const away = !!(loc && loc.known && !loc.isHome);
+            const listed = spare.length > 12 ? `${spare.slice(0, 12).join(", ")} and ${spare.length - 12} more` : spare.join(", ");
+            lines.push(away
+                ? `${charName}'s other clothes are at home, out of reach while they are at ${loc!.locationLabel || "another place"}: ${listed}.`
+                : `${charName}'s other clothes, at home: ${listed}.`);
         }
     }
 
@@ -9314,6 +9549,14 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         await handleHookRemoveClothingCommand(fromScriptId, data);
         return;
     }
+    if (msgType === "naiphone:outfit:addItem") {
+        await handleHookAddItemCommand(fromScriptId, data);
+        return;
+    }
+    if (msgType === "naiphone:outfit:discardItem") {
+        await handleHookDiscardItemCommand(fromScriptId, data);
+        return;
+    }
 
     // Hook A: Outfit Query (pull fallback from Core)
     if (msgType === "naiphone:outfit:query") {
@@ -9379,6 +9622,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (parsedLoc.known) {
             _characterLocationCache[cid] = parsedLoc;
         }
+        // 1.0.21: home closet in or out of reach.
+        if (state.wardrobes[cid]) await pushWardrobeForCharacter(state, cid);
         const deliveredOnReturn = await deliverAwaitingHomePackagesForCharacter(state, cid, {
             forceRefresh: !parsedLoc.known
         });
