@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1796834000000
-version: 1.0.29
+updatedAt: 1797183628528
+version: 1.0.30
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -618,6 +618,7 @@ let _modalOvRule = null;
 let _modalOvReplaceDay = false;
 let _modalOvEnabled = true;
 let _lastInviteBanner = "";
+let _lastInviteTravelerIds = [];   // 1.0.30: who accepted the last invite
 
 // ============================================================================
 // Utilities
@@ -7841,6 +7842,8 @@ async function gatherCharacterLoreForSchedule(state, charId) {
     const metaBits = ["Name: " + charName];
     if (fullName && fullName !== charName) metaBits.push("Full Name: " + fullName);
     if (gender) metaBits.push("Gender: " + gender);
+    // 1.0.30: NAIPhone 9.1.6+ sends the known age. Without it the model guessed one (34 for a 27-year-old).
+    if (contactObj && typeof contactObj.age === "number" && contactObj.age > 0) metaBits.push("Age: " + contactObj.age + " (exact, use this age)");
     if (bio) metaBits.push("Contact Bio: " + bio);
     sections.push("[Contact Info]\n" + metaBits.join(" | "));
 
@@ -8315,7 +8318,13 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         const llmAge = (typeof parsed.age === "number" && isFinite(parsed.age) && parsed.age >= 3 && parsed.age <= 120)
             ? Math.round(parsed.age)
             : null;
-        resolvedAge = llmAge || detectedAge.age || existingSch.age || null;
+        // 1.0.30: the age NAIPhone knows (sheet or Bloomr) wins over the model's guess.
+        let knownAge = null;
+        for (let k = 0; k < _contactsCache.length; k++) {
+            const kc = _contactsCache[k];
+            if (kc && kc.lorebookId === charId && typeof kc.age === "number" && kc.age > 0) { knownAge = kc.age; break; }
+        }
+        resolvedAge = knownAge || llmAge || detectedAge.age || existingSch.age || null;
         resolvedAgeGroup = normalizeAgeGroup(parsed.ageGroup, resolvedAge) || detectedAge.ageGroup || normalizeAgeGroup("", resolvedAge) || "adult";
     }
 
@@ -8840,6 +8849,20 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                 } else {
                     results.push((dayStatus.isSick ? "🤒 " : "❌ ") + cname + (dayStatus.isSick ? " (out sick)" : " (declined)") + ": \"" + reply + "\"");
                 }
+                // 1.0.30: put the invite and the answer in the chat thread too. Before, they showed
+                // only here, and the next chat reply did not know about the meet-up.
+                // Hosts older than 9.1.6 do not have this method, so a failure is ignored.
+                try {
+                    const placeName = dest.name + (destSubZoneId && dest.subZones ? (function () {
+                        const sz = dest.subZones.find(function (s) { return s.id === destSubZoneId; });
+                        return sz ? " (" + sz.name + ")" : "";
+                    })() : "");
+                    const ask = inviteNote ? (inviteNote + " — " + placeName) : ("Want to meet up at " + placeName + "?");
+                    await rpcCall("appendThreadMessages", {
+                        contactId: cid,
+                        messages: [{ from: "persona", text: ask }, { from: "contact", text: reply }]
+                    }, 8000);
+                } catch (e) {}
             } catch (e) {
                 logError("Invite eval failed for " + cname, e);
                 results.push("⚠️ " + cname + ": No answer.");
@@ -8849,6 +8872,10 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
         await saveState(state);
         await syncHostContextAndHooks(state);
         _lastInviteBanner = results.join("\n");
+        _lastInviteTravelerIds = charIds.filter(function (id) {
+            const p = state.presence[id];
+            return p && p.status === "traveling";
+        });
         try { await rpcCall("playCue", { cue: "in" }, 5000); } catch (e) {}
         toast("Meet-up responses received.", "success");
     } finally {
@@ -10077,6 +10104,14 @@ function buildTopBarAndTabs(state) {
             borderTop: "none", borderLeft: "none", borderRight: "none", borderRadius: "0"
         }));
     }
+    // 1.0.30: the answers ("Be there in about 15") went stale once everyone who accepted arrived.
+    if (_lastInviteBanner && _lastInviteTravelerIds.length > 0 && _lastInviteTravelerIds.every(function (id) {
+        const p = state && state.presence ? state.presence[id] : null;
+        return !p || p.status !== "traveling";
+    })) {
+        _lastInviteBanner = "";
+        _lastInviteTravelerIds = [];
+    }
     if (_lastInviteBanner) {
         out.push(uiRow([
             uiText(_lastInviteBanner, {
@@ -11060,7 +11095,8 @@ function buildRadarScreen(state) {
         const ageBadge = formatAgeBadge(sch);
         const profileBits = [];
         if (ageBadge) profileBits.push(ageBadge);
-        profileBits.push("🏠 " + (charHomeLoc ? charHomeLoc.name : "Unset"));
+        // 1.0.30: "Unset" read like a bug next to a pin at the shared "Home" place (the player's home).
+        profileBits.push("🏠 " + (charHomeLoc ? charHomeLoc.name : "No home set"));
         if (charSchoolLoc) {
             profileBits.push((sch && sch.nightClasses ? "🌙🏫 " : "🏫 ") + charSchoolLoc.name);
         }
@@ -14002,7 +14038,10 @@ async function renderApp() {
             overflowX: "hidden",
             width: "100%",
             margin: "0",
-            padding: "0"
+            padding: "0",
+            // 1.0.30: a column centers its content by default, which left a large empty band above
+            // short screens (Radar with one contact).
+            justifyContent: "flex-start"
         };
 
     const rootNode = uiCol([

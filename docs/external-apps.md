@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.3`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.5`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.4`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.5`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -145,7 +145,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | --- | --- | --- |
 | `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, persona, clock, theme |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
-| `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars |
+| `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4) |
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |
 | `getLlmInstruction` / `getLlmInstructions` | `key`, `modelCode`, `vars` / `items` | the user's current text for a prompt |
@@ -159,6 +159,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages |
+| `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
 | `ensureContact` | `lorebookId`, `addToContacts` | |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |
 | `getLorebookEntries` | `useCharacterSheets` | lorebook entries |

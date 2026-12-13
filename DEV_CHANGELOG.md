@@ -2,6 +2,24 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.6
+
+### Host API 1.4
+- New RPC `appendThreadMessages` `{ contactId, messages: [{ from: "persona" | "contact", text }] }`: adds up to 6 lines to a private thread through `insertMessageAs`, with no AI reply. Mapr 1.0.30 uses it for invites.
+- `getContacts` entries carry `age` when the character sheet (`fields.age`) or the Bloomr profile has one.
+
+### Prompts
+- Messenger DMs: when the location provider gives the persona and the contact the same `locationId` (not `travel:`), a "together in person" line goes after the transcript.
+- Lustron posts get an outfit line from `outfitFor(creatorId, name, undefined, "lustron")`. The creator profile line drops "Featured fetishes" when the list is empty.
+- `cleanScrollrText` returns "" when `isScrollrPromptEcho` finds prompt markers, so callers retry or give up.
+
+### Home screen
+- The home body scrolls (`overflowY: auto`, `justifyContent: "safe center"`, 40 px top padding) instead of clipping.
+
+### Apps
+- Mapr 1.0.30: invite results go to the thread via `appendThreadMessages`; schedule extraction prefers the host `age`; the invite banner clears when every accepted traveler stops traveling; non-map screens use `justifyContent: flex-start`.
+- Dressr 1.1.6: contact filter excludes `__PROTAGONIST__` / `__SYSTEM__`; base outfit gets a second "invent an outfit" generation when extraction returns nothing; closet buttons use `CLOSET_BTN_CELL`; status banner colors follow a warning prefix.
+
 ## 9.1.5
 
 ### Lorebook data (`<<<NAIPHONE_DATA>>>`)

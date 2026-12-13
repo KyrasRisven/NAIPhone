@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.5
+version: 1.1.6
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
@@ -1227,7 +1227,9 @@ async function refreshHostData(): Promise<void> {
         if (contactsRes && Array.isArray(contactsRes.contacts)) {
             _contactsLoaded = true;
             _contacts = contactsRes.contacts
-                .filter((c: any) => !c.isGroup && c.lorebookId && c.lorebookId !== "protagonist" && c.lorebookId !== "system")
+                // 1.1.6: the host ids are "__PROTAGONIST__" and "__SYSTEM__", so the player profile
+                // ("Player") showed as a character and was picked first.
+                .filter((c: any) => !c.isGroup && c.lorebookId && ["protagonist", "system", "__PROTAGONIST__", "__SYSTEM__"].indexOf(String(c.lorebookId)) === -1)
                 .map((c: any) => ({
                     lorebookId: String(c.lorebookId),
                     displayName: String(c.displayName || c.fullName || c.lorebookId),
@@ -4025,9 +4027,29 @@ async function generateBaseOutfitItemsForCharacter(
     }, 60000);
 
     const parsed = extractJsonBlock(res?.cleanedText || res?.text || "");
-    const rawItems: any[] = Array.isArray(parsed)
+    let rawItems: any[] = Array.isArray(parsed)
         ? parsed
         : (Array.isArray(parsed?.items) ? parsed.items : []);
+
+    // 1.1.6: lore with no clothing text (a florist who "lives above her shop") gave nothing,
+    // and the button only showed an error. Ask once more for an outfit that fits the character.
+    if (rawItems.length === 0 && existingItemsEquipped.length === 0) {
+        const res2 = await callHostRpc("budgetGenerate", {
+            messages: [
+                { role: "system", content: sysPrompt },
+                {
+                    role: "user",
+                    content: contextParts.join("\n\n") +
+                        `\n\nThe lore does not describe ${charName}'s clothes. Invent one plausible everyday outfit that fits ${charName}'s age, job, personality and setting.` +
+                        ` Use only these slots: ${openSlots.join(", ")}. Answer in the same JSON format.`
+                }
+            ],
+            params: { max_tokens: 750, temperature: 0.6 },
+            logSource: "Dressr Base Outfit"
+        }, 60000);
+        const parsed2 = extractJsonBlock(res2?.cleanedText || res2?.text || "");
+        rawItems = Array.isArray(parsed2) ? parsed2 : (Array.isArray(parsed2?.items) ? parsed2.items : []);
+    }
 
     if (rawItems.length === 0) {
         if (existingItemsEquipped.length > 0) {
@@ -5303,8 +5325,18 @@ async function autoFillCustomItemTags(state: DressrState, characterId: string): 
 // UI Helpers & Reusable Components
 // =============================================================================
 
+// 1.1.6: one cell of a two-per-row button grid (the closet actions).
+const CLOSET_BTN_CELL: Record<string, any> = {
+    flex: "1 1 calc(50% - 5px)",
+    minWidth: "0",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    height: "auto"
+};
+
 const UI_STYLES = {
-    tabBtn: (active: boolean): Record<string, any> => ({
+    tabBtn:(active: boolean): Record<string, any> => ({
         flex: "1",
         padding: "6px 4px",
         fontSize: "11px",
@@ -5802,18 +5834,20 @@ function buildStatusBanners(): ExternalUiNode[] {
         });
     }
     if (_statusToast) {
+        // 1.1.6: warnings ("⚠️ ...", "❌ ...") showed in the green success colors.
+        const isWarn = /^\s*(?:⚠️|❌|🚫)/.test(_statusToast);
         out.push({
             kind: "row",
             style: {
                 padding: "7px 10px",
                 borderRadius: "9px",
-                background: "rgba(16,185,129,0.18)",
-                border: "1px solid rgba(52,211,153,0.4)",
+                background: isWarn ? "rgba(245,158,11,0.16)" : "rgba(16,185,129,0.18)",
+                border: isWarn ? "1px solid rgba(251,191,36,0.45)" : "1px solid rgba(52,211,153,0.4)",
                 alignItems: "center",
                 justifyContent: "space-between"
             },
             content: [
-                { kind: "text", text: _statusToast, style: { fontSize: "11px", color: "#d1fae5", flex: "1" } },
+                { kind: "text", text: _statusToast, style: { fontSize: "11px", color: isWarn ? "#fde68a" : "#d1fae5", flex: "1" } },
                 { kind: "button", text: "✕", actionId: "clear_toast", style: { border: "none", background: "transparent", color: "#a7f3d0", fontSize: "11px", padding: "2px 4px" } }
             ]
         });
@@ -5963,7 +5997,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     if (reach && reach.known && !reach.isHome) {
         summaryChildren.push({
             kind: "text",
-            text: `🏠 Away from home${reach.locationLabel ? ` (${placePhrase(reach.locationLabel)})` : ""}: they cannot change into closet clothes until they are back.`,
+            text: `🏠 Away from home${reach.locationLabel ? ` (${placePhrase(reach.locationLabel)})` : ""}: they cannot change into closet clothes until they are back. ✨ Gen on an empty slot only names what they wear now.`,
             style: { fontSize: "10px", color: "#fcd34d" }
         });
     }
@@ -6046,7 +6080,9 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
 
     summaryChildren.push({
         kind: "row",
-        style: { gap: "5px", flexWrap: "wrap" },
+        // 1.1.6: only the first button had flex 1, so it shrank to a thin column with its text
+        // broken over many lines. Now each button takes half a row and keeps its text on one line.
+        style: { gap: "5px", flexWrap: "wrap", alignItems: "stretch" },
         content: [
             {
                 kind: "button",
@@ -6056,7 +6092,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 disabled: !!_busyMessage || (!hasEquippedWearable && !extUniform),
                 style: {
                     ...UI_STYLES.primaryBtn,
-                    flex: "1",
+                    ...CLOSET_BTN_CELL,
                     fontSize: "11px",
                     padding: "6px 8px",
                     ...(!hasEquippedWearable && !extUniform ? { opacity: "0.45" } : {})
@@ -6068,7 +6104,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 actionId: "generate_base_outfit",
                 payload: { characterId: _selectedCharacterId },
                 disabled: !!_busyMessage,
-                style: UI_STYLES.secondaryBtn
+                style: { ...UI_STYLES.secondaryBtn, ...CLOSET_BTN_CELL }
             },
             {
                 kind: "button",
@@ -6076,7 +6112,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 actionId: "open_save_outfit_modal",
                 payload: { characterId: _selectedCharacterId },
                 disabled: !!_busyMessage || !hasEquippedWearable,
-                style: { ...UI_STYLES.secondaryBtn, ...(!hasEquippedWearable ? { opacity: "0.45" } : {}) }
+                style: { ...UI_STYLES.secondaryBtn, ...CLOSET_BTN_CELL, ...(!hasEquippedWearable ? { opacity: "0.45" } : {}) }
             },
             {
                 kind: "button",
@@ -6084,7 +6120,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 actionId: "reset_outfit",
                 payload: { characterId: _selectedCharacterId },
                 disabled: snap.mode === "default" || wearingExactBase,
-                style: UI_STYLES.dangerBtn
+                style: { ...UI_STYLES.dangerBtn, ...CLOSET_BTN_CELL }
             }
         ]
     });
@@ -6134,9 +6170,15 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         const showUnknownIntimateTopToggle = (!equipped || isLocked) && slot === "intimate_top" && charGender === "unknown";
         const unknownToggleOn = w.intimateTopAppliesWhenUnknown === true;
 
+        // 1.1.6: a top or bottom under a full-body piece (or the reverse) is covered, so no Gen.
+        const coveredByOther = (slot === "top" || slot === "bottom") ? !!bySlot["full_body"]
+            : (slot === "full_body" ? !!(bySlot["top"] || bySlot["bottom"]) : false);
+
         return {
             kind: "row",
             style: {
+                // 1.1.6: rows grew to tall boxes in some layouts; keep each row its own height.
+                flex: "0 0 auto",
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: "6px",
@@ -6163,7 +6205,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                         ? { ...UI_STYLES.pillBtn(true), padding: "3px 7px", fontSize: "10px" }
                         : { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px", opacity: "0.75" }
                 }] : []),
-                ...(!equipped && sm.wearable && slot !== "lingerie" && (isIntimateAllowed(state) || !isIntimateSlot(slot)) ? [{
+                ...(!equipped && !coveredByOther && sm.wearable && slot !== "lingerie" && (isIntimateAllowed(state) || !isIntimateSlot(slot)) ? [{
                     kind: "button",
                     text: "✨ Gen",
                     actionId: "force_generate_slot",
@@ -6189,7 +6231,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
             ]
         };
     });
-    nodes.push({ kind: "column", style: { gap: "4px", width: "100%" }, content: slotRows });
+    nodes.push({ kind: "column", style: { gap: "4px", width: "100%", flex: "0 0 auto", justifyContent: "flex-start" }, content: slotRows });
 
     // Owned Inventory
     // 1.1.4: intimate pieces stay hidden while Adult Content is off.
