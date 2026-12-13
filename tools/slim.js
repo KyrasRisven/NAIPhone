@@ -84,4 +84,5 @@ out = out.replace(/\n{2,}/g, '\n');
   }
   out = res;
 }
+fs.mkdirSync(require('path').dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, header + '\n' + out);
