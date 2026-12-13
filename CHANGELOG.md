@@ -5,6 +5,10 @@ Newest first. The same notes show in the phone after an update. These are for pl
 ## 9.1.6
 - Change: Chats know when you are together. When Mapr puts you and a character in the same place, their replies no longer claim they are somewhere else.
 - Change: A Mapr invite and the character's answer now show in your chat with them, so later replies know about the meet-up (Mapr 1.0.30).
+- Change: The roleplay scene card follows Mapr. When Mapr moves a character (or you), the card shows the new place and whether you are together. A scene card you set by hand stays as it is.
+- Fixed: With the scene card set to "in person", replies still read like text messages. Characters now speak out loud in an in-person scene.
+- Change: With Mapr running, roleplay is on by default for every chat. The scene card switches between in person and texting from where you and the character are. A contact that you set to roleplay off stays off.
+- New: Location Chat. With Mapr running, a 📍 Location Chat button sits under Add Contact. It opens a group chat with everyone at your place. A character who arrives joins the chat, and a character who leaves drops out.
 - Change: Mapr uses the age from the character sheet or Bloomr profile instead of guessing one (Mapr 1.0.30).
 - Change: Lustron posts know what the creator is wearing, from Dressr or their daily outfit.
 - Change: Dressr's "Base from Lore" makes up a fitting outfit when the lore does not describe clothes, instead of failing (Dressr 1.1.6).
