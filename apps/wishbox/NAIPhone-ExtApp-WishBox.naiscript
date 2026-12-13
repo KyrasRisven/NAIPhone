@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-wishbox
 name: NAIPhone ExtApp - WishBox
-version: 1.0.19
+version: 1.0.20
 description: Persistent character wishlists, package delivery tracking, unboxing reactions, try-on photos, and slot-based wardrobe outfit provider for NAIPhone.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: WishBox (v1.0.19)
+// NAIPhone External App: WishBox (v1.0.20)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: wishbox_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -2014,6 +2014,185 @@ function unequipSlotInWardrobe(state: WishBoxState, characterId: string, slot: W
     const w = ensureWardrobe(state, characterId);
     delete w.equippedBySlot[slot];
     w.updatedAt = nowMs();
+}
+
+function tryResolveSlotKeyword(raw: any): WishBoxSlot | null {
+    const s = String(raw || "").trim().toLowerCase();
+    if (!s) return null;
+    if ((SLOT_ORDER as string[]).includes(s)) return s as WishBoxSlot;
+    if (s.includes("intimate_top") || s.includes("intimate top") || s.includes("lingerie top") || s.includes("bikini top") || s.includes("bralette") || s.includes("bandeau") || s.includes("pasties") || s.includes("nipple") || /\bbra\b/.test(s)) return "intimate_top";
+    if (s.includes("intimate_bottom") || s.includes("intimate bottom") || s.includes("lingerie bottom") || s.includes("bikini bottom") || s.includes("panties") || s.includes("panty") || s.includes("thong") || s.includes("g-string") || s.includes("brief") || s.includes("boxer") || s.includes("boyshort") || s.includes("underpant") || s.includes("underwear")) return "intimate_bottom";
+    if (s.includes("overwear") || s.includes("outerwear") || s.includes("outer") || s.includes("jacket") || s.includes("coat") || s.includes("blazer") || s.includes("cardigan") || s.includes("parka") || s.includes("cloak") || s.includes("cape") || s.includes("vest") || s.includes("shrug") || s.includes("bolero") || s.includes("poncho")) return "overwear";
+    if (s.includes("sock") || s.includes("thigh") || s.includes("knee-high") || s.includes("kneehigh") || s.includes("stocking") || s.includes("pantyhose") || s.includes("tight") || s.includes("garter") || s.includes("legwear") || s.includes("fishnet") || s.includes("leg warmer")) return "socks";
+    if (s.includes("dress") || s.includes("full_body") || s.includes("full body") || s.includes("jumpsuit") || s.includes("bodysuit") || s.includes("romper") || s.includes("kimono") || s.includes("suit")) return "full_body";
+    if (s.includes("shirt") || s.includes("blouse") || s.includes("sweater") || s.includes("hoodie") || s.includes("camisole") || s.includes("tank") || /\btop\b/.test(s)) return "top";
+    if (s.includes("skirt") || s.includes("pant") || s.includes("short") || s.includes("jean") || s.includes("trouser") || s.includes("legging") || /\bbottom\b/.test(s)) return "bottom";
+    if (s.includes("shoe") || s.includes("boot") || s.includes("heel") || s.includes("sneaker") || s.includes("sandal") || s.includes("loafer") || s.includes("slipper") || s.includes("footwear")) return "footwear";
+    if (s.includes("linger") || s.includes("intimate")) return "lingerie";
+    if (s.includes("accessory") || s.includes("ribbon") || s.includes("glasses") || s.includes("choker") || s.includes("scarf") || s.includes("hat") || s.includes("jewelry") || s.includes("necklace") || s.includes("earring") || s.includes("bracelet") || s.includes("bag")) return "accessory";
+    if (s.includes("room_prop") || s.includes("room prop") || s.includes("prop") || s.includes("plush")) return "room_prop";
+    return null;
+}
+
+async function sendHookReply(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+    const msg = {
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        appId: WISHBOX_APP_ID,
+        providerId: WISHBOX_PROVIDER_ID,
+        senderScriptId: getSelfScriptId(),
+        ...(targetScriptId ? { targetScriptId } : (_hostScriptId ? { targetScriptId: _hostScriptId } : {})),
+        ...payload
+    };
+    try {
+        const msgApi = (api.v1 as any).messaging;
+        if (!msgApi) return;
+        if (targetScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(targetScriptId, msg);
+            return;
+        }
+        if (typeof msgApi.broadcast === "function") {
+            await msgApi.broadcast(msg);
+        }
+    } catch (e) {
+        api.v1.error(`[WishBox] sendHookReply(${String(payload.type || "?")}) failed: ${formatErr(e)}`);
+    }
+}
+
+async function handleHookRemoveClothingCommand(fromScriptId: string, data: any): Promise<void> {
+    const reqId = String(data.requestId || "").trim();
+    const targetPid = String(data.targetProviderId || "").trim();
+    if (targetPid && targetPid !== WISHBOX_PROVIDER_ID) return;
+
+    const state = await loadState();
+    const rawCharRef = String(data.characterId || data.contactId || data.characterName || "").trim();
+    let cid = "";
+    if (rawCharRef) {
+        if (state.wardrobes[rawCharRef] || _contacts.some(c => c.lorebookId === rawCharRef)) {
+            cid = rawCharRef;
+        } else {
+            cid = matchContactIdByWishBoxName(rawCharRef) || rawCharRef;
+        }
+    }
+
+    const sendAck = async (
+        ok: boolean,
+        removed: Array<{ slot: WishBoxSlot; itemId: string; name: string }>,
+        error?: string
+    ): Promise<void> => {
+        if (!reqId && !data.expectAck) return;
+        const snap = cid ? assembleOutfitSnapshot(state, cid) : null;
+        await sendHookReply(fromScriptId, {
+            type: "naiphone:outfit:removeItemAck",
+            requestId: reqId,
+            ok,
+            characterId: cid,
+            removed,
+            ...(snap ? { snapshot: buildCorePushSnapshotPayload(snap, String(data.reason || "hook_command")) } : {}),
+            ...(error ? { error } : {})
+        });
+    };
+
+    if (!cid) {
+        await sendAck(false, [], "Missing characterId");
+        return;
+    }
+
+    const w = state.wardrobes[cid];
+    if (!w) {
+        await sendAck(false, [], `No WishBox wardrobe found for ${cid}`);
+        return;
+    }
+
+    const { bySlot } = getEquippedItemsForCharacter(state, cid);
+    const includeProps = data.includeProps === true;
+    const slotsToRemove = new Set<WishBoxSlot>();
+
+    const rawSlot = typeof data.slot === "string" ? data.slot.trim() : "";
+    const rawSlots: string[] = Array.isArray(data.slots)
+        ? data.slots.map((x: any) => String(x || "").trim()).filter(Boolean)
+        : [];
+    const rawItemId = String(data.itemId || "").trim();
+    const rawItemIds: string[] = Array.isArray(data.itemIds)
+        ? data.itemIds.map((x: any) => String(x || "").trim()).filter(Boolean)
+        : [];
+    const rawQuery = String(data.itemName || data.piece || data.query || data.tag || "").trim();
+    const removeAll = data.removeAll === true || rawSlot.toLowerCase() === "all";
+
+    // 1. Explicit removeAll
+    if (removeAll) {
+        for (const sl of SLOT_ORDER) {
+            if (!includeProps && sl === "room_prop") continue;
+            if (bySlot[sl]) slotsToRemove.add(sl);
+        }
+    }
+
+    // 2. Match by explicit slot / slots
+    const slotInputs = [...(rawSlot && rawSlot.toLowerCase() !== "all" ? [rawSlot] : []), ...rawSlots];
+    for (const sIn of slotInputs) {
+        const resolved = tryResolveSlotKeyword(sIn);
+        if (resolved && bySlot[resolved]) {
+            slotsToRemove.add(resolved);
+        }
+    }
+
+    // 3. Match by explicit itemId / itemIds
+    const idInputs = new Set<string>([...(rawItemId ? [rawItemId] : []), ...rawItemIds]);
+    if (idInputs.size > 0) {
+        for (const sl of SLOT_ORDER) {
+            const it = bySlot[sl];
+            if (it && idInputs.has(it.id)) {
+                slotsToRemove.add(sl);
+            }
+        }
+    }
+
+    // 4. Match by itemName / piece / query / tag against equipped items, then slot keyword fallback
+    if (rawQuery) {
+        const qLower = rawQuery.toLowerCase();
+        let matchedByText = false;
+        for (const sl of SLOT_ORDER) {
+            if (!includeProps && sl === "room_prop") continue;
+            const it = bySlot[sl];
+            if (!it) continue;
+            const hay = `${it.name} ${it.proseSummary} ${it.v5Tags}`.toLowerCase();
+            if (hay.includes(qLower)) {
+                slotsToRemove.add(sl);
+                matchedByText = true;
+            }
+        }
+        if (!matchedByText) {
+            const resolved = tryResolveSlotKeyword(rawQuery);
+            if (resolved && bySlot[resolved]) {
+                slotsToRemove.add(resolved);
+            }
+        }
+    }
+
+    if (slotsToRemove.size === 0) {
+        await sendAck(false, [], "No matching equipped clothing piece found to remove");
+        return;
+    }
+
+    const removed: Array<{ slot: WishBoxSlot; itemId: string; name: string }> = [];
+    for (const sl of slotsToRemove) {
+        const it = bySlot[sl];
+        if (!it) continue;
+        removed.push({ slot: sl, itemId: it.id, name: it.name });
+        unequipSlotInWardrobe(state, cid, sl);
+    }
+
+    delete _slotValidationCache[cid];
+    await saveState(state);
+
+    const reason = String(data.reason || (data.clearExternalOverride === true ? "user_action" : "hook_command")).trim() || "hook_command";
+    await pushOutfitSnapshotForCharacter(state, cid, reason);
+
+    if (_isOpen && _selectedCharacterId === cid && (_activeScreen === "closet" || _activeScreen === "outfits" || _activeScreen === "wishlists")) {
+        await renderCurrentScreen(false);
+    }
+
+    await sendAck(true, removed);
 }
 
 function resetWardrobeToDefault(state: WishBoxState, characterId: string): void {
@@ -9079,7 +9258,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     }
 
     // Ignore messages meant for another external app
-    if (data.appId && data.appId !== WISHBOX_APP_ID && !msgType.startsWith("host:") && !msgType.startsWith("naiphone:")) {
+    if (data.appId && data.appId !== WISHBOX_APP_ID && !msgType.startsWith("host:") && !msgType.startsWith("naiphone:") && !msgType.startsWith("wishbox:")) {
         return;
     }
 
@@ -9122,6 +9301,17 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (data.providerId === WISHBOX_PROVIDER_ID && data.ok === true) {
             _providerRegistered = true;
         }
+        return;
+    }
+
+    // Hook A: External Command to Remove Clothing Piece(s) from Outfit
+    if (
+        msgType === "naiphone:outfit:removeItem" ||
+        msgType === "naiphone:outfit:unequip" ||
+        msgType === "wishbox:outfit:removeItem" ||
+        msgType === "wishbox:outfit:unequip"
+    ) {
+        await handleHookRemoveClothingCommand(fromScriptId, data);
         return;
     }
 

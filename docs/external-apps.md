@@ -64,6 +64,7 @@ Lets external wardrobe/outfit apps override or patch what a character is wearing
 - **Modes & composition:** `"override"` replaces base clothing; `"patch"` merges onto lower layers and base clothing by slot (`top`, `bottom`, `full_body`, `footwear`, `accessory`) so a top-only or bottom-only patch preserves complementary garments. `"default"` with empty tags/prose clears that provider's layer.
 - **Tiers & gating:** `"everyday" | "dressy" | "cosplay" | "intimate"`. Intimate outfits require `allowIntimate: true`, adult content enabled, and a character age of 18+.
 - **Slot coverage validator:** Core validates top/bottom/full-body coverage (respecting intentionally undressed states) and can optionally fill missing slots via LLM (`ensureFullCoverage: true` or `ensureOutfitSlotCoverage`).
+- **Clothing removal commands:** Other apps or scripts can ask an outfit provider (such as WishBox) to unequip one or more pieces via `naiphone:outfit:removeItem` (aliases: `naiphone:outfit:unequip`, `wishbox:outfit:removeItem`, `wishbox:outfit:unequip`). Pieces can be targeted by `slot`/`slots` (exact slot names or garment keywords like `"jacket"`, `"shirt"`, `"bra"`, `"shoes"`), `itemId`/`itemIds`, `itemName`/`piece`/`query`/`tag` text match, or `removeAll: true` / `slot: "all"` (preserves `room_prop` unless `includeProps: true`). The provider updates its wardrobe, pushes the updated `naiphone:outfit:pushSnapshot` (with `reason: "hook_command"`, or `"user_action"` when `clearExternalOverride: true`), and replies with `naiphone:outfit:removeItemAck` when `requestId` or `expectAck: true` is supplied.
 - **Per-app opt-out:** Users can disable Hook A per app under **Settings › Apps › Clothing providers (Hook A)**.
 
 | Message | Direction | Payload |
@@ -73,6 +74,8 @@ Lets external wardrobe/outfit apps override or patch what a character is wearing
 | `naiphone:outfit:query` | Core → Provider | `{ requestId, characterId, appId, allowIntimate, baseSheetOutfit }` (300ms timeout) |
 | `naiphone:outfit:result` | Provider → Core | `{ requestId, snapshot }` |
 | `naiphone:outfit:invalidated` | Core → Broadcast | `{ characterId, source, providerId, changedProviderId, reason, effectiveProviderId, effectiveMode, effectiveProse, effectiveV5Tags, appliedProviders, updatedAt }` |
+| `naiphone:outfit:removeItem` *(aliases: `naiphone:outfit:unequip`, `wishbox:outfit:removeItem`, `wishbox:outfit:unequip`)* | App / Core → Provider | `{ characterId (or contactId \| characterName), targetProviderId?, requestId?, expectAck?, slot? ("all" \| slot \| keyword), slots?, itemId?, itemIds?, itemName? (or piece \| query \| tag), removeAll?, includeProps?, reason?, clearExternalOverride? }` |
+| `naiphone:outfit:removeItemAck` | Provider → Caller | `{ requestId, ok, characterId, removed: [{ slot, itemId, name }], snapshot?, error? }` |
 
 ---
 
