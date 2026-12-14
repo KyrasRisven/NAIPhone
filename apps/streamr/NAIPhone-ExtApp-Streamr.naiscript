@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1799390400000
-version: 1.12.9
+updatedAt: 1799476800000
+version: 1.12.10
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -3700,7 +3700,9 @@ async function replaceStreamFrameImage(opts: {
       // has none, and then adds the streamer's look from the lorebook.
       ...(overlayFrame ? {} : { fallbackCharName: opts.streamerName }),
       preciseReferenceContactIds: overlayFrame ? [] : refIds,
-      ...(overlayFrame ? { skipLocation: true } : {}),
+      // 1.12.10: Every stream image gets its place only from Streamr (the stream's background tags). The host's place
+      // for the streamer can differ from the stream's place, and the image then showed both places at once.
+      skipLocation: true,
       ...(purgeIds.length > 0 ? { purgeIds } : {})
     },
     20000
@@ -6291,7 +6293,12 @@ async function planLocationStream(opts: {
       : `${opts.streamerName} has already agreed to go live, so DECISION must be STREAM.`,
     STYLE_CHOICES: styleChoices.join(", "),
     MIN_DURATION: String(STREAM_MIN_MINUTES)
-  }) + buildPlannerTagRules(t, opts.streamerName, opts.allowDecline, atHome);
+  }) + buildPlannerTagRules(t, opts.streamerName, opts.allowDecline, atHome) +
+    // 1.12.10: A tracked place is a fact. Before, the AI could pick another place (for example from the story), and
+    // the stream image then showed both places. The rule sits in code, so an edited prompt keeps it.
+    (knownPlace
+      ? `\n- ${opts.streamerName} is at ${locName || "the place above"} right now, and the stream happens there. PLACE names this place, and BACKGROUND describes only this place. Do not move ${opts.streamerName} anywhere else.`
+      : "");
 
   const sysBlocks: string[] = [];
   if (bundle?.loreContext) sysBlocks.push(await cappedBundleLore(bundle, [{ id: opts.streamerId, name: opts.streamerName }]));
@@ -6333,7 +6340,8 @@ async function planLocationStream(opts: {
   const cameraRaw = getLine("CAMERA").toLowerCase();
   const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && loc.isHome !== true ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
-  const placeLabel = (getLine("PLACE") || locName || "their current spot").slice(0, 80);
+  // 1.12.10: With a tracked place, its name and tags win over the AI's PLACE and BACKGROUND lines.
+  const placeLabel = ((knownPlace && locName) || getLine("PLACE") || locName || "their current spot").slice(0, 80);
   const bgFromModel = getLine("BACKGROUND").slice(0, 300);
   // 1.9.2: A missing or odd duration becomes a random normal length.
   const durDigits = getLine("DURATION").match(/\d+/);
@@ -6361,7 +6369,7 @@ async function planLocationStream(opts: {
     rig,
     carryMode: rig === "phone" ? carryMode : "set_down",
     // 1.9.8: At home, the "room" tag gives the background.
-    backgroundTags: (atHome && tagText(t, "room")) || bgFromModel || locTags || generateInitialBackgroundTags(baseStyle, placeLabel),
+    backgroundTags: (atHome && tagText(t, "room")) || (knownPlace && locTags) || bgFromModel || locTags || generateInitialBackgroundTags(baseStyle, placeLabel),
     durationMinutes,
     nextPlan,
     atHome
@@ -12027,7 +12035,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.12.9 (VTuber models) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.12.10 (VTuber models) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
