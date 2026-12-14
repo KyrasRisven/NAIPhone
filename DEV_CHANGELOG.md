@@ -3,6 +3,7 @@
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
 ## 9.1.6
+- Bridge 8.4.21: costume-only precise reference entries (an outfit photo with no character photo) are synced and sent on V5, left out on 4.5. Script: `referenceEntryHasOutfit`, `referenceEntryOutfitApplies`, costume-only entries in `buildPreciseReferencePayload`, and camera focus never falls back to a costume entry. `REQUIRED_BRIDGE_VERSION` is unchanged (8.4.17) (#14).
 
 ### Repo
 - The main script is now split into about 190 parts, `src/<theme>/<subtheme>.ts`, with the load order in `src/order.txt`. `tools/join.js` joins them into `dist/NAIPhone.full.naiscript`. `npm run build` and `npm run check` join first, and the check fails when `order.txt` and the files in `src/` do not match. `tools/split.js` splits a whole old copy into parts.

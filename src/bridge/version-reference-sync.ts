@@ -62,7 +62,8 @@ function serializeImageReferencesForBridgeSync(
 ): Record<string, BridgeImageReferenceSyncEntry> {
     const out: Record<string, BridgeImageReferenceSyncEntry> = {};
     for (const [id, entry] of Object.entries(refs)) {
-        if (!referenceEntryHasImage(entry)) continue;
+        // 9.1.5: an outfit photo alone is a reference too.
+        if (!referenceEntryHasImage(entry) && !referenceEntryHasOutfit(entry)) continue;
         out[id] = imageReferenceEntryForBridgeSync(id, entry!);
     }
     return out;

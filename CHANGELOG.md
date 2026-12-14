@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.6
+- New: Outfit photos no longer need a character photo. In Precise Reference you can add an outfit photo to someone with no reference photo, and removing the character photo keeps the outfit. The outfit follows its own "Dress them in this outfit on V5" checkbox, so it still goes when the character photo is off, which saves the Anlas a strength-0 character photo cost. Needs bridge 8.4.21. V5 only (LazinessInPerson, #14).
 - Change: Chats know when you are together. When Mapr puts you and a character in the same place, their replies no longer claim they are somewhere else.
 - Change: A Mapr invite and the character's answer now show in your chat with them, so later replies know about the meet-up (Mapr 1.0.30).
 - Change: The roleplay scene card follows Mapr. When Mapr moves a character (or you), the card shows the new place and whether you are together. A scene card you set by hand stays as it is.
