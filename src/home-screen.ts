@@ -74,6 +74,11 @@ function buildHomeAppDefs(weatherType?: string, adultContentEnabled = true): Rec
             partId: "chat-sim-home-app-icon-hex", emoji: "🔮", label: "Hex",
             iconBg: "linear-gradient(135deg, #2b0a3d, #6a1b9a, #9c27b0)", iconShadow: "0 4px 12px rgba(156,39,176,0.55)",
             launch: async () => { await openHexAppModal(); }
+        },
+        Plix: {
+            partId: "chat-sim-home-app-icon-plix", emoji: "\u{1FAE7}", label: "Plix",
+            iconBg: "radial-gradient(circle at 35% 30%, #ffd1f3, #a259ff 60%, #6b2bd9)", iconShadow: "0 4px 12px rgba(162,89,255,0.55)",
+            launch: async () => { await openPlix(null); }
         }
     };
 }

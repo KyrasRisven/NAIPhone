@@ -125,6 +125,8 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
             await setDirectorData(contact.lorebookId, { beats: beats.slice(1).join("\n") } as any);
         }
     }
+    // Story arc and the chat's own arc, plus a waiting note from Plix.
+    try { const _arcBlock = await storyArcInstructionFor(contact, replyAsPersona, consumeWhisper); if (_arcBlock) out.push(_arcBlock); } catch (e) { }
     if (!replyAsPersona && consumeWhisper && d.whisper.trim()) {
         out.push(`[ Director's note, for this next message only: ${d.whisper.trim()} Follow it without mentioning it. ]`);
         await setDirectorData(contact.lorebookId, { whisper: "", lastWhisper: d.whisper.trim() });

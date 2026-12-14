@@ -100,11 +100,13 @@ roleplay/end-scene-past-scenes.ts
 messenger/alternative-replies.ts
 director/data-instructions.ts
 director/time-skip-pacing.ts
+director/story-arc.ts
 messenger/listen-in.ts
 messenger/directing-a-listen-in.ts
 hex/state-instructions.ts
 hex/presets-screens.ts
 director/screen.ts
+plix/plix.ts
 messenger/group-turn-taking.ts
 messenger/reply-generation.ts
 story/context-injection.ts
