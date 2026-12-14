@@ -31,7 +31,10 @@ const STORAGE_KEY_STATE = "needr_state_v1";
 const CONTEXT_HEADER = "[ 🌡️ Needs ]";
 const CONTEXT_PRIORITY = 43;
 const MAX_LOG = 40;
-const MAX_PASSAGE_HASHES = 200;
+// 1.0.0: passage ids on the current story branch. historyStorage follows undo,
+// so a passage that undo or retry removed is missing here (see reconcilePassages).
+const STORAGE_KEY_PASSAGES = "needr_passages_v1";
+const MAX_APPLIED = 60;
 const STALE_MINUTES = 360;
 const MAX_JUMP_MINUTES = 10080;
 const STEP_MINUTES = 30;
@@ -304,7 +307,8 @@ function normalizeState(raw) {
         version: 1,
         settings: s,
         chars: chars,
-        seenPassages: Array.isArray(r.seenPassages) ? r.seenPassages.slice(-MAX_PASSAGE_HASHES) : [],
+        // Story passages Needr applied, in order: { id, deltas: { cid: { need: change } } }.
+        applied: Array.isArray(r.applied) ? r.applied.filter(function (a) { return a && typeof a.id === "string"; }).slice(-MAX_APPLIED) : [],
         lastTickSeq: clampNum(r.lastTickSeq, 0, 1e12, 0),
         lastTimestamp: typeof r.lastTimestamp === "number" && isFinite(r.lastTimestamp) ? r.lastTimestamp : null
     };
@@ -349,10 +353,12 @@ function saveState(state) {
     return _saveQueue;
 }
 
-function addLog(rec, source, need, from, to, why) {
+// ts: when it happened (default now), so changes made during a time skip show their own time.
+function addLog(rec, source, need, from, to, why, ts) {
+    const at = typeof ts === "number" ? ts : (_clock.currTs || 0);
     rec.log.push({
-        at: _clock.currTs || 0,
-        time: formatMinute(minuteOfDayAt(_clock.currTs || 0)),
+        at: at,
+        time: formatMinute(minuteOfDayAt(at)),
         need: need || "",
         from: typeof from === "number" ? Math.round(from) : null,
         to: typeof to === "number" ? Math.round(to) : null,
@@ -508,11 +514,11 @@ async function refreshContacts(force) {
         if (res && Array.isArray(res.contacts)) {
             _contactsCache = res.contacts;
             _adultContent = res.adultContentEnabled === true;
-            await refreshAdultFlags();
             _persona = {
                 personaId: res.currentPersonaId || "__PROTAGONIST__",
                 displayName: res.currentPersonaDisplayName || res.protagonistDisplayName || "Player"
             };
+            await refreshAdultFlags();
         }
     } catch (e) {
         logError("getContacts failed", e);
@@ -568,6 +574,8 @@ function displayName(cid) {
 
 async function refreshAdultFlags() {
     const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
+    // 1.0.0: the player's persona too, so the player counts as a partner only as an adult.
+    if (_persona.personaId && ids.indexOf(_persona.personaId) === -1) ids.push(_persona.personaId);
     if (!ids.length) { _adultById = {}; return; }
     // 1.0.0: a failed request keeps the last answer, so a timeout does not erase adult needs.
     try {
@@ -898,12 +906,17 @@ function contextAt(state, cid, ts, histSeg) {
     // Named partners count in any shared place. "anyone" counts only at a home
     // or a private place (spec 5.2). Mapr reports who shares the place, not the
     // room, so the place stands in for the room here.
-    const named = ctx.withIds.some(function (id) { return pi.ids.indexOf(id) !== -1; }) || (pi.player && ctx.withPlayer);
-    const anyAdult = ctx.withIds.some(function (id) { return isAdultEligibleQuiet(id); }) || ctx.withPlayer;
+    const playerAdult = ctx.withPlayer && isPlayerAdult();
+    const named = ctx.withIds.some(function (id) { return pi.ids.indexOf(id) !== -1; }) || (pi.player && playerAdult);
+    const anyAdult = ctx.withIds.some(function (id) { return isAdultEligibleQuiet(id); }) || playerAdult;
     ctx.withPartner = named || (pi.anyone && ctx.privatePlace && anyAdult);
     ctx.privateWithPartner = ctx.privatePlace && ctx.withPartner;
     ctx.privateAlone = ctx.privatePlace && !ctx.withAnyone && !ctx.asleep;
     return ctx;
+}
+
+function isPlayerAdult() {
+    return _adultContent && isAdultContact(_persona.personaId);
 }
 
 function isAdultEligibleQuiet(cid) {
@@ -968,7 +981,7 @@ function eatMeal(state, cid, ts, source, why) {
     rec.needs.hunger = Math.max(0, before - 60);
     rec.noRiseUntilTs.hunger = ts + 60;
     rec.lastFedTs = ts;
-    addLog(rec, source, "hunger", before, rec.needs.hunger, why || "Meal");
+    addLog(rec, source, "hunger", before, rec.needs.hunger, why || "Meal", ts);
 }
 
 // Spec 6.5 / 6.6. kind: "solo" or "shared".
@@ -983,17 +996,17 @@ function applyRelease(state, cid, ts, kind, withPartner, source) {
     const a0 = rec.needs.arousal;
     rec.needs.arousal = Math.max(0, a0 - drop);
     rec.noRiseUntilTs.arousal = ts + pause;
-    addLog(rec, source, "arousal", a0, rec.needs.arousal, kind === "solo" ? "Private time" : "Shared release");
+    addLog(rec, source, "arousal", a0, rec.needs.arousal, kind === "solo" ? "Private time" : "Shared release", ts);
     if (typeof rec.needs.intimacy !== "number") return;
     const i0 = rec.needs.intimacy;
     if (kind === "solo") {
         const sc = SOLO_CONTENT_LEVELS[tagFirst(tags, "solo_content")] || SOLO_CONTENT_LEVELS.some;
         if (sc.drop > 0) rec.needs.intimacy = Math.max(0, i0 - sc.drop);
         if (sc.slow) rec.intimacySlowUntilTs = ts + 360;
-        if (sc.drop > 0) addLog(rec, source, "intimacy", i0, rec.needs.intimacy, "Private time");
+        if (sc.drop > 0) addLog(rec, source, "intimacy", i0, rec.needs.intimacy, "Private time", ts);
     } else if (withPartner) {
         rec.needs.intimacy = Math.max(0, i0 - 50);
-        addLog(rec, source, "intimacy", i0, rec.needs.intimacy, "Time with a partner");
+        addLog(rec, source, "intimacy", i0, rec.needs.intimacy, "Time with a partner", ts);
     }
 }
 
@@ -1057,6 +1070,7 @@ function simulateChar(state, cid, fromTs, toTs, segments) {
     if (!rec) return;
     let t = fromTs;
     let last = null;
+    let wasAsleep = rec.asleep;
     while (t < toTs) {
         const len = Math.min(STEP_MINUTES, toTs - t);
         let seg = null;
@@ -1067,6 +1081,10 @@ function simulateChar(state, cid, fromTs, toTs, segments) {
             }
         }
         const ctx = contextAt(state, cid, t, seg);
+        if (ctx.asleep !== wasAsleep) {
+            addLog(rec, "clock", "tiredness", rec.needs.tiredness, null, ctx.asleep ? "Fell asleep" : "Woke up", t);
+            wasAsleep = ctx.asleep;
+        }
         applyRates(state, cid, ctx, t, len);
         checkMeals(state, cid, ctx, t, len);
         checkSolo(state, cid, ctx, t, len);
@@ -1074,7 +1092,6 @@ function simulateChar(state, cid, fromTs, toTs, segments) {
         t += len;
     }
     if (last) {
-        if (last.asleep !== rec.asleep) addLog(rec, "clock", "tiredness", rec.needs.tiredness, null, last.asleep ? "Fell asleep" : "Woke up");
         rec.asleep = last.asleep;
         rec.estimated = last.estimated;
         rec.source = last.source;
@@ -1243,6 +1260,8 @@ async function processClockTick(d) {
     await refreshContacts(false);
     await refreshTags(false);
     const added = ensureChars(state);
+    // An undo between passages takes their changes back at the next tick.
+    if (state.applied.length) reconcilePassages(state, await readBranchPassages());
     const prev = state.lastTimestamp;
     state.lastTimestamp = curr;
     // First tick, a sync, or the clock went back: record the time only.
@@ -1419,7 +1438,7 @@ async function aiEvents(state, text) {
 function withIncludesPartner(state, cid, withIds) {
     const pi = partnerInfo(tagsFor(cid));
     return withIds.some(function (id) {
-        if (id === "player") return pi.player || (pi.anyone && _adultContent);
+        if (id === "player") return (pi.player || pi.anyone) && isPlayerAdult();
         if (pi.ids.indexOf(id) !== -1) return true;
         return pi.anyone && isAdultEligibleQuiet(id);
     });
@@ -1458,21 +1477,66 @@ function applyStoryEvent(state, ev, ts) {
     }
 }
 
+async function readBranchPassages() {
+    try {
+        let raw = await api.v1.historyStorage.get(STORAGE_KEY_PASSAGES);
+        if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
+        return Array.isArray(raw) ? raw.map(String) : [];
+    } catch (e) {
+        logError("historyStorage.get failed", e);
+        return null;
+    }
+}
+
+async function writeBranchPassages(ids) {
+    try { await api.v1.historyStorage.set(STORAGE_KEY_PASSAGES, ids.slice(-MAX_APPLIED)); }
+    catch (e) { logError("historyStorage.set failed", e); }
+}
+
+// Undo or retry removes a passage from the branch list. Its changes are taken back:
+// each applied passage after the last one still on the branch, and not on it, is undone.
+function reconcilePassages(state, branch) {
+    if (!branch || !state.applied.length) return false;
+    let lastKept = -1;
+    for (let i = state.applied.length - 1; i >= 0; i--) {
+        if (branch.indexOf(state.applied[i].id) !== -1) { lastKept = i; break; }
+    }
+    const undone = state.applied.slice(lastKept + 1).filter(function (a) { return branch.indexOf(a.id) === -1; });
+    if (!undone.length) return false;
+    for (let u = undone.length - 1; u >= 0; u--) {
+        const deltas = undone[u].deltas || {};
+        Object.keys(deltas).forEach(function (cid) {
+            const rec = state.chars[cid];
+            if (!rec) return;
+            Object.keys(deltas[cid]).forEach(function (k) {
+                if (typeof rec.needs[k] !== "number") return;
+                const before = rec.needs[k];
+                rec.needs[k] = clampNum(before - deltas[cid][k], 0, 100, before);
+                addLog(rec, "story", k, before, rec.needs[k], "Story passage undone");
+            });
+        });
+    }
+    state.applied = state.applied.filter(function (a) { return undone.indexOf(a) === -1; });
+    return true;
+}
+
 async function processPassage(data) {
     const text = String((data && data.text) || "").trim();
     if (!text) return;
     const state = await loadState();
     const h = hashText(String(data.source || "") + "|" + text);
-    if (state.seenPassages.indexOf(h) !== -1) return;
-    state.seenPassages.push(h);
-    if (state.seenPassages.length > MAX_PASSAGE_HASHES) state.seenPassages = state.seenPassages.slice(-MAX_PASSAGE_HASHES);
+    const branch = await readBranchPassages();
+    // A passage already on this branch was read before.
+    if (branch && branch.indexOf(h) !== -1) return;
+    reconcilePassages(state, branch);
+    if (branch) await writeBranchPassages(branch.concat([h]));
     await refreshContacts(false);
     await refreshTags(false);
     ensureChars(state);
     let events = null;
     if (state.settings.readStoryAi) events = await aiEvents(state, text);
     if (!events) events = keywordEvents(state, text, data.characterIds, data.priorText);
-    if (!events.length) { await saveState(state); return; }
+    if (!events.length) { await afterChange(state, false); return; }
     const fresh = await loadState();
     const ts = _clock.currTs || 0;
     const before = {};
@@ -1480,13 +1544,22 @@ async function processPassage(data) {
         if (fresh.chars[ev.cid] && !before[ev.cid]) before[ev.cid] = Object.assign({}, fresh.chars[ev.cid].needs);
     });
     events.forEach(function (ev) { applyStoryEvent(fresh, ev, ts); });
-    // Changes from one passage clamp to ±60 per need.
+    // Changes from one passage clamp to ±60 per need. They are kept, so undo can take them back.
+    const deltas = {};
     Object.keys(before).forEach(function (cid) {
         const n = fresh.chars[cid].needs;
         Object.keys(before[cid]).forEach(function (k) {
-            if (typeof n[k] === "number") n[k] = clampNum(n[k], before[cid][k] - 60, before[cid][k] + 60, n[k]);
+            if (typeof n[k] !== "number") return;
+            n[k] = clampNum(n[k], before[cid][k] - 60, before[cid][k] + 60, n[k]);
+            const d = n[k] - before[cid][k];
+            if (Math.abs(d) >= 0.5) { if (!deltas[cid]) deltas[cid] = {}; deltas[cid][k] = d; }
         });
     });
+    // Only with a branch list: without one, the passage could look undone later.
+    if (branch && Object.keys(deltas).length) {
+        fresh.applied.push({ id: h, deltas: deltas });
+        if (fresh.applied.length > MAX_APPLIED) fresh.applied = fresh.applied.slice(-MAX_APPLIED);
+    }
     await afterChange(fresh, false);
 }
 

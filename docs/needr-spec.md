@@ -100,7 +100,7 @@ Needr reads `needr:` words on `##` comment lines in a character's lorebook entry
 | `social` | `low`, `high`, or a number | scales the `social` rise |
 | `romance` | `low`, `high`, or a number | scales the `intimacy` rise (0.5×, 1.5×) |
 | `drive` | `low`, `high`, or a number | scales the `arousal` rise (0.5×, 1.5×) |
-| `partner` | one or more contact ids, `player`, or `anyone` | names who counts as a partner for `intimacy`, and whom Mapr pulls toward for `arousal` |
+| `partner` | one or more contact ids, `player`, or `anyone` | names who counts as a partner for `intimacy`, and whom Mapr pulls toward for `arousal`. The player counts only when the host's `isAdult` says the player's persona is an adult |
 | `solo` | `never`, `low`, `normal`, `high`, or a percent | how likely the character finds a release alone as an outlet for `arousal` (section 6.5). Default `normal` |
 | `solo_content` | `none`, `some`, `most`, `full` | how much a solo release lowers `intimacy` (section 6.5). Default `some` |
 | `relief` | `weak`, `normal`, `strong`, `total`, or a number | how much `arousal` drops per release, shared or solo (section 6.6). Default `normal` |
@@ -189,7 +189,7 @@ For example, a character first tracked at 10:00 starts with `hunger` 41 and `tir
 
 ### 6.4 Story retries and undo
 
-Needr keeps its state in `storyStorage`, and `storyStorage` does not follow undo. So a retried, undone or regenerated passage can arrive again. Needr stores a short hash of the text of each passage that Needr read, and skips a passage with a known hash. Needr keeps the last 200 hashes. A passage that the player edits gets a new hash, so the edited passage counts once more.
+Needr keeps its state in `storyStorage`, which does not follow undo. The list of passages on the current story branch (`needr_passages_v1`, the last 60 hashes) is in `historyStorage`, which does follow undo. Needr also keeps the changes each passage made (`applied`). At each passage and each tick, a passage in `applied` that is newer than the last one still on the branch, and missing from the branch, was undone or retried: Needr takes its changes back. A passage already on the branch is skipped. A passage that the player edits gets a new hash, so the edited passage counts once more.
 
 ### 6.5 Solo release
 
@@ -477,7 +477,7 @@ needr_state_v1 = {
       log: [{ at, need, from, to, source, why }]   // last 40
     }
   },
-  seenPassages: [hash, ...],             // last 200 (section 6.4)
+  applied: [{ id, deltas: { [cid]: { [need]: change } } }],   // last 60 (section 6.4)
   lastTickSeq, lastTimestamp
 }
 ```
