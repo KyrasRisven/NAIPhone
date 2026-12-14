@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.21
+// @version      8.4.22
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1083,7 +1083,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.21';
+    const BRIDGE_VERSION = '8.4.22';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8050,6 +8050,44 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             dbg('keep PNG previews: ' + on);
         } catch (_) {}
     }, 2000);
+
+    // 8.4.22: voice messages with the browser's voice. With the phone setting
+    // "Read voice messages with the browser's voice" on, the script writes
+    // "nai-tts:<uuid>|<voice>|<text>" into the hidden part "nai-tts-cue" when you
+    // tap play. The bridge speaks the text once per uuid. <voice> is a language
+    // code ("fr-FR") or part of a voice name. Empty means the browser default.
+    // The tap on play is the user action that browsers ask for before speech.
+    let _lastTtsCue = '';
+    function pickTtsVoice(hint) {
+        const voices = (window.speechSynthesis && window.speechSynthesis.getVoices()) || [];
+        const h = String(hint || '').trim().toLowerCase();
+        if (!h || !voices.length) return null;
+        const lang = (v) => String(v.lang || '').replace('_', '-').toLowerCase();
+        const pool = voices.filter(v => lang(v) === h)
+            .concat(voices.filter(v => lang(v).startsWith(h.slice(0, 2)) && /^[a-z]{2}(-[a-z]{2})?$/.test(h)))
+            .concat(voices.filter(v => String(v.name || '').toLowerCase().includes(h)));
+        return pool.find(v => v.localService) || pool[0] || null;
+    }
+    setInterval(() => {
+        try {
+            const el = document.querySelector('[data-partid="nai-tts-cue"]');
+            if (!el) return;
+            const v = String(el.textContent || '');
+            if (v === _lastTtsCue) return;
+            _lastTtsCue = v;
+            const m = /^nai-tts:([^|]+)\|([^|]*)\|([\s\S]+)$/.exec(v.trim());
+            if (!m || !window.speechSynthesis) return;
+            const u = new SpeechSynthesisUtterance(m[3]);
+            const voice = pickTtsVoice(m[2]);
+            if (voice) { u.voice = voice; u.lang = voice.lang; }
+            else if (/^[a-z]{2}(-[a-z]{2})?$/i.test(m[2].trim())) u.lang = m[2].trim();
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.speak(u);
+            dbg('browser voice: ' + (voice ? voice.name : 'default') + ', ' + m[3].length + ' chars');
+        } catch (_) {}
+    }, 300);
+    // Some browsers load their voice list late. Asking once here starts the load.
+    try { window.speechSynthesis && window.speechSynthesis.getVoices(); } catch (_) {}
 
     // 8.4.21: a preview's data URL and file type come from its bytes. With the
     // fixed "image/jpeg" label, a PNG preview still saved as a .jpg file.

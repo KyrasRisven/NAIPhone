@@ -50,3 +50,46 @@ function phoneCuePart(): UIPart[] {
     })];
 }
 
+
+// ── Voice messages ──
+// 9.1.6: voice messages can use the browser's own voice instead of NovelAI's.
+// Like the sound cues, the script cannot speak in the browser itself: it writes
+// "nai-tts:<uuid>|<voice>|<text>" into the hidden part below, and the bridge
+// (8.4.22+) speaks the text when the uuid changes. The part always starts empty,
+// so a redraw never speaks the last message again.
+const TTS_CUE_PART_ID = "nai-tts-cue";
+
+function ttsCuePart(): UIPart {
+    return api.v1.ui.part.text({
+        id: TTS_CUE_PART_ID,
+        text: "nai-tts:",
+        style: { fontSize: "0px", lineHeight: "0", height: "0px", overflow: "hidden", color: "transparent", margin: "0", padding: "0", userSelect: "none" }
+    });
+}
+
+// 9.1.6: removes what a voice should not read. The old filter kept only Latin and
+// Cyrillic letters, so it dropped Greek, Chinese and other alphabets, and turned
+// a curly apostrophe into a space ("don t"). No "u" flag: the surrogate ranges
+// remove emoji one half at a time.
+function prepareTtsText(raw: string): string {
+    return String(raw || "")
+        .replace(/\*[^*]*\*/g, " ")
+        .replace(/[:;=]-?[)(\]\[3DPpOo](?![A-Za-z])/g, " ")
+        .replace(/[☀-➿⬀-⯿‍️\uD800-\uDFFF]/g, " ")
+        .replace(/[*_~#`<>\[\]{}|\\^]/g, " ")
+        .replace(/ +([.,!?;:])/g, "$1")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+}
+
+async function speakVoiceText(raw: string): Promise<void> {
+    const text = prepareTtsText(raw);
+    if (!text) { api.v1.ui.toast("Nothing to speak.", { type: "warning" }); return; }
+    const prefs: any = await getPrefs();
+    if (prefs.ttsBrowser === true) {
+        const voice = String(prefs.ttsBrowserVoice || "").replace(/[|\n]/g, " ").trim();
+        await api.v1.ui.updateParts([{ id: TTS_CUE_PART_ID, text: `nai-tts:${api.v1.uuid()}|${voice}|${text}` } as any]);
+        return;
+    }
+    await (api.v1 as any).tts.speak(text);
+}

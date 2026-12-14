@@ -50,6 +50,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### Home screen
 - The home body scrolls (`overflowY: auto`, `justifyContent: "safe center"`, 40 px top padding) instead of clipping.
 
+### Bridge 8.4.22
+- Prefs `ttsBrowser` and `ttsBrowserVoice` (Settings › Sounds and alerts). With `ttsBrowser` on, `speakVoiceText` (`src/sound-cues.ts`) writes `nai-tts:<uuid>|<voice>|<text>` into the hidden part `nai-tts-cue` (`ttsCuePart`, on every phone window) with `updateParts`, instead of `api.v1.tts.speak`. The bridge polls the part every 300 ms and speaks each new uuid with `speechSynthesis`. `<voice>` matches a voice by language code, else by part of its name. The part always renders as `nai-tts:`, so a redraw never speaks again.
+- `prepareTtsText` replaces the 3 copies of the voice text filter in `conversation-view.ts`. It removes `*actions*`, text faces, emoji (surrogates, dingbats, ZWJ, VS16) and markdown symbols, instead of keeping only Latin and Cyrillic letters. Based on a player's patch that sent the text to a separate userscript through a toast.
+
 ### Bridge 8.4.21
 - Card meta `keepAlpha: true`: `previewFromPng` keeps the PNG as the preview (cache and display) instead of `pngToJpeg`, in the generate and download paths. The preview code still builds `data:image/jpeg` URLs; browsers read the real format from the bytes.
 - Card meta `referenceImageIds` (up to 4): `buildGeneratedImageReferenceParams` loads those images from the preview cache (`sessionLoad`, PNG first) as director references with caption `character`, in place of the contact references. It runs after the `noReferences` check. A missing image is skipped, with a toast when none is found.

@@ -25,6 +25,8 @@ async function openSettingsModal(
     let tempAutoDownload      = cur.autoDownloadImage;
     let tempAutoView           = (cur as any).autoViewImage ?? false;
     let tempKeepPng            = (cur as any).keepPngImages === true;
+    let tempTtsBrowser         = (cur as any).ttsBrowser === true;
+    let tempTtsVoice           = String((cur as any).ttsBrowserVoice || "");
     let tempMultiline         = cur.useMultilineInput;
     let tempAllowEdit         = cur.enableEdit === true;
     allowContactMessageEdit = tempAllowEdit;
@@ -1383,6 +1385,8 @@ async function openSettingsModal(
                                     autoDownloadImage: tempAutoDownload,
                                     autoViewImage:     tempAutoView,
                                     keepPngImages:     tempKeepPng,
+                                    ttsBrowser:        tempTtsBrowser,
+                                    ttsBrowserVoice:   tempTtsVoice.trim(),
                                     useMultilineInput: tempMultiline,
                                     colorTheme:        theme,
                                     customBackground:  "",
@@ -3232,6 +3236,8 @@ async function openSettingsModal(
                             autoDownloadImage:  tempAutoDownload,
                             autoViewImage:      tempAutoView,
                             keepPngImages:      tempKeepPng,
+                            ttsBrowser:         tempTtsBrowser,
+                            ttsBrowserVoice:    tempTtsVoice.trim(),
                             useMultilineInput:  tempMultiline,
                             colorTheme:         tempTheme,
                             imageStylePresets:  tempStylePresets,
@@ -3283,6 +3289,29 @@ async function openSettingsModal(
                 api.v1.ui.part.text({ text: "The chat background is under Chats.", style: { fontSize: "0.72em", opacity: "0.6", margin: "6px 0 0" } })];
         } else if (_v === "alerts") {
             content = [_backgroundActivitySection,
+                // 9.1.6: which voice reads voice messages.
+                api.v1.ui.part.checkboxInput({
+                    label: "Read voice messages with the browser's voice",
+                    initialValue: tempTtsBrowser,
+                    style: { border: "none", outline: "none", boxShadow: "none", background: "transparent", marginTop: "8px" },
+                    onChange: (val) => { tempTtsBrowser = val; }
+                }),
+                api.v1.ui.part.row({
+                    style: { alignItems: "center", gap: "6px", margin: "2px 0 0" },
+                    content: [
+                        api.v1.ui.part.text({ text: "Browser voice", style: { whiteSpace: "nowrap", fontSize: "0.9em" } }),
+                        api.v1.ui.part.textInput({
+                            initialValue: tempTtsVoice,
+                            placeholder: "fr-FR, Google, Samsung...",
+                            style: { flexGrow: "1", margin: "0" },
+                            onChange: (val) => { tempTtsVoice = val; }
+                        })
+                    ]
+                }),
+                api.v1.ui.part.text({
+                    text: "Off: NovelAI's voice reads voice messages. On: your browser or device reads them, in any language it has a voice for. Needs bridge 8.4.22. Browser voice: a language code or part of a voice name. Leave it empty for the default voice.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "4px 0 0", lineHeight: "1.4" }
+                }),
                 api.v1.ui.part.text({ text: "Phone sounds are switched on and off in NovelAI's own script settings for this script.", style: { fontSize: "0.72em", opacity: "0.6", margin: "6px 0 0", lineHeight: "1.4" } })];
         } else if (_v === "app_scrollr") content = [_scrollrSection];
         else if (_v === "app_bloomr") content = [_bloomrSection];
