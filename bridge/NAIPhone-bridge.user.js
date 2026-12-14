@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.20
+// @version      8.4.21
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1083,7 +1083,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.20';
+    const BRIDGE_VERSION = '8.4.21';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -1513,6 +1513,17 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         return !!referenceCaptionTokenBridge(ref.character !== false, ref.style !== false);
     }
 
+    // 8.4.21: an outfit ("costume") photo no longer needs a character photo.
+    // A character with only an outfit goes out as one costume-only reference,
+    // and only on V5 (4.5 has no costume reference, so it is left out there).
+    function referenceEntryHasOutfitBridge(ref) {
+        return !!(ref && ref.outfitEnabled === true && String(ref.outfitImage || '').trim());
+    }
+
+    function isCostumeDescriptionBridge(d) {
+        return !!(d && d.caption && d.caption.base_caption === 'costume');
+    }
+
     function referenceImagePrepSig(image) {
         const img = String(image || '').trim();
         if (!img) return '';
@@ -1526,10 +1537,10 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         const key = String(lorebookId || '').trim();
         if (!key) return null;
         const mem = memRefSource.get(key);
-        if (mem && mem.image) return mem;
+        if (mem && (mem.image || mem.outfitImage)) return mem;
         try {
             const rec = await refCacheGet(key);
-            if (rec && rec.image) {
+            if (rec && (rec.image || rec.outfitImage)) {
                 memRefSource.set(key, rec);
                 return rec;
             }
@@ -1544,9 +1555,17 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         let image = incomingImage;
         let existing = null;
         if (!image) {
-            existing = await getRefSourceEntry(key);
-            if (!existing || !existing.image) return;
-            image = String(existing.image);
+            if (typeof entry.outfitImage === 'string' && entry.outfitImage.trim()) {
+                // 8.4.21: a full update with an outfit photo and no character
+                // photo is an outfit-only reference (the character photo was
+                // removed, or never added). A settings-only update has no
+                // outfitImage field at all and still keeps the stored photos.
+                image = '';
+            } else {
+                existing = await getRefSourceEntry(key);
+                if (!existing || (!existing.image && !existing.outfitImage)) return;
+                image = existing.image ? String(existing.image) : '';
+            }
         }
         // Outfit photo: present in a full update (possibly "" to remove it);
         // absent in a settings-only update, where the stored one is kept.
@@ -1577,7 +1596,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         record.prepSig = referenceImagePrepSig(image);
         try {
             if (!existing) existing = await refCacheGet(key);
-            if (existing && existing.prepSig === record.prepSig && existing.data) {
+            if (image && existing && existing.prepSig === record.prepSig && existing.data) {
                 record.data = existing.data;
             }
         } catch (_) {}
@@ -1698,7 +1717,21 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         const cacheSig = [];
         for (const id of contactIds) {
             const entry = await getRefSourceEntry(id);
-            if (!referenceEntryAppliesToGenerationBridge(entry)) continue;
+            if (!referenceEntryAppliesToGenerationBridge(entry)) {
+                // 8.4.21: no usable character photo, but an outfit photo still goes alone.
+                if (referenceEntryHasOutfitBridge(entry)) {
+                    const _os = clampStrengthV5Bridge(entry.outfitStrength, 1);
+                    descriptions.push({ caption: { base_caption: 'costume', char_captions: [] }, legacy_uc: false });
+                    images.push(id);
+                    lorebookIds.push(id);
+                    cacheSig.push((entry.sourceSig || '') + '#outfit');
+                    extracted.push(1);
+                    secondaryStrength.push(0);
+                    strength.push(Math.min(1, _os));
+                    strengthV5.push(_os);
+                }
+                continue;
+            }
             const character = entry.character !== false;
             const style = entry.style !== false;
             const base_caption = referenceCaptionTokenBridge(character, style);
@@ -1858,6 +1891,19 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const key = String(id || '').trim();
             if (!key) continue;
             const entry = memRefSource.get(key);
+            if (entry && !referenceEntryAppliesToGenerationBridge(entry) && referenceEntryHasOutfitBridge(entry)) {
+                // 8.4.21: outfit photo without a usable character photo.
+                const _os = clampStrengthV5Bridge(entry.outfitStrength, 1);
+                descriptions.push({ caption: { base_caption: 'costume', char_captions: [] }, legacy_uc: false });
+                images.push(key);
+                lorebookIds.push(key);
+                cacheSig.push((entry.sourceSig || '') + '#outfit');
+                extracted.push(1);
+                secondaryStrength.push(0);
+                strength.push(Math.min(1, _os));
+                strengthV5.push(_os);
+                continue;
+            }
             if (!entry || !referenceEntryAppliesToGenerationBridge(entry)) continue;
             const character = entry.character !== false;
             const style = entry.style !== false;
@@ -1948,14 +1994,44 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             if (fromIdb) pr = fromIdb;
         }
         if (!pr || !Array.isArray(pr.images) || pr.images.length === 0) return {};
-        const descriptions = Array.isArray(pr.descriptions) ? pr.descriptions : [];
+        let descriptions = Array.isArray(pr.descriptions) ? pr.descriptions : [];
         if (descriptions.length === 0) return {};
+        // 8.4.21: costume-only entries (an outfit with no character photo) exist
+        // on V5 only. On 4.5 they are dropped, and if that leaves nothing, so is
+        // the whole reference block.
+        if (!isV5ModelBridge(pickModel(meta, null)) && descriptions.some(isCostumeDescriptionBridge)) {
+            const _n = pr.images.length;
+            const _keep = [];
+            for (let i = 0; i < _n; i++) if (!isCostumeDescriptionBridge(descriptions[i])) _keep.push(i);
+            if (!_keep.length) return {};
+            const _sel = (arr) => (Array.isArray(arr) && arr.length === _n) ? _keep.map(i => arr[i]) : null;
+            pr = {
+                ...pr,
+                descriptions: _sel(descriptions) || descriptions,
+                images: _keep.map(i => pr.images[i]),
+                extracted: _sel(pr.extracted),
+                secondaryStrength: _sel(pr.secondaryStrength),
+                strength: _sel(pr.strength),
+                strengthV5: _sel(pr.strengthV5),
+                lorebookIds: _sel(pr.lorebookIds) || pr.lorebookIds,
+                cacheSig: _sel(pr.cacheSig) || pr.cacheSig
+            };
+            descriptions = pr.descriptions;
+        }
         try {
             const loreIds = Array.isArray(pr.lorebookIds) ? pr.lorebookIds : [];
             const images = [];
+            const _costumeIds = new Set();
             for (let i = 0; i < pr.images.length; i++) {
                 const loreId = loreIds[i] || `ref${i}`;
-                images.push(await getPreparedReferenceImage(loreId, ''));
+                if (isCostumeDescriptionBridge(descriptions[i])) {
+                    const ce = memRefSource.get(loreId) || await getRefSourceEntry(loreId);
+                    if (!ce || !ce.outfitImage) throw new Error('empty outfit image');
+                    _costumeIds.add(loreId);
+                    images.push(await getPreparedReferenceImage(loreId + '#outfit', ce.outfitImage));
+                } else {
+                    images.push(await getPreparedReferenceImage(loreId, ''));
+                }
             }
             let n = images.length;
             let desc = descriptions.length === n ? descriptions : descriptions.slice(0, n);
@@ -1967,6 +2043,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 const extraImgs = [], extraDesc = [];
                 for (const id of loreIds) {
                     if (!id) continue;
+                    if (_costumeIds.has(id)) continue;
                     const e = memRefSource.get(id) || await getRefSourceEntry(id);
                     if (!e || e.outfitEnabled !== true || !e.outfitImage) continue;
                     try {

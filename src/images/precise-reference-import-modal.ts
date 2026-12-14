@@ -97,6 +97,24 @@ function referenceCaptionToken(character: boolean, style: boolean): string | nul
     return null;
 }
 
+// 9.1.5: an outfit photo stands on its own. It needs its own checkbox and a photo,
+// not a character photo.
+function referenceEntryHasOutfit(ref: ImageReferenceEntry | null | undefined): boolean {
+    return !!(ref && typeof ref.outfitImage === "string" && ref.outfitImage.trim());
+}
+
+function referenceEntryOutfitApplies(ref: ImageReferenceEntry | null | undefined): boolean {
+    return !!(ref && ref.outfitEnabled === true && referenceEntryHasOutfit(ref) && stripDataUrlToRawBase64(ref.outfitImage!));
+}
+
+function outfitReferenceCacheSig(lorebookId: string, entry: ImageReferenceEntry): string {
+    const img = entry.outfitImage || "";
+    const sig = `${lorebookId}#outfit|${img.length}|${entry.outfitEnabled}|${entry.outfitStrength}|${img.slice(0, 80)}|${img.slice(-80)}`;
+    let h = 0;
+    for (let i = 0; i < sig.length; i++) h = ((h << 5) - h + sig.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(16);
+}
+
 function referenceEntryAppliesToGeneration(ref: ImageReferenceEntry | null | undefined): boolean {
     if (!ref || ref.enabled === false || !referenceEntryHasImage(ref)) return false;
     return !!referenceCaptionToken(ref.character !== false, ref.style !== false);
@@ -155,7 +173,22 @@ function buildPreciseReferencePayload(
 
     for (const id of contactIds) {
         const r = refs[id];
-        if (!referenceEntryAppliesToGeneration(r)) continue;
+        if (!referenceEntryAppliesToGeneration(r)) {
+            // 9.1.5: no usable character photo, but an outfit photo goes on its own
+            // as a costume-only reference (V5; the bridge leaves it out on 4.5).
+            if (r && referenceEntryOutfitApplies(r)) {
+                const outfitStrength = clampRefStrengthV5(r.outfitStrength, 1);
+                descriptions.push({ caption: { base_caption: "costume", char_captions: [] }, legacy_uc: false });
+                images.push(id);
+                lorebookIds.push(id);
+                cacheSig.push(outfitReferenceCacheSig(id, r));
+                extracted.push(1);
+                secondaryStrength.push(0);
+                strength.push(Math.min(1, outfitStrength));
+                strengthV5.push(outfitStrength);
+            }
+            continue;
+        }
         const character = r!.character !== false;
         const style = r!.style !== false;
         const base_caption = referenceCaptionToken(character, style);
@@ -308,6 +341,10 @@ async function uploadPreciseReferenceImage(): Promise<string | null> {
 }
 
 function preciseReferenceButtonBorder(ref: ImageReferenceEntry | undefined): string | undefined {
+    // 9.1.5: an outfit photo alone counts; its border follows the outfit checkbox.
+    if (ref && !referenceEntryHasImage(ref) && referenceEntryHasOutfit(ref)) {
+        return ref.outfitEnabled === true ? "1px solid #22c55e" : "1px solid #ef4444";
+    }
     if (!ref || !referenceEntryHasImage(ref)) return undefined;
     return ref.enabled !== false ? "1px solid #22c55e" : "1px solid #ef4444";
 }
@@ -331,7 +368,8 @@ async function openPreciseReferenceModal(characterId: string, parentReopen?: () 
 
     const persist = async (syncImage = true) => {
         const all = await getImageReferencesStore();
-        if (!entry.image) {
+        // 9.1.5: the entry only goes when it has neither photo.
+        if (!entry.image && !entry.outfitImage) {
             delete all[characterId];
             pushImageReferenceBridgeDelete(characterId);
         } else {
@@ -372,8 +410,14 @@ async function openPreciseReferenceModal(characterId: string, parentReopen?: () 
                                 callback: async () => {
                                     entry.image = "";
                                     const all = await getImageReferencesStore();
-                                    delete all[characterId];
-                                    pushImageReferenceBridgeDelete(characterId);
+                                    if (entry.outfitImage) {
+                                        // 9.1.5: removing the character photo keeps the outfit photo.
+                                        all[characterId] = { ...entry };
+                                        pushImageReferenceBridgeUpsert(characterId, all[characterId]);
+                                    } else {
+                                        delete all[characterId];
+                                        pushImageReferenceBridgeDelete(characterId);
+                                    }
                                     await saveImageReferencesStore(all);
                                     if (modalHandle) modalHandle.close();
                                     if (parentReopen) await parentReopen();
@@ -480,10 +524,12 @@ async function openPreciseReferenceModal(characterId: string, parentReopen?: () 
                         text: "OUTFIT (V5 only)",
                         style: { fontSize: "0.7em", fontWeight: "700", letterSpacing: "0.06em", opacity: "0.75", margin: "10px 0 2px" }
                     }),
-                    ...(!entry.image ? [api.v1.ui.part.text({
-                        text: "Add their reference photo first. An outfit photo goes with it.",
-                        style: { fontSize: "0.76em", opacity: "0.7", margin: "0" }
-                    })] : [
+                    // 9.1.5: no character photo needed. It works alone or with one.
+                    ...([
+                        api.v1.ui.part.text({
+                            text: "Works on its own, or together with their character photo.",
+                            style: { fontSize: "0.76em", opacity: "0.7", margin: "0" }
+                        }),
                         api.v1.ui.part.row({
                             style: { alignItems: "center", gap: "8px", margin: "0", width: "100%" },
                             content: [
