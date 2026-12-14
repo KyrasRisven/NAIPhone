@@ -1249,6 +1249,10 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
 
             if (onSuccess) await onSuccess(contactId, markedText);
+            // Story arc: is the current beat done? Every few replies, not awaited.
+            if (finalSenderId !== currentPersonaId && finalSenderId !== SYSTEM_ID) {
+                void storyArcAfterReply(contactId).catch(() => { });
+            }
 
             // autoViewImage: pre-create img request so TM auto-generates on next scan
             const _autoView = (await getPrefs()).autoViewImage === true;

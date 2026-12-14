@@ -4,7 +4,7 @@
 
 // NAI hook — fires before every story generation.
 // Injects all chat threads as a temporary lorebook entry so the main story AI sees phone history.
-const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
+const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     // If auto story injection is disabled, skip entirely
     const _storyPrefs = await getPrefs();
     if (_storyPrefs.autoStoryInjection === false) return;
@@ -131,3 +131,20 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     };
 };
 
+
+// Phone history, plus the story arc (and a waiting note from Plix) when the
+// story arc steers the story text. The arc goes in even with phone history off.
+const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
+    const base: any = await _phoneHistoryContextBuild(params);
+    let arcEntry: any = null;
+    try {
+        arcEntry = await storyArcLorebookEntry();
+        if (arcEntry) {
+            const pn = await consumePlixNote();
+            if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`;
+        }
+    } catch (e) { arcEntry = null; }
+    if (!arcEntry) return base;
+    const entries = [...((base && base.temporaryLorebookEntries) || []), arcEntry];
+    return { ...(base || {}), temporaryLorebookEntries: entries };
+};

@@ -2,6 +2,12 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.7
+- New: Story Arc. Give the story an ending and the beats on the way there, in Director › Story arc. The AI only sees the next beat and the ending, so it leans toward them without rushing to the end. Write it yourself or tap ✨ Draft an arc. The ending can be a direction or a must. One story arc steers every chat, and the NovelAI story text too if you switch that on. A chat can also have its own arc on top.
+- New: Every few replies (3 to 15, your choice) the phone checks whether the current beat has happened. It can ask you first, move on by itself, or never check. Each check is one very short generation.
+- New: Plix 🫧, a home screen app. A little assistant you talk to out of character: tell him what you want more or less of ("this is dragging", "make Vic more jealous", "where is this going?") and he changes the story arc, a chat's arc or pacing, the next reply, or adds a note for whatever comes next. He never writes story or chat text, he lists every change he made, and Undo puts it all back.
+- New: Director › Talk to Plix opens him about the chat you are in, out of character.
+
 ## 9.1.6
 - New in Streamr 1.12.11: a 👚 From Outfit stream type, which plans the stream around what the character wears right now. Every stream now starts in the clothes from Dressr or the story. Clothes that come off or go on during a stream change the character's Dressr closet too, and the closet goes back to how it was when the stream ends (a setting turns this off). The Director can search contacts for guests and pins, and a location stream that plays a game shows the game on a VTuber overlay.
 - New: Voice messages can use your browser's voice. Turn on "Read voice messages with the browser's voice" under Settings › Sounds and alerts, and pick a language or voice. Your device then reads voice messages in any language it has a voice for. Needs bridge 8.4.22.

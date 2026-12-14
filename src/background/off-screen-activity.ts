@@ -110,6 +110,7 @@ async function onGenerationEndBackgroundHook(params: {
     // 9.1.5: story clothing changes → narrative_sync layer. Not awaited, so a
     // slow extractor never holds up background activity.
     void runStoryNarrativeOutfitScan(generationNodeId).catch(e => api.v1.error("[NarrativeOutfit] story scan failed:", e));
+    void storyArcAfterStoryGeneration().catch(() => { });
     await maybeRunBackgroundActivity(2, generationNodeId);
 }
 
