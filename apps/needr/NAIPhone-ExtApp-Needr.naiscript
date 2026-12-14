@@ -110,6 +110,9 @@ let _personaHookD = null;
 let _screen = "list";
 let _selectedCid = "";
 let _hideEstimated = false;
+// 1.0.0: unsaved slider values on the detail screen, by need. A redraw from a clock
+// tick shows these instead of the stored values. Cleared on save, reset or leaving.
+let _handDrafts = {};
 
 // ============================================================================
 // Utilities
@@ -501,7 +504,7 @@ async function refreshContacts(force) {
     if (!force && Date.now() - _contactsAt < 120000 && _contactsCache.length) return;
     _contactsAt = Date.now();
     try {
-        const res = await rpcCall("getContacts", { includeHidden: false, avatarSize: 40 }, 15000);
+        const res = await rpcCall("getContacts", { includeHidden: true, avatarSize: 40 }, 15000);
         if (res && Array.isArray(res.contacts)) {
             _contactsCache = res.contacts;
             _adultContent = res.adultContentEnabled === true;
@@ -532,16 +535,24 @@ async function refreshClock() {
     }
 }
 
-function getTrackedContacts() {
+// 1.0.0: hidden contacts (inContacts false) keep their needs but do not show, push
+// or go into the story context. includeHidden lists them too.
+function getTrackedContacts(includeHidden) {
     const out = [];
     for (let i = 0; i < _contactsCache.length; i++) {
         const c = _contactsCache[i];
         if (!c || c.isGroup || !c.lorebookId) continue;
+        if (!includeHidden && c.inContacts === false) continue;
         if (c.lorebookId === "__PROTAGONIST__" || c.lorebookId === "__SYSTEM__") continue;
         if (c.lorebookId === _persona.personaId) continue;
         out.push(c);
     }
     return out;
+}
+
+function isHiddenContact(cid) {
+    const c = getContact(cid);
+    return !!c && c.inContacts === false;
 }
 
 function getContact(cid) {
@@ -558,16 +569,22 @@ function displayName(cid) {
 async function refreshAdultFlags() {
     const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
     if (!ids.length) { _adultById = {}; return; }
+    // 1.0.0: a failed request keeps the last answer, so a timeout does not erase adult needs.
     try {
         const res = await rpcCall("isAdult", { contactIds: ids }, 15000);
-        _adultById = res && res.results && typeof res.results === "object" ? res.results : null;
+        if (res && res.results && typeof res.results === "object") _adultById = res.results;
     } catch (e) {
-        _adultById = null;
+        logError("isAdult failed", e);
     }
 }
 
 function isAdultContact(cid) {
     return !!_adultById && _adultById[cid] === true;
+}
+
+// True only when the host answered "not adult" for this contact. No answer is not a "no".
+function isKnownNotAdult(cid) {
+    return !!_adultById && _adultById[cid] === false;
 }
 
 // Spec section 4: adult content on, the host says adult, Track adult needs on.
@@ -785,14 +802,16 @@ function ensureChars(state) {
         if (adult) {
             if (typeof rec.needs.intimacy !== "number") { rec.needs.intimacy = 20; changed = true; }
             if (typeof rec.needs.arousal !== "number") { rec.needs.arousal = 25; changed = true; }
-        } else if (typeof rec.needs.intimacy === "number" || typeof rec.needs.arousal === "number") {
+        } else if ((!_adultContent || !state.settings.trackAdult || isKnownNotAdult(cid)) &&
+            (typeof rec.needs.intimacy === "number" || typeof rec.needs.arousal === "number")) {
+            // With no answer yet, the values stay (hidden) until the host answers.
             delete rec.needs.intimacy;
             delete rec.needs.arousal;
             changed = true;
         }
     });
     if (_contactsCache.length) {
-        const ids = tracked.map(function (c) { return c.lorebookId; });
+        const ids = getTrackedContacts(true).map(function (c) { return c.lorebookId; });
         Object.keys(state.chars).forEach(function (cid) {
             if (ids.indexOf(cid) === -1) {
                 delete state.chars[cid];
@@ -1132,6 +1151,7 @@ async function pushSnapshots(state, force) {
     const cids = Object.keys(state.chars);
     for (let i = 0; i < cids.length; i++) {
         const rec = state.chars[cids[i]];
+        if (isHiddenContact(cids[i])) continue;
         const snap = buildSnapshot(state, cids[i]);
         if (!snap) continue;
         const sig = snapshotSig(snap);
@@ -1154,6 +1174,7 @@ function buildContextBody(state) {
     if (!state.settings.addContext) return "";
     const rows = [];
     Object.keys(state.chars).forEach(function (cid) {
+        if (isHiddenContact(cid)) return;
         const rec = state.chars[cid];
         const adult = isAdultEligible(state, cid);
         const parts = [];
@@ -1273,7 +1294,8 @@ function nameTokens(cid) {
 function lineMentions(line, cid) {
     const toks = nameTokens(cid);
     for (let i = 0; i < toks.length; i++) {
-        if (new RegExp("\\b" + escapeRegex(toks[i]) + "\\b", "i").test(line)) return true;
+        // 1.0.0: case counts, so "Will" or "May" does not match "will" or "may".
+        if (new RegExp("\\b" + escapeRegex(toks[i]) + "\\b").test(line)) return true;
     }
     return false;
 }
@@ -1639,13 +1661,14 @@ function buildDetailScreen(state) {
     visibleNeeds(state, cid).forEach(function (k) {
         const v = rec.needs[k];
         const lv = levelOf(v);
+        const draft = typeof _handDrafts[k] === "number" ? " → " + _handDrafts[k] + " (not saved)" : "";
         items.push(uiCol([
             uiRow([
                 uiText(NEED_META[k].emoji + " " + NEED_META[k].label, { flex: "1", fontSize: "0.78em", fontWeight: "700", color: "#fff1f2", margin: "0" }),
-                uiText(Math.round(v) + " · " + lv, { fontSize: "0.72em", color: levelColor(lv), margin: "0" })
+                uiText(Math.round(v) + " · " + lv + draft, { fontSize: "0.72em", color: levelColor(lv), margin: "0" })
             ], { width: "100%" }),
             bar(v, "8px"),
-            { kind: "sliderInput", fieldKey: "hand_" + k, initialValue: Math.round(v), min: 0, max: 100, step: 1, style: { width: "100%", margin: "2px 0 0" } }
+            { kind: "sliderInput", fieldKey: "hand_" + k, initialValue: typeof _handDrafts[k] === "number" ? _handDrafts[k] : Math.round(v), min: 0, max: 100, step: 1, immediate: true, changeActionId: "char:hand_draft", payload: { need: k }, style: { width: "100%", margin: "2px 0 0" } }
         ], { width: "100%", margin: "0 0 8px", gap: "3px" }));
     });
     items.push(uiRow([
@@ -1736,11 +1759,17 @@ async function handleUiEvent(data) {
     if (!actionId || actionId === "noop") return;
     const state = await loadState();
 
-    if (actionId === "tab:list") { _screen = "list"; await renderApp(); return; }
-    if (actionId === "tab:settings") { _screen = "settings"; await renderApp(); return; }
+    if (actionId === "tab:list") { _screen = "list"; _handDrafts = {}; await renderApp(); return; }
+    if (actionId === "tab:settings") { _screen = "settings"; _handDrafts = {}; await renderApp(); return; }
     if (actionId === "list:toggle_estimated") { _hideEstimated = !_hideEstimated; await renderApp(); return; }
-    if (actionId === "char:open") { _selectedCid = String(payload.cid || ""); _screen = "detail"; await renderApp(); return; }
-    if (actionId === "char:back") { _screen = "list"; await renderApp(); return; }
+    if (actionId === "char:open") { _selectedCid = String(payload.cid || ""); _handDrafts = {}; _screen = "detail"; await renderApp(); return; }
+    if (actionId === "char:back") { _screen = "list"; _handDrafts = {}; await renderApp(); return; }
+    // Only remembered here. No redraw, so the slider keeps moving freely.
+    if (actionId === "char:hand_draft") {
+        const k = String(payload.need || "");
+        if (NEED_IDS.indexOf(k) !== -1 && typeof data.value === "number" && isFinite(data.value)) _handDrafts[k] = clampNum(Math.round(data.value), 0, 100, 0);
+        return;
+    }
 
     if (actionId === "char:save_hand") {
         const cid = String(payload.cid || "");
@@ -1749,7 +1778,7 @@ async function handleUiEvent(data) {
         const now = _clock.currTs || 0;
         let changed = 0;
         visibleNeeds(state, cid).forEach(function (k) {
-            const raw = drafts["hand_" + k];
+            const raw = typeof _handDrafts[k] === "number" ? _handDrafts[k] : drafts["hand_" + k];
             if (typeof raw !== "number" || !isFinite(raw)) return;
             const v = clampNum(raw, 0, 100, rec.needs[k]);
             if (Math.abs(v - rec.needs[k]) < 1) return;
@@ -1758,6 +1787,7 @@ async function handleUiEvent(data) {
             rec.holdUntilTs[k] = now + 30;
             changed++;
         });
+        _handDrafts = {};
         if (changed) toast("Saved " + changed + " change" + (changed === 1 ? "" : "s") + ".", "success");
         await afterChange(state, true);
         return;
@@ -1793,6 +1823,7 @@ async function handleUiEvent(data) {
         rec.lastPresence = state.chars[cid].lastPresence;
         rec.hookD = state.chars[cid].hookD;
         addLog(rec, "hand", "", null, null, "Reset");
+        _handDrafts = {};
         state.chars[cid] = rec;
         await afterChange(state, true);
         return;
@@ -1880,7 +1911,7 @@ async function handleIncomingMessage(arg0, arg1) {
     if (t === "naiphone:needs:query") {
         const state = await loadState();
         const ids = Array.isArray(data.characterIds) && data.characterIds.length ? data.characterIds.map(String) : Object.keys(state.chars);
-        const snapshots = ids.map(function (cid) { return buildSnapshot(state, cid); }).filter(Boolean);
+        const snapshots = ids.filter(function (cid) { return !isHiddenContact(cid); }).map(function (cid) { return buildSnapshot(state, cid); }).filter(Boolean);
         const reply = { type: "naiphone:needs:result", requestId: String(data.requestId || ""), providerId: APP_ID, snapshots: snapshots };
         if (fromId) await sendDirect(fromId, reply);
         else await broadcastBus(reply);
@@ -1889,6 +1920,7 @@ async function handleIncomingMessage(arg0, arg1) {
 
     if (t === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
+        _handDrafts = {};
         _hostConnected = true;
         if (data.context && typeof data.context.adultContentEnabled === "boolean") _adultContent = data.context.adultContentEnabled;
         const state = await loadState();

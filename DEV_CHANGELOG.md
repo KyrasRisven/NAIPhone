@@ -51,7 +51,7 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Mapr 1.0.32: `isCharAdult` (host `isAdult`, `_adultById`, no answer means not adult) is the only age check. `adultPlaceAllowedFor` gates nightlife, private and adult-only places for every move. The scene photo needs an adult for intimate outfits. The Radar shows 🛡️ and "Underage or Age Unknown".
 - Mapr 1.0.32: no ages in Mapr. Schedule records, Edit Character, export, MAPR_DATA keys and the model output have no age or life stage. `enforceAgeAndHomeScheduleRules` and `applyNonAdultScheduleRules` keep a non-adult to locked school and work, else home, and home at night. The schedule prompt gets "Adult (from NAIPhone)".
 - Dressr 1.1.8: `isIntimateAllowed(state, characterId?)` also needs host `isAdult` (`isHostAdult`), per character. The character bar shows 🛡️, and a locked underwear slot says "Underage or Age Unknown" when adult content is on.
-- Needr 1.0.0: `isAdultContact` uses only host `isAdult`. The list and character screen show 🛡️ and "Underage or Age Unknown".
+- Needr 1.0.0: `isAdultContact` uses only host `isAdult`. The list and character screen show 🛡️ and "Underage or Age Unknown". A failed `isAdult` keeps the last answer, and adult needs leave only on a real "no". `getContacts` uses `includeHidden: true`: hidden contacts keep their needs but are not listed, pushed or put in context. Name matching respects case. Unsaved hand sliders live in `_handDrafts`, so a redraw keeps them.
 
 ## 9.1.5
 
