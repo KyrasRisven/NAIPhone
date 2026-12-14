@@ -50,6 +50,7 @@ outfits/story-outfit-sync.ts
 location/hook-d-providers.ts
 location/location-chat.ts
 clock/hook-b-tick-bus.ts
+clock/time-management.ts
 gallery/hook-c-index-purge-queue.ts
 external-apps/registry-ui.ts
 external-apps/rpc-requests.ts
@@ -64,7 +65,6 @@ contacts/character-sheet.ts
 images/flexy-meta.ts
 images/v5-budget.ts
 images/model-choice.ts
-clock/time-management.ts
 ui/color-helpers.ts
 weather/state-context-text.ts
 weather/phone-background-images.ts
