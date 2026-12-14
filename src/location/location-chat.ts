@@ -4,16 +4,21 @@
 // the same place and removes one who left, with a system line for each. It runs when the chat
 // opens, before each reply in it, and shortly after the app sends new places.
 const LOCATION_CHAT_ID = "location-chat";
-async function locationChatPlace(): Promise<{ id: string; name: string; loc: ResolvedEffectiveLocation | null }> {
+async function locationChatPlace(): Promise<{ id: string; name: string; area: string; loc: ResolvedEffectiveLocation | null }> {
     const st = await getChatState();
     const me = await resolveEffectiveLocation(st.currentPersonaId, { appId: "messenger", allowLiveQuery: false });
-    if (me.source !== "provider" || !me.locationId || me.locationId.indexOf("travel:") === 0) return { id: "", name: "", loc: null };
-    return { id: me.locationId, name: String(me.locationName || "").trim(), loc: me };
+    if (me.source !== "provider" || !me.locationId || me.locationId.indexOf("travel:") === 0) return { id: "", name: "", area: "", loc: null };
+    return { id: me.locationId, name: String(me.locationName || "").trim(), area: String(me.areaName || "").trim(), loc: me };
 }
 let _locChatSyncing = false;
+// 9.1.6: set when new places arrive or a sync was asked for while one ran. The running sync then
+// runs once more at its end. Before, those changes were lost until the next push.
+let _locChatDirty = false;
 async function syncLocationChat(): Promise<boolean> {
-    if (_locChatSyncing || !hasLocationProvider()) return false;
+    if (!hasLocationProvider()) return false;
+    if (_locChatSyncing) { _locChatDirty = true; return false; }
     _locChatSyncing = true;
+    _locChatDirty = false;
     try {
         const place = await locationChatPlace();
         const here: string[] = [];
@@ -22,8 +27,12 @@ async function syncLocationChat(): Promise<boolean> {
         if (place.id) {
             for (const c of st0.contacts) {
                 const id = c.lorebookId;
-                if (c.isGroup || id === me || id === PROTAGONIST_ID || id === SYSTEM_ID || c.isOffline === true) continue;
+                // 9.1.6: the main character can join when you play as someone else (only "me" is left
+                // out). Deleted contacts stay out. Offline is read from the cache, where it is kept:
+                // the isOffline field is cleared on load.
+                if (c.isGroup || id === me || id === SYSTEM_ID || c.inContacts === false) continue;
                 if (!(await hasOwnLocationSnapshot(id))) continue;
+                if ((await getEffectiveOnlineState(c)).contactOffline) continue;
                 const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
                 // 9.1.6: the same sub-zone too, not only the same place.
                 if (areLocationsCoLocated(place.loc, loc)) here.push(id);
@@ -36,11 +45,18 @@ async function syncLocationChat(): Promise<boolean> {
             g = { lorebookId: LOCATION_CHAT_ID, displayName: "", isGroup: true, memberIds: [me], groupMemberOfflineStates: {}, avatarPrompt: "", banWords: "", banTags: "", forceTags: "" };
             st.contacts.push(g);
         }
-        const prev = (g.memberIds || []).filter(id => id !== me && id !== PROTAGONIST_ID);
+        const prev = (g.memberIds || []).filter(id => id !== me);
         const added = here.filter(id => prev.indexOf(id) < 0);
         const removed = prev.filter(id => here.indexOf(id) < 0);
         const name = `\u{1F4CD} ${place.name || "Location Chat"}`;
-        if (!added.length && !removed.length && g.displayName === name) return false;
+        // 9.1.6: the place the chat was last synced for. A move with the same people (or between
+        // empty places) wrote no line, so the chat never learned that the scene changed.
+        const _cache = await getAppCache() as any;
+        const prevKey = typeof _cache.location_chat_place_key === "string" ? _cache.location_chat_place_key : "";
+        const nextKey = place.id ? `${place.id}|${place.area.toLowerCase()}` : "";
+        const moved = prevKey !== nextKey;
+        if (!added.length && !removed.length && g.displayName === name && !moved) return false;
+        const prevName = String(g.displayName || "").replace(/^\uD83D\uDCCD\s*/, "").trim();
         g.memberIds = here.concat(me);
         syncGroupMemberOfflineStates(g);
         g.displayName = name;
@@ -48,18 +64,37 @@ async function syncLocationChat(): Promise<boolean> {
         const tid = getThreadId(me, LOCATION_CHAT_ID, true);
         const hist = st.threads[tid] || [];
         const nm = (id: string) => st.contacts.find(c => c.lorebookId === id)?.displayName || id;
-        const at = place.name ? ` at ${place.name}` : "";
-        for (const id of added) hist.push({ id: api.v1.uuid(), senderId: SYSTEM_ID, text: `[ ${nm(id)} is here${at} ]`, timestamp: Date.now() });
-        for (const id of removed) hist.push({ id: api.v1.uuid(), senderId: SYSTEM_ID, text: `[ ${nm(id)} left ]`, timestamp: Date.now() });
+        const label = [place.name, place.area ? `(${place.area})` : ""].filter(Boolean).join(" ");
+        const at = label ? ` at ${label}` : "";
+        const line = (text: string) => hist.push({ id: api.v1.uuid(), senderId: SYSTEM_ID, text, timestamp: Date.now() });
+        if (moved && prevKey) {
+            // 9.1.6: the player moved. Say so, and list who is at the new place. The people left
+            // behind did not leave, so they get no "left" line.
+            const meName = nm(me) === me ? await resolveDisplayName(me) : nm(me);
+            line(nextKey ? `[ ${meName} moved to ${label || "a new place"} ]` : `[ ${meName} left ${prevName || "the place"} ]`);
+            for (const id of here) line(`[ ${nm(id)} is here${at} ]`);
+        } else {
+            if (moved && nextKey) line(`[ Now at ${label || "a new place"} ]`);
+            for (const id of added) line(`[ ${nm(id)} is here${at} ]`);
+            for (const id of removed) line(`[ ${nm(id)} left ]`);
+        }
         st.threads[tid] = hist;
         await saveChatState(st);
+        if (moved) {
+            const _c2 = await getAppCache() as any;
+            _c2.location_chat_place_key = nextKey;
+            await saveAppCache(_c2);
+        }
         return true;
-    } catch { return false; } finally { _locChatSyncing = false; }
+    } catch { return false; } finally {
+        _locChatSyncing = false;
+        if (_locChatDirty) scheduleLocationChatSync();
+    }
 }
 async function locationChatHasOthers(): Promise<boolean> {
     const st = await getChatState();
     const g = st.contacts.find(c => c.lorebookId === LOCATION_CHAT_ID);
-    return (g?.memberIds || []).some(id => id !== st.currentPersonaId && id !== PROTAGONIST_ID);
+    return (g?.memberIds || []).some(id => id !== st.currentPersonaId);
 }
 async function confirmHideLocationChat(): Promise<void> {
     let h: any = null;
@@ -99,6 +134,8 @@ async function openLocationChat(): Promise<void> {
 // Many places arrive at once (one per character), so wait for them to settle.
 let _locChatTimer: any = null;
 function scheduleLocationChatSync(): void {
+    // 9.1.6: mark the change first. A timer that already waits, or a sync that runs now, picks it up.
+    _locChatDirty = true;
     if (_locChatTimer !== null) return;
     _locChatTimer = api.v1.timers.setTimeout(async () => {
         _locChatTimer = null;

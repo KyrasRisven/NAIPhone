@@ -7,7 +7,9 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
     const relationships = await getRelationships();
     const activeScreenId = getActiveChatScreenContactId();
 
-    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false);
+    // 9.1.6: not the location chat. Its members are only the people at the player's place, and a
+    // background message there could come from nobody (only the player is in it).
+    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false && c.lorebookId !== LOCATION_CHAT_ID);
     const isEligiblePersonal = (c: ChatContact) =>
         !c.isGroup &&
         c.lorebookId !== PROTAGONIST_ID &&

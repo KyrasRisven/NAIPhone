@@ -352,8 +352,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         }
         chatParams.stop.push(`\n${currentPersonaName}:`, `\n${currentPersonaName} :`);
 
+        // 9.1.6: not the location chat. It is talk in person at the player's place, not a group text
+        // the contact reads later, and it showed in their private chat as a "Group SMS Thread".
         const _dmGroups = state.contacts.filter(c =>
             c.isGroup &&
+            c.lorebookId !== LOCATION_CHAT_ID &&
             c.contextVisible !== false &&
             c.memberIds &&
             c.memberIds.includes(contactId)
@@ -598,7 +601,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // the location". Replies read like texts. Now an in-person scene overrides those parts.
     // 9.1.6: the card syncs from the location app first, so the place lines below can see it. With
     // local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
-    let _inPerson = false;
+    // 9.1.6: the location chat is always in person (everyone in it is at the player's place).
+    let _inPerson = contactId === LOCATION_CHAT_ID;
     let _scCard: SceneCard | null = null;
     if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
         try {
@@ -682,7 +686,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
     const _speaker = replyAsPersona ? currentPersonaName : String(contact.displayName || contactName || "They");
     const _listener = replyAsPersona ? String(contact.displayName || contactName || "them") : currentPersonaName;
-    const _inPersonSystem = _inPerson
+    const _inPersonSystem = _inPerson && contactId === LOCATION_CHAT_ID
+        ? `[ IN-PERSON SCENE: everyone in this chat is with ${currentPersonaName} in the same place, face to face, not texting. This overrides the texting rules above: each reply is what the speaker says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
+        : _inPerson
         ? `[ IN-PERSON SCENE: ${currentPersonaName} and ${String(contact.displayName || contactName)} are face to face, not texting. This overrides the texting rules above: ${_speaker}'s reply is what ${_speaker} says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
         : "";
     const systemBlocks = [
@@ -909,7 +915,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         // a meeting. That is false while they stand together, so drop that sentence.
         nextReplyInstruction = nextReplyInstruction
             .replace(/\s*[^.\[\]]*\bis not aware of [^.]*\./i, "")
-            + `\n[ In person: write what ${_speaker} says out loud to ${_listener}, not a text message. ]`;
+            + (contactId === LOCATION_CHAT_ID
+                ? `\n[ In person: write what the speaker says out loud to the others there, not a text message. ]`
+                : `\n[ In person: write what ${_speaker} says out loud to ${_listener}, not a text message. ]`);
     } else if (_togetherLine || contactId === LOCATION_CHAT_ID) {
         // 9.1.6: the same sentence is false whenever the prompt says they are together: a chat
         // with roleplay off (the together line) and the location chat (everyone there is present).

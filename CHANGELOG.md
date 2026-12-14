@@ -41,6 +41,11 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: when a roleplay reply moves the scene somewhere else, the prompt no longer also gives Mapr's old place.
 - Fixed: replies no longer say a character does not know where you are while Mapr puts you together (chats with roleplay off, and replies as you in Location Chat).
 - Fixed: a reply written as you in a one-on-one chat now knows where you are when you are apart.
+- Fixed: Location Chat no longer misses a change when many places arrive at once.
+- Fixed: when you play as another character, the main character can now join Location Chat. Deleted contacts and contacts set to offline no longer join.
+- Fixed: Location Chat now says when you move ("Player moved to Library"), also when the same people come with you. The people you left behind no longer get a "left" line.
+- Fixed: background messages no longer go to Location Chat, its messages no longer count on the Messenger badge while it is hidden, and it no longer shows in one-on-one chats as a group text.
+- Fixed: replies in Location Chat are spoken out loud, without the texting style.
 - Fixed: A Scrollr post could show the app's own instructions instead of a post. Such replies are now thrown away and tried again.
 - Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
 - Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).

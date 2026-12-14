@@ -226,7 +226,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         // 9.1.6: in an in-person scene (scene card "together") they speak, so the texting
         // style rule (lowercase, shorthand) is left out and the blurb rule says "out loud".
-        let _inPersonTx = false;
+        // 9.1.6: the location chat is always in person.
+        let _inPersonTx = contactId === LOCATION_CHAT_ID;
         try {
             if (!contact.isGroup && roleplayOn(contact)) {
                 _inPersonTx = (await getSceneCard(getThreadId(currentPersonaId, contactId, false))).together === true;
