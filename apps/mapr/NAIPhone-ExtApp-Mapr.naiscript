@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797183628528
-version: 1.0.33
+updatedAt: 1797221220751
+version: 1.0.34
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.33";
+const APP_VERSION = "1.0.34";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -3177,6 +3177,119 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
     };
 }
 
+// 1.0.34: a new story starts with a starter map (3 districts, 3 places).
+// When the first Map Data load names none of them, the starter map goes away,
+// so only the lorebook places show. These helpers decide and do that.
+
+// True when the Map Data names a starter district or place: as its own id or
+// name, or in a reference (district, home, work, school, schedule slot, detour,
+// sub-zone, uniform). A match is by id, slug or name, the same as the sync.
+// So a schedule slot "home" counts, because the sync puts it at the starter Home.
+function mapDataNamesStarterMap(collection) {
+    const starter = createStarterState();
+    const names = new Set();
+    [starter.districts, starter.locations].forEach(function (table) {
+        Object.keys(table).forEach(function (id) {
+            names.add(id);
+            names.add(String(table[id].name || "").trim().toLowerCase());
+        });
+    });
+    const isStarter = function (v) {
+        const q = typeof v === "string" ? v.trim() : "";
+        if (!q) return false;
+        return names.has(q) || names.has(q.toLowerCase()) || names.has(slugify(q, "x"));
+    };
+    // Only keys that end in "Ref" hold a place or district reference. Below the
+    // top level, an "id" or "name" belongs to a sub-zone or a character. A
+    // lorebook entry, character or sub-zone reference is not a place reference.
+    const notPlaceRef = { lorebookEntryRef: true, charRef: true, subZoneRef: true };
+    const refsNameStarter = function (node, depth) {
+        if (!node || typeof node !== "object" || depth > 8) return false;
+        const keys = Object.keys(node);
+        for (let i = 0; i < keys.length; i++) {
+            const v = node[keys[i]];
+            if (typeof v === "string") {
+                if (/Ref$/.test(keys[i]) && !notPlaceRef[keys[i]] && isStarter(v)) return true;
+            } else if (v && typeof v === "object" && refsNameStarter(v, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const own = collection.districts.concat(collection.locations);
+    for (let i = 0; i < own.length; i++) {
+        if (own[i] && (isStarter(own[i].id) || isStarter(own[i].name))) return true;
+    }
+    const all = own.concat(collection.characters);
+    for (let i = 0; i < all.length; i++) {
+        if (refsNameStarter(all[i], 0)) return true;
+    }
+    return false;
+}
+
+// Remove the starter districts and places, and every link to them: the
+// player's place, presence, and schedule homes, work, school and slots.
+async function clearStarterMap(state) {
+    const starter = createStarterState();
+    const gone = new Set();
+    Object.keys(starter.locations).forEach(function (id) {
+        if (state.locations[id]) { delete state.locations[id]; gone.add(id); }
+    });
+    Object.keys(starter.districts).forEach(function (id) { delete state.districts[id]; });
+    state.starterCleared = true;
+    if (gone.has(state.protagonistLocationId)) {
+        state.protagonistLocationId = "";
+        state.protagonistSubZoneId = null;
+    }
+    if (state.protagonistUniformLocationId && gone.has(state.protagonistUniformLocationId)) {
+        state.protagonistUniformLocationId = null;
+        state.protagonistUniformRole = null;
+        await clearProtagonistUniformHook("clear");
+    }
+    // A presence record at a removed place is deleted. ensurePresenceForContacts
+    // then places the character again, after the lorebook places exist.
+    const cids = Object.keys(state.presence || {});
+    for (let i = 0; i < cids.length; i++) {
+        const pr = state.presence[cids[i]];
+        if (!pr) continue;
+        if (pr.activeUniformLocationId && gone.has(pr.activeUniformLocationId)) {
+            await clearUniformForCharacter(state, cids[i], null, "", "clear");
+        }
+        if (gone.has(pr.locationId) || gone.has(pr.travelTargetLocationId) || gone.has(pr.travelFinalLocationId)) {
+            delete state.presence[cids[i]];
+        }
+    }
+    const sids = Object.keys(state.schedules || {});
+    for (let i = 0; i < sids.length; i++) {
+        const sch = state.schedules[sids[i]];
+        if (!sch) continue;
+        if (gone.has(sch.homeLocationId)) { sch.homeLocationId = null; sch.homeLocked = false; }
+        if (gone.has(sch.workLocationId)) { sch.workLocationId = null; sch.workLocked = false; }
+        if (gone.has(sch.schoolLocationId)) { sch.schoolLocationId = null; sch.schoolLocked = false; }
+        ["weekday", "weekend"].forEach(function (dayKey) {
+            const dayMap = sch[dayKey];
+            if (!dayMap) return;
+            Object.keys(dayMap).forEach(function (bid) {
+                const slot = dayMap[bid];
+                if (!slot) return;
+                if (gone.has(slot.locationId)) { delete dayMap[bid]; return; }
+                if (Array.isArray(slot.detourOptions)) {
+                    slot.detourOptions = slot.detourOptions.filter(function (d) { return d && !gone.has(d.locationId); });
+                    if (slot.detourOptions.length === 0) delete slot.detourOptions;
+                }
+            });
+        });
+        // The normalizers drop timed and override slots at a removed place.
+        sch.weekdayTimed = normalizeTimedSlots(sch.weekdayTimed, state.locations);
+        sch.weekendTimed = normalizeTimedSlots(sch.weekendTimed, state.locations);
+        sch.overrides = normalizeOverrides(sch.overrides, state.locations);
+    }
+    if (gone.has(_selectedPinId)) _selectedPinId = "";
+    if (gone.has(_inspectedLocationId)) _inspectedLocationId = "";
+    if (_selectedDistrictId && !state.districts[_selectedDistrictId]) _selectedDistrictId = "";
+    _placesDistrictFilter = "all";
+}
+
 async function syncMaprDataFromLorebook(state, opts) {
     const o = opts || {};
     if (state && state.settings && state.settings.ignoreLoreMapData === true && o.allowWhenIgnored !== true) {
@@ -3211,6 +3324,19 @@ async function syncMaprDataFromLorebook(state, opts) {
 
     if (o.onlyIfChanged && state.lastMapDataHash === collection.hash) {
         return { found: true, changed: false, skippedUnchanged: true, collection: collection };
+    }
+
+    // 1.0.34: on the first Map Data load, the starter map goes away when the
+    // Map Data has its own places or districts and names none of the starter ones.
+    let starterMapCleared = false;
+    if (
+        state.lastMapDataHash === "" &&
+        state.starterCleared !== true &&
+        (collection.districts.length > 0 || collection.locations.length > 0) &&
+        !mapDataNamesStarterMap(collection)
+    ) {
+        await clearStarterMap(state);
+        starterMapCleared = true;
     }
 
     if (collection.worldName) {
@@ -3256,6 +3382,13 @@ async function syncMaprDataFromLorebook(state, opts) {
     }
 
     state.lastMapDataHash = collection.hash;
+    if (starterMapCleared && !state.locations[state.protagonistLocationId]) {
+        // 1.0.34: the player was at the starter Home. Use a lorebook home, else the first place.
+        const lids = Object.keys(state.locations);
+        const homeId = lids.find(function (id) { return state.locations[id].category === "home"; });
+        state.protagonistLocationId = homeId || lids[0] || "";
+        state.protagonistSubZoneId = null;
+    }
     ensurePresenceForContacts(state);
     repairSubZoneRefs(state);
 

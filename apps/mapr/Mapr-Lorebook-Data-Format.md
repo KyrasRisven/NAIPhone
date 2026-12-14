@@ -11,6 +11,7 @@ Store deterministic world geography, districts, classifications, uniforms, map c
 * **Wrap all structured data inside `<<<MAPR_DATA>>>` and `<<<END_MAPR_DATA>>>`.** As a safety net, Mapr strips this block before sending any Lorebook text to an LLM if an entry is accidentally left enabled.
 * **Single or Multi-Entry:** Keep an entire world in one disabled entry (e.g., `[Mapr] World Atlas`) or split districts, locations, and character schedules across multiple disabled entries. Mapr merges all blocks in order (districts → locations/sub-zones/uniforms/overrides → characters/schedules).
 * Lines starting with `#` or `//` inside the block are ignored as comments.
+* **Starter map (v1.0.34+):** A new Mapr map starts with sample districts (`town_center`, `residential_quarter`, `parkside`) and sample places (`protagonist_home`, `corner_cafe`, `central_park`). On the first Map Data load, Mapr removes all six when your blocks define their own districts or places and name none of the samples. A sample counts as named when a block uses its ID or name, as its own ID or name or in a reference such as `district`, `home` or a schedule slot (a slot `home` names the sample `Home`). To keep the samples, name one of them.
 
 ---
 
