@@ -169,7 +169,13 @@ function applyCameraFocusToPayload(pr: any, focus: string, focusLorebookId: stri
 
     const ids = Array.isArray(pr.lorebookIds) ? pr.lorebookIds : [];
     let k = focusLorebookId ? ids.indexOf(focusLorebookId) : -1;
-    if (k < 0) k = 0;
+    if (k < 0) {
+        // 9.1.5: costume-only entries are not a face, so never fall back to one
+        // while a character reference is there.
+        const descs = Array.isArray(pr.descriptions) ? pr.descriptions : [];
+        k = imgs.findIndex((_: any, i: number) => descs[i]?.caption?.base_caption !== "costume");
+        if (k < 0) k = 0;
+    }
 
     const at = (a: any) => (Array.isArray(a) && a.length > k ? [a[k]] : a);
     return {

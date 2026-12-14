@@ -25,7 +25,9 @@ if (!ver || ver !== sv) fail("header version and SCRIPT_VERSION differ");
 
 // 3. Types (NovelAI's api globals are not declared here, so those errors are ignored).
 fs.writeFileSync(path.join(root, "dist/body.ts"), s.slice(s.indexOf("---*/") + 5));
-let tsc = ""; try { tsc = run("npx", ["tsc", "--noEmit", "--target", "es2020", "--lib", "es2020", "--skipLibCheck", "--strict", "false", "--noImplicitAny", "false", "dist/body.ts"], { quiet: true }); } catch (e) { tsc = String(e.stdout || ""); }
+// 9.1.6: run tsc through node. On Windows, "npx" cannot start without a shell, and the error
+// left tsc empty, so the check counted 0 type errors without a type check.
+let tsc = ""; try { tsc = run("node", [path.join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--target", "es2020", "--lib", "es2020", "--skipLibCheck", "--strict", "false", "--noImplicitAny", "false", "dist/body.ts"], { quiet: true }); } catch (e) { tsc = String(e.stdout || ""); if (!tsc) fail("tsc did not run: " + e.message); }
 const errs = tsc.split("\n").filter(l => /error TS/.test(l) && !/TS2550|WindowOptions/.test(l) && !/TS2304.*'(api|UIPart|IconId|Message|GenerationParams|OnBeforeContextBuild)'/.test(l));
 console.log(`type errors: ${errs.length}`); errs.slice(0, 20).forEach(l => console.log("  " + l)); if (errs.length) fail("type errors");
 
