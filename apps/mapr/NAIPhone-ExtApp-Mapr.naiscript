@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797183628528
-version: 1.0.32
+version: 1.0.33
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.32";
+const APP_VERSION = "1.0.33";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -190,6 +190,7 @@ const DEFAULT_PROMPTS = {
         "      \"proseSummary\": \"concise spatial phrase for story context\",",
         "      \"isIndoor\": true,",
         "      \"adultOnly\": false,",
+        "      \"servesAlcohol\": false,",
         "      \"x\": 45,",
         "      \"y\": 52,",
         "      \"venueRole\": \"general\" | \"home\" | \"school\" | \"workplace\",",
@@ -249,6 +250,7 @@ const DEFAULT_PROMPTS = {
         "    \"proseSummary\": \"concise spatial phrase for story context\",",
         "    \"isIndoor\": true,",
         "    \"adultOnly\": false,",
+        "    \"servesAlcohol\": false,",
         "    \"x\": 48,",
         "    \"y\": 50,",
         "    \"openHour\": 8,",
@@ -293,6 +295,7 @@ const DEFAULT_PROMPTS = {
         "  \"proseSummary\": \"short natural prose location summary\",",
         "  \"isIndoor\": true,",
         "  \"adultOnly\": false,",
+        "  \"servesAlcohol\": false,",
         "  \"x\": 50,",
         "  \"y\": 50,",
         "  \"openHour\": 8,",
@@ -476,7 +479,9 @@ const DEFAULT_SETTINGS = {
     // 1.0.20: hand uniforms to the closet app (Dressr) as saved outfits.
     uniformsToWardrobe: true,
     // 1.0.23: move characters (and the player) when the story or a chat says so.
-    narrativeMoves: true
+    narrativeMoves: true,
+    // 1.0.33: places that serve alcohol need this age (1-99).
+    drinkingAge: 21
 };
 
 let _hostScriptId = "";
@@ -506,13 +511,14 @@ async function refreshAdultFlags() {
 }
 
 // 1.0.32: apply the non-adult rules to stored schedules too.
+// 1.0.33: also for an adult under the drinking age.
 async function applyNonAdultScheduleRules(state) {
     if (!_adultById || !state || !state.schedules) return;
     let changed = false;
     const ids = Object.keys(state.schedules);
     for (let i = 0; i < ids.length; i++) {
         const sch = state.schedules[ids[i]];
-        if (!sch || isCharAdult(ids[i])) continue;
+        if (!sch || (isCharAdult(ids[i]) && isOfDrinkingAge(ids[i]))) continue;
         const before = JSON.stringify(sch);
         enforceAgeAndHomeScheduleRules(state, ids[i], sch, "");
         if (JSON.stringify(sch) !== before) changed = true;
@@ -520,18 +526,55 @@ async function applyNonAdultScheduleRules(state) {
     if (changed) await saveState(state);
 }
 
-// 1.0.32: the only age check in Mapr.
+// 1.0.32: the only adult check in Mapr.
 function isCharAdult(cid) {
     return !!_adultById && _adultById[cid] === true;
 }
 
-// 1.0.32: nightlife needs an adult. Adult-only and private places also need adult content on.
-function adultPlaceAllowedFor(cid, loc) {
-    if (!loc) return true;
+// 1.0.33: the local drinking age, from Options (21 by default).
+function drinkingAgeSetting() {
+    const s = _stateCache && _stateCache.settings;
+    return Math.round(clampNum(s ? s.drinkingAge : 21, 1, 99, 21));
+}
+
+// 1.0.33: a place has its own "serves alcohol" flag. A place saved before
+// 1.0.33 has no flag, and then only nightlife serves alcohol.
+function locServesAlcohol(loc) {
+    if (!loc) return false;
+    if (typeof loc.servesAlcohol === "boolean") return loc.servesAlcohol;
+    return loc.category === "nightlife";
+}
+
+// 1.0.33: the age from the host's contact list (character sheet or lorebook entry).
+function contactKnownAge(cid) {
+    const c = _contactsCache.find(function (x) { return x && x.lorebookId === cid; });
+    const n = c ? Number(c.age) : NaN;
+    return isFinite(n) && n > 0 ? n : null;
+}
+
+// 1.0.33: a known age at or above the drinking age. With a drinking age of
+// 18 or more, the host's adult check must also pass, so a character with any
+// source under 18 never counts.
+function isOfDrinkingAge(cid) {
+    const limit = drinkingAgeSetting();
+    const age = contactKnownAge(cid);
+    if (age === null || age < limit) return false;
+    return limit < 18 || isCharAdult(cid);
+}
+
+// 1.0.33: "" when the character may go to the place. Otherwise the reason:
+// "adult" (an 18+ or private place, which also needs adult content on) or
+// "alcohol" (the place serves alcohol, and the character is under the drinking age).
+function placeAgeBlock(cid, loc) {
+    if (!loc) return "";
     const adultOnly = loc.adultOnly === true || loc.category === "private";
-    if (!adultOnly && loc.category !== "nightlife") return true;
-    if (!isCharAdult(cid)) return false;
-    return !adultOnly || adultVenuesAllowed();
+    if (adultOnly && !(isCharAdult(cid) && adultVenuesAllowed())) return "adult";
+    if (locServesAlcohol(loc) && !isOfDrinkingAge(cid)) return "alcohol";
+    return "";
+}
+
+function adultPlaceAllowedFor(cid, loc) {
+    return placeAgeBlock(cid, loc) === "";
 }
 let _isOpen = false;
 let _isBusy = false;
@@ -587,6 +630,7 @@ let _modalLocationCategory = "dining";
 let _modalLocationDistrictId = "";
 let _modalLocationIndoor = true;
 let _modalLocationAdult = false;
+let _modalLocationAlcohol = false;
 let _modalLocationHiddenOnMap = false;
 let _modalLocationVenueRole = "general";
 let _modalLocationIsClothesSource = false;
@@ -1878,6 +1922,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         isSchool: null,
                         isIndoor: null,
                         adultOnly: null,
+                        servesAlcohol: null,
                         isClothesSource: null,
                         size: "",
                         hiddenOnMap: null,
@@ -2102,6 +2147,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "indoor" || key === "is_indoor") d.isIndoor = parseMapDataBool(val, true);
                 else if (key === "outdoor" || key === "is_outdoor") d.isIndoor = !parseMapDataBool(val, false);
                 else if (key === "adult" || key === "adult_only") d.adultOnly = parseMapDataBool(val, false);
+                else if (key === "alcohol" || key === "serves_alcohol") d.servesAlcohol = parseMapDataBool(val, true);
                 else if (key === "clothes_source" || key === "is_clothes_source") d.isClothesSource = parseMapDataBool(val, false);
                 else if (key === "size" || key === "location_size") d.size = normalizeLocationSize(val);
                 else if (key === "hidden_on_map" || key === "hidden") d.hiddenOnMap = parseMapDataBool(val, false);
@@ -2814,6 +2860,7 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
         proseSummary: uOv.proseSummary || String(parsedLoc.proseSummary || "").trim() || (existing ? existing.proseSummary : name),
         isIndoor: isIndoor,
         adultOnly: isAdult,
+        servesAlcohol: parsedLoc.servesAlcohol !== null && parsedLoc.servesAlcohol !== undefined ? parsedLoc.servesAlcohol : (existing ? existing.servesAlcohol : undefined),
         x: parsedLoc.x !== null ? parsedLoc.x : (existing ? existing.x : defX),
         y: parsedLoc.y !== null ? parsedLoc.y : (existing ? existing.y : defY),
         openHour: parsedLoc.openHour !== null ? parsedLoc.openHour : (existing ? existing.openHour : 0),
@@ -3286,6 +3333,7 @@ function serializeStateToMaprData(state) {
         lines.push("role: " + inferVenueRole(loc));
         lines.push("indoor: " + (loc.isIndoor !== false ? "true" : "false"));
         if (loc.adultOnly) lines.push("adult: true");
+        if (typeof loc.servesAlcohol === "boolean") lines.push("alcohol: " + (loc.servesAlcohol ? "true" : "false"));
         if (loc.isClothesSource) lines.push("clothes_source: true");
         if (loc.size && normalizeLocationSize(loc.size) !== "medium") lines.push("size: " + normalizeLocationSize(loc.size));
         if (isOffMapLocation(loc)) {
@@ -3790,6 +3838,7 @@ function normalizeState(raw) {
                 proseSummary: String(loc.proseSummary || loc.name || id).trim(),
                 isIndoor: loc.isIndoor !== false,
                 adultOnly: loc.adultOnly === true || cat === "private",
+                servesAlcohol: typeof loc.servesAlcohol === "boolean" ? loc.servesAlcohol : undefined,
                 x: clampNum(loc.x, 4, 96, 50),
                 y: clampNum(loc.y, 6, 94, 50),
                 openHour: clampNum(loc.openHour, 0, 23, 0),
@@ -7270,6 +7319,7 @@ async function extractWorldFromLorebook() {
                         proseSummary: String(l.proseSummary || l.name).trim(),
                         isIndoor: l.isIndoor !== false,
                         adultOnly: isAdult,
+                        servesAlcohol: typeof l.servesAlcohol === "boolean" ? l.servesAlcohol : undefined,
                         x: clampNum(l.x, 8, 92, 16 + ((i * 23) % 72)),
                         y: clampNum(l.y, 10, 90, 16 + ((i * 19) % 68)),
                         openHour: clampNum(l.openHour, 0, 23, 0),
@@ -7550,6 +7600,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
             proseSummary: String(locData.proseSummary || locData.name).trim(),
             isIndoor: locData.isIndoor !== false,
             adultOnly: isAdult,
+            servesAlcohol: typeof locData.servesAlcohol === "boolean" ? locData.servesAlcohol : (existing ? existing.servesAlcohol : undefined),
             x: existing && existing.isCustom ? existing.x : clampNum(locData.x, 8, 92, defX),
             y: existing && existing.isCustom ? existing.y : clampNum(locData.y, 10, 90, defY),
             openHour: clampNum(locData.openHour, 0, 23, 0),
@@ -7749,6 +7800,7 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             proseSummary: String(parsed.proseSummary || parsed.name).trim(),
             isIndoor: parsed.isIndoor !== false,
             adultOnly: parsed.adultOnly === true || cat.id === "private",
+            servesAlcohol: typeof parsed.servesAlcohol === "boolean" ? parsed.servesAlcohol : undefined,
             x: clampNum(parsed.x, 8, 92, defaultX),
             y: clampNum(parsed.y, 10, 90, defaultY),
             openHour: clampNum(parsed.openHour, 0, 23, 8),
@@ -8463,16 +8515,16 @@ function enforceAgeAndHomeScheduleRules(state, charId, sch, loreText) {
                 }
             }
         }
-        // 1.0.32: a non-adult gets no nightlife, private or adult-only place.
-        if (!adult) {
-            for (let b = 0; b < TIME_BLOCKS.length; b++) {
-                const bid = TIME_BLOCKS[b].id;
-                const slot = map[bid];
-                const sLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
-                if (sLoc && (sLoc.category === "nightlife" || sLoc.category === "private" || sLoc.adultOnly)) {
-                    if (homeLoc) map[bid] = homeSlot("Spending time at home", 0.9);
-                    else delete map[bid];
-                }
+        // 1.0.33: no place the character is too young for (18+, private, or
+        // serving alcohol under the drinking age). Before, a non-adult lost
+        // every nightlife place and an adult kept them all.
+        for (let b = 0; b < TIME_BLOCKS.length; b++) {
+            const bid = TIME_BLOCKS[b].id;
+            const slot = map[bid];
+            const sLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
+            if (sLoc && !adultPlaceAllowedFor(charId, sLoc)) {
+                if (homeLoc) map[bid] = homeSlot("Spending time at home", 0.9);
+                else delete map[bid];
             }
         }
         sch[dk] = map;
@@ -8572,7 +8624,10 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
 
     const existingSch = ensureScheduleRecord(state, charId);
 
-    const locList = Object.keys(state.locations).map(function (id) {
+    // 1.0.33: list only places the character is old enough for.
+    const locList = Object.keys(state.locations).filter(function (id) {
+        return adultPlaceAllowedFor(charId, state.locations[id]);
+    }).map(function (id) {
         const l = state.locations[id];
         return {
             id: l.id,
@@ -9040,8 +9095,11 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
     {
         const kept = charIds.filter(function (id) { return adultPlaceAllowedFor(id, dest); });
         if (kept.length < charIds.length) {
-            const left = charIds.filter(function (id) { return kept.indexOf(id) === -1; }).map(getContactDisplayName);
-            toast("Not invited to an 18+ place: " + left.join(", ") + ".", "warning");
+            const left = charIds.filter(function (id) { return kept.indexOf(id) === -1; });
+            const tooYoung = left.filter(function (id) { return placeAgeBlock(id, dest) === "adult"; }).map(getContactDisplayName);
+            const noDrink = left.filter(function (id) { return placeAgeBlock(id, dest) === "alcohol"; }).map(getContactDisplayName);
+            if (tooYoung.length) toast("Not invited to an 18+ place: " + tooYoung.join(", ") + ".", "warning");
+            if (noDrink.length) toast("Not invited to a place that serves alcohol (under the drinking age of " + drinkingAgeSetting() + ", or age unknown): " + noDrink.join(", ") + ".", "warning");
         }
         if (!kept.length) return;
         charIds = kept;
@@ -12126,6 +12184,22 @@ function buildOptsScreen(state) {
             chk("Send uniforms to the wardrobe app (Dressr makes and swaps the outfit)", "uniformsToWardrobe", s.uniformsToWardrobe !== false),
             uiText("Private / adult venues: " + (adultVenuesAllowed() ? "On" : "Off") + " (follows Adult Content in NAIPhone Settings)", {
                 fontSize: "0.72em", color: adultVenuesAllowed() ? "#86efac" : "#94a3b8", margin: "4px 0 0", lineHeight: "1.3"
+            }),
+            // 1.0.33: the local drinking age, for places that serve alcohol.
+            uiRow([
+                uiText("Local Drinking Age (1-99)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
+                {
+                    kind: "numberInput",
+                    fieldKey: "opt_drinking_age",
+                    initialValue: drinkingAgeSetting(),
+                    style: { width: "72px", margin: "0" }
+                },
+                uiButton("Save", "opts:save_drinking_age", {
+                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
+                })
+            ], { alignItems: "center", gap: "6px", width: "100%", margin: "6px 0 0" }),
+            uiText("Places marked as serving alcohol only let in characters with a known age at or above this age. Change it for another country or a fantasy setting.", {
+                fontSize: "0.66em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
             })
         ]),
 
@@ -12239,6 +12313,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         _modalLocationDistrictId = editing ? (editing.districtId || "") : (Object.keys(state.districts)[0] || "");
         _modalLocationIndoor = editing ? editing.isIndoor !== false : true;
         _modalLocationAdult = editing ? editing.adultOnly === true : false;
+        _modalLocationAlcohol = editing ? locServesAlcohol(editing) : false;
         _modalLocationHiddenOnMap = editing ? editing.hiddenOnMap === true : false;
         _modalLocationVenueRole = editing ? inferVenueRole(editing) : "general";
         _modalLocationIsClothesSource = editing ? editing.isClothesSource === true : false;
@@ -12375,7 +12450,11 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
             })] : []),
             ...(adultVenuesAllowed() ? [uiButton(_modalLocationAdult ? "🔒 18+" : "🌐 Public", "modal:loc_toggle_adult", {
                 style: { padding: "5px 8px", margin: "0", fontSize: "0.72em", background: _modalLocationAdult ? "rgba(244,63,94,0.22)" : "rgba(255,255,255,0.06)", border: _modalLocationAdult ? "1px solid #f43f5e" : "1px solid rgba(255,255,255,0.16)", color: "#f8fafc" }
-            })] : [])
+            })] : []),
+            // 1.0.33: places that serve alcohol need the drinking age (Options).
+            uiButton(_modalLocationAlcohol ? "🍸 Alcohol " + drinkingAgeSetting() + "+" : "🥤 No alcohol", "modal:loc_toggle_alcohol", {
+                style: { padding: "5px 8px", margin: "0", fontSize: "0.72em", background: _modalLocationAlcohol ? "rgba(168,85,247,0.22)" : "rgba(255,255,255,0.06)", border: _modalLocationAlcohol ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)", color: "#f8fafc" }
+            })
         ], { gap: "5px", width: "100%", margin: "0 0 6px" }),
         uiRow([
             uiCol([
@@ -14934,6 +15013,16 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "opts:save_drinking_age") {
+        state.settings.drinkingAge = Math.round(clampNum(drafts.opt_drinking_age, 1, 99, 21));
+        await saveState(state);
+        // Schedules that now break the rule move those slots home.
+        await applyNonAdultScheduleRules(state);
+        toast("Local drinking age saved (" + state.settings.drinkingAge + ").", "success");
+        await renderApp();
+        return;
+    }
+
     if (actionId === "opts:save_sick_chance") {
         state.settings.sickDayChancePercent = Math.round(clampNum(drafts.opt_sick_chance, 0, 25, 3));
         await saveState(state);
@@ -15038,6 +15127,7 @@ async function handleUiEvent(data) {
         const prevCat = _modalLocationCategory;
         _modalLocationCategory = String(payload.category || _modalLocationCategory);
         if (_modalLocationCategory === "private") _modalLocationAdult = true;
+        if (_modalLocationCategory === "nightlife" && prevCat !== "nightlife") _modalLocationAlcohol = true;
         if (_modalLocationCategory === "off_map") {
             _modalLocationHiddenOnMap = true;
             if (prevCat !== "off_map") _modalLocationDistrictId = "";
@@ -15061,6 +15151,12 @@ async function handleUiEvent(data) {
 
     if (actionId === "modal:loc_toggle_indoor") {
         _modalLocationIndoor = !_modalLocationIndoor;
+        await openAddEditLocationModal(_modalEditingLocationId, true);
+        return;
+    }
+
+    if (actionId === "modal:loc_toggle_alcohol") {
+        _modalLocationAlcohol = !_modalLocationAlcohol;
         await openAddEditLocationModal(_modalEditingLocationId, true);
         return;
     }
@@ -15430,6 +15526,7 @@ async function handleUiEvent(data) {
             proseSummary: String(drafts.loc_prose || "").trim() || (existing ? existing.proseSummary : "") || name,
             isIndoor: _modalLocationIndoor,
             adultOnly: _modalLocationAdult || saveCat === "private",
+            servesAlcohol: _modalLocationAlcohol === true,
             x: clampNum(drafts.loc_x, 4, 96, 50),
             y: clampNum(drafts.loc_y, 6, 94, 50),
             openHour: clampNum(drafts.loc_open_hr, 0, 23, 8),

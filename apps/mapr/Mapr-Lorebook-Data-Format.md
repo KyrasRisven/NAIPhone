@@ -50,6 +50,7 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
   * `role` — `general` | `home` | `school` | `workplace` (`school` marks the venue as a school for student schedules).
   * `indoor` — `true` / `false` (default `true`).
   * `adult` — `true` / `false` (automatically `true` for `category: private`; respects Adult Mode + Private Venues gating).
+  * `alcohol` — `true` / `false` *(alias: `serves_alcohol`)*. A place that serves alcohol lets in only characters with a known age at or above the **Local Drinking Age** in **⚙️ Opts** (default `21`). Without this key, only `nightlife` serves alcohol (since Mapr 1.0.33).
   * `clothes_source` — `true` / `false` (`true` = characters travel straight here and change on arrival; `false` = characters stop at home to change into uniform beforehand). A sub-zone with `clothes_source: true` also makes the place a clothes source (v1.0.31+).
   * `size` — `small` | `medium` | `large` | `huge` (default `medium`, v1.0.31+). This sets the walk time for each sub-zone move: 1, 2, 4 or 8 minutes.
   * `hours` — `open-close` in 24h format (e.g., `7-21`, `0-24`, `24h`, or `8am-5pm`; also accepts `open` / `close`).
@@ -100,7 +101,7 @@ Each sub-zone move takes the place's `size` minutes. Moves you make yourself (th
 * `lorebook_entry` — Exact character Lorebook entry UUID or title *(aliases: `lorebook_id`, `character_id`, `contact_id`, `char_id`, `id`)*.
 * **Age (v1.0.32+):** Mapr reads no age. NAIPhone's `isAdult` answer (from the character sheet or lorebook entry) decides. The old keys `age`, `age_group`, `life_stage`, `stage`, `age_locked` and `has_job` (`part_time_job`, `has_work`) are skipped.
   * An **adult** follows the school and work rules below.
-  * A **non-adult** (under 18, or no known age) goes to `school` and `work` only when they are assigned and locked. Without them, the character stays home on weekday mornings, middays and afternoons. A non-adult is home from `21:00` to `07:59` and never goes to nightlife, private or adult-only places.
+  * A **non-adult** (under 18, or no known age) goes to `school` and `work` only when they are assigned and locked. Without them, the character stays home on weekday mornings, middays and afternoons. A non-adult is home from `21:00` to `07:59` and never goes to private or adult-only places. A character under the Local Drinking Age, or with no known age, never goes to a place that serves alcohol.
 * `home` / `work` / `school` — Location ID or exact location name *(use `none` or `auto` to clear)*.
 * `home_locked` / `work_locked` / `school_locked` — `true` / `false` (default `true` when assigned).
 * **Dual School & Work Flags (v1.0.12+)**
@@ -211,7 +212,7 @@ Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write
 | `avoids=...` | These places get one-third of the weight. |
 | `never=...` | Mapr never picks these places or categories for a detour or free time (`never=bars` works). A `never` place in the schedule itself is skipped, unless it is home, work or school. |
 | `likes_category=...`, `avoids_category=...` | The same as `likes` and `avoids`, for a whole category. |
-| `goes_to=...` | Adds a category to the detour choices. Detours use dining, shopping, recreation and outdoors by default. The age rules still keep non-adults out of nightlife and private places. |
+| `goes_to=...` | Adds a category to the detour choices. Detours use dining, shopping, recreation and outdoors by default. The age rules still keep non-adults out of private places, and characters under the drinking age out of places that serve alcohol. |
 
 Categories: `home`, `work_school`, `dining`, `shopping`, `outdoors`, `recreation`, `nightlife`, `transit`, `off_map`, `private`. Short names also work, such as `bars`, `cafes`, `parks`, `shops` and `gym`.
 
