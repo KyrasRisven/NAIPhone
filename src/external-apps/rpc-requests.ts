@@ -463,7 +463,8 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const req = await upsertImgRequest(msgId, prompt, aspect, forceNewSeed, false, senderContact, {
                 sourceApp,
                 ...(fallbackCharName ? { fallbackCharName } : {}),
-                ...(preciseReferenceContactIds ? { preciseReferenceContactIds } : {})
+                ...(preciseReferenceContactIds ? { preciseReferenceContactIds } : {}),
+                ...(params.skipLocation === true ? { skipLocation: true } : {})
             });
             const metaExtras = await imageRequestMetaExtras(req);
             await reply(true, { msgId, request: req, metaExtras });

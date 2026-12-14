@@ -10,6 +10,7 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `tools/check.mjs` finds the repo root with `fileURLToPath`, so it runs on Windows. `.gitattributes` keeps LF endings in `src/`.
 
 ### Host API 1.4
+- `upsertImageRequest` takes `skipLocation: true`: the request gets no location from the location provider (Hook D). Without it, a prompt with no known character got the global location. Streamr's VTuber avatars use it.
 - New RPC `appendThreadMessages` `{ contactId, messages: [{ from: "persona" | "contact", text }] }`: adds up to 6 lines to a private thread through `insertMessageAs`, with no AI reply. Mapr 1.0.30 uses it for invites.
 - `getContacts` entries carry `age` from `getContactKnownAge` (character sheet, else lorebook entry).
 - New RPC `isAdult` `{ contactId }` → `{ contactId, isAdult }`, or `{ contactIds }` → `{ results }`, from `isContactKnownAdult`. Ignores the adult content setting.
@@ -47,7 +48,25 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### Home screen
 - The home body scrolls (`overflowY: auto`, `justifyContent: "safe center"`, 40 px top padding) instead of clipping.
 
+### Bridge 8.4.21
+- Card meta `keepAlpha: true`: `previewFromPng` keeps the PNG as the preview (cache and display) instead of `pngToJpeg`, in the generate and download paths. The preview code still builds `data:image/jpeg` URLs; browsers read the real format from the bytes.
+- Card meta `referenceImageIds` (up to 4): `buildGeneratedImageReferenceParams` loads those images from the preview cache (`sessionLoad`, PNG first) as director references with caption `character`, in place of the contact references. It runs after the `noReferences` check. A missing image is skipped, with a toast when none is found.
+- Pref `keepPngImages` (Settings › Pictures, "Keep photos as PNG"). The script sends it in the hidden part `nai-bridge-keep-png` (`png:on` / `png:off`, from `bridgeKeepPngPart`, on every phone window and the Messenger window). The bridge polls it every 2 s and remembers it in `localStorage` (`naiphone_keep_png_v1`). With it on, `previewFromPng` keeps the PNG on every generate path (photos, download, Bloomr, Bloomr browse, gallery). The reference upload (`refAsJpeg`) and avatar compression stay JPEG.
+- Preview data URLs, the hover title and the lightbox label take their type from the bytes (`previewSrc`, `previewExt`: a PNG starts with `iVBORw0KGgo`). Before, every preview was labeled `image/jpeg` and `.jpg`, so a PNG preview saved as a .jpg file.
+- `idbEvictOldest` never evicts IDs that start with `pin-` (`PINNED_IMAGE_ID_PREFIX`). Apps delete them with `deleteFromBridge: true`.
+- Documented in `docs/external-apps.md` (Notes).
+
 ### Apps
+- Streamr 1.12.0: character edit screen (VTuber tags written to the character's own entry through `api.v1.lorebook.updateEntry`, with the `lorebookEdit` permission), VTuber model images in storage key `streamr_vtuber_models_v1` (IDs `pin-streamr-vt-…`, `keepAlpha`, the base avatar as `referenceImageIds`), and the model overlay on full VTuber streams (`MODEL_EMOTION` beat line, the streamer left out of the frame prompt and sent with no `senderContactId`).
+- Streamr 1.12.1: model images send `skipLocation: true`.
+- Streamr 1.12.2: on an overlay stream, `buildVtuberScreenPrompt` writes the frame prompt (no characters, no place): a still background that changes only at the start, on a forced new image, or when the frame is not the still background yet. A Gaming stream gets a game screenshot from the beat's `GAME_SCREEN` line, filtered by `VT_SCREEN_DROP_RE`. The AI writes `IMAGE: NONE`. The frame sends `skipLocation: true` and no references.
+- Streamr 1.12.3: an overlay frame sends no `fallbackCharName`. With that name and no `⟬⟭` block, `normalizeRawImagePrompt` added a character block for the streamer, and the host then added the streamer's lore look.
+- Streamr 1.12.4: the model overlay has no border (`border`, `outline`, `boxShadow` off on the overlay box and the card), hides the card buttons, and is larger: 52% / 42% / 31% of the stage width for V / S / H (was 46% / 36% / 26%).
+- Streamr 1.12.5: `VtuberModel.kayfabe` ("Keep Kayfabe" on the edit screen). The beat sets `_beatKayfabe` for the streamer and the guests. `buildVtuberRules` then drops the lines about the real person (voice gives away, face reveal, hand cam), treats a hybrid as avatar-only, and adds `buildKayfabeRule`. For the streamer, the beat instruction's `CHAR_NAME` becomes the avatar name, and an event line repeats the rule.
+- Streamr 1.12.6: a VTuber stream (`vtuberName` set) uses avatar texts for the first `streamerAction` (also the background "just went live" line, under the avatar name) and for the stage status texts (loading, offline, rendering).
+- Streamr 1.12.7: `vtuberHidesRealOutfit` (full VTuber, or hybrid with Keep Kayfabe) turns off the real-outfit steps: `applyStreamOutfitToBracketedPrompt`, the undress sync, and `applyStreamOutfitOverrideToFrameMeta` (which, with no `charCaptions`, used to add OUTFIT to the overlay frame's base prompt). `stripClothingFromPrompt` cleans the overlay frame prompt. The beat tells the AI to keep real clothes out of IMAGE.
+- Streamr 1.12.8: the start chat line of a VTuber stream names the avatar ("🎭 <avatar> started a VTuber stream in <category>") and no real place, also for a background stream and VIP or private streams. The model card's data boxes (`nai-dl-cfg-`, `nai-auto-view-cfg-`, `nai-flexy-`) are absolute, borderless and transparent, so they no longer draw a dark bar at the top of the avatar.
+- Streamr 1.12.9: the loading line ("… & live chat are reacting"), the hex chat message, the tip window title and the "already ended" note use `vtuberName` when it is set.
 - Mapr 1.0.30: invite results go to the thread via `appendThreadMessages`; schedule extraction prefers the host `age`; the invite banner clears when every accepted traveler stops traveling; non-map screens use `justifyContent: flex-start`.
 - Dressr 1.1.6: contact filter excludes `__PROTAGONIST__` / `__SYSTEM__`; base outfit gets a second "invent an outfit" generation when extraction returns nothing; closet buttons use `CLOSET_BTN_CELL`; status banner colors follow a warning prefix.
 - Dressr 1.1.7: `generateOutfitForCharacter` asks for underwear in every adult-mode outfit, and lets the model list deliberately skipped slots in a top-level `noUnderwear` array (sleep camisole, built-in support, one-piece, daring looks). The required set skips those slots, a bra for an unknown gender follows `intimateTopAppliesWhenUnknown`, and plain pieces fill any slot that the fill call leaves empty.

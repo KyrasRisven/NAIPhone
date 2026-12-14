@@ -154,7 +154,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `isGenerationBusy` | | `busy` |
 | `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget, helpers, and logging |
 | `resolveImageGenMeta` | `targets` | photo metadata for the bridge |
-| `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
+| `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `skipLocation` (since 1.4: no location from the location provider), `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
 | `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |
 | `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
@@ -181,5 +181,9 @@ Lets external map/location apps override or patch where a character (or the glob
 ## Notes
 
 - Image part ids still need to match what the bridge looks for (`nai-`, `discard`, `cards-`, `card-image-`, `streamr`, `ext-` prefixes), or the bridge will not see them.
+- Image card meta (the JSON in the `nai-meta-<msgId>` part) can carry 2 more fields since bridge 8.4.21:
+  - `keepAlpha: true` keeps the preview as a PNG, so a transparent background stays transparent. Without it, the preview is a JPEG.
+  - `referenceImageIds: [msgId, …]` uses earlier generated images (up to 4) from the bridge's cache as character references in place of the contact references. Send `noReferences: false` with it. An image that is not in the cache on this device is skipped.
+- The bridge never evicts a cached image whose `msgId` starts with `pin-`. Use the prefix only for images that the app shows again and again, and delete them with `deleteImageRequests` and `deleteFromBridge: true` when the app no longer needs them.
 - An app keeps its own data in its own storage keys.
 - Keep apps under 2 MB too; each is its own script.

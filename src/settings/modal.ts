@@ -24,6 +24,7 @@ async function openSettingsModal(
     let tempNegative          = cur.imageNegativeTags;
     let tempAutoDownload      = cur.autoDownloadImage;
     let tempAutoView           = (cur as any).autoViewImage ?? false;
+    let tempKeepPng            = (cur as any).keepPngImages === true;
     let tempMultiline         = cur.useMultilineInput;
     let tempAllowEdit         = cur.enableEdit === true;
     allowContactMessageEdit = tempAllowEdit;
@@ -636,6 +637,17 @@ async function openSettingsModal(
                             callback: async () => {}
                         })
                     ]
+                    }),
+                    // 9.1.6: the bridge keeps new photos as PNG (bridge 8.4.21+).
+                    api.v1.ui.part.checkboxInput({
+                        label: "Keep photos as PNG",
+                        initialValue: tempKeepPng,
+                        style: { border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                        onChange: (val) => { tempKeepPng = val; }
+                    }),
+                    api.v1.ui.part.text({
+                        text: "The bridge normally saves photos as JPEG to save space. PNG keeps full quality and see-through backgrounds, but each photo takes about 10 times the space. Counts for new photos, from the next screen. Needs bridge 8.4.21.",
+                        style: { fontSize: "0.72em", opacity: "0.6", margin: "0 0 6px", lineHeight: "1.4" }
                     }),
                     api.v1.ui.part.row({
                     style: { alignItems: "center", gap: "6px", margin: "0", padding: "0", flexWrap: "nowrap" },
@@ -1370,6 +1382,7 @@ async function openSettingsModal(
                                     imageNegativeTags: tempNegative,
                                     autoDownloadImage: tempAutoDownload,
                                     autoViewImage:     tempAutoView,
+                                    keepPngImages:     tempKeepPng,
                                     useMultilineInput: tempMultiline,
                                     colorTheme:        theme,
                                     customBackground:  "",
@@ -3218,6 +3231,7 @@ async function openSettingsModal(
                             imageNegativeTags:  tempNegative,
                             autoDownloadImage:  tempAutoDownload,
                             autoViewImage:      tempAutoView,
+                            keepPngImages:      tempKeepPng,
                             useMultilineInput:  tempMultiline,
                             colorTheme:         tempTheme,
                             imageStylePresets:  tempStylePresets,

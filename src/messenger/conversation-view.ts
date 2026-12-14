@@ -3033,7 +3033,7 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     if (_pendingPurgePart) windowContent = [_pendingPurgePart, ...windowContent];
     // The adopt door lives on the messenger window, which is where images are
     // dropped in — it has to exist in the DOM before the bridge can write to it.
-    windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart()];
+    windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart(), await bridgeKeepPngPart()];
     _currentScreen = contactId ? contactId : "contacts";
     const _messengerWindowOpts = {
         id: "chat-sim-main-window",

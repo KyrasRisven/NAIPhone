@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.6
+- New: Streamr! Watch your characters stream live, with generated stream images, a live chat of viewers and your contacts, tips and Superchats that steer the stream, polls, tip goals, guests, and location streams from where the character is. A character can stream as a VTuber: give them a VTuber avatar with 7 emotions, and the avatar reacts on top of the stream while the real person stays hidden. Add it to the story as a second script (`apps/streamr/`, Streamr 1.12.9).
 - Change: Chats know when you are together. When Mapr puts you and a character in the same place, their replies no longer claim they are somewhere else.
 - Change: A Mapr invite and the character's answer now show in your chat with them, so later replies know about the meet-up (Mapr 1.0.30).
 - Change: The roleplay scene card follows Mapr. When Mapr moves a character (or you), the card shows the new place and whether you are together. A scene card you set by hand stays as it is.
@@ -36,6 +37,8 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Mapr's Options set how often Mapr checks schedules (every 30 game minutes by default, 5 to 240). With many characters, a higher number keeps the phone faster. A new schedule slot still moves characters at once (Mapr 1.0.31).
 - Fix: a Mapr scene photo drew clothes on a character who wore nothing in Dressr (such as the empty 'Sleeps Nude' outfit). The photo now shows them nude, at adult venues with adult content on (Dressr 1.1.7, Mapr 1.0.31).
 - New: Dressr hard clothing rules for a character. Put a comment line in their lorebook entry, such as `## dressr:no_bra dressr:never_skirts`, and Dressr keeps to it in every outfit it makes. The rules cover underwear, garments (skirts, pants, dresses, crop tops, hoodies, bikinis and more), shoes, materials (leather, fur, wool), colors and patterns, modesty (long sleeves, a hijab or headscarf), and a style. A rule can apply to one outfit category only, such as Pool or Office. Sleep rules set what a character wears to bed: nothing, underwear only, or underwear bottoms only. The story AI never reads these lines. The full list is in `apps/dressr/dressr_lorebook_data_format.md` (Dressr 1.1.7).
+- New: Bridge 8.4.21. An app picture can keep a see-through background, a picture can use another generated picture as its reference image, and pictures that an app shows again and again stay saved on your device. Streamr's VTuber models use all three (Streamr 1.12.1).
+- New: Keep photos as PNG, under Settings › Pictures. The bridge normally saves photos as JPEG to save space. With this on, new photos stay PNG, with full quality and see-through backgrounds, but each one takes about 10 times the space (bridge 8.4.21).
 
 ## 9.1.5
 - New: Dressr! A closet manager for your characters: what each one owns and is wearing, saved outfits for different occasions, and try-on photos. Add it to the story as a second script (`apps/dressr/`).

@@ -6,7 +6,7 @@ async function upsertImgRequest(
     forceNewSeed: boolean,
     updateAspectOnly: boolean = false,
     senderContact?: ChatContact | null,  // full sender contact record (for fullName, appendLoreTraits, imageNegativeTags)
-    options?: { cfgRescale?: number; sourceApp?: ImageRequestCategory; fallbackCharName?: string; preciseReferenceContactIds?: string[] }
+    options?: { cfgRescale?: number; sourceApp?: ImageRequestCategory; fallbackCharName?: string; preciseReferenceContactIds?: string[]; skipLocation?: boolean }
 ): Promise<Record<string, any>> {
     const prefs = await getPrefs();
     const asText = (v: any): string => typeof v === "string" ? v : "";
@@ -377,7 +377,9 @@ async function upsertImgRequest(
     // completely untouched when no location provider snapshot is active.
     try {
         const _skipProviderLocForCamSet = msgId.startsWith("cam_") && !!(await getActiveCameraSet());
-        if (!_skipProviderLocForCamSet) {
+        // 9.1.6: an external app can ask for no location, such as Streamr's VTuber avatars. With no matching
+        // character, the lookup below falls back to the global location ("*"), so a picture with no place still got one.
+        if (!_skipProviderLocForCamSet && options?.skipLocation !== true) {
             const _locCharId = _ccIds.find(Boolean) || senderContact?.lorebookId || "*";
             const _resolvedLoc = await resolveEffectiveLocation(_locCharId, {
                 appId: msgId.startsWith("cam_") ? "camera" : reqCategory,

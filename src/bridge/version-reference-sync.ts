@@ -203,6 +203,17 @@ async function imageReferencesBridgeHiddenPart(onlyLorebookIds?: Set<string>): P
 // says so on screen instead of quietly missing features.
 const REQUIRED_BRIDGE_VERSION = "8.4.17";
 
+// 9.1.6: tells the bridge (8.4.21+) to keep new photos as PNG ("Keep photos as PNG"
+// under Settings › Pictures). The bridge remembers the last value it saw.
+async function bridgeKeepPngPart(): Promise<UIPart> {
+    const on = ((await getPrefs()) as any).keepPngImages === true;
+    return api.v1.ui.part.text({
+        id: "nai-bridge-keep-png",
+        text: on ? "png:on" : "png:off",
+        style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
+    });
+}
+
 function requiredBridgePart(): UIPart {
     return api.v1.ui.part.text({
         id: "nai-required-bridge",

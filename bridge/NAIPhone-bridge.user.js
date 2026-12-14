@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.20
+// @version      8.4.21
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1083,7 +1083,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.20';
+    const BRIDGE_VERSION = '8.4.21';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -1922,6 +1922,37 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         }
     }
 
+    // 8.4.21: references from generated images in the preview cache. The PNG is used
+    // when the cache has it. A missing image is skipped. Null when none is found.
+    async function buildGeneratedImageReferenceParams(ids) {
+        const images = [];
+        for (const raw of ids.slice(0, 4)) {
+            const id = String(raw || '').trim();
+            if (!id) continue;
+            try {
+                const cached = await sessionLoad(id);
+                const src = cached && (cached.pngBase64 || cached.jpegBase64);
+                if (!src) { dbg('reference image ' + id.slice(0, 24) + ' is not in the cache'); continue; }
+                images.push(await getPreparedReferenceImage('genref#' + id, src));
+            } catch (e) { dbg('reference image ' + id.slice(0, 24) + ' skipped: ' + e); }
+        }
+        if (!images.length) {
+            toast('The reference image is not on this device yet. This image uses no reference.', '#78350f', 5500);
+            return null;
+        }
+        const desc = images.map(() => ({ caption: { base_caption: 'character', char_captions: [] }, legacy_uc: false }));
+        return {
+            deliberate_euler_ancestral_bug: false,
+            controlnet_strength: 1,
+            director_reference_descriptions: desc,
+            director_reference_images: images,
+            director_reference_information_extracted: images.map(() => 1),
+            director_reference_secondary_strength_values: images.map(() => 0),
+            director_reference_strength_values: images.map(() => 1),
+            __strengthV5: null
+        };
+    }
+
     async function buildCharacterReferenceParams(preciseReference, meta) {
         // An explicit refusal, and it has to be checked FIRST.
         //
@@ -1936,6 +1967,14 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if (meta && meta.noReferences === true) {
             dbg('references suppressed for this generation');
             return {};
+        }
+
+        // 8.4.21: an external app can name earlier generated images as the
+        // references (meta.referenceImageIds), such as Streamr's VTuber base avatar.
+        // They replace the contact references for this card.
+        if (meta && Array.isArray(meta.referenceImageIds) && meta.referenceImageIds.length) {
+            const fromIds = await buildGeneratedImageReferenceParams(meta.referenceImageIds);
+            if (fromIds) return fromIds;
         }
 
         let pr = preciseReference;
@@ -3923,12 +3962,12 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             img.className = 'nai-preview';
             if (isDiscardCard) img.classList.add('nai-discard-preview-in');
             if (typeof seed === 'number' && Number.isFinite(seed)) img.dataset.naiSeed = String(seed);
-            const fullSrc = 'data:image/jpeg;base64,' + jpegBase64;
+            const fullSrc = previewSrc(jpegBase64);
             img.src = fullSrc;
             img.style.cssText = isLustronPostCard
                 ? 'position:static;width:100%;height:auto;max-width:100%;object-fit:contain;border-radius:0;cursor:zoom-in;display:block;image-rendering:auto;-ms-interpolation-mode:bicubic;backface-visibility:hidden;transform:translateZ(0);'
                 : `position:absolute;inset:0;width:100%;height:100%;object-fit:${(isDiscardCard || isScrollrCard || isCompactCard) ? 'cover' : 'contain'};border-radius:${isDiscardCard ? '0' : '8px'};cursor:zoom-in;display:block;image-rendering:auto;-ms-interpolation-mode:bicubic;backface-visibility:hidden;transform:translateZ(0);`;
-            img.title = seed + '.jpg (' + (width || '?') + 'x' + (height || '?') + ')';
+            img.title = seed + previewExt(jpegBase64) + ' (' + (width || '?') + 'x' + (height || '?') + ')';
             try { const _ws = sentLoad()[msgId]; if (_ws) img.title += '\n' + sentSummaryText(_ws); } catch (_) {}
             img.addEventListener('click', (ev) => { ev.stopPropagation(); openLightbox(fullSrc, seed, width, height); });
             if (isDiscardCard) {
@@ -3953,9 +3992,9 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         wrap.className = 'nai-preview';
         wrap.style.cssText = 'width:100%;margin:0 0 2px 0;';
         const img = document.createElement('img');
-        img.src = 'data:image/jpeg;base64,' + jpegBase64;
+        img.src = previewSrc(jpegBase64);
         img.style.cssText = 'max-width:100%;max-height:200px;border-radius:8px;cursor:zoom-in;display:block;object-fit:contain;';
-        img.title = seed + '.jpg (' + (width || '?') + 'x' + (height || '?') + ')';
+        img.title = seed + previewExt(jpegBase64) + ' (' + (width || '?') + 'x' + (height || '?') + ')';
         img.addEventListener('click', () => openLightbox(img.src, seed, width, height));
         wrap.appendChild(img);
         insertAfterMeta(bubble, msgId, wrap);
@@ -4009,7 +4048,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         img.src = src;
         img.style.cssText = 'max-width:90vw;max-height:88vh;border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,0.8);';
         const info = document.createElement('div');
-        info.textContent = seed + '.jpg  ' + width + 'x' + height;
+        info.textContent = seed + (String(src || '').startsWith('data:image/png') ? '.png  ' : '.jpg  ') + width + 'x' + height;
         info.style.cssText = 'margin-top:10px;color:rgba(255,255,255,0.4);font-size:12px;font-family:monospace;';
         ov.append(img, info);
         ov.addEventListener('click', () => ov.remove());
@@ -4026,6 +4065,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     const IDB_STORE   = 'images';  // JPEG previews + optional inline PNG per msgId
     const IDB_STORE_REFERENCES = 'references';  // PR source + prepared PNG per lorebookId
     const IDB_PNG_KEY_PREFIX = '__last_png__';
+    const PINNED_IMAGE_ID_PREFIX = 'pin-';
 
     // Open (or create) the IDB; resolves to the db instance.
     const _idbReady = (() => {
@@ -4084,7 +4124,9 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 const cur = e.target.result;
                 if (cur) {
                     const pk = String(cur.primaryKey || '');
-                    if (!pk.startsWith(IDB_PNG_KEY_PREFIX)) keys.push(cur.primaryKey);
+                    // 8.4.21: an image whose ID starts with "pin-" is never evicted. An external
+                    // app keeps images there that it shows again and again (Streamr's VTuber models).
+                    if (!pk.startsWith(IDB_PNG_KEY_PREFIX) && !pk.startsWith(PINNED_IMAGE_ID_PREFIX)) keys.push(cur.primaryKey);
                     cur.continue();
                 }
                 else {
@@ -4756,7 +4798,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
 
                     // Save to IDB so the BROWSE view can display it.
                     try {
-                        const jpegB64 = await pngToJpeg(pngBase64, 0.88);
+                        const jpegB64 = await previewFromPng(pngBase64, null, 0.88);
                         sessionSave(imageId, jpegB64, seed, width, height, pngBase64, { model: _bloomrModel });
                         saveLastPng(imageId, pngBase64, 'bloomr');
                         injectBloomrBrowseImage(imageId, jpegB64);
@@ -4916,7 +4958,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             if (Number.isFinite(n)) return n;
         }
         const title = img.title || '';
-        const m = /^(\d+)\.jpg/.exec(title);
+        const m = /^(\d+)\.(?:jpg|png)/.exec(title);
         if (m) {
             const n = parseInt(m[1], 10);
             if (Number.isFinite(n)) return n;
@@ -5969,7 +6011,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                         if (avatar) { avatar.style.transition = 'opacity 660ms ease 200ms'; avatar.style.opacity = '0'; }
                     }, 700);
                 };
-                newImg.src = 'data:image/jpeg;base64,' + jpegBase64;
+                newImg.src = previewSrc(jpegBase64);
                 return;
             }
             if (!existing) {
@@ -5994,7 +6036,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                     avatar.style.opacity = '0';
                 }
             };
-            existing.src = 'data:image/jpeg;base64,' + jpegBase64;
+            existing.src = previewSrc(jpegBase64);
         });
     }
 
@@ -7986,6 +8028,40 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         }
     }
 
+    // 8.4.21: the preview of a card whose meta has keepAlpha stays a PNG, so a
+    // transparent background stays transparent. The preview code still names the
+    // field "jpegBase64", but previewSrc labels each preview by its real format.
+    // 8.4.21: the phone setting "Keep photos as PNG" does the same for every
+    // picture. The script sends it in the hidden part "nai-bridge-keep-png"
+    // ("png:on" / "png:off"). The bridge remembers the last value in this
+    // browser, so a screen without the part keeps the choice.
+    const KEEP_PNG_KEY = 'naiphone_keep_png_v1';
+    let _keepPng = (() => { try { return localStorage.getItem(KEEP_PNG_KEY) === '1'; } catch (_) { return false; } })();
+    setInterval(() => {
+        try {
+            const el = document.querySelector('[data-partid="nai-bridge-keep-png"]');
+            if (!el) return;
+            const v = String(el.textContent || '').trim();
+            if (v !== 'png:on' && v !== 'png:off') return;
+            const on = v === 'png:on';
+            if (on === _keepPng) return;
+            _keepPng = on;
+            localStorage.setItem(KEEP_PNG_KEY, on ? '1' : '0');
+            dbg('keep PNG previews: ' + on);
+        } catch (_) {}
+    }, 2000);
+
+    // 8.4.21: a preview's data URL and file type come from its bytes. With the
+    // fixed "image/jpeg" label, a PNG preview still saved as a .jpg file.
+    function previewIsPng(b64) { return String(b64 || '').startsWith('iVBORw0KGgo'); }
+    function previewSrc(b64) { return 'data:' + (previewIsPng(b64) ? 'image/png' : 'image/jpeg') + ';base64,' + b64; }
+    function previewExt(b64) { return previewIsPng(b64) ? '.png' : '.jpg'; }
+
+    async function previewFromPng(pngBase64, meta, quality) {
+        if (_keepPng || (meta && meta.keepAlpha === true)) return pngBase64;
+        return pngToJpeg(pngBase64, typeof quality === 'number' ? quality : JPEG_QUALITY);
+    }
+
     // ── PNG to JPEG ───────────────────────────────────────────────────────────
     function pngToJpeg(pngBase64, quality) {
         return new Promise((resolve, reject) => {
@@ -8063,7 +8139,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             // Cache PNG so the next DL press is instant
             saveLastPng(msgId, pngBase64, _dlScope);
             // Also update JPEG preview cache
-            const jpegBase64 = await pngToJpeg(pngBase64, JPEG_QUALITY);
+            const jpegBase64 = await previewFromPng(pngBase64, meta);
             sessionSave(msgId, jpegBase64, seed, width, height, pngBase64, { memPng: false, model: _dlModel });
             setTimeout(() => tintRecentDlButton(), 150);
 
@@ -8156,7 +8232,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 if (!pngFile) throw new Error('No PNG in ZIP');
                 const rawPngBase64 = await pngFile.async('base64');
                 pngBase64 = pngFinalize(rawPngBase64, negative, meta);
-                const jpegBase64 = await pngToJpeg(pngBase64, JPEG_QUALITY);
+                const jpegBase64 = await previewFromPng(pngBase64, meta);
                 sessionSave(imageId, jpegBase64, seed, width, height, pngBase64, { model: _bdModel });
                 saveLastPng(imageId, pngBase64, 'bloomr');
                 if (container) injectBloomrBrowseImage(imageId, jpegBase64);
@@ -8274,7 +8350,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 document.body.appendChild(a); a.click(); a.remove();
             }
 
-            const jpegBase64 = await pngToJpeg(pngBase64, JPEG_QUALITY);
+            const jpegBase64 = await previewFromPng(pngBase64, meta);
             sessionSave(msgId, jpegBase64, seed, width, height, pngBase64, { memPng: false, model: _genModel });
             markGenDone(meta);
             insertPreview(msgId, jpegBase64, seed, width, height);
@@ -9444,7 +9520,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             }
             if (existing) continue;
             const img = document.createElement('img');
-            const fullSrc = 'data:image/jpeg;base64,' + cached.jpegBase64;
+            const fullSrc = previewSrc(cached.jpegBase64);
             img.dataset.naiShareThumb = '1';
             img.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;image-rendering:high-quality;-ms-interpolation-mode:bicubic;backface-visibility:hidden;transform:translateZ(0);';
             host.insertBefore(img, host.firstChild);
@@ -9721,7 +9797,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     function attachImg(cell, jpegB64, item) {
-        const src = 'data:image/jpeg;base64,' + jpegB64;
+        const src = previewSrc(jpegB64);
 
         const insertImgEl = (thumbSrc) => {
             const img = document.createElement('img');
@@ -9845,7 +9921,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
 
             const rawB64   = await pngFile.async('base64');
             const pngB64   = pngFinalize(rawB64, item.negative, item);
-            const jpegB64  = await pngToJpeg(pngB64, JPEG_QUALITY);
+            const jpegB64  = await previewFromPng(pngB64, item);
 
             // Cache both formats
             saveLastPng(item.msgId, pngB64, _galleryScope);

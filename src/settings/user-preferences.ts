@@ -27,6 +27,7 @@ type UserPrefs = {
     imageNegativePresets?: Record<string, string>; // Saved negative presets by slot id
     autoDownloadImage:  boolean; // Auto-download after image is viewed
     autoViewImage?:     boolean; // Auto-open image generation/view pipeline
+    keepPngImages?:     boolean; // 9.1.6: the bridge keeps photos as PNG instead of JPEG (bridge 8.4.21+)
     enableCoT:          boolean; // Reasoning mode toggle for chat generation
     enableEdit:         boolean; // Show edit controls on messages
     enableProfileShortcut: boolean; // Show quick profile-edit shortcuts
