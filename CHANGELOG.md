@@ -2,6 +2,12 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.7
+- New: Story Arc. Give the story an ending and the beats on the way there, in Director › Story arc. The AI only sees the next beat and the ending, so it leans toward them without rushing to the end. Write it yourself or tap ✨ Draft an arc. The ending can be a direction or a must. One story arc steers every chat, and the NovelAI story text too if you switch that on. A chat can also have its own arc on top.
+- New: Every few replies (3 to 15, your choice) the phone checks whether the current beat has happened. It can ask you first, move on by itself, or never check. Each check is one very short generation.
+- New: Plix 🫧, a home screen app. A little assistant you talk to out of character: tell him what you want more or less of ("this is dragging", "make Vic more jealous", "where is this going?") and he changes the story arc, a chat's arc or pacing, the next reply, or adds a note for whatever comes next. He never writes story or chat text, he lists every change he made, and Undo puts it all back.
+- New: Director › Talk to Plix opens him about the chat you are in, out of character.
+
 ## 9.1.6
 - New: Outfit photos no longer need a character photo. In Precise Reference you can add an outfit photo to someone with no reference photo, and removing the character photo keeps the outfit. The outfit follows its own "Dress them in this outfit on V5" checkbox, so it still goes when the character photo is off, which saves the Anlas a strength-0 character photo cost. Needs bridge 8.4.21. V5 only (LazinessInPerson, #14).
 - Change: Chats know when you are together. When Mapr puts you and a character in the same place, their replies no longer claim they are somewhere else.
