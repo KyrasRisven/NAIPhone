@@ -131,6 +131,8 @@ type ExtLocationProviderRecord = {
     priority: number;
     apiVersion: string;
     registeredAt: number;
+    // 9.1.6: the provider sends places for single characters, so its "*" is the player's place.
+    perCharacter?: boolean;
 };
 
 type ExtLocationSnapshot = {
@@ -157,6 +159,9 @@ type ResolveEffectiveLocationOptions = {
     ignoreProviders?: boolean;
     allowLiveQuery?: boolean;
     baseLocation?: string;
+    // 9.1.6: a "*" lookup returns the "*" place of a provider that also pushes single
+    // characters (Mapr, where "*" is the player's place) only when this is true.
+    allowPerCharWildcard?: boolean;
 };
 
 type ResolvedEffectiveLocation = {
@@ -187,7 +192,7 @@ function hasLocationProvider(): boolean {
     for (const p of locationProviders.values()) if (p.capability === "location_provider" && p.scriptId) return true;
     return false;
 }
-const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any }>();
+const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any; characterId?: string }>();
 const _locationSnapshotCache = new Map<string, ExtLocationSnapshot>();
 let _locationSnapshotCacheHydrated = false;
 

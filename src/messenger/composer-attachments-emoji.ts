@@ -358,7 +358,7 @@ async function showMediaPicker(contactId: string) {
                                 if (selectedCategory === 'image' && _isImgPrompt) {
                                     lastUsedAspect = _attachAspect;
                                     const _senderForAttach = attachState2.contacts.find(cx => cx.lorebookId === attachState2.currentPersonaId) || null;
-                                    await upsertImgRequest(_attachMsgId, payload, _attachAspect, false, false, _senderForAttach);
+                                    await upsertImgRequest(_attachMsgId, payload, _attachAspect, false, false, _senderForAttach, { chatContactId: contactId });
                                 }
                                 await generateChatReply(contactId, null, _isImgPrompt);
                             }

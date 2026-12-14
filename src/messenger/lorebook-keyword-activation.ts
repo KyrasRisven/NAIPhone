@@ -1,19 +1,45 @@
 // ── Messenger: lorebook keyword activation ──────────────────────────────────
 const LOREBOOK_CASCADE_FROM_CONTACT_ENTRY = false;
 
+// 9.1.6: keys follow NovelAI's rules more closely. A key between slashes
+// ("/Mik(e|ey)/i") is a regex. It used to lose its slashes and never match as
+// plain text. Plain keys match inside words ("dragon" in "dragons") like NovelAI.
+// Keys of 1-2 characters still need whole words, so "Al" does not match "also".
 function normalizeLorebookActivationKeys(keys: string[] | undefined): string[] {
     return (Array.isArray(keys) ? keys : [])
-        .map(k => (k || "").replace(/^\/+|\/+$/g, "").trim().toLowerCase())
+        .map(k => {
+            const t = (k || "").trim();
+            return LORE_REGEX_KEY.test(t) ? t : t.replace(/^\/+|\/+$/g, "").trim().toLowerCase();
+        })
         .filter(Boolean);
 }
 
-function isLorebookActivationWordChar(ch: string): boolean {
-    return /[\p{L}\p{N}]/u.test(ch);
+const LORE_REGEX_KEY = /^\/(.+)\/([a-z]*)$/;
+const _loreKeyRegexCache = new Map<string, RegExp | null>();
+// NovelAI regex keys are case-sensitive and take the flags i, s and m.
+// 9.1.6: the u flag is dropped, because QuickJS mishandles it.
+function loreKeyRegex(key: string): RegExp | null {
+    if (_loreKeyRegexCache.has(key)) return _loreKeyRegexCache.get(key) || null;
+    const m = key.match(LORE_REGEX_KEY);
+    let re: RegExp | null = null;
+    if (m) {
+        const flags = (m[2] || "").replace(/[^ism]/g, "");
+        try { re = new RegExp(m[1], flags); } catch { re = null; }
+    }
+    _loreKeyRegexCache.set(key, re);
+    return re;
 }
 
-/** True when key appears in scan as its own token (Unicode letter/digit boundaries). */
-function lorebookActivationKeyMentionedInText(scan: string, key: string): boolean {
-    if (!key || key.length <= 2) return false;
+// 9.1.6: no u flag or \p{...} (QuickJS). A letter has an upper and a lower
+// case form, which covers Latin, Greek and Cyrillic.
+function isLorebookActivationWordChar(ch: string): boolean {
+    return !!ch && (/[0-9_]/.test(ch) || ch.toLowerCase() !== ch.toUpperCase());
+}
+
+/** True when the lowercase key appears in the lowercase scan. Short keys, or all keys with wholeWord, need word edges. */
+function lorebookActivationKeyMentionedInText(scan: string, key: string, wholeWord?: boolean): boolean {
+    if (!key) return false;
+    if (!wholeWord && key.length > 2) return scan.indexOf(key) !== -1;
     let from = 0;
     while (from <= scan.length - key.length) {
         const idx = scan.indexOf(key, from);
@@ -27,10 +53,16 @@ function lorebookActivationKeyMentionedInText(scan: string, key: string): boolea
     return false;
 }
 
-function lorebookEntryKeysMentionedInText(text: string, keys: string[]): boolean {
-    const scan = (text || "").toLowerCase();
-    if (!scan) return false;
-    return keys.some(k => lorebookActivationKeyMentionedInText(scan, k));
+// keys come from normalizeLorebookActivationKeys. wholeWord is for name checks
+// (image tags), where a key inside a longer word is not a match.
+function lorebookEntryKeysMentionedInText(text: string, keys: string[], wholeWord?: boolean): boolean {
+    const raw = text || "";
+    if (!raw) return false;
+    const scan = raw.toLowerCase();
+    return keys.some(k => {
+        if (LORE_REGEX_KEY.test(k)) { const re = loreKeyRegex(k); return !!re && re.test(raw); }
+        return lorebookActivationKeyMentionedInText(scan, k, wholeWord);
+    });
 }
 
 /** Append lorebook entries whose activation keys appear in scanText; skips ids already in addedIds. */

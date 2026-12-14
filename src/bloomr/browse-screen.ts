@@ -82,10 +82,9 @@ async function handleBloomrHeartAdoration(contactId: string): Promise<void> {
     await saveChatState(state);
 }
 
-function formatBloomrMyProfile(personaName: string, p: BloomrMyProfile): string {
+function formatBloomrMyProfile(personaName: string, p: BloomrMyProfile, age: number | null): string {
     const lines = [`[ ${personaName}'s Bloomr Dating App Profile ]`];
-    const parsedAge = parseAdultAgeInput(p.age, { extractDigits: true });
-    const id = [p.name, (!parsedAge.empty && parsedAge.valid) ? String(parsedAge.age) : "", p.sex, p.location].map(x => String(x || "").trim()).filter(Boolean);
+    const id = [p.name, age ? String(age) : "", p.sex, p.location].map(x => String(x || "").trim()).filter(Boolean);
     if (id.length) lines.push(id.join(", "));
     if (p.bio.trim()) lines.push(`\u201e${p.bio.trim()}\u201c`);
     if (p.interests.length) lines.push(`Interests: ${p.interests.join(", ")}`);
@@ -99,7 +98,7 @@ async function openBloomrMyProfileModal(): Promise<void> {
     const all = await getBloomrMyProfiles();
     const cur: any = all[pid] || {};
     const d: any = {
-        name: String(cur.name || pname || ""), age: String(cur.age ?? ""), sex: String(cur.sex || ""),
+        name: String(cur.name || pname || ""), sex: String(cur.sex || ""),
         location: String(cur.location || ""), interests: Array.isArray(cur.interests) ? cur.interests.join(", ") : "",
         bio: String(cur.bio || ""), lookingFor: String(cur.lookingFor || "")
     };
@@ -114,7 +113,7 @@ async function openBloomrMyProfileModal(): Promise<void> {
         title: `My Bloomr profile (${pname})`, size: "small",
         content: [
             api.v1.ui.part.text({ text: "Characters who text you out of the blue may have seen this, and message you because of it.", style: { fontSize: "0.75em", opacity: "0.7", margin: "0 0 4px" } }),
-            ...field("Name", "name"), ...field("Age (18+)", "age"), ...field("Sex", "sex"), ...field("Location", "location"),
+            ...field("Name", "name"), ...field("Sex", "sex"), ...field("Location", "location"),
             ...field("Interests (comma separated)", "interests"), ...field("Bio", "bio", true), ...field("Looking for", "lookingFor"),
             api.v1.ui.part.row({
                 style: { gap: "8px", margin: "12px 0 0" },
@@ -124,11 +123,10 @@ async function openBloomrMyProfileModal(): Promise<void> {
                         await guardedStoryStorageSet(STORAGE_KEY_BLOOMR_MINE, fresh); handle?.close();
                     } }),
                     api.v1.ui.part.button({ text: "Save", style: { flex: "2", padding: "8px", fontWeight: "bold" }, callback: async () => {
-                        const _myAge = parseAdultAgeInput(d.age, { defaultAge: 0, extractDigits: true });
-                        if (_myAge.under18 || (!_myAge.empty && !_myAge.valid)) { api.v1.ui.toast("Ages under 18 are not allowed.", { type: "warning" }); return; }
+                        if (!(await isContactKnownAdult(pid))) { await adultBlockedToast("Bloomr", pid, pname); return; }
                         const fresh = await getBloomrMyProfiles();
                         fresh[pid] = {
-                            name: d.name.trim(), age: _myAge.age, sex: d.sex.trim(), location: d.location.trim(),
+                            name: d.name.trim(), sex: d.sex.trim(), location: d.location.trim(),
                             interests: d.interests.split(",").map((x: string) => x.trim()).filter(Boolean).slice(0, 20),
                             bio: d.bio.trim().slice(0, 1200), lookingFor: d.lookingFor.trim().slice(0, 300)
                         };
@@ -148,7 +146,6 @@ async function openBloomrEditProfileModal(lorebookId: string): Promise<void> {
     if (!p) { api.v1.ui.toast("Profile not found.", { type: "error" }); return; }
     const draft: any = {
         name: String(p.name || ""),
-        age: String(p.age ?? ""),
         sex: String(p.sex || ""),
         location: String(p.location || ""),
         interests: Array.isArray(p.interests) ? p.interests.join(", ") : String(p.interests || ""),
@@ -166,7 +163,6 @@ async function openBloomrEditProfileModal(lorebookId: string): Promise<void> {
         title: "Edit profile", size: "small",
         content: [
             ...field("Name", "name"),
-            ...field("Age", "age"),
             ...field("Sex", "sex"),
             ...field("Location", "location"),
             ...field("Interests (comma separated)", "interests"),
@@ -184,11 +180,9 @@ async function openBloomrEditProfileModal(lorebookId: string): Promise<void> {
                             const fresh = await getBloomrData();
                             const cur: any = fresh[lorebookId];
                             if (!cur) { handle?.close(); return; }
-                            const _edAge = parseAdultAgeInput(draft.age, { extractDigits: true });
                             fresh[lorebookId] = {
                                 ...cur,
                                 name: draft.name.trim() || cur.name,
-                                age: _edAge.empty ? 0 : (_edAge.valid ? _edAge.age : cur.age),
                                 sex: draft.sex.trim() || "n/a",
                                 location: draft.location.trim() || "n/a",
                                 interests: draft.interests.split(",").map((x: string) => x.trim()).filter(Boolean),
@@ -207,7 +201,6 @@ async function openBloomrEditProfileModal(lorebookId: string): Promise<void> {
                             }
                             await saveBloomrData(fresh);
                             try { await pruneOrphanImageRequests(); } catch {}
-                            if (_edAge.under18) api.v1.ui.toast("Ages under 18 are not allowed; the age was kept.", { type: "warning" });
                             handle?.close();
                             await renderBloomrProfileView(lorebookId, false);
                         }
@@ -227,8 +220,18 @@ async function renderBloomrProfileView(lorebookId: string, countView: boolean = 
     const _bloomrBrowseModel = (await resolveImageModel(null)).model;
     // 8.71.0: never your own profile (you would like and text yourself).
     const _bpPersona = (await getChatState()).currentPersonaId;
-    const profileIds = Object.keys(bloomrData).filter(id => id !== _bpPersona && id !== PROTAGONIST_ID);
-    if (profileIds.length === 0) { _bloomrActiveBrowseId = null; await renderPhoneBloomr(); return; }
+    // 9.1.6: hide old profiles of contacts that are not known adults.
+    const _bpSources = await loadAdultCheckSources();
+    const profileIds: string[] = [];
+    for (const id of Object.keys(bloomrData)) {
+        if (id !== _bpPersona && id !== PROTAGONIST_ID && await isContactKnownAdult(id, _bpSources)) profileIds.push(id);
+    }
+    if (profileIds.length === 0) {
+        if (Object.keys(bloomrData).some(id => id !== _bpPersona && id !== PROTAGONIST_ID)) {
+            api.v1.ui.toast(`No profile to show: each character with a profile is under 18 or has no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
+        }
+        _bloomrActiveBrowseId = null; await renderPhoneBloomr(); return;
+    }
 
     let idx = profileIds.indexOf(lorebookId);
     if (idx < 0) idx = 0;
@@ -247,6 +250,7 @@ async function renderBloomrProfileView(lorebookId: string, countView: boolean = 
         _bloomrLastCountedId = currentId;
     }
     const liveProfile = bloomrData[currentId] || {};
+    const liveAge = await getContactKnownAge(currentId);
     const hasPrev = idx > 0;
     const hasNext = idx < profileIds.length - 1;
     const prevId = hasPrev ? profileIds[idx - 1] : "";
@@ -450,7 +454,7 @@ async function renderBloomrProfileView(lorebookId: string, countView: boolean = 
                                 },
                                 content: [
                                     api.v1.ui.part.text({
-                                        text: `${liveProfile.name || ""}${liveProfile.age ? `, ${liveProfile.age}` : ""}${sexLabel ? ` ${sexLabel}` : ""}`,
+                                        text: `${liveProfile.name || ""}${liveAge ? `, ${liveAge}` : ""}${sexLabel ? ` ${sexLabel}` : ""}`,
                                         style: { color: "#111", fontSize: "1.275em", fontWeight: "bold", margin: "0", lineHeight: "0.6" }
                                     }),
                                     api.v1.ui.part.row({

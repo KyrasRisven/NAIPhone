@@ -253,7 +253,9 @@ function stripCameraThinkBlocks(text: string): string {
 // can match back to contacts and their precise references. A ⟬NAME⟭ the roster
 // never mentioned resolves to nothing and the character arrives generic.
 // 9.1.4: reshootOf = the shot being reshot; its own conditions are used, not the newest photo's.
-async function buildCameraPrompt(target: CameraTarget, userNote: string, reshootOf?: CameraAnchor): Promise<string> {
+// 9.1.6: out.loc gets the location-app place the prompt was built for (null for none), so
+// upsertImgRequest uses the same place and does not look it up again for someone else.
+async function buildCameraPrompt(target: CameraTarget, userNote: string, reshootOf?: CameraAnchor, out?: { loc?: ResolvedEffectiveLocation | null }): Promise<string> {
     const sectionId = target.sectionId;
     const roster = await getCameraRoster();
 
@@ -281,10 +283,14 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
     // wins outright and continuity only speaks when there is no set.
     const _set = await getActiveCameraSet();
     let _providerCamLoc: ResolvedEffectiveLocation | null = null;
-    if (!_set) {
+    // 9.1.6: the location app knows only where people are now. A pinned or cursor shot is an
+    // earlier moment, so its setting comes from the story text, not from the current place.
+    if (!_set && target.mode === "latest") {
         try {
             const _camState = await getChatState();
-            const _haystack = `${target.passage || ""} ${userNote || ""}`.toLowerCase();
+            // Whose place: the focal character, then people named in the note, then the player.
+            const _focusId = await resolveCameraFocusLorebookId(await getCameraFocus());
+            const _haystack = `${userNote || ""}`.toLowerCase();
             const _mentionedIds: string[] = [];
             for (const _c of (_camState.contacts || [])) {
                 if (!_c || _c.isGroup || !_c.lorebookId) continue;
@@ -292,6 +298,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
                 if (_dn && _haystack.includes(_dn)) _mentionedIds.push(_c.lorebookId);
             }
             const _camCandidates = Array.from(new Set([
+                _focusId || "",
                 ..._mentionedIds,
                 _camState.currentPersonaId,
                 "*"
@@ -305,6 +312,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
             }
         } catch {}
     }
+    if (out) out.loc = _providerCamLoc;
     const _sceneLine = _set
         ? cameraSetInstruction(_set)
         : (_providerCamLoc

@@ -44,9 +44,11 @@ function countUnreadInThread(msgs: ChatMessage[] | undefined, seenId: string | u
     return n;
 }
 
-function countMessengerUnread(state: ChatStorage, seen: UnreadSeen): number {
+// 9.1.6: hideLocationChat: the location chat is hidden, so its messages count for nothing.
+function countMessengerUnread(state: ChatStorage, seen: UnreadSeen, hideLocationChat = false): number {
     let total = 0;
     for (const c of state.contacts) {
+        if (c.lorebookId === LOCATION_CHAT_ID && (hideLocationChat || !hasLocationProvider())) continue;
         if (c.lorebookId === state.currentPersonaId || c.lorebookId === PROTAGONIST_ID && !c.isGroup) continue;
         if (c.inContacts === false || c.contactVisible === false) continue;
         const tid = getThreadId(state.currentPersonaId, c.lorebookId, !!c.isGroup);

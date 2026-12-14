@@ -21,7 +21,7 @@ function npdSpec(def: string): NpdField[] {
     return out;
 }
 const NPD_CONTACT = npdSpec("s:name=displayName,activation_tags=fullName,gender,avatarPrompt,avatarColor,avatarDecryption,imageNegativeTags,styleOverride,forceTags,banTags,banWords,replyLanguage,localContext,emojiType;n:emojiFrequency,replyVerbosity,textingStyle;b:inContacts,contactVisible,contextVisible,isOffline,allowRoleplay,narrateActions,enableVoice,soloPhotos,appendLoreTraits,strengthenLocalContext,scrollrActivity,lustronActivity,messengerInboxActivity;l:lorebookAwareness,chatsAwareness;j:textRules");
-const NPD_BLOOMR = npdSpec("s:name,sex,location,bio,image;n:age,popularity,spiciness;l:interests");
+const NPD_BLOOMR = npdSpec("s:name,sex,location,bio,image;n:popularity,spiciness;l:interests");
 const NPD_LUSTRON = npdSpec("s:name,description,direction;n:spiciness,income;b:active,freeAccess;l:fetishes,fetish,peers,tiers,collab,trivia");
 const NPD_BLOCK_RX = /<<<NAIPHONE_DATA>>>([\s\S]*?)(?:<<<END_NAIPHONE_DATA>>>|$)/gi;
 
@@ -338,7 +338,8 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
             const p: any = { ...(bl[id] || {}) };
             npdApply(p, r.f, NPD_BLOOMR);
             if (!p.name) p.name = name;
-            if (isBloomrCandidateUnder18(byId[id], sheets[id], p)) { skipped.push(`${p.name} (under 18)`); continue; }
+            delete p.age;
+            if (!(await isContactKnownAdult(id, { sheets, entries: Object.values(byId) }))) { skipped.push(`${p.name} (under 18 or no known age)`); continue; }
             // A new photo prompt takes a new photo, as in Edit profile.
             if (p.image && p.image !== String(bl[id]?.image || "")) {
                 try {
@@ -350,7 +351,7 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
             bl[id] = p;
             cnt[1].add(id);
         } else if (r.kind === "lustron") {
-            if (isBloomrCandidateUnder18(byId[id], sheets[id], bl[id])) { skipped.push(`${name} (under 18)`); continue; }
+            if (!(await isContactKnownAdult(id, { sheets, entries: Object.values(byId) }))) { skipped.push(`${name} (under 18 or no known age)`); continue; }
             const cr: any = lu.creators[id] || lustronNormalizeCreator({ name });
             npdApply(cr, r.f, NPD_LUSTRON);
             lu.creators[id] = lustronNormalizeCreator(cr);

@@ -304,7 +304,7 @@ async function openMatchMakerTargetSelection(startedOnClickr: boolean): Promise<
                         const partnerDisplay = String(
                             partnerEntry?.displayName || partnerProfile?.name || partnerId
                         ).trim();
-                        const matchTuple = _bloomrProfileToMatchTuple(partnerProfile, partnerDisplay);
+                        const matchTuple = (await isContactKnownAdult(partnerId)) ? _bloomrProfileToMatchTuple(partnerProfile, partnerDisplay, await getContactKnownAge(partnerId)) : null;
                         if (!matchTuple) {
                             throw new Error("Partner Bloomr profile is incomplete.");
                         }

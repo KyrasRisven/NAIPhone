@@ -11,6 +11,7 @@ Store deterministic world geography, districts, classifications, uniforms, map c
 * **Wrap all structured data inside `<<<MAPR_DATA>>>` and `<<<END_MAPR_DATA>>>`.** As a safety net, Mapr strips this block before sending any Lorebook text to an LLM if an entry is accidentally left enabled.
 * **Single or Multi-Entry:** Keep an entire world in one disabled entry (e.g., `[Mapr] World Atlas`) or split districts, locations, and character schedules across multiple disabled entries. Mapr merges all blocks in order (districts → locations/sub-zones/uniforms/overrides → characters/schedules).
 * Lines starting with `#` or `//` inside the block are ignored as comments.
+* **Starter map (v1.0.34+):** A new Mapr map starts with sample districts (`town_center`, `residential_quarter`, `parkside`) and sample places (`protagonist_home`, `corner_cafe`, `central_park`). On the first Map Data load, Mapr removes all six when your blocks define their own districts or places and name none of the samples. A sample counts as named when a block uses its ID or name, as its own ID or name or in a reference such as `district`, `home` or a schedule slot (a slot `home` names the sample `Home`). To keep the samples, name one of them.
 
 ---
 
@@ -47,9 +48,10 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
   * `off_map_distance` — Implied distance in map units (default `50`).
 * **Classifications & Behavior**
   * `category` — `home` | `work_school` | `dining` | `shopping` | `outdoors` | `recreation` | `nightlife` | `transit` | `off_map` | `private`.
-  * `role` — `general` | `home` | `school` | `workplace` (`school` marks the venue as a school for automated kid/teen/student schedules).
+  * `role` — `general` | `home` | `school` | `workplace` (`school` marks the venue as a school for student schedules).
   * `indoor` — `true` / `false` (default `true`).
   * `adult` — `true` / `false` (automatically `true` for `category: private`; respects Adult Mode + Private Venues gating).
+  * `alcohol` — `true` / `false` *(alias: `serves_alcohol`)*. A place that serves alcohol lets in only characters with a known age at or above the **Local Drinking Age** in **⚙️ Opts** (default `21`). Without this key, only `nightlife` serves alcohol (since Mapr 1.0.33).
   * `clothes_source` — `true` / `false` (`true` = characters travel straight here and change on arrival; `false` = characters stop at home to change into uniform beforehand). A sub-zone with `clothes_source: true` also makes the place a clothes source (v1.0.31+).
   * `size` — `small` | `medium` | `large` | `huge` (default `medium`, v1.0.31+). This sets the walk time for each sub-zone move: 1, 2, 4 or 8 minutes.
   * `hours` — `open-close` in 24h format (e.g., `7-21`, `0-24`, `24h`, or `8am-5pm`; also accepts `open` / `close`).
@@ -98,14 +100,14 @@ Each sub-zone move takes the place's `size` minutes. Moves you make yourself (th
 ### `[CHARACTER: <name or contact_id>]` *(aliases: `[CHAR: ...]`, `[SCHEDULE: ...]`)*
 * `name` — Character display name *(auto-filled from header argument if omitted)*.
 * `lorebook_entry` — Exact character Lorebook entry UUID or title *(aliases: `lorebook_id`, `character_id`, `contact_id`, `char_id`, `id`)*.
-* `age` — Numeric age (`3–120`, or `auto`).
-* `age_group` — `child` | `teen` | `adult` | `elder` *(aliases: `life_stage`, `stage`)*.
-* `age_locked` — `true` / `false` (default `true` when `age` or `age_group` is set).
+* **Age (v1.0.32+):** Mapr reads no age. NAIPhone's `isAdult` answer (from the character sheet or lorebook entry) decides. The old keys `age`, `age_group`, `life_stage`, `stage`, `age_locked` and `has_job` (`part_time_job`, `has_work`) are skipped.
+  * An **adult** follows the school and work rules below.
+  * A **non-adult** (under 18, or no known age) goes to `school` and `work` only when they are assigned and locked. Without them, the character stays home on weekday mornings, middays and afternoons. A non-adult is home from `21:00` to `07:59` and never goes to private or adult-only places. A character under the Local Drinking Age, or with no known age, never goes to a place that serves alcohol.
 * `home` / `work` / `school` — Location ID or exact location name *(use `none` or `auto` to clear)*.
 * `home_locked` / `work_locked` / `school_locked` — `true` / `false` (default `true` when assigned).
 * **Dual School & Work Flags (v1.0.12+)**
-  * `has_job` — `true` / `false` *(aliases: `part_time_job`, `has_work`)*. For `teen` characters who attend school in `morning`/`midday`/`afternoon` and work a part-time shift in `late_afternoon`. Automatically inferred as `true` if a `teen` has `work` assigned.
-  * `goes_to_school` — `true` / `false` *(aliases: `attends_school`, `university`, `in_school`)*. For `adult` characters attending college/university alongside a job. Automatically inferred as `true` if an `adult` has `school` assigned.
+  * A non-adult with both `school` and `work` goes to school in `morning`/`midday`/`afternoon` and works in `late_afternoon`.
+  * `goes_to_school` — `true` / `false` *(aliases: `attends_school`, `university`, `in_school`)*. For adults attending college/university alongside a job.
   * `night_classes` — `true` / `false` *(aliases: `night_school`, `evening_classes`)*. When `goes_to_school: true`:
     * `false` (Day Classes): School in `morning`/`midday`/`afternoon`, Work in `late_afternoon`.
     * `true` (Night Classes): Work in `morning`/`midday`/`afternoon` (wrapping up end-of-shift in `late_afternoon`), School in `evening`.
@@ -123,7 +125,7 @@ Place `[WEEKDAY]` and/or `[WEEKEND]` directly beneath a `[CHARACTER]` section (o
 | `afternoon` | `14:00–15:59` | — | Afternoon classes or main work shift |
 | `late_afternoon` | `16:00–17:59` | `after_school`, `afterschool`, `late_aft` | After-school clubs/activities/part-time shifts for students; end-of-shift wrap-up for full-time workers |
 | `evening` | `18:00–20:59` | — | Dinner, socializing, adult night classes |
-| `night` | `21:00–23:59` | — | Winding down, nightlife (adults/teens), home (children) |
+| `night` | `21:00–23:59` | — | Winding down, nightlife (adults), home (non-adults) |
 | `late_night` | `00:00–04:59` | `late`, `overnight`, `midnight` | Sleeping at home |
 
 #### Schedule Slot Syntax (v1.0.14+ — Probability & Detour Options)
@@ -211,7 +213,7 @@ Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write
 | `avoids=...` | These places get one-third of the weight. |
 | `never=...` | Mapr never picks these places or categories for a detour or free time (`never=bars` works). A `never` place in the schedule itself is skipped, unless it is home, work or school. |
 | `likes_category=...`, `avoids_category=...` | The same as `likes` and `avoids`, for a whole category. |
-| `goes_to=...` | Adds a category to the detour choices. Detours use dining, shopping, recreation and outdoors by default. The child rules still keep children out of nightlife and private places. |
+| `goes_to=...` | Adds a category to the detour choices. Detours use dining, shopping, recreation and outdoors by default. The age rules still keep non-adults out of private places, and characters under the drinking age out of places that serve alcohol. |
 
 Categories: `home`, `work_school`, `dining`, `shopping`, `outdoors`, `recreation`, `nightlife`, `transit`, `off_map`, `private`. Short names also work, such as `bars`, `cafes`, `parks`, `shops` and `gym`.
 
@@ -418,12 +420,9 @@ students: Rize Tedeza
 v5_base: university lecture hall interior, tiered wooden desks, warm brick walls, tall arched windows
 
 [CHARACTER: Chino Kafuu]
-age: 13
-age_group: teen
 home: rabbit_house
 school: local_middle_school
 work: rabbit_house
-has_job: true
 lore_home_hint: Lives upstairs above Rabbit House
 lore_work_school_hint: Attends middle school and helps run Rabbit House after school
 
@@ -448,12 +447,9 @@ night: rabbit_house / upstairs_rooms | Reading and solving puzzles | 0.95
 late_night: rabbit_house / upstairs_rooms | Sleeping | 0.98
 
 [CHARACTER: Cocoa Hoto]
-age: 15
-age_group: teen
 home: rabbit_house
 school: local_high_school
 work: rabbit_house
-has_job: true
 
 [WEEKDAY]
 early_morning: rabbit_house / upstairs_rooms | Waking up and getting dressed for school | 0.9
@@ -466,8 +462,6 @@ night: rabbit_house / upstairs_rooms | Winding down for bed | 0.9
 late_night: rabbit_house / upstairs_rooms | Sleeping | 0.95
 
 [CHARACTER: Rize Tedeza]
-age: 18
-age_group: adult
 home: rabbit_house
 work: rabbit_house
 school: town_university

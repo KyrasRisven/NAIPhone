@@ -35,15 +35,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const contacts = [];
             // 9.1.6: the known age (character sheet, else Bloomr profile), so apps do not guess one.
             // Mapr gave a 27-year-old the age 34 when the lore had no age.
-            let _ageSheets: Record<string, any> = {}, _ageBloomr: Record<string, any> = {};
-            try { _ageSheets = (await getCharacterSheets()) || {}; } catch {}
-            try { _ageBloomr = (await getBloomrData()) || {}; } catch {}
+            const _ageSources = await loadAdultCheckSources();
             for (const c of st.contacts) {
                 if (c.inContacts === false && !params.includeHidden)
                     continue;
                 const disp = await resolveDisplayName(c.lorebookId);
-                const _ageRaw = String(_ageSheets[c.lorebookId]?.fields?.age || _ageBloomr[c.lorebookId]?.age || "");
-                const _ageNum = parseInt(_ageRaw, 10);
+                const _ageNum = (await getContactKnownAge(c.lorebookId, _ageSources)) || 0;
                 contacts.push({
                     lorebookId: c.lorebookId,
                     displayName: disp,
@@ -75,6 +72,23 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 adultContentEnabled: snap.adultContentEnabled,
                 contacts
             });
+            return;
+        }
+        // 9.1.6: contactId -> { contactId, isAdult }. contactIds -> { results: { id: boolean } }.
+        if (method === "isAdult") {
+            if (Array.isArray(params.contactIds)) {
+                const results: Record<string, boolean> = {};
+                const sources = await loadAdultCheckSources();
+                for (const raw of params.contactIds.slice(0, 200)) {
+                    const id = String(raw || "").trim();
+                    if (id) results[id] = await isContactKnownAdult(id, sources);
+                }
+                await reply(true, { results });
+                return;
+            }
+            const contactId = String(params.contactId || "").trim();
+            if (!contactId) { await reply(false, undefined, "Missing contactId"); return; }
+            await reply(true, { contactId, isAdult: await isContactKnownAdult(contactId) });
             return;
         }
         if (method === "resolveDisplayNames") {
@@ -432,6 +446,16 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const senderContact = senderContactId ? (st.contacts.find(c => c.lorebookId === senderContactId) || null) : null;
             const validCats: ImageRequestCategory[] = ["messenger", "scrollr", "bloomr", "lustron", "various"];
             const sourceApp: ImageRequestCategory = validCats.includes(params.sourceApp) ? params.sourceApp : "various";
+            // 9.1.6: the calling app's own id for the Hook A/D switches. The photo is still stored
+            // under sourceApp ("various" for an external app).
+            let hookAppId = "";
+            for (const m of _externalApps.values()) {
+                if (m.ownerScriptId === fromScriptId) { hookAppId = m.appId; break; }
+            }
+            if (!hookAppId) hookAppId = sanitizeExtAppId(params.appId) || "";
+            if (!hookAppId && typeof params.sourceApp === "string" && !validCats.includes(params.sourceApp)) {
+                hookAppId = sanitizeExtAppId(params.sourceApp) || "";
+            }
             const fallbackCharName = typeof params.fallbackCharName === "string" && params.fallbackCharName.trim() ? params.fallbackCharName.trim() : undefined;
             const preciseReferenceContactIds = Array.isArray(params.preciseReferenceContactIds) ? params.preciseReferenceContactIds.map((x: any) => String(x || "").trim()).filter(Boolean) : undefined;
             if (Array.isArray(params.purgeIds) && params.purgeIds.length > 0) {
@@ -448,8 +472,10 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const req = await upsertImgRequest(msgId, prompt, aspect, forceNewSeed, false, senderContact, {
                 sourceApp,
+                ...(hookAppId ? { hookAppId } : {}),
                 ...(fallbackCharName ? { fallbackCharName } : {}),
-                ...(preciseReferenceContactIds ? { preciseReferenceContactIds } : {})
+                ...(preciseReferenceContactIds ? { preciseReferenceContactIds } : {}),
+                ...(params.skipLocation === true ? { skipLocation: true } : {})
             });
             const metaExtras = await imageRequestMetaExtras(req);
             await reply(true, { msgId, request: req, metaExtras });
@@ -604,6 +630,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const prefs = await getPrefs();
             const profiles = await getBloomrData();
             const myProfiles = await getBloomrMyProfiles();
+            // 9.1.6: profiles store no age. Send the known one.
+            const _bsSources = await loadAdultCheckSources();
+            for (const id of Object.keys(profiles)) {
+                const a = await getContactKnownAge(id, _bsSources);
+                profiles[id] = { ...profiles[id], ...(a ? { age: a } : {}) };
+            }
             const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
             const defaultImageModel = (await resolveImageModel(null)).model;
             await reply(true, {
@@ -795,6 +827,8 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         if (method === "getEffectiveLocation" || method === "resolveEffectiveLocation") {
             const characterId = String(params.characterId || "*").trim();
             const resolved = await resolveEffectiveLocation(characterId, {
+                // 9.1.6: the API still returns the "*" place as before.
+                allowPerCharWildcard: true,
                 appId: typeof params.appId === "string" ? params.appId : "external",
                 localOverride: typeof params.localOverride === "string" ? params.localOverride : null,
                 ignoreProviders: params.ignoreProviders === true,

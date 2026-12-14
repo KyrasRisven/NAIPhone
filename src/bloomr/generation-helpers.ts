@@ -14,9 +14,6 @@ function _tryParseBloomrProfileResponse(text: string, fallbackName: string = "")
         return m ? m[1].trim() : "";
     };
     const nameVal = getField("NAME") || fallbackName;
-    const _parsedAge = parseAdultAgeInput(getField("AGE"), { defaultAge: 25, extractDigits: true });
-    if (_parsedAge.under18) return null;
-    const ageVal = _parsedAge.age;
     const sexRaw = (getField("SEX") || getField("GENDER")).trim().toLowerCase();
     const sexVal = parseGenderToken(sexRaw) || sexRaw || "n/a";
     const locationVal = getField("LOCATION") || "n/a";
@@ -40,7 +37,7 @@ function _tryParseBloomrProfileResponse(text: string, fallbackName: string = "")
     const imgBlock = extractFullPromptBlock(clean);
     if (!nameVal || !bioVal) return null;
     return {
-        nameVal, ageVal, sexVal, locationVal, interestsVal, bioVal, popRaw,
+        nameVal, sexVal, locationVal, interestsVal, bioVal, popRaw,
         // A prompt with only a character block gets a scene block, so it is read
         // in the new format and its brackets are not sent to the image model.
         imageRaw: imgBlock ? (imgBlock.full.indexOf("\u2997") === -1 ? "\u2997portrait, dating app profile photo, looking at viewer\u2998\n" + imgBlock.full : imgBlock.full) : "\u2997portrait, dating app profile photo, looking at viewer\u2998"
@@ -97,6 +94,7 @@ async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'imag
 
         const charName = (entry as any).displayName || "Unknown";
         const authorText = (entry as any).text || "";
+        if (!(await isContactKnownAdult(lorebookId))) { await adultBlockedToast("Bloomr", lorebookId, charName); return false; }
 
         let relatedLore = "";
         forEachKeywordMatchedLorebook(authorText, allEnts, new Set([lorebookId, PROTAGONIST_ID]), (re) => {
@@ -137,7 +135,6 @@ async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'imag
             bloomrData[lorebookId] = {
                 ...existingProfile,
                 name: parsed.nameVal || charName,
-                age: parsed.ageVal,
                 sex: parsed.sexVal,
                 location: parsed.locationVal,
                 interests: parsed.interestsVal,
@@ -158,7 +155,6 @@ async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'imag
             await upsertImgRequest(newImageId, imageVal, 'S', true, false, senderForBloomr, { sourceApp: "bloomr", fallbackCharName: charName, preciseReferenceContactIds: [lorebookId] });
             bloomrData[lorebookId] = {
                 name: parsed.nameVal || charName,
-                age: parsed.ageVal,
                 sex: parsed.sexVal,
                 location: parsed.locationVal,
                 interests: parsed.interestsVal,

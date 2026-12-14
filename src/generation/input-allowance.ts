@@ -92,42 +92,55 @@ async function generateChatSafely(messages: any[], params: any, model: string): 
 // conversation, the story and instructions.
 var _loreCapNoticed = new Set<string>();
 
-// Keeps lore blocks in the order they were added (the contact's own entry
-// first, then the entries it pulled in) until the budget is used. A first block
-// that is too big on its own is cut to fit, at a paragraph or sentence break.
-async function capLoreTextToBudget(loreText: string, model: string, capTokens: number): Promise<{ text: string; tokens: number; note: string }> {
+// Keeps lore blocks until the budget is used. 9.1.6: the blocks named in
+// firstHeaders (the chat's own characters) are kept first. Before, blocks were
+// kept in the order added: Memory, Author's Note, Always On entries, and only
+// then the contact. So a full budget dropped the contact's own entry. Kept
+// blocks still go out in their first order. A first block that is too big on its
+// own is cut to fit, at a paragraph or sentence break.
+async function capLoreTextToBudget(loreText: string, model: string, capTokens: number, firstHeaders?: string[]): Promise<{ text: string; tokens: number; note: string }> {
     const total = await countTokens(loreText, model);
     if (total <= capTokens) return { text: loreText, tokens: total, note: "" };
     const blocks = loreText.split(/\n(?=--- [^\n]+ ---\n)/).filter(b => b.trim());
-    const kept: string[] = [];
-    let used = 0, droppedBlocks = 0, cutFirst = false, keptEntry = false;
-    for (let i = 0; i < blocks.length; i++) {
+    const headerOf = (b: string) => { const m = b.match(/^\s*--- ([^\n]+) ---\n/); return m ? m[1] : ""; };
+    const first = new Set((firstHeaders || []).filter(Boolean));
+    const order: number[] = [];
+    for (let i = 0; i < blocks.length; i++) if (first.has(headerOf(blocks[i]))) order.push(i);
+    for (let i = 0; i < blocks.length; i++) if (!first.has(headerOf(blocks[i]))) order.push(i);
+    const kept: { i: number; text: string }[] = [];
+    const dropped: string[] = [];
+    let used = 0, cutName = "";
+    for (let n = 0; n < order.length; n++) {
+        const i = order[n];
         const block = blocks[i];
-        const isEntry = /^\s*--- [^\n]+ ---\n/.test(block);
         const t = await countTokens(block, model);
-        if (used + t <= capTokens) { kept.push(block); used += t; if (isEntry) keptEntry = true; continue; }
-        if (!keptEntry) {
-            // The primary entry is over budget (alone, or after a global-context
-            // preamble): keep as much of its start as fits in what is left.
+        if (used + t <= capTokens) { kept.push({ i, text: block }); used += t; continue; }
+        if (!kept.length) {
+            // The first block is over budget alone: keep as much of its start as fits.
             const perTok = block.length / Math.max(1, t);
             const room = Math.max(600, capTokens - used);
             let cut = block.slice(0, Math.max(500, Math.floor(room * perTok * 0.95)));
             const brk = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf(". "));
             if (brk > cut.length * 0.6) cut = cut.slice(0, brk + 1);
             cut = cut.trimEnd() + "\n[\u2026]";
-            kept.push(cut);
+            kept.push({ i, text: cut });
             used += await countTokens(cut, model);
-            cutFirst = true;
-            droppedBlocks += blocks.length - 1 - i;
+            cutName = headerOf(block) || "lorebook";
+            for (let r = n + 1; r < order.length; r++) dropped.push(headerOf(blocks[order[r]]));
             break;
         }
-        droppedBlocks++;
+        dropped.push(headerOf(block));
     }
+    kept.sort((a, b) => a.i - b.i);
     const parts: string[] = [];
-    if (cutFirst) parts.push("this contact's lorebook entry is too long to send whole, so only the first part is used");
-    if (droppedBlocks > 0) parts.push(`${droppedBlocks} related lorebook entr${droppedBlocks === 1 ? "y was" : "ies were"} left out to fit`);
+    // 9.1.6: the note names the cut block. It used to blame the contact's entry even when Memory was cut.
+    if (cutName) parts.push(`"${cutName}" is too long to send whole, so only the first part is used`);
+    if (dropped.length) {
+        const names = dropped.filter(Boolean).slice(0, 3).map(d => `"${d}"`).join(", ");
+        parts.push(`${dropped.length} block${dropped.length === 1 ? " was" : "s were"} left out to fit${names ? " (" + names + (dropped.length > 3 ? ", \u2026" : "") + ")" : ""}`);
+    }
     const note = parts.length ? "Lorebook trimmed: " + parts.join("; ") + "." : "";
-    return { text: (kept.length ? "\n" : "") + kept.join("\n"), tokens: used, note };
+    return { text: (kept.length ? "\n" : "") + kept.map(k => k.text).join("\n"), tokens: used, note };
 }
 
 // Inline image data and other giant unbroken runs have no business in a text
@@ -153,6 +166,24 @@ async function trimLinesToTokenLimit(text: string, model: string, limitTokens: n
         used += lineTokens;
     }
     return kept.join('\n').trim();
+}
+
+// 9.1.6: the end of the story as plain text, for the lorebook key scan in chats.
+// No token counting, so it stays cheap. The story part of a chat prompt is cut
+// later, after the lore, so the scan cannot use that exact text.
+async function getStoryTailText(maxChars: number): Promise<string> {
+    try {
+        const sectionIds = await api.v1.document.sectionIds();
+        if (!sectionIds.length) return "";
+        const from = sectionIds[Math.max(0, sectionIds.length - 60)];
+        const sections = await api.v1.document.scan(undefined, { from });
+        let out = "";
+        for (let i = sections.length - 1; i >= 0 && out.length < maxChars; i--) {
+            const t = sections[i].section.text;
+            if (t && t.trim()) out = t + "\n" + out;
+        }
+        return out.length > maxChars ? out.slice(out.length - maxChars) : out;
+    } catch { return ""; }
 }
 
 // Extracts the most recent paragraphs from the main story document up to maxTokens.

@@ -153,6 +153,13 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         _externalApps.delete(appId);
         _externalRenderCache.delete(appId);
         _externalContextBlocks.delete(appId);
+        // 9.1.6: an app that leaves stops being a location provider, and its places go with it.
+        for (const p of Array.from(locationProviders.values())) {
+            if (p.providerId === appId || (fromId && p.scriptId === fromId)) {
+                locationProviders.delete(p.providerId);
+                await clearLocationSnapshot(fromId, { characterId: "__all__", providerId: p.providerId });
+            }
+        }
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {
             await renderPhoneHome();
         }
