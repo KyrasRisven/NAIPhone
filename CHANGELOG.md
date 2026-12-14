@@ -29,6 +29,11 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: "Lorebook entries they know" now lists disabled and Always On entries, and the character knows them even when they are off for the story.
 - Fixed: with Mapr running, every character's story outfit reset when you moved. Now only a character who moves changes out of their story outfit.
 - Fixed: places from a location app that left the phone no longer stay on photos and in chats, and Location Chat now updates when Mapr clears a place.
+- Fixed: with Mapr running, photos of scenery or of people the phone does not know showed your room. Now they get no place from Mapr.
+- Fixed: chat photos and snapshots now keep a chat's own place (its local context, or a scene card place you set by hand) when Mapr runs.
+- Fixed: Camera shots of an earlier moment and snapshots of older messages no longer use the place where people are now. A Camera Retake keeps the place of the first shot.
+- Fixed: Mapr's place no longer removes your style tags, the sentence about what people do, or time and weather tags that Mapr has no replacement for.
+- Fixed: the Mapr switch for one external app under Settings › Apps › Location providers now works for that app's photos.
 - Fixed: A Scrollr post could show the app's own instructions instead of a post. Such replies are now thrown away and tried again.
 - Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
 - Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).

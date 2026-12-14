@@ -40,6 +40,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `resolveEffectiveLocation` and `hasOwnLocationSnapshot` skip snapshots whose provider is not registered (`_locationSnapshotIsLive`), since the cache comes back from tempStorage before the providers register. `hasOwnLocationSnapshot` also skips `"default"` and empty entries.
 - `app:unregister` removes the app's location providers and clears their snapshots.
 
+### Photo locations
+- `upsertImgRequest` options: `hookAppId` (the app id for Hook A/D, kept apart from the storage `sourceApp`), `chatContactId` and `resolvedLocation`. The request stores `noLocation`, `chatContactId` and `hookAppId`, so a retry or a new aspect keeps them. The `upsertImageRequest` RPC sets `hookAppId` from the calling script's app.
+- Whose place: a new-format prompt with people uses the first known person and no fallback. A prompt with no people uses the sender, else `"*"`. A legacy prompt uses the sender only.
+- `resolveEffectiveLocation("*")` returns base for a provider that also pushes single characters, unless `allowPerCharWildcard` (the `getEffectiveLocation` RPC sets it).
+- `chatOverridesProviderLocation(contactId)`: local context, or a scene card with `auto === false` and a place in a one-on-one roleplay chat. All Messenger photo calls pass `chatContactId`.
+- Camera: `buildCameraPrompt(target, note, reshootOf?, out?)` looks up the place only for `latest` shots with no camera set (focus, then names in the note, then the persona, then `"*"`) and returns it in `out.loc`. The shutter and reshoot pass it as `resolvedLocation`. A retake without it, and a prompt the player changed in the preview, skip the location step.
+- `takeSnapshot` looks up the place only for a moment in the last 6 messages with no local context or scene card place, and passes it as `resolvedLocation` (else `skipLocation`).
+- `applyLocationToBaseCaption` gets the scene tags without the quality/style prefix. In `override` mode it removes only the groups the provider sends (place, indoors/outdoors, lighting, time/weather), and keeps segments of more than 4 words or with a person or action word.
+
 ### Scene card
 - `syncSceneCardFromLocation` runs when the chat draws the card and before each roleplay reply. For an automatic card it copies the provider place and together / apart onto the card when `locKey` (`locationId|area|together`) changes. `SceneCard` gets the optional `locKey`. Messenger adds the provider location line unless the card was set by hand (`auto === false`).
 - The sync also keeps `present` in step: the player leaves the list when apart and joins it when together. It skips a contact without its own location snapshot (`hasOwnLocationSnapshot`). Otherwise the `"*"` fallback, which holds the player's place, made a new contact look "together" with the player. The Messenger together line uses the same check.

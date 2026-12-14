@@ -157,6 +157,9 @@ type ResolveEffectiveLocationOptions = {
     ignoreProviders?: boolean;
     allowLiveQuery?: boolean;
     baseLocation?: string;
+    // 9.1.6: a "*" lookup returns the "*" place of a provider that also pushes single
+    // characters (Mapr, where "*" is the player's place) only when this is true.
+    allowPerCharWildcard?: boolean;
 };
 
 type ResolvedEffectiveLocation = {

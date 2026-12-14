@@ -310,7 +310,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                             const wrapped = `[ ${scenePrompt} ]`;
                             const sceneMsgId = await insertSystemMessage(contactId, wrapped);
                             if (sceneMsgId) {
-                                await upsertImgRequest(sceneMsgId, scenePrompt, 'H', false, false, null, { cfgRescale: 0.5 });
+                                await upsertImgRequest(sceneMsgId, scenePrompt, 'H', false, false, null, { cfgRescale: 0.5, chatContactId: contactId });
                             }
                             api.v1.ui.toast("Scene shot block created.", { type: "success" });
                         } catch (e) {

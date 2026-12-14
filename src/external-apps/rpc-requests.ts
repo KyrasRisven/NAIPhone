@@ -446,6 +446,16 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const senderContact = senderContactId ? (st.contacts.find(c => c.lorebookId === senderContactId) || null) : null;
             const validCats: ImageRequestCategory[] = ["messenger", "scrollr", "bloomr", "lustron", "various"];
             const sourceApp: ImageRequestCategory = validCats.includes(params.sourceApp) ? params.sourceApp : "various";
+            // 9.1.6: the calling app's own id for the Hook A/D switches. The photo is still stored
+            // under sourceApp ("various" for an external app).
+            let hookAppId = "";
+            for (const m of _externalApps.values()) {
+                if (m.ownerScriptId === fromScriptId) { hookAppId = m.appId; break; }
+            }
+            if (!hookAppId) hookAppId = sanitizeExtAppId(params.appId) || "";
+            if (!hookAppId && typeof params.sourceApp === "string" && !validCats.includes(params.sourceApp)) {
+                hookAppId = sanitizeExtAppId(params.sourceApp) || "";
+            }
             const fallbackCharName = typeof params.fallbackCharName === "string" && params.fallbackCharName.trim() ? params.fallbackCharName.trim() : undefined;
             const preciseReferenceContactIds = Array.isArray(params.preciseReferenceContactIds) ? params.preciseReferenceContactIds.map((x: any) => String(x || "").trim()).filter(Boolean) : undefined;
             if (Array.isArray(params.purgeIds) && params.purgeIds.length > 0) {
@@ -462,6 +472,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const req = await upsertImgRequest(msgId, prompt, aspect, forceNewSeed, false, senderContact, {
                 sourceApp,
+                ...(hookAppId ? { hookAppId } : {}),
                 ...(fallbackCharName ? { fallbackCharName } : {}),
                 ...(preciseReferenceContactIds ? { preciseReferenceContactIds } : {}),
                 ...(params.skipLocation === true ? { skipLocation: true } : {})
@@ -816,6 +827,8 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         if (method === "getEffectiveLocation" || method === "resolveEffectiveLocation") {
             const characterId = String(params.characterId || "*").trim();
             const resolved = await resolveEffectiveLocation(characterId, {
+                // 9.1.6: the API still returns the "*" place as before.
+                allowPerCharWildcard: true,
                 appId: typeof params.appId === "string" ? params.appId : "external",
                 localOverride: typeof params.localOverride === "string" ? params.localOverride : null,
                 ignoreProviders: params.ignoreProviders === true,

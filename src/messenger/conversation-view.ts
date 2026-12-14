@@ -870,7 +870,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             // autoViewImage: create request if missing so TM auto-generates
             if ((renderPrefs as any).autoViewImage === true && !req.seed) {
                 const senderForAV = state.contacts.find((c: any) => c.lorebookId === msg.senderId) || null;
-                req = await upsertImgRequest(_imgKey, rawPromptForGen, currentAspect, false, false, senderForAV);
+                req = await upsertImgRequest(_imgKey, rawPromptForGen, currentAspect, false, false, senderForAV, { chatContactId: contactId });
             }
 
             const dims = getImageRequestDimensions(req, currentAspect);
@@ -1357,7 +1357,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                 if (_editPromptBlock?.full) {
                                                     const _senderForEdit = s.contacts.find(c => c.lorebookId === msg.senderId) || null;
                                                     const _editAspect = getImageRequestDimensions((await getImageRequests() || {})[_editTargetId] || {}, lastUsedAspect).aspect;
-                                                    await upsertImgRequest(_editTargetId, _editPromptBlock.full, _editAspect, false, false, _senderForEdit);
+                                                    await upsertImgRequest(_editTargetId, _editPromptBlock.full, _editAspect, false, false, _senderForEdit, { chatContactId: contactId });
                                                 }
                                             }
                                             if (editModalHandle) editModalHandle.close();

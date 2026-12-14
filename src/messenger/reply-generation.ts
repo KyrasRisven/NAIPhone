@@ -1272,7 +1272,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                         ? (_senderForImg.displayName || await resolveDisplayName(finalSenderId))
                         : await resolveDisplayName(finalSenderId);
                     const _prepared = await prepareChatPhotoPrompt(_rawPrompt, _senderName, markedText);
-                    await upsertImgRequest(aiMsgObj.id, _prepared, lastUsedAspect, false, false, _senderForImg);
+                    await upsertImgRequest(aiMsgObj.id, _prepared, lastUsedAspect, false, false, _senderForImg, { chatContactId: contactId });
                 }
             }
 

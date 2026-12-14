@@ -452,6 +452,11 @@ async function resolveEffectiveLocation(
         await _hydrateLocationSnapshotCache();
         const _own = _locationSnapshotCache.get(cid);
         let snap: ExtLocationSnapshot | null = _locationSnapshotIsLive(_own) ? _own : null;
+        // 9.1.6: from a provider that also pushes single characters, "*" is the player's own place.
+        // A photo with no known person (scenery, an unknown face) asked for "*" and got the player's room.
+        if (snap && cid === "*" && !(opts && opts.allowPerCharWildcard === true) && _providerPushesPerCharacter(snap.providerId)) {
+            return baseResult;
+        }
         if (!snap && cid !== "*") {
             const _starRaw = _locationSnapshotCache.get("*");
             const _star = _locationSnapshotIsLive(_starRaw) ? _starRaw : null;
@@ -527,8 +532,24 @@ function buildLocationV5TagList(loc: ResolvedEffectiveLocation | null | undefine
     return out;
 }
 
-const LOCATION_CONFLICT_TAG_RE = /\b(?:indoors?|outdoors?|interior|exterior|bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|moonlight|sunlight|starry\s+sky|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny|dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+// 9.1.6: the location tags in four groups. In "override" mode a caption loses only the groups that
+// the provider sends tags for. Before, one list removed all of them, so a place with no weather tags
+// still took "night, rain" out of the photo.
+const LOC_PLACE_RE = /\b(?:bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+const LOC_INDOOR_OUTDOOR_RE = /\b(?:indoors?|outdoors?|interior|exterior)\b/i;
+const LOC_LIGHTING_RE = /\b(?:dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|moonlight|sunlight|lighting)\b/i;
+const LOC_TIME_WEATHER_RE = /\b(?:sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny)\b/i;
+// 9.1.6: a segment with a person or an action in it is a sentence about the scene (the scene
+// description), not a place tag, so "override" keeps it ("she sits on the bed watching the rain").
+const LOC_CLAUSE_RE = /\b(?:she|he|they|we|i|someone|sitting|sits|lying|lies|leaning|leans|standing|stands|walking|walks|running|runs|holding|holds|hugging|hugs|watching|watches|looking|looks|resting|rests|sleeping|sleeps)\b/i;
 
+function _locSegmentIsClause(seg: string): boolean {
+    const bare = seg.replace(/^-?[\d.]+::/, "").replace(/::$/, "").trim();
+    return bare.split(/\s+/).filter(Boolean).length > 4 || LOC_CLAUSE_RE.test(bare);
+}
+
+// 9.1.6: give this the scene tags only, without the quality and style prefix. Before, the
+// prefix went in too, and only its first 2 tags were safe from removal.
 function applyLocationToBaseCaption(
     baseCaption: string,
     negative: string,
@@ -545,6 +566,11 @@ function applyLocationToBaseCaption(
         const parts = baseCaption.split(",").map(x => x.trim()).filter(Boolean);
         let kept = parts;
         if (loc.mode === "override") {
+            const ioOn = !!loc.indoorOutdoor || wantTags.some(t => LOC_INDOOR_OUTDOOR_RE.test(t));
+            const lightOn = !!loc.lightingTags || wantTags.some(t => LOC_LIGHTING_RE.test(t));
+            const timeOn = wantTags.some(t => LOC_TIME_WEATHER_RE.test(t));
+            // A tag in none of the other groups is a place tag ("flower shop", "wooden tables").
+            const placeOn = wantTags.some(t => !LOC_INDOOR_OUTDOOR_RE.test(t) && !LOC_LIGHTING_RE.test(t) && !LOC_TIME_WEATHER_RE.test(t));
             kept = parts.filter((tag, idx) => {
                 // Keep rating/quality/style prefix tags, weighted tags, people counts, and framing tags.
                 if (idx < 2 && /^(?:NSFW|[\d.]+::|rating:|masterpiece|best quality|very aesthetic|absurdres)/i.test(tag)) {
@@ -553,7 +579,12 @@ function applyLocationToBaseCaption(
                 if (/^(?:solo|pov|\d+\s*(?:girls?|boys?|others?)|multiple\s+(?:girls|boys))$/i.test(tag)) {
                     return true;
                 }
-                return !LOCATION_CONFLICT_TAG_RE.test(tag);
+                if (_locSegmentIsClause(tag)) return true;
+                if (placeOn && LOC_PLACE_RE.test(tag)) return false;
+                if (ioOn && LOC_INDOOR_OUTDOOR_RE.test(tag)) return false;
+                if (lightOn && LOC_LIGHTING_RE.test(tag)) return false;
+                if (timeOn && LOC_TIME_WEATHER_RE.test(tag)) return false;
+                return true;
             });
         }
         const haveLower = new Set(kept.map(x => x.toLowerCase()));
@@ -603,3 +634,21 @@ function cameraProviderLocationInstruction(loc: ResolvedEffectiveLocation | null
     return parts.join(" ");
 }
 
+
+// 9.1.6: true when a chat sets its own place, so its photos keep that place. The chat
+// prompt already skips the provider's place for these; photos did not, and "override"
+// swapped the chat's place for the provider's. Two cases count: local context on the
+// contact, and a scene card place set by hand in a one-on-one roleplay chat.
+async function chatOverridesProviderLocation(contactId: string): Promise<boolean> {
+    try {
+        const state = await getChatState();
+        const contact = state.contacts.find(c => c.lorebookId === contactId);
+        if (!contact) return false;
+        if (getContactLocalContext(contact).trim()) return true;
+        if (!contact.isGroup && roleplayOn(contact)) {
+            const card = await getSceneCard(getThreadId(state.currentPersonaId, contactId, false));
+            if (card.auto === false && card.place.trim()) return true;
+        }
+    } catch { }
+    return false;
+}

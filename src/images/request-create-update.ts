@@ -6,7 +6,22 @@ async function upsertImgRequest(
     forceNewSeed: boolean,
     updateAspectOnly: boolean = false,
     senderContact?: ChatContact | null,  // full sender contact record (for fullName, appendLoreTraits, imageNegativeTags)
-    options?: { cfgRescale?: number; sourceApp?: ImageRequestCategory; fallbackCharName?: string; preciseReferenceContactIds?: string[]; skipLocation?: boolean }
+    options?: {
+        cfgRescale?: number;
+        // Where the request is stored and counted. Not the app id for Hook A/D (see hookAppId).
+        sourceApp?: ImageRequestCategory;
+        fallbackCharName?: string;
+        preciseReferenceContactIds?: string[];
+        skipLocation?: boolean;
+        // 9.1.6: the real app id for Hook A/D checks. An external app's photos are stored under
+        // "various", and that id turned off each app's own Hook A/D switch.
+        hookAppId?: string;
+        // 9.1.6: the Messenger chat the photo is for, so its own place (local context, a scene
+        // card set by hand) is kept.
+        chatContactId?: string;
+        // 9.1.6: a place the caller already looked up (Camera, snapshots). null means none.
+        resolvedLocation?: ResolvedEffectiveLocation | null;
+    }
 ): Promise<Record<string, any>> {
     const prefs = await getPrefs();
     const asText = (v: any): string => typeof v === "string" ? v : "";
@@ -22,6 +37,10 @@ async function upsertImgRequest(
     const requests       = await getImageRequests() || {};
     const existing       = requests[msgId] || {};
     const reqCategory    = options?.sourceApp || _imageRequestCategoryIndex[msgId] || "messenger";
+    const effectiveAppId = msgId.startsWith("cam_") ? "camera" : (options?.hookAppId || existing.hookAppId || reqCategory);
+    // 9.1.6: a retry or a new aspect for the same photo keeps the choices made the first time.
+    const chatContactId: string = options?.chatContactId || (typeof existing.chatContactId === "string" ? existing.chatContactId : "");
+    const skipLocation = options?.skipLocation !== undefined ? options.skipLocation === true : existing.noLocation === true;
 
     if (reqCategory === "messenger") {
         lastUsedAspect = aspect;
@@ -121,6 +140,9 @@ async function upsertImgRequest(
     const prefix = [_qualityPfx, omitGlobalStyle ? "" : _stylePfx].filter(Boolean).join(", ");
 
     let baseCaption   = "";
+    // 9.1.6: the caption in two pieces, so the location step edits only the scene tags.
+    let _capPfx = "";
+    let _capBody = "";
     let charCaptions: { charPrompt: string; charNegative: string }[] = [];
     // 8.64.0: per character, their name and an optional action sentence
     // (written \u2e28like this\u2e29 inside their part of the prompt). The sentence
@@ -160,7 +182,9 @@ async function upsertImgRequest(
         const _nsfwPrefix   = _nsfwMatch ? _nsfwMatch[1] : "";
         const _sceneBody    = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
         const sceneFixed    = fixUtf8Mojibake(trimPromptTagCommas(_sceneBody));
-        baseCaption = fixUtf8Mojibake(trimPromptTagCommas(_nsfwPrefix + (prefix ? prefix + ", " + sceneFixed : sceneFixed)));
+        _capPfx = _nsfwPrefix + (prefix ? prefix + ", " : "");
+        _capBody = sceneFixed;
+        baseCaption = fixUtf8Mojibake(trimPromptTagCommas(_capPfx + _capBody));
 
         const charRegex = /\u27ec([\s\S]*?)\u27ed/g;
         let cm: RegExpExecArray | null;
@@ -216,7 +240,7 @@ async function upsertImgRequest(
                 const _charIdForOutfit = _charContact ? _charContact.lorebookId : undefined;
                 const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
                 const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
-                const _outfitAppId = msgId.startsWith("cam_") ? "camera" : reqCategory;
+                const _outfitAppId = effectiveAppId;
                 const _resolvedOutfit = _charIdForOutfit
                     ? await resolveEffectiveOutfit(_charIdForOutfit, {
                         appId: _outfitAppId,
@@ -292,7 +316,9 @@ async function upsertImgRequest(
         const _nsfwMatchLeg  = fixedPrompt.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
         const _nsfwPfxLeg    = _nsfwMatchLeg ? _nsfwMatchLeg[1] : "";
         const _bodyLeg       = _nsfwPfxLeg ? fixedPrompt.slice(_nsfwPfxLeg.length) : fixedPrompt;
-        baseCaption = _nsfwPfxLeg + (prefix ? prefix + ", " + _bodyLeg : _bodyLeg);
+        _capPfx = _nsfwPfxLeg + (prefix ? prefix + ", " : "");
+        _capBody = _bodyLeg;
+        baseCaption = _capPfx + _capBody;
 
         // A legacy-format prompt (no ⟬⟭ blocks) used to clear charCaptions
         // outright, so the generation went out with NO character block at all —
@@ -377,17 +403,35 @@ async function upsertImgRequest(
     // completely untouched when no location provider snapshot is active.
     try {
         const _skipProviderLocForCamSet = msgId.startsWith("cam_") && !!(await getActiveCameraSet());
-        // 9.1.6: an external app can ask for no location, such as Streamr's VTuber avatars. With no matching
-        // character, the lookup below falls back to the global location ("*"), so a picture with no place still got one.
-        if (!_skipProviderLocForCamSet && options?.skipLocation !== true) {
-            const _locCharId = _ccIds.find(Boolean) || senderContact?.lorebookId || "*";
-            const _resolvedLoc = await resolveEffectiveLocation(_locCharId, {
-                appId: msgId.startsWith("cam_") ? "camera" : reqCategory,
-                allowLiveQuery: false
-            });
-            if (_resolvedLoc.source === "provider") {
-                const _locApplied = applyLocationToBaseCaption(baseCaption, _globalNegative, _resolvedLoc);
-                baseCaption = _locApplied.prompt;
+        // 9.1.6: an external app can ask for no location, such as Streamr's VTuber avatars.
+        let _skipLoc = _skipProviderLocForCamSet || skipLocation;
+        // 9.1.6: a chat with its own place (local context, a scene card set by hand) keeps it.
+        if (!_skipLoc && chatContactId && await chatOverridesProviderLocation(chatContactId)) _skipLoc = true;
+        if (!_skipLoc) {
+            let _resolvedLoc: ResolvedEffectiveLocation | null = null;
+            if (options?.resolvedLocation !== undefined) {
+                // 9.1.6: Camera and snapshots looked up the place for the prompt already. A second
+                // lookup here could pick another person and replace the place the prompt used.
+                _resolvedLoc = options.resolvedLocation;
+            } else {
+                // 9.1.6: whose place the photo shows. People in the picture that the phone does not
+                // know get no place: the old "*" fallback gave them the player's room. A picture with
+                // nobody in it (scenery) takes the sender's place, else "*" (which only a provider
+                // that sends one place for everyone fills).
+                let _locCharId = "";
+                if (!isNewFormat) _locCharId = senderContact?.lorebookId || "";
+                else if (charCaptions.length > 0) _locCharId = _ccIds.find(Boolean) || "";
+                else _locCharId = senderContact?.lorebookId || "*";
+                if (_locCharId) {
+                    _resolvedLoc = await resolveEffectiveLocation(_locCharId, {
+                        appId: effectiveAppId,
+                        allowLiveQuery: false
+                    });
+                }
+            }
+            if (_resolvedLoc && _resolvedLoc.source === "provider") {
+                const _locApplied = applyLocationToBaseCaption(_capBody, _globalNegative, _resolvedLoc);
+                baseCaption = fixUtf8Mojibake(trimPromptTagCommas(_capPfx + _locApplied.prompt));
                 _globalNegative = _locApplied.negative;
             }
         }
@@ -466,7 +510,10 @@ async function upsertImgRequest(
         flexyStyle:   _stylePfx,
         flexyNegative: _globalNegative,
         flexyPrompt:  fixUtf8Mojibake(isNewFormat ? promptForParse : rawPromptBody.trim()),
-        status: "pending"
+        status: "pending",
+        ...(skipLocation ? { noLocation: true } : {}),
+        ...(chatContactId ? { chatContactId } : {}),
+        ...(options?.hookAppId ? { hookAppId: options.hookAppId } : (existing.hookAppId ? { hookAppId: existing.hookAppId } : {}))
     };
     // Placeholder size behavior:
     // - Aspect toggle alone must NOT resize immediately.
@@ -519,13 +566,13 @@ function stripImagePromptsForNoImages(text: string): string {
 }
 
 async function requestImageGeneration(msgId: string, prompt: string, aspect: 'V'|'S'|'H', contactId: string, senderContact?: ChatContact | null) {
-    await upsertImgRequest(msgId, prompt, aspect, false, false, senderContact);
+    await upsertImgRequest(msgId, prompt, aspect, false, false, senderContact, { chatContactId: contactId });
     await renderChatWindow(contactId, false);
 }
 
 // Re-generates with a forced new seed (used by the 🔄 button after first generation).
 async function retryImageGeneration(msgId: string, prompt: string, aspect: 'V'|'S'|'H', contactId: string, senderContact?: ChatContact | null) {
-    await upsertImgRequest(msgId, prompt, aspect, true, false, senderContact);
+    await upsertImgRequest(msgId, prompt, aspect, true, false, senderContact, { chatContactId: contactId });
     await renderChatWindow(contactId, false);
 }
 
