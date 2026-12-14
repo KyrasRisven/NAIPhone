@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1799476800000
-version: 1.12.10
+updatedAt: 1799568000000
+version: 1.12.11
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -934,6 +934,51 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "NEXT_PLAN: <what they do after, or none>"
     ].join("\n")
   },
+  // 1.12.11: the From Outfit stream type.
+  streamr_clothing_plan: {
+    description: "Streamr: decide what kind of stream a character runs in the clothes they wear right now",
+    filter: ["streamr"],
+    default: [
+      "[ STREAMR OUTFIT STREAM PLANNER ]",
+      "${CHAR_NAME} goes live right now, in the clothes they wear at this moment. Decide what kind of livestream fits those clothes.",
+      "What ${CHAR_NAME} wears: ${OUTFIT_INFO}",
+      "Where ${CHAR_NAME} is: ${LOCATION_INFO}",
+      "Time and setting: ${TIME_INFO}",
+      "${SPICINESS_RULE}",
+      "",
+      "Rules:",
+      "- Build the stream around the clothes: workout clothes give a workout stream, a costume gives a cosplay showcase, pajamas give a cozy late chat, a uniform gives a stream about that job or school.",
+      "- ${CHAR_NAME} does not change clothes before the stream starts. The stream starts in exactly these clothes.",
+      "- Stay true to ${CHAR_NAME}'s personality, habits, and the place and time.",
+      "- STYLE is the closest normal stream style. Choose one of: ${STYLE_CHOICES}.",
+      "- CAMERA is one of: webcam, phone_carrying, phone_set_down.",
+      "- DURATION is how many minutes the stream lasts. Use at least ${MIN_DURATION}.",
+      "- Output ONLY these lines:",
+      "STYLE: <one style>",
+      "TITLE: <stream title in ${CHAR_NAME}'s voice, under 70 chars>",
+      "ACTIVITY: <one sentence: what ${CHAR_NAME} does on stream in these clothes>",
+      "CAMERA: <webcam, phone_carrying, or phone_set_down>",
+      "BACKGROUND: <comma-separated image tags for the place>",
+      "DURATION: <minutes, a number>",
+      "NEXT_PLAN: <what ${CHAR_NAME} does after the stream, or none>"
+    ].join("\n"),
+    xialongDefault: [
+      "[ STREAMR OUTFIT STREAM PLANNER ]",
+      "${CHAR_NAME} goes live now in what they wear: ${OUTFIT_INFO}",
+      "Where: ${LOCATION_INFO}",
+      "Time: ${TIME_INFO}",
+      "${SPICINESS_RULE}",
+      "Pick a stream that fits the clothes. No change of clothes. STYLE is one of: ${STYLE_CHOICES}.",
+      "Output ONLY:",
+      "STYLE: <style>",
+      "TITLE: <stream title>",
+      "ACTIVITY: <one sentence>",
+      "CAMERA: <webcam, phone_carrying, or phone_set_down>",
+      "BACKGROUND: <comma-separated place tags>",
+      "DURATION: <minutes, at least ${MIN_DURATION}>",
+      "NEXT_PLAN: <what they do after, or none>"
+    ].join("\n")
+  },
   streamr_guest_check: {
     description: "Streamr: decide whether a contact at the streamer's place joins the stream as a guest",
     filter: ["streamr"],
@@ -1250,6 +1295,12 @@ const STREAMR_PROMPT_UI_META: {
     varsHint: "${CHAR_NAME}, ${LOCATION_INFO}, ${TIME_INFO}, ${SPICINESS_RULE}, ${DECLINE_RULE}, ${STYLE_CHOICES}, ${MIN_DURATION}"
   },
   {
+    key: "streamr_clothing_plan",
+    shortLabel: "From Outfit",
+    title: "Outfit Stream Planner (stream type from the clothes)",
+    varsHint: "${CHAR_NAME}, ${OUTFIT_INFO}, ${LOCATION_INFO}, ${TIME_INFO}, ${SPICINESS_RULE}, ${STYLE_CHOICES}, ${MIN_DURATION}"
+  },
+  {
     key: "streamr_guest_check",
     shortLabel: "Guest Check",
     title: "Stream Guest Check (contact at the same place)",
@@ -1285,7 +1336,7 @@ async function getStreamrInstruction(key: string, vars?: Record<string, string>)
 // PART 4: Data Types, Categories, Superchat Tiers & Persistent Storage
 // ============================================================================
 
-type StreamCategoryKey = "chatting" | "gaming" | "irl" | "asmr" | "cosplay" | "fitness" | "story" | "location" | "lewd" | "private" | "vip";
+type StreamCategoryKey = "chatting" | "gaming" | "irl" | "asmr" | "cosplay" | "fitness" | "story" | "location" | "clothing" | "lewd" | "private" | "vip";
 type StreamAspect = "H" | "V" | "S";
 type StreamChatBoxHeight = "short" | "medium" | "high";
 
@@ -1363,6 +1414,15 @@ const STREAM_CATEGORIES: StreamCategoryDef[] = [
     shortLabel: "Location",
     fullLabel: "Live From Current Location",
     sceneHint: "streaming from wherever the character is right now, with a camera setup and activity that fit that place"
+  },
+  // 1.12.11: The stream type comes from what the character wears right now (from the wardrobe app, else the
+  // lore). At stream start, planClothingStream picks the activity, the camera and the background for it.
+  {
+    key: "clothing",
+    emoji: "👚",
+    shortLabel: "From Outfit",
+    fullLabel: "Live In Current Outfit",
+    sceneHint: "a stream that fits what the character is wearing right now"
   },
   {
     key: "lewd",
@@ -2074,13 +2134,18 @@ function getCategoryDef(key: string): StreamCategoryDef {
 }
 
 // 1.9.0: The category for prompts and labels. A location stream gets its label and scene hint from its plan.
+// 1.12.11: The stream types whose plan comes from an AI call at stream start (stored in locationPlan).
+function isPlannedCategory(category: StreamCategoryKey): boolean {
+  return category === "location" || category === "clothing";
+}
+
 function getStreamCategoryDef(stream: { category: StreamCategoryKey; locationPlan?: StreamLocationPlan | null }): StreamCategoryDef {
   const base = getCategoryDef(stream.category);
   const plan = stream.locationPlan;
-  if (stream.category !== "location" || !plan) return base;
+  if (!isPlannedCategory(stream.category) || !plan) return base;
   return {
     ...base,
-    fullLabel: `Live From ${plan.placeLabel}`,
+    fullLabel: stream.category === "clothing" ? base.fullLabel : `Live From ${plan.placeLabel}`,
     sceneHint: `${plan.activity}; streaming from ${plan.placeLabel}${plan.placeTags ? ` (${plan.placeTags})` : ""}`
   };
 }
@@ -2227,6 +2292,10 @@ type StreamLocationPlan = {
   activity: string;
   // The closest normal stream style. Camera tags and the image framing use this style.
   baseStyle: StreamCategoryKey;
+  // 1.12.11: the kind of clothes the location app suggests for this place ("casual", "work", ...).
+  suggestedOutfitCategory?: string;
+  // 1.12.11: only for a "clothing" stream: the outfit that the planner built the stream around.
+  outfitSummary?: string;
 };
 type StreamPhoneCarryMode = "carrying" | "set_down";
 
@@ -2304,6 +2373,8 @@ type ChannelMemoryRecord = {
   updatedAt: number;
 };
 
+type StreamClosetItem = { slot: string; itemId: string; name: string };
+
 type ActiveStreamSession = {
   streamerId: string;
   streamerName: string;
@@ -2332,6 +2403,14 @@ type ActiveStreamSession = {
   lastFullOutfit?: string;
   // 1.8.7: Credits that only the player tipped. totalTips also counts the crowd tips.
   playerTips?: number;
+  // 1.12.11: The outfit that the host knew at stream start (Hook A), or null when none was set.
+  preStreamOutfit?: HostEffectiveOutfit | null;
+  // 1.12.11: Closet pieces that the wardrobe app took off during the stream, as it named them. The stream end
+  // puts them back on.
+  removedOutfitItems?: StreamClosetItem[];
+  // 1.12.11: Pieces that the stream put on that were not in the closet. The wardrobe app keeps them only while
+  // they are worn, and the stream end takes them off.
+  addedOutfitItems?: StreamClosetItem[];
   // 1.9.0: Only for a "location" stream: the place and the activity that the planner chose.
   locationPlan?: StreamLocationPlan | null;
   // 1.9.1: True for a background stream that the player has not opened yet. The Lobby then shows a notice
@@ -2379,6 +2458,9 @@ type StreamrSettings = {
   allowBackgroundLive: boolean;
   showImagePromptButton: boolean;
   enforceStreamOutfit: boolean;
+  // 1.12.11: Clothes that come off or go on during a stream change the wardrobe app too (Dressr), and the stream
+  // end puts the closet back the way it was. True by default.
+  syncClosetOutfit: boolean;
   chatBoxHeight: StreamChatBoxHeight;
   defaultAspect: StreamAspect;
   defaultSpiciness: number;
@@ -2559,7 +2641,7 @@ async function getStreamrTags(characterId: string): Promise<StreamrTags> {
 // ", "). "list": a free list. "enum:a|b": one value. "enumlist:a|b": a list of those values. "num:lo-hi": a number.
 // "range": "45-120" or one number. "chance": never, low, normal, high, or 0-100. "audience": a size word or a range.
 // STREAMR_TAGS_PROPOSAL.md describes what each tag does.
-const STREAMR_STYLE_KEYS = "chatting|gaming|irl|asmr|cosplay|fitness|story|lewd|location";
+const STREAMR_STYLE_KEYS = "chatting|gaming|irl|asmr|cosplay|fitness|story|lewd|location|clothing";
 const STREAMR_TAG_SPECS: Record<string, string> = {
   never_streams: "flag", never_background: "flag", bg_chance: "chance",
   schedule: "enumlist:morning|afternoon|evening|night",
@@ -2776,7 +2858,7 @@ function clampSpiceByTags(spice: number, category: StreamCategoryKey, t: Streamr
 function styleBlockedByTags(style: StreamCategoryKey, t: StreamrTags): string {
   const styles = tagEnumList(t, "styles");
   if (tagEnumList(t, "never_styles").includes(style)) return "never does";
-  if (styles.length && style !== "location" && !styles.includes(style)) return "does not do";
+  if (styles.length && !isPlannedCategory(style) && !styles.includes(style)) return "does not do";
   if (style === "lewd" && (tagFlag(t, "never_lewd") || tagFlag(t, "lewd_private_only"))) return "never does public";
   // 1.11.3: A "max_spiciness" below the type's minimum (Lewd: 4) also rules the type out.
   if (clampSpiceByTags(5, style, t, true) < minSpiceForCategory(style)) return "keeps the spiciness too low for";
@@ -3096,6 +3178,15 @@ function tryParseStorageObj(raw: any): any {
   return null;
 }
 
+// 1.12.11: A stored list of closet pieces, cleaned on load.
+function normalizeClosetItems(raw: any): StreamClosetItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x: any) => x && typeof x === "object" && (String(x.name || "").trim() || String(x.itemId || "").trim()))
+    .slice(0, 24)
+    .map((x: any) => ({ slot: String(x.slot || "").slice(0, 40), itemId: String(x.itemId || "").slice(0, 80), name: String(x.name || "").slice(0, 80) }));
+}
+
 async function loadStreamrState(): Promise<StreamrStorageData> {
   let raw = tryParseStorageObj(await api.v1.storyStorage.get(STORAGE_KEY_STREAMR));
   if (!raw) {
@@ -3119,6 +3210,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     allowBackgroundLive: rawSettings.allowBackgroundLive !== false,
     showImagePromptButton: rawSettings.showImagePromptButton === true,
     enforceStreamOutfit: rawSettings.enforceStreamOutfit !== false,
+    syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
@@ -3200,6 +3292,18 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       // 1.8.7: New fields. A stream from 1.8.6 or older starts without a full outfit record, and its player
       // tips start at 0 because older versions did not separate them from the crowd tips.
       lastFullOutfit: String(s.lastFullOutfit || ""),
+      preStreamOutfit: (s.preStreamOutfit && typeof s.preStreamOutfit === "object" && (s.preStreamOutfit.v5Tags || s.preStreamOutfit.proseSummary))
+        ? {
+            source: String(s.preStreamOutfit.source || ""),
+            providerId: String(s.preStreamOutfit.providerId || ""),
+            v5Tags: String(s.preStreamOutfit.v5Tags || "").slice(0, 400),
+            proseSummary: String(s.preStreamOutfit.proseSummary || "").slice(0, 400),
+            tier: String(s.preStreamOutfit.tier || ""),
+            activeItemIds: Array.isArray(s.preStreamOutfit.activeItemIds) ? s.preStreamOutfit.activeItemIds.map(String).slice(0, 24) : []
+          }
+        : null,
+      removedOutfitItems: normalizeClosetItems(s.removedOutfitItems),
+      addedOutfitItems: normalizeClosetItems(s.addedOutfitItems),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -3256,7 +3360,11 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
             placeLabel: String(s.locationPlan.placeLabel).trim().slice(0, 80),
             placeTags: String(s.locationPlan.placeTags || "").slice(0, 300),
             activity: String(s.locationPlan.activity || "").slice(0, 240),
-            baseStyle: STREAM_CATEGORIES.some((c) => c.key === s.locationPlan.baseStyle) ? s.locationPlan.baseStyle : "chatting"
+            baseStyle: STREAM_CATEGORIES.some((c) => c.key === s.locationPlan.baseStyle) ? s.locationPlan.baseStyle : "chatting",
+            ...(String(s.locationPlan.suggestedOutfitCategory || "").trim()
+              ? { suggestedOutfitCategory: String(s.locationPlan.suggestedOutfitCategory).trim().slice(0, 40) } : {}),
+            ...(String(s.locationPlan.outfitSummary || "").trim()
+              ? { outfitSummary: String(s.locationPlan.outfitSummary).trim().slice(0, 260) } : {})
           }
         : null,
       playerTips: Math.max(0, Math.trunc(Number(s.playerTips) || 0)),
@@ -5098,7 +5206,7 @@ async function executeStreamBeat(opts: {
     eventParts.push(...buildStreamerPollGoalOffers(stream, sTags, opts.mode));
     // 1.12.0: The overlay model shows the emotion that the AI picks.
     // 1.12.2: A Gaming stream with an overlay model shows the game. The AI says what the game screen shows.
-    if (_beatModelOverlay && stream.category === "gaming") {
+    if (_beatModelOverlay && effectiveStreamStyle(stream) === "gaming") {
       eventParts.push(`GAME SCREEN: Directly below the COMMUNITY_TIP line, add one line "GAME_SCREEN: <8 to 14 comma-separated image tags>" for what the game shows on screen right now: the kind of game, the scene, the action, and the user interface. Name no streamer, no avatar, no webcam, and no room.`);
     }
     if (_beatModelOverlay) {
@@ -5413,7 +5521,7 @@ async function executeStreamBeat(opts: {
       if (nextCarry !== cur.phoneCarryMode) {
         cur.phoneCarryMode = nextCarry;
         // 1.9.0: A location stream uses its planned style for camera tags.
-        const camStyle: StreamCategoryKey = cur.category === "location" && cur.locationPlan ? cur.locationPlan.baseStyle : cur.category;
+        const camStyle: StreamCategoryKey = effectiveStreamStyle(cur);
         cur.cameraViewTags = adaptCameraTagsForPhoneCarry(cur.cameraViewTags, camStyle, nextCarry);
       }
     }
@@ -5434,11 +5542,20 @@ async function executeStreamBeat(opts: {
     if (blockUndress) {
       if (enableDebug) api.v1.log(`[Streamr] never_undresses kept ${cur.streamerName}'s outfit.`);
     } else {
+      const outfitBefore = cur.currentOutfit;
       if (outfitResult.outfit) {
         cur.currentOutfit = outfitResult.outfit;
       }
       cur.wardrobeHistory = outfitResult.updatedWardrobe;
       cur.lastFullOutfit = outfitResult.lastFullOutfit;
+      // 1.12.11: the wardrobe app follows the clothes that came off or went on in this beat. Only a beat whose
+      // text takes clothes off or puts clothes on (or that changes an undressed state) counts, so an outfit that
+      // the AI only reworded does not change the closet.
+      const beatText = `${parsed.action || ""} ${parsed.speech || ""}`;
+      const undressedNow = (o: string): boolean => String(o || "").split(",").some((x) => UNDRESSED_STATE_TAG_RE.test(x));
+      if (REMOVAL_VERB_RE.test(beatText) || PUT_ON_VERB_RE.test(beatText) || undressedNow(outfitBefore) !== undressedNow(cur.currentOutfit)) {
+        await syncStreamOutfitToCloset(cur, outfitBefore, cur.currentOutfit);
+      }
     }
 
     // 3) Update background/setting tags if carrying the phone and moving to a new location
@@ -5651,11 +5768,11 @@ async function executeStreamBeat(opts: {
 
     // 1.12.2: An overlay stream that is not Gaming keeps one still background. It changes only at the start, with no
     // frame, or on a tap that asks for a new image. The model overlay still changes on every beat, with no generation.
-    const stillScreen = _beatModelOverlay && cur.category !== "gaming";
+    const stillScreen = _beatModelOverlay && effectiveStreamStyle(cur) !== "gaming";
     // A frame from before the overlay (it still shows the streamer) also gets replaced once.
     const shouldUpdateImage = stillScreen
       ? opts.forceNewImage === true || opts.mode === "start" || !cur.frameId ||
-        cur.framePrompt !== buildVtuberScreenPrompt(cur.category, "")
+        cur.framePrompt !== buildVtuberScreenPrompt(effectiveStreamStyle(cur), "")
       : opts.forceNewImage === true ||
         opts.mode === "start" ||
         opts.mode === "superchat" ||
@@ -5703,7 +5820,7 @@ async function executeStreamBeat(opts: {
       finalImgPrompt = finalImgPrompt.replace(/^\u2997/, `\u2997${spiceInfo.nsfwPrefix}`);
     }
     // 1.12.2: With an overlay model, Streamr writes the stream image itself: no character, no place, no outfit.
-    if (_beatModelOverlay) finalImgPrompt = buildVtuberScreenPrompt(cur.category, parsed.gameScreen);
+    if (_beatModelOverlay) finalImgPrompt = buildVtuberScreenPrompt(effectiveStreamStyle(cur), parsed.gameScreen);
 
     if (shouldUpdateImage) {
       const oldFrameId = cur.frameId;
@@ -6186,6 +6303,325 @@ const STREAM_MAX_MINUTES = 240;
 
 // 1.9.0: Read where the character is (Hook D location providers, such as Mapr), then ask the model what stream
 // fits that place. Returns null when the model output cannot be used.
+// 1.12.11: What the host's outfit system (Hook A) says the character wears now, from the wardrobe app (Dressr)
+// or the story. Returns null when no app or story change sets it (the lore outfit then counts).
+type HostEffectiveOutfit = {
+  source: string;
+  providerId: string;
+  v5Tags: string;
+  proseSummary: string;
+  tier: string;
+  activeItemIds: string[];
+};
+
+async function fetchHostEffectiveOutfit(characterId: string, allowIntimate: boolean): Promise<HostEffectiveOutfit | null> {
+  try {
+    const res = await extClient.rpc<any>(
+      "getEffectiveOutfit",
+      { characterId, appId: "streamr", allowIntimate, allowLiveQuery: true },
+      8000
+    );
+    if (!res || res.source === "base") return null;
+    const v5Tags = String(res.v5Tags || "").trim();
+    const proseSummary = String(res.proseSummary || "").trim();
+    if (!v5Tags && !proseSummary) return null;
+    return {
+      source: String(res.source || ""),
+      providerId: String(res.providerId || ""),
+      v5Tags: v5Tags.slice(0, 400),
+      proseSummary: proseSummary.slice(0, 400),
+      tier: String(res.tier || ""),
+      activeItemIds: Array.isArray(res.activeItemIds) ? res.activeItemIds.map(String).filter(Boolean).slice(0, 24) : []
+    };
+  } catch {
+    return null;
+  }
+}
+
+// 1.12.11: Puts the outfit that the host knows at stream start into the stream, so the first beat and the first
+// image show what the character really wears. The outfit history and the last full outfit start from it too.
+function seedStreamOutfit(stream: ActiveStreamSession, outfit: HostEffectiveOutfit | null): void {
+  stream.preStreamOutfit = outfit;
+  if (!outfit) return;
+  const tags = (outfit.v5Tags || outfit.proseSummary).split(",").map((t) => t.trim()).filter(Boolean);
+  if (!tags.length) return;
+  stream.currentOutfit = tags.join(", ").slice(0, 260);
+  stream.wardrobeHistory = tags.filter((t) => !UNDRESSED_STATE_TAG_RE.test(t)).slice(0, 24);
+  const top = tags.some((t) => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+  const bottom = tags.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+  if (top && bottom && !tags.some((t) => UNDRESSED_STATE_TAG_RE.test(t))) stream.lastFullOutfit = stream.currentOutfit;
+}
+
+// 1.12.11: The closet pieces that changed between two stream outfits. A piece that another piece of the same kind
+// replaced ("black hoodie" to "oversized black hoodie") counts as the same piece, because the AI often rewords
+// the outfit. A move to a nude state counts as everything off, and a move from an undressed state to a full
+// outfit counts as everything back on.
+function diffStreamOutfits(prevOutfit: string, nextOutfit: string): {
+  removedItems: string[];
+  addedItems: string[];
+  removedAll: boolean;
+  redressedAll: boolean;
+} {
+  const split = (o: string): string[] => String(o || "").split(",").map((t) => t.trim()).filter(Boolean);
+  const prev = split(prevOutfit);
+  const next = split(nextOutfit);
+  const piece = (t: string): boolean => isStreamClothingTag(t) && !UNDRESSED_STATE_TAG_RE.test(t);
+  const has = (list: string[], t: string): boolean => list.some((x) => x.toLowerCase() === t.toLowerCase());
+  const isNude = (list: string[]): boolean => list.some((t) => /^\s*(nude|completely nude|fully nude|naked)\s*$/i.test(t));
+  const covers = (list: string[]): boolean =>
+    list.some((t) => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t)) && list.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+  const removedAll = isNude(next) && !isNude(prev) && prev.some(piece);
+  const redressedAll = prev.some((t) => UNDRESSED_STATE_TAG_RE.test(t)) && covers(next) && !next.some((t) => UNDRESSED_STATE_TAG_RE.test(t));
+  const gone = prev.filter((t) => piece(t) && !has(next, t));
+  const fresh = next.filter((t) => piece(t) && !has(prev, t));
+  return {
+    removedItems: removedAll ? [] : gone.filter((t) => !fresh.some((n) => shareGarmentGroup(t, n))),
+    addedItems: redressedAll ? [] : fresh.filter((t) => !gone.some((o) => shareGarmentGroup(o, t))),
+    removedAll,
+    redressedAll
+  };
+}
+
+// 1.12.11: Only a character whose clothes the host tracked at stream start (Dressr, or a story outfit) syncs.
+// A VTuber whose real clothes never show keeps the real closet as it is.
+async function canSyncStreamCloset(stream: ActiveStreamSession): Promise<boolean> {
+  if (!stream.preStreamOutfit) return false;
+  const st = await loadStreamrState();
+  if (st.settings.syncClosetOutfit === false) return false;
+  return !(await vtuberHidesRealOutfit(stream.streamerId));
+}
+
+function addClosetItems(list: StreamClosetItem[] | undefined, items: any): StreamClosetItem[] {
+  const out = [...(list || [])];
+  for (const it of Array.isArray(items) ? items : []) {
+    const name = String(it?.name || "").trim();
+    const itemId = String(it?.itemId || "").trim();
+    if (!name && !itemId) continue;
+    if (out.some((x) => (itemId && x.itemId === itemId) || (name && x.name.toLowerCase() === name.toLowerCase()))) continue;
+    out.push({ slot: String(it?.slot || ""), itemId, name });
+  }
+  return out.slice(-24);
+}
+
+// 1.12.11: Sends the outfit change of one beat (or a Director edit, or a rewind) to the wardrobe app through the
+// host (removeOutfitItem / addOutfitItem), and remembers what changed for the stream end. A piece that comes back
+// on uses the name that the wardrobe app gave when it came off, so Dressr puts the same closet piece back on.
+async function syncStreamOutfitToCloset(stream: ActiveStreamSession, prevOutfit: string, nextOutfit: string): Promise<void> {
+  if (String(prevOutfit || "").trim() === String(nextOutfit || "").trim()) return;
+  if (!(await canSyncStreamCloset(stream))) return;
+  const diff = diffStreamOutfits(prevOutfit, nextOutfit);
+  const cid = stream.streamerId;
+  const remove = async (params: Record<string, any>): Promise<void> => {
+    try {
+      const res = await extClient.rpc<any>("removeOutfitItem", { characterId: cid, reason: "streamr", ...params }, 8000);
+      stream.removedOutfitItems = addClosetItems(stream.removedOutfitItems, res?.removed);
+    } catch {
+      // Nothing matched in the closet. The stream outfit still changes.
+    }
+  };
+  if (diff.removedAll) {
+    await remove({ removeAll: true });
+  } else {
+    for (const tag of diff.removedItems.slice(0, 6)) await remove({ itemName: tag });
+  }
+  if (diff.redressedAll) {
+    await redressStreamerInCloset(stream, false);
+    return;
+  }
+  for (const tag of diff.addedItems.slice(0, 6)) {
+    const lc = tag.toLowerCase();
+    const back = (stream.removedOutfitItems || []).find((it) => {
+      const n = it.name.toLowerCase();
+      return n === lc || n.includes(lc) || lc.includes(n) || shareGarmentGroup(tag, it.name);
+    });
+    try {
+      if (back) {
+        await extClient.rpc<any>("addOutfitItem", { characterId: cid, action: "wear", item: { name: back.name, slot: back.slot }, reason: "streamr" }, 8000);
+        stream.removedOutfitItems = (stream.removedOutfitItems || []).filter((it) => it !== back);
+      } else {
+        const res = await extClient.rpc<any>("addOutfitItem", { characterId: cid, action: "wear", item: { name: tag, v5Tags: tag }, reason: "streamr" }, 8000);
+        stream.addedOutfitItems = addClosetItems(stream.addedOutfitItems, res?.items);
+      }
+    } catch {}
+  }
+}
+
+// 1.12.11: Puts the closet back the way it was before the stream: it takes off the pieces that the stream put on,
+// then puts the pieces that came off back on (newest first). With "clearAdded" false (a full redress during the
+// stream), the pieces that the stream put on stay recorded.
+async function redressStreamerInCloset(stream: ActiveStreamSession, clearAdded = true): Promise<void> {
+  const removed = stream.removedOutfitItems || [];
+  const added = stream.addedOutfitItems || [];
+  if (!removed.length && !(clearAdded && added.length)) return;
+  if (!(await canSyncStreamCloset(stream))) return;
+  const cid = stream.streamerId;
+  if (clearAdded && added.length) {
+    const ids = added.map((x) => x.itemId).filter(Boolean);
+    try {
+      if (ids.length) await extClient.rpc<any>("removeOutfitItem", { characterId: cid, itemIds: ids, reason: "streamr_redress" }, 8000);
+    } catch {}
+    for (const it of added.filter((x) => !x.itemId)) {
+      try { await extClient.rpc<any>("removeOutfitItem", { characterId: cid, itemName: it.name, reason: "streamr_redress" }, 8000); } catch {}
+    }
+    stream.addedOutfitItems = [];
+  }
+  for (const it of [...removed].reverse()) {
+    try {
+      await extClient.rpc<any>("addOutfitItem", { characterId: cid, action: "wear", item: { name: it.name, slot: it.slot }, reason: "streamr_redress" }, 8000);
+    } catch {}
+  }
+  stream.removedOutfitItems = [];
+}
+
+// 1.12.11: The planner for a From Outfit stream. The player starts it, so the character never declines. It reads
+// the outfit (Hook A, else the lore) and the place, and picks the style, the title, the activity, the camera, the
+// background and the length.
+async function planClothingStream(opts: {
+  streamerId: string;
+  streamerName: string;
+  spiciness: number;
+  adultEnabled: boolean;
+  outfit: HostEffectiveOutfit | null;
+}): Promise<LocationStreamDecision | null> {
+  let loc: any = null;
+  try {
+    loc = await extClient.rpc<any>("getEffectiveLocation", { characterId: opts.streamerId, appId: "streamr", allowLiveQuery: true }, 6000);
+  } catch {}
+  const locName = [String(loc?.locationName || "").trim(), String(loc?.areaName || "").trim()].filter(Boolean).join(" — ");
+  const locTags = [String(loc?.v5Tags || "").trim(), String(loc?.lightingTags || "").trim()].filter(Boolean).join(", ");
+  const knownPlace = !!loc && loc.source !== "base" && !!(locName || locTags);
+  const atHome = knownPlace && loc.isHome === true;
+  const clockInfo = await readStreamClockInfo();
+  const t = await getScopedStreamrTags(opts.streamerId, { category: "clothing", clock: clockInfo });
+
+  const outfitText = opts.outfit ? (opts.outfit.proseSummary || opts.outfit.v5Tags) : "";
+  const outfitInfo = outfitText
+    ? outfitText
+    : `Unknown. No wardrobe app tracks ${opts.streamerName}'s clothes right now. Infer what they most plausibly wear from their lore, the time of day, and the recent story.`;
+  const locationInfo = knownPlace
+    ? [locName || "an unnamed place", loc.isHome === true ? "[this is their home]" : "", locTags ? `Place tags: ${locTags}` : ""].filter(Boolean).join(" ")
+    : "Unknown. Use their home or wherever the recent story puts them.";
+
+  let bundle: any = {};
+  try {
+    bundle = await extClient.rpc<any>(
+      "getRoleplayContextBundle",
+      {
+        participantIds: [opts.streamerId],
+        speakerId: opts.streamerId,
+        appId: "streamr",
+        includeLore: true,
+        includeEnvironment: true,
+        includePersonaPrompt: false,
+        includeStory: true,
+        storyMaxTokens: 400,
+        includeBloomr: true,
+        includeRelationships: false
+      },
+      12000
+    );
+  } catch {}
+
+  let spice = clampSpiceByTags(opts.spiciness || 1, "clothing", t, opts.adultEnabled);
+  if (spice > STREAMR_ALL_AGES_MAX_SPICE && !(await fetchKnownAdults([opts.streamerId]))[opts.streamerId]) {
+    spice = STREAMR_ALL_AGES_MAX_SPICE;
+  }
+  const spiceInfo = ratingGuidanceForSpiciness(spice, opts.adultEnabled);
+  let styleChoices = STREAM_CATEGORIES
+    .filter((c) => !c.isOneOnOne && !isPlannedCategory(c.key) && c.key !== "story")
+    .filter((c) => !c.adultOnly || opts.adultEnabled)
+    .filter((c) => typeof c.minSpiciness !== "number" || spice >= c.minSpiciness)
+    .filter((c) => !styleBlockedByTags(c.key, t))
+    .map((c) => c.key);
+  if (styleChoices.length === 0) styleChoices = ["chatting"];
+
+  const userPrompt = await getStreamrInstruction("streamr_clothing_plan", {
+    CHAR_NAME: opts.streamerName,
+    OUTFIT_INFO: outfitInfo,
+    LOCATION_INFO: locationInfo,
+    TIME_INFO: String(bundle?.environmentContext || "").trim() || "Unknown time.",
+    SPICINESS_RULE: spiceInfo.spicinessRule,
+    STYLE_CHOICES: styleChoices.join(", "),
+    MIN_DURATION: String(STREAM_MIN_MINUTES)
+  }) + (knownPlace
+    ? `\n- ${opts.streamerName} is at ${locName || "the place above"} right now, and the stream happens there. BACKGROUND describes only this place.`
+    : "");
+
+  const sysBlocks: string[] = [];
+  if (bundle?.loreContext) sysBlocks.push(await cappedBundleLore(bundle, [{ id: opts.streamerId, name: opts.streamerName }]));
+  if (bundle?.storyContext) sysBlocks.push(`[ Recent Story Context ]\n${String(bundle.storyContext).trim()}`);
+  const messages = [
+    ...(sysBlocks.length > 0 ? [{ role: "system", content: sysBlocks.join("\n\n") }] : []),
+    { role: "user", content: userPrompt }
+  ];
+
+  let rawOut = "";
+  try {
+    const genRes = await extClient.rpc<{ text: string }>(
+      "budgetGenerate",
+      { messages, params: { max_tokens: 380 }, waitForIdle: true, logSource: "Streamr-OutfitPlan" },
+      120000
+    );
+    rawOut = String(genRes?.text || "");
+  } catch (e) {
+    api.v1.error(`[Streamr] outfit plan failed: ${formatExtClientError(e)}`);
+    return null;
+  }
+  if (enableDebug) {
+    await openStreamrDebugModal(messages.map((m) => `[${m.role.toUpperCase()}]\n${m.content}`).join("\n\n---\n\n"), rawOut);
+  }
+
+  const cleaned = stripReasoningBlocks(rawOut);
+  const getLine = (lbl: string): string => {
+    const m = cleaned.match(new RegExp(`^[ \\t]*\\**${lbl}\\**[ \\t]*[:\\uFF1A]\\**[ \\t]*(.+)$`, "im"));
+    return m ? stripMdDecor(m[1]).replace(/^["']|["']$/g, "") : "";
+  };
+  const activity = getLine("ACTIVITY").slice(0, 240);
+  if (!activity) return null;
+  const styleRaw = getLine("STYLE").toLowerCase().replace(/[^a-z]/g, "");
+  const baseStyle = (styleChoices.includes(styleRaw as StreamCategoryKey) ? styleRaw : "chatting") as StreamCategoryKey;
+  const cameraRaw = getLine("CAMERA").toLowerCase();
+  const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && !atHome ? "phone" : "webcam");
+  const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
+  const placeLabel = (locName || (atHome ? "home" : "their room")).slice(0, 80);
+  const bgFromModel = getLine("BACKGROUND").slice(0, 300);
+  const durDigits = getLine("DURATION").match(/\d+/);
+  const durRaw = durDigits ? parseInt(durDigits[0], 10) : NaN;
+  let durationMinutes = Number.isFinite(durRaw)
+    ? Math.max(STREAM_MIN_MINUTES, Math.min(STREAM_MAX_MINUTES, durRaw))
+    : api.v1.random.int(45, 120);
+  const durTag = parseTagRange(tagList(t, "duration")[0] || "");
+  if (durTag) durationMinutes = Number.isFinite(durRaw) ? Math.max(durTag[0], Math.min(durTag[1], durRaw)) : api.v1.random.int(durTag[0], durTag[1]);
+  durationMinutes = Math.max(5, Math.min(720, durationMinutes));
+  const nextPlanRaw = getLine("NEXT_PLAN").slice(0, 160);
+
+  return {
+    decision: "stream",
+    reason: "",
+    title: getLine("TITLE").slice(0, 80),
+    plan: {
+      placeLabel,
+      placeTags: (locTags || bgFromModel).slice(0, 300),
+      activity,
+      baseStyle,
+      ...(outfitText ? { outfitSummary: outfitText.slice(0, 260) } : {})
+    },
+    rig,
+    carryMode: rig === "phone" ? carryMode : "set_down",
+    backgroundTags: (atHome && tagText(t, "room")) || (knownPlace && locTags) || bgFromModel || generateInitialBackgroundTags(baseStyle, placeLabel),
+    durationMinutes,
+    nextPlan: /^(none|n\/a|nothing)\.?$/i.test(nextPlanRaw) ? "" : nextPlanRaw,
+    atHome
+  };
+}
+
+// 1.12.11: the stream style that a planned stream (location or outfit) acts as. The game screen, the still
+// overlay background and the camera tags follow this style, so a location stream that plays a game shows the game.
+function effectiveStreamStyle(stream: ActiveStreamSession): StreamCategoryKey {
+  if (isPlannedCategory(stream.category) && stream.locationPlan) return stream.locationPlan.baseStyle;
+  return stream.category;
+}
+
 async function planLocationStream(opts: {
   streamerId: string;
   streamerName: string;
@@ -6193,6 +6629,8 @@ async function planLocationStream(opts: {
   adultEnabled: boolean;
   allowDecline: boolean;
   silent: boolean;
+  // 1.12.11: what the character wears now (Hook A), so the planned stream fits the clothes too.
+  outfitSummary?: string;
 }): Promise<LocationStreamDecision | null> {
   let loc: any = null;
   try {
@@ -6206,6 +6644,7 @@ async function planLocationStream(opts: {
   const locProse = String(loc?.proseSummary || "").trim();
   const locTags = [String(loc?.v5Tags || "").trim(), String(loc?.lightingTags || "").trim()].filter(Boolean).join(", ");
   const knownPlace = !!loc && loc.source !== "base" && !!(locName || locProse || locTags);
+  const locOutfitCat = knownPlace ? String(loc?.suggestedOutfitCategory || "").trim().slice(0, 40) : "";
 
   // 1.9.8: The streamer's lorebook tags for a location stream (with the "bg." scope for a background stream).
   const clockInfo = await readStreamClockInfo();
@@ -6242,6 +6681,7 @@ async function planLocationStream(opts: {
         locProse && locProse !== locName ? `(${locProse})` : "",
         loc.indoorOutdoor ? `[${loc.indoorOutdoor}]` : "",
         loc.isHome === true ? "[this is their home]" : loc.isHome === false ? "[not their home]" : "",
+        locOutfitCat ? `[people here usually wear: ${locOutfitCat}]` : "",
         locTags ? `Place tags: ${locTags}` : ""
       ].filter(Boolean).join(" ")
     : `Unknown. No location app tracks ${opts.streamerName} right now. Infer the most plausible place from their lore, the time of day, and the recent story.`;
@@ -6275,7 +6715,7 @@ async function planLocationStream(opts: {
   }
   const spiceInfo = ratingGuidanceForSpiciness(spice, opts.adultEnabled);
   let styleChoices = STREAM_CATEGORIES
-    .filter((c) => !c.isOneOnOne && c.key !== "location" && c.key !== "story")
+    .filter((c) => !c.isOneOnOne && !isPlannedCategory(c.key) && c.key !== "story")
     .filter((c) => !c.adultOnly || opts.adultEnabled)
     .filter((c) => typeof c.minSpiciness !== "number" || spice >= c.minSpiciness)
     // 1.9.8: "styles", "never_styles", "never_lewd" and "lewd_private_only".
@@ -6298,6 +6738,9 @@ async function planLocationStream(opts: {
     // the stream image then showed both places. The rule sits in code, so an edited prompt keeps it.
     (knownPlace
       ? `\n- ${opts.streamerName} is at ${locName || "the place above"} right now, and the stream happens there. PLACE names this place, and BACKGROUND describes only this place. Do not move ${opts.streamerName} anywhere else.`
+      : "") +
+    (opts.outfitSummary
+      ? `\n- ${opts.streamerName} wears this right now: ${opts.outfitSummary}. The stream starts in these clothes, so pick a stream that fits them too.`
       : "");
 
   const sysBlocks: string[] = [];
@@ -6364,7 +6807,8 @@ async function planLocationStream(opts: {
       placeLabel,
       placeTags: (locTags || bgFromModel).slice(0, 300),
       activity: activity || `${opts.streamerName} chats with viewers from ${placeLabel}.`,
-      baseStyle
+      baseStyle,
+      ...(locOutfitCat ? { suggestedOutfitCategory: locOutfitCat } : {})
     },
     rig,
     carryMode: rig === "phone" ? carryMode : "set_down",
@@ -6717,6 +7161,51 @@ async function openStreamDirectorModal(): Promise<void> {
   const eligibleContacts = rosterInfo.candidates.filter(
     (c) => c.lorebookId !== stream.streamerId && c.inContacts
   );
+  // 1.12.11: with more than 5 contacts, the guest list and the pin list get a name search.
+  // The ✕ button gives the box a new key, because a box with the same key keeps its typed text.
+  let guestSearchDraft = "";
+  let guestSearchKey = 0;
+  let watcherSearchDraft = "";
+  let watcherSearchKey = 0;
+  const DIR_GUEST_CHIPS = 14;
+  const DIR_GUEST_SEARCH_CHIPS = 30;
+  const nameMatches = (c: HostContactEntry, q: string): boolean =>
+    !q.trim() || String(c.displayName || "").toLowerCase().includes(q.trim().toLowerCase());
+  const dirSearchRow = (key: string, value: string, placeholder: string,
+    setValue: (v: string) => void, clear: () => void): ExtUiNode => vui.part.row({
+    style: { alignItems: "center", gap: "4px", margin: "2px 0 4px" },
+    content: [
+      vui.part.textInput({
+        fieldKey: key,
+        initialValue: value,
+        placeholder,
+        style: { flexGrow: "1", height: "24px", margin: "0", padding: "2px 8px", fontSize: "0.76em" },
+        onChange: (v) => { setValue(v); },
+        onSubmit: async (v) => { setValue(v); if (modalHandle) await modalHandle.refresh(); }
+      }),
+      ...(value ? [vui.part.button({
+        text: "✕",
+        style: { width: "24px", minWidth: "24px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em" },
+        callback: async () => { clear(); if (modalHandle) await modalHandle.refresh(); }
+      })] : []),
+      vui.part.button({
+        iconId: "search",
+        text: "",
+        style: { width: "24px", minWidth: "24px", height: "24px", padding: "0", margin: "0" },
+        callback: async () => { if (modalHandle) await modalHandle.refresh(); }
+      })
+    ]
+  });
+  // Picked guests come first and always show, so a filter never hides a guest that you want to drop.
+  const guestChipContacts = (): { list: HostContactEntry[]; hidden: number; searching: boolean } => {
+    const searching = !!guestSearchDraft.trim();
+    const picked = guestIdsDraft
+      .map((id) => eligibleContacts.find((c) => c.lorebookId === id))
+      .filter((c): c is HostContactEntry => !!c);
+    const rest = eligibleContacts.filter((c) => !guestIdsDraft.includes(c.lorebookId) && nameMatches(c, guestSearchDraft));
+    const cap = searching ? DIR_GUEST_SEARCH_CHIPS : DIR_GUEST_CHIPS;
+    return { list: [...picked, ...rest.slice(0, cap)], hidden: Math.max(0, rest.length - cap), searching };
+  };
 
   // 1.8.7: One function for both "Save" and "Save & Beat". Before 1.8.7, the two buttons held copies of this code.
   const applyDirectorDrafts = (cur: ActiveStreamSession, applyAspect: boolean): void => {
@@ -6805,7 +7294,8 @@ async function openStreamDirectorModal(): Promise<void> {
         content: STREAM_CATEGORIES
           .filter((cat) => !cat.adultOnly || rosterInfo.adultContentEnabled)
           // 1.9.0: A location stream needs a plan from stream start, so the Director cannot switch into it.
-          .filter((cat) => cat.key !== "location" || stream.category === "location")
+          // 1.12.11: the same for a From Outfit stream.
+          .filter((cat) => !isPlannedCategory(cat.key) || stream.category === cat.key)
           // 1.9.8: Hide the stream types that the streamer's tags rule out.
           .filter((cat) => cat.key === stream.category || !styleBlockedByTags(cat.key, dirScoped(cat.key)))
           .map((cat) => {
@@ -6979,6 +7469,9 @@ async function openStreamDirectorModal(): Promise<void> {
           title: `👥 On-Camera Guests (${guestIdsDraft.length ? `${guestIdsDraft.length}/${dirGuestCap}` : "Solo"})`,
           initialCollapsed: guestIdsDraft.length === 0,
           content: [
+            ...(eligibleContacts.length > 5 ? [dirSearchRow(`streamr_dir_guest_search_${guestSearchKey}`, guestSearchDraft, "Find a contact...",
+              (v) => { guestSearchDraft = v; },
+              () => { guestSearchDraft = ""; guestSearchKey++; })] : []),
             vui.part.row({
               style: { gap: "4px", flexWrap: "wrap", padding: "4px 0" },
               content: [
@@ -6995,7 +7488,7 @@ async function openStreamDirectorModal(): Promise<void> {
                     if (modalHandle) await modalHandle.refresh();
                   }
                 }),
-                ...eligibleContacts.slice(0, 14).map((c) => {
+                ...guestChipContacts().list.map((c) => {
                   const sel = guestIdsDraft.includes(c.lorebookId);
                   return vui.part.button({
                     text: `${sel ? "✓ " : ""}${c.displayName}`,
@@ -7025,7 +7518,17 @@ async function openStreamDirectorModal(): Promise<void> {
                   });
                 })
               ]
-            })
+            }),
+            ...((): ExtUiNode[] => {
+              const g = guestChipContacts();
+              const shown = g.list.filter((c) => !guestIdsDraft.includes(c.lorebookId)).length;
+              const hint = g.searching && shown === 0
+                ? "No matching contacts."
+                : g.hidden > 0
+                  ? `Showing ${shown} of ${shown + g.hidden} contacts. ${g.searching ? "Type more of the name" : "Search above"} to find the others.`
+                  : "";
+              return hint ? [vui.part.text({ text: hint, style: { fontSize: "0.68em", opacity: "0.6", margin: "0 0 4px" } })] : [];
+            })()
           ]
         })
       ] : []),
@@ -7160,9 +7663,13 @@ async function openStreamDirectorModal(): Promise<void> {
           title: `Pin Known Contacts in Live Chat (${Math.min(pinnedIds.length, 3)}/3)`,
           initialCollapsed: true,
           content: [
+            ...(eligibleContacts.length > 5 ? [dirSearchRow(`streamr_dir_watcher_search_${watcherSearchKey}`, watcherSearchDraft, "Find a contact...",
+              (v) => { watcherSearchDraft = v; },
+              () => { watcherSearchDraft = ""; watcherSearchKey++; })] : []),
             vui.part.column({
               style: { maxHeight: "110px", overflowY: "auto", gap: "2px", padding: "4px" },
-              content: eligibleContacts.map((w) => vui.part.checkboxInput({
+              // 1.12.11: pinned contacts always show; the search filters the others.
+              content: eligibleContacts.filter((w) => pinnedIds.includes(w.lorebookId) || nameMatches(w, watcherSearchDraft)).map((w) => vui.part.checkboxInput({
                 label: w.displayName,
                 initialValue: pinnedIds.includes(w.lorebookId),
                 style: { margin: "0", background: "transparent", border: "none" },
@@ -7218,7 +7725,10 @@ async function openStreamDirectorModal(): Promise<void> {
                   if (blockedByActiveBeat()) return;
                   const st = await loadStreamrState();
                   if (st.activeStream) {
+                    const outfitBefore = st.activeStream.currentOutfit;
                     applyDirectorDrafts(st.activeStream, false);
+                    // 1.12.11: an outfit edit in the Director changes the wardrobe app too.
+                    await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
                     await saveStreamrState(st);
                     await syncStreamrStoryContext(st);
                   }
@@ -7239,7 +7749,9 @@ async function openStreamDirectorModal(): Promise<void> {
                   if (blockedByActiveBeat()) return;
                   const st = await loadStreamrState();
                   if (st.activeStream) {
+                    const outfitBefore = st.activeStream.currentOutfit;
                     applyDirectorDrafts(st.activeStream, true);
+                    await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
                     await saveStreamrState(st);
                   }
                   if (modalHandle) await modalHandle.close();
@@ -7263,6 +7775,7 @@ type StreamrSettingsDrafts = {
   bgLive: boolean;
   showImgPromptBtn: boolean;
   enforceOutfit: boolean;
+  syncCloset: boolean;
   chatHeight: StreamChatBoxHeight;
   defAspect: StreamAspect;
   defSpice: number;
@@ -7283,6 +7796,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let bgLive = drafts ? drafts.bgLive : state.settings.allowBackgroundLive;
   let showImgPromptBtn = drafts ? drafts.showImgPromptBtn : state.settings.showImagePromptButton;
   let enforceOutfit = drafts ? drafts.enforceOutfit : state.settings.enforceStreamOutfit;
+  let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
@@ -7292,7 +7806,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
   let modalHandle: any = null;
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -7428,6 +7942,13 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
         style: { margin: "0 0 4px", background: "transparent", border: "none" },
         onChange: (v) => { enforceOutfit = v; }
       }),
+      // 1.12.11
+      vui.part.checkboxInput({
+        label: "Clothes on stream change the wardrobe app, and the stream end puts them back",
+        initialValue: syncCloset,
+        style: { margin: "0 0 4px", background: "transparent", border: "none" },
+        onChange: (v) => { syncCloset = v; }
+      }),
       vui.part.checkboxInput({
         label: "Show button to view/edit exact image prompt on stream",
         initialValue: showImgPromptBtn,
@@ -7484,6 +8005,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               const st = await loadStreamrState();
               // 1.8.6: Also purge the rewind frame.
               const oldIds = [...getStreamFrameIds(st.activeStream), ...(st.pendingPurgeIds || [])].filter(Boolean);
+              if (st.activeStream) await redressStreamerInCloset(st.activeStream);
               st.activeStream = null;
               await purgeOldStreamImages(oldIds, st);
               await saveStreamrState(st);
@@ -7506,6 +8028,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.allowBackgroundLive = bgLive;
               st.settings.showImagePromptButton = showImgPromptBtn;
               st.settings.enforceStreamOutfit = enforceOutfit;
+              st.settings.syncClosetOutfit = syncCloset;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
@@ -8070,6 +8593,28 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   // before the old stream ends, so a failed plan leaves the old stream as it was. The player chose to start this
   // stream, so the character cannot decline here (only background streams can).
   let locDecision: LocationStreamDecision | null = null;
+  // 1.12.11: What the character wears now. The stream starts in these clothes, and a From Outfit stream plans
+  // around them. Intimate pieces count only at a spiciness that allows them.
+  const startOutfit = await fetchHostEffectiveOutfit(target.lorebookId, rosterInfo.adultContentEnabled && effSpice >= 4);
+  if (_lobbyCategory === "clothing") {
+    try {
+      api.v1.ui.toast(`Checking what ${target.displayName} is wearing...`, { type: "info" });
+      if (_isStreamrOpen) await renderStreamr();
+      locDecision = await planClothingStream({
+        streamerId: target.lorebookId,
+        streamerName: target.displayName,
+        spiciness: effSpice,
+        adultEnabled: rosterInfo.adultContentEnabled,
+        outfit: startOutfit
+      });
+    } catch (e) {
+      api.v1.error(`[Streamr] outfit plan failed: ${formatExtClientError(e)}`);
+    }
+    if (!locDecision) {
+      api.v1.ui.toast(`Could not plan ${target.displayName}'s outfit stream. Try again.`, { type: "warning" });
+      return false;
+    }
+  }
   if (_lobbyCategory === "location") {
     try {
       api.v1.ui.toast(`Checking where ${target.displayName} is...`, { type: "info" });
@@ -8080,7 +8625,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         spiciness: effSpice,
         adultEnabled: rosterInfo.adultContentEnabled,
         allowDecline: false,
-        silent: false
+        silent: false,
+        outfitSummary: startOutfit ? (startOutfit.proseSummary || startOutfit.v5Tags) : ""
       });
     } catch (e) {
       api.v1.error(`[Streamr] location plan failed: ${formatExtClientError(e)}`);
@@ -8095,6 +8641,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   const oldIds: string[] = [];
   // 1.8.7: A replaced stream counts as an ended stream, so record its channel history first.
   if (state.activeStream) recordChannelHistory(state, state.activeStream);
+  // 1.12.11: the old streamer's closet goes back to how it was before that stream.
+  if (state.activeStream) await redressStreamerInCloset(state.activeStream);
   // 1.8.6: Also purge the rewind frame of the old stream.
   oldIds.push(...getStreamFrameIds(state.activeStream));
   if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
@@ -8185,6 +8733,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
           ? `🔒 Private 1-on-1 stream started with ${vtuberNameFromTags(startTags) || target.displayName} (only you are watching)`
           : vtuberNameFromTags(startTags)
           ? `🎭 ${vtuberNameFromTags(startTags)} started a VTuber stream in ${catDef.fullLabel}`
+          : _lobbyCategory === "clothing"
+          ? `👚 ${target.displayName} started streaming in their current outfit`
           : locationPlan
           ? `📍 ${target.displayName} started streaming from ${locationPlan.placeLabel}`
           : `🔴 ${target.displayName} started streaming in ${catDef.fullLabel}`
@@ -8192,6 +8742,7 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     ],
     startedAt: Date.now()
   };
+  seedStreamOutfit(state.activeStream, startOutfit);
 
   _lobbyTitleDraft = "";
   _chatInputDraft = "";
@@ -8230,6 +8781,8 @@ async function endCurrentLivestream(): Promise<void> {
     // 1.8.6: Also purge the rewind frame.
     oldIds.push(...getStreamFrameIds(s));
     recordChannelHistory(state, s);
+    // 1.12.11: the closet goes back to how it was before the stream.
+    await redressStreamerInCloset(s);
   }
   if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
 
@@ -8964,6 +9517,8 @@ async function checkBackgroundAutoEnd(): Promise<boolean> {
     s.totalTips = tips;
     const oldIds = [...getStreamFrameIds(s), ...(state.pendingPurgeIds || [])];
     recordChannelHistory(state, s);
+    // 1.12.11: the closet goes back to how it was before the stream.
+    await redressStreamerInCloset(s);
     state.activeStream = null;
     state.missedRecap = recap;
     await purgeOldStreamImages(oldIds, state);
@@ -9248,7 +9803,10 @@ async function rewindLastBeat(): Promise<void> {
     cur.phoneCarryMode = snap.phoneCarryMode || "carrying";
     cur.cameraViewTags = snap.cameraViewTags || "";
     cur.backgroundTags = snap.backgroundTags || "";
+    const outfitBefore = cur.currentOutfit;
     cur.currentOutfit = snap.currentOutfit;
+    // 1.12.11: a rewind undoes the closet change of the undone beat too.
+    await syncStreamOutfitToCloset(cur, outfitBefore, cur.currentOutfit);
     if (Array.isArray(snap.wardrobeHistory)) {
       cur.wardrobeHistory = [...snap.wardrobeHistory];
     }
@@ -11919,15 +12477,19 @@ extClient.onBackgroundTick(async (probFactor) => {
   // a stream that fits that place. The character can also say no (busy, asleep, at work, not in the mood).
   // Then nothing starts. The spiciness is the player's default.
   let decision: LocationStreamDecision | null = null;
+  // 1.12.11: the clothes the character wears now, for the planner and the stream's first outfit.
+  let bgOutfit: HostEffectiveOutfit | null = null;
   _bgPlanRunning = true;
   try {
+    bgOutfit = await fetchHostEffectiveOutfit(pick.lorebookId, roster.adultContentEnabled && bgSpice >= 4);
     decision = await planLocationStream({
       streamerId: pick.lorebookId,
       streamerName: pick.displayName,
       spiciness: bgSpice,
       adultEnabled: roster.adultContentEnabled,
       allowDecline: true,
-      silent: true
+      silent: true,
+      outfitSummary: bgOutfit ? (bgOutfit.proseSummary || bgOutfit.v5Tags) : ""
     });
   } finally {
     _bgPlanRunning = false;
@@ -11999,6 +12561,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     ],
     startedAt: Date.now()
   };
+  seedStreamOutfit(st.activeStream, bgOutfit);
   // 1.8.7: The player (or a hex hit) can start a stream during the awaits above. Check again right before the
   // save, so the background stream never replaces that stream.
   const recheck = await loadStreamrState();
@@ -12035,7 +12598,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.12.10 (VTuber models) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.12.11 (outfit streams) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
