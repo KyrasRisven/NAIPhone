@@ -26,7 +26,7 @@ Non-goals (draft 1):
 | Field | Value |
 | --- | --- |
 | `appId` | `needr` |
-| `label`, `emoji` | `Needr`, `🫀` |
+| `label`, `emoji` | `Needr`, `🌡️` |
 | `adultOnly` | `false` (the adult stats hide themselves, see section 4) |
 | `hasSettings` | `true` |
 | `hasBackgroundActivity` | `false` (Needr reacts to clock ticks, not to background rolls) |
@@ -63,7 +63,7 @@ All five act as slow needs that climb until the character meets them.
 `intimacy` and `arousal` exist only for an adult-eligible character. The gate matches Hook A's gate for intimate outfits:
 
 1. The host reports adult content as on (`getHostInfo`).
-2. `getContacts` reports an `age` of 18 or more for the character.
+2. `getContacts` reports an `age` of 18 or more for the character. The host takes the age only from the character sheet or the Bloomr profile. Needr does not read an age from the lorebook entry text, so a character with no sheet or profile age has no adult needs.
 3. The Needr setting **Track adult needs** is on (default on).
 
 When any check fails, Needr does not store, show, send or put in context those two stats. A snapshot for that character simply leaves out the two keys. Mapr then treats both as absent.
@@ -446,7 +446,7 @@ The line names only needs at `want` or above. The line uses plain words ("a litt
 
 ### 10.2 Story context
 
-With **Add needs to story context** on, Needr calls `app:set-context` with header `[ 🫀 Needs ]` and priority 43 (just after Mapr's 42). Needr writes one short line per character with a need at `need` or above, for example "Mia: hungry, very tired." The block lists at most 6 characters, the ones with the highest needs first. The adult stats appear only when adult content is on.
+With **Add needs to story context** on, Needr calls `app:set-context` with header `[ 🌡️ Needs ]` and priority 43 (just after Mapr's 42). Needr writes one short line per character with a need at `need` or above, for example "Mia: hungry, very tired." The block lists at most 6 characters, the ones with the highest needs first. The adult stats appear only when adult content is on.
 
 ## 11. Phase 2: Core hook (later)
 

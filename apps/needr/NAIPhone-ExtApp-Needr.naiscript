@@ -28,7 +28,7 @@ const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
 const NEEDS_API_VERSION = "1.0";
 const STORAGE_KEY_STATE = "needr_state_v1";
-const CONTEXT_HEADER = "[ 🫀 Needs ]";
+const CONTEXT_HEADER = "[ 🌡️ Needs ]";
 const CONTEXT_PRIORITY = 43;
 const MAX_LOG = 40;
 const MAX_PASSAGE_HASHES = 200;
@@ -462,7 +462,7 @@ async function registerAppWithHost() {
         manifest: {
             appId: APP_ID,
             label: "Needr",
-            emoji: "🫀",
+            emoji: "🌡️",
             iconBg: "linear-gradient(135deg, #f43f5e, #f97316, #eab308)",
             iconShadow: "0 4px 12px rgba(244,63,94,0.45)",
             homePartId: "chat-sim-home-app-icon-needr",
@@ -1262,18 +1262,44 @@ function lineMentions(line, cid) {
     return false;
 }
 
-// Keyword reading: events for each tracked character from the lines that name them.
-function keywordEvents(state, text, characterIds) {
+function splitSentences(text) {
     // Lines and sentences. No lookbehind, to stay safe on QuickJS.
-    const lines = String(text || "").replace(/([.!?])\s+/g, "$1\n").split("\n");
+    return String(text || "").replace(/([.!?])\s+/g, "$1\n").split("\n");
+}
+
+// 1.0.0: prose names a character once and then says "she" ("She ate slowly").
+// A sentence that names nobody and starts with a pronoun belongs to the
+// character that the last naming sentence named, if it named only one.
+const PRONOUN_START_RE = /^\s*["'“]?(she|he|they|her|his|him|their|them)\b/i;
+
+function soleNamed(line, cids) {
+    if (lineMentions(line, _persona.personaId)) return "";
+    const named = cids.filter(function (cid) { return lineMentions(line, cid); });
+    return named.length === 1 ? named[0] : "";
+}
+
+// Keyword reading: events for each tracked character from the lines that name
+// them, or that refer to the last named character with a pronoun.
+function keywordEvents(state, text, characterIds, priorText) {
+    const lines = splitSentences(text);
     const cids = Object.keys(state.chars);
     const events = [];
     const seen = {};
+    // The subject carries over from the end of the text before the passage.
+    let carry = "";
+    const prior = splitSentences(priorText);
+    for (let pi = prior.length - 1; pi >= 0 && !carry; pi--) {
+        if (!prior[pi].trim()) continue;
+        const named = cids.filter(function (cid) { return lineMentions(prior[pi], cid); });
+        if (named.length || lineMentions(prior[pi], _persona.personaId)) { carry = soleNamed(prior[pi], cids); break; }
+    }
     for (let li = 0; li < lines.length; li++) {
         const line = lines[li];
         if (!line.trim()) continue;
-        const present = cids.filter(function (cid) { return lineMentions(line, cid); });
+        let present = cids.filter(function (cid) { return lineMentions(line, cid); });
         const playerHere = lineMentions(line, _persona.personaId);
+        if (present.length || playerHere) carry = soleNamed(line, cids);
+        else if (carry && PRONOUN_START_RE.test(line)) present = [carry];
         for (let pi = 0; pi < present.length; pi++) {
             const cid = present[pi];
             const others = present.filter(function (x) { return x !== cid; }).concat(playerHere ? ["player"] : []);
@@ -1407,7 +1433,7 @@ async function processPassage(data) {
     ensureChars(state);
     let events = null;
     if (state.settings.readStoryAi) events = await aiEvents(state, text);
-    if (!events) events = keywordEvents(state, text, data.characterIds);
+    if (!events) events = keywordEvents(state, text, data.characterIds, data.priorText);
     if (!events.length) { await saveState(state); return; }
     const fresh = await loadState();
     const ts = _clock.currTs || 0;
@@ -1508,7 +1534,7 @@ function tabsRow() {
             }
         });
     };
-    return uiRow([tab("list", "🫀 Characters"), tab("settings", "⚙️ Settings")], { gap: "6px", width: "100%", padding: "8px", boxSizing: "border-box" });
+    return uiRow([tab("list", "🌡️ Characters"), tab("settings", "⚙️ Settings")], { gap: "6px", width: "100%", padding: "8px", boxSizing: "border-box" });
 }
 
 function buildListScreen(state) {
@@ -1676,7 +1702,7 @@ async function renderApp() {
     await sendToHost({
         type: "app:render",
         appId: APP_ID,
-        windowTitle: "🫀 Needr",
+        windowTitle: "🌡️ Needr",
         statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true, showLastChat: true },
         bodyStyle: { flexGrow: "1", minHeight: "0", overflow: "hidden", display: "flex", flexDirection: "column", width: "100%", margin: "0", padding: "0" },
         root: root
