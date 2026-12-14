@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: chat-simulator-v3
 name: Chat Simulator (Phone) - Codex Fork
 createdAt: 1770950000000
-updatedAt: 1797183628528
-version: 9.1.6
+updatedAt: 1797291153689
+version: 9.1.7
 author: Shizuku
 description: Based on Chat Simulator script by Davits1, built on NAIPhone V8 by Myrmex. NAIPhone is a living phone experience for your story, built around messenger chat. Talk in private and group threads, switch POV between characters, and let lore, memory, and story context shape every reply. Enjoy image generation without leaving the conversation as contact send their photos right into the chat. Explore a social network, games and dating app while characters attend to their background activities.
 memoryLimit: 16

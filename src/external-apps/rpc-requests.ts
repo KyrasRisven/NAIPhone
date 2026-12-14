@@ -415,6 +415,23 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         }
         // 9.1.6: lets an app record a talk that happened in the app (a Mapr invite and its answer)
         // in the private thread, so the chat and its replies know about it. No AI reply follows.
+        // 9.1.7: the live stream bus (stream-bus.ts).
+        if (method === "syncStreamToLocationChat") {
+            await reply(true, await syncStreamToLocationChat(fromScriptId, params));
+            return;
+        }
+        if (method === "removeSyncedThreadMessages") {
+            await reply(true, await removeSyncedThreadMessages(params));
+            return;
+        }
+        if (method === "getStreamPresence") {
+            const st = await getChatState();
+            const sid = String(params.streamerId || "").trim();
+            const present = await isStreamerCoLocated(sid, st.currentPersonaId);
+            const place = present ? await locationChatPlace() : null;
+            await reply(true, { present, personaId: st.currentPersonaId, personaName: await resolveDisplayName(st.currentPersonaId), placeName: place?.name || "", areaName: place?.area || "" });
+            return;
+        }
         if (method === "appendThreadMessages") {
             const st = await getChatState();
             const contactId = String(params.contactId || "");

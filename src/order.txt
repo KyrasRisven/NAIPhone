@@ -49,6 +49,7 @@ outfits/hook-a-closet-commands.ts
 outfits/story-outfit-sync.ts
 location/hook-d-providers.ts
 location/location-chat.ts
+location/stream-bus.ts
 clock/hook-b-tick-bus.ts
 gallery/hook-c-index-purge-queue.ts
 external-apps/registry-ui.ts

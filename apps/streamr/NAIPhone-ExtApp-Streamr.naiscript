@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1799568000000
-version: 1.12.11
+updatedAt: 1799654400000
+version: 1.13.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -118,6 +118,12 @@ function getOwnScriptId(): string {
   return "naiphone-ext-streamr";
 }
 
+function clearRpcTimer(timer: any): void {
+  void Promise.resolve(timer).then((id: any) => {
+    if (typeof id === "number") return api.v1.timers.clearTimeout(id);
+  }).catch(() => {});
+}
+
 function formatExtClientError(err: unknown): string {
   if (err instanceof Error) {
     return err.message || err.name || "Error";
@@ -150,6 +156,8 @@ class NAIPhoneExternalAppClient {
   private hostReadyHandler: ((info: any) => Promise<void>) | null = null;
   private actionHandlers = new Map<string, (ctx: ExtActionContext) => Promise<void>>();
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
+  // 1.13.0: Host hook messages ("naiphone:stream:*", "naiphone:outfit:invalidated").
+  private hookHandler: ((type: string, data: any) => Promise<void>) | null = null;
 
   constructor(manifest: ExtAppManifestInput) {
     this.manifest = manifest;
@@ -177,6 +185,15 @@ class NAIPhoneExternalAppClient {
 
   onOpenSettings(fn: (source: string, hostCtx: any) => Promise<void>): void {
     this.settingsHandler = fn;
+  }
+
+  onHook(fn: (type: string, data: any) => Promise<void>): void {
+    this.hookHandler = fn;
+  }
+
+  // 1.13.0: Sends a host hook message, such as "naiphone:stream:pushState".
+  async sendHook(payload: Record<string, any>): Promise<void> {
+    await this.sendToHost(payload);
   }
 
   onBackgroundTick(fn: (probFactor: number, hostCtx: any) => Promise<void>): void {
@@ -349,6 +366,8 @@ class NAIPhoneExternalAppClient {
     });
   }
 
+  // 1.13.0: setTimeout returns a Promise of the id. Passing that Promise to clearTimeout
+  // logs "timerId must be a number, got object" on every RPC, so wait for the id first.
   async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
     const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
@@ -367,7 +386,7 @@ class NAIPhoneExternalAppClient {
       }).catch((err) => {
         if (this.pendingRpcs.has(requestId)) {
           this.pendingRpcs.delete(requestId);
-          try { api.v1.timers.clearTimeout(timer); } catch {}
+          clearRpcTimer(timer);
           reject(new Error(`NAIPhone RPC "${method}" send failed: ${formatExtClientError(err)}`));
         }
       });
@@ -434,14 +453,16 @@ class NAIPhoneExternalAppClient {
       const pending = this.pendingRpcs.get(reqId);
       if (!pending) return;
       this.pendingRpcs.delete(reqId);
-      try {
-        api.v1.timers.clearTimeout(pending.timer);
-      } catch {}
+      clearRpcTimer(pending.timer);
       if (data.ok) pending.resolve(data.result);
       else pending.reject(new Error(String(data.error || "RPC failed")));
       return;
     }
     if (data.appId && data.appId !== this.manifest.appId) return;
+    if (t.indexOf("naiphone:") === 0) {
+      if (this.hookHandler) await this.hookHandler(t, data);
+      return;
+    }
 
     if (t === "app:open" && this.openHandler) {
       await this.openHandler(String(data.reason || "launch"), data.context || {}, data.params);
@@ -2213,7 +2234,8 @@ function getSuperchatTierForAmount(amount: number): SuperchatTier {
 
 type StreamChatLine = {
   id: string;
-  kind: "viewer" | "contact" | "player" | "streamer" | "superchat" | "system";
+  // 1.13.0: "room" = a line from the Location Chat (people in the same room as the streamer).
+  kind: "viewer" | "contact" | "player" | "streamer" | "superchat" | "system" | "room";
   authorName: string;
   contactId?: string;
   badge?: "sub" | "mod" | "vip" | "contact" | "player" | "streamer" | "none";
@@ -2222,6 +2244,22 @@ type StreamChatLine = {
   amount?: number;
   tierId?: string;
   text: string;
+};
+
+// 1.13.0: One Location Chat line that reached the stream (see handleInRoomEvents).
+type StreamPlayerFrame = "off_camera" | "on_camera";
+type StreamRoomEvent = {
+  id: string;
+  senderName: string;
+  isPlayer: boolean;
+  isStreamer: boolean;
+  kind: "speech" | "blurb";
+  text: string;
+  at: number;
+  // The beat that reacted to this line, or null while no beat did.
+  consumedAtBeat: number | null;
+  // True after an auto reaction of the live chat.
+  reacted?: boolean;
 };
 
 type StreamGoalState = {
@@ -2411,6 +2449,17 @@ type ActiveStreamSession = {
   // 1.12.11: Pieces that the stream put on that were not in the closet. The wardrobe app keeps them only while
   // they are worn, and the stream end takes them off.
   addedOutfitItems?: StreamClosetItem[];
+  // 1.13.0: The player is at the streamer's place (the host's Location Chat test). Beats then show in the Location
+  // Chat, and the Location Chat reaches the stream.
+  playerInRoom?: boolean;
+  // 1.13.0: Whether the camera shows the player in the room. "off_camera" on each arrival.
+  playerInFrame?: StreamPlayerFrame;
+  // 1.13.0: The player's place name, for the pill and the prompt.
+  roomPlace?: string;
+  // 1.13.0: Recent Location Chat lines. The next beat reacts to the ones with no consumedAtBeat.
+  inRoomFeed?: StreamRoomEvent[];
+  // 1.13.0: The last beat that went to the Location Chat ("startedAt:beatCount").
+  lastSyncedBeatId?: string;
   // 1.9.0: Only for a "location" stream: the place and the activity that the planner chose.
   locationPlan?: StreamLocationPlan | null;
   // 1.9.1: True for a background stream that the player has not opened yet. The Lobby then shows a notice
@@ -2461,6 +2510,12 @@ type StreamrSettings = {
   // 1.12.11: Clothes that come off or go on during a stream change the wardrobe app too (Dressr), and the stream
   // end puts the closet back the way it was. True by default.
   syncClosetOutfit: boolean;
+  // 1.13.0: When the player is at the streamer's place, beats show in NAIPhone's Location Chat and the Location Chat
+  // reaches the stream. True by default.
+  syncLocationChat: boolean;
+  // 1.13.0: After a Location Chat line, the live chat reacts at once (one small AI call) and the reaction shows in
+  // the Location Chat. False by default: the next beat reacts instead.
+  autoReactInLocationChat: boolean;
   chatBoxHeight: StreamChatBoxHeight;
   defaultAspect: StreamAspect;
   defaultSpiciness: number;
@@ -3211,6 +3266,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     showImagePromptButton: rawSettings.showImagePromptButton === true,
     enforceStreamOutfit: rawSettings.enforceStreamOutfit !== false,
     syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
+    syncLocationChat: rawSettings.syncLocationChat !== false,
+    autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
@@ -3304,6 +3361,11 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
         : null,
       removedOutfitItems: normalizeClosetItems(s.removedOutfitItems),
       addedOutfitItems: normalizeClosetItems(s.addedOutfitItems),
+      playerInRoom: s.playerInRoom === true,
+      playerInFrame: s.playerInFrame === "on_camera" ? "on_camera" : "off_camera",
+      roomPlace: String(s.roomPlace || "").slice(0, 120),
+      inRoomFeed: normalizeRoomFeed(s.inRoomFeed),
+      lastSyncedBeatId: String(s.lastSyncedBeatId || "").slice(0, 80),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -3545,8 +3607,10 @@ async function fetchHostRoster(): Promise<{
   currentPersonaName: string;
   adultContentEnabled: boolean;
   candidates: HostContactEntry[];
+  currentPersonaGender: string;
 }> {
   let currentPersonaId = PROTAGONIST_ID;
+  let currentPersonaGender = "";
   let currentPersonaName = "Player";
   let adultContentEnabled = false;
   const byId = new Map<string, HostContactEntry>();
@@ -3560,6 +3624,8 @@ async function fetchHostRoster(): Promise<{
     for (const c of list) {
       if (!c || c.isGroup) continue;
       const id = String(c.lorebookId || "").trim();
+      // 1.13.0: The persona's gender, for a player in view of the camera.
+      if (id && id === currentPersonaId) currentPersonaGender = String(c.gender || "");
       if (!id || id === PROTAGONIST_ID || id === SYSTEM_ID || id === currentPersonaId) continue;
       byId.set(id, {
         lorebookId: id,
@@ -3605,7 +3671,7 @@ async function fetchHostRoster(): Promise<{
     return a.displayName.localeCompare(b.displayName);
   });
 
-  return { currentPersonaId, currentPersonaName, adultContentEnabled, candidates };
+  return { currentPersonaId, currentPersonaName, adultContentEnabled, candidates, currentPersonaGender };
 }
 
 function makeFallbackAvatarSvg(name: string, size: number, bg = "#6d28d9"): string {
@@ -3888,6 +3954,8 @@ async function ensureActiveFrameMetaLoaded(stream: ActiveStreamSession): Promise
 }
 
 async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void> {
+  // 1.13.0: NAIPhone's Location Chat learns about the stream on each change too.
+  try { await pushStreamStateToHost(state); } catch {}
   const s = state.activeStream;
   if (!s || !state.settings.injectStoryContext) {
     await extClient.setStoryContext({ body: "", enabled: false });
@@ -3914,7 +3982,7 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
     for (const c of recentChat) {
       if (c.kind === "superchat") {
         lines.push(`- [SUPERCHAT ${c.amount || 0} Cr] ${c.authorName}: ${c.text}`);
-      } else if (c.kind !== "system") {
+      } else if (c.kind !== "system" && c.kind !== "room") {
         lines.push(`- ${c.authorName}: ${c.text}`);
       }
     }
@@ -3925,6 +3993,536 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
     enabled: true,
     priority: 52
   });
+}
+
+// ── Location Chat sync (1.13.0) ──────────────────────────────────────────────
+// When the player is at the streamer's place (NAIPhone's Location Chat test), the stream and the Location Chat
+// share what happens:
+// - Streamr pushes a small stream state to the host ("naiphone:stream:pushState"). A Location Chat reply then
+//   knows that the streamer is live.
+// - A beat writes its ACTION and SPEECH into the Location Chat (RPC syncStreamToLocationChat).
+// - A Location Chat line comes back as "naiphone:stream:inRoomEvent". It costs no AI call: the next beat reacts to
+//   it. With "Live chat reacts at once" on, one small AI call writes the live chat's reaction instead.
+// The host marks each mirrored line, so no line comes back as a copy.
+const ROOM_FEED_CAP = 16;
+// 1.13.0: When Streamr last changed the wardrobe app. The wardrobe app's own update that follows is no news.
+let _lastClosetSyncAt = 0;
+
+function normalizeRoomFeed(raw: any): StreamRoomEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StreamRoomEvent[] = [];
+  for (const e of raw.slice(-ROOM_FEED_CAP)) {
+    if (!e || typeof e !== "object" || !e.id || !e.text) continue;
+    out.push({
+      id: String(e.id).slice(0, 80),
+      senderName: String(e.senderName || "").slice(0, 80),
+      isPlayer: e.isPlayer === true,
+      isStreamer: e.isStreamer === true,
+      kind: e.kind === "blurb" ? "blurb" : "speech",
+      text: String(e.text).slice(0, 600),
+      at: Number(e.at) || 0,
+      consumedAtBeat: e.consumedAtBeat !== null && Number.isFinite(Number(e.consumedAtBeat)) ? Number(e.consumedAtBeat) : null,
+      ...(e.reacted === true ? { reacted: true } : {})
+    });
+  }
+  return out;
+}
+
+function streamBeatSyncId(s: ActiveStreamSession, beat?: number): string {
+  return `${s.startedAt}:${typeof beat === "number" ? beat : s.beatCount}`;
+}
+
+async function streamVtuberMode(streamerId: string): Promise<"" | "full" | "hybrid"> {
+  const vt = tagEnum(await getStreamrTags(streamerId), "vtuber");
+  return vt === "full" ? "full" : vt ? "hybrid" : "";
+}
+
+// The name that the Location Chat shows for the streamer: the avatar name only with "Keep Kayfabe".
+async function streamRoomName(s: ActiveStreamSession): Promise<{ name: string; kayfabe: boolean }> {
+  const kayfabe = (await loadVtuberModels())[s.streamerId]?.kayfabe === true;
+  return { name: s.streamerName, kayfabe };
+}
+
+async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
+  const s = state.activeStream;
+  if (!s) {
+    await extClient.sendHook({ type: "naiphone:stream:clear", appId: "streamr" });
+    return;
+  }
+  const vtMode = await streamVtuberMode(s.streamerId);
+  const rn = await streamRoomName(s);
+  const guests = getStreamGuests(s);
+  await extClient.sendHook({
+    type: "naiphone:stream:pushState",
+    appId: "streamr",
+    scriptId: getOwnScriptId(),
+    streamId: s.startedAt,
+    streamerId: s.streamerId,
+    streamerName: s.streamerName,
+    vtuberName: s.vtuberName || "",
+    vtuberMode: vtMode,
+    kayfabe: rn.kayfabe,
+    guestIds: guests.map((g) => g.id),
+    guestNames: guests.map((g) => g.name),
+    category: s.category,
+    categoryLabel: getStreamCategoryDef(s).fullLabel,
+    isOneOnOne: isOneOnOneCategory(s.category),
+    title: s.title,
+    viewers: s.viewers,
+    spiciness: s.spiciness,
+    cameraRig: s.cameraRig,
+    phoneCarryMode: s.phoneCarryMode,
+    backgroundTags: s.backgroundTags,
+    currentOutfit: vtMode === "full" ? "" : s.currentOutfit,
+    goal: s.goal ? { label: s.goal.label, currentCredits: s.goal.currentCredits, targetCredits: s.goal.targetCredits } : null,
+    poll: s.poll ? { question: s.poll.question, options: s.poll.options.map((o) => o.label), isOpen: s.poll.isOpen } : null,
+    playerInFrame: s.playerInFrame || "off_camera",
+    unseenBackgroundStart: s.unseenBackgroundStart === true,
+    endedByStreamer: s.endedByStreamer === true,
+    playerEndsStream: state.settings.playerEndsStream === true,
+    syncLocationChat: state.settings.syncLocationChat !== false,
+    recentChat: s.chatLog.filter((c) => c.kind !== "system" && c.kind !== "room").slice(-6)
+      .map((c) => ({ authorName: c.authorName, kind: c.kind, amount: c.amount || 0, text: c.text })),
+    latestAction: s.streamerAction,
+    latestSpeech: s.streamerSpeech
+  });
+}
+
+// An arrival starts off camera. A player who stays keeps the choice.
+function applyStreamPresence(stream: ActiveStreamSession, present: boolean, place: string): void {
+  const was = stream.playerInRoom === true;
+  stream.playerInRoom = present;
+  stream.roomPlace = present ? String(place || "").slice(0, 120) : "";
+  if (!present || !was) stream.playerInFrame = "off_camera";
+}
+
+// Asks the host whether the player is at the streamer's place now. Changes the stream in place.
+async function refreshStreamPresence(stream: ActiveStreamSession, settings: StreamrSettings): Promise<void> {
+  if (settings.syncLocationChat === false) {
+    applyStreamPresence(stream, false, "");
+    return;
+  }
+  try {
+    const r = await extClient.rpc<any>("getStreamPresence", { streamerId: stream.streamerId }, 6000);
+    applyStreamPresence(stream, r?.present === true, [r?.placeName, r?.areaName].filter(Boolean).join(" · "));
+  } catch {
+    // An older host has no such RPC. The stream then stays as it was.
+  }
+}
+
+// The beat prompt lines for a player in the room, and the Location Chat lines since the last beat.
+function buildPlayerInRoomDirective(stream: ActiveStreamSession, roomName: string, vtMode: string, oneOnOne: boolean, onCam: boolean): string[] {
+  if (!stream.playerInRoom) return [];
+  const out: string[] = [];
+  const who = stream.streamerName;
+  const where = stream.roomPlace ? ` (${stream.roomPlace})` : "";
+  const cam = onCam
+    ? `${roomName} is in view of the camera, so viewers can see ${roomName}.`
+    : `${roomName} stays OFF CAMERA: viewers cannot see ${roomName}, but ${who} can glance at or talk to ${roomName} off camera.`;
+  out.push(`PLAYER IN THE ROOM: ${roomName} is physically here in the same room as ${who} right now${where}. ${roomName} is not a remote viewer${oneOnOne ? ", so this private stream happens with both of them in person" : ""}. ${cam} Anything ${roomName} says near the mic can be heard on the stream.`);
+  if (vtMode === "full") {
+    out.push(`The stream shows only the avatar ${stream.vtuberName || ""}. ${oneOnOne ? "The stream" : "Chat"} hears the mic but never sees the room or ${roomName}, so ${oneOnOne ? "it" : "chat"} reacts only to what it can hear.`);
+  }
+  const fresh = (stream.inRoomFeed || []).filter((e) => e.consumedAtBeat === null);
+  if (fresh.length) {
+    const heard = vtMode === "full" ? "Chat only heard the spoken lines." : "";
+    out.push(
+      `IN THE ROOM SINCE THE LAST BEAT (this already happened in person, so do not write these lines again. ${who}${oneOnOne ? "" : " and chat"} react to it now. ${heard}):\n` +
+      fresh.slice(-8).map((e) => (e.kind === "blurb" ? `- *${e.text}*` : `- ${e.senderName}: "${e.text}"`)).join("\n")
+    );
+  }
+  return out;
+}
+
+// Writes the beat into the Location Chat. Called before the beat's save, so lastSyncedBeatId is saved with it.
+async function mirrorBeatToLocationChat(
+  state: StreamrStorageData,
+  cur: ActiveStreamSession,
+  mode: string,
+  silent: boolean,
+  highlight: string
+): Promise<void> {
+  if (!cur.playerInRoom || state.settings.syncLocationChat === false) return;
+  const rn = await streamRoomName(cur);
+  const shown = rn.kayfabe && cur.vtuberName ? cur.vtuberName : cur.streamerName;
+  const params: Record<string, any> = {
+    streamId: cur.startedAt,
+    beatId: streamBeatSyncId(cur),
+    streamerId: cur.streamerId,
+    streamerName: cur.streamerName,
+    vtuberName: cur.vtuberName || "",
+    kayfabe: rn.kayfabe
+  };
+  if (mode === "start") params.systemNotice = `${shown} started a livestream here: "${cur.title}"`;
+  // A background beat that nobody watched shows only its notice.
+  if (!silent) {
+    params.action = cur.streamerAction;
+    params.speech = cur.streamerSpeech;
+    if (highlight) params.chatHighlight = highlight;
+  }
+  if (cur.endedByStreamer) params.closingNotice = `${shown} ended the livestream`;
+  if (!params.systemNotice && !params.action && !params.speech) return;
+  try {
+    const r = await extClient.rpc<any>("syncStreamToLocationChat", params, 8000);
+    if (r?.synced) cur.lastSyncedBeatId = params.beatId;
+    else if (r?.reason === "not_colocated") applyStreamPresence(cur, false, "");
+  } catch {}
+}
+
+// A rewind takes the undone beat out of the Location Chat, and its room lines wait for the next beat again.
+async function unmirrorStreamBeat(cur: ActiveStreamSession, beat: number): Promise<void> {
+  const beatId = streamBeatSyncId(cur, beat);
+  for (const e of cur.inRoomFeed || []) {
+    if (e.consumedAtBeat === beat) e.consumedAtBeat = null;
+  }
+  if (cur.lastSyncedBeatId !== beatId) return;
+  try {
+    await extClient.rpc("removeSyncedThreadMessages", { contactId: "location-chat", streamId: cur.startedAt, beatId }, 6000);
+  } catch {}
+  cur.lastSyncedBeatId = "";
+}
+
+// The stream ends while the player is in the room. A sign-off beat already wrote its own line.
+async function noticeStreamEndInRoom(s: ActiveStreamSession): Promise<void> {
+  if (!s.playerInRoom || s.endedByStreamer) return;
+  const st = await loadStreamrState();
+  if (st.settings.syncLocationChat === false) return;
+  const rn = await streamRoomName(s);
+  try {
+    await extClient.rpc("syncStreamToLocationChat", {
+      streamId: s.startedAt,
+      beatId: `${s.startedAt}:end`,
+      streamerId: s.streamerId,
+      streamerName: s.streamerName,
+      systemNotice: `${rn.kayfabe && s.vtuberName ? s.vtuberName : s.streamerName} ended the livestream`
+    }, 8000);
+  } catch {}
+}
+
+async function toggleStreamPlayerFrame(): Promise<void> {
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.playerInRoom) return;
+  s.playerInFrame = s.playerInFrame === "on_camera" ? "off_camera" : "on_camera";
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  api.v1.ui.toast(s.playerInFrame === "on_camera" ? "You are now in view of the camera." : "You are now off camera.", { type: "info" });
+  await renderStreamr();
+}
+
+// ── Host hook messages ──
+// One at a time, so two messages never save over each other. A message waits while a beat runs, because the beat
+// saves the whole stream at its end.
+let _streamrHookChain: Promise<void> = Promise.resolve();
+
+function handleStreamrHook(type: string, data: any): Promise<void> {
+  _streamrHookChain = _streamrHookChain.then(() => runStreamrHook(type, data, 0)).catch((err) => {
+    api.v1.error(`[Streamr] hook ${type} failed: ${formatExtClientError(err)}`);
+  });
+  return Promise.resolve();
+}
+
+async function runStreamrHook(type: string, data: any, tries: number): Promise<void> {
+  if (type !== "naiphone:outfit:invalidated" && type.indexOf("naiphone:stream:") !== 0) return;
+  if (_streamrBusy) {
+    if (tries >= 90) return;
+    await new Promise<void>((res) => {
+      try { api.v1.timers.setTimeout(() => res(), 1000); } catch { res(); }
+    });
+    return runStreamrHook(type, data, tries + 1);
+  }
+  if (type === "naiphone:outfit:invalidated") return onStreamerOutfitChanged(data);
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || s.startedAt !== Number(data?.streamId)) return;
+  if (type === "naiphone:stream:presence") return onStreamPresence(st, s, data);
+  if (st.settings.syncLocationChat === false) return;
+  if (type === "naiphone:stream:inRoomEvent") return onInRoomEvents(st, s, Array.isArray(data?.events) ? data.events : []);
+  if (type === "naiphone:stream:inRoomRevert") return onInRoomRevert(st, s, Array.isArray(data?.msgIds) ? data.msgIds.map(String) : []);
+  if (type === "naiphone:stream:inRoomEdit") return onInRoomEdit(st, s, String(data?.msgId || ""), String(data?.text || ""));
+  if (type === "naiphone:stream:signOff") return onLocationChatSignOff(st, s);
+}
+
+async function rerenderWatchIfOpen(): Promise<void> {
+  if (_isStreamrOpen && _streamrViewMode === "watch" && !_streamrBusy) await renderStreamr();
+}
+
+async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, data: any): Promise<void> {
+  const was = s.playerInRoom === true;
+  const present = data?.present === true && st.settings.syncLocationChat !== false;
+  const frameBefore = s.playerInFrame;
+  applyStreamPresence(s, present, [data?.placeName, data?.areaName].filter(Boolean).join(" · "));
+  if (was !== present) {
+    const who = String(data?.personaName || "You");
+    s.chatLog.push({
+      id: `sys_${api.v1.uuid().slice(0, 8)}`,
+      kind: "system",
+      authorName: "Streamr",
+      text: present ? `\u{1F4CD} ${who} is here in the room, off camera.` : `\u{1F4CD} ${who} left the room.`
+    });
+    s.chatLog = s.chatLog.slice(-36);
+  }
+  await saveStreamrState(st);
+  if (was !== present || frameBefore !== s.playerInFrame) await pushStreamStateToHost(st);
+  await rerenderWatchIfOpen();
+}
+
+// Tier 1: no AI call. The line joins the room feed and the chat panel, and the streamer's own lines update
+// the stream's latest action or speech.
+async function onInRoomEvents(st: StreamrStorageData, s: ActiveStreamSession, events: any[]): Promise<void> {
+  const feed = s.inRoomFeed || [];
+  let added = 0;
+  let playerActed = false;
+  for (const ev of events.slice(0, 8)) {
+    const id = String(ev?.eventId || "").slice(0, 80);
+    const text = String(ev?.text || "").replace(/\s+/g, " ").trim().slice(0, 600);
+    if (!id || !text || feed.some((e) => e.id === id)) continue;
+    const e: StreamRoomEvent = {
+      id,
+      senderName: String(ev?.senderName || "").slice(0, 80) || "Someone",
+      isPlayer: ev?.isPlayer === true,
+      isStreamer: ev?.isStreamer === true,
+      kind: ev?.kind === "blurb" ? "blurb" : "speech",
+      text,
+      at: Date.now(),
+      consumedAtBeat: null
+    };
+    feed.push(e);
+    added++;
+    if (e.isStreamer) {
+      if (e.kind === "blurb") {
+        s.streamerAction = text;
+        if (s.cameraRig === "phone") {
+          const nextCarry = inferPhoneCarryFromActionText(text, s.phoneCarryMode);
+          if (nextCarry !== s.phoneCarryMode) {
+            s.phoneCarryMode = nextCarry;
+            s.cameraViewTags = adaptCameraTagsForPhoneCarry(s.cameraViewTags, effectiveStreamStyle(s), nextCarry);
+          }
+        }
+      } else {
+        s.streamerSpeech = text;
+      }
+    }
+    if (e.isPlayer) {
+      playerActed = true;
+      if (!s.playerInRoom) applyStreamPresence(s, true, s.roomPlace || "");
+      // The player's own action can move them into view of the camera or out of it.
+      if (e.kind === "blurb") {
+        if (/\b(?:out of|away from)\s+(?:the\s+)?(?:frame|shot|view|camera|webcam)\b|\boff[- ]camera\b/i.test(text)) s.playerInFrame = "off_camera";
+        else if (/\b(?:into|in front of|onto)\s+(?:the\s+)?(?:frame|shot|camera|webcam)\b|\bon camera\b|\binto view\b/i.test(text)) s.playerInFrame = "on_camera";
+      }
+    }
+    s.chatLog.push({
+      id: `room_${id}`,
+      kind: "room",
+      authorName: e.senderName,
+      text: e.kind === "blurb" ? `*${text.slice(0, 300)}*` : `"${text.slice(0, 300)}"`
+    });
+  }
+  if (!added) return;
+  s.inRoomFeed = feed.slice(-ROOM_FEED_CAP);
+  s.chatLog = s.chatLog.slice(-36);
+  // The player is with the streamer, so a background stream is no longer unseen and does not end by itself.
+  if (playerActed && (s.unseenBackgroundStart || s.autoEnd)) {
+    if (s.autoEnd) {
+      const ran = autoEndElapsedMinutes(s.autoEnd, await readPhoneClockMinutes());
+      s.liveMinutes = Math.max(s.liveMinutes || 0, ran);
+    }
+    s.unseenBackgroundStart = false;
+    s.autoEnd = null;
+  }
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await rerenderWatchIfOpen();
+  if (st.settings.autoReactInLocationChat && !isOneOnOneCategory(s.category) && !s.endedByStreamer) scheduleRoomReaction();
+}
+
+async function onInRoomRevert(st: StreamrStorageData, s: ActiveStreamSession, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const gone = new Set(ids);
+  const feedBefore = (s.inRoomFeed || []).length;
+  const chatBefore = s.chatLog.length;
+  s.inRoomFeed = (s.inRoomFeed || []).filter((e) => !gone.has(e.id));
+  s.chatLog = s.chatLog.filter((c) => !(c.kind === "room" && gone.has(c.id.slice(5))));
+  if (s.inRoomFeed.length === feedBefore && s.chatLog.length === chatBefore) return;
+  await saveStreamrState(st);
+  await rerenderWatchIfOpen();
+}
+
+async function onInRoomEdit(st: StreamrStorageData, s: ActiveStreamSession, id: string, text: string): Promise<void> {
+  const t = text.replace(/\s+/g, " ").trim().slice(0, 600);
+  const e = (s.inRoomFeed || []).find((x) => x.id === id);
+  if (!e || !t || e.text === t) return;
+  e.text = t;
+  const line = s.chatLog.find((c) => c.id === `room_${id}`);
+  if (line) line.text = e.kind === "blurb" ? `*${t.slice(0, 300)}*` : `"${t.slice(0, 300)}"`;
+  await saveStreamrState(st);
+  await rerenderWatchIfOpen();
+}
+
+// The streamer ended the stream in a Location Chat reply (the host found the ⟪STREAM_END⟫ marker).
+async function onLocationChatSignOff(st: StreamrStorageData, s: ActiveStreamSession): Promise<void> {
+  if (s.endedByStreamer || st.settings.playerEndsStream) return;
+  s.endedByStreamer = true;
+  if (s.poll) s.poll.isOpen = false;
+  s.chatLog.push({
+    id: `sys_${api.v1.uuid().slice(0, 8)}`,
+    kind: "system",
+    authorName: "Streamr",
+    text: `\u{1F44B} ${s.vtuberName || s.streamerName} ended the stream.`
+  });
+  s.chatLog = s.chatLog.slice(-36);
+  await saveStreamrState(st);
+  await syncStreamrStoryContext(st);
+  const rn = await streamRoomName(s);
+  try {
+    await extClient.rpc("syncStreamToLocationChat", {
+      streamId: s.startedAt,
+      beatId: `${s.startedAt}:end`,
+      streamerId: s.streamerId,
+      streamerName: s.streamerName,
+      systemNotice: `${rn.kayfabe && s.vtuberName ? s.vtuberName : s.streamerName} ended the livestream`
+    }, 8000);
+  } catch {}
+  await rerenderWatchIfOpen();
+}
+
+// Clothes that changed in the Location Chat (the host's outfit layers) show on the next stream frame too.
+async function onStreamerOutfitChanged(data: any): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.playerInRoom || String(data?.characterId || "") !== s.streamerId) return;
+  if (Date.now() - _lastClosetSyncAt < 6000) return;
+  let allowIntimate = false;
+  if (s.spiciness >= 4) allowIntimate = (await fetchHostRoster()).adultContentEnabled;
+  const o = await fetchHostEffectiveOutfit(s.streamerId, allowIntimate);
+  if (!o) return;
+  const tags = (o.v5Tags || o.proseSummary).split(",").map((t) => t.trim()).filter(Boolean);
+  const next = tags.join(", ").slice(0, 260);
+  if (!next || next === s.currentOutfit) return;
+  const latest = await loadStreamrState();
+  const cur = latest.activeStream;
+  if (!cur || cur.startedAt !== s.startedAt) return;
+  cur.currentOutfit = next;
+  const hist = cur.wardrobeHistory || [];
+  for (const t of tags) {
+    if (!UNDRESSED_STATE_TAG_RE.test(t) && !hist.some((h) => h.toLowerCase() === t.toLowerCase())) hist.push(t);
+  }
+  cur.wardrobeHistory = hist.slice(-24);
+  await saveStreamrState(latest);
+  await pushStreamStateToHost(latest);
+}
+
+// ── Tier 2: the live chat reacts at once (setting "Live chat reacts at once") ──
+let _roomReactQueued = false;
+
+function scheduleRoomReaction(): void {
+  if (_roomReactQueued) return;
+  _roomReactQueued = true;
+  const wait = (tries: number): void => {
+    try {
+      api.v1.timers.setTimeout(() => {
+        if (_streamrBusy && tries < 40) {
+          wait(tries + 1);
+          return;
+        }
+        _roomReactQueued = false;
+        void runRoomReaction();
+      }, 1500);
+    } catch {
+      _roomReactQueued = false;
+    }
+  };
+  wait(0);
+}
+
+async function runRoomReaction(): Promise<void> {
+  if (_streamrBusy) return;
+  const st0 = await loadStreamrState();
+  const s0 = st0.activeStream;
+  if (!s0 || !s0.playerInRoom || s0.endedByStreamer || isOneOnOneCategory(s0.category)) return;
+  if (!st0.settings.autoReactInLocationChat || st0.settings.syncLocationChat === false) return;
+  const fresh = (s0.inRoomFeed || []).filter((e) => e.consumedAtBeat === null && !e.reacted);
+  if (!fresh.length) return;
+  _streamrBusy = true;
+  try {
+    const vtMode = await streamVtuberMode(s0.streamerId);
+    // An avatar-only stream: chat hears the mic, so it reacts only to spoken lines.
+    const heard = vtMode === "full" ? fresh.filter((e) => e.kind === "speech") : fresh;
+    const profile = heard.length ? await ensureStreamerChannelProfile(s0.streamerId, s0.streamerName, true) : null;
+    const roster = profile ? selectActiveBeatViewers(profile) : [];
+    let lines: StreamChatLine[] = [];
+    let delta = 0;
+    let tip = 0;
+    if (profile && roster.length) {
+      const roomName = (await fetchHostRoster()).currentPersonaName || "The player";
+      const shown = s0.vtuberName || s0.streamerName;
+      const sys = [
+        `You write the live chat of ${shown}'s livestream "${s0.title}" (${getStreamCategoryDef(s0).fullLabel}, ${s0.viewers.toLocaleString()} viewers).`,
+        `${roomName} is in the same room as ${s0.streamerName}, ${s0.playerInFrame === "on_camera" ? "in view of the camera" : "off camera"}.`,
+        vtMode === "full"
+          ? `The stream shows only the avatar ${shown}. Chat hears the mic but never sees the room or ${roomName}.`
+          : "Chat hears the mic and sees what the camera shows.",
+        "Chat reacts in a few short comments to what it could hear or see of the room moment below. Chat never knows what it could not hear or see.",
+        `Use only these viewer handles:\n${roster.map((rv) => `- ${rv.handle} [${rv.badge}] ${rv.personaDescription} | Typing style: ${rv.typingStyle}`).join("\n")}`,
+        "Write exactly this and nothing else:\nVIEWERS_DELTA: <whole number from -20 to 60>\nCOMMUNITY_TIP: <0 to 40, usually 0>\nCHAT:\n<2 to 4 lines, each: @handle | badge | comment>"
+      ].join("\n\n");
+      const recent = s0.chatLog.filter((c) => c.kind === "viewer" || c.kind === "contact" || c.kind === "superchat").slice(-5)
+        .map((c) => `${c.authorName}: ${c.text}`);
+      const user = [
+        recent.length ? `[ RECENT LIVE CHAT ]\n${recent.join("\n")}` : "",
+        `[ JUST HAPPENED IN THE ROOM ]\n${heard.slice(-6).map((e) => (e.kind === "blurb" ? `*${e.text}*` : `${e.senderName}: "${e.text}"`)).join("\n")}`
+      ].filter(Boolean).join("\n\n");
+      const res = await extClient.rpc<{ text: string }>("budgetGenerate", {
+        messages: [{ role: "system", content: sys }, { role: "user", content: user }],
+        params: { max_tokens: 320 },
+        waitForIdle: true,
+        logSource: "Streamr"
+      }, 120000);
+      const parsed = parseStreamBeatOutput(String(res?.text || ""), s0.streamerName, s0.streamerGender, [], profile.viewers, [], [], false);
+      if (parsed) {
+        lines = parsed.chatLines.slice(0, 4);
+        delta = Math.max(-20, Math.min(60, parsed.viewersDelta));
+        tip = Math.max(0, Math.min(40, parsed.communityTip));
+      }
+    }
+    const st = await loadStreamrState();
+    const cur = st.activeStream;
+    if (!cur || cur.startedAt !== s0.startedAt) return;
+    const ids = new Set(fresh.map((e) => e.id));
+    for (const e of cur.inRoomFeed || []) {
+      if (ids.has(e.id)) e.reacted = true;
+    }
+    if (lines.length) {
+      cur.chatLog.push(...lines);
+      cur.viewers = Math.max(3, cur.viewers + delta);
+      if (cur.goal && tip > 0) {
+        cur.totalTips += tip;
+        cur.goal.currentCredits += tip;
+        cur.chatLog.push({ id: `tip_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F48E} Chat viewers chipped in +${tip} Cr toward "${cur.goal.label}"!` });
+      }
+      cur.chatLog = cur.chatLog.slice(-36);
+    }
+    await saveStreamrState(st);
+    if (!lines.length) return;
+    await pushStreamStateToHost(st);
+    try {
+      await extClient.rpc("syncStreamToLocationChat", {
+        streamId: cur.startedAt,
+        beatId: `${cur.startedAt}:react:${Date.now()}`,
+        streamerId: cur.streamerId,
+        streamerName: cur.streamerName,
+        systemNotice: `Stream chat: ${lines.map((l) => `${l.authorName}: "${l.text.slice(0, 90)}"`).join(" · ")}`
+      }, 8000);
+    } catch {}
+  } catch (err) {
+    api.v1.error(`[Streamr] room reaction failed: ${formatExtClientError(err)}`);
+  } finally {
+    _streamrBusy = false;
+    await rerenderWatchIfOpen();
+    flushPendingHexHit();
+  }
 }
 
 // ============================================================================
@@ -4937,6 +5535,11 @@ async function executeStreamBeat(opts: {
     const rosterInfo = await fetchHostRoster();
     const playerName = state.settings.playerHandle || rosterInfo.currentPersonaName || "Player";
     const triggerText = opts.playerComment ? opts.playerComment.trim() : "";
+    // 1.13.0: Is the player at the streamer's place right now (NAIPhone's Location Chat test)? The room uses the
+    // persona's own name, not the chat handle.
+    await refreshStreamPresence(stream, state.settings);
+    const roomName = rosterInfo.currentPersonaName || playerName;
+    const roomVtMode = stream.playerInRoom ? await streamVtuberMode(stream.streamerId) : "";
 
     // 1.9.8: The streamer's lorebook tags for this beat, with the scopes that apply now.
     const beatClock = await readStreamClockInfo();
@@ -5018,6 +5621,9 @@ async function executeStreamBeat(opts: {
       _beatKayfabe = new Set([stream.streamerId, ...beatGuests.map((g) => g.id)].filter((id) => _models[id]?.kayfabe === true));
     }
     _beatHidesRealOutfit = await vtuberHidesRealOutfit(stream.streamerId);
+    // 1.13.0: The player in the room and in view of the camera is in the image too (never on an avatar-only frame).
+    const playerOnCam = stream.playerInRoom === true && stream.playerInFrame === "on_camera" && !_beatModelOverlay &&
+      !streamerFullVt && opts.silentBackground !== true;
     // 1.11.0: A reaction that the last beat set up. It counts only on the next beat, and never for a guest.
     const pendingNoise = stream.noiseReaction && stream.noiseReaction.forBeat === stream.beatCount &&
       opts.mode !== "start" && opts.mode !== "reframe" && !beatGuests.some((g) => g.id === stream.noiseReaction!.contactId)
@@ -5085,7 +5691,7 @@ async function executeStreamBeat(opts: {
     const spiceInfo = ratingGuidanceForSpiciness(stream.spiciness, rosterInfo.adultContentEnabled);
     // 1.12.0: The overlay model is not in the frame, so only the guests on camera count as subjects.
     const subjTagRule = !_beatModelOverlay
-      ? buildSubjectTagsForStream(stream.streamerGender, camGuests.map((g) => g.gender))
+      ? buildSubjectTagsForStream(stream.streamerGender, camGuests.map((g) => g.gender).concat(playerOnCam ? [rosterInfo.currentPersonaGender] : []))
       : camGuests.length
       ? buildSubjectTagsForStream(camGuests[0].gender, camGuests.slice(1).map((g) => g.gender))
       : "no humans";
@@ -5094,6 +5700,10 @@ async function executeStreamBeat(opts: {
     const cohostImageRule = camGuests.length
       ? `Followed immediately by one character block for each co-stream guest (${joinGuestNames(camGuests.map((g) => g.name))}):\n` +
         camGuests.map((g) => `⟬⟨${g.name}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭`).join("\n")
+      : "";
+    // 1.13.0: One block for the player in view of the camera.
+    const playerImageRule = playerOnCam
+      ? `\nFollowed by one character block for ${roomName}, who is in the room and in view of the camera:\n⟬⟨${roomName}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭`
       : "";
 
     const activeCamTags = stream.cameraViewTags || buildCameraViewTags(stream.category, stream.cameraRig, stream.phoneCarryMode);
@@ -5111,8 +5721,10 @@ async function executeStreamBeat(opts: {
       CHAR_NAME: stream.streamerName,
       RATING_GUIDANCE: spiceInfo.ratingGuidance,
       SUBJECT_TAG_RULE: subjTagRule,
-      COHOST_IMAGE_RULE: cohostImageRule
-    }) + `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${activeCamTags}) and background tags (${activeBgTags}) naturally into the scene/framing blocks.` + buildImageTagRules(sTags);
+      COHOST_IMAGE_RULE: cohostImageRule + playerImageRule
+    }) + (stream.playerInRoom && !playerOnCam
+      ? `\n- ${roomName} is in the room but OFF CAMERA: never draw ${roomName} and never write a character block for ${roomName}.`
+      : "") + `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${activeCamTags}) and background tags (${activeBgTags}) naturally into the scene/framing blocks.` + buildImageTagRules(sTags);
 
     const rosterLinesForPrompt = activeBeatRoster.map((rv) =>
       rv.tier === "power"
@@ -5271,6 +5883,11 @@ async function executeStreamBeat(opts: {
       }
     }
 
+    // 1.13.0: The player in the room, and what happened in the Location Chat since the last beat.
+    if (opts.mode !== "reframe") {
+      eventParts.push(...buildPlayerInRoomDirective(stream, roomName, roomVtMode, oneOnOne, playerOnCam));
+    }
+
     if (opts.mode === "start") {
       if (stream.category === "vip") {
         eventParts.push(`THIS MOMENT: ${stream.streamerName} has just started this exclusive 1-on-1 VIP stream for "${playerName}"! Show their warm, appreciative opening greeting thanking "${playerName}" for booking/earning this special VIP session and asking what they'd like to see or do.`);
@@ -5360,6 +5977,8 @@ async function executeStreamBeat(opts: {
       if (recentLog.length > 0) {
         transcriptLines.push(oneOnOne ? "Recent 1-on-1 Conversation History:" : "Recent Live Chat Feed:");
         for (const item of recentLog) {
+          // 1.13.0: Room lines go to the prompt as the room feed, not as chat.
+          if (item.kind === "room") continue;
           if (item.kind === "superchat") {
             transcriptLines.push(`[SUPERCHAT ${item.amount} Cr] ${item.authorName}: ${item.text}`);
           } else if (item.kind === "system") {
@@ -5438,8 +6057,8 @@ async function executeStreamBeat(opts: {
         stream.streamerGender,
         watchers,
         channelProfile ? channelProfile.viewers : [],
-        camGuests.map((g) => g.name),
-        camGuests.map((g) => g.gender),
+        camGuests.map((g) => g.name).concat(playerOnCam ? [roomName] : []),
+        camGuests.map((g) => g.gender).concat(playerOnCam ? [rosterInfo.currentPersonaGender] : []),
         oneOnOne
       );
       if (parsed) break;
@@ -5598,6 +6217,8 @@ async function executeStreamBeat(opts: {
     }
 
     const curOneOnOne = isOneOnOneCategory(cur.category);
+    // 1.13.0: A goal that this beat completed shows in the Location Chat too.
+    let goalReachedNow = false;
 
     // Apply community crowd tip toward active goal (public streams only)
     if (!curOneOnOne && cur.goal && parsed.communityTip > 0) {
@@ -5612,6 +6233,7 @@ async function executeStreamBeat(opts: {
     }
     if (cur.goal && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
       cur.goal.completedNotified = true;
+      goalReachedNow = true;
       cur.chatLog.push({
         id: `goal_${api.v1.uuid().slice(0, 8)}`,
         kind: "system",
@@ -5696,6 +6318,16 @@ async function executeStreamBeat(opts: {
     }
     cur.streamerAction = parsed.action;
     cur.streamerSpeech = parsed.speech;
+    // 1.13.0: The presence from the start of this beat, and the room lines that this beat reacted to.
+    cur.playerInRoom = stream.playerInRoom === true;
+    cur.playerInFrame = stream.playerInFrame || "off_camera";
+    cur.roomPlace = stream.roomPlace || "";
+    if (opts.mode !== "reframe") {
+      const seen = new Set((stream.inRoomFeed || []).filter((e) => e.consumedAtBeat === null).map((e) => e.id));
+      for (const e of cur.inRoomFeed || []) {
+        if (seen.has(e.id) && e.consumedAtBeat === null) e.consumedAtBeat = cur.beatCount;
+      }
+    }
 
     if (opts.mode === "hex_hit") {
       cur.chatLog.push({
@@ -5834,7 +6466,7 @@ async function executeStreamBeat(opts: {
         aspect: cur.aspect,
         streamerId: cur.streamerId,
         streamerName: cur.streamerName,
-        guestIds: getStreamGuests(cur).map((g) => g.id),
+        guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
         forceNewSeed: true,
         oldFrameIds: oldFrameId ? [oldFrameId] : [],
         currentOutfit: cur.currentOutfit,
@@ -5862,6 +6494,16 @@ async function executeStreamBeat(opts: {
       await extClient.rpc("advanceClock", { minutes: clockMinutes }, 5000);
       if (cur.lastUndo) cur.lastUndo.clockMinutes = clockMinutes;
     } catch {}
+
+    // 1.13.0: The beat shows in NAIPhone's Location Chat when the player is in the room.
+    if (opts.mode !== "reframe") {
+      const highlight = [
+        opts.mode === "superchat" && opts.playerComment ? `${playerName} sent a ${opts.superchatAmount || 0} Cr Superchat: "${opts.playerComment.slice(0, 120)}"` : "",
+        opts.pollWinnerLine || "",
+        goalReachedNow && cur.goal ? `Tip goal reached: ${cur.goal.label}` : ""
+      ].filter(Boolean).join(" \u00b7 ");
+      await mirrorBeatToLocationChat(latestState, cur, opts.mode, opts.silentBackground === true, highlight);
+    }
 
     await saveStreamrState(latestState);
     await syncStreamrStoryContext(latestState);
@@ -6409,6 +7051,7 @@ function addClosetItems(list: StreamClosetItem[] | undefined, items: any): Strea
 async function syncStreamOutfitToCloset(stream: ActiveStreamSession, prevOutfit: string, nextOutfit: string): Promise<void> {
   if (String(prevOutfit || "").trim() === String(nextOutfit || "").trim()) return;
   if (!(await canSyncStreamCloset(stream))) return;
+  _lastClosetSyncAt = Date.now();
   const diff = diffStreamOutfits(prevOutfit, nextOutfit);
   const cid = stream.streamerId;
   const remove = async (params: Record<string, any>): Promise<void> => {
@@ -6444,6 +7087,7 @@ async function syncStreamOutfitToCloset(stream: ActiveStreamSession, prevOutfit:
       }
     } catch {}
   }
+  _lastClosetSyncAt = Date.now();
 }
 
 // 1.12.11: Puts the closet back the way it was before the stream: it takes off the pieces that the stream put on,
@@ -6454,6 +7098,7 @@ async function redressStreamerInCloset(stream: ActiveStreamSession, clearAdded =
   const added = stream.addedOutfitItems || [];
   if (!removed.length && !(clearAdded && added.length)) return;
   if (!(await canSyncStreamCloset(stream))) return;
+  _lastClosetSyncAt = Date.now();
   const cid = stream.streamerId;
   if (clearAdded && added.length) {
     const ids = added.map((x) => x.itemId).filter(Boolean);
@@ -6471,6 +7116,7 @@ async function redressStreamerInCloset(stream: ActiveStreamSession, clearAdded =
     } catch {}
   }
   stream.removedOutfitItems = [];
+  _lastClosetSyncAt = Date.now();
 }
 
 // 1.12.11: The planner for a From Outfit stream. The player starts it, so the character never declines. It reads
@@ -7776,6 +8422,8 @@ type StreamrSettingsDrafts = {
   showImgPromptBtn: boolean;
   enforceOutfit: boolean;
   syncCloset: boolean;
+  syncLoc: boolean;
+  autoReact: boolean;
   chatHeight: StreamChatBoxHeight;
   defAspect: StreamAspect;
   defSpice: number;
@@ -7797,6 +8445,8 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let showImgPromptBtn = drafts ? drafts.showImgPromptBtn : state.settings.showImagePromptButton;
   let enforceOutfit = drafts ? drafts.enforceOutfit : state.settings.enforceStreamOutfit;
   let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
+  let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
+  let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
@@ -7806,7 +8456,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
   let modalHandle: any = null;
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -7949,6 +8599,19 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
         style: { margin: "0 0 4px", background: "transparent", border: "none" },
         onChange: (v) => { syncCloset = v; }
       }),
+      // 1.13.0
+      vui.part.checkboxInput({
+        label: "When you are at the streamer's place, the stream and NAIPhone's Location Chat share what happens",
+        initialValue: syncLoc,
+        style: { margin: "0 0 4px", background: "transparent", border: "none" },
+        onChange: (v) => { syncLoc = v; }
+      }),
+      vui.part.checkboxInput({
+        label: "Live chat reacts at once to the Location Chat (one small AI call each time)",
+        initialValue: autoReact,
+        style: { margin: "0 0 4px", background: "transparent", border: "none" },
+        onChange: (v) => { autoReact = v; }
+      }),
       vui.part.checkboxInput({
         label: "Show button to view/edit exact image prompt on stream",
         initialValue: showImgPromptBtn,
@@ -8006,6 +8669,8 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               // 1.8.6: Also purge the rewind frame.
               const oldIds = [...getStreamFrameIds(st.activeStream), ...(st.pendingPurgeIds || [])].filter(Boolean);
               if (st.activeStream) await redressStreamerInCloset(st.activeStream);
+              // 1.13.0: the Location Chat learns that the stream ended.
+              if (st.activeStream) await noticeStreamEndInRoom(st.activeStream);
               st.activeStream = null;
               await purgeOldStreamImages(oldIds, st);
               await saveStreamrState(st);
@@ -8029,6 +8694,8 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.showImagePromptButton = showImgPromptBtn;
               st.settings.enforceStreamOutfit = enforceOutfit;
               st.settings.syncClosetOutfit = syncCloset;
+              st.settings.syncLocationChat = syncLoc;
+              st.settings.autoReactInLocationChat = autoReact;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
@@ -8643,6 +9310,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   if (state.activeStream) recordChannelHistory(state, state.activeStream);
   // 1.12.11: the old streamer's closet goes back to how it was before that stream.
   if (state.activeStream) await redressStreamerInCloset(state.activeStream);
+  // 1.13.0: the Location Chat learns that the old stream ended.
+  if (state.activeStream) await noticeStreamEndInRoom(state.activeStream);
   // 1.8.6: Also purge the rewind frame of the old stream.
   oldIds.push(...getStreamFrameIds(state.activeStream));
   if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
@@ -8749,6 +9418,9 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   _streamrViewMode = "watch";
   markDraftsForReset();
   await saveStreamrState(state);
+  // 1.13.0: the host learns of the stream now. Before this, it learned only after the first beat, so a
+  // first beat that failed (for example, on the output-token budget) left the Location Chat unaware.
+  try { await pushStreamStateToHost(state); } catch {}
   await ensureStreamerTargetableByHex(target.lorebookId);
   return true;
 }
@@ -8783,6 +9455,8 @@ async function endCurrentLivestream(): Promise<void> {
     recordChannelHistory(state, s);
     // 1.12.11: the closet goes back to how it was before the stream.
     await redressStreamerInCloset(s);
+    // 1.13.0: the Location Chat learns that the stream ended.
+    await noticeStreamEndInRoom(s);
   }
   if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
 
@@ -9519,6 +10193,8 @@ async function checkBackgroundAutoEnd(): Promise<boolean> {
     recordChannelHistory(state, s);
     // 1.12.11: the closet goes back to how it was before the stream.
     await redressStreamerInCloset(s);
+    // 1.13.0: the Location Chat learns that the stream ended.
+    await noticeStreamEndInRoom(s);
     state.activeStream = null;
     state.missedRecap = recap;
     await purgeOldStreamImages(oldIds, state);
@@ -9846,6 +10522,19 @@ async function rewindLastBeat(): Promise<void> {
         await extClient.rpc("advanceClock", { minutes: -snap.clockMinutes }, 5000);
       } catch {}
     }
+    // 1.13.0: The undone beat leaves the Location Chat, and its room lines wait for the next beat again. Room lines
+    // that came in after the snapshot stay in the chat panel.
+    await unmirrorStreamBeat(cur, cur.beatCount);
+    const snapIds = new Set((snap.chatLog || []).map((c) => c.id));
+    const laterRoom = cur.chatLog.filter((c) => c.kind === "room" && !snapIds.has(c.id));
+    // A room line deleted in the Location Chat after the snapshot stays deleted, and an edited one keeps the
+    // edit. Before this, the rewind brought back the old copy from the snapshot.
+    const curRoom = new Map(cur.chatLog.filter((c) => c.kind === "room").map((c) => [c.id, c] as [string, StreamChatLine]));
+    const feedIds = new Set((cur.inRoomFeed || []).map((e) => e.id));
+    const keptSnap = (snap.chatLog || [])
+      .filter((c) => c.kind !== "room" || curRoom.has(c.id) || feedIds.has(c.id.slice(5)))
+      .map((c) => (c.kind === "room" && curRoom.has(c.id) ? curRoom.get(c.id)! : c));
+    snap.chatLog = [...keptSnap, ...laterRoom].slice(-36);
     cur.viewers = snap.viewers;
     cur.totalTips = snap.totalTips;
     cur.beatCount = snap.beatCount;
@@ -10699,6 +11388,18 @@ function buildStreamVideoStage(
 }
 
 function buildChatRowNode(item: StreamChatLine): ExtUiNode {
+  // 1.13.0: A line from the Location Chat: said or done in the room, not in the live chat.
+  if (item.kind === "room") {
+    return vui.part.box({
+      style: { width: "100%", padding: "3px 6px", margin: "2px 0", background: "rgba(56,189,248,0.10)", borderRadius: "4px", borderLeft: "2px solid #38bdf8" },
+      content: [
+        vui.part.text({
+          text: `\u{1F6AA} ${item.authorName}: ${item.text}`,
+          style: { fontSize: "0.72em", color: "#bae6fd", margin: "0", lineHeight: "1.3" }
+        })
+      ]
+    });
+  }
   if (item.kind === "system") {
     return vui.part.box({
       style: {
@@ -10977,9 +11678,27 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
               })
             ]
           }),
-          vui.part.text({
-            text: `${catDef.emoji} ${stream.title}`,
-            style: { fontSize: "0.69em", color: "rgba(255,255,255,0.58)", margin: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+          vui.part.row({
+            style: { alignItems: "center", gap: "4px", minWidth: "0" },
+            content: [
+              vui.part.text({
+                text: `${catDef.emoji} ${stream.title}`,
+                style: { fontSize: "0.69em", color: "rgba(255,255,255,0.58)", margin: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "1", minWidth: "0" }
+              }),
+              // 1.13.0: The player is at the streamer's place. A tap moves the player into view of the camera or out of it.
+              ...(stream.playerInRoom
+                ? [vui.part.button({
+                    text: stream.playerInFrame === "on_camera" ? "\u{1F4CD} In Room (On-Cam)" : "\u{1F4CD} In Room (Off-Cam)",
+                    disabled: _streamrBusy,
+                    style: {
+                      height: "18px", padding: "0 5px", margin: "0", fontSize: "0.6em", flexShrink: "0", color: "#e0f2fe", borderRadius: "9px",
+                      background: stream.playerInFrame === "on_camera" ? "rgba(14,165,233,0.45)" : "rgba(14,165,233,0.16)",
+                      border: "1px solid rgba(56,189,248,0.6)"
+                    },
+                    callback: async () => { await toggleStreamPlayerFrame(); }
+                  })]
+                : [])
+            ]
           })
         ]
       }),
@@ -12322,6 +13041,9 @@ async function syncStreamrManifestConfig(): Promise<void> {
   } catch {}
 }
 
+// 1.13.0: The host's stream bus and outfit updates (see handleStreamrHook).
+extClient.onHook(handleStreamrHook);
+
 extClient.onHostConnected(async () => {
   await syncStreamrManifestConfig();
   await registerStreamrInstructionsWithHost();
@@ -12598,7 +13320,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.12.11 (outfit streams) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.13.0 (location chat sync) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

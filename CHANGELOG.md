@@ -2,6 +2,9 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.7
+- New in Streamr 1.13.0: a stream and the Location Chat share the room. When you are at the place of a character who streams, the Location Chat shows a 🔴 LIVE pill, and the characters there know that the stream is on, what chat says and whether you are on camera. Each stream moment shows in the Location Chat, and what you and the others say or do there reaches the stream on the next moment. Tap "📍 In Room" in the stream to step into view of the camera or out of it. A streamer can end the stream in the Location Chat too. Turn it off, or let the live chat react at once, in Streamr's settings.
+
 ## 9.1.6
 - New in Streamr 1.12.11: a 👚 From Outfit stream type, which plans the stream around what the character wears right now. Every stream now starts in the clothes from Dressr or the story. Clothes that come off or go on during a stream change the character's Dressr closet too, and the closet goes back to how it was when the stream ends (a setting turns this off). The Director can search contacts for guests and pins, and a location stream that plays a game shows the game on a VTuber overlay.
 - New: Voice messages can use your browser's voice. Turn on "Read voice messages with the browser's voice" under Settings › Sounds and alerts, and pick a language or voice. Your device then reads voice messages in any language it has a voice for. Needs bridge 8.4.22.

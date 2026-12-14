@@ -2,6 +2,19 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.7
+
+### Live stream bus (hooks 1.6, host API 1.5)
+- New part `src/location/stream-bus.ts`. `naiphone:stream:pushState` / `naiphone:stream:clear` keep one `ActiveStreamState` in memory and in tempStorage (`naiphone_active_stream_state`). `app:unregister` clears it.
+- `isStreamerCoLocated` uses the Location Chat test: an own provider snapshot for the streamer, the persona at a provider place (no travel), and `areLocationsCoLocated`. `notifyStreamPresence` sends `naiphone:stream:presence` only on a change, after each `syncLocationChat` and each state push.
+- `buildChatGenerationContext` adds `[ ACTIVE LIVESTREAM IN THIS ROOM ]` (`activeStreamBlockForChat`) to the Location Chat, and to a 1-on-1 chat in person with the streamer or a guest. With `playerEndsStream` off, it offers `⟪STREAM_END⟫`. `generateChatReply` strips that marker and sends `naiphone:stream:signOff` when the sender is the streamer.
+- `ChatMessage.syncMeta` `{ origin, streamId, beatId }` marks mirrored lines. RPC `syncStreamToLocationChat` writes a beat (notice, action as a blurb with source "<name> · Live", speech, guest lines, highlight, closing notice) and replaces the same `beatId`. It does not reply, queue the outfit sync or move the clock. `removeSyncedThreadMessages` removes by `beatId` or `streamId`. `getStreamPresence` answers for one streamer.
+- `emitLocationChatToStreamr` sends `naiphone:stream:inRoomEvent` for the player's Say line, a Do/Narrate blurb (`insertBlurbMessage`) and the reply with its blurb. `deleteLastMessage`, the edit modal Delete and Rewind, and Retry send `inRoomRevert`. Edit Apply sends `inRoomEdit`.
+- `syncLocationChat` writes "<name> is live-streaming here" when the player meets a live streamer. The Location Chat header shows `buildLocationChatLivePill`, which opens the app.
+
+### Apps
+- Streamr 1.13.0: `syncStreamrStoryContext` also calls `pushStreamStateToHost`. `executeStreamBeat` asks `getStreamPresence` first. With `playerInRoom`, the prompt gets PLAYER IN THE ROOM and the unconsumed `inRoomFeed`, and the image rules keep the persona out (off camera) or add the persona's block, subject tag and reference (on camera, not on overlay or full VTuber frames). `mirrorBeatToLocationChat` runs before the beat's save (`lastSyncedBeatId`), and `rewindLastBeat` calls `unmirrorStreamBeat`. `ExtClient.onHook` routes `naiphone:*` messages to `handleStreamrHook`, which runs them one at a time and waits while `_streamrBusy`. Tier 1 (`onInRoomEvents`) adds the feed, a `kind: "room"` chat line, the streamer's action or speech, phone carry and frame changes, and ends `autoEnd` on a player line. Tier 2 (`runRoomReaction`, setting `autoReactInLocationChat`, off) runs one 320-token call for CHAT, VIEWERS_DELTA and COMMUNITY_TIP. `naiphone:outfit:invalidated` for the streamer refreshes `currentOutfit` unless Streamr changed the closet in the last 6 s (`_lastClosetSyncAt`). New settings `syncLocationChat` (on) and `autoReactInLocationChat` (off). `prepareNewLivestream` pushes the state right after the first save, so a first beat that fails still leaves the host aware of the stream. `rewindLastBeat` keeps a room line deleted or edited in the Location Chat after the snapshot. `clearRpcTimer` waits for the id from `api.v1.timers.setTimeout` (a Promise) before `clearTimeout`, which ends the "timerId must be a number" log on every RPC.
+
 ## 9.1.6
 
 ### Repo

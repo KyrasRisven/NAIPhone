@@ -841,6 +841,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _lp = await locationChatPlace();
         _parts.push(`[ Everyone in this chat is together in person with ${currentPersonaName}${_lp.name ? ` at ${_lp.name}` : ""} right now. They speak out loud and can see each other. A [ ... left ] line means that person walked away and is no longer here. ]`);
     }
+    // 9.1.7: a live stream in the room: the Location Chat, or a chat in person with the streamer or a guest.
+    try {
+        const _liveBlock = await activeStreamBlockForChat(contactId, _inPerson && !contact.isGroup, currentPersonaId, currentPersonaName);
+        if (_liveBlock) _parts.push(_liveBlock);
+    } catch { }
     const _strengthenedGlobalCtx = getStrengthenedGlobalContextBlock(genPrefs);
     if (_strengthenedGlobalCtx) _parts.push(_strengthenedGlobalCtx);
     if (strengthenLocalCtx && localCtx) {
