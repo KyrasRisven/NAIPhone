@@ -511,7 +511,7 @@ function charPromptFirstTagIdentifiable(
         }
     }
 
-    return lorebookEntryKeysMentionedInText(tag, allLoreKeys);
+    return lorebookEntryKeysMentionedInText(tag, allLoreKeys, true);
 }
 
 /** Wraps bare first tag in ⟬…⟭ with ⟨⟩ when it matches a known character or lorebook key. */

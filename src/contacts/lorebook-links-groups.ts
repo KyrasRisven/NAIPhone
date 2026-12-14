@@ -109,6 +109,17 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
         if (lusChanged) await saveLustronData(lus);
         if (_lustronActiveCreatorId === oldId) _lustronActiveCreatorId = newId;
     } catch {}
+    // 6. 9.1.6: the character sheet moves too. It stayed under the old id, so a
+    // "use instead" sheet stopped replacing the entry, and its Camera look and
+    // Hex stats stopped applying. A sheet already on the new entry is kept.
+    try {
+        const sheets = await getCharacterSheets();
+        if (sheets[oldId] && !sheets[newId]) {
+            sheets[newId] = sheets[oldId];
+            delete sheets[oldId];
+            await guardedStoryStorageSet(STORAGE_KEY_SHEETS, sheets);
+        }
+    } catch {}
 }
 
 // Opens a "Link Lorebook" picker modal (modelled on openAddContactsModal) that lets the user assign

@@ -21,6 +21,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Lustron posts get an outfit line from `outfitFor(creatorId, name, undefined, "lustron")`. The creator profile line drops "Featured fetishes" when the list is empty.
 - `cleanScrollrText` returns "" when `isScrollrPromptEcho` finds prompt markers, so callers retry or give up.
 
+### Lorebook context
+- `capLoreTextToBudget(loreText, model, cap, firstHeaders?)` keeps the blocks named in `firstHeaders` first, then the rest in order, and sends kept blocks in their first order. Messenger passes the contact, the group members and the persona entry. The note names the cut block and up to 3 dropped blocks.
+- Key matching (`lorebook-keyword-activation.ts`): `/pattern/flags` keys compile as case-sensitive regexes (flags i, s, m; u is dropped), cached in `_loreKeyRegexCache`. Plain keys of 3+ characters match as substrings. Keys of 1-2 characters match whole words. `lorebookEntryKeysMentionedInText(text, keys, wholeWord?)`: the image tag check passes `wholeWord`. The `\p{L}` u-flag regex is gone.
+- Messenger scans `getStoryTailText(8000)` (last 60 sections, no token count) for keys, with the chat history.
+- `findLoreEntryForContact(entries, id, name, takenIds)`: by id, else the one entry with the same display name that no contact uses. Used for the DM contact, group members, the persona entry and background Scrollr authors. The contact's stored id does not change.
+- `loreEntriesForContext`: a "replace" sheet without any text in personality, notes, habits, smoke, drink, vices, kinks, abilities, fears, motivations, goals or hobbies (`sheetCanReplaceEntry`) is appended to the entry instead.
+- `migrateLorebookId` moves the character sheet (`STORAGE_KEY_SHEETS`) when the new id has none.
+- Lorebook awareness entries go in whatever their enabled or Always On state. Both pickers list them with `loreAwarenessLabel`.
+
 ### Scene card
 - `syncSceneCardFromLocation` runs when the chat draws the card and before each roleplay reply. For an automatic card it copies the provider place and together / apart onto the card when `locKey` (`locationId|area|together`) changes. `SceneCard` gets the optional `locKey`. Messenger adds the provider location line unless the card was set by hand (`auto === false`).
 - The sync also keeps `present` in step: the player leaves the list when apart and joins it when together. It skips a contact without its own location snapshot (`hasOwnLocationSnapshot`). Otherwise the `"*"` fallback, which holds the player's place, made a new contact look "together" with the player. The Messenger together line uses the same check.

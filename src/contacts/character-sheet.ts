@@ -130,8 +130,33 @@ async function loreEntriesForContext(): Promise<any[]> {
     if (!ids.length) return entries;
     return (entries || []).map((e: any) => {
         if (!e || ids.indexOf(e.id) === -1) return e;
-        return { ...e, text: compileCharacterSheet(sheets[e.id], String(e.displayName || "")) };
+        const compiled = compileCharacterSheet(sheets[e.id], String(e.displayName || ""));
+        // 9.1.6: a sheet with no personality or background text (only stats, looks
+        // or the daily outfit) goes after the entry. It used to replace the whole
+        // entry, and the character lost their personality and backstory.
+        if (!sheetCanReplaceEntry(sheets[e.id]) && String(e.text || "").trim()) return { ...e, text: `${e.text}\n${compiled}` };
+        return { ...e, text: compiled };
     });
+}
+
+// True when the sheet says who the character is, not only how they look.
+function sheetCanReplaceEntry(sh: CharacterSheet): boolean {
+    const f = sh.fields || {};
+    return ["personality", "notes", "habits", "smoke", "drink", "vices", "kinks", "abilities", "fears", "motivations", "goals", "hobbies"]
+        .some(k => String((f as any)[k] || "").trim());
+}
+
+// 9.1.6: finds a contact's lorebook entry. A lorebook entry that is deleted and
+// made again, or replaced from a file, gets a new id. The contact kept the old id,
+// so every prompt silently lost the character. When the id is gone, use the one
+// entry with the same name that no other contact uses.
+function findLoreEntryForContact(allEntries: any[], id: string, name?: string, takenIds?: Set<string>): any | undefined {
+    const byId = (allEntries || []).find(e => e && e.id === id);
+    if (byId) return byId;
+    const want = String(name || "").trim().toLowerCase();
+    if (!want) return undefined;
+    const hits = (allEntries || []).filter(e => e && String(e.displayName || "").trim().toLowerCase() === want && !(takenIds && takenIds.has(e.id)));
+    return hits.length === 1 ? hits[0] : undefined;
 }
 
 // Unified adult (18+) age parser used across Character Sheets, Bloomr profiles, and Match Maker.
@@ -382,7 +407,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
             onChange: (v: boolean) => { draft.replace = v; }
         }),
         api.v1.ui.part.text({
-            text: "Ticked: the model reads the sheet in place of their lorebook entry (shorter, saves context; the entry itself is not changed). Unticked: the lorebook entry is used as now and the sheet only feeds the Camera and Hex.",
+            text: "Ticked: the model reads the sheet in place of their lorebook entry (shorter, saves context; the entry itself is not changed). A sheet with no personality or background text is added after the entry instead. Unticked: the lorebook entry is used as now and the sheet only feeds the Camera and Hex.",
             style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 8px", lineHeight: "1.4" }
         }),
         api.v1.ui.part.button({
@@ -481,7 +506,8 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 callback: async () => {
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
-                    api.v1.ui.toast(draft.replace ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved.", { type: "success" });
+                    // 9.1.6: a sheet with no personality or background text goes after the entry (loreEntriesForContext).
+                    api.v1.ui.toast(!draft.replace ? "Sheet saved." : sheetCanReplaceEntry(draft) ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved. It has no personality or background text, so it goes after the lorebook entry.", { type: "success" });
                     try { await handle?.close(); } catch {}
                     if (parentReopen) await parentReopen();
                 } })

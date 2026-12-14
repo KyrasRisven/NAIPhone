@@ -152,6 +152,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     let groupMembersInfo: {id: string, name: string, keys: string[]}[] = [];
     const addedLorebookIds = new Set<string>();
     const allEntries = await loreEntriesForContext();
+    // 9.1.6: the chat's own characters. The lore trim keeps these blocks first.
+    const _firstLoreHeaders: string[] = [];
+    const _takenLoreIds = new Set<string>(state.contacts.map(c => c.lorebookId).filter(Boolean));
+    const _contactNameFor = (id: string) => state.contacts.find(c => c.lorebookId === id)?.displayName || "";
 
     if (includeAlwaysOn) {
         for (const e of allEntries) {
@@ -180,9 +184,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (addedLorebookIds.has(awareLoreId)) continue;
         const awareEntry = allEntries.find(e => e.id === awareLoreId);
         if (!awareEntry) continue;
-        const anyAwareEntry: any = awareEntry as any;
-        const awareAlwaysOn = anyAwareEntry.alwaysOn === true || anyAwareEntry.forceActivation === true || anyAwareEntry.insertionSettings?.alwaysOn === true;
-        if (anyAwareEntry.enabled === false || awareAlwaysOn) continue;
+        // 9.1.6: a chosen entry goes in even when it is disabled, or Always On with
+        // "Include 'Always On' Lore" off. The player picked it for this contact.
+        if (!(awareEntry.text || "").trim()) continue;
         loreText += `\n--- Context: ${awareEntry.displayName || 'General'} ---\n${awareEntry.text}\n`;
         addedLorebookIds.add(awareLoreId);
     }
@@ -217,11 +221,13 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: [] });
                 continue;
             }
-            const entry = allEntries.find(e => e.id === memberId);
+            const entry = findLoreEntryForContact(allEntries, memberId, _contactNameFor(memberId), _takenLoreIds);
             if (entry) {
                 if (!addedLorebookIds.has(memberId)) {
                     loreText += `\n--- Character: ${entry.displayName} ---\n${entry.text}\n`;
+                    _firstLoreHeaders.push(`Character: ${entry.displayName}`);
                     addedLorebookIds.add(memberId);
+                    addedLorebookIds.add(entry.id);
                 }
                 const cleanKeys = (entry.keys || []).map(k => k.replace(/^\/|\/$/g, ''));
                 groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: cleanKeys });
@@ -324,20 +330,24 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         });
     } else {
         if (contactId !== PROTAGONIST_ID) {
-            const entry = allEntries.find(e => e.id === contactId);
+            const entry = findLoreEntryForContact(allEntries, contactId, contact.displayName, _takenLoreIds);
             if (entry && !addedLorebookIds.has(contactId)) {
                 loreText += `\n--- Character: ${entry.displayName} ---\n${entry.text}\n`;
+                _firstLoreHeaders.push(`Character: ${entry.displayName}`);
                 addedLorebookIds.add(contactId);
+                addedLorebookIds.add(entry.id);
             }
         }
         // 8.71.0: your own linked lorebook entry. In a one-to-one chat you are
         // "you", never named, so it was never activated and the character knew
         // nothing about who they were talking to.
         if (currentPersonaId !== PROTAGONIST_ID && !addedLorebookIds.has(currentPersonaId)) {
-            const _pe = allEntries.find(e => e.id === currentPersonaId);
+            const _pe = findLoreEntryForContact(allEntries, currentPersonaId, _contactNameFor(currentPersonaId), _takenLoreIds);
             if (_pe && (_pe.text || "").trim() && (_pe as any).enabled !== false) {
                 loreText += `\n--- Character (user): ${_pe.displayName} ---\n${_pe.text}\n`;
+                _firstLoreHeaders.push(`Character (user): ${_pe.displayName}`);
                 addedLorebookIds.add(currentPersonaId);
+                addedLorebookIds.add(_pe.id);
             }
         }
         chatParams.stop.push(`\n${currentPersonaName}:`, `\n${currentPersonaName} :`);
@@ -537,6 +547,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (relatedChatsBlock.trim()) keywordScanParts.push(relatedChatsBlock.trim());
         const scrollrScanText = await buildScrollrKeywordScanText(contact, options?.excludedScrollrPostId);
         if (scrollrScanText) keywordScanParts.push(scrollrScanText);
+        // 9.1.6: the story text goes into the prompt, so places and people it
+        // names should bring their entries too. Only the chat was scanned before.
+        const storyScanText = await getStoryTailText(8000);
+        if (storyScanText.trim()) keywordScanParts.push(storyScanText);
     }
     forEachKeywordMatchedLorebook(keywordScanParts.join("\n\n"), allEntries, addedLorebookIds, (e) => {
         loreText += `\n--- Character: ${e.displayName || e.id} ---\n${e.text}\n`;
@@ -546,7 +560,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // the entry of everyone it names, could exceed the model's entire context
     // and crash the tokenizer on the oversized prompt.
     const _loreCap = Math.max(1024, Math.floor((totalContextBudget - reservedOverhead) * await getLoreBudgetShare()));
-    const _loreCapped = await capLoreTextToBudget(loreText, genParams.model, _loreCap);
+    const _loreCapped = await capLoreTextToBudget(loreText, genParams.model, _loreCap, _firstLoreHeaders);
     loreText = _loreCapped.text;
     if (_loreCapped.note && !_loreCapNoticed.has(contactId)) {
         _loreCapNoticed.add(contactId);

@@ -167,8 +167,8 @@ async function openKnowledgePicker(lorebookId: string, kind: "lore" | "chats"): 
     if (kind === "lore") {
         const members = new Set<string>((c.isGroup ? (c.memberIds || []) : []).filter(Boolean));
         const cands = ((await api.v1.lorebook.entries()) || [])
-            .filter((e: any) => e.id !== lorebookId && !members.has(e.id) && e.enabled !== false && !(e.forceActivation === true || e.alwaysOn === true || e.insertionSettings?.alwaysOn === true))
-            .map((e: any) => ({ id: e.id, label: e.displayName || "Unknown" }));
+            .filter((e: any) => e.id !== lorebookId && !members.has(e.id))
+            .map((e: any) => ({ id: e.id, label: loreAwarenessLabel(e) }));
         await openAwarenessPicker("Lorebook entries they know", cands, normalizeAwarenessIds(c.lorebookAwareness),
             async (ids) => { await save(x => { x.lorebookAwareness = normalizeAwarenessIds(ids); }); }, "No lorebook entries found.", "Filter lorebook...", after);
     } else {
@@ -235,3 +235,13 @@ async function openCharacterSocial(lorebookId: string): Promise<void> {
     handle = await navModalOpen({ title: `${c.displayName} \u00b7 Social apps`, size: "small", content }, () => openCharacterSocial(lorebookId));
 }
 
+// 9.1.6: "Lorebook entries they know" lists disabled and Always On entries too.
+// They were hidden from the picker and skipped in the prompt, so an entry the
+// player turned off for the story also left the phone. The label says why the
+// entry is special.
+function loreAwarenessLabel(e: any): string {
+    const name = e?.displayName || "Unknown";
+    if (e?.enabled === false) return `${name} (disabled)`;
+    if (e?.alwaysOn === true || e?.forceActivation === true || e?.insertionSettings?.alwaysOn === true) return `${name} (Always On)`;
+    return name;
+}

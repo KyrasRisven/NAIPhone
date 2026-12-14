@@ -238,7 +238,7 @@ async function _triggerBackgroundPost(): Promise<void> {
 
         // Fetch author details
         const allEntries = await loreEntriesForContext();
-        const authorEntry = allEntries.find(e => e.id === authorId);
+        const authorEntry = findLoreEntryForContact(allEntries, authorId, allContacts.find(c => c.lorebookId === authorId)?.displayName, new Set(allContacts.map(c => c.lorebookId)));
         if (!authorEntry) return;
 
         const authorName = authorEntry.displayName || "Unknown";

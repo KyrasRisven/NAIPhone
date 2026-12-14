@@ -16,6 +16,13 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Change: Lustron posts know what the creator is wearing, from Dressr or their daily outfit.
 - Change: Dressr's "Base from Lore" makes up a fitting outfit when the lore does not describe clothes, instead of failing (Dressr 1.1.6).
 - Fixed: Undo, redo and retry in the story now move the phone's clock and date back to the time of that point in the story.
+- Fixed: A character's own lorebook entry could be left out of a chat when the lorebook text was too long for the prompt. The character in the chat (and the group members and you) now come first, and Memory and other entries are left out first. The message about trimmed lorebook text now names the parts that were cut.
+- Fixed: Lorebook keys in chats, Scrollr, Bloomr and Lustron now work more like the story. Regex keys such as /Mik(e|ey)/ match, keys match inside words ("dragon" in "dragons"), and two-letter keys such as "Al" match as whole words.
+- Fixed: Chats now bring in the lorebook entries for places and people named at the end of the story, not only those named in the chat.
+- Fixed: When you delete a character's lorebook entry and make it again, or replace it from a file, the contact now finds the new entry by its name. Before, the character silently lost their entry in chats and Scrollr.
+- Fixed: A character sheet with "Use this sheet instead" ticked but no personality or background text (only stats, looks or the daily outfit) now goes after the lorebook entry. Before, it replaced the whole entry.
+- Fixed: Link Lorebook now moves the character sheet to the new entry too.
+- Fixed: "Lorebook entries they know" now lists disabled and Always On entries, and the character knows them even when they are off for the story.
 - Fixed: A Scrollr post could show the app's own instructions instead of a post. Such replies are now thrown away and tried again.
 - Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
 - Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).

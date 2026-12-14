@@ -174,19 +174,13 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                         fontSize: "0.8em",
                         border: "none"
                     };
-                    const _isAlwaysOnLorebook = (entry: any): boolean => {
-                        const e: any = entry || {};
-                        return e.alwaysOn === true || e.forceActivation === true || e.insertionSettings?.alwaysOn === true;
-                    };
                     const _buildLorebookAwarenessCandidates = async (_state: ChatStorage): Promise<Array<{ id: string; label: string }>> => {
                         const _groupMemberSet = new Set<string>((contact.isGroup ? (contact.memberIds || []) : []).filter(Boolean));
                         const entries = await api.v1.lorebook.entries();
                         return entries
                             .filter(e => e.id !== contact.lorebookId)
                             .filter(e => !(contact.isGroup && _groupMemberSet.has(e.id)))
-                            .filter(e => (e as any).enabled !== false)
-                            .filter(e => !_isAlwaysOnLorebook(e as any))
-                            .map(e => ({ id: e.id, label: e.displayName || "Unknown" }));
+                            .map(e => ({ id: e.id, label: loreAwarenessLabel(e) }));
                     };
                     const _buildChatAwarenessCandidates = async (_state: ChatStorage): Promise<Array<{ id: string; label: string }>> => {
                         return buildThreadAwarenessCandidates(_state, threadId);
