@@ -180,7 +180,7 @@ Hook E adds a row under **Settings › Apps**: **Needs providers (Hook E)**. The
 
 All four fields are new optional prefs with defaults. Old prefs need no migration.
 
-## 8. Needr changes (Needr 1.1)
+## 8. Needr changes (Needr 1.2)
 
 1. Send `naiphone:provider:register` with `capability: "needs_provider"` after `naiphone:core:ready`, or after `host:ready` when the host reports `extHooksVersion` 1.6 or higher.
 2. Answer `naiphone:needs:query` from Core, as for Mapr.

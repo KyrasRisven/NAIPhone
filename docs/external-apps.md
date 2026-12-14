@@ -98,7 +98,7 @@ Broadcasts a canonical clock and weather snapshot whenever NAIPhone's virtual cl
 | `naiphone:clock:getState` | App → Core | `{ requestId? }` — Core replies directly with a `naiphone:clock:tick` (`reason: "sync"`). |
 | `naiphone:clock:tick` | Core → Broadcast | `{ tickSeq, prevTimestamp, currTimestamp, deltaMinutes, reason ("manual_advance" \| "auto_activity" \| "weather_rollover" \| "sync"), timeOfDay, weather: { condition, temperature, isOutdoorHazardous }, clock: { enabled, hour, minute, formatted, enableDate, month, day }, requestId? }` |
 
-`currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, so treat a time far in the future as expired.
+`currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, or undoes the story (since 9.1.6, as a `sync` tick), so treat a time far in the future as expired.
 
 ---
 
