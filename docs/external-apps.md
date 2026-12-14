@@ -125,6 +125,7 @@ Lets external map/location apps override or patch where a character (or the glob
 
 - Cached in memory and `api.v1.tempStorage` (`naiphone_location_snapshots`).
 - A character with no snapshot of its own gets the `"*"` snapshot, unless the provider of `"*"` also pushes snapshots for single characters. Then `"*"` counts as the player's place, and a character the provider left out gets no place (`source: "base"`).
+- A push with no place fields (`locationName`, `areaName`, `v5Tags`, `proseSummary`, `lightingTags`, `indoorOutdoor`) clears that character's snapshot. A provider with a lower `priority` cannot replace another provider's snapshot. A clear with `providerId` removes only that provider's snapshots. Core uses snapshots only while their provider is registered, and `app:unregister` clears them.
 - Modes: `"default" | "override" | "patch"`. In `"override"` mode, conflicting location/lighting tags are stripped from base image captions before applying the provider's tags.
 - Per-app opt-out: Users can disable Hook D per app under **Settings › Apps › Location providers (Hook D)**.
 

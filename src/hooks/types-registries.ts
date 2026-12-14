@@ -187,7 +187,7 @@ function hasLocationProvider(): boolean {
     for (const p of locationProviders.values()) if (p.capability === "location_provider" && p.scriptId) return true;
     return false;
 }
-const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any }>();
+const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any; characterId?: string }>();
 const _locationSnapshotCache = new Map<string, ExtLocationSnapshot>();
 let _locationSnapshotCacheHydrated = false;
 

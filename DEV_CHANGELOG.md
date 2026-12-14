@@ -33,6 +33,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `migrateLorebookId` moves the character sheet (`STORAGE_KEY_SHEETS`) when the new id has none.
 - Lorebook awareness entries go in whatever their enabled or Always On state. Both pickers list them with `loreAwarenessLabel`.
 
+### Location snapshots
+- `upsertLocationSnapshot`: a snapshot with no place fields is a clear in any mode, and the broadcast then says `source: "base"`. A provider with a lower priority does not replace a snapshot from a provider with a higher one. A `"*"` move from a provider that also pushes single characters resets no story outfit (the persona's own snapshot resets the persona).
+- `clearLocationSnapshot` with one `characterId` and a `providerId` clears only that provider's snapshot, and any clear runs `scheduleLocationChatSync`.
+- `naiphone:location:result`: `characterId` and `providerId` come from the outer message or the query when the snapshot leaves them out. Only a snapshot with a place and a mode other than `"default"` goes in the cache. Both query paths use `clearPendingTimer`.
+- `resolveEffectiveLocation` and `hasOwnLocationSnapshot` skip snapshots whose provider is not registered (`_locationSnapshotIsLive`), since the cache comes back from tempStorage before the providers register. `hasOwnLocationSnapshot` also skips `"default"` and empty entries.
+- `app:unregister` removes the app's location providers and clears their snapshots.
+
 ### Scene card
 - `syncSceneCardFromLocation` runs when the chat draws the card and before each roleplay reply. For an automatic card it copies the provider place and together / apart onto the card when `locKey` (`locationId|area|together`) changes. `SceneCard` gets the optional `locKey`. Messenger adds the provider location line unless the card was set by hand (`auto === false`).
 - The sync also keeps `present` in step: the player leaves the list when apart and joins it when together. It skips a contact without its own location snapshot (`hasOwnLocationSnapshot`). Otherwise the `"*"` fallback, which holds the player's place, made a new contact look "together" with the player. The Messenger together line uses the same check.

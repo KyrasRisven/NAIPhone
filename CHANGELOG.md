@@ -27,6 +27,8 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: A character sheet with "Use this sheet instead" ticked but no personality or background text (only stats, looks or the daily outfit) now goes after the lorebook entry. Before, it replaced the whole entry.
 - Fixed: Link Lorebook now moves the character sheet to the new entry too.
 - Fixed: "Lorebook entries they know" now lists disabled and Always On entries, and the character knows them even when they are off for the story.
+- Fixed: with Mapr running, every character's story outfit reset when you moved. Now only a character who moves changes out of their story outfit.
+- Fixed: places from a location app that left the phone no longer stay on photos and in chats, and Location Chat now updates when Mapr clears a place.
 - Fixed: A Scrollr post could show the app's own instructions instead of a post. Such replies are now thrown away and tried again.
 - Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
 - Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).
