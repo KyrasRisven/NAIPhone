@@ -11,8 +11,13 @@ const CONTEXT_HISTORY_SCAN_MAX = 400;
 // the whole prompt. These keep the top of the prompt the same between replies.
 const _stickyStoryBudget = new Map<string, number>();
 function stickyStoryBudget(key: string, target: number): number {
-    const STEP = 2048;
+    // 9.1.7: the step was always 2048, so any story budget under 2048 tokens was
+    // rounded down to 0 and the chat got no story text at all. That is the usual
+    // case on the 8k context, and more often since 9.1.6, when chats started
+    // pulling in more lorebook entries (which leaves less room for the story).
+    // Small budgets now use a 256-token step.
     const t = Math.max(0, Math.floor(target));
+    const STEP = t >= 4096 ? 2048 : 256;
     const prev = _stickyStoryBudget.get(key);
     // Keep the same cut while it still fits and is not far below what is available.
     if (prev !== undefined && prev <= t && t - prev < STEP * 2) return prev;

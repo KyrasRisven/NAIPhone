@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.7
+- Fixed: Chats could get none of the story text, so characters did not know what was happening in the story. With a small context size (8k, the default with Opus off) the room left for the story was often under 2048 tokens, and it was rounded down to nothing. Chats now get whatever story text fits.
 - New: Story Arc. Give the story an ending and the beats on the way there, in Director › Story arc. The AI only sees the next beat and the ending, so it leans toward them without rushing to the end. Write it yourself or tap ✨ Draft an arc. The ending can be a direction or a must. One story arc steers every chat, and the NovelAI story text too if you switch that on. A chat can also have its own arc on top.
 - New: Every few replies (3 to 15, your choice) the phone checks whether the current beat has happened. It can ask you first, move on by itself, or never check. Each check is one very short generation.
 - New: Plix 🫧, a home screen app. A little assistant you talk to out of character: tell him what you want more or less of ("this is dragging", "make Vic more jealous", "where is this going?") and he changes the story arc, a chat's arc or pacing, the next reply, or adds a note for whatever comes next. He never writes story or chat text, he lists every change he made, and Undo puts it all back.

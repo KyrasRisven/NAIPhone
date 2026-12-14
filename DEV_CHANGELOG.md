@@ -3,6 +3,7 @@
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
 ## 9.1.7
+- `stickyStoryBudget` (messenger/generation-context.ts) rounded every story budget down to a multiple of 2048, so budgets under 2048 became 0 and `getStoryContextTokens` returned nothing. It now uses a 256-token step below 4096. Also affects Context Preview.
 - Story arc: `src/director/story-arc.ts`. Story arc in story storage (`naiphone_story_arc`), chat arcs in the chat's Director data (`arc`). `storyArcInstructionFor` is added to `directorInstructionFor`; `onBeforeContextBuildHook` now wraps the phone-history builder (`_phoneHistoryContextBuild`) and adds a "🧭 Story Arc" temporary lorebook entry when the arc steers the story, even with phone history injection off. Beat checks run after a character's chat reply (`storyArcAfterReply`, from `generateChatReply`) and after a story generation (`storyArcAfterStoryGeneration`, from `onGenerationEndBackgroundHook`), never awaited.
 - Plix: `src/plix/plix.ts`, home app "Plix" (added to `HOME_APP_NAMES`, so saved home orders get it at the end). Plix answers in a `SAY:` / `DO: action | args` line protocol; actions are applied by `applyPlixActions`, with a snapshot for one-step undo. State and the one-time note in story storage (`naiphone_plix`).
 
