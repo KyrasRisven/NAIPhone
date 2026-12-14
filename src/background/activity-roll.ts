@@ -95,7 +95,7 @@ async function triggerBackgroundMessengerActivity(probabilityFactor: number): Pr
             const _mine = await getBloomrMyProfile(state.currentPersonaId);
             const _thr = state.threads[threadId] || [];
             if (_mine && (_thr.length === 0 || api.v1.random.int(1, 100) <= 35)) {
-                _pingNote = `${formatBloomrMyProfile(personaName, _mine)}\n[ ${contact.displayName} has seen ${personaName}'s Bloomr profile above. Let something in it be why they are texting now (a match, something in the bio, an interest they share or tease about), in their own way. ]`;
+                _pingNote = `${formatBloomrMyProfile(personaName, _mine, await getContactKnownAge(state.currentPersonaId))}\n[ ${contact.displayName} has seen ${personaName}'s Bloomr profile above. Let something in it be why they are texting now (a match, something in the bio, an interest they share or tease about), in their own way. ]`;
             }
         } catch {}
     }

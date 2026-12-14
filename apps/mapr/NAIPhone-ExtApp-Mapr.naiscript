@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797183628528
-version: 1.0.31
+version: 1.0.32
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.31";
+const APP_VERSION = "1.0.32";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -82,14 +82,6 @@ const VENUE_ROLES = [
     { id: "home",      label: "Residence", emoji: "🏠" },
     { id: "school",    label: "School",    emoji: "🏫" },
     { id: "workplace", label: "Workplace", emoji: "💼" }
-];
-
-const AGE_GROUPS = [
-    { id: "auto",  label: "Auto (Lore)", emoji: "✨" },
-    { id: "child", label: "Child",       emoji: "🧒" },
-    { id: "teen",  label: "Teen",        emoji: "🎒" },
-    { id: "adult", label: "Adult",       emoji: "🧑" },
-    { id: "elder", label: "Elder",       emoji: "🧓" }
 ];
 
 const UNIFORM_TIERS = [
@@ -364,17 +356,16 @@ const DEFAULT_PROMPTS = {
     ].join("\n"),
 
     schedule_extract: [
-        "Build a grounded, age-appropriate daily schedule for {{CHAR_NAME}} mapped STRICTLY to the provided location IDs.",
+        "Build a grounded daily schedule for {{CHAR_NAME}} mapped STRICTLY to the provided location IDs.",
         "Time blocks: early_morning (05:00-07:59), morning (08:00-11:59), midday (12:00-13:59), afternoon (14:00-15:59), late_afternoon (16:00-17:59), evening (18:00-20:59), night (21:00-23:59), late_night (00:00-04:59).",
         "Return ONLY valid JSON with no markdown fences.",
         "",
-        "CRITICAL LOREBOOK & AGE RULES:",
-        "1. Read the Character Lorebook & Cross-References carefully to figure out: (a) their age & life stage, (b) where they LIVE (home/address/household), and (c) where they GO TO SCHOOL or WORK.",
-        "2. Respect any LOCKED assignments in ASSIGNED PROFILE (if Home, Work, School, or Age is locked, you MUST use those exact values).",
-        "3. Determine ageGroup: 'child' (under 13 / elementary / middle-school kid), 'teen' (13-17 / high-school student), 'adult' (18-64), or 'elder' (65+ / retired).",
-        "4. KIDS & SCHOOL-AGE TEENS ('child' or 'teen'): On WEEKDAYS (morning, midday, and afternoon), schedule them at their matched SCHOOL location from AVAILABLE SCHOOLS (not an adult job!). Use late_afternoon (16:00-17:59) for after-school activities, clubs, hangouts, or—if a teen has a job (Has Job: Yes or lore-supported part-time job)—their part-time WORK shift (plus optional weekend shifts). Keep children at their HOME location during early_morning, night, and late_night, and NEVER schedule children at bars, nightlife, or private adult venues.",
-        "5. ADULTS ('adult'): On WEEKDAYS, if they attend school/university (Goes to School: Yes): with Day Classes (Night Classes: No), schedule SCHOOL during the day (morning, midday, afternoon) and WORK (or campus clubs/study) in late_afternoon; with Night Classes (Night Classes: Yes), schedule WORK during the day (morning, midday, afternoon, wrapping up end-of-shift in late_afternoon) and SCHOOL in evening. For full-time workers, schedule WORK across morning, midday, and afternoon, with late_afternoon representing the end of their shift / wrapping up work (including Off-Map if they commute, or home if remote/homemaker/unemployed). Evenings and weekends mix home, dining, shopping, recreation, and social spots.",
-        "6. ELDERS ('elder'): If retired in lore, schedule around home, cafes, parks, and community venues; if lore says they still run/work a shop or ranch, schedule them there.",
+        "CRITICAL LOREBOOK RULES:",
+        "1. Read the Character Lorebook & Cross-References carefully to figure out: (a) where they LIVE (home/address/household), and (b) where they GO TO SCHOOL or WORK.",
+        "2. Respect any LOCKED assignments in ASSIGNED PROFILE (if Home, Work, or School is locked, you MUST use those exact values).",
+        "3. 'Adult (from NAIPhone)' in ASSIGNED PROFILE decides the rules below. Do not judge age yourself.",
+        "4. NOT AN ADULT (Adult: No): use ONLY a LOCKED School or Work location; never pick a school or job yourself. With a locked school, schedule SCHOOL on WEEKDAYS (morning, midday, afternoon). With a locked work place, schedule WORK in late_afternoon after school (or during the day with no school). With neither, keep them at HOME on weekday mornings, middays and afternoons. Keep them at HOME during early_morning, night and late_night, and NEVER schedule them at bars, nightlife, or private adult venues.",
+        "5. ADULTS (Adult: Yes): On WEEKDAYS, if they attend school/university (Goes to School: Yes): with Day Classes (Night Classes: No), schedule SCHOOL during the day (morning, midday, afternoon) and WORK (or campus clubs/study) in late_afternoon; with Night Classes (Night Classes: Yes), schedule WORK during the day (morning, midday, afternoon, wrapping up end-of-shift in late_afternoon) and SCHOOL in evening. For full-time workers, schedule WORK across morning, midday, and afternoon, with late_afternoon representing the end of their shift / wrapping up work (including Off-Map if they commute, or home if remote/homemaker/unemployed/retired). Evenings and weekends mix home, dining, shopping, recreation, and social spots.",
         "",
         "ASSIGNED PROFILE & LOCKS:",
         "{{ASSIGNED_PROFILE}}",
@@ -390,8 +381,6 @@ const DEFAULT_PROMPTS = {
         "",
         "Output JSON schema:",
         "{",
-        "  \"age\": 24,",
-        "  \"ageGroup\": \"child\" | \"teen\" | \"adult\" | \"elder\",",
         "  \"homeLocationId\": \"valid_location_id_or_null\",",
         "  \"workLocationId\": \"valid_location_id_or_null\",",
         "  \"schoolLocationId\": \"valid_location_id_or_null\",",
@@ -501,6 +490,49 @@ let _adultContentEnabled = false;
 function adultVenuesAllowed() {
     return _adultContentEnabled === true;
 }
+
+// 1.0.32: host isAdult answers by character id. null (no answer): no one is an adult.
+let _adultById = null;
+
+async function refreshAdultFlags() {
+    const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
+    if (!ids.length) { _adultById = {}; return; }
+    try {
+        const res = await rpcCall("isAdult", { contactIds: ids }, 15000);
+        _adultById = res && res.results && typeof res.results === "object" ? res.results : null;
+    } catch (e) {
+        _adultById = null;
+    }
+}
+
+// 1.0.32: apply the non-adult rules to stored schedules too.
+async function applyNonAdultScheduleRules(state) {
+    if (!_adultById || !state || !state.schedules) return;
+    let changed = false;
+    const ids = Object.keys(state.schedules);
+    for (let i = 0; i < ids.length; i++) {
+        const sch = state.schedules[ids[i]];
+        if (!sch || isCharAdult(ids[i])) continue;
+        const before = JSON.stringify(sch);
+        enforceAgeAndHomeScheduleRules(state, ids[i], sch, "");
+        if (JSON.stringify(sch) !== before) changed = true;
+    }
+    if (changed) await saveState(state);
+}
+
+// 1.0.32: the only age check in Mapr.
+function isCharAdult(cid) {
+    return !!_adultById && _adultById[cid] === true;
+}
+
+// 1.0.32: nightlife needs an adult. Adult-only and private places also need adult content on.
+function adultPlaceAllowedFor(cid, loc) {
+    if (!loc) return true;
+    const adultOnly = loc.adultOnly === true || loc.category === "private";
+    if (!adultOnly && loc.category !== "nightlife") return true;
+    if (!isCharAdult(cid)) return false;
+    return !adultOnly || adultVenuesAllowed();
+}
 let _isOpen = false;
 let _isBusy = false;
 let _busyMessage = "";
@@ -586,11 +618,9 @@ let _linkedLoreMatches = []; // [{ entryId, displayName, matchedOn, tag, already
 let _linkedLoreSelectedIds = [];
 let _modalEditPromptKey = "";
 let _modalCharProfileId = "";
-let _modalCharAgeGroup = "auto";
 let _modalCharHomeId = "";
 let _modalCharSchoolId = "";
 let _modalCharWorkId = "";
-let _modalCharHasJob = false;
 let _modalCharGoesToSchool = false;
 let _modalCharNightClasses = false;
 let _modalResidentsLocId = "";
@@ -867,92 +897,21 @@ function findSchoolLocations(state) {
     return out;
 }
 
-function findBestSchoolForCharacter(state, age, ageGroup, loreText) {
+// 1.0.32: adults only. A school named in the lore wins, then a college or university.
+function findBestSchoolForCharacter(state, loreText) {
     const schools = findSchoolLocations(state);
     if (schools.length === 0) return null;
     if (schools.length === 1) return schools[0];
     const loreLower = String(loreText || "").toLowerCase();
-
-    // First check if a school's name appears verbatim in the character's lore
     for (let i = 0; i < schools.length; i++) {
         const nm = String(schools[i].name || "").toLowerCase();
-        if (nm && nm.length >= 4 && loreLower.indexOf(nm) !== -1) {
-            return schools[i];
-        }
+        if (nm && nm.length >= 4 && loreLower.indexOf(nm) !== -1) return schools[i];
     }
-
-    // Score by age level match (elementary vs middle vs high school)
-    let best = schools[0];
-    let bestScore = -999;
     for (let i = 0; i < schools.length; i++) {
-        const s = schools[i];
-        const txt = (String(s.name || "") + " " + String(s.description || "")).toLowerCase();
-        let score = 0;
-        if (ageGroup === "child" || (typeof age === "number" && age <= 11)) {
-            if (/elementary|primary|grade\s+school|kindergarten/.test(txt)) score += 10;
-            if (/high\s+school|college|university/.test(txt)) score -= 6;
-        } else if (typeof age === "number" && age >= 12 && age <= 14) {
-            if (/middle\s+school|junior\s+high/.test(txt)) score += 10;
-            if (/college|university|kindergarten/.test(txt)) score -= 6;
-        } else if (ageGroup === "teen" || (typeof age === "number" && age >= 15 && age <= 18)) {
-            if (/high\s+school|academy/.test(txt)) score += 10;
-            if (/elementary|kindergarten|daycare/.test(txt)) score -= 6;
-        }
-        if (score > bestScore) {
-            bestScore = score;
-            best = s;
-        }
+        const txt = (String(schools[i].name || "") + " " + String(schools[i].description || "")).toLowerCase();
+        if (/college|university|academy|institute/.test(txt)) return schools[i];
     }
-    return best;
-}
-
-function normalizeAgeGroup(raw, numericAge) {
-    const g = String(raw || "").trim().toLowerCase();
-    if (g === "child" || g === "kid") return "child";
-    if (g === "teen" || g === "teenager" || g === "youth") return "teen";
-    if (g === "adult") return "adult";
-    if (g === "elder" || g === "senior" || g === "retiree" || g === "retired") return "elder";
-    if (typeof numericAge === "number" && isFinite(numericAge) && numericAge > 0) {
-        if (numericAge <= 12) return "child";
-        if (numericAge <= 17) return "teen";
-        if (numericAge >= 65) return "elder";
-        return "adult";
-    }
-    return null;
-}
-
-function detectAgeInfoFromLore(loreText) {
-    const txt = String(loreText || "");
-    if (!txt) return { age: null, ageGroup: null };
-    let age = null;
-    const patterns = [
-        /\bage\s*[:=\-]?\s*(\d{1,2})\b/i,
-        /\b(\d{1,2})\s*[- ]?years?[- ]?old\b/i,
-        /\b(\d{1,2})\s*yo\b/i,
-        /\((\d{1,2})(?:\s*(?:f|m|female|male))?\)/i
-    ];
-    for (let i = 0; i < patterns.length; i++) {
-        const m = txt.match(patterns[i]);
-        if (m && m[1]) {
-            const parsed = parseInt(m[1], 10);
-            if (isFinite(parsed) && parsed >= 3 && parsed <= 110) {
-                age = parsed;
-                break;
-            }
-        }
-    }
-    let ageGroup = normalizeAgeGroup("", age);
-    if (!ageGroup) {
-        const lower = txt.toLowerCase();
-        if (/\b(elementary\s+school|kindergarten|preschool|5th\s+grade|4th\s+grade|3rd\s+grade|2nd\s+grade|1st\s+grade|little\s+girl|little\s+boy|young\s+child)\b/.test(lower)) {
-            ageGroup = "child";
-        } else if (/\b(high\s+school|middle\s+school|junior\s+high|teenager|sophomore|freshman|junior\s+at|senior\s+at|6th\s+grade|7th\s+grade|8th\s+grade|9th\s+grade|10th\s+grade|11th\s+grade|12th\s+grade)\b/.test(lower)) {
-            ageGroup = "teen";
-        } else if (/\b(retired|retiree|elderly|pensioner|grandmother|grandfather)\b/.test(lower)) {
-            ageGroup = "elder";
-        }
-    }
-    return { age: age, ageGroup: ageGroup };
+    return schools[0];
 }
 
 function ensureScheduleRecord(state, charId) {
@@ -965,10 +924,6 @@ function ensureScheduleRecord(state, charId) {
             workLocked: false,
             schoolLocationId: null,
             schoolLocked: false,
-            age: null,
-            ageGroup: null,
-            ageLocked: false,
-            hasJob: false,
             goesToSchool: false,
             nightClasses: false,
             loreHomeHint: "",
@@ -1027,18 +982,6 @@ function findHomeLocationForCharacter(state, charId) {
         }
     }
     return null;
-}
-
-function formatAgeBadge(sch) {
-    if (!sch) return "";
-    const g = sch.ageGroup;
-    const ageStr = (typeof sch.age === "number" && isFinite(sch.age) && sch.age > 0) ? (" (" + sch.age + ")") : "";
-    if (g === "child") return "🧒 Child" + ageStr;
-    if (g === "teen") return "🎒 Teen" + ageStr;
-    if (g === "adult") return "🧑 Adult" + ageStr;
-    if (g === "elder") return "🧓 Elder" + ageStr;
-    if (ageStr) return "🎂 Age" + ageStr;
-    return "";
 }
 
 function getTimeBlockForHour(hour) {
@@ -2055,11 +1998,6 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         charRef: arg,
                         name: arg,
                         lorebookEntryRef: "",
-                        age: null,
-                        ageSet: false,
-                        ageGroup: null,
-                        ageGroupSet: false,
-                        ageLocked: null,
                         homeRef: "",
                         homeSet: false,
                         homeLocked: null,
@@ -2069,7 +2007,6 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         schoolRef: "",
                         schoolSet: false,
                         schoolLocked: null,
-                        hasJob: null,
                         goesToSchool: null,
                         nightClasses: null,
                         loreHomeHint: "",
@@ -2262,32 +2199,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 } else if (key === "lorebook_entry" || key === "lorebook_id" || key === "lorebook_entry_id" || key === "character_id" || key === "contact_id" || key === "char_id" || key === "id") {
                     d.lorebookEntryRef = val;
                     if (!d.charRef) d.charRef = val;
-                } else if (key === "age" || key === "numeric_age") {
-                    const low = val.toLowerCase();
-                    if (!low || low === "auto" || low === "none" || low === "null") {
-                        d.age = null;
-                        d.ageSet = true;
-                    } else {
-                        const n = parseInt(val, 10);
-                        if (isFinite(n) && n >= 3 && n <= 120) {
-                            d.age = n;
-                            d.ageSet = true;
-                        }
-                    }
-                } else if (key === "age_group" || key === "life_stage" || key === "stage") {
-                    const low = val.toLowerCase();
-                    if (!low || low === "auto" || low === "none" || low === "null") {
-                        d.ageGroup = null;
-                        d.ageGroupSet = true;
-                    } else {
-                        const norm = normalizeAgeGroup(low, null);
-                        if (norm) {
-                            d.ageGroup = norm;
-                            d.ageGroupSet = true;
-                        }
-                    }
-                } else if (key === "age_locked") {
-                    d.ageLocked = parseMapDataBool(val, true);
+                } else if (key === "age" || key === "numeric_age" || key === "age_group" || key === "life_stage" || key === "stage" || key === "age_locked" || key === "has_job" || key === "part_time_job" || key === "has_work") {
+                    // 1.0.32: old age keys are skipped.
                 } else if (key === "home" || key === "home_location" || key === "home_id" || key === "residence") {
                     const low = val.toLowerCase();
                     d.homeRef = (low === "auto" || low === "none" || low === "null") ? "" : val;
@@ -2306,8 +2219,6 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                     d.schoolSet = true;
                 } else if (key === "school_locked") {
                     d.schoolLocked = parseMapDataBool(val, true);
-                } else if (key === "has_job" || key === "part_time_job" || key === "has_work") {
-                    d.hasJob = parseMapDataBool(val, false);
                 } else if (key === "goes_to_school" || key === "attends_school" || key === "university" || key === "in_school") {
                     d.goesToSchool = parseMapDataBool(val, false);
                 } else if (key === "night_classes" || key === "night_school" || key === "evening_classes") {
@@ -2509,11 +2420,6 @@ function collectMaprDataFromEntries(allEntries) {
                 charRef: q,
                 name: q,
                 lorebookEntryRef: "",
-                age: null,
-                ageSet: false,
-                ageGroup: null,
-                ageGroupSet: false,
-                ageLocked: null,
                 homeRef: "",
                 homeSet: false,
                 homeLocked: null,
@@ -2523,7 +2429,6 @@ function collectMaprDataFromEntries(allEntries) {
                 schoolRef: "",
                 schoolSet: false,
                 schoolLocked: null,
-                hasJob: null,
                 goesToSchool: null,
                 nightClasses: null,
                 loreHomeHint: "",
@@ -3087,27 +2992,6 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
     const sch = ensureScheduleRecord(state, cid);
     const force = o.forceUpdate === true;
 
-    // 1. Numeric age & age group
-    if (parsedChar.ageSet || parsedChar.ageGroupSet) {
-        if (force || !sch.ageLocked) {
-            if (parsedChar.ageSet) {
-                sch.age = parsedChar.age;
-            }
-            if (parsedChar.ageGroupSet) {
-                sch.ageGroup = parsedChar.ageGroup;
-            } else if (parsedChar.ageSet && parsedChar.age !== null) {
-                sch.ageGroup = normalizeAgeGroup("", parsedChar.age);
-            }
-            if (parsedChar.ageLocked !== null) {
-                sch.ageLocked = parsedChar.ageLocked === true;
-            } else {
-                sch.ageLocked = !!(sch.age !== null || sch.ageGroup);
-            }
-        }
-    } else if (parsedChar.ageLocked !== null && (force || !sch.ageLocked)) {
-        sch.ageLocked = parsedChar.ageLocked === true;
-    }
-
     // 2. Home assignment (keeps location.residentIds in sync via assignCharacterHome)
     if (parsedChar.homeSet) {
         if (force || !sch.homeLocked) {
@@ -3161,15 +3045,8 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
         sch.schoolLocked = parsedChar.schoolLocked === true && !!sch.schoolLocationId;
     }
 
-    if (parsedChar.hasJob !== null) {
-        sch.hasJob = parsedChar.hasJob === true;
-    } else if (sch.ageGroup === "teen" && sch.workLocationId) {
-        sch.hasJob = true;
-    }
     if (parsedChar.goesToSchool !== null) {
         sch.goesToSchool = parsedChar.goesToSchool === true;
-    } else if (sch.ageGroup === "adult" && sch.schoolLocationId) {
-        sch.goesToSchool = true;
     }
     if (parsedChar.nightClasses !== null) {
         sch.nightClasses = parsedChar.nightClasses === true;
@@ -3501,8 +3378,6 @@ function serializeStateToMaprData(state) {
         const wdKeys = Object.keys(sch.weekday || {});
         const weKeys = Object.keys(sch.weekend || {});
         const hasAssignments = !!(
-            sch.age !== null ||
-            sch.ageGroup ||
             sch.homeLocationId ||
             sch.workLocationId ||
             sch.schoolLocationId ||
@@ -3515,13 +3390,6 @@ function serializeStateToMaprData(state) {
         const charName = getContactDisplayName(cid);
         lines.push("[CHARACTER: " + charName + "]");
         if (cid && cid !== charName) lines.push("lorebook_entry: " + cid);
-        if (typeof sch.age === "number" && isFinite(sch.age) && sch.age > 0) {
-            lines.push("age: " + Math.round(sch.age));
-        }
-        if (sch.ageGroup) lines.push("age_group: " + sch.ageGroup);
-        if ((sch.age !== null || sch.ageGroup) && sch.ageLocked === false) {
-            lines.push("age_locked: false");
-        }
         if (sch.homeLocationId && state.locations[sch.homeLocationId]) {
             lines.push("home: " + sch.homeLocationId);
             if (sch.homeLocked === false) lines.push("home_locked: false");
@@ -3534,7 +3402,6 @@ function serializeStateToMaprData(state) {
             lines.push("school: " + sch.schoolLocationId);
             if (sch.schoolLocked === false) lines.push("school_locked: false");
         }
-        if (sch.hasJob === true) lines.push("has_job: true");
         if (sch.goesToSchool === true) lines.push("goes_to_school: true");
         if (sch.nightClasses === true) lines.push("night_classes: true");
         if (sch.loreHomeHint) lines.push("lore_home_hint: " + sch.loreHomeHint.replace(/\r?\n/g, " "));
@@ -3978,7 +3845,6 @@ function normalizeState(raw) {
             const cid = sKeys[i];
             const sch = raw.schedules[cid];
             if (!sch || typeof sch !== "object") continue;
-            const normAge = (typeof sch.age === "number" && isFinite(sch.age) && sch.age > 0 && sch.age <= 120) ? Math.round(sch.age) : null;
             state.schedules[cid] = {
                 characterId: cid,
                 homeLocationId: sch.homeLocationId && state.locations[sch.homeLocationId] ? sch.homeLocationId : null,
@@ -3987,11 +3853,8 @@ function normalizeState(raw) {
                 workLocked: sch.workLocked === true,
                 schoolLocationId: sch.schoolLocationId && state.locations[sch.schoolLocationId] ? sch.schoolLocationId : null,
                 schoolLocked: sch.schoolLocked === true,
-                age: normAge,
-                ageGroup: normalizeAgeGroup(sch.ageGroup, normAge),
-                ageLocked: sch.ageLocked === true,
-                hasJob: sch.hasJob === true || (normalizeAgeGroup(sch.ageGroup, normAge) === "teen" && !!(sch.workLocationId && state.locations[sch.workLocationId])),
-                goesToSchool: sch.goesToSchool === true || (normalizeAgeGroup(sch.ageGroup, normAge) === "adult" && !!(sch.schoolLocationId && state.locations[sch.schoolLocationId])),
+                // 1.0.32: old age fields are dropped.
+                goesToSchool: sch.goesToSchool === true,
                 nightClasses: sch.nightClasses === true,
                 loreHomeHint: String(sch.loreHomeHint || "").trim(),
                 loreWorkSchoolHint: String(sch.loreWorkSchoolHint || "").trim(),
@@ -5163,6 +5026,7 @@ async function refreshHostContactsAndClock(state) {
         if (res && Array.isArray(res.contacts)) {
             _contactsCache = res.contacts;
             _adultContentEnabled = res.adultContentEnabled === true;
+            await refreshAdultFlags();
             _personaInfo = {
                 personaId: res.currentPersonaId || "__PROTAGONIST__",
                 displayName: res.currentPersonaDisplayName || res.protagonistDisplayName || res.protagonistName || "Player",
@@ -5170,6 +5034,7 @@ async function refreshHostContactsAndClock(state) {
             };
         }
         if (res && Array.isArray(res.contacts) && state) await pruneRemovedContacts(state);
+        if (state) await applyNonAdultScheduleRules(state);
     } catch (e) {
         logError("getContacts failed", e);
     }
@@ -5244,16 +5109,13 @@ function findIndoorWeatherFallback(state, charId, fromLoc) {
     if (homeId && state.locations[homeId] && state.locations[homeId].isIndoor) {
         return state.locations[homeId];
     }
-    const sch = state.schedules[charId];
-    const isChild = !!(sch && (sch.ageGroup === "child" || (typeof sch.age === "number" && sch.age <= 12)));
     const locIds = Object.keys(state.locations);
     let best = null;
     let bestDist = Infinity;
     for (let i = 0; i < locIds.length; i++) {
         const loc = state.locations[locIds[i]];
         if (!loc || !loc.isIndoor || isOffMapLocation(loc)) continue;
-        if (isChild && (loc.category === "nightlife" || loc.category === "private" || loc.adultOnly)) continue;
-        if (loc.adultOnly && !(adultVenuesAllowed())) continue;
+        if (!adultPlaceAllowedFor(charId, loc)) continue;
         const d = computeDistanceUnits(fromLoc || loc, loc);
         const bonus = (loc.category === "dining" || loc.category === "shopping") ? -12 : 0;
         if (d + bonus < bestDist) {
@@ -5750,6 +5612,8 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     const o = opts || {};
     const pr = state.presence[cid];
     if (!pr || !destLoc) return { arrived: false, totalEta: 0, detourHome: false };
+    // 1.0.32: last guard for every move. allowPrivate is about guest rooms, not age.
+    if (!adultPlaceAllowedFor(cid, destLoc)) return { arrived: false, totalEta: 0, detourHome: false };
     if (o.allowPrivate !== true) destSubZoneId = guestSafeSubZoneId(state, cid, destLoc, destSubZoneId);
 
     const curLoc = state.locations[pr.locationId] || null;
@@ -5923,9 +5787,7 @@ function getScheduleDayKey(clockObj, currTs) {
 function isLocationAllowedForDetour(state, cid, sch, loc, hour, hazardous, allowOffMap) {
     if (!loc) return false;
     if (!allowOffMap && isOffMapLocation(loc)) return false;
-    if (loc.adultOnly && !(adultVenuesAllowed())) return false;
-    const isChild = !!(sch && (sch.ageGroup === "child" || (typeof sch.age === "number" && sch.age > 0 && sch.age <= 12)));
-    if (isChild && (loc.category === "nightlife" || loc.category === "private" || loc.adultOnly)) return false;
+    if (!adultPlaceAllowedFor(cid, loc)) return false;
     if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !loc.isIndoor) return false;
     if (!isLocationOpenNow(loc, hour)) return false;
     return true;
@@ -6299,7 +6161,7 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd, dayRules) 
                 reason: "Out sick — resting at home"
             };
         } else {
-            const isAdultWorker = !!(sch && sch.ageGroup !== "child" && sch.ageGroup !== "teen" && sch.workLocationId && !sch.goesToSchool);
+            const isAdultWorker = !!(sch && isCharAdult(sch.characterId) && sch.workLocationId && !sch.goesToSchool);
             if (isAdultWorker && roll <= sickPct + dayOffPct) {
                 overrideObj = {
                     dayKey: dayKey,
@@ -8352,8 +8214,6 @@ async function gatherCharacterLoreForSchedule(state, charId) {
     const metaBits = ["Name: " + charName];
     if (fullName && fullName !== charName) metaBits.push("Full Name: " + fullName);
     if (gender) metaBits.push("Gender: " + gender);
-    // 1.0.30: NAIPhone 9.1.6+ sends the known age. Without it the model guessed one (34 for a 27-year-old).
-    if (contactObj && typeof contactObj.age === "number" && contactObj.age > 0) metaBits.push("Age: " + contactObj.age + " (exact, use this age)");
     if (bio) metaBits.push("Contact Bio: " + bio);
     sections.push("[Contact Info]\n" + metaBits.join(" | "));
 
@@ -8489,150 +8349,129 @@ async function gatherCharacterLoreForSchedule(state, charId) {
     return sections.join("\n\n");
 }
 
+// 1.0.32: a non-adult goes to school and work only when assigned (locked), else
+// stays home in those hours, and is home at night.
 function enforceAgeAndHomeScheduleRules(state, charId, sch, loreText) {
     const locations = state.locations || {};
     const homeId = sch.homeLocationId && locations[sch.homeLocationId] ? sch.homeLocationId : findHomeLocationForCharacter(state, charId);
     if (homeId && !sch.homeLocationId) {
         sch.homeLocationId = homeId;
     }
+    const homeLoc = homeId && locations[homeId] ? locations[homeId] : null;
+    const homeSub = homeLoc && homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : undefined;
+    const homeSlot = function (activity, prob) {
+        return { locationId: homeLoc.id, subZoneId: homeSub, activity: activity, probability: prob };
+    };
 
-    const isChild = sch.ageGroup === "child" || (typeof sch.age === "number" && sch.age > 0 && sch.age <= 12);
-    const isTeen = !isChild && (sch.ageGroup === "teen" || (typeof sch.age === "number" && sch.age >= 13 && sch.age <= 17));
-    const isSchoolAge = isChild || isTeen;
-    const isAdultStudent = !isSchoolAge && sch.ageGroup !== "elder" && (sch.goesToSchool === true || !!(sch.schoolLocationId && locations[sch.schoolLocationId]));
-    const isNightClasses = isAdultStudent && sch.nightClasses === true;
-    const teenHasJob = isTeen && (sch.hasJob === true || !!(sch.workLocationId && locations[sch.workLocationId]));
+    const adult = isCharAdult(charId);
+    if (!adult) {
+        // Only hand-assigned places count.
+        if (!sch.schoolLocked) sch.schoolLocationId = null;
+        if (!sch.workLocked) sch.workLocationId = null;
+        sch.goesToSchool = false;
+        sch.nightClasses = false;
+    }
+    const schoolLoc = sch.schoolLocationId && locations[sch.schoolLocationId] ? locations[sch.schoolLocationId] : null;
+    const workLoc = sch.workLocationId && locations[sch.workLocationId] ? locations[sch.workLocationId] : null;
     const isHomeschooled = /\b(homeschool|home[- ]?schooled|dropped\s+out|graduated)\b/i.test(String(loreText || ""));
 
-    // Resolve school for school-age characters (or adults with Goes to School enabled)
-    if ((isSchoolAge && !isHomeschooled) || isAdultStudent) {
-        if (!sch.schoolLocationId || !locations[sch.schoolLocationId]) {
-            const bestSchool = findBestSchoolForCharacter(state, sch.age, sch.ageGroup, loreText);
-            if (bestSchool) {
-                sch.schoolLocationId = bestSchool.id;
+    const isStudent = adult ? (sch.goesToSchool === true || !!schoolLoc) : !!schoolLoc;
+    const isNightClasses = adult && isStudent && sch.nightClasses === true;
+    let school = schoolLoc;
+    if (adult && isStudent && !school && !isHomeschooled) {
+        school = findBestSchoolForCharacter(state, loreText);
+        if (school) sch.schoolLocationId = school.id;
+    }
+
+    const wd = sch.weekday || {};
+    if (school) {
+        const schoolSub = school.subZones.length > 0 ? school.subZones[0].id : undefined;
+        if (isNightClasses) {
+            const cur = wd.evening;
+            const curLoc = cur && locations[cur.locationId] ? locations[cur.locationId] : null;
+            if (!curLoc || !isSchoolLocation(curLoc)) {
+                wd.evening = { locationId: school.id, subZoneId: schoolSub, activity: "Attending night classes at " + school.name, probability: 0.95 };
             }
-        }
-        if (sch.schoolLocationId && locations[sch.schoolLocationId]) {
-            const schoolLoc = locations[sch.schoolLocationId];
-            const schoolSub = schoolLoc.subZones.length > 0 ? schoolLoc.subZones[0].id : undefined;
-            const wd = sch.weekday || {};
-            if (isNightClasses) {
-                // Adult night classes: school in the evening
-                const cur = wd.evening;
+        } else {
+            // Day school: morning, midday and afternoon (08:00-15:59).
+            const mustAttendBlocks = ["morning", "midday", "afternoon"];
+            for (let i = 0; i < mustAttendBlocks.length; i++) {
+                const bid = mustAttendBlocks[i];
+                const cur = wd[bid];
                 const curLoc = cur && locations[cur.locationId] ? locations[cur.locationId] : null;
-                if (!curLoc || !isSchoolLocation(curLoc)) {
-                    wd.evening = {
-                        locationId: schoolLoc.id,
+                if (!curLoc || curLoc.id !== school.id) {
+                    wd[bid] = {
+                        locationId: school.id,
                         subZoneId: schoolSub,
-                        activity: "Attending night classes at " + schoolLoc.name,
+                        activity: bid === "midday"
+                            ? ("Having lunch and classes at " + school.name)
+                            : (bid === "afternoon" ? ("Finishing afternoon classes at " + school.name) : ("Attending classes at " + school.name)),
                         probability: 0.95
                     };
                 }
-            } else {
-                // Day school: morning, midday, and afternoon (08:00-15:59); late_afternoon is after-school clubs/activities/work
-                const mustAttendBlocks = ["morning", "midday", "afternoon"];
-                for (let i = 0; i < mustAttendBlocks.length; i++) {
-                    const bid = mustAttendBlocks[i];
-                    const cur = wd[bid];
-                    const curLoc = cur && locations[cur.locationId] ? locations[cur.locationId] : null;
-                    if (!curLoc || (!isSchoolLocation(curLoc) && (isChild || isAdultStudent || curLoc.category === "work_school" || curLoc.category === "nightlife" || curLoc.category === "private"))) {
-                        wd[bid] = {
-                            locationId: schoolLoc.id,
-                            subZoneId: schoolSub,
-                            activity: bid === "midday"
-                                ? ("Having lunch and classes at " + schoolLoc.name)
-                                : (bid === "afternoon" ? ("Finishing afternoon classes at " + schoolLoc.name) : ("Attending classes at " + schoolLoc.name)),
-                            probability: 0.95
-                        };
-                    }
-                }
             }
-            sch.weekday = wd;
         }
     }
 
-    // Teen with part-time job: after-school work shift in late_afternoon
-    if (teenHasJob && sch.workLocationId && locations[sch.workLocationId]) {
-        const workLoc = locations[sch.workLocationId];
+    // Work: after day school in late_afternoon; otherwise morning to late_afternoon.
+    if (workLoc) {
         const workSub = workLoc.subZones.length > 0 ? workLoc.subZones[0].id : undefined;
-        const wd = sch.weekday || {};
-        if (!wd.late_afternoon || !locations[wd.late_afternoon.locationId] || wd.late_afternoon.locationId !== workLoc.id) {
-            wd.late_afternoon = {
-                locationId: workLoc.id,
-                subZoneId: workSub,
-                activity: "Working part-time after-school shift at " + workLoc.name,
-                probability: 0.9
-            };
-        }
-        sch.weekday = wd;
-    }
-
-    // Adults with a workplace:
-    // - Day university student (goesToSchool && !nightClasses): work in late_afternoon after classes
-    // - Night-class university student (goesToSchool && nightClasses): work during the day (morning, midday, afternoon, end of shift in late_afternoon)
-    // - Full-time adult worker: fill missing weekday work slots (morning, afternoon, end of shift in late_afternoon)
-    if (!isSchoolAge && sch.ageGroup !== "elder" && sch.workLocationId && locations[sch.workLocationId]) {
-        const workLoc = locations[sch.workLocationId];
-        const workSub = workLoc.subZones.length > 0 ? workLoc.subZones[0].id : undefined;
-        const wd = sch.weekday || {};
-        const workBlocks = isAdultStudent
-            ? (isNightClasses ? ["morning", "midday", "afternoon", "late_afternoon"] : ["late_afternoon"])
-            : ["morning", "afternoon", "late_afternoon"];
+        const dayStudent = !!school && !isNightClasses;
+        const workBlocks = dayStudent ? ["late_afternoon"]
+            : ((isNightClasses || !adult) ? ["morning", "midday", "afternoon", "late_afternoon"] : ["morning", "afternoon", "late_afternoon"]);
         for (let i = 0; i < workBlocks.length; i++) {
             const bid = workBlocks[i];
-            if (!wd[bid] || !locations[wd[bid].locationId] || isAdultStudent) {
+            if (!wd[bid] || !locations[wd[bid].locationId] || school || !adult) {
                 wd[bid] = {
                     locationId: workLoc.id,
                     subZoneId: workSub,
-                    activity: (bid === "late_afternoon" && (!isAdultStudent || isNightClasses))
+                    activity: (bid === "late_afternoon" && !dayStudent)
                         ? ("Wrapping up end of shift at " + workLoc.name)
                         : ("Working at " + workLoc.name),
                     probability: 0.9
                 };
             }
         }
-        sch.weekday = wd;
     }
 
-    // Ensure home anchors for early_morning & late_night, and child safety guardrails
+    // A non-adult with no school or work assigned stays home in those hours.
+    if (!adult && homeLoc) {
+        const dayBlocks = ["morning", "midday", "afternoon"];
+        for (let i = 0; i < dayBlocks.length; i++) {
+            const bid = dayBlocks[i];
+            const cur = wd[bid];
+            const curLoc = cur && locations[cur.locationId] ? locations[cur.locationId] : null;
+            const assigned = curLoc && ((school && curLoc.id === school.id) || (workLoc && curLoc.id === workLoc.id));
+            if (!assigned) wd[bid] = homeSlot("Spending the day at home", 0.9);
+        }
+    }
+    sch.weekday = wd;
+
+    // Home anchors. A non-adult is home from 21:00 to 07:59.
     const dayKinds = ["weekday", "weekend"];
     for (let d = 0; d < dayKinds.length; d++) {
         const dk = dayKinds[d];
         const map = sch[dk] || {};
-        if (homeId && locations[homeId]) {
-            const homeLoc = locations[homeId];
-            const homeSub = homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : undefined;
-            const anchorBlocks = isChild ? ["early_morning", "night", "late_night"] : ["late_night"];
+        if (homeLoc) {
+            const anchorBlocks = adult ? ["late_night"] : ["early_morning", "night", "late_night"];
             for (let b = 0; b < anchorBlocks.length; b++) {
                 const bid = anchorBlocks[b];
                 const cur = map[bid];
                 const curLoc = cur && locations[cur.locationId] ? locations[cur.locationId] : null;
-                if (!curLoc || (isChild && bid !== "early_morning" && curLoc.id !== homeId)) {
-                    map[bid] = {
-                        locationId: homeId,
-                        subZoneId: homeSub,
-                        activity: bid === "early_morning" ? "Getting ready at home" : (bid === "late_night" ? "Sleeping at home" : "Winding down at home"),
-                        probability: 0.95
-                    };
+                if (!curLoc || (!adult && curLoc.id !== homeLoc.id)) {
+                    map[bid] = homeSlot(bid === "early_morning" ? "Getting ready at home" : (bid === "late_night" ? "Sleeping at home" : "Winding down at home"), 0.95);
                 }
             }
         }
-        if (isChild) {
+        // 1.0.32: a non-adult gets no nightlife, private or adult-only place.
+        if (!adult) {
             for (let b = 0; b < TIME_BLOCKS.length; b++) {
                 const bid = TIME_BLOCKS[b].id;
                 const slot = map[bid];
                 const sLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
                 if (sLoc && (sLoc.category === "nightlife" || sLoc.category === "private" || sLoc.adultOnly)) {
-                    if (homeId && locations[homeId]) {
-                        map[bid] = {
-                            locationId: homeId,
-                            subZoneId: locations[homeId].subZones.length > 0 ? locations[homeId].subZones[0].id : undefined,
-                            activity: "Spending time at home",
-                            probability: 0.9
-                        };
-                    } else {
-                        delete map[bid];
-                    }
+                    if (homeLoc) map[bid] = homeSlot("Spending time at home", 0.9);
+                    else delete map[bid];
                 }
             }
         }
@@ -8713,13 +8552,12 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
                 await saveState(state);
                 await syncHostContextAndHooks(state);
                 if (!quiet) {
-                    const badge = formatAgeBadge(state.schedules[charId]);
-                    toast("⚡ Loaded schedule for " + charName + (badge ? (" (" + badge + ")") : "") + " from <<<MAPR_DATA>>> (0 AI)!", "success");
+                    toast("⚡ Loaded schedule for " + charName + " from <<<MAPR_DATA>>> (0 AI)!", "success");
                 }
                 return true;
             }
         } else if (matchedChar) {
-            // Apply non-slot character metadata (age/home/work/school) from <<<MAPR_DATA>>> before AI generation
+            // Apply non-slot character metadata (home/work/school) from <<<MAPR_DATA>>> before AI generation
             applyParsedCharacterToState(state, matchedChar, allEntries, {
                 forceUpdate: true,
                 forcedCharId: charId
@@ -8757,7 +8595,8 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
     });
 
     const charLore = await gatherCharacterLoreForSchedule(state, charId);
-    const detectedAge = detectAgeInfoFromLore(charLore);
+    if (!_adultById) await refreshAdultFlags();
+    const isAdultChar = isCharAdult(charId);
 
     // Build assigned profile & locks block for prompt
     const currentHomeId = existingSch.homeLocationId || findHomeLocationForCharacter(state, charId);
@@ -8782,15 +8621,9 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
             (existingSch.workLocked ? " [LOCKED BY USER — MUST USE]" : " [Existing hint]")
         );
     }
-    if (existingSch.ageLocked && existingSch.ageGroup) {
-        assignedLines.push("Age / Life Stage: " + existingSch.ageGroup + (existingSch.age ? (" (" + existingSch.age + ")") : "") + " [LOCKED BY USER — MUST USE]");
-    } else if (detectedAge.age || detectedAge.ageGroup) {
-        assignedLines.push("Detected Lore Age Hint: " + (detectedAge.ageGroup || "unknown") + (detectedAge.age ? (" (" + detectedAge.age + ")") : ""));
-    }
-    if (existingSch.hasJob === true) {
-        assignedLines.push("Has Job (Teen Part-Time): Yes [LOCKED BY USER — School in morning/midday/afternoon, Work in late_afternoon]");
-    }
-    if (existingSch.goesToSchool === true) {
+    // 1.0.32: the model gets the host's adult answer, not an age.
+    assignedLines.push("Adult (from NAIPhone): " + (isAdultChar ? "Yes" : "No"));
+    if (existingSch.goesToSchool === true && isAdultChar) {
         assignedLines.push(
             "Goes to School (Adult Student): Yes • Night Classes: " +
             (existingSch.nightClasses === true ? "Yes (Work morning/midday/afternoon + end of shift in late_afternoon, School in evening)" : "No (School morning/midday/afternoon, Work in late_afternoon)") +
@@ -8810,7 +8643,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
     }) + maprRulesPrompt(charId, charName);
 
     const rawOut = await runLlmPrompt(
-        "You read character lorebooks to determine age, home, school/workplace, and daily routines strictly mapped to existing location IDs in valid JSON.",
+        "You read character lorebooks to determine home, school/workplace, and daily routines strictly mapped to existing location IDs in valid JSON.",
         promptText,
         1400,
         "Mapr Schedule"
@@ -8823,23 +8656,6 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
 
     const weekday = normalizeScheduleDayMap(parsed.weekday, state.locations);
     const weekend = normalizeScheduleDayMap(parsed.weekend, state.locations);
-
-    // Resolve age & ageGroup (respecting user lock)
-    let resolvedAge = existingSch.ageLocked ? existingSch.age : null;
-    let resolvedAgeGroup = existingSch.ageLocked ? existingSch.ageGroup : null;
-    if (!existingSch.ageLocked) {
-        const llmAge = (typeof parsed.age === "number" && isFinite(parsed.age) && parsed.age >= 3 && parsed.age <= 120)
-            ? Math.round(parsed.age)
-            : null;
-        // 1.0.30: the age NAIPhone knows (sheet or Bloomr) wins over the model's guess.
-        let knownAge = null;
-        for (let k = 0; k < _contactsCache.length; k++) {
-            const kc = _contactsCache[k];
-            if (kc && kc.lorebookId === charId && typeof kc.age === "number" && kc.age > 0) { knownAge = kc.age; break; }
-        }
-        resolvedAge = knownAge || llmAge || detectedAge.age || existingSch.age || null;
-        resolvedAgeGroup = normalizeAgeGroup(parsed.ageGroup, resolvedAge) || detectedAge.ageGroup || normalizeAgeGroup("", resolvedAge) || "adult";
-    }
 
     // Resolve home, work, and school (respecting user locks)
     const llmHome = parsed.homeLocationId && state.locations[parsed.homeLocationId] ? parsed.homeLocationId : null;
@@ -8864,11 +8680,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         workLocked: existingSch.workLocked === true && !!finalWorkId,
         schoolLocationId: finalSchoolId,
         schoolLocked: existingSch.schoolLocked === true && !!finalSchoolId,
-        age: resolvedAge,
-        ageGroup: resolvedAgeGroup,
-        ageLocked: existingSch.ageLocked === true,
-        hasJob: existingSch.hasJob === true || (resolvedAgeGroup === "teen" && !!finalWorkId),
-        goesToSchool: existingSch.goesToSchool === true || (resolvedAgeGroup === "adult" && !!finalSchoolId),
+        goesToSchool: existingSch.goesToSchool === true || (isAdultChar && !!finalSchoolId),
         nightClasses: existingSch.nightClasses === true,
         loreHomeHint: String(parsed.loreHomeHint || existingSch.loreHomeHint || "").trim(),
         loreWorkSchoolHint: String(parsed.loreWorkSchoolHint || existingSch.loreWorkSchoolHint || "").trim(),
@@ -8904,8 +8716,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
     await saveState(state);
     await syncHostContextAndHooks(state);
     if (!quiet) {
-        const badge = formatAgeBadge(updatedSch);
-        toast("Schedule built for " + charName + (badge ? (" (" + badge + ")") : "") + ".", "success");
+        toast("Schedule built for " + charName + ".", "success");
     }
     return true;
 }
@@ -9226,6 +9037,15 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
         toast("Pick at least one contact to invite.", "warning");
         return;
     }
+    {
+        const kept = charIds.filter(function (id) { return adultPlaceAllowedFor(id, dest); });
+        if (kept.length < charIds.length) {
+            const left = charIds.filter(function (id) { return kept.indexOf(id) === -1; }).map(getContactDisplayName);
+            toast("Not invited to an 18+ place: " + left.join(", ") + ".", "warning");
+        }
+        if (!kept.length) return;
+        charIds = kept;
+    }
 
     _isBusy = true;
     const results = [];
@@ -9425,8 +9245,7 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     const loc = state.locations[pr.locationId];
     if (!loc) return;
 
-    const pickSch = state.schedules[cid];
-    const pickIsChild = !!(pickSch && (pickSch.ageGroup === "child" || (typeof pickSch.age === "number" && pickSch.age <= 12)));
+    const pickIsChild = !isCharAdult(cid);
     const pickHour = (_clockInfo && _clockInfo.clock) ? _clockInfo.clock.hour : 9;
     const pickHomeId = findHomeLocationForCharacter(state, cid);
     const curDayKey = getScheduleDayKey(_clockInfo.clock, _clockInfo.currTimestamp);
@@ -9457,7 +9276,7 @@ async function runAmbientBackgroundTick(probabilityFactor) {
             // 1.0.22: no wandering into homes (someone else's, or the player's).
             if (l.category === "home" || (Array.isArray(l.residentIds) && l.residentIds.length > 0)) return false;
             if (l.id === state.protagonistLocationId) return false;
-            if (pickIsChild && (l.category === "nightlife" || l.category === "private")) return false;
+            if (!adultPlaceAllowedFor(cid, l)) return false;
             if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !l.isIndoor) return false;
             return isLocationOpenNow(l, hour);
         });
@@ -9726,6 +9545,7 @@ async function runNarrativeMoveScan(data) {
         }
         const cid = resolveNarrativeCharacter(who);
         if (!cid) continue;
+        if (!adultPlaceAllowedFor(cid, loc)) continue;
         if (!textPlacesPersonNear(text, getContactDisplayName(cid), loc, sub)) continue;
         if (!fresh.presence[cid]) {
             fresh.presence[cid] = createDefaultPresenceRecord(cid, loc.id, sub ? sub.id : null, activity || ("At " + loc.name));
@@ -9927,7 +9747,7 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
                 const eff = await rpcCall("getEffectiveOutfit", {
                     characterId: cid,
                     appId: APP_ID,
-                    allowIntimate: allowIntimate,
+                    allowIntimate: allowIntimate && isCharAdult(cid),
                     allowLiveQuery: true
                 }, 10000);
                 if (eff && eff.source !== "base" && (eff.v5Tags || eff.proseSummary)) {
@@ -11516,6 +11336,7 @@ function buildRadarScreen(state) {
                 },
                 uiCol([
                     uiRow([
+                        ...(isCharAdult(cid) ? [] : [uiText("🛡️", { fontSize: "0.8em", margin: "0", flexShrink: "0" })]),
                         uiText(c.displayName, {
                             fontWeight: "700", fontSize: "0.84em", color: "#f8fafc", margin: "0", flex: "1",
                             overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
@@ -11542,6 +11363,7 @@ function buildRadarScreen(state) {
                             return badges;
                         })())
                     ], { alignItems: "center", gap: "4px", width: "100%" }),
+                    ...(isCharAdult(cid) ? [] : [uiText("Underage or Age Unknown", { fontSize: "0.62em", color: "#fde68a", margin: "1px 0 0" })]),
                     uiText(locLine, {
                         fontSize: "0.72em",
                         color: isTraveling ? "#fde68a" : (isSameAsYou ? "#6ee7b7" : "#bae6fd"),
@@ -11607,14 +11429,12 @@ function buildRadarScreen(state) {
             })
         ], { gap: "4px", width: "100%", margin: "6px 0 0" }));
 
-        // Compact Home / School-or-Work / Age summary strip
+        // Compact Home / School-or-Work summary strip
         const charHomeId = findHomeLocationForCharacter(state, cid);
         const charHomeLoc = charHomeId ? state.locations[charHomeId] : null;
         const charSchoolLoc = sch && sch.schoolLocationId ? state.locations[sch.schoolLocationId] : null;
         const charWorkLoc = sch && sch.workLocationId ? state.locations[sch.workLocationId] : null;
-        const ageBadge = formatAgeBadge(sch);
         const profileBits = [];
-        if (ageBadge) profileBits.push(ageBadge);
         // 1.0.30: "Unset" read like a bug next to a pin at the shared "Home" place (the player's home).
         profileBits.push("🏠 " + (charHomeLoc ? charHomeLoc.name : "No home set"));
         if (charSchoolLoc) {
@@ -11628,7 +11448,7 @@ function buildRadarScreen(state) {
                 fontSize: "0.67em", color: "#cbd5e1", margin: "0", flex: "1",
                 overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
             }),
-            uiButton("🏠 Home/Age", "modal:open_char_profile", {
+            uiButton("🏠 Home/Work", "modal:open_char_profile", {
                 payload: { characterId: cid },
                 style: {
                     padding: "2px 6px", margin: "0", fontSize: "0.65em", height: "20px",
@@ -13772,27 +13592,16 @@ async function openCharacterHomeWorkModal(charId, preserveDrafts) {
 
     if (!preserveDrafts) {
         _modalCharProfileId = charId;
-        _modalCharAgeGroup = sch.ageLocked && sch.ageGroup ? sch.ageGroup : (sch.ageGroup || "auto");
         _modalCharHomeId = findHomeLocationForCharacter(state, charId) || "";
         _modalCharSchoolId = sch.schoolLocationId || "";
         _modalCharWorkId = sch.workLocationId || "";
-        _modalCharHasJob = sch.hasJob === true || (_modalCharAgeGroup === "teen" && !!_modalCharWorkId);
-        _modalCharGoesToSchool = sch.goesToSchool === true || ((_modalCharAgeGroup === "adult" || _modalCharAgeGroup === "auto") && !!_modalCharSchoolId);
+        _modalCharGoesToSchool = sch.goesToSchool === true || !!_modalCharSchoolId;
         _modalCharNightClasses = sch.nightClasses === true;
     }
 
-    const isChildStage = _modalCharAgeGroup === "child";
-    const isTeenStage = _modalCharAgeGroup === "teen";
-    const isAdultStage = _modalCharAgeGroup === "adult" || _modalCharAgeGroup === "auto";
-    const showSchoolPicker = isChildStage || isTeenStage || (isAdultStage && _modalCharGoesToSchool);
-    const showWorkPicker = !isChildStage && (!isTeenStage || _modalCharHasJob);
-
-    const ageBtns = AGE_GROUPS.map(function (ag) {
-        return uiButton(ag.emoji + " " + ag.label, "modal:char_pick_age_group", {
-            payload: { ageGroup: ag.id },
-            style: pillStyle(_modalCharAgeGroup === ag.id, "#38bdf8")
-        });
-    });
+    const isAdultStage = isCharAdult(charId);
+    const showSchoolPicker = !isAdultStage || _modalCharGoesToSchool;
+    const showWorkPicker = true;
 
     const homeBtns = [
         uiButton("Auto (Lore)", "modal:char_pick_home", {
@@ -13813,7 +13622,7 @@ async function openCharacterHomeWorkModal(charId, preserveDrafts) {
 
     const buildLocPickerBtns = function (selectedId, actionId, accentColor) {
         const btns = [
-            uiButton("Auto (Lore)", actionId, {
+            uiButton(isAdultStage ? "Auto (Lore)" : "None (stays home)", actionId, {
                 payload: { locationId: "" },
                 style: pillStyle(!selectedId, "#94a3b8")
             })
@@ -13836,33 +13645,12 @@ async function openCharacterHomeWorkModal(charId, preserveDrafts) {
         uiText("Assigned values are locked so automated schedule generation always respects them. Leave on 'Auto (Lore)' to read from the Lorebook.", {
             fontSize: "0.72em", color: "#cbd5e1", margin: "0 0 6px", lineHeight: "1.3"
         }),
-        uiText("Age Group", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
-        uiRow(ageBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
-        uiRow([
-            uiText("Numeric Age (optional)", { fontSize: "0.72em", color: "#94a3b8", flex: "1", margin: "0" }),
-            {
-                kind: "textInput",
-                fieldKey: "char_age_num",
-                placeholder: "Auto",
-                style: { width: "74px", margin: "0" }
-            }
-        ], { alignItems: "center", gap: "6px", width: "100%", margin: "0 0 6px" })
+        uiText(isAdultStage
+            ? "🧑 NAIPhone lists this character as an adult."
+            : "🧒 NAIPhone does not list this character as an adult (under 18 or no known age). They go to school or work only when you assign one below. Otherwise they stay home in those hours, and they are home at night.", {
+            fontSize: "0.68em", color: isAdultStage ? "#bae6fd" : "#fde68a", margin: "0 0 6px", lineHeight: "1.3"
+        })
     ];
-
-    if (isTeenStage) {
-        content.push(
-            uiRow([
-                uiButton(_modalCharHasJob ? "💼 Has Job: ON (Late Afternoon Shift)" : "💼 Has Job: OFF", "modal:char_toggle_has_job", {
-                    style: {
-                        flex: "1", padding: "5px 8px", margin: "0", fontSize: "0.72em", fontWeight: _modalCharHasJob ? "700" : "500",
-                        background: _modalCharHasJob ? "rgba(16,185,129,0.24)" : "rgba(255,255,255,0.06)",
-                        border: _modalCharHasJob ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.16)",
-                        color: _modalCharHasJob ? "#d1fae5" : "#cbd5e1"
-                    }
-                })
-            ], { width: "100%", margin: "0 0 6px" })
-        );
-    }
 
     if (isAdultStage) {
         const adultToggleBtns = [
@@ -13912,7 +13700,7 @@ async function openCharacterHomeWorkModal(charId, preserveDrafts) {
 
     if (showWorkPicker) {
         content.push(
-            uiText(isTeenStage ? "💼 Assigned Part-Time Work Location" : "💼 Assigned Work Location", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
+            uiText("💼 Assigned Work Location", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             uiRow(buildLocPickerBtns(_modalCharWorkId, "modal:char_pick_work", "#0ea5e9"), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 10px" })
         );
     }
@@ -13937,10 +13725,9 @@ async function openCharacterHomeWorkModal(charId, preserveDrafts) {
         type: "app:open-modal",
         appId: APP_ID,
         modalId: "char_home_work",
-        title: "🏠 Home, Work/School & Age — " + getContactDisplayName(charId),
+        title: "🏠 Home, Work & School — " + getContactDisplayName(charId),
         size: "small",
         replaceExisting: true,
-        initialDrafts: preserveDrafts ? undefined : { char_age_num: sch.age || "" },
         content: content
     }, false);
 }
@@ -14066,7 +13853,7 @@ async function openLocationUniformModal(locationId, reloadFromState, preferredRo
         if (matchedContacts.length > 0) {
             roleMembersLine += " • Matched: " + matchedContacts.map(function (c) { return c.displayName; }).join(", ");
         } else {
-            roleMembersLine += " • None assigned yet (set in Radar › 🏠 Home/Age).";
+            roleMembersLine += " • None assigned yet (set in Radar › 🏠 Home/Work).";
         }
     }
 
@@ -16339,18 +16126,6 @@ async function handleUiEvent(data) {
         return;
     }
 
-    if (actionId === "modal:char_pick_age_group") {
-        _modalCharAgeGroup = String(payload.ageGroup || "auto");
-        await openCharacterHomeWorkModal(_modalCharProfileId, true);
-        return;
-    }
-
-    if (actionId === "modal:char_toggle_has_job") {
-        _modalCharHasJob = !_modalCharHasJob;
-        await openCharacterHomeWorkModal(_modalCharProfileId, true);
-        return;
-    }
-
     if (actionId === "modal:char_toggle_goes_to_school") {
         _modalCharGoesToSchool = !_modalCharGoesToSchool;
         if (!_modalCharGoesToSchool) _modalCharNightClasses = false;
@@ -16386,35 +16161,18 @@ async function handleUiEvent(data) {
         const cid = _modalCharProfileId;
         if (!cid) return;
         const sch = ensureScheduleRecord(state, cid);
-        const rawAge = Number(drafts.char_age_num);
-        const validAge = isFinite(rawAge) && rawAge >= 3 && rawAge <= 110 ? Math.round(rawAge) : null;
-
-        if (_modalCharAgeGroup === "auto" && !validAge) {
-            sch.ageLocked = false;
-            sch.age = null;
-            sch.ageGroup = null;
-        } else {
-            sch.age = validAge;
-            sch.ageGroup = _modalCharAgeGroup === "auto" ? normalizeAgeGroup("", validAge) : _modalCharAgeGroup;
-            sch.ageLocked = true;
-        }
-
         if (_modalCharHomeId && state.locations[_modalCharHomeId]) {
             assignCharacterHome(state, cid, _modalCharHomeId, true);
         } else {
             assignCharacterHome(state, cid, null, false);
         }
 
-        const effGroup = sch.ageGroup || _modalCharAgeGroup;
-        const isChildStage = effGroup === "child";
-        const isTeenStage = effGroup === "teen";
-        const isAdultStage = effGroup === "adult" || effGroup === "auto" || !effGroup;
-
-        sch.hasJob = isTeenStage && _modalCharHasJob === true;
+        const isAdultStage = isCharAdult(cid);
         sch.goesToSchool = isAdultStage && _modalCharGoesToSchool === true;
         sch.nightClasses = sch.goesToSchool && _modalCharNightClasses === true;
 
-        if (isChildStage || isTeenStage || sch.goesToSchool) {
+        // 1.0.32: a non-adult can have a school (a picked school is enough).
+        if (!isAdultStage || sch.goesToSchool) {
             if (_modalCharSchoolId && state.locations[_modalCharSchoolId]) {
                 sch.schoolLocationId = _modalCharSchoolId;
                 sch.schoolLocked = true;
@@ -16427,14 +16185,9 @@ async function handleUiEvent(data) {
             sch.schoolLocked = false;
         }
 
-        if (!isChildStage && (!isTeenStage || sch.hasJob)) {
-            if (_modalCharWorkId && state.locations[_modalCharWorkId]) {
-                sch.workLocationId = _modalCharWorkId;
-                sch.workLocked = true;
-            } else {
-                sch.workLocationId = null;
-                sch.workLocked = false;
-            }
+        if (_modalCharWorkId && state.locations[_modalCharWorkId]) {
+            sch.workLocationId = _modalCharWorkId;
+            sch.workLocked = true;
         } else {
             sch.workLocationId = null;
             sch.workLocked = false;

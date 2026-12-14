@@ -41,10 +41,12 @@ async function getBloomrData(): Promise<Record<string, any>> {
 
 async function saveBloomrData(data: Record<string, any>): Promise<void> {
     const safeData = data && typeof data === "object" && !Array.isArray(data) ? data : {};
-    const profiles = Object.entries(safeData).map(([id, profile]) => ({
-        id,
-        ...(profile && typeof profile === "object" && !Array.isArray(profile) ? profile : {})
-    }));
+    // 9.1.6: profiles store no age (getContactKnownAge reads it). This drops an old one.
+    const profiles = Object.entries(safeData).map(([id, profile]) => {
+        const rec: any = { id, ...(profile && typeof profile === "object" && !Array.isArray(profile) ? profile : {}) };
+        delete rec.age;
+        return rec;
+    });
     await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, { profiles });
 }
 
@@ -52,7 +54,7 @@ async function saveBloomrData(data: Record<string, any>): Promise<void> {
 // onto fresh data, so nothing generated meanwhile is lost.
 // 8.51.0: your own Bloomr profile, one per character you play. Kept apart from
 // the browsable profiles. Random texts can be prompted by it.
-type BloomrMyProfile = { name: string; age: number; sex: string; location: string; interests: string[]; bio: string; lookingFor: string };
+type BloomrMyProfile = { name: string; sex: string; location: string; interests: string[]; bio: string; lookingFor: string };
 
 const STORAGE_KEY_BLOOMR_MINE = "bloomr_my_profiles";
 

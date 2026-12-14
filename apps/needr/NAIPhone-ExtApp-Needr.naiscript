@@ -91,6 +91,8 @@ let _rpcSeq = 0;
 let _contactsCache = [];
 let _contactsAt = 0;
 let _adultContent = false;
+// Host isAdult answers by contact id. null (no answer): no one is an adult.
+let _adultById = null;
 let _persona = { personaId: "__PROTAGONIST__", displayName: "Player" };
 let _clock = { currTs: 0, hour: 9, minute: 0, tickSeq: 0 };
 let _tagsById = {};
@@ -503,6 +505,7 @@ async function refreshContacts(force) {
         if (res && Array.isArray(res.contacts)) {
             _contactsCache = res.contacts;
             _adultContent = res.adultContentEnabled === true;
+            await refreshAdultFlags();
             _persona = {
                 personaId: res.currentPersonaId || "__PROTAGONIST__",
                 displayName: res.currentPersonaDisplayName || res.protagonistDisplayName || "Player"
@@ -552,11 +555,25 @@ function displayName(cid) {
     return c ? (c.displayName || cid) : cid;
 }
 
-// Spec section 4: adult content on, age 18 or more, Track adult needs on.
+async function refreshAdultFlags() {
+    const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
+    if (!ids.length) { _adultById = {}; return; }
+    try {
+        const res = await rpcCall("isAdult", { contactIds: ids }, 15000);
+        _adultById = res && res.results && typeof res.results === "object" ? res.results : null;
+    } catch (e) {
+        _adultById = null;
+    }
+}
+
+function isAdultContact(cid) {
+    return !!_adultById && _adultById[cid] === true;
+}
+
+// Spec section 4: adult content on, the host says adult, Track adult needs on.
 function isAdultEligible(state, cid) {
     if (!_adultContent || !state.settings.trackAdult) return false;
-    const c = getContact(cid);
-    return !!(c && typeof c.age === "number" && c.age >= 18);
+    return isAdultContact(cid);
 }
 
 // ── Profile tags (spec 5.2, 5.3) ────────────────────────────────────────────
@@ -872,8 +889,7 @@ function contextAt(state, cid, ts, histSeg) {
 
 function isAdultEligibleQuiet(cid) {
     if (!_adultContent) return false;
-    const c = getContact(cid);
-    return !!(c && typeof c.age === "number" && c.age >= 18);
+    return isAdultContact(cid);
 }
 
 // Minutes of [t0, t0 + len) that lie at or after untilTs.
@@ -1562,7 +1578,8 @@ function buildListScreen(state) {
             uiRow([
                 { kind: "image", src: c.avatar || "", style: { width: "34px", height: "34px", borderRadius: "17px", objectFit: "cover", flexShrink: "0" } },
                 uiCol([
-                    uiText(c.displayName + marks, { fontWeight: "700", fontSize: "0.84em", color: "#fff1f2", margin: "0" }),
+                    uiText((isAdultContact(cid) ? "" : "🛡️ ") + c.displayName + marks, { fontWeight: "700", fontSize: "0.84em", color: "#fff1f2", margin: "0" }),
+                    ...(isAdultContact(cid) ? [] : [uiText("Underage or Age Unknown", { fontSize: "0.62em", color: "#fde68a", margin: "0" })]),
                     uiText(top ? (NEED_META[top].emoji + " " + NEED_META[top].label + " · " + levelOf(rec.needs[top])) : "All needs met", {
                         fontSize: "0.7em", color: top ? levelColor(levelOf(rec.needs[top])) : "#86efac", margin: "0"
                     })
@@ -1608,8 +1625,11 @@ function buildDetailScreen(state) {
     items.push(uiRow([
         uiButton("‹ Back", "char:back", { style: { margin: "0", padding: "4px 10px", fontSize: "0.74em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff1f2" } }),
         { kind: "image", src: c.avatar || "", style: { width: "30px", height: "30px", borderRadius: "15px", objectFit: "cover", margin: "0 0 0 8px" } },
-        uiText(displayName(cid), { flex: "1", fontWeight: "700", fontSize: "0.9em", color: "#fff1f2", margin: "0 0 0 8px" })
+        uiText((isAdultContact(cid) ? "" : "🛡️ ") + displayName(cid), { flex: "1", fontWeight: "700", fontSize: "0.9em", color: "#fff1f2", margin: "0 0 0 8px" })
     ], { width: "100%", alignItems: "center", margin: "0 0 6px" }));
+    if (!isAdultContact(cid)) {
+        items.push(uiText("Underage or Age Unknown: no intimacy or arousal needs.", { fontSize: "0.66em", color: "#fde68a", margin: "0 0 6px" }));
+    }
     items.push(uiText(describeState(rec), { fontSize: "0.72em", color: "#cbd5e1", margin: "0 0 8px" }));
 
     (_conflictsById[cid] || []).forEach(function (line) {

@@ -35,15 +35,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const contacts = [];
             // 9.1.6: the known age (character sheet, else Bloomr profile), so apps do not guess one.
             // Mapr gave a 27-year-old the age 34 when the lore had no age.
-            let _ageSheets: Record<string, any> = {}, _ageBloomr: Record<string, any> = {};
-            try { _ageSheets = (await getCharacterSheets()) || {}; } catch {}
-            try { _ageBloomr = (await getBloomrData()) || {}; } catch {}
+            const _ageSources = await loadAdultCheckSources();
             for (const c of st.contacts) {
                 if (c.inContacts === false && !params.includeHidden)
                     continue;
                 const disp = await resolveDisplayName(c.lorebookId);
-                const _ageRaw = String(_ageSheets[c.lorebookId]?.fields?.age || _ageBloomr[c.lorebookId]?.age || "");
-                const _ageNum = parseInt(_ageRaw, 10);
+                const _ageNum = (await getContactKnownAge(c.lorebookId, _ageSources)) || 0;
                 contacts.push({
                     lorebookId: c.lorebookId,
                     displayName: disp,
@@ -75,6 +72,23 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 adultContentEnabled: snap.adultContentEnabled,
                 contacts
             });
+            return;
+        }
+        // 9.1.6: contactId -> { contactId, isAdult }. contactIds -> { results: { id: boolean } }.
+        if (method === "isAdult") {
+            if (Array.isArray(params.contactIds)) {
+                const results: Record<string, boolean> = {};
+                const sources = await loadAdultCheckSources();
+                for (const raw of params.contactIds.slice(0, 200)) {
+                    const id = String(raw || "").trim();
+                    if (id) results[id] = await isContactKnownAdult(id, sources);
+                }
+                await reply(true, { results });
+                return;
+            }
+            const contactId = String(params.contactId || "").trim();
+            if (!contactId) { await reply(false, undefined, "Missing contactId"); return; }
+            await reply(true, { contactId, isAdult: await isContactKnownAdult(contactId) });
             return;
         }
         if (method === "resolveDisplayNames") {
@@ -604,6 +618,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const prefs = await getPrefs();
             const profiles = await getBloomrData();
             const myProfiles = await getBloomrMyProfiles();
+            // 9.1.6: profiles store no age. Send the known one.
+            const _bsSources = await loadAdultCheckSources();
+            for (const id of Object.keys(profiles)) {
+                const a = await getContactKnownAge(id, _bsSources);
+                profiles[id] = { ...profiles[id], ...(a ? { age: a } : {}) };
+            }
             const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
             const defaultImageModel = (await resolveImageModel(null)).model;
             await reply(true, {

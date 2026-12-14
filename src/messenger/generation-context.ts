@@ -761,7 +761,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (!contact.isGroup && bloomrProfileCtxBlock) {
         try {
             const _myB = await getBloomrMyProfile(currentPersonaId);
-            if (_myB) _parts.push(formatBloomrMyProfile(await resolveContextName(currentPersonaId), _myB));
+            if (_myB) _parts.push(formatBloomrMyProfile(await resolveContextName(currentPersonaId), _myB, await getContactKnownAge(currentPersonaId)));
         } catch {}
     }
     // Scrollr feed context

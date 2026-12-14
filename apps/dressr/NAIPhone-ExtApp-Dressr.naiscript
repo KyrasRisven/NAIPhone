@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.7
+version: 1.1.8
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
@@ -526,6 +526,8 @@ let _hostVersion = "";
 let _hostHooksVersion = "";
 let _providerRegistered = false;
 let _allowAdult = false;
+// 1.1.8: host isAdult answers by character id. null (no answer): no one is an adult.
+let _adultById: Record<string, boolean> | null = null;
 let _currentPersonaId = "protagonist";
 let _contacts: ContactSummary[] = [];
 const CHAR_SELECTOR_PAGE_SIZE = 6;
@@ -743,10 +745,18 @@ function inferDefaultSuppressTags(slot: DressrSlot): string {
     }
 }
 
-// 1.1.4: intimate items follow NAIPhone's Adult Content setting alone. The old
+// 1.1.4: intimate items follow NAIPhone's Adult Content setting. The old
 // allowIntimateTier switch is no longer read.
-function isIntimateAllowed(_state?: DressrState): boolean {
-    return _allowAdult === true;
+// 1.1.8: and the host's isAdult must say the character is an adult. No characterId
+// means the selected character.
+function isIntimateAllowed(_state?: DressrState, characterId?: string): boolean {
+    if (_allowAdult !== true) return false;
+    const cid = characterId !== undefined ? characterId : _selectedCharacterId;
+    return isHostAdult(cid);
+}
+
+function isHostAdult(cid: string): boolean {
+    return !!cid && !!_adultById && _adultById[cid] === true;
 }
 
 // 1.1.4: an intimate piece by tier or by slot.
@@ -767,7 +777,7 @@ function getLockedUnderwear(state: DressrState, characterId: string, allowInt: b
         id: `locked_${slot}`,
         characterId,
         name,
-        description: "Plain underwear, locked while Adult Content is off in NAIPhone.",
+        description: "Plain underwear, locked while Adult Content is off in NAIPhone or the character is underage or of unknown age.",
         slot,
         tier: "everyday",
         v5Tags,
@@ -1228,6 +1238,17 @@ async function ensureContactsLoaded(): Promise<boolean> {
     return _contactsLoaded;
 }
 
+async function refreshAdultFlags(): Promise<void> {
+    const ids = _contacts.map(c => c.lorebookId).filter(Boolean);
+    if (!ids.length) { _adultById = {}; return; }
+    try {
+        const res = await callHostRpc("isAdult", { contactIds: ids }, 15000);
+        _adultById = res && res.results && typeof res.results === "object" ? res.results : null;
+    } catch {
+        _adultById = null;
+    }
+}
+
 async function refreshHostData(): Promise<void> {
     try {
         const contactsRes = await callHostRpc("getContacts", { avatarSize: 44 }, 15000);
@@ -1251,6 +1272,7 @@ async function refreshHostData(): Promise<void> {
                 }));
             if (contactsRes.currentPersonaId) _currentPersonaId = String(contactsRes.currentPersonaId);
             syncAdultFlagFromPayload(contactsRes);
+            await refreshAdultFlags();
         }
     } catch (e) {
         api.v1.error(`[Dressr] getContacts failed: ${String((e as any)?.message || e)}`);
@@ -2093,7 +2115,7 @@ function assembleOutfitSnapshot(
     updatedAt: number;
 } {
     const w = state.wardrobes[characterId];
-    const allowInt = opts?.allowIntimate !== undefined ? opts.allowIntimate : isIntimateAllowed(state);
+    const allowInt = opts?.allowIntimate !== undefined ? opts.allowIntimate : isIntimateAllowed(state, characterId);
     const { wearable, bySlot: rawBySlot } = getEquippedItemsForCharacter(state, characterId);
 
     // Filter out intimate items if intimate tier is disallowed for this query
@@ -2330,7 +2352,7 @@ async function validateCharacterOutfitSlots(state: DressrState, characterId: str
     const hasIntimateTop = !!(bySlot.intimate_top && activeSet.has(bySlot.intimate_top.id));
     const hasIntimateBottom = !!(bySlot.intimate_bottom && activeSet.has(bySlot.intimate_bottom.id));
     const hasLingerie = !!(bySlot.lingerie && activeSet.has(bySlot.lingerie.id));
-    const allowInt = isIntimateAllowed(state);
+    const allowInt = isIntimateAllowed(state, characterId);
     const gender = getCharacterGender(characterId);
 
     const missingSlots: string[] = [];
@@ -2450,14 +2472,13 @@ async function hydrateExternalOverridesFromCore(state: DressrState): Promise<voi
     for (const c of _contacts) {
         if (c && c.lorebookId) candidateIds.add(c.lorebookId);
     }
-    const allowInt = isIntimateAllowed(state);
     for (const cid of candidateIds) {
         if (!cid) continue;
         try {
             const stack = await callHostRpc("getOutfitStack", {
                 characterId: cid,
                 appId: DRESSR_APP_ID,
-                allowIntimate: allowInt,
+                allowIntimate: isIntimateAllowed(state, cid),
                 allowLiveQuery: false
             }, 4000);
             if (stack && Array.isArray(stack.layers)) {
@@ -3191,7 +3212,7 @@ function pruneTemporaryItems(state: DressrState, characterId: string): void {
 async function pushWardrobeForCharacter(state: DressrState, characterId: string): Promise<void> {
     const w = state.wardrobes[characterId];
     if (!w) return;
-    const allowInt = isIntimateAllowed(state);
+    const allowInt = isIntimateAllowed(state, characterId);
     const worn = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
     const owned = w.ownedItemIds.map(id => state.itemsById[id]).filter((it): it is DressrItem => !!it && it.slot !== "room_prop" && (allowInt || !isIntimateItem(it)));
     const loc = await fetchCharacterLocationStatus(characterId);
@@ -3772,7 +3793,7 @@ function applyParsedDressrCharacterToState(
     };
     if (!cid) return empty;
 
-    const allowInt = isIntimateAllowed(state);
+    const allowInt = isIntimateAllowed(state, cid);
     const force = o.forceUpdate === true;
     const w = ensureWardrobe(state, cid);
     const charName = getContactName(cid);
@@ -4281,7 +4302,7 @@ async function generateBaseOutfitItemsForCharacter(
     const contact = getContactById(characterId);
     const charName = contact?.displayName || characterId;
     const gender = getCharacterGender(characterId);
-    const allowInt = isIntimateAllowed(state);
+    const allowInt = isIntimateAllowed(state, characterId);
     const w = ensureWardrobe(state, characterId);
     const preserveNonBase = opts?.preserveNonBaseEquipped === true;
 
@@ -4303,7 +4324,7 @@ async function generateBaseOutfitItemsForCharacter(
                     // 1.1.1: the same rules as the full base pass: no intimate
                     // pieces while adult content is off, and a dress wins over a
                     // separate top and bottom.
-                    const allowIntBase = isIntimateAllowed(state);
+                    const allowIntBase = isIntimateAllowed(state, characterId);
                     let loadedItems = (w.baseItemIds || [])
                         .map(id => state.itemsById[id])
                         .filter((it): it is DressrItem => !!it && it.slot !== "room_prop" && (allowIntBase || !isIntimateSlot(it.slot)));
@@ -4678,7 +4699,7 @@ async function fillMissingSlotsForCharacter(
     const contact = getContactById(characterId);
     const charName = contact?.displayName || characterId;
     const gender = getCharacterGender(characterId);
-    const allowInt = isIntimateAllowed(state);
+    const allowInt = isIntimateAllowed(state, characterId);
     const w = ensureWardrobe(state, characterId);
     const snap = assembleOutfitSnapshot(state, characterId);
     const { wearable, bySlot } = getEquippedItemsForCharacter(state, characterId);
@@ -5102,7 +5123,7 @@ async function generateOutfitForCharacter(
     const contact = getContactById(characterId);
     const charName = contact?.displayName || characterId;
     const gender = getCharacterGender(characterId);
-    const allowInt = isIntimateAllowed(state);
+    const allowInt = isIntimateAllowed(state, characterId);
     const catMeta = OUTFIT_CATEGORY_META[category];
 
     if (catMeta.adultOnly && !allowInt) {
@@ -5532,8 +5553,8 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
         const suppressedByExternalOverride = !!(extOv && extOv.mode === "override");
         // 1.1.4: hidden intimate pieces never reach the story text. Locked
         // underwear shows only when it is what the outfit shows.
-        const closetWearable = wearable.filter(it => !it.isBaseItem && (isIntimateAllowed(state) || !isIntimateItem(it)));
-        if (!isIntimateAllowed(state) && closetWearable.length > 0) {
+        const closetWearable = wearable.filter(it => !it.isBaseItem && (isIntimateAllowed(state, cid) || !isIntimateItem(it)));
+        if (!isIntimateAllowed(state, cid) && closetWearable.length > 0) {
             const lockedShown = Object.values(getLockedUnderwear(state, cid, false))
                 .filter(it => !snap.hiddenIntimateSlots.includes(it!.slot)) as DressrItem[];
             closetWearable.push(...lockedShown);
@@ -5554,7 +5575,7 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
         // 1.0.21: the rest of the closet, and whether they can get to it from where they are.
         const wornIds = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
         const spare = w.ownedItemIds.map(id => state.itemsById[id])
-            .filter((it): it is DressrItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state) || !isIntimateItem(it)))
+            .filter((it): it is DressrItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state, cid) || !isIntimateItem(it)))
             .map(it => it.name);
         if (spare.length > 0) {
             const loc = _characterLocationCache[cid];
@@ -6370,9 +6391,10 @@ function buildCharacterSelectorBar(state: DressrState): ExternalUiNode {
             const isSel = c.lorebookId === _selectedCharacterId;
             const equippedCount = getEquippedItemsForCharacter(state, c.lorebookId).wearable.length;
             const badge = equippedCount > 0 ? ` •${equippedCount}` : "";
+            const shield = isHostAdult(c.lorebookId) ? "" : "🛡️ ";
             return {
                 kind: "button",
-                text: `${c.displayName}${badge}`,
+                text: `${shield}${c.displayName}${badge}`,
                 actionId: "select_character",
                 payload: { characterId: c.lorebookId },
                 style: UI_STYLES.pillBtn(isSel)
@@ -6382,6 +6404,13 @@ function buildCharacterSelectorBar(state: DressrState): ExternalUiNode {
             kind: "row",
             style: { flexWrap: "wrap", gap: "5px", width: "100%" },
             content: pills
+        });
+    }
+    if (_selectedCharacterId && !isHostAdult(_selectedCharacterId)) {
+        containerContent.push({
+            kind: "text",
+            text: `🛡️ ${truncateText(getContactName(_selectedCharacterId), 20)}: Underage or Age Unknown`,
+            style: { fontSize: "10px", color: "#fde68a", margin: "1px 0 0" }
         });
     }
 
@@ -6821,7 +6850,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
             content: [
                 {
                     kind: "text",
-                    text: `${sm.emoji} ${sm.label}: ${equipped ? `${isLocked ? "🔒 " : ""}${equipped.name}${equipped.isBaseItem ? " [Base]" : ""}${equipped.temporary ? " [Borrowed]" : ""}${isLocked ? " [Locked: Adult Content off]" : (isHiddenIntimate ? " [Hidden]" : "")}` : (emptyTag ? `— (${emptyTag})` : "—")}`,
+                    text: `${sm.emoji} ${sm.label}: ${equipped ? `${isLocked ? "🔒 " : ""}${equipped.name}${equipped.isBaseItem ? " [Base]" : ""}${equipped.temporary ? " [Borrowed]" : ""}${isLocked ? (_allowAdult ? " [Locked: Underage or Age Unknown]" : " [Locked: Adult Content off]") : (isHiddenIntimate ? " [Hidden]" : "")}` : (emptyTag ? `— (${emptyTag})` : "—")}`,
                     style: { fontSize: "11px", color: equipped ? (isHiddenIntimate ? "rgba(226,232,240,0.72)" : "#ffffff") : (emptyTag ? "rgba(251,191,36,0.72)" : "rgba(255,255,255,0.45)"), flex: "1", fontWeight: equipped ? "600" : "400" }
                 },
                 ...(showUnknownIntimateTopToggle ? [{
@@ -8235,7 +8264,7 @@ async function handleUiEvent(data: any): Promise<void> {
         w.updatedAt = nowMs();
         await saveState(state);
         await pushOutfitSnapshotForCharacter(state, cid);
-        _statusToast = isIntimateAllowed(state)
+        _statusToast = isIntimateAllowed(state, cid)
             ? `Empty Intimate Top for ${getContactName(cid)}: ${w.intimateTopAppliesWhenUnknown ? "counts as braless" : "ignored"}.`
             : `Locked bra for ${getContactName(cid)}: ${w.intimateTopAppliesWhenUnknown ? "on" : "off"}.`;
         await renderCurrentScreen();
@@ -8781,7 +8810,7 @@ async function handleUiEvent(data: any): Promise<void> {
                 const eff = await callHostRpc("getEffectiveOutfit", {
                     characterId: cid,
                     appId: DRESSR_APP_ID,
-                    allowIntimate: isIntimateAllowed(state),
+                    allowIntimate: isIntimateAllowed(state, cid),
                     allowLiveQuery: false
                 }, 5000);
                 if (eff && eff.source === "provider" && (eff.v5Tags || eff.proseSummary)) {
@@ -9047,7 +9076,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (!reqId || !cid) return;
         const state = await loadState();
         const snap = assembleOutfitSnapshot(state, cid, {
-            allowIntimate: data.allowIntimate !== false && isIntimateAllowed(state)
+            allowIntimate: data.allowIntimate !== false && isIntimateAllowed(state, cid)
         });
         await sendToHost({
             type: "naiphone:outfit:result",
@@ -9114,7 +9143,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (state.wardrobes[cid] && state.wardrobes[cid].uniform) return;
         const cat = mapSuggestedLocationCategory(suggestedRaw);
         if (!cat) return;
-        if (cat === "intimate" && !isIntimateAllowed(state)) return;
+        if (cat === "intimate" && !isIntimateAllowed(state, cid)) return;
 
         const saved = getSavedOutfitsForCharacter(state, cid);
         const matches = saved.filter(o => o.category === cat);

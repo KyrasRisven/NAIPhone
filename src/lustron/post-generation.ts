@@ -455,14 +455,6 @@ function lustronParsePollPost(text: string, pollKind: LustronPollKind): { text: 
 }
 
 async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void> {
-    const allEntries = await loreEntriesForContext();
-    const characterSheets = await getCharacterSheets();
-    const bloomrData = await getBloomrData();
-    const candidateEntry = allEntries.find(e => e.id === contact.lorebookId);
-    if (isBloomrCandidateUnder18(candidateEntry, characterSheets[contact.lorebookId], bloomrData[contact.lorebookId])) {
-        api.v1.ui.toast(`${contact.displayName || contact.lorebookId} is under 18 and cannot be added to Lustron.`, { type: "warning" });
-        return;
-    }
     const chatState = await getChatState();
     const loreSection = await lustronCollectLoreSection(contact.lorebookId);
     const bloomrBlock = await buildBloomrProfileContextBlock(contact);

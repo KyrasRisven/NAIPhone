@@ -63,7 +63,7 @@ All five act as slow needs that climb until the character meets them.
 `intimacy` and `arousal` exist only for an adult-eligible character. The gate matches Hook A's gate for intimate outfits:
 
 1. The host reports adult content as on (`getHostInfo`).
-2. `getContacts` reports an `age` of 18 or more for the character. The host takes the age only from the character sheet or the Bloomr profile. Needr does not read an age from the lorebook entry text, so a character with no sheet or profile age has no adult needs.
+2. The host's `isAdult` request returns `true` for the character. An unknown age, or no answer from the host, is not adult.
 3. The Needr setting **Track adult needs** is on (default on).
 
 When any check fails, Needr does not store, show, send or put in context those two stats. A snapshot for that character simply leaves out the two keys. Mapr then treats both as absent.

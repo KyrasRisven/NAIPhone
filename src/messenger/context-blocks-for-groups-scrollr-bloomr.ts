@@ -261,8 +261,8 @@ async function buildBloomrProfileContextBlock(contact: ChatContact): Promise<str
 
     const charName = await resolveContextName(contact.lorebookId);
     const name = String(profile.name || "").trim();
-    const ageRaw = profile.age;
-    const ageNum = typeof ageRaw === "number" ? ageRaw : parseInt(String(ageRaw || ""), 10);
+    if (!(await isContactKnownAdult(contact.lorebookId))) return "";
+    const ageNum = (await getContactKnownAge(contact.lorebookId)) ?? NaN;
     const location = String(profile.location || "").trim();
     const bio = String(profile.bio || "").trim();
     const interestsRaw = Array.isArray(profile.interests)

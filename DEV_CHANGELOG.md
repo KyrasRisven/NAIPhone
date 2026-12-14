@@ -11,7 +11,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ### Host API 1.4
 - New RPC `appendThreadMessages` `{ contactId, messages: [{ from: "persona" | "contact", text }] }`: adds up to 6 lines to a private thread through `insertMessageAs`, with no AI reply. Mapr 1.0.30 uses it for invites.
-- `getContacts` entries carry `age` when the character sheet (`fields.age`) or the Bloomr profile has one.
+- `getContacts` entries carry `age` from `getContactKnownAge` (character sheet, else lorebook entry).
+- New RPC `isAdult` `{ contactId }` → `{ contactId, isAdult }`, or `{ contactIds }` → `{ results }`, from `isContactKnownAdult`. Ignores the adult content setting.
+- `isContactKnownAdult` replaces `isBloomrCandidateUnder18` and is the only contact age check (Bloomr, Lustron, Clickr matchmaker, lorebook data import, Hook A intimate outfits, `isAdult`). Adult means a known age (sheet, else `readLoreAge`) and no source under 18. `readLoreAge` takes an "Age: N" label (more than one number: no age, `ambiguous`), else a present-tense phrase, else the first phrase not about the past or another person. `adultBlockedToast` gives the reason and the fix.
+- Bloomr profiles store no age: `saveBloomrData` drops it, the Age fields and the template's AGE line are gone, and `getContactKnownAge` supplies it everywhere (including `getBloomrState`). Bloomr browse and the chat context skip profiles of contacts that are not known adults. Lustron checks on the Search Profile pick only. The lorebook data `bloomr` spec has no `age` key.
 
 ### Prompts
 - Messenger DMs: when the location provider gives the persona and the contact the same `locationId` (not `travel:`), a "together in person" line goes after the transcript.
@@ -45,6 +48,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Mapr 1.0.31: sub-zone `entry` (`public` | `staff`) and `isClothesSource`, and location `size` (`LOCATION_SIZES`, minutes for each sub-zone move). Parser, upsert, serializer and state loader copy them. `locHasChangeSpot` (place or any sub-zone is a clothes source) replaces the `isClothesSource` checks in travel, arrival, leaving and the protagonist trip. `handleCharacterArriveAtLocation` (new `instant` param) starts the character in `pickEntrySubZone` and sets presence `innerPath` (steps with `subZoneId`, `activity`, `change`) and `innerElapsed`. The tick runs `advanceInnerPath` before the travel and schedule code, and skips the schedule until the path ends. The change step applies the uniform. `handleCharacterLeaveOldLocation` now returns the walk minutes to the changing room and the exit, and `initiateCharacterTravel` adds them to the ETA. Instant moves (Move window, story text, weather, time jumps) skip the walk.
 - Mapr 1.0.31: `settings.scheduleCheckMinutes` (default 30, clamped 5-240) replaces the fixed 30 in `shouldEvalSchedules`. The large-jump limit (`isLargeTimeJump`, 30) does not change.
 - Mapr 1.0.31: `generateCoLocatedScenePhoto` swaps the template's `rating:safe` for `rating:questionable` when an outfit tag says nude, naked, topless or bottomless. Core returns those tags only when `allowIntimate` holds (adult venue and adult venues allowed).
+- Mapr 1.0.32: `isCharAdult` (host `isAdult`, `_adultById`, no answer means not adult) is the only age check. `adultPlaceAllowedFor` gates nightlife, private and adult-only places for every move. The scene photo needs an adult for intimate outfits. The Radar shows 🛡️ and "Underage or Age Unknown".
+- Mapr 1.0.32: no ages in Mapr. Schedule records, Edit Character, export, MAPR_DATA keys and the model output have no age or life stage. `enforceAgeAndHomeScheduleRules` and `applyNonAdultScheduleRules` keep a non-adult to locked school and work, else home, and home at night. The schedule prompt gets "Adult (from NAIPhone)".
+- Dressr 1.1.8: `isIntimateAllowed(state, characterId?)` also needs host `isAdult` (`isHostAdult`), per character. The character bar shows 🛡️, and a locked underwear slot says "Underage or Age Unknown" when adult content is on.
+- Needr 1.0.0: `isAdultContact` uses only host `isAdult`. The list and character screen show 🛡️ and "Underage or Age Unknown".
 
 ## 9.1.5
 

@@ -119,11 +119,7 @@ async function _isContactAdultEligibleForIntimate(characterId: string): Promise<
     try {
         const adultEnabled = (await getConfigValue("enable_adult_content")) === true;
         if (!adultEnabled) return false;
-        const sheet = await getCharacterSheet(characterId);
-        if (sheet && sheet.fields && typeof sheet.fields.age === "string" && sheet.fields.age.trim()) {
-            if (parseAdultAgeInput(sheet.fields.age, { extractDigits: true }).under18) return false;
-        }
-        return true;
+        return await isContactKnownAdult(characterId);
     } catch {
         return false;
     }

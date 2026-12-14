@@ -146,6 +146,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, persona, clock, theme |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
 | `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4) |
+| `isAdult` | `contactId`, or `contactIds` (up to 200) | `{ contactId, isAdult }`, or `{ results: { id: boolean } }`. `true` only for a known age of 18 or more (character sheet or lorebook entry) and no source under 18. An unknown age gives `false`. Ignores the adult content setting (since 1.4) |
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |
 | `getLlmInstruction` / `getLlmInstructions` | `key`, `modelCode`, `vars` / `items` | the user's current text for a prompt |
@@ -163,7 +164,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `ensureContact` | `lorebookId`, `addToContacts` | |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |
 | `getLorebookEntries` | `useCharacterSheets` | lorebook entries |
-| `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr) |
+| `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr). Since 1.4 profiles store no `age`: `getBloomrState` fills it, and `saveBloomrData` drops it. |
 | `triggerBackgroundActivity` | `probabilityFactor` | runs NAIPhone's background activity |
 | `registerOutfitProvider`, `pushOutfitSnapshot`, `clearOutfitSnapshot` | Hook A provider/snapshot fields | Hook A registration / snapshot / clear result |
 | `getEffectiveOutfit` / `resolveEffectiveOutfit` | `characterId`, `appId`, `allowIntimate`, `localOverride`, `ignoreProviders`, `allowLiveQuery`, `baseSheetOutfit`, `ensureFullCoverage` | resolved effective outfit + `slotCoverage` |
