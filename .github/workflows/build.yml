@@ -33,7 +33,7 @@ jobs:
 
       - name: Read version
         id: ver
-        run: echo "version=$(grep -m1 -oP '^version:\s*\K\S+' src/NAIPhone.naiscript)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(grep -m1 -oP '^version:\s*\K\S+' dist/NAIPhone.full.naiscript)" >> "$GITHUB_OUTPUT"
 
       - name: Collect download files
         run: |

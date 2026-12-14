@@ -1,0 +1,133 @@
+// ============================================================================
+// Story: context injection
+// ============================================================================
+
+// NAI hook — fires before every story generation.
+// Injects all chat threads as a temporary lorebook entry so the main story AI sees phone history.
+const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
+    // If auto story injection is disabled, skip entirely
+    const _storyPrefs = await getPrefs();
+    if (_storyPrefs.autoStoryInjection === false) return;
+    // 9.1.0: external apps can add their own context blocks.
+    const _extCtxBlocks = getActiveExternalContextBlocks();
+    const _extOnly = () => _extCtxBlocks.length === 0 ? undefined : {
+        temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: _extCtxBlocks.join("\n\n"), appearWithPermanent: true, active: true }]
+    };
+    const state = await getChatState();
+    if (Object.keys(state.threads).length === 0) return _extOnly();
+
+    let limit = await getConfigValue("injection_token_limit") as number;
+    if (typeof limit !== 'number' || limit <= 0 || isNaN(limit)) limit = 4096;
+    const formatTimestamp = (timestamp?: number): string => {
+        const date = new Date(typeof timestamp === 'number' ? timestamp : Date.now());
+        const hh = String(date.getHours()).padStart(2, '0');
+        const mm = String(date.getMinutes()).padStart(2, '0');
+        return `${hh}:${mm}`;
+    };
+
+    const formatMessageEntry = async (msg: ChatMessage): Promise<string> => {
+        if (msg.senderId === SYSTEM_ID) {
+            const systemText = getActiveMsgText(msg).trim();
+            return systemText ? `[ system block ]\n${systemText}` : `[ system block ]`;
+        }
+
+        const speakerName = msg.senderNameFallback
+            ? cleanNameForContext(msg.senderNameFallback) || msg.senderNameFallback
+            : await resolveDisplayName(msg.senderId);
+        const rawText = getActiveMsgText(msg).trim();
+        const annotated = annotateImagePrompts(rawText, speakerName)
+            .replace(/(\S)(\uFEFF\[)/g, '$1\n$2')
+            .trim();
+        const timestampText = formatTimestamp(msg.timestamp);
+        const imageOrDocPrefix = isAttachmentPrefixedLine(annotated, speakerName);
+
+        if (imageOrDocPrefix) return annotated;
+        return `${speakerName} (${timestampText}): ${annotated}`;
+    };
+
+    const selectMessagesForThread = async (messages: ChatMessage[], maxTokens: number): Promise<string[]> => {
+        const selected: string[] = [];
+        let usedTokens = 0;
+
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const entry = await formatMessageEntry(messages[i]);
+            if (!entry) continue;
+            const entryTokens = await countTokens(entry + "\n", params.model);
+            if (usedTokens + entryTokens > maxTokens && selected.length > 0) break;
+            selected.unshift(entry);
+            usedTokens += entryTokens;
+        }
+
+        return selected;
+    };
+
+    const candidateThreads = state.contacts
+        .filter(c => {
+            if (c.lorebookId === state.currentPersonaId) return false;
+            if (c.contextVisible === false) return false;
+            if (!c.isGroup && c.inContacts === false) return false;
+            if (c.isGroup) return c.memberIds?.includes(state.currentPersonaId) !== false;
+            return true;
+        })
+        .map(contact => {
+            const threadId = getThreadId(state.currentPersonaId, contact.lorebookId, !!contact.isGroup);
+            const messages = ((state.threads[threadId] || []) as ChatMessage[])
+                .filter(msg => !!getActiveMsgText(msg)?.trim())
+                .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+            const lastTimestamp = messages.length > 0 ? (messages[messages.length - 1].timestamp || 0) : 0;
+            return { contact, threadId, messages, lastTimestamp };
+        })
+        .filter(item => item.messages.length > 0)
+        .sort((a, b) => a.lastTimestamp - b.lastTimestamp);
+
+    while (candidateThreads.length > 0 && Math.floor(limit / candidateThreads.length) < 512) {
+        candidateThreads.shift();
+    }
+
+    if (candidateThreads.length === 0) return _extOnly();
+
+    const perThreadTokenBudget = Math.floor(limit / candidateThreads.length);
+    const perThreadContentBudget = Math.max(0, perThreadTokenBudget - 64);
+    if (perThreadContentBudget <= 0) return _extOnly();
+
+    const threadBlocks: string[] = [];
+    for (const { contact, messages } of candidateThreads) {
+        const lines = await selectMessagesForThread(messages, perThreadContentBudget);
+        if (lines.length === 0) continue;
+
+        let header = "";
+        if (contact.isGroup) {
+            const memberNames = await Promise.all((contact.memberIds || []).map(async id => {
+                const _name = await resolveDisplayName(id);
+                return id === state.currentPersonaId ? `${_name} (user)` : _name;
+            }));
+            header = `[ Group SMS Thread: ${contact.displayName} ]\nMembers: ${memberNames.join(', ')}`;
+        } else {
+            const personaName = await resolveDisplayName(state.currentPersonaId);
+            const contactName = await resolveDisplayName(contact.lorebookId);
+            header = `[ Private SMS Thread: ${personaName} & ${contactName} ]`;
+        }
+
+        threadBlocks.push([
+            header,
+            `(Context: The following is an objective transcript of recent text messages. Use this to inform the narrative.)`,
+            ...lines,
+            `[ End of the thread ]`
+        ].join("\n"));
+    }
+    for (const _eb of _extCtxBlocks) threadBlocks.push(_eb);
+
+    if (threadBlocks.length === 0) return;
+
+    const finalInjectionText = threadBlocks.join("\n\n");
+
+    return {
+        temporaryLorebookEntries: [{
+            name: "📱 Phone History (Omniscient)",
+            content: finalInjectionText,
+            appearWithPermanent: true,
+            active: true
+        }]
+    };
+};
+

@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1796834000000
-version: 1.0.29
+updatedAt: 1797183628528
+version: 1.0.31
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.29";
+const APP_VERSION = "1.0.31";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -465,6 +465,9 @@ const DEFAULT_PROMPTS = {
 
 const DEFAULT_SETTINGS = {
     autoAdvanceScheduleOnTick: true,
+    // 1.0.31: game minutes between schedule checks (5-240). Slot starts and
+    // large time jumps still trigger a check at once.
+    scheduleCheckMinutes: 30,
     enableScheduleDetours: true,
     sickDayChancePercent: 3,
     weatherDivertsOutdoorCharacters: true,
@@ -555,6 +558,8 @@ let _modalLocationAdult = false;
 let _modalLocationHiddenOnMap = false;
 let _modalLocationVenueRole = "general";
 let _modalLocationIsClothesSource = false;
+// 1.0.31: the place size picked in Edit Location.
+let _modalLocationSize = "medium";
 let _modalUniformLocId = "";
 let _modalUniformIsClothesSource = false;
 let _modalUniformActiveRole = "all"; // "all" | "staff" | "students"
@@ -618,6 +623,7 @@ let _modalOvRule = null;
 let _modalOvReplaceDay = false;
 let _modalOvEnabled = true;
 let _lastInviteBanner = "";
+let _lastInviteTravelerIds = [];   // 1.0.30: who accepted the last invite
 
 // ============================================================================
 // Utilities
@@ -1930,6 +1936,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         isIndoor: null,
                         adultOnly: null,
                         isClothesSource: null,
+                        size: "",
                         hiddenOnMap: null,
                         isOffMap: null,
                         offMapDistanceUnits: null,
@@ -1973,6 +1980,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                         name: "",
                         isIndoor: null,
                         isPrivate: false,
+                        entry: "",
+                        isClothesSource: false,
                         v5Tags: "",
                         proseSummary: ""
                     };
@@ -2157,6 +2166,7 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "outdoor" || key === "is_outdoor") d.isIndoor = !parseMapDataBool(val, false);
                 else if (key === "adult" || key === "adult_only") d.adultOnly = parseMapDataBool(val, false);
                 else if (key === "clothes_source" || key === "is_clothes_source") d.isClothesSource = parseMapDataBool(val, false);
+                else if (key === "size" || key === "location_size") d.size = normalizeLocationSize(val);
                 else if (key === "hidden_on_map" || key === "hidden") d.hiddenOnMap = parseMapDataBool(val, false);
                 else if (key === "off_map" || key === "is_off_map") d.isOffMap = parseMapDataBool(val, false);
                 else if (key === "off_map_distance" || key === "off_map_distance_units" || key === "distance") {
@@ -2217,6 +2227,8 @@ function parseMaprDataBlocksFromText(rawText, sourceEntryId) {
                 else if (key === "indoor" || key === "is_indoor") d.isIndoor = parseMapDataBool(val, true);
                 else if (key === "outdoor" || key === "is_outdoor") d.isIndoor = !parseMapDataBool(val, false);
                 else if (key === "private" || key === "is_private") d.isPrivate = parseMapDataBool(val, true);
+                else if (key === "entry" || key === "entrance") d.entry = normalizeSubZoneEntry(val);
+                else if (key === "clothes_source" || key === "is_clothes_source" || key === "changing_room") d.isClothesSource = parseMapDataBool(val, true);
                 else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
                 else if (key === "prose" || key === "prose_summary") d.proseSummary = val;
             } else if (curSection.kind === "UNIFORM") {
@@ -2819,6 +2831,8 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
                 name: szName,
                 isIndoor: sz.isIndoor !== null ? sz.isIndoor : isIndoor,
                 isPrivate: sz.isPrivate === true,
+                entry: normalizeSubZoneEntry(sz.entry),
+                isClothesSource: sz.isClothesSource === true,
                 v5Tags: String(sz.v5Tags || "").trim(),
                 proseSummary: String(sz.proseSummary || szName).trim()
             });
@@ -2911,6 +2925,7 @@ async function applyParsedLocationToState(state, parsedLoc, collection, allEntri
         postcardImageId: existing ? existing.postcardImageId : null,
         postcardPrompt: existing ? existing.postcardPrompt : null,
         isClothesSource: parsedLoc.isClothesSource !== null ? parsedLoc.isClothesSource : (existing ? existing.isClothesSource === true : false),
+        size: parsedLoc.size ? normalizeLocationSize(parsedLoc.size) : (existing ? normalizeLocationSize(existing.size) : "medium"),
         uniformSlots: uniformSlots,
         uniformOverrides: uniformOverrides,
         hiddenOnMap: isOffMap ? true : (parsedLoc.hiddenOnMap !== null ? parsedLoc.hiddenOnMap : (existing ? existing.hiddenOnMap === true : false)),
@@ -3251,7 +3266,7 @@ async function syncMaprDataFromLorebook(state, opts) {
         try {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
             entries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-            _loreEntriesCache = entries;
+            _loreEntriesCache = entries; rememberMaprRulesFromEntries(_loreEntriesCache);
         } catch (e) {
             logError("syncMaprDataFromLorebook getLorebookEntries failed", e);
             if (!o.quiet) toast("Could not read Lorebook entries.", "error");
@@ -3395,6 +3410,7 @@ function serializeStateToMaprData(state) {
         lines.push("indoor: " + (loc.isIndoor !== false ? "true" : "false"));
         if (loc.adultOnly) lines.push("adult: true");
         if (loc.isClothesSource) lines.push("clothes_source: true");
+        if (loc.size && normalizeLocationSize(loc.size) !== "medium") lines.push("size: " + normalizeLocationSize(loc.size));
         if (isOffMapLocation(loc)) {
             lines.push("off_map: true");
             lines.push("off_map_distance: " + getOffMapDistanceUnits(loc));
@@ -3430,6 +3446,8 @@ function serializeStateToMaprData(state) {
             lines.push("name: " + sz.name);
             lines.push("indoor: " + (sz.isIndoor !== false ? "true" : "false"));
             if (sz.isPrivate === true) lines.push("private: true");
+            if (sz.entry === "public" || sz.entry === "staff") lines.push("entry: " + sz.entry);
+            if (sz.isClothesSource === true) lines.push("clothes_source: true");
             if (sz.proseSummary && sz.proseSummary !== sz.name) lines.push("prose: " + sz.proseSummary);
             if (sz.v5Tags) lines.push("v5_tags: " + sz.v5Tags);
         }
@@ -3887,6 +3905,8 @@ function normalizeState(raw) {
                         name: String(sz.name).trim(),
                         isIndoor: sz.isIndoor !== false,
                         isPrivate: sz.isPrivate === true,
+                        entry: normalizeSubZoneEntry(sz.entry),
+                        isClothesSource: sz.isClothesSource === true,
                         v5Tags: String(sz.v5Tags || "").trim(),
                         proseSummary: String(sz.proseSummary || sz.name).trim()
                     });
@@ -3920,6 +3940,7 @@ function normalizeState(raw) {
                 isOffMap: isOffMap,
                 offMapDistanceUnits: isOffMap ? clampNum(loc.offMapDistanceUnits, 1, 10000, 50) : undefined,
                 isClothesSource: loc.isClothesSource === true,
+                size: normalizeLocationSize(loc.size),
                 uniformSlots: normalizeUniformSlotsForLocation(loc),
                 uniformOverrides: normalizeUniformOverridesMap(loc.uniformOverrides),
                 hiddenOnMap: isOffMap ? true : (loc.hiddenOnMap === true),
@@ -4009,6 +4030,13 @@ function normalizeState(raw) {
                 travelPurpose: typeof pr.travelPurpose === "string" ? pr.travelPurpose.trim() : "",
                 travelEtaMinutes: clampNum(pr.travelEtaMinutes, 0, 1440, 0),
                 travelElapsedMinutes: clampNum(pr.travelElapsedMinutes, 0, 1440, 0),
+                // 1.0.31: sub-zone steps left inside the place (entry, changing room, target).
+                innerPath: Array.isArray(pr.innerPath)
+                    ? pr.innerPath.filter(function (st) { return st && typeof st.subZoneId === "string" && st.subZoneId; }).slice(0, 6).map(function (st) {
+                        return { subZoneId: String(st.subZoneId), activity: String(st.activity || "").trim(), change: st.change === true };
+                    })
+                    : [],
+                innerElapsed: clampNum(pr.innerElapsed, 0, 1440, 0),
                 activeUniformLocationId: validUniLoc,
                 activeUniformRole: validUniLoc ? String(pr.activeUniformRole || "").trim() : "",
                 activeUniformName: validUniLoc ? String(pr.activeUniformName || getLocationUniformLabel(state.locations[validUniLoc])).trim() : "",
@@ -4069,6 +4097,88 @@ function normalizeState(raw) {
 
 // 1.0.23: sub-zone ids come from their names, so two "Patio" sub-zones got the
 // same id and only the first could be picked. Later ones get _2, _3, ...
+// ── Entries, changing rooms and place size (1.0.31) ─────────────────────────
+// A sub-zone can be an entry ("public", or "staff" for a back door) and/or a
+// changing room (a clothes source for that one room). A character who comes
+// from another place first stands in an entry. If the place has a uniform for
+// them and a changing room, they walk there and change, then walk on to the
+// target sub-zone. The place size sets the minutes for each sub-zone move.
+const LOCATION_SIZES = { small: 1, medium: 2, large: 4, huge: 8 };
+
+function normalizeLocationSize(v) {
+    const k = String(v || "").trim().toLowerCase();
+    if (LOCATION_SIZES[k]) return k;
+    if (k === "tiny" || k === "s") return "small";
+    if (k === "big" || k === "l") return "large";
+    if (k === "xl" || k === "very_large" || k === "giant") return "huge";
+    return "medium";
+}
+
+function locationStepMinutes(loc) {
+    return LOCATION_SIZES[normalizeLocationSize(loc && loc.size)];
+}
+
+function normalizeSubZoneEntry(v) {
+    const k = String(v || "").trim().toLowerCase();
+    if (k === "staff" || k === "back" || k === "employee" || k === "employees" || k === "private") return "staff";
+    if (k === "public" || k === "front" || k === "main" || k === "true" || k === "yes") return "public";
+    return "";
+}
+
+function findChangingSubZone(loc) {
+    if (!loc || !Array.isArray(loc.subZones)) return null;
+    return loc.subZones.find(function (sz) { return sz && sz.isClothesSource === true; }) || null;
+}
+
+// The whole place is a clothes source, or one of its rooms is.
+function locHasChangeSpot(loc) {
+    return !!loc && (loc.isClothesSource === true || !!findChangingSubZone(loc));
+}
+
+// Staff (people who work there) and residents use a staff entry when there is one.
+function pickEntrySubZone(state, cid, loc) {
+    if (!loc || !Array.isArray(loc.subZones)) return null;
+    const entries = loc.subZones.filter(function (sz) { return sz && (sz.entry === "public" || sz.entry === "staff"); });
+    if (entries.length === 0) return null;
+    const sch = state.schedules ? state.schedules[cid] : null;
+    // A staff uniform or a personal uniform override also marks someone who works there.
+    const uni = resolveLocationUniformForCharacter(state, cid, loc);
+    const insider = (sch && sch.workLocationId === loc.id) || isResidentOfLocation(state, cid, loc) ||
+        !!(uni && (uni.role === "staff" || uni.role === "override"));
+    const want = insider ? "staff" : "public";
+    return entries.find(function (sz) { return sz.entry === want; })
+        || entries.find(function (sz) { return sz.entry === "public"; })
+        || entries[0];
+}
+
+// Moves the character along pr.innerPath. Each step takes the place's step minutes.
+async function advanceInnerPath(state, cid, minutes) {
+    const pr = state.presence[cid];
+    if (!pr || !Array.isArray(pr.innerPath) || pr.innerPath.length === 0) return false;
+    const loc = state.locations[pr.locationId];
+    if (!loc) { pr.innerPath = []; pr.innerElapsed = 0; return true; }
+    const step = locationStepMinutes(loc);
+    pr.innerElapsed = (pr.innerElapsed || 0) + Math.max(0, minutes);
+    let moved = false;
+    while (pr.innerPath.length > 0 && pr.innerElapsed >= step) {
+        pr.innerElapsed -= step;
+        const st = pr.innerPath.shift();
+        const sz = loc.subZones.find(function (z) { return z.id === st.subZoneId; });
+        if (!sz) continue;
+        pr.subZoneId = sz.id;
+        moved = true;
+        appendTravelLog(state, cid, loc.id, loc.id, "walk", "Moved to " + sz.name + " at " + loc.name);
+        if (st.change) {
+            const uni = resolveLocationUniformForCharacter(state, cid, loc);
+            if (uni) await applyUniformForCharacter(state, cid, loc, loc.id, "Changed into " + uni.name + " in " + sz.name + " at " + loc.name);
+        }
+        pr.activityText = st.activity || ("At " + loc.name);
+    }
+    if (pr.innerPath.length === 0) pr.innerElapsed = 0;
+    pr.lastUpdatedTs = Date.now();
+    return moved || minutes > 0;
+}
+
 function dedupeSubZoneIds(subZones) {
     const seen = {};
     const out = [];
@@ -5475,19 +5585,30 @@ function describeSchedulePlans(state, cid) {
     return bits.join(", ");
 }
 
-async function handleCharacterLeaveOldLocation(state, cid, prevLoc, nextDestLoc) {
+// 1.0.31: returns the minutes the character walks inside prevLoc before they
+// leave (to the changing room, then to an entry). The caller adds them to the trip.
+async function handleCharacterLeaveOldLocation(state, cid, prevLoc, nextDestLoc, instant) {
     const pr = state.presence[cid];
-    if (!pr || !prevLoc) return;
+    if (!pr || !prevLoc) return 0;
+    pr.innerPath = [];
+    pr.innerElapsed = 0;
+    let moves = 0;
+    let here = pr.subZoneId;
     // If leaving a clothes-source location whose uniform the character is currently wearing (and not staying at it), change out before leaving
     if (
         pr.activeUniformLocationId &&
         pr.activeUniformLocationId === prevLoc.id &&
-        prevLoc.isClothesSource === true &&
+        locHasChangeSpot(prevLoc) &&
         (!nextDestLoc || nextDestLoc.id !== prevLoc.id)
     ) {
         const uName = pr.activeUniformName || getLocationUniformLabel(prevLoc);
-        await clearUniformForCharacter(state, cid, prevLoc.id, "Changed out of " + uName + " at " + prevLoc.name);
+        const room = findChangingSubZone(prevLoc);
+        if (room && here !== room.id) { moves++; here = room.id; }
+        await clearUniformForCharacter(state, cid, prevLoc.id, "Changed out of " + uName + (room ? (" in " + room.name) : "") + " at " + prevLoc.name);
     }
+    const exit = pickEntrySubZone(state, cid, prevLoc);
+    if (exit && here !== exit.id) moves++;
+    return instant ? 0 : moves * locationStepMinutes(prevLoc);
 }
 
 // 1.0.24: private sub-zones (a bedroom) take only the people who live at the
@@ -5514,14 +5635,18 @@ function guestSafeSubZoneId(state, cid, loc, wantedId) {
     return open ? open.id : sz.id;
 }
 
-async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, arrivalActivity) {
+async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, arrivalActivity, instant) {
     const pr = state.presence[cid];
     if (!pr || !destLoc) return;
     const fromId = pr.locationId;
+    const fromSubId = pr.subZoneId;
     pr.locationId = destLoc.id;
-    pr.subZoneId = subZoneId && destLoc.subZones.some(function (s) { return s.id === subZoneId; })
+    const targetSubId = subZoneId && destLoc.subZones.some(function (s) { return s.id === subZoneId; })
         ? subZoneId
         : guestSafeSubZoneId(state, cid, destLoc, null);
+    pr.subZoneId = targetSubId;
+    pr.innerPath = [];
+    pr.innerElapsed = 0;
     pr.status = "present";
     pr.travelTargetLocationId = null;
     pr.travelFinalLocationId = null;
@@ -5544,7 +5669,49 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
     );
     const homeId = findHomeLocationForCharacter(state, cid);
 
-    if (needsUni && !alreadyWearingExact) {
+    // 1.0.31: the walk inside the place (entry, changing room, target sub-zone).
+    const changeRoom = needsUni && !alreadyWearingExact ? findChangingSubZone(destLoc) : null;
+    let changeDone = false;
+    if (targetSubId || changeRoom) {
+        const fromOutside = fromId !== destLoc.id;
+        const finalAct = pr.activityText;
+        const path = [];
+        if (changeRoom) path.push({ subZoneId: changeRoom.id, activity: "Changing into " + resolvedUni.name + " in " + changeRoom.name, change: true });
+        if (targetSubId && (path.length === 0 || path[path.length - 1].subZoneId !== targetSubId)) {
+            path.push({ subZoneId: targetSubId, activity: finalAct, change: false });
+        }
+        const entry = fromOutside && !instant ? pickEntrySubZone(state, cid, destLoc) : null;
+        let start = null;
+        if (entry) start = entry.id;
+        else if (!fromOutside && !instant && fromSubId) start = fromSubId;
+        if (!start) {
+            // No walk: start at the first step.
+            const first = path.shift();
+            start = first ? first.subZoneId : targetSubId;
+            if (first && first.change) changeDone = true;
+        } else if (path.length > 0 && path[0].subZoneId === start && !path[0].change) {
+            path.shift();
+        }
+        if (instant) {
+            // A time jump or forced move: finish every step now.
+            for (let i = 0; i < path.length; i++) if (path[i].change) changeDone = true;
+            pr.subZoneId = targetSubId || start;
+        } else {
+            pr.subZoneId = start;
+            pr.innerPath = path;
+            if (path.length > 0) {
+                const sz0 = destLoc.subZones.find(function (z) { return z.id === start; });
+                pr.activityText = (fromOutside ? "Arriving at " + destLoc.name : "Walking to another room at " + destLoc.name) +
+                    (sz0 && sz0.entry === "staff" && fromOutside ? " through the staff entrance" : "");
+            }
+        }
+        // Change now, unless the change step is still ahead on the walk (advanceInnerPath does it).
+        if (changeRoom && changeDone) {
+            await applyUniformForCharacter(state, cid, destLoc, destLoc.id, "Changed into " + resolvedUni.name + " in " + changeRoom.name + " at " + destLoc.name);
+        }
+    }
+
+    if (needsUni && !alreadyWearingExact && !changeRoom) {
         const uName = resolvedUni.name;
         await applyUniformForCharacter(
             state,
@@ -5561,7 +5728,7 @@ async function handleCharacterArriveAtLocation(state, cid, destLoc, subZoneId, a
     } else if (!needsUni && pr.activeUniformLocationId) {
         // 1.0.22: with no home set, there is no place to change, so the uniform
         // comes off at the next place without one. Before, it stayed on for good.
-        if (!homeId || destLoc.id === homeId || destLoc.isClothesSource === true || destLoc.category === "home") {
+        if (!homeId || destLoc.id === homeId || locHasChangeSpot(destLoc) || destLoc.category === "home") {
             const oldUni = pr.activeUniformName || "uniform";
             await clearUniformForCharacter(state, cid, destLoc.id, "Changed out of " + oldUni + " at " + destLoc.name);
         }
@@ -5600,12 +5767,14 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
         pr.activeUniformV5Tags === String(resolvedUni.v5Tags || "").trim()
     );
 
+    const destIsChangeSpot = locHasChangeSpot(destLoc);
     if (curLoc && curLoc.id === destLoc.id) {
-        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant || skipClothingStep);
         return { arrived: true, totalEta: 0, detourHome: false };
     }
 
-    await handleCharacterLeaveOldLocation(state, cid, curLoc, destLoc);
+    // 1.0.31: minutes to walk out of the old place (changing room, exit).
+    const exitMin = await handleCharacterLeaveOldLocation(state, cid, curLoc, destLoc, forceInstant || skipClothingStep);
 
     // Large time jump (>= 30m forward or backward): skip home-changing detours / clothing travel legs
     // and force the character straight into the destination.
@@ -5614,18 +5783,18 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
             const oldUni = pr.activeUniformName || "uniform";
             await clearUniformForCharacter(state, cid, destLoc.id, "Changed out of " + oldUni + " for " + destLoc.name);
         }
-        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, true);
         return { arrived: true, totalEta: 0, detourHome: false };
     }
 
     // Case 1: Destination has a uniform AND is NOT a clothes source -> must change at home before traveling there
-    if (needsUni && !destLoc.isClothesSource && !alreadyWearing) {
+    if (needsUni && !destIsChangeSpot && !alreadyWearing) {
         const homeId = findHomeLocationForCharacter(state, cid);
         const homeLoc = homeId && state.locations[homeId] ? state.locations[homeId] : null;
         const uName = resolvedUni.name;
 
         // Subcase 1A: Already at home (or at a clothes source, or no home defined) -> change right here, then head to destLoc
-        if (!homeLoc || (curLoc && curLoc.id === homeLoc.id) || (curLoc && curLoc.isClothesSource === true)) {
+        if (!homeLoc || (curLoc && curLoc.id === homeLoc.id) || (curLoc && locHasChangeSpot(curLoc))) {
             const changeSpot = curLoc || homeLoc || destLoc;
             await applyUniformForCharacter(
                 state,
@@ -5637,9 +5806,9 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
             const rawEta = typeof o.overrideEta === "number"
                 ? o.overrideEta
                 : computeTravelMinutes(curLoc, destLoc, "walk", state.settings, hazardous);
-            const totalEta = forceInstant ? 0 : (rawEta + 3);
+            const totalEta = forceInstant ? 0 : (rawEta + 3 + exitMin);
             if (forceInstant || deltaMinutes >= totalEta || (o.allowImmediateShortTrip && totalEta <= 4)) {
-                await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+                await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant);
                 return { arrived: true, totalEta: totalEta, detourHome: false };
             }
             pr.status = "traveling";
@@ -5657,7 +5826,7 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
         }
 
         // Subcase 1B: Not at home -> 2-leg trip: Home (change into uniform) -> Dest
-        const leg1Eta = computeTravelMinutes(curLoc, homeLoc, "walk", state.settings, hazardous);
+        const leg1Eta = computeTravelMinutes(curLoc, homeLoc, "walk", state.settings, hazardous) + exitMin;
         const leg2Eta = computeTravelMinutes(homeLoc, destLoc, "walk", state.settings, hazardous) + 3;
         const combinedEta = leg1Eta + leg2Eta;
 
@@ -5671,7 +5840,7 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
                 homeLoc.id,
                 "Changed into " + uName + " at " + homeLoc.name + " before heading to " + destLoc.name
             );
-            await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+            await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant);
             return { arrived: true, totalEta: combinedEta, detourHome: true };
         }
 
@@ -5717,10 +5886,10 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     // Case 2: Clothes source uniform (change on arrival) OR normal travel
     const directEta = forceInstant
         ? 0
-        : (typeof o.overrideEta === "number" ? o.overrideEta : computeTravelMinutes(curLoc, destLoc, "walk", state.settings, hazardous));
+        : (typeof o.overrideEta === "number" ? o.overrideEta : computeTravelMinutes(curLoc, destLoc, "walk", state.settings, hazardous)) + exitMin;
 
     if (forceInstant || deltaMinutes >= directEta || (o.allowImmediateShortTrip && directEta <= 4)) {
-        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity);
+        await handleCharacterArriveAtLocation(state, cid, destLoc, destSubZoneId, arrivalActivity, forceInstant);
         return { arrived: true, totalEta: directEta, detourHome: false };
     }
 
@@ -5729,11 +5898,11 @@ async function initiateCharacterTravel(state, cid, destLoc, destSubZoneId, arriv
     pr.travelFinalLocationId = null;
     pr.travelFinalSubZoneId = null;
     pr.travelFinalActivity = arrivalActivity || "";
-    pr.travelPurpose = (needsUni && destLoc.isClothesSource) ? "change_on_arrival" : "direct";
+    pr.travelPurpose = (needsUni && destIsChangeSpot) ? "change_on_arrival" : "direct";
     pr.subZoneId = destSubZoneId || (destLoc.subZones.length > 0 ? destLoc.subZones[0].id : null);
     pr.travelEtaMinutes = directEta;
     pr.travelElapsedMinutes = Math.min(directEta - 1, deltaMinutes);
-    pr.activityText = (needsUni && destLoc.isClothesSource)
+    pr.activityText = (needsUni && destIsChangeSpot)
         ? ("Heading to " + destLoc.name + " (will change into " + resolvedUni.name + " there)")
         : ("Heading to " + destLoc.name);
     pr.lastUpdatedTs = Date.now();
@@ -5762,13 +5931,281 @@ function isLocationAllowedForDetour(state, cid, sch, loc, hour, hazardous, allow
     return true;
 }
 
-function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
+// ── Profile schedule tags (1.0.31) ──────────────────────────────────────────
+// A lorebook line that starts with "##" is a NovelAI comment, so the story AI
+// never reads it. Mapr reads "mapr:" words on those lines in a character's own
+// entry, and they bias that character's scheduler, for example:
+//   ## mapr:likes=corner_cafe,central_park mapr:avoids_category=nightlife
+//   ## mapr:routine=strict mapr:weekend.wanderer mapr:evening.goes_to=nightlife
+// A "weekday."/"weekend." or time-block prefix limits a tag to those times.
+// The most specific tag wins: a time block beats a day type, which beats no
+// prefix. Every tag also goes to the schedule LLM as a hard rule.
+// Dressr reads "dressr:" words on the same kind of line. Each app reads only its own.
+let _maprRulesById = {};
+let _maprRulesAt = 0;
+let _maprRulesSig = "";
+const MAPR_RULE_RE = /(?:^|[\s,;])mapr:([a-zA-Z_]+(?:\.[a-zA-Z_]+)?)(?:=([^\s#]+))?/gi;
+// Tags whose values add up across prefixes. Other values: the most specific wins.
+const MAPR_RULE_LIST_KEYS = ["likes", "avoids", "never", "likes_category", "avoids_category", "goes_to", "follows", "avoids_person"];
+// Only one tag of each pair applies. A more specific one replaces the other.
+const MAPR_RULE_EXCLUSIVE = [["homebody", "wanderer"], ["stays_local", "roams"], ["loner", "social"]];
+const MAPR_RULE_ALIASES = {
+    like: "likes", favorite: "likes", favorites: "likes", loves: "likes", avoid: "avoids", dislikes: "avoids",
+    never_goes: "never", never_goes_to: "never", banned: "never",
+    likes_categories: "likes_category", avoids_categories: "avoids_category", go_to: "goes_to", visits: "goes_to",
+    follow: "follows", avoid_person: "avoids_person", avoids_people: "avoids_person",
+    reliable: "routine_strict", punctual: "routine_strict", spontaneous: "routine_loose",
+    never_sick: "never_sick", sick: "sick_chance", day_off: "day_off_chance", days_off: "day_off_chance",
+    home_body: "homebody", explorer: "wanderer", local: "stays_local", introvert: "loner",
+    ignore_weather: "ignores_weather", weatherproof: "ignores_weather", nightowl: "night_owl", earlybird: "early_bird"
+};
+const MAPR_CATEGORY_ALIASES = {
+    work: "work_school", school: "work_school", work_school: "work_school",
+    bar: "nightlife", bars: "nightlife", club: "nightlife", clubs: "nightlife", nightlife: "nightlife",
+    park: "outdoors", parks: "outdoors", outdoor: "outdoors", outdoors: "outdoors", nature: "outdoors",
+    cafe: "dining", cafes: "dining", food: "dining", restaurant: "dining", restaurants: "dining", dining: "dining",
+    shop: "shopping", shops: "shopping", store: "shopping", stores: "shopping", shopping: "shopping", mall: "shopping",
+    gym: "recreation", sports: "recreation", recreation: "recreation", transit: "transit",
+    home: "home", private: "private", off_map: "off_map"
+};
+
+function newMaprRules() {
+    return { keys: {}, values: {}, scoped: {} };
+}
+
+function maprRuleScopeKey(raw) {
+    const k = String(raw || "").toLowerCase();
+    if (k === "weekday" || k === "weekdays") return "weekday";
+    if (k === "weekend" || k === "weekends") return "weekend";
+    return normalizeMapDataTimeBlockKey(k);
+}
+
+function canonMaprRule(raw) {
+    const k = String(raw || "").toLowerCase();
+    return MAPR_RULE_ALIASES[k] || k;
+}
+
+function parseMaprRules(text) {
+    const rules = newMaprRules();
+    const lines = String(text || "").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        if (!/^\s*##/.test(lines[i])) continue;
+        MAPR_RULE_RE.lastIndex = 0;
+        let m;
+        while ((m = MAPR_RULE_RE.exec(lines[i])) !== null) {
+            let target = rules;
+            let name = m[1];
+            const dot = name.indexOf(".");
+            if (dot > 0) {
+                const scope = maprRuleScopeKey(name.slice(0, dot));
+                if (!scope) continue;
+                target = rules.scoped[scope] || (rules.scoped[scope] = newMaprRules());
+                name = name.slice(dot + 1);
+            }
+            let k = canonMaprRule(name);
+            let vals = m[2]
+                ? m[2].split(",").map(function (s) { return s.trim().toLowerCase().replace(/_/g, " "); }).filter(Boolean)
+                : [];
+            // Shorthands that are values of another tag.
+            if (k === "routine_strict" || k === "routine_loose") { vals = [k.slice(8)]; k = "routine"; }
+            if (k === "never_sick") { vals = ["0"]; k = "sick_chance"; }
+            target.keys[k] = true;
+            if (vals.length) {
+                target.values[k] = MAPR_RULE_LIST_KEYS.indexOf(k) !== -1
+                    ? (target.values[k] || []).concat(vals)
+                    : vals;
+            }
+        }
+    }
+    return rules;
+}
+
+function _mergeMaprRules(base, extra) {
+    if (!extra) return base;
+    const out = { keys: Object.assign({}, base.keys), values: Object.assign({}, base.values), scoped: {} };
+    for (let i = 0; i < MAPR_RULE_EXCLUSIVE.length; i++) {
+        const pair = MAPR_RULE_EXCLUSIVE[i];
+        if (extra.keys[pair[0]]) delete out.keys[pair[1]];
+        if (extra.keys[pair[1]]) delete out.keys[pair[0]];
+    }
+    const ek = Object.keys(extra.keys);
+    for (let i = 0; i < ek.length; i++) out.keys[ek[i]] = true;
+    const ev = Object.keys(extra.values);
+    for (let i = 0; i < ev.length; i++) {
+        const k = ev[i];
+        out.values[k] = MAPR_RULE_LIST_KEYS.indexOf(k) !== -1 ? (out.values[k] || []).concat(extra.values[k]) : extra.values[k];
+    }
+    return out;
+}
+
+// 1.0.31: the tags for one character at one time: no prefix, then the day
+// type, then the time block. Pass block "" for tags that cover the whole day.
+function maprRulesFor(cid, block, isWknd) {
+    const hit = _maprRulesById[cid];
+    if (!hit) return null;
+    let r = _mergeMaprRules(hit, hit.scoped[isWknd ? "weekend" : "weekday"]);
+    if (block) r = _mergeMaprRules(r, hit.scoped[block]);
+    return r;
+}
+
+// 1.0.31: reads the tags from every raw lorebook entry, keyed by entry id.
+// It runs at most once a minute (real time), and only when schedules run.
+function rememberMaprRulesFromEntries(entries) {
+    const out = {};
+    const list = Array.isArray(entries) ? entries : [];
+    for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (!e || !e.id || String(e.text || "").indexOf("mapr:") === -1) continue;
+        const r = parseMaprRules(e.text);
+        if (Object.keys(r.keys).length || Object.keys(r.scoped).length) out[e.id] = r;
+    }
+    // Log only when the tagged characters change, so the console stays quiet.
+    const sig = Object.keys(out).sort().map(function (id) { return id + ":" + Object.keys(out[id].keys).sort().join("+") + "/" + Object.keys(out[id].scoped).sort().join("+"); }).join(",");
+    if (sig !== _maprRulesSig) {
+        _maprRulesSig = sig;
+        logInfo("Schedule tags for " + Object.keys(out).length + " character(s): " +
+            Object.keys(out).map(function (id) { return getContactDisplayName(id) + " (" + Object.keys(out[id].keys).concat(Object.keys(out[id].scoped).map(function (k) { return k + ".*"; })).join(", ") + ")"; }).join("; "));
+    }
+    _maprRulesById = out;
+    _maprRulesAt = Date.now();
+}
+
+async function refreshMaprRules(force) {
+    if (!force && Date.now() - _maprRulesAt < 60000) return;
+    _maprRulesAt = Date.now();
+    try {
+        const res = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
+        const entries = (res && Array.isArray(res.entries)) ? res.entries : [];
+        _loreEntriesCache = entries;
+        rememberMaprRulesFromEntries(entries);
+    } catch (e) {
+        logError("refreshMaprRules getLorebookEntries failed", e);
+    }
+}
+
+function maprRuleHas(r, k) {
+    return !!(r && r.keys[k]);
+}
+
+function maprRuleList(r, k) {
+    return (r && Array.isArray(r.values[k])) ? r.values[k] : [];
+}
+
+// A number value, or null when the tag is not set.
+function maprRuleNumber(r, k) {
+    const v = maprRuleList(r, k)[0];
+    if (v === undefined) return null;
+    const n = parseFloat(String(v).replace("%", ""));
+    return isFinite(n) ? n : null;
+}
+
+function maprRuleMatchesLoc(list, loc) {
+    if (!loc || !list.length) return false;
+    const id = String(loc.id || "").toLowerCase();
+    const name = String(loc.name || "").trim().toLowerCase();
+    for (let i = 0; i < list.length; i++) {
+        const v = list[i];
+        if (v === id || v.replace(/ /g, "_") === id || v === name || v.replace(/ /g, "-") === id) return true;
+    }
+    return false;
+}
+
+function maprRuleMatchesCategory(list, loc) {
+    if (!loc || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+        const c = MAPR_CATEGORY_ALIASES[list[i].replace(/ /g, "_")] || list[i].replace(/ /g, "_");
+        if (c === loc.category) return true;
+    }
+    return false;
+}
+
+// The character ids that a "follows" or "avoids_person" list names.
+function maprRulePersonIds(r, k) {
+    const out = [];
+    const list = maprRuleList(r, k);
+    for (let i = 0; i < list.length; i++) {
+        const v = list[i];
+        const id = matchContactIdByName(v) || v;
+        if (out.indexOf(id) === -1) out.push(id);
+    }
+    return out;
+}
+
+// True when the tags forbid this place for detours and free time. A "never"
+// value can name a place or a whole category ("never=bars").
+function maprRuleForbidsLoc(r, loc) {
+    if (!r || !loc) return false;
+    const list = maprRuleList(r, "never");
+    return maprRuleMatchesLoc(list, loc) || maprRuleMatchesCategory(list, loc);
+}
+
+function maprRulesPrompt(cid, charName) {
+    const hit = _maprRulesById[cid];
+    if (!hit) return "";
+    const say = {
+        likes: "likes to spend free time at", avoids: "rarely goes to", never: "NEVER goes to",
+        likes_category: "likes these kinds of places", avoids_category: "rarely goes to these kinds of places",
+        goes_to: "also goes to these kinds of places in free time", follows: "likes to be wherever this person is",
+        avoids_person: "stays away from places where this person is", routine: "keeps a routine that is",
+        reliability: "follows the schedule this often (0 to 1)", sick_chance: "has this chance (percent) of a sick day",
+        day_off_chance: "has this chance (percent) of a day off", workaholic: "is a workaholic and rarely misses work",
+        homebody: "is a homebody and spends most free time at home", wanderer: "is a wanderer and spends most free time out",
+        stays_local: "stays in the home district", roams: "goes anywhere in town, far or near",
+        loner: "prefers quiet places with few people", social: "likes busy places",
+        ignores_weather: "goes outdoors in any weather", night_owl: "is a night owl: free time runs late, mornings start late",
+        early_bird: "is an early bird: the day starts early and ends early", sleeps_in: "sleeps in on weekends (home in early_morning and morning)"
+    };
+    const lines = [];
+    const add = function (r, prefix) {
+        const ks = Object.keys(r.keys);
+        for (let i = 0; i < ks.length; i++) {
+            const k = ks[i];
+            const vals = maprRuleList(r, k).join(", ");
+            const text = say[k] ? say[k] + (vals ? ": " + vals : "") : k.replace(/_/g, " ") + (vals ? ": " + vals : "");
+            lines.push("- " + prefix + charName + " " + text + ".");
+        }
+    };
+    add(hit, "");
+    const sk = Object.keys(hit.scoped);
+    for (let i = 0; i < sk.length; i++) {
+        const label = sk[i] === "weekday" ? "On weekdays, " : sk[i] === "weekend" ? "On weekends, " : "In the " + sk[i] + " block, ";
+        add(hit.scoped[sk[i]], label);
+    }
+    if (!lines.length) return "";
+    return "\n\nHARD RULES from " + charName + "'s profile. The schedule must follow every one of them:\n" + lines.join("\n");
+}
+
+function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc, mr) {
     if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    const charHomeId = findHomeLocationForCharacter(state, cid);
+    // 1.0.31: "never" places drop out. "stays_local" keeps the home district;
+    // when it has no open place, the current district. No place left means no detour.
+    if (mr) {
+        candidates = candidates.filter(function (c) { return !maprRuleForbidsLoc(mr, state.locations[c.locationId]); });
+        if (maprRuleHas(mr, "stays_local")) {
+            const homeLoc0 = charHomeId ? state.locations[charHomeId] : null;
+            const inDistrict = function (districtId) {
+                return candidates.filter(function (c) {
+                    const l = state.locations[c.locationId];
+                    return !!(districtId && l && l.districtId === districtId);
+                });
+            };
+            const homeDistrict = homeLoc0 && homeLoc0.districtId ? homeLoc0.districtId : "";
+            const curDistrict = fromLoc && fromLoc.districtId ? fromLoc.districtId : "";
+            if (homeDistrict || curDistrict) {
+                let local = inDistrict(homeDistrict);
+                if (local.length === 0) local = inDistrict(curDistrict);
+                candidates = local;
+            }
+        }
+        if (candidates.length === 0) return null;
+    }
     if (candidates.length === 1) return candidates[0];
 
-    const charHomeId = findHomeLocationForCharacter(state, cid);
     const charSchoolId = sch ? sch.schoolLocationId : null;
     const charWorkId = sch ? sch.workLocationId : null;
+    const followIds = maprRulePersonIds(mr, "follows");
+    const avoidIds = maprRulePersonIds(mr, "avoids_person");
     const weights = [];
     let totalWeight = 0;
 
@@ -5780,11 +6217,20 @@ function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
             continue;
         }
         let w = 10;
+        // 1.0.31: "social=high/low" scales the pull of friends, and "loner" turns it into a push.
+        const socialLevel = maprRuleList(mr, "social")[0] || (maprRuleHas(mr, "social") ? "high" : "");
+        const socialScale = socialLevel === "high" ? 2 : (socialLevel === "low" ? 0.5 : 1);
+        const isLoner = maprRuleHas(mr, "loner");
+        let followed = false;
+        let avoided = false;
         // Social gravity: boost locations where friends/acquaintances are already present
         const occ = getOccupantsAtLocation(state, loc.id, true);
         for (let k = 0; k < occ.length; k++) {
             const otherId = occ[k].contact.lorebookId;
             if (otherId === cid) continue;
+            if (followIds.indexOf(otherId) !== -1) followed = true;
+            if (avoidIds.indexOf(otherId) !== -1) avoided = true;
+            if (isLoner) { w -= 6; continue; }
             const oSch = state.schedules[otherId];
             const oHome = findHomeLocationForCharacter(state, otherId);
             const sharesCircle = !!(
@@ -5792,15 +6238,26 @@ function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
                 (charSchoolId && oSch && oSch.schoolLocationId === charSchoolId) ||
                 (charWorkId && oSch && oSch.workLocationId === charWorkId)
             );
-            w += sharesCircle ? 18 : 12;
+            w += (sharesCircle ? 18 : 12) * socialScale;
         }
-        // Proximity bias: favor same district and nearby places
-        if (fromLoc && loc.districtId && fromLoc.districtId && loc.districtId === fromLoc.districtId) {
-            w += 8;
+        // Proximity bias: favor same district and nearby places ("roams" turns it off)
+        if (!maprRuleHas(mr, "roams")) {
+            if (fromLoc && loc.districtId && fromLoc.districtId && loc.districtId === fromLoc.districtId) {
+                w += 8;
+            }
+            if (fromLoc && computeDistanceUnits(fromLoc, loc) <= 30) {
+                w += 5;
+            }
         }
-        if (fromLoc && computeDistanceUnits(fromLoc, loc) <= 30) {
-            w += 5;
-        }
+        // 1.0.31: place and category likes multiply the weight.
+        w = Math.max(1, w);
+        if (followed) w += 60;
+        if (maprRuleMatchesLoc(maprRuleList(mr, "likes"), loc)) w *= 3;
+        if (maprRuleMatchesCategory(maprRuleList(mr, "likes_category"), loc)) w *= 3;
+        if (maprRuleMatchesLoc(maprRuleList(mr, "avoids"), loc)) w /= 3;
+        if (maprRuleMatchesCategory(maprRuleList(mr, "avoids_category"), loc)) w /= 3;
+        if (avoided) w /= 20;
+        w = Math.max(1, Math.round(w * 10));
         weights.push(w);
         totalWeight += w;
     }
@@ -5814,7 +6271,7 @@ function pickWeightedDetourCandidate(state, cid, sch, candidates, fromLoc) {
     return candidates[candidates.length - 1];
 }
 
-function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
+function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd, dayRules) {
     if (!state.settings.enableScheduleDetours) {
         return null;
     }
@@ -5824,10 +6281,16 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
     // Roll once per calendar day
     const hasCommitment = !!(sch && (sch.schoolLocationId || sch.workLocationId));
     const homeId = findHomeLocationForCharacter(state, cid);
-    const sickPct = clampNum(state.settings.sickDayChancePercent, 0, 25, 3);
+    // 1.0.31: "sick_chance", "day_off_chance" and "workaholic" tags set the
+    // character's own odds. Without them the global setting applies.
+    const tagSick = maprRuleNumber(dayRules, "sick_chance");
+    const sickPct = tagSick !== null ? clampNum(tagSick, 0, 100, 0) : clampNum(state.settings.sickDayChancePercent, 0, 25, 3);
+    const tagOff = maprRuleNumber(dayRules, "day_off_chance");
+    const dayOffPct = maprRuleHas(dayRules, "workaholic") ? 0
+        : (tagOff !== null ? clampNum(tagOff, 0, 100, 0) : (sickPct > 0 ? Math.max(1, Math.floor(sickPct / 2)) : 0));
 
     let overrideObj = { dayKey: dayKey, type: "normal", reason: "" };
-    if (!isWknd && hasCommitment && homeId && state.locations[homeId] && sickPct > 0) {
+    if (!isWknd && hasCommitment && homeId && state.locations[homeId] && (sickPct > 0 || dayOffPct > 0)) {
         const roll = randInt(1, 100);
         if (roll <= sickPct) {
             overrideObj = {
@@ -5837,7 +6300,6 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
             };
         } else {
             const isAdultWorker = !!(sch && sch.ageGroup !== "child" && sch.ageGroup !== "teen" && sch.workLocationId && !sch.goesToSchool);
-            const dayOffPct = Math.max(1, Math.floor(sickPct / 2));
             if (isAdultWorker && roll <= sickPct + dayOffPct) {
                 overrideObj = {
                     dayKey: dayKey,
@@ -5851,7 +6313,7 @@ function resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd) {
     return overrideObj;
 }
 
-function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
+function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous, mr) {
     const locations = state.locations || {};
     const fromLoc = pr && locations[pr.locationId] ? locations[pr.locationId] : null;
     const scheduledLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
@@ -5872,7 +6334,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
             });
         }
         if (validExplicit.length > 0) {
-            const picked = pickWeightedDetourCandidate(state, cid, sch, validExplicit, fromLoc);
+            const picked = pickWeightedDetourCandidate(state, cid, sch, validExplicit, fromLoc, mr);
             if (picked && locations[picked.locationId]) {
                 return {
                     location: locations[picked.locationId],
@@ -5895,7 +6357,10 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
         if (l.category === "home" || l.id === homeId) continue;
         if (sch && (l.id === sch.schoolLocationId || l.id === sch.workLocationId)) continue;
         if (!isLocationAllowedForDetour(state, cid, sch, l, hour, hazardous, false)) continue;
-        if (l.category === "dining" || l.category === "shopping" || l.category === "recreation" || l.category === "outdoors") {
+        // 1.0.31: "goes_to" adds categories, and a "likes" place joins whatever its category.
+        if (l.category === "dining" || l.category === "shopping" || l.category === "recreation" || l.category === "outdoors" ||
+            maprRuleMatchesCategory(maprRuleList(mr, "goes_to"), l) ||
+            (l.category !== "private" && maprRuleMatchesLoc(maprRuleList(mr, "likes"), l))) {
             publicPool.push({
                 locationId: l.id,
                 subZoneId: l.subZones.length > 0 ? l.subZones[0].id : null,
@@ -5905,7 +6370,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
     }
 
     if (isSkippedHome && publicPool.length > 0) {
-        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc);
+        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc, mr);
         if (picked && locations[picked.locationId]) {
             const dLoc = locations[picked.locationId];
             return {
@@ -5916,8 +6381,11 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
         }
     }
 
+    // 1.0.31: "homebody" and "wanderer" move the odds of home against going out.
+    const isHomebody = maprRuleHas(mr, "homebody");
+    const isWanderer = maprRuleHas(mr, "wanderer");
     if (isSkippedCommitment) {
-        if (homeLoc && randInt(1, 100) <= 55) {
+        if (homeLoc && randInt(1, 100) <= (isHomebody ? 80 : (isWanderer ? 25 : 55))) {
             return {
                 location: homeLoc,
                 subZoneId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null,
@@ -5925,7 +6393,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
             };
         }
         if (publicPool.length > 0) {
-            const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc);
+            const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc, mr);
             if (picked && locations[picked.locationId]) {
                 const dLoc = locations[picked.locationId];
                 return {
@@ -5939,14 +6407,16 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
 
     // Skipped leisure/social slot: linger at current spot, head home early, or pick an open public spot
     const roll = randInt(1, 100);
-    if (roll <= 40 && fromLoc && fromLoc.id !== (scheduledLoc ? scheduledLoc.id : "") && isLocationAllowedForDetour(state, cid, sch, fromLoc, hour, hazardous, false)) {
+    const lingerMax = isHomebody || isWanderer ? 20 : 40;
+    const homeMax = isHomebody ? 85 : (isWanderer ? 30 : 70);
+    if (roll <= lingerMax && fromLoc && !maprRuleForbidsLoc(mr, fromLoc) && fromLoc.id !== (scheduledLoc ? scheduledLoc.id : "") && isLocationAllowedForDetour(state, cid, sch, fromLoc, hour, hazardous, false)) {
         return {
             location: fromLoc,
             subZoneId: pr.subZoneId || (fromLoc.subZones.length > 0 ? fromLoc.subZones[0].id : null),
             activity: "Lingering a little longer at " + fromLoc.name
         };
     }
-    if (roll <= 70 && homeLoc && homeLoc.id !== (scheduledLoc ? scheduledLoc.id : "")) {
+    if (roll <= homeMax && homeLoc && homeLoc.id !== (scheduledLoc ? scheduledLoc.id : "")) {
         return {
             location: homeLoc,
             subZoneId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null,
@@ -5954,7 +6424,7 @@ function selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous) {
         };
     }
     if (publicPool.length > 0) {
-        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc);
+        const picked = pickWeightedDetourCandidate(state, cid, sch, publicPool, fromLoc, mr);
         if (picked && locations[picked.locationId]) {
             const dLoc = locations[picked.locationId];
             return {
@@ -5992,8 +6462,13 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
         return defaultRes;
     }
 
+    // 1.0.31: profile tags ("## mapr:...") for this block, and for the whole day.
+    const mr = maprRulesFor(cid, block, isWknd);
+    const dayRules = maprRulesFor(cid, "", isWknd);
+    if (maprRuleHas(mr, "ignores_weather")) hazardous = false;
+
     // Tier A: Whole-day override (sick day / personal day off)
-    const dayOv = resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd);
+    const dayOv = resolveTierADayOverride(state, cid, sch, pr, dayKey, isWknd, dayRules);
     const homeId = findHomeLocationForCharacter(state, cid);
     const homeLoc = homeId && locations[homeId] ? locations[homeId] : null;
 
@@ -6019,7 +6494,7 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
                 isDetour: pr.blockDecision.isDetour === true
             };
         }
-        const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous);
+        const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous, mr);
         const chosenLoc = detour ? detour.location : (homeLoc || scheduledLoc);
         const chosenSub = detour ? detour.subZoneId : (chosenLoc.subZones.length > 0 ? chosenLoc.subZones[0].id : null);
         const chosenAct = detour ? ("Day off — " + detour.activity.charAt(0).toLowerCase() + detour.activity.slice(1)) : "Enjoying a day off at home";
@@ -6054,7 +6529,20 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
         }
     }
 
-    const prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
+    let prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
+    // 1.0.31: tags change the chance to follow the slot.
+    const isHomeSlot = scheduledLoc.id === homeId || scheduledLoc.category === "home";
+    const isCommitSlot = !!(sch && (scheduledLoc.id === sch.workLocationId || scheduledLoc.id === sch.schoolLocationId));
+    const tagRel = maprRuleNumber(mr, "reliability");
+    const routine = maprRuleList(mr, "routine")[0] || "";
+    if (tagRel !== null) prob = clampNum(tagRel > 1 ? tagRel / 100 : tagRel, 0, 1, prob);
+    else if (routine === "strict") prob = 1;
+    else if (routine === "loose") prob = Math.max(0.05, prob * 0.7);
+    if (isHomeSlot && maprRuleHas(mr, "homebody")) prob = Math.max(prob, 0.97);
+    if (isHomeSlot && maprRuleHas(mr, "wanderer")) prob = prob * 0.75;
+    if (isCommitSlot && maprRuleHas(mr, "workaholic")) prob = 1;
+    // A "never" place in the schedule itself is always skipped, unless it is home, work or school.
+    if (!isHomeSlot && !isCommitSlot && maprRuleForbidsLoc(mr, scheduledLoc)) prob = 0;
     const roll = randInt(1, 1000) / 1000;
     if (roll <= prob) {
         pr.blockDecision = {
@@ -6068,7 +6556,7 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
         return defaultRes;
     }
 
-    const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous);
+    const detour = selectDetourForSlot(state, cid, sch, pr, slot, hour, hazardous, mr);
     if (detour && detour.location) {
         pr.blockDecision = {
             key: blockKey,
@@ -6084,6 +6572,16 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
             targetActivity: detour.activity,
             isDetour: true
         };
+    }
+
+    // 1.0.31: no detour and a "never" place in the schedule: go home instead.
+    if (prob === 0 && homeLoc) {
+        const homeSub = homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null;
+        pr.blockDecision = {
+            key: blockKey, followedSchedule: false, isDetour: true,
+            locationId: homeLoc.id, subZoneId: homeSub, activity: "Staying home"
+        };
+        return { targetLoc: homeLoc, targetSubId: homeSub, targetActivity: "Staying home", isDetour: true };
     }
 
     pr.blockDecision = {
@@ -6139,7 +6637,7 @@ async function processClockTick(payload) {
             isLargeTimeJump ||
             state.lastScheduleEvalTs === null ||
             state.lastScheduleEvalTs === undefined ||
-            (currTs - state.lastScheduleEvalTs) >= 30 ||
+            (currTs - state.lastScheduleEvalTs) >= clampNum(state.settings.scheduleCheckMinutes, 5, 240, 30) ||
             currTs < state.lastScheduleEvalTs ||
             scheduleBoundaryCrossed(state, state.lastScheduleEvalTs, currTs)
         )
@@ -6147,6 +6645,10 @@ async function processClockTick(payload) {
     if (shouldEvalSchedules) {
         state.lastScheduleEvalTs = currTs;
         dirty = true;
+        // 1.0.31: reread the profile tags in the background (at most once a
+        // minute). This check uses the tags read last time, so a slow read
+        // never holds up the tick.
+        refreshMaprRules(false);
     }
 
     const cids = Object.keys(state.presence || {});
@@ -6154,6 +6656,13 @@ async function processClockTick(payload) {
         const cid = cids[i];
         const pr = state.presence[cid];
         if (!pr) continue;
+
+        // 1.0.31: a character on a walk inside a place (entry, changing room)
+        // finishes it before the schedule moves them again.
+        if (pr.status !== "traveling" && Array.isArray(pr.innerPath) && pr.innerPath.length > 0) {
+            if (await advanceInnerPath(state, cid, isLargeTimeJump ? 100000 : deltaMinutes)) dirty = true;
+            if (pr.innerPath.length > 0) continue;
+        }
 
         let jumpedTravelFallback = null;
         if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
@@ -6274,8 +6783,10 @@ async function processClockTick(payload) {
                 let targetLoc = resolvedSlot.targetLoc;
                 let targetSubId = resolvedSlot.targetSubId;
                 let targetActivity = resolvedSlot.targetActivity;
+                // 1.0.31: an "ignores_weather" tag keeps the character outdoors.
+                const ignoresWeather = maprRuleHas(maprRulesFor(cid, getTimeBlockForHour(_clockInfo.clock && _clockInfo.clock.hour), isWeekendFromClock(_clockInfo.clock)), "ignores_weather");
 
-                if (hazardous && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
+                if (hazardous && !ignoresWeather && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
                     const fallback = findIndoorWeatherFallback(state, cid, targetLoc);
                     if (fallback) {
                         targetLoc = fallback;
@@ -6398,7 +6909,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
     _selectedPinId = dest.id;
 
     let uniToastNote = "";
-    if (prevLoc && state.protagonistUniformLocationId === prevLoc.id && prevLoc.isClothesSource === true && prevLoc.id !== dest.id) {
+    if (prevLoc && state.protagonistUniformLocationId === prevLoc.id && locHasChangeSpot(prevLoc) && prevLoc.id !== dest.id) {
         state.protagonistUniformLocationId = null;
         state.protagonistUniformRole = null;
         await clearProtagonistUniformHook("travel");
@@ -6406,7 +6917,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
     const protagResolved = resolveLocationUniformForCharacter(state, _personaInfo.personaId || "__PROTAGONIST__", dest);
     if (protagResolved) {
         const uName = protagResolved.name;
-        if (dest.isClothesSource === true) {
+        if (locHasChangeSpot(dest)) {
             state.protagonistUniformLocationId = dest.id;
             state.protagonistUniformRole = protagResolved.role;
             uniToastNote = " • Changed into " + uName + " on arrival";
@@ -6415,7 +6926,7 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
             state.protagonistUniformRole = protagResolved.role;
             uniToastNote = " • Changed into " + uName + " before heading over";
         }
-    } else if (state.protagonistUniformLocationId && (dest.category === "home" || dest.isClothesSource === true)) {
+    } else if (state.protagonistUniformLocationId && (dest.category === "home" || locHasChangeSpot(dest))) {
         state.protagonistUniformLocationId = null;
         state.protagonistUniformRole = null;
         await clearProtagonistUniformHook("travel");
@@ -6586,7 +7097,7 @@ async function extractWorldFromLorebook() {
         // Pass 0 (Zero-AI): Read raw Lorebook entries and import <<<MAPR_DATA>>> first (unless ignored in Opts)
         const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
         const rawEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-        _loreEntriesCache = rawEntries;
+        _loreEntriesCache = rawEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
 
         const mapDataRes = ignoreMapData
             ? { found: false, changed: false, ignored: true }
@@ -6990,7 +7501,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
         if (!entry || !allEntries) {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
             allEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-            _loreEntriesCache = allEntries;
+            _loreEntriesCache = allEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
             entry = allEntries.find(function (e) { return e && e.id === entryId; });
         }
         if (!entry || !String(entry.text || "").trim()) {
@@ -7841,6 +8352,8 @@ async function gatherCharacterLoreForSchedule(state, charId) {
     const metaBits = ["Name: " + charName];
     if (fullName && fullName !== charName) metaBits.push("Full Name: " + fullName);
     if (gender) metaBits.push("Gender: " + gender);
+    // 1.0.30: NAIPhone 9.1.6+ sends the known age. Without it the model guessed one (34 for a 27-year-old).
+    if (contactObj && typeof contactObj.age === "number" && contactObj.age > 0) metaBits.push("Age: " + contactObj.age + " (exact, use this age)");
     if (bio) metaBits.push("Contact Bio: " + bio);
     sections.push("[Contact Info]\n" + metaBits.join(" | "));
 
@@ -8167,7 +8680,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
             if (o.forceRefreshLore !== false || !Array.isArray(_loreEntriesCache) || _loreEntriesCache.length === 0) {
                 const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
                 allEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-                _loreEntriesCache = allEntries;
+                _loreEntriesCache = allEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
             } else {
                 allEntries = _loreEntriesCache;
             }
@@ -8285,13 +8798,16 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         );
     }
 
+    // 1.0.31: the profile tags ("## mapr:...") go after the template, so a
+    // custom template gets them too.
+    await refreshMaprRules(true);
     const promptText = renderTemplate(getPromptTemplate(state, "schedule_extract"), {
         CHAR_NAME: charName,
         ASSIGNED_PROFILE: assignedLines.join("\n"),
         CHAR_LORE: charLore,
         LOCATIONS_JSON: JSON.stringify(locList),
         SCHOOL_LOCATIONS_JSON: schoolList.length > 0 ? JSON.stringify(schoolList) : "None defined in Mapr yet"
-    });
+    }) + maprRulesPrompt(charId, charName);
 
     const rawOut = await runLlmPrompt(
         "You read character lorebooks to determine age, home, school/workplace, and daily routines strictly mapped to existing location IDs in valid JSON.",
@@ -8315,7 +8831,13 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         const llmAge = (typeof parsed.age === "number" && isFinite(parsed.age) && parsed.age >= 3 && parsed.age <= 120)
             ? Math.round(parsed.age)
             : null;
-        resolvedAge = llmAge || detectedAge.age || existingSch.age || null;
+        // 1.0.30: the age NAIPhone knows (sheet or Bloomr) wins over the model's guess.
+        let knownAge = null;
+        for (let k = 0; k < _contactsCache.length; k++) {
+            const kc = _contactsCache[k];
+            if (kc && kc.lorebookId === charId && typeof kc.age === "number" && kc.age > 0) { knownAge = kc.age; break; }
+        }
+        resolvedAge = knownAge || llmAge || detectedAge.age || existingSch.age || null;
         resolvedAgeGroup = normalizeAgeGroup(parsed.ageGroup, resolvedAge) || detectedAge.ageGroup || normalizeAgeGroup("", resolvedAge) || "adult";
     }
 
@@ -8458,7 +8980,7 @@ async function syncAllCharacterSchedules(opts) {
             try {
                 const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
                 freshEntries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-                _loreEntriesCache = freshEntries;
+                _loreEntriesCache = freshEntries; rememberMaprRulesFromEntries(_loreEntriesCache);
             } catch (e) {}
 
             mdRes = await syncMaprDataFromLorebook(state, {
@@ -8840,6 +9362,20 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                 } else {
                     results.push((dayStatus.isSick ? "🤒 " : "❌ ") + cname + (dayStatus.isSick ? " (out sick)" : " (declined)") + ": \"" + reply + "\"");
                 }
+                // 1.0.30: put the invite and the answer in the chat thread too. Before, they showed
+                // only here, and the next chat reply did not know about the meet-up.
+                // Hosts older than 9.1.6 do not have this method, so a failure is ignored.
+                try {
+                    const placeName = dest.name + (destSubZoneId && dest.subZones ? (function () {
+                        const sz = dest.subZones.find(function (s) { return s.id === destSubZoneId; });
+                        return sz ? " (" + sz.name + ")" : "";
+                    })() : "");
+                    const ask = inviteNote ? (inviteNote + " — " + placeName) : ("Want to meet up at " + placeName + "?");
+                    await rpcCall("appendThreadMessages", {
+                        contactId: cid,
+                        messages: [{ from: "persona", text: ask }, { from: "contact", text: reply }]
+                    }, 8000);
+                } catch (e) {}
             } catch (e) {
                 logError("Invite eval failed for " + cname, e);
                 results.push("⚠️ " + cname + ": No answer.");
@@ -8849,6 +9385,10 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
         await saveState(state);
         await syncHostContextAndHooks(state);
         _lastInviteBanner = results.join("\n");
+        _lastInviteTravelerIds = charIds.filter(function (id) {
+            const p = state.presence[id];
+            return p && p.status === "traveling";
+        });
         try { await rpcCall("playCue", { cue: "in" }, 5000); } catch (e) {}
         toast("Meet-up responses received.", "success");
     } finally {
@@ -9363,6 +9903,8 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
     } else {
         const allowIntimate = adultVenuesAllowed() && loc.adultOnly;
         const charBlocks = [];
+        // 1.0.31: set when a character's outfit leaves them undressed.
+        let anyUndressed = false;
         let girls = 0;
         let boys = 0;
         let others = 0;
@@ -9395,6 +9937,7 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
             const act = pr && pr.activityText ? pr.activityText : "relaxed candid pose";
             const bits = ["⟨" + cname + "⟩"];
             if (outfitTags) bits.push(outfitTags);
+            if (/\b(?:nude|naked|topless|bottomless)\b/i.test(outfitTags)) anyUndressed = true;
             bits.push(act);
             charBlocks.push("⟬" + bits.join(", ") + "⟭");
         }
@@ -9420,6 +9963,10 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
             WEATHER_TAGS: weatherTags,
             POSE_TAGS: poseTags
         }).replace(/\n{2,}/g, "\n").trim();
+        // 1.0.31: the template says "rating:safe", which made the image model
+        // dress a nude character. Core gives nude tags only where intimate
+        // outfits are allowed (an adult venue with adult content on).
+        if (anyUndressed) prompt = prompt.replace(/rating:safe/i, "rating:questionable");
     }
 
     const newId = "mapr_scene_" + loc.id + "_" + Date.now();
@@ -10077,6 +10624,14 @@ function buildTopBarAndTabs(state) {
             borderTop: "none", borderLeft: "none", borderRight: "none", borderRadius: "0"
         }));
     }
+    // 1.0.30: the answers ("Be there in about 15") went stale once everyone who accepted arrived.
+    if (_lastInviteBanner && _lastInviteTravelerIds.length > 0 && _lastInviteTravelerIds.every(function (id) {
+        const p = state && state.presence ? state.presence[id] : null;
+        return !p || p.status !== "traveling";
+    })) {
+        _lastInviteBanner = "";
+        _lastInviteTravelerIds = [];
+    }
     if (_lastInviteBanner) {
         out.push(uiRow([
             uiText(_lastInviteBanner, {
@@ -10600,7 +11155,7 @@ function buildPlacesScreen(state) {
                     : (dist ? dist.name : "Area")) +
                 (isSchoolLocation(loc) ? " • 🏫 School" : "") +
                 (hasLocationUniform(loc) ? " • 👔 Uniform" : "") +
-                (loc.isClothesSource ? " • 👗 Clothes" : "") +
+                (locHasChangeSpot(loc) ? " • 👗 Clothes" : "") +
                 (Array.isArray(loc.residentIds) && loc.residentIds.length > 0 ? (" • 🏠 " + loc.residentIds.length + " res") : "") +
                 " • " + (isOpen ? "Open" : "Closed") +
                 " (" + formatOperatingHours(loc) + ") • " +
@@ -11060,7 +11615,8 @@ function buildRadarScreen(state) {
         const ageBadge = formatAgeBadge(sch);
         const profileBits = [];
         if (ageBadge) profileBits.push(ageBadge);
-        profileBits.push("🏠 " + (charHomeLoc ? charHomeLoc.name : "Unset"));
+        // 1.0.30: "Unset" read like a bug next to a pin at the shared "Home" place (the player's home).
+        profileBits.push("🏠 " + (charHomeLoc ? charHomeLoc.name : "No home set"));
         if (charSchoolLoc) {
             profileBits.push((sch && sch.nightClasses ? "🌙🏫 " : "🏫 ") + charSchoolLoc.name);
         }
@@ -11235,7 +11791,7 @@ function buildHereScreen(state) {
                 : ((dist ? dist.name : "District") + " • " + cat.label)) +
             (isSchoolLocation(loc) ? " • 🏫 School" : "") +
             (hasLocationUniform(loc) ? " • 👔 Uniform" : "") +
-            (loc.isClothesSource ? " • 👗 Clothes Source" : "") +
+            (locHasChangeSpot(loc) ? " • 👗 Clothes Source" : "") +
             " • " + (loc.isIndoor ? "Indoors" : "Outdoors") + " • " + formatOperatingHours(loc) +
             " • Dress Hint: " + outfitHint,
             { fontSize: "0.7em", color: "#94a3b8", margin: "2px 0 4px" }
@@ -11498,9 +12054,12 @@ function buildHereScreen(state) {
         ], { alignItems: "center", gap: "5px", width: "100%", margin: "0 0 4px" })
     ];
     if (hasUni || ovEntries.length > 0) {
-        const ruleText = loc.isClothesSource
-            ? "👗 Clothes Source: Characters travel straight here and change on arrival."
-            : "🏠 Not a Clothes Source: Characters change at home before traveling here.";
+        const changeRoomSz = findChangingSubZone(loc);
+        const ruleText = changeRoomSz
+            ? ("👗 Changing room: Characters travel straight here and change in " + changeRoomSz.name + ".")
+            : (loc.isClothesSource
+                ? "👗 Clothes Source: Characters travel straight here and change on arrival."
+                : "🏠 Not a Clothes Source: Characters change at home before traveling here.");
         uniCardItems.push(uiText(ruleText, { fontSize: "0.68em", color: "#bae6fd", margin: "0 0 4px", lineHeight: "1.3" }));
         for (let u = 0; u < configuredSlots.length; u++) {
             const sl = configuredSlots[u];
@@ -11682,7 +12241,22 @@ function buildOptsScreen(state) {
     // fourteen switches.
     return uiCol([
         optsCard("📅 Schedules & Movement", "#38bdf8", [
-            chk("Move characters by their schedules as the clock runs (checks every 30m and at each slot start)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
+            chk("Move characters by their schedules as the clock runs (checks every " + clampNum(s.scheduleCheckMinutes, 5, 240, 30) + "m and at each slot start)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
+            uiRow([
+                uiText("Schedule Check Interval (5-240 min)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
+                {
+                    kind: "numberInput",
+                    fieldKey: "opt_schedule_check",
+                    initialValue: clampNum(s.scheduleCheckMinutes, 5, 240, 30),
+                    style: { width: "72px", margin: "0" }
+                },
+                uiButton("Save", "opts:save_schedule_check", {
+                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
+                })
+            ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0 0" }),
+            uiText("With many characters, use a higher number. Each check walks through every schedule, so fewer checks keep the phone faster.", {
+                fontSize: "0.66em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
+            }),
             chk("Enable schedule probability rolls & realistic detours / sick days", "enableScheduleDetours", s.enableScheduleDetours),
             uiRow([
                 uiText("Weekday Sick-Day Chance (0-25%)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
@@ -11823,6 +12397,19 @@ function buildOptsScreen(state) {
 // Modals (Add/Edit Location, Generate Location, Invite, Scene Photo, Move, Slot, District)
 // ============================================================================
 
+// 1.0.31: draft key prefix for the tag field of each sub-zone row.
+const SUBZONE_TAG_DRAFT = "loc_sz_tags_";
+
+// 1.0.31: copy the typed sub-zone tags back into the modal's sub-zone list.
+// Call it before the list changes or the place saves.
+function syncSubZoneTagDrafts(drafts) {
+    if (!drafts) return;
+    for (let i = 0; i < _modalLocationSubZones.length; i++) {
+        const v = drafts[SUBZONE_TAG_DRAFT + i];
+        if (typeof v === "string") _modalLocationSubZones[i].v5Tags = v.trim();
+    }
+}
+
 async function openAddEditLocationModal(locationId, preserveDrafts) {
     const state = await loadState();
     const editing = locationId ? state.locations[locationId] : null;
@@ -11835,6 +12422,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         _modalLocationHiddenOnMap = editing ? editing.hiddenOnMap === true : false;
         _modalLocationVenueRole = editing ? inferVenueRole(editing) : "general";
         _modalLocationIsClothesSource = editing ? editing.isClothesSource === true : false;
+        _modalLocationSize = editing ? normalizeLocationSize(editing.size) : "medium";
         _modalLocationSubZones = editing ? editing.subZones.map(function (s) { return Object.assign({}, s); }) : [];
         _modalDistrictPage = 0;
     }
@@ -11865,6 +12453,15 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
     const subZoneRows = _modalLocationSubZones.map(function (sz, idx) {
         return uiRow([
             uiText((sz.isIndoor ? "▪ " : "☀ ") + sz.name, { fontSize: "0.74em", color: "#e2e8f0", flex: "1", margin: "0" }),
+            // 1.0.31: entry role (none, public, staff) and changing room.
+            uiButton(sz.entry === "public" ? "🚪 Entry" : (sz.entry === "staff" ? "🚪 Staff" : "🚪 —"), "modal:loc_cycle_sub_entry", {
+                payload: { index: idx },
+                style: { height: "20px", padding: "0 5px", margin: "0", fontSize: "0.66em", background: sz.entry ? "rgba(56,189,248,0.2)" : "rgba(255,255,255,0.06)", border: sz.entry ? "1px solid rgba(56,189,248,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.entry ? "#bae6fd" : "#94a3b8" }
+            }),
+            uiButton(sz.isClothesSource ? "👗 Change" : "👗 —", "modal:loc_toggle_sub_changing", {
+                payload: { index: idx },
+                style: { height: "20px", padding: "0 5px", margin: "0", fontSize: "0.66em", background: sz.isClothesSource ? "rgba(16,185,129,0.22)" : "rgba(255,255,255,0.06)", border: sz.isClothesSource ? "1px solid rgba(16,185,129,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.isClothesSource ? "#d1fae5" : "#94a3b8" }
+            }),
             // 1.0.24: a private room takes only residents, unless you move someone there yourself.
             uiButton(sz.isPrivate ? "🔒 Private" : "Open", "modal:loc_toggle_sub_private", {
                 payload: { index: idx },
@@ -11876,6 +12473,13 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
             })
         ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" });
     });
+    // 1.0.31: each sub-zone shows its V5 tags in a field you can edit. Before,
+    // you could set them only when you added the sub-zone.
+    const subZoneBlocks = [];
+    for (let i = 0; i < subZoneRows.length; i++) {
+        subZoneBlocks.push(subZoneRows[i]);
+        subZoneBlocks.push({ kind: "textInput", fieldKey: SUBZONE_TAG_DRAFT + i, placeholder: "Sub-zone V5 tags", style: { width: "100%", margin: "0 0 4px", fontSize: "0.72em" } });
+    }
 
     const initialDrafts = preserveDrafts ? undefined : {
         loc_name: editing ? editing.name : "",
@@ -11895,6 +12499,12 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         loc_new_sz_name: "",
         loc_new_sz_tags: ""
     };
+    // 1.0.31: the tag fields go by row number, so refill them on every draw.
+    // A row removal shifts the numbers, and the host merges these values in.
+    const subZoneTagDrafts = {};
+    for (let i = 0; i < _modalLocationSubZones.length; i++) {
+        subZoneTagDrafts[SUBZONE_TAG_DRAFT + i] = String(_modalLocationSubZones[i].v5Tags || "");
+    }
 
     const content = [
         uiText("Location Name", { fontSize: "0.74em", color: "#94a3b8", margin: "0 0 2px" }),
@@ -12004,8 +12614,17 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         { kind: "multilineTextInput", fieldKey: "loc_desc", placeholder: "Atmosphere and details...", style: { width: "100%", minHeight: "54px", margin: "0 0 6px" } },
         uiText("Prose Summary (story context phrase)", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
         { kind: "textInput", fieldKey: "loc_prose", placeholder: "e.g. the corner coffee shop in Town Center", style: { width: "100%", margin: "0 0 6px" } },
+        // 1.0.31: the size sets the walk time for each sub-zone move.
+        uiText("Size (walk time for each sub-zone move)", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
+        uiRow(Object.keys(LOCATION_SIZES).map(function (k) {
+            const on = normalizeLocationSize(_modalLocationSize) === k;
+            return uiButton(k.charAt(0).toUpperCase() + k.slice(1) + " (" + LOCATION_SIZES[k] + "m)", "modal:loc_pick_size", {
+                payload: { size: k },
+                style: { flex: "1", padding: "4px 2px", margin: "0", fontSize: "0.66em", fontWeight: on ? "700" : "500", background: on ? "rgba(56,189,248,0.22)" : "rgba(255,255,255,0.06)", border: on ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.16)", color: on ? "#e0f2fe" : "#cbd5e1" }
+            });
+        }), { gap: "4px", width: "100%", margin: "0 0 6px" }),
         uiText("Sub-Zones (" + _modalLocationSubZones.length + ")", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
-        ...(subZoneRows.length > 0 ? subZoneRows : [uiText("None yet.", { fontSize: "0.7em", color: "#64748b", margin: "0 0 4px" })]),
+        ...(subZoneBlocks.length > 0 ? subZoneBlocks : [uiText("None yet.", { fontSize: "0.7em", color: "#64748b", margin: "0 0 4px" })]),
         uiRow([
             { kind: "textInput", fieldKey: "loc_new_sz_name", placeholder: "New sub-zone name", style: { flex: "1", margin: "0" } },
             uiButton("+ Add", "modal:loc_add_subzone", {
@@ -12049,7 +12668,7 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         title: editing ? ("Edit: " + editing.name) : "Add New Place",
         size: "small",
         replaceExisting: true,
-        initialDrafts: initialDrafts,
+        initialDrafts: Object.assign({}, initialDrafts || {}, subZoneTagDrafts),
         content: content
     }, false);
 }
@@ -12963,7 +13582,7 @@ async function openPullLoreLocationModal(refreshFromHost, preserveDrafts) {
     if (refreshFromHost || _loreEntriesCache.length === 0) {
         try {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
-            _loreEntriesCache = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
+            _loreEntriesCache = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : []; rememberMaprRulesFromEntries(_loreEntriesCache);
         } catch (e) {
             logError("getLorebookEntries failed", e);
             _loreEntriesCache = [];
@@ -14002,7 +14621,10 @@ async function renderApp() {
             overflowX: "hidden",
             width: "100%",
             margin: "0",
-            padding: "0"
+            padding: "0",
+            // 1.0.30: a column centers its content by default, which left a large empty band above
+            // short screens (Radar with one contact).
+            justifyContent: "flex-start"
         };
 
     const rootNode = uiCol([
@@ -14055,6 +14677,9 @@ async function handleUiEvent(data) {
     const payload = (data && data.payload && typeof data.payload === "object") ? data.payload : {};
     const drafts = (data && data.drafts && typeof data.drafts === "object") ? data.drafts : {};
     const value = data ? data.value : undefined;
+    // 1.0.31: every Edit Location button can redraw the window, and a redraw
+    // refills the sub-zone tag fields. Keep what the player typed first.
+    if (actionId.indexOf("modal:loc_") === 0 && _modalLocationSubZones.length > 0) syncSubZoneTagDrafts(drafts);
     if (!actionId || actionId === "noop") return;
 
     const state = await loadState();
@@ -14514,6 +15139,14 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "opts:save_schedule_check") {
+        state.settings.scheduleCheckMinutes = Math.round(clampNum(drafts.opt_schedule_check, 5, 240, 30));
+        await saveState(state);
+        toast("Schedule check interval saved (" + state.settings.scheduleCheckMinutes + "m).", "success");
+        await renderApp();
+        return;
+    }
+
     if (actionId === "opts:save_sick_chance") {
         state.settings.sickDayChancePercent = Math.round(clampNum(drafts.opt_sick_chance, 0, 25, 3));
         await saveState(state);
@@ -14689,6 +15322,31 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "modal:loc_cycle_sub_entry") {
+        const idx = Number(payload.index);
+        if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
+            const cur = _modalLocationSubZones[idx].entry || "";
+            _modalLocationSubZones[idx].entry = cur === "" ? "public" : (cur === "public" ? "staff" : "");
+            await openAddEditLocationModal(_modalEditingLocationId, true);
+        }
+        return;
+    }
+
+    if (actionId === "modal:loc_toggle_sub_changing") {
+        const idx = Number(payload.index);
+        if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
+            _modalLocationSubZones[idx].isClothesSource = !_modalLocationSubZones[idx].isClothesSource;
+            await openAddEditLocationModal(_modalEditingLocationId, true);
+        }
+        return;
+    }
+
+    if (actionId === "modal:loc_pick_size") {
+        _modalLocationSize = normalizeLocationSize(payload.size);
+        await openAddEditLocationModal(_modalEditingLocationId, true);
+        return;
+    }
+
     if (actionId === "modal:loc_toggle_sub_private") {
         const idx = Number(payload.index);
         if (isFinite(idx) && idx >= 0 && idx < _modalLocationSubZones.length) {
@@ -14728,7 +15386,7 @@ async function handleUiEvent(data) {
         try {
             const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
             entries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
-            _loreEntriesCache = entries;
+            _loreEntriesCache = entries; rememberMaprRulesFromEntries(_loreEntriesCache);
         } catch (e) {
             logError("modal:loc_check_map_data getLorebookEntries failed", e);
         }
@@ -14908,7 +15566,7 @@ async function handleUiEvent(data) {
                 const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
                 if (rawRes && Array.isArray(rawRes.entries)) {
                     entries = rawRes.entries;
-                    _loreEntriesCache = entries;
+                    _loreEntriesCache = entries; rememberMaprRulesFromEntries(_loreEntriesCache);
                 }
             } catch (e) {}
 
@@ -15000,6 +15658,7 @@ async function handleUiEvent(data) {
             postcardImageId: existing ? existing.postcardImageId : null,
             postcardPrompt: existing ? existing.postcardPrompt : null,
             isClothesSource: _modalLocationIsClothesSource === true,
+            size: normalizeLocationSize(_modalLocationSize),
             uniformSlots: existing ? normalizeUniformSlotsForLocation(existing) : normalizeUniformSlotsForLocation(null),
             uniformOverrides: existing ? normalizeUniformOverridesMap(existing.uniformOverrides) : {},
             hiddenOnMap: saveOffMap ? true : (_modalLocationHiddenOnMap === true),

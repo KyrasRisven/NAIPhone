@@ -1,0 +1,281 @@
+// ── Story: stamp scope & passage tools ──────────────────────────────────────
+// Length of a stamp, in the terms Myrmex asked for: a rough character target
+// rather than a paragraph count, because "two or three paragraphs" means very
+// different things to different models.
+const STAMP_LENGTHS: { label: string; rule: string; tokens: number }[] = [
+    { label: "Brief",  rule: "Around 300 characters. One tight paragraph.",     tokens: 260 },
+    { label: "Medium", rule: "Around 800 characters. Two paragraphs.",          tokens: 480 },
+    { label: "Full",   rule: "Around 2000 characters. Three or four paragraphs.", tokens: 900 }
+];
+
+// 8.36.0: which messages "Write as prose" covers. It used to be the last 24 at
+// most, even for a chat that had never been stamped. A size budget still applies
+// so a very long thread cannot crowd the story out of context.
+const STAMP_RANGES: { label: string; take: number }[] = [
+    { label: "Since last stamp", take: 0 },
+    { label: "Last 24 messages", take: 24 },
+    { label: "Last 60 messages", take: 60 },
+    { label: "Whole chat",       take: -1 }
+];
+const STAMP_MAX_CHARS = 16000;
+
+async function stampSettings(): Promise<{ tone: number; length: number; range: number }> {
+    const c = await getAppCache();
+    return {
+        tone:   typeof c.stamp_tone === "number" ? c.stamp_tone : 0,
+        length: typeof c.stamp_length === "number" ? c.stamp_length : 1,
+        range:  typeof c.stamp_range === "number" ? c.stamp_range : 0
+    };
+}
+
+// What the stamp needs to know about the thread, resolved once so the modal,
+// the generator and the writer all agree on which messages are in scope.
+type StampScope = {
+    threadId: string;
+    lastId: string;
+    count: number;
+    rangeNote: string;
+    transcript: string;
+    protagName: string;
+    otherName: string;
+};
+
+async function buildStampScope(contactId: string): Promise<StampScope | null> {
+    const state = await getChatState();
+    const contact = state.contacts.find(c => c.lorebookId === contactId);
+    if (!contact) return null;
+
+    const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
+    const history = state.threads[threadId] || [];
+    if (history.length === 0) { api.v1.ui.toast("Nothing in this thread yet.", { type: "error" }); return null; }
+
+    const marks = await getStampWatermarks();
+    const _rng = STAMP_RANGES[(await stampSettings()).range % STAMP_RANGES.length];
+    let fresh: ChatMessage[];
+    if (_rng.take === 0) fresh = messagesSinceStamp(history, marks[threadId], history.length);
+    else if (_rng.take > 0) fresh = history.slice(-_rng.take);
+    else fresh = history.slice();
+    if (fresh.length === 0) { api.v1.ui.toast("Nothing new since the last stamp. Change Range to write earlier messages.", { type: "info" }); return null; }
+    // Size budget, newest kept.
+    let _chars = 0, _cut = fresh.length;
+    for (let i = fresh.length - 1; i >= 0; i--) {
+        _chars += String(fresh[i].text || "").length + 24;
+        if (_chars > STAMP_MAX_CHARS) break;
+        _cut = i;
+    }
+    const _trimmed = _cut > 0;
+    if (_trimmed) fresh = fresh.slice(_cut);
+    const _since = _rng.take === 0 ? (marks[threadId] ? "since the last stamp" : "(never stamped: the whole chat)") : _rng.label.toLowerCase();
+    const rangeNote = `${fresh.length} message${fresh.length === 1 ? "" : "s"} ${_since}` + (_trimmed ? `, trimmed to the most recent that fit` : "");
+
+    return {
+        threadId,
+        lastId: fresh[fresh.length - 1].id,
+        count: fresh.length,
+        rangeNote,
+        transcript: await buildThreadTranscript(state, fresh),
+        protagName: await resolveDisplayName(state.currentPersonaId),
+        otherName: contact.isGroup ? contact.displayName : await resolveDisplayName(contactId)
+    };
+}
+
+async function _runStoryPassageGeneration(instructionLines: string[], maxTokens: number): Promise<string> {
+    const genP = await getEffectiveGenParams();
+    const res = await routedGenerateWithStory(
+        [{ role: "user", content: instructionLines.filter(Boolean).join("\n") }],
+        { ...genP, max_tokens: maxTokens },
+        { suppressScriptHooks: 'self' },
+        undefined,
+        'background'
+    );
+    await appendOutputTokenUsage((res?.choices?.[0]?.text || ""), genP.model, "Chat");
+    let prose = stripThinkBlocks((res && res.choices && res.choices[0] && res.choices[0].text) || "");
+    prose = prose.replace(/^\s*\[[^\]]*\]\s*$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+    if (/<\s*\/?\s*think/i.test(prose)) prose = "";
+    return prose;
+}
+
+
+async function openStoryPassagePreviewModal(opts: {
+    title: string;
+    contactId: string;
+    scope: StampScope;
+    prose: string;
+    permReason: string;
+    sysMsg: string;
+    doneToast: string;
+    regenerate: (scope: StampScope) => Promise<string>;
+}): Promise<void> {
+    let handle: any = null;
+    handle = await navModalOpen({
+        title: opts.title,
+        size: "small",
+        content: [
+            api.v1.ui.part.column({
+                style: { maxHeight: "52vh", overflowY: "auto", width: "100%", margin: "0 0 10px" },
+                content: [api.v1.ui.part.text({ text: opts.prose, style: { fontSize: "0.86em", lineHeight: "1.55", whiteSpace: "pre-wrap", margin: "0" } })]
+            }),
+            api.v1.ui.part.row({
+                style: { gap: "6px", width: "100%" },
+                content: [
+                    api.v1.ui.part.button({ text: "Discard", style: { flex: "1", padding: "8px", fontSize: "0.82em" }, callback: async () => { handle?.close(); } }),
+                    api.v1.ui.part.button({
+                        text: "\u21bb Again", style: { flex: "1", padding: "8px", fontSize: "0.82em" },
+                        callback: async () => {
+                            handle?.close();
+                            api.v1.ui.toast("Writing another\u2026", { type: "info" });
+                            const next = await opts.regenerate(opts.scope);
+                            if (!next) { api.v1.ui.toast("Nothing usable came back.", { type: "error" }); return; }
+                            await openStoryPassagePreviewModal({ ...opts, prose: next });
+                        }
+                    }),
+                    api.v1.ui.part.button({
+                        text: "Write it in",
+                        style: { flex: "1", padding: "8px", fontSize: "0.82em", fontWeight: "bold" },
+                        callback: async () => {
+                            const ok = await api.v1.permissions.request("documentEdit", opts.permReason);
+                            if (!ok) { api.v1.ui.toast("Permission denied.", { type: "error" }); return; }
+                            handle?.close();
+                            await api.v1.document.append("\n\n" + opts.prose);
+                            await setStampWatermark(opts.scope.threadId, opts.scope.lastId);
+                            await insertSystemMessage(opts.contactId, opts.sysMsg);
+                            api.v1.ui.toast(opts.doneToast, { type: "success" });
+                        }
+                    })
+                ]
+            })
+        ]
+    });
+}
+
+async function openStoryPassageConfigModal(opts: {
+    contactId: string;
+    title: string;
+    subtitle: (scope: StampScope) => string;
+    showRange: boolean;
+    submitLabel: string;
+    workingToast: string;
+    errLogTag: string;
+    errToast: string;
+    generate: (scope: StampScope) => Promise<string>;
+    openPreview: (contactId: string, scope: StampScope, prose: string) => Promise<void>;
+    reopenSelf: (contactId: string) => Promise<void>;
+}): Promise<void> {
+    const scope = await buildStampScope(opts.contactId);
+    if (!scope) return;
+    let handle: any = null;
+    const row = (label: string, value: string, cb: () => Promise<void>) => api.v1.ui.part.button({
+        text: `${label}  \u00b7  ${value}`,
+        style: { width: "100%", padding: "8px 10px", margin: "0 0 5px", textAlign: "left", fontSize: "0.84em" },
+        callback: cb
+    });
+    const open = async (): Promise<void> => {
+        const st = await stampSettings();
+        const tone = EPILOGUE_TONES[st.tone % EPILOGUE_TONES.length];
+        const len = STAMP_LENGTHS[st.length % STAMP_LENGTHS.length];
+        handle = await navModalOpen({
+            title: opts.title, size: "small",
+            content: [
+                api.v1.ui.part.text({ text: opts.subtitle(scope), style: { fontSize: "0.78em", opacity: "0.7", margin: "0 0 10px", lineHeight: "1.45" } }),
+                ...(opts.showRange ? [row("\u21E4 Range", STAMP_RANGES[st.range % STAMP_RANGES.length].label, async () => {
+                    const c = await getAppCache();
+                    c.stamp_range = (st.range + 1) % STAMP_RANGES.length;
+                    await saveAppCache(c);
+                    handle?.close();
+                    await opts.reopenSelf(opts.contactId);
+                })] : []),
+                row("\u25D1 Mood", tone, async () => {
+                    const c = await getAppCache();
+                    c.stamp_tone = (st.tone + 1) % EPILOGUE_TONES.length;
+                    await saveAppCache(c);
+                    handle?.close(); await open();
+                }),
+                row("\u2261 Length", len.label, async () => {
+                    const c = await getAppCache();
+                    c.stamp_length = (st.length + 1) % STAMP_LENGTHS.length;
+                    await saveAppCache(c);
+                    handle?.close(); await open();
+                }),
+                api.v1.ui.part.row({
+                    style: { gap: "8px", width: "100%", margin: "10px 0 0" },
+                    content: [
+                        api.v1.ui.part.button({ text: "Cancel", style: { flex: "1", padding: "9px" }, callback: async () => { handle?.close(); } }),
+                        api.v1.ui.part.button({
+                            text: opts.submitLabel, style: { flex: "2", padding: "9px", fontWeight: "bold" },
+                            callback: async () => {
+                                handle?.close();
+                                api.v1.ui.toast(opts.workingToast, { type: "info" });
+                                let prose = "";
+                                try { prose = await opts.generate(scope); }
+                                catch (e) {
+                                    api.v1.error(opts.errLogTag, e);
+                                    api.v1.ui.toast(opts.errToast, { type: "error" });
+                                    return;
+                                }
+                                if (!prose) { api.v1.ui.toast("Nothing usable came back. Try again.", { type: "error" }); return; }
+                                await opts.openPreview(opts.contactId, scope, prose);
+                            }
+                        })
+                    ]
+                })
+            ]
+        });
+    };
+    await open();
+}
+
+async function generateStampProse(scope: StampScope): Promise<string> {
+    const st = await stampSettings();
+    const tone = EPILOGUE_TONES[st.tone % EPILOGUE_TONES.length];
+    const len = STAMP_LENGTHS[st.length % STAMP_LENGTHS.length];
+    return _runStoryPassageGeneration([
+        "[ STAMP TO STORY ]",
+        `Below is a recent exchange of text messages between ${scope.protagName} and ${scope.otherName}.`,
+        "",
+        "Write a prose passage for the STORY describing what passed between them, so the narrative can carry on with this having happened.",
+        "",
+        "Rules:",
+        "- Match the story's existing voice, tense and point of view exactly. Read the story above to find them.",
+        "- NARRATE. Do not reproduce the exchange as a transcript, a script, or a list of messages, and do not use speaker labels.",
+        "- Quote a line directly only where the exact wording matters; otherwise report what was said.",
+        "- Cover what was decided, felt, agreed or refused \u2014 the things the rest of the story needs to know.",
+        "- Invent nothing that the messages do not support.",
+        tone === "as the story has been" ? "" : `- The mood is ${tone}. Commit to it.`,
+        `- ${len.rule}`,
+        "- No heading, no preamble, no commentary, no reasoning, no <think>. Output only the prose.",
+        "",
+        `Narrate ONLY the exchange below, between ${scope.protagName} and ${scope.otherName}. Ignore any other conversation that appears in the context.`,
+        "",
+        "The exchange:",
+        scope.transcript
+    ], len.tokens);
+}
+
+async function openStampPreview(contactId: string, scope: StampScope, prose: string): Promise<void> {
+    await openStoryPassagePreviewModal({
+        title: "Write as prose \u2014 preview",
+        contactId, scope, prose,
+        permReason: "Required to write the stamp into the story.",
+        sysMsg: "[ \u270e Stamped to story ]",
+        doneToast: "Stamped into the story.",
+        regenerate: generateStampProse
+    });
+}
+
+async function stampChatToStory(contactId: string): Promise<void> {
+    await openStoryPassageConfigModal({
+        contactId,
+        title: "Write as prose",
+        subtitle: (scope) => `${scope.rangeNote}, between ${scope.protagName} and ${scope.otherName}.`,
+        showRange: true,
+        submitLabel: "Write it",
+        workingToast: "Writing the stamp\u2026",
+        errLogTag: "[Stamp] generation failed",
+        errToast: "Could not write the stamp.",
+        generate: generateStampProse,
+        openPreview: openStampPreview,
+        reopenSelf: stampChatToStory
+    });
+}
+
+

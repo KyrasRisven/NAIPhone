@@ -2,6 +2,28 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.6
+- Change: Chats know when you are together. When Mapr puts you and a character in the same place, their replies no longer claim they are somewhere else.
+- Change: A Mapr invite and the character's answer now show in your chat with them, so later replies know about the meet-up (Mapr 1.0.30).
+- Change: The roleplay scene card follows Mapr. When Mapr moves a character (or you), the card shows the new place and whether you are together. A scene card you set by hand stays as it is.
+- Fixed: With the scene card set to "in person", replies still read like text messages. Characters now speak out loud in an in-person scene.
+- Change: With Mapr running, roleplay is on by default for every chat. The scene card switches between in person and texting from where you and the character are. A contact that you set to roleplay off stays off.
+- New: Location Chat. With Mapr running, a 📍 Location Chat button sits under Add Contact. The button shows your place and who is there, and it opens one permanent group chat with everyone at your place. A character who arrives joins the chat, and a character who leaves drops out. Its trash button can wipe the chat or hide the button. Settings › Apps › Location providers shows it again.
+- Change: Mapr uses the age from the character sheet or Bloomr profile instead of guessing one (Mapr 1.0.30).
+- Change: Lustron posts know what the creator is wearing, from Dressr or their daily outfit.
+- Change: Dressr's "Base from Lore" makes up a fitting outfit when the lore does not describe clothes, instead of failing (Dressr 1.1.6).
+- Fixed: A Scrollr post could show the app's own instructions instead of a post. Such replies are now thrown away and tried again.
+- Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
+- Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).
+- Fixed: Dressr's closet buttons were squeezed into a narrow column, warnings showed in green, the player showed as a character, and covered slots under a dress offered ✨ Gen (Dressr 1.1.6).
+- Change: With adult content on, Dressr's generated outfits always include underwear, even under opaque clothes. A look can still go without when that fits it, such as a sleep camisole without a bra or a daring outfit with nothing underneath (Dressr 1.1.7).
+- New: Mapr schedule tags for a character. Put a comment line in their lorebook entry, such as `## mapr:likes=corner_cafe mapr:homebody`, and Mapr changes where they spend free time. Tags set favorite, avoided and forbidden places, how strictly they keep their routine, sick-day and day-off chances, home or out habits, staying near home, following or avoiding a person, and going out in any weather. A tag can apply to weekdays, weekends or one time of day only. The full list is in `apps/mapr/Mapr-Lorebook-Data-Format.md` (Mapr 1.0.31).
+- New: Mapr's Edit Location window shows the V5 tags of each sub-zone, and you can change them there. Before, you could set them only when you added a sub-zone (Mapr 1.0.31).
+- New: Mapr entries and changing rooms. In Edit Location, mark a sub-zone as a public entry, a staff entry (such as a back door) or a changing room, and pick the place's size. A character who arrives first stands in an entry. Staff use the staff entry. If the place has a uniform for them, they walk to the changing room and change, then walk to where they are going. They change back there before they leave. Each move between sub-zones takes 1 to 8 minutes, from the size (Mapr 1.0.31).
+- New: Mapr's Options set how often Mapr checks schedules (every 30 game minutes by default, 5 to 240). With many characters, a higher number keeps the phone faster. A new schedule slot still moves characters at once (Mapr 1.0.31).
+- Fix: a Mapr scene photo drew clothes on a character who wore nothing in Dressr (such as the empty 'Sleeps Nude' outfit). The photo now shows them nude, at adult venues with adult content on (Dressr 1.1.7, Mapr 1.0.31).
+- New: Dressr hard clothing rules for a character. Put a comment line in their lorebook entry, such as `## dressr:no_bra dressr:never_skirts`, and Dressr keeps to it in every outfit it makes. The rules cover underwear, garments (skirts, pants, dresses, crop tops, hoodies, bikinis and more), shoes, materials (leather, fur, wool), colors and patterns, modesty (long sleeves, a hijab or headscarf), and a style. A rule can apply to one outfit category only, such as Pool or Office. Sleep rules set what a character wears to bed: nothing, underwear only, or underwear bottoms only. The story AI never reads these lines. The full list is in `apps/dressr/dressr_lorebook_data_format.md` (Dressr 1.1.7).
+
 ## 9.1.5
 - New: Dressr! A closet manager for your characters: what each one owns and is wearing, saved outfits for different occasions, and try-on photos. Add it to the story as a second script (`apps/dressr/`).
 - New: Mapr! A location and travel app. Characters can have schedules (work, school, free time) and travel between places on the phone's clock, and each place can suggest what to wear there. Dressr can switch someone into a matching saved outfit when they arrive, and work and school uniforms become saved outfits in Dressr that characters change into when they arrive and out of when they leave. A uniform can list its pieces slot by slot (shirt, pants, shoes...) and can keep the clothes it does not replace, such as underwear (`apps/mapr/`).

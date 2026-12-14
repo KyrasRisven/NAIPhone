@@ -1,0 +1,71 @@
+// ── Bloomr: storage ─────────────────────────────────────────────────────────
+
+const STORAGE_KEY_BLOOMR = "bloomr_data";
+const STORAGE_KEY_BLOOMR_LEGACY = "chat_sim_bloomr_data_v1";
+
+async function getBloomrData(): Promise<Record<string, any>> {
+    let raw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
+    if (raw == null) {
+        const legacyRaw = await guardedHistoryStorageGet(STORAGE_KEY_BLOOMR_LEGACY);
+        if (legacyRaw != null) {
+            await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, legacyRaw);
+            raw = legacyRaw;
+        }
+    }
+    const stored = _tryParseObjectLikeStorageValue(raw);
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+
+    // New format: { profiles: [ { id, ...profile } ] }
+    const profilesRaw = (stored as any).profiles;
+    if (Array.isArray(profilesRaw)) {
+        const mapped: Record<string, any> = {};
+        for (const item of profilesRaw) {
+            if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+            const id = String((item as any).id || "").trim();
+            if (!id) continue;
+            const profile = { ...(item as any) };
+            delete (profile as any).id;
+            mapped[id] = profile;
+        }
+        return mapped;
+    }
+
+    // Compatibility: tolerate { profiles: { id: profile } }
+    if (profilesRaw && typeof profilesRaw === "object" && !Array.isArray(profilesRaw)) {
+        return profilesRaw as Record<string, any>;
+    }
+
+    // Legacy format: { id: profile, ... }
+    return stored as Record<string, any>;
+}
+
+async function saveBloomrData(data: Record<string, any>): Promise<void> {
+    const safeData = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+    const profiles = Object.entries(safeData).map(([id, profile]) => ({
+        id,
+        ...(profile && typeof profile === "object" && !Array.isArray(profile) ? profile : {})
+    }));
+    await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, { profiles });
+}
+
+// 8.39.0: edit a Bloomr profile by hand (Edit mode). Saved field by field
+// onto fresh data, so nothing generated meanwhile is lost.
+// 8.51.0: your own Bloomr profile, one per character you play. Kept apart from
+// the browsable profiles. Random texts can be prompted by it.
+type BloomrMyProfile = { name: string; age: number; sex: string; location: string; interests: string[]; bio: string; lookingFor: string };
+
+const STORAGE_KEY_BLOOMR_MINE = "bloomr_my_profiles";
+
+async function getBloomrMyProfiles(): Promise<Record<string, BloomrMyProfile>> {
+    try {
+        const raw = _tryParseObjectLikeStorageValue(await guardedStoryStorageGet(STORAGE_KEY_BLOOMR_MINE));
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as any : {};
+    } catch { return {}; }
+}
+
+async function getBloomrMyProfile(personaId: string): Promise<BloomrMyProfile | null> {
+    const all = await getBloomrMyProfiles();
+    const p = all[personaId];
+    return p && typeof p === "object" && (String(p.bio || "").trim() || String(p.name || "").trim()) ? p : null;
+}
+

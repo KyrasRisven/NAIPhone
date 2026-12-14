@@ -1,0 +1,575 @@
+// ── Images: request create & update ─────────────────────────────────────────
+async function upsertImgRequest(
+    msgId: string,
+    rawPrompt: string,     // raw text from the message (new or legacy format)
+    aspect: 'V'|'S'|'H',
+    forceNewSeed: boolean,
+    updateAspectOnly: boolean = false,
+    senderContact?: ChatContact | null,  // full sender contact record (for fullName, appendLoreTraits, imageNegativeTags)
+    options?: { cfgRescale?: number; sourceApp?: ImageRequestCategory; fallbackCharName?: string; preciseReferenceContactIds?: string[] }
+): Promise<Record<string, any>> {
+    const prefs = await getPrefs();
+    const asText = (v: any): string => typeof v === "string" ? v : "";
+    const globalNegative = asText(prefs.imageNegativeTags);
+    const qualityPfx     = asText(prefs.imageQualityTags).trim();
+    // A contact's own style supersedes the global one entirely, rather than
+    // being appended to it — two style prompts fight, they do not blend.
+    const _ctcStyle      = asText(senderContact?.styleOverride).trim();
+    // Resolved after the prompt is parsed — see _stylePfx below, which is what
+    // the generation actually uses.
+    const stylePfx       = _ctcStyle || asText(prefs.imageStyleTags).trim();
+    const dims           = aspectToDimensions(aspect);
+    const requests       = await getImageRequests() || {};
+    const existing       = requests[msgId] || {};
+    const reqCategory    = options?.sourceApp || _imageRequestCategoryIndex[msgId] || "messenger";
+
+    if (reqCategory === "messenger") {
+        lastUsedAspect = aspect;
+    }
+
+    if (updateAspectOnly) {
+        const nextReq = {
+            ...existing,
+            width: dims.width,
+            height: dims.height,
+            // Keep currently visible thumbnail size stable after aspect-toggle click.
+            // New size should apply only when user starts generation/retry.
+            previewAspectLocked: existing.previewAspectLocked
+        };
+        delete nextReq.aspect;
+        requests[msgId] = nextReq;
+        _imageRequestCategoryIndex[msgId] = options?.sourceApp || _imageRequestCategoryIndex[msgId] || "messenger";
+        _imageRequestCategoryIndexReady = true;
+        await saveImageRequests( requests);
+        return requests[msgId];
+    }
+
+    const _importMetaStrip = extractAndStripImportMetaLines(rawPrompt);
+    // Precedence, narrowest first: a style declared in THIS prompt, then the
+    // contact's own override, then the global setting. A declared style is a
+    // per-generation instruction and outranks both.
+    const _declaredStyle   = asText(_importMetaStrip.importStyle).trim();
+    const _declaredQuality = asText(_importMetaStrip.importQuality).trim();
+    const _declaredNeg     = asText(_importMetaStrip.importNegative).trim();
+    const _stylePfx        = _declaredStyle   || stylePfx;
+    const _qualityPfx      = _declaredQuality || qualityPfx;
+    let _globalNegative  = _declaredNeg     || globalNegative;
+    const rawPromptBody = _importMetaStrip.text || rawPrompt;
+    const inlineImportSeed = _importMetaStrip.seed;
+
+    const senderFullName = asText(senderContact?.fullName).trim();
+    const appendTraits   = senderContact ? senderContact.appendLoreTraits !== false : true;
+    const senderNegative = asText(senderContact?.imageNegativeTags).trim();
+
+    // Load all contacts once for per-character fullName/negative lookup
+    const _allContactsRaw = (await getChatState()).contacts;
+    const _allContacts = Array.isArray(_allContactsRaw) ? _allContactsRaw : [];
+    const _loreEntriesRaw = await getLorebookEntriesBrief();
+    const _loreEntries = Array.isArray(_loreEntriesRaw) ? _loreEntriesRaw : [];
+    const _loreKeysById = buildLoreKeysByIdFromEntries(_loreEntries);
+
+    // ── Parse new format ⦗⦘ / ⟬⟭ ────────────────────────────────────────────
+    // ⦗ = U+2997  ⦘ = U+2998  ⟬ = U+27EC  ⟭ = U+27ED  ⟨ = U+27E8  ⟩ = U+27E9  ⦇ = U+2987  ⦈ = U+2988
+    const isNewFormat = rawPromptBody.includes('\u2997');
+    let promptForParse = isNewFormat
+        ? normalizeRawImagePrompt(rawPromptBody, options?.fallbackCharName, {
+            contacts: _allContacts,
+            loreEntries: _loreEntries
+        })
+        : rawPromptBody.trim();
+    // 8.51.0: the Camera Cast in every photo (the Camera already applied it).
+    let _castAll: Record<string, CameraCastEntry> = {};
+    try { if (isNewFormat && (msgId.startsWith("cam_") || await getCastEverywhere())) _castAll = await getCameraCast(); } catch {}
+    if (Object.keys(_castAll).length) promptForParse = applyCameraCast(promptForParse, _castAll);   // applying twice changes nothing
+    // 8.54.0: a character set to "just them" only ever sends photos of themselves.
+    if (isNewFormat && senderContact && senderContact.soloPhotos === true && !msgId.startsWith("cam_")
+        && (!options?.sourceApp || options.sourceApp === "messenger")) {
+        const _soloAvoid = (await getChatState()).contacts.filter(c => !c.isGroup && c.lorebookId !== senderContact.lorebookId).map(c => c.displayName).filter(Boolean);
+        promptForParse = soloImagePrompt(promptForParse, senderContact, _soloAvoid);
+        _globalNegative = [_globalNegative, SOLO_NEGATIVE].filter(x => String(x || "").trim()).join(", ");
+    }
+
+    const _refStore = await getImageReferencesStore();
+    const _refContactIds = collectPreciseReferenceContactIds(
+        promptForParse, _allContacts, _loreKeysById, senderContact || null
+    );
+    if (Array.isArray(options?.preciseReferenceContactIds)) {
+        for (const _prId of options!.preciseReferenceContactIds!) {
+            const _tid = typeof _prId === "string" ? _prId.trim() : "";
+            if (_tid && _tid !== PROTAGONIST_ID && _tid !== SYSTEM_ID && !_refContactIds.includes(_tid)) {
+                _refContactIds.push(_tid);
+            }
+        }
+    }
+    // 8.51.0: a hexed look. Their reference photo can be left out while hexed.
+    const _hexLookCache = new Map<string, string[]>();
+    const _hexLookFor = async (id: string | undefined): Promise<string[]> => {
+        if (!id) return [];
+        if (_hexLookCache.has(id)) return _hexLookCache.get(id) as string[];
+        let t: string[] = [];
+        try { t = hexLookTags(await getHex(id)); } catch {}
+        _hexLookCache.set(id, t);
+        return t;
+    };
+    for (let _ri = _refContactIds.length - 1; _ri >= 0; _ri--) {
+        try {
+            const _hh = await getHex(_refContactIds[_ri]);
+            if (_hh.looksNoRef && hexLookTags(_hh).length) _refContactIds.splice(_ri, 1);
+        } catch {}
+    }
+    const omitGlobalStyle = promptOmitsGlobalStyleTags(_refContactIds, _refStore);
+    const prefix = [_qualityPfx, omitGlobalStyle ? "" : _stylePfx].filter(Boolean).join(", ");
+
+    let baseCaption   = "";
+    let charCaptions: { charPrompt: string; charNegative: string }[] = [];
+    // 8.64.0: per character, their name and an optional action sentence
+    // (written \u2e28like this\u2e29 inside their part of the prompt). The sentence
+    // is held back from everything that edits tags and added at the very end.
+    const _ccNames: string[] = [];
+    const _ccSentences: string[] = [];
+    const _ccIds: string[] = [];
+
+    if (isNewFormat) {
+        const sceneMatch = promptForParse.match(/\u2997([\s\S]*?)\u2998/);
+        const sceneRaw   = sceneMatch ? sceneMatch[1].trim() : "";
+        // Extract NSFW tag first so it appears at the very start of the final prompt,
+        // before quality and style tags. e.g. "NSFW, masterpiece, best quality, ..."
+        const sceneResolved = resolveRatingTags(sceneRaw);
+        
+        // Replace ⟨Name⟩ inside base prompt by finding the contact and using its fullName
+        let sceneWithNameReplaced = sceneResolved;
+        const baseNameMatch = sceneResolved.match(/\u27e8([^\u27e9]*)\u27e9/);
+        if (baseNameMatch) {
+            const baseNamePart = baseNameMatch[1].trim();
+            const baseContact = (() => {
+                if (!baseNamePart) return senderContact || null;
+                return bestContactForImageName(baseNamePart, _allContacts, _loreKeysById);
+            })();
+            const baseFullName = asText(baseContact?.fullName).trim();
+            if (baseFullName) {
+                // Replace entire ⟨Name⟩ block with fullName
+                sceneWithNameReplaced = sceneWithNameReplaced.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, baseFullName + ', ');
+            } else {
+                // Strip brackets, keep name as plain text
+                sceneWithNameReplaced = sceneWithNameReplaced.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,
+                    (_, n) => n.trim() ? n.trim() + ', ' : '');
+            }
+        }
+        
+        const _nsfwMatch    = sceneWithNameReplaced.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
+        const _nsfwPrefix   = _nsfwMatch ? _nsfwMatch[1] : "";
+        const _sceneBody    = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
+        const sceneFixed    = fixUtf8Mojibake(trimPromptTagCommas(_sceneBody));
+        baseCaption = fixUtf8Mojibake(trimPromptTagCommas(_nsfwPrefix + (prefix ? prefix + ", " + sceneFixed : sceneFixed)));
+
+        const charRegex = /\u27ec([\s\S]*?)\u27ed/g;
+        let cm: RegExpExecArray | null;
+        while ((cm = charRegex.exec(promptForParse)) !== null) {
+            const _sentM = cm[1].match(/\u2e28([\s\S]*?)\u2e29/);
+            const block = cm[1].replace(/,?\s*\u2e28[\s\S]*?\u2e29/g, "");
+
+            // Read ⟨Name⟩ to find contact for negative tags
+            const _nameMatch = block.match(/\u27e8([^\u27e9]*)\u27e9/);
+            const _namePart  = _nameMatch ? _nameMatch[1].trim() : "";
+            const _charContact = (() => {
+                if (!_namePart) return senderContact || null;
+                return bestContactForImageName(_namePart, _allContacts, _loreKeysById);
+            })();
+            const charNegative  = asText(_charContact?.imageNegativeTags).trim() || senderNegative;
+            const charFullName  = asText(_charContact?.fullName).trim();
+
+            // Build char prompt: replace ⟨Name⟩ with fullName (if set) or strip brackets keeping name
+            let charPromptRaw = block;
+            if (charFullName) {
+                // Replace entire ⟨Name⟩ block with fullName
+                charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, charFullName + ', ');
+            } else {
+                // Strip brackets, keep name as plain text with trailing comma
+                charPromptRaw = charPromptRaw.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,
+                    (_, n) => n.trim() ? n.trim() + ', ' : '');
+            }
+            // ⦇⦈ handling depends on appendLoreTraits:
+            //   true  → strip brackets, keep content (traits included in prompt)
+            //   false → remove entire block including content (traits excluded)
+            // 8.71.0: each person in the photo by their own setting, not the sender's.
+            const _charAppendTraits = _charContact ? _charContact.appendLoreTraits !== false : appendTraits;
+            if (_charAppendTraits) {
+                charPromptRaw = charPromptRaw.replace(/\u2987([^\u2988]*)\u2988/g, '$1');
+            } else {
+                charPromptRaw = charPromptRaw.replace(/\u2987[^\u2988]*\u2988,?\s*/g, '');
+            }
+            // Clean
+            charPromptRaw = charPromptRaw
+                .replace(/ +,/g, ',')
+                .replace(/,{2,}/g, ',')
+                .replace(/ {2,}/g, ' ')
+                .replace(/^[\s,]+|[\s,]+$/g, '')
+                .trim();
+
+            let charPromptFinal = fixUtf8Mojibake(
+                resolveRatingTags(charPromptRaw)
+            );
+            let _charNeg = charNegative;
+            // 8.51.0: Cast outfit, external outfit providers, and Never tags.
+            const _castE = _castAll[_namePart.toLowerCase()] || (_charContact ? _castAll[String(_charContact.displayName || "").toLowerCase()] : undefined);
+            {
+                const _charIdForOutfit = _charContact ? _charContact.lorebookId : undefined;
+                const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
+                const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
+                const _outfitAppId = msgId.startsWith("cam_") ? "camera" : reqCategory;
+                const _resolvedOutfit = _charIdForOutfit
+                    ? await resolveEffectiveOutfit(_charIdForOutfit, {
+                        appId: _outfitAppId,
+                        allowIntimate: _allowIntimateOutfit,
+                        allowLiveQuery: false
+                    })
+                    : null;
+                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.v5Tags) {
+                    if (_resolvedOutfit.mode === "override") {
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags, true);
+                        charPromptFinal = _o.prompt;
+                        _charNeg = _o.negative;
+                    } else if (_resolvedOutfit.mode === "patch") {
+                        // Slot-aware merge: replaces only conflicting top/bottom/full-body slots while preserving complementary garments.
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags, false);
+                        charPromptFinal = _o.prompt;
+                        _charNeg = _o.negative;
+                    }
+                } else {
+                    const _wear = await outfitFor(_charIdForOutfit, _charLabelForOutfit, _castE, _outfitAppId);
+                    if (_wear) {
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _wear);
+                        charPromptFinal = _o.prompt; _charNeg = _o.negative;
+                    }
+                }
+                // 9.1.5: suppressTags apply even when the top layer only took pieces
+                // off and carries no v5Tags (e.g. a narrative "not wearing jacket" patch).
+                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.suppressTags) {
+                    const _supParts = _resolvedOutfit.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+                    const _negCur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
+                    const _posSup: string[] = [];
+                    for (const _st of _supParts) {
+                        if (/^-\d+(?:\.\d+)?::/.test(_st)) {
+                            if (charPromptFinal.toLowerCase().indexOf(_st.toLowerCase()) === -1) _posSup.push(_st);
+                        } else if (_negCur.indexOf(_st) === -1) {
+                            _negCur.push(_st);
+                        }
+                    }
+                    if (_posSup.length) {
+                        charPromptFinal = `${charPromptFinal.replace(/[\s,]+$/, "")}, ${_posSup.join(", ")}`;
+                    }
+                    _charNeg = _negCur.join(", ");
+                }
+            }
+            if (_castE) {
+                const _nv = splitCastTags(_castE.never);
+                if (_nv.length) {
+                    const _cur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
+                    for (const t of _nv) if (_cur.indexOf(t) === -1) _cur.push(t);
+                    _charNeg = _cur.join(", ");
+                }
+            }
+            const _hexTags = await _hexLookFor(_charContact?.lorebookId);
+            if (_hexTags.length) {
+                const _hx = applyHexLookToCaption(charPromptFinal, _charNeg || "", _hexTags);
+                charPromptFinal = _hx.prompt;
+                _charNeg = _hx.negative;
+            }
+            charCaptions.push({ charPrompt: charPromptFinal, charNegative: _charNeg });
+            _ccNames.push(_namePart || asText(_charContact?.displayName));
+            _ccIds.push(asText(_charContact?.lorebookId));
+            _ccSentences.push(_sentM ? _sentM[1].replace(/\s+/g, " ").trim().slice(0, 240) : "");
+        }
+    } else {
+        // Legacy format: strip old \uFEFF marker and resolve {CHAR}
+        const stripped = rawPromptBody.replace(/^\uFEFF/, '').replace(/^\[|\]$/g, '').trim();
+        const resolved = senderFullName
+            ? stripped.replace(/\{CHAR\}/g, senderFullName)
+            : stripped.replace(/\{CHAR\},?\s*/g, '');
+        const ratingResolved = resolveRatingTags(resolved);
+        const fixedPrompt    = ratingResolved;
+        // Extract NSFW prefix so it appears BEFORE quality/style tags (mirrors new-format logic)
+        const _nsfwMatchLeg  = fixedPrompt.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
+        const _nsfwPfxLeg    = _nsfwMatchLeg ? _nsfwMatchLeg[1] : "";
+        const _bodyLeg       = _nsfwPfxLeg ? fixedPrompt.slice(_nsfwPfxLeg.length) : fixedPrompt;
+        baseCaption = _nsfwPfxLeg + (prefix ? prefix + ", " + _bodyLeg : _bodyLeg);
+
+        // A legacy-format prompt (no ⟬⟭ blocks) used to clear charCaptions
+        // outright, so the generation went out with NO character block at all —
+        // the character's own prompt and their stored negatives were silently
+        // dropped, and V4.5 had nothing to bind the reference photo to.
+        //
+        // The sender is known here even when the model did not mark them up, so
+        // build their caption from what we have instead of discarding it.
+        charCaptions = [];
+        if (senderFullName || senderContact) {
+            const _legacyName = senderFullName || asText(senderContact?.fullName).trim();
+            if (_legacyName) {
+                charCaptions.push({
+                    charPrompt: fixUtf8Mojibake(resolveRatingTags(_legacyName)),
+                    charNegative: senderNegative
+                });
+            }
+        }
+    }
+
+    const pendingMeta = _pendingImportMeta[msgId];
+    // A declared seed used to live in a one-shot stash that was deleted after
+    // the first generation, and the "seed:" line was stripped out of the message
+    // text — so the first render honoured it and every 🗘 afterwards produced a
+    // random seed. Persisting it on the request is what makes a declared seed
+    // survive a reroll, which is the whole point of writing one down.
+    const mergedImportMeta: PendingImportMeta = {
+        ...(existing.declaredSeed !== undefined ? { seed: existing.declaredSeed } : {}),
+        ...(existing.declaredAspect ? { aspect: existing.declaredAspect } : {}),
+        ...(pendingMeta || {}),
+        ...(inlineImportSeed !== null ? { seed: inlineImportSeed } : {}),
+        ...(_importMetaStrip.importWidth && _importMetaStrip.importHeight
+            ? { width: _importMetaStrip.importWidth, height: _importMetaStrip.importHeight }
+            : (_importMetaStrip.importAspect ? { aspect: _importMetaStrip.importAspect } : {}))
+    };
+    const genDims = resolveGenerationDimensions(aspect, mergedImportMeta);
+    if (pendingMeta) delete _pendingImportMeta[msgId];
+
+    const _randomSeed = () => Math.floor(Math.random() * 4294967296);
+    const _seedFromImportValue = (v: number) => v === -1 ? _randomSeed() : (v >>> 0);
+
+    let seed: number;
+    const pendingSeed = mergedImportMeta.seed;
+    // -1 means "random every time" and is a deliberate declaration, so it is
+    // remembered as such rather than being frozen into one rolled value.
+    const _declaredSeed = pendingSeed !== undefined ? pendingSeed
+        : (inlineImportSeed !== null ? inlineImportSeed : existing.declaredSeed);
+    const _declaredAspect = _importMetaStrip.importAspect || existing.declaredAspect;
+    if (forceNewSeed) {
+        if (pendingSeed !== undefined) {
+            seed = _seedFromImportValue(pendingSeed);
+        } else if (inlineImportSeed !== null) {
+            seed = _seedFromImportValue(inlineImportSeed);
+        } else {
+            seed = _randomSeed();
+        }
+    } else if (!existing.seed) {
+        if (pendingSeed !== undefined) {
+            seed = _seedFromImportValue(pendingSeed);
+        } else if (inlineImportSeed !== null) {
+            seed = _seedFromImportValue(inlineImportSeed);
+        } else {
+            seed = _randomSeed();
+        }
+    } else {
+        seed = existing.seed;
+    }
+
+    // Charge the V5 budget once per NEW generation, here, because this is the
+    // single point every app funnels a generation request through — the meta
+    // render paths run on every redraw and cannot be trusted to count.
+    //
+    // Camera shots are excluded: they resolve and charge their own per-shot
+    // model at the shutter, and charging again here would double-count them.
+    if (options?.sourceApp !== "various" && (!existing.seed || forceNewSeed)) {
+        try { await resolveImageModel(null, undefined, true); }
+        catch (e) { /* budget accounting must never block a generation */ }
+    }
+
+    // Hook D: External location provider override/patch for base scene caption.
+    // Respects active CameraSet (which outranks providers) and leaves baseCaption
+    // completely untouched when no location provider snapshot is active.
+    try {
+        const _skipProviderLocForCamSet = msgId.startsWith("cam_") && !!(await getActiveCameraSet());
+        if (!_skipProviderLocForCamSet) {
+            const _locCharId = _ccIds.find(Boolean) || senderContact?.lorebookId || "*";
+            const _resolvedLoc = await resolveEffectiveLocation(_locCharId, {
+                appId: msgId.startsWith("cam_") ? "camera" : reqCategory,
+                allowLiveQuery: false
+            });
+            if (_resolvedLoc.source === "provider") {
+                const _locApplied = applyLocationToBaseCaption(baseCaption, _globalNegative, _resolvedLoc);
+                baseCaption = _locApplied.prompt;
+                _globalNegative = _locApplied.negative;
+            }
+        }
+    } catch {}
+
+    // 8.62: props — fixed tags for objects the model draws inconsistently.
+    const _props = Array.isArray(prefs.imageProps) ? prefs.imageProps : [];
+    const _nameOf = (i: number) => _ccNames.length === charCaptions.length ? (_ccNames[i] || "") : "";
+    if (_props.length) try {
+        // A prop named only in the action sentence still gets its tags.
+        charCaptions.forEach((c, i) => {
+            const _sent = _ccSentences.length === charCaptions.length ? (_ccSentences[i] || "") : "";
+            if (!_sent) return;
+            for (const r of _props) {
+                if (!String(r.tags || "").trim() || !propWordList(r).length) continue;
+                if (propRegex(r).test(_sent) && !propRegex(r).test(c.charPrompt)) c.charPrompt = c.charPrompt.replace(/[\s,]+$/, "") + ", " + propWordList(r).slice(-1)[0];
+            }
+        });
+        const _fired: PropRule[] = [];
+        const _senderWho = [asText(senderContact?.displayName), asText(senderContact?.fullName), options?.fallbackCharName || ""].join(" ");
+        if (charCaptions.length) {
+            const _mv = movePropsToCharacters(baseCaption, _props, charCaptions.map(c => c.charPrompt), charCaptions.map((_c, i) => _nameOf(i)));
+            baseCaption = _mv.base;
+            charCaptions.forEach((c, i) => { c.charPrompt = _mv.chars[i]; });
+            if (_mv.skipped.length) api.v1.log(`[Props] ${_mv.skipped.join(", ")} left out: their hands are busy in this shot`);
+        } else if (/\bno humans\b/i.test(baseCaption)) {
+            // A scenery shot: only props nobody holds and that belong to nobody.
+            baseCaption = applyPropsToCaption(baseCaption, _props.filter(r => !String(r.who || "").trim() && !/^hold/i.test(String(r.tags || "").trim())), baseCaption, _fired);
+        } else {
+            baseCaption = applyPropsToCaption(baseCaption, _props, _senderWho + " " + baseCaption, _fired);
+        }
+        charCaptions.forEach((_cc, i) => { _cc.charPrompt = applyPropsToCaption(_cc.charPrompt, _props, _nameOf(i) + " , " + _cc.charPrompt, _fired); });
+        if (_fired.length) {
+            _globalNegative = addPropNegatives(_globalNegative, _fired);
+            api.v1.log(`[Props] ${_fired.map(r => propWordList(r)[0] + (r.who ? " (" + r.who + ")" : "")).join(", ")} \u2192 fixed tags`);
+        }
+    } catch (e) {
+        // A prop must never stop a photo: skip props and carry on.
+        api.v1.log("[Props] skipped (" + String((e as any)?.message || e) + ")");
+    }
+    // 8.67.0: how their current conditions look (wet hair, blush).
+    if (_ccIds.length === charCaptions.length) {
+        for (let i = 0; i < charCaptions.length; i++) {
+            if (!_ccIds[i]) continue;
+            try {
+                const _ct = (await getConditions(_ccIds[i])).map(c => c.tags.trim()).filter(Boolean).join(", ");
+                if (_ct) charCaptions[i].charPrompt = charCaptions[i].charPrompt.replace(/[\s,]+$/, "") + ", " + _ct;
+            } catch {}
+        }
+    }
+    // 8.64.0: the action sentence goes on last, after everything that edits tags.
+    if (_ccSentences.length === charCaptions.length) charCaptions.forEach((c, i) => {
+        let _sent = _ccSentences[i];
+        if (!_sent) return;
+        // 8.71.0: a prop named in the sentence is called by its plainest word, so
+        // "vape pen" is not asked for here while its Never tags forbid it.
+        for (const r of _props) {
+            const _plain = propWordList(r).slice(-1)[0];
+            if (_plain && propWordList(r).length > 1) _sent = _sent.replace(propRegex(r), (_m: string, pre: string) => pre + _plain);
+        }
+        c.charPrompt = c.charPrompt.replace(/[\s,]+$/, "") + ". " + _sent;
+    });
+
+    requests[msgId] = {
+        declaredSeed:   _declaredSeed,
+        declaredAspect: _declaredAspect,
+        prompt:       baseCaption,   // base scene prompt (TM sends as base_caption)
+        charCaptions,                // array of {charPrompt, charNegative} for v4 char_captions
+        negative:     _globalNegative,
+        seed,
+        width:        genDims.width,
+        height:       genDims.height,
+        // Lock card size to the aspect used for this concrete generation/retry output.
+        previewAspectLocked: genDims.previewAspectLocked,
+        flexyQuality: _qualityPfx,
+        flexyStyle:   _stylePfx,
+        flexyNegative: _globalNegative,
+        flexyPrompt:  fixUtf8Mojibake(isNewFormat ? promptForParse : rawPromptBody.trim()),
+        status: "pending"
+    };
+    // Placeholder size behavior:
+    // - Aspect toggle alone must NOT resize immediately.
+    // - Regenerate (new seed) must update placeholder size to selected aspect.
+    if (forceNewSeed || typeof existing.thumbSize !== "number") {
+        requests[msgId].thumbSize = 200;
+    } else {
+        requests[msgId].thumbSize = existing.thumbSize;
+    }
+    if (typeof options?.cfgRescale === "number") {
+        requests[msgId].cfgRescale = options.cfgRescale;
+    } else if (typeof existing.cfgRescale === "number") {
+        requests[msgId].cfgRescale = existing.cfgRescale;
+    }
+
+    const _preciseReference = buildPreciseReferencePayload(_refContactIds, _refStore);
+    if (_preciseReference) {
+        requests[msgId].preciseReference = sanitizePreciseReferenceForPersistence(_preciseReference);
+    } else {
+        delete requests[msgId].preciseReference;
+    }
+
+    _imageRequestCategoryIndex[msgId] = options?.sourceApp || _imageRequestCategoryIndex[msgId] || "messenger";
+    _imageRequestCategoryIndexReady = true;
+    await saveImageRequests( requests);
+    return requests[msgId];
+}
+
+// Saves an image request for the first time (new seed) and re-renders so TM can pick it up.
+// "No images" mode (header camera button, or Settings > allow image prompts off).
+// Story-wide hard block: no image instruction, force ignored, any prompt the
+// model writes anyway is stripped before it is saved, image-only events refuse.
+async function chatImagesBlocked(): Promise<boolean> {
+    return (await getPrefs()).enableChatImages === false;
+}
+
+function stripImagePromptsForNoImages(text: string): string {
+    const src = String(text || "");
+    if (!/[\u2997\u27ec]|\uFEFF\[|\[\s*rating\s*:/i.test(src)) return src;
+    let t = src
+        .replace(/\[\s*\u2997[\s\S]*?(?:\u2998|\u27ed)(?:\s*\u27ec[\s\S]*?\u27ed)*\s*\]/g, "")
+        .replace(/\u2997[\s\S]*?\u2998/g, "")
+        .replace(/\u27ec[\s\S]*?\u27ed/g, "")
+        .replace(/\uFEFF\[[^\]]*\]?/g, "")
+        .replace(/^\s*\[\s*rating\s*:[^\n]*$/gim, "")
+        .replace(/^\s*(?:style|seed|aspect|quality|negative)\s*:.*$/gim, "");
+    // A truncated prompt leaves an opener with no closer: drop it to the end.
+    t = t.replace(/[\u2997\u27ec][\s\S]*$/, "");
+    return t.replace(/\n{2,}/g, "\n").trim();
+}
+
+async function requestImageGeneration(msgId: string, prompt: string, aspect: 'V'|'S'|'H', contactId: string, senderContact?: ChatContact | null) {
+    await upsertImgRequest(msgId, prompt, aspect, false, false, senderContact);
+    await renderChatWindow(contactId, false);
+}
+
+// Re-generates with a forced new seed (used by the 🔄 button after first generation).
+async function retryImageGeneration(msgId: string, prompt: string, aspect: 'V'|'S'|'H', contactId: string, senderContact?: ChatContact | null) {
+    await upsertImgRequest(msgId, prompt, aspect, true, false, senderContact);
+    await renderChatWindow(contactId, false);
+}
+
+// Changes only the aspect ratio of an existing image request without touching prompt or seed.
+async function changeAspect(msgId: string, prompt: string, aspect: 'V'|'S'|'H', contactId: string) {
+    await upsertImgRequest(msgId, prompt, aspect, false, true);
+    await renderChatWindow(contactId, false);
+}
+
+// 8.59.2: names are matched word by word ("Erin" matches "Erin-Lindzy"), a
+// block written without ⟨⟩ is read by its first tag, and when no block can be
+// matched, the best other one is kept and renamed instead of being replaced by
+// a bare name (that lost the whole description: photos came out as nothing
+// but the reference).
+function soloImagePrompt(prompt: string, sender: ChatContact, avoidNames: string[] = []): string {
+    if (!prompt || !/\u2997|\u27ec/.test(prompt)) return prompt;
+    const words = (x: string) => String(x || "").toLowerCase().split(/[^a-z0-9\u00c0-\uffff]+/).filter(w => w.length >= 2);
+    // 8.71.0: a one-letter or one-character name ("V", "\u7f8e") still counts as a name.
+    const nameWords = (x: string) => { const w = words(x); return w.length ? w : String(x || "").toLowerCase().split(/[^a-z0-9\u00c0-\uffff]+/).filter(Boolean); };
+    const senderWords = new Set<string>();
+    [sender.displayName, String(sender.fullName || "").split(",")[0], sender.charId].forEach(n => nameWords(String(n || "")).forEach(w => senderWords.add(w)));
+    const avoidWords = new Set<string>();
+    avoidNames.forEach(n => words(n).forEach(w => { if (!senderWords.has(w)) avoidWords.add(w); }));
+    const blockName = (b: string) => { const m = b.match(/\u27e8([^\u27e9]+)\u27e9/); return m ? m[1] : b.replace(/^\u27ec/, "").split(",")[0]; };
+    const isSender = (nm: string) => nameWords(nm).some(w => senderWords.has(w));
+    const isAvoid = (nm: string) => words(nm).some(w => avoidWords.has(w)) && !isSender(nm);
+    const blocks = prompt.match(/\u27ec[\s\S]*?\u27ed/g) || [];
+    const rename = (b: string) => /\u27e8[^\u27e9]*\u27e9/.test(b) ? b.replace(/\u27e8[^\u27e9]*\u27e9/, `\u27e8${sender.displayName}\u27e9`) : b.replace(/^\u27ec/, `\u27ec\u27e8${sender.displayName}\u27e9, `);
+    let keep = blocks.find(b => isSender(blockName(b)));
+    if (keep && !/\u27e8/.test(keep)) keep = rename(keep);   // give it ⟨Name⟩ so their reference is found
+    if (!keep) {
+        // 8.71.0: someone else we know is never renamed into the sender; their
+        // description would become the sender's. Then the sender gets a fresh block.
+        const other = blocks.find(b => !isAvoid(blockName(b)));
+        keep = other ? rename(other) : `\u27ec\u27e8${sender.displayName}\u27e9\u27ed`;
+    }
+    let out = prompt.replace(/\u27ec[\s\S]*?\u27ed/g, "\u0000").replace(/\u0000/, keep).replace(/\u0000/g, "").replace(/\n{2,}/g, "\n").trim();
+    if (!blocks.length) out = out + "\n" + keep;
+    const g = sender.gender === "male" ? "1boy" : sender.gender === "female" ? "1girl" : "";
+    out = out.replace(/\u2997([\s\S]*?)\u2998/, (_m: string, inner: string) => {
+        const tags = inner.split(",").map(t => t.trim()).filter(Boolean)
+            .filter(t => !SOLO_COUNT_TAG_RE.test(t.replace(/^[\d.]+::|::$/g, "").trim()))
+            .filter(t => !(g && /^1(girl|boy)$/i.test(t)));
+        const lead = ["solo", ...(g ? [g] : [])];
+        return "\u2997" + [...lead, ...tags.filter(t => lead.indexOf(t.toLowerCase()) === -1)].join(", ") + "\u2998";
+    });
+    return out;
+}
+
