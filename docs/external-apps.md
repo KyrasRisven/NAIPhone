@@ -51,7 +51,7 @@ NAIPhone exposes four additive cross-app hooks so external apps can share clothi
 ### Discovery & Provider Registration
 
 - **Core → Broadcast:** `naiphone:core:ready` `{ coreScriptId, hostVersion, extHooksVersion: "1.5", capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"] }`
-- **Provider → Core:** `naiphone:provider:register` `{ scriptId?, providerId, capability: "outfit_provider" | "location_provider", priority?, apiVersion?, handlesItems? }` (default `priority: 60`). An outfit provider that takes `removeItem` / `addItem` / `discardItem` commands (a closet app such as Dressr) sets `handlesItems: true`.
+- **Provider → Core:** `naiphone:provider:register` `{ scriptId?, providerId, capability: "outfit_provider" | "location_provider", priority?, apiVersion?, handlesItems?, perCharacter? }` (default `priority: 60`). A location provider that sends places for single characters can set `perCharacter: true` (since 9.1.6), so Core treats its `"*"` as the player's place from the start. An outfit provider that takes `removeItem` / `addItem` / `discardItem` commands (a closet app such as Dressr) sets `handlesItems: true`.
 - **Core → Provider:** `naiphone:provider:ack` `{ ok: true, coreScriptId, extHooksVersion, providerId, capability, priority }`
 
 ---
@@ -98,7 +98,7 @@ Broadcasts a canonical clock and weather snapshot whenever NAIPhone's virtual cl
 | `naiphone:clock:getState` | App → Core | `{ requestId? }` — Core replies directly with a `naiphone:clock:tick` (`reason: "sync"`). |
 | `naiphone:clock:tick` | Core → Broadcast | `{ tickSeq, prevTimestamp, currTimestamp, deltaMinutes, reason ("manual_advance" \| "auto_activity" \| "weather_rollover" \| "sync"), timeOfDay, weather: { condition, temperature, isOutdoorHazardous }, clock: { enabled, hour, minute, formatted, enableDate, month, day }, requestId? }` |
 
-`currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, so treat a time far in the future as expired.
+`currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, or undoes the story (since 9.1.6, as a `sync` tick), so treat a time far in the future as expired.
 
 ---
 
@@ -124,6 +124,8 @@ Lets external apps register generated images into NAIPhone's Gallery index (`nai
 Lets external map/location apps override or patch where a character (or the global `"*"` scene fallback) currently is across Messenger (chats & snapshots), Camera (when no Camera Set is active), Scrollr, Lustron, and `getRoleplayContextBundle`.
 
 - Cached in memory and `api.v1.tempStorage` (`naiphone_location_snapshots`).
+- A character with no snapshot of its own gets the `"*"` snapshot, unless the provider of `"*"` also pushes snapshots for single characters. Then `"*"` counts as the player's place, and a character the provider left out gets no place (`source: "base"`).
+- A push with no place fields (`locationName`, `areaName`, `v5Tags`, `proseSummary`, `lightingTags`, `indoorOutdoor`) clears that character's snapshot. A provider with a lower `priority` cannot replace another provider's snapshot. A clear with `providerId` removes only that provider's snapshots. Core uses snapshots only while their provider is registered, and `app:unregister` clears them.
 - Modes: `"default" | "override" | "patch"`. In `"override"` mode, conflicting location/lighting tags are stripped from base image captions before applying the provider's tags.
 - Per-app opt-out: Users can disable Hook D per app under **Settings › Apps › Location providers (Hook D)**.
 
@@ -146,6 +148,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, persona, clock, theme |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
 | `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4) |
+| `isAdult` | `contactId`, or `contactIds` (up to 200) | `{ contactId, isAdult }`, or `{ results: { id: boolean } }`. `true` only for a known age of 18 or more (character sheet or lorebook entry) and no source under 18. An unknown age gives `false`. Ignores the adult content setting (since 1.4) |
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |
 | `getLlmInstruction` / `getLlmInstructions` | `key`, `modelCode`, `vars` / `items` | the user's current text for a prompt |
@@ -153,7 +156,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `isGenerationBusy` | | `busy` |
 | `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget, helpers, and logging |
 | `resolveImageGenMeta` | `targets` | photo metadata for the bridge |
-| `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
+| `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `skipLocation` (since 1.4: no location from the location provider), the Hook A/D switches of the calling app apply (since 9.1.6), `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
 | `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |
 | `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
@@ -163,7 +166,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | `ensureContact` | `lorebookId`, `addToContacts` | |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |
 | `getLorebookEntries` | `useCharacterSheets` | lorebook entries |
-| `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr) |
+| `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr). Since 1.4 profiles store no `age`: `getBloomrState` fills it, and `saveBloomrData` drops it. |
 | `triggerBackgroundActivity` | `probabilityFactor` | runs NAIPhone's background activity |
 | `registerOutfitProvider`, `pushOutfitSnapshot`, `clearOutfitSnapshot` | Hook A provider/snapshot fields | Hook A registration / snapshot / clear result |
 | `getEffectiveOutfit` / `resolveEffectiveOutfit` | `characterId`, `appId`, `allowIntimate`, `localOverride`, `ignoreProviders`, `allowLiveQuery`, `baseSheetOutfit`, `ensureFullCoverage` | resolved effective outfit + `slotCoverage` |
@@ -180,5 +183,9 @@ Lets external map/location apps override or patch where a character (or the glob
 ## Notes
 
 - Image part ids still need to match what the bridge looks for (`nai-`, `discard`, `cards-`, `card-image-`, `streamr`, `ext-` prefixes), or the bridge will not see them.
+- Image card meta (the JSON in the `nai-meta-<msgId>` part) can carry 2 more fields since bridge 8.4.21:
+  - `keepAlpha: true` keeps the preview as a PNG, so a transparent background stays transparent. Without it, the preview is a JPEG.
+  - `referenceImageIds: [msgId, …]` uses earlier generated images (up to 4) from the bridge's cache as character references in place of the contact references. Send `noReferences: false` with it. An image that is not in the cache on this device is skipped.
+- The bridge never evicts a cached image whose `msgId` starts with `pin-`. Use the prefix only for images that the app shows again and again, and delete them with `deleteImageRequests` and `deleteFromBridge: true` when the app no longer needs them.
 - An app keeps its own data in its own storage keys.
 - Keep apps under 2 MB too; each is its own script.

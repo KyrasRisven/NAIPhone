@@ -130,8 +130,33 @@ async function loreEntriesForContext(): Promise<any[]> {
     if (!ids.length) return entries;
     return (entries || []).map((e: any) => {
         if (!e || ids.indexOf(e.id) === -1) return e;
-        return { ...e, text: compileCharacterSheet(sheets[e.id], String(e.displayName || "")) };
+        const compiled = compileCharacterSheet(sheets[e.id], String(e.displayName || ""));
+        // 9.1.6: a sheet with no personality or background text (only stats, looks
+        // or the daily outfit) goes after the entry. It used to replace the whole
+        // entry, and the character lost their personality and backstory.
+        if (!sheetCanReplaceEntry(sheets[e.id]) && String(e.text || "").trim()) return { ...e, text: `${e.text}\n${compiled}` };
+        return { ...e, text: compiled };
     });
+}
+
+// True when the sheet says who the character is, not only how they look.
+function sheetCanReplaceEntry(sh: CharacterSheet): boolean {
+    const f = sh.fields || {};
+    return ["personality", "notes", "habits", "smoke", "drink", "vices", "kinks", "abilities", "fears", "motivations", "goals", "hobbies"]
+        .some(k => String((f as any)[k] || "").trim());
+}
+
+// 9.1.6: finds a contact's lorebook entry. A lorebook entry that is deleted and
+// made again, or replaced from a file, gets a new id. The contact kept the old id,
+// so every prompt silently lost the character. When the id is gone, use the one
+// entry with the same name that no other contact uses.
+function findLoreEntryForContact(allEntries: any[], id: string, name?: string, takenIds?: Set<string>): any | undefined {
+    const byId = (allEntries || []).find(e => e && e.id === id);
+    if (byId) return byId;
+    const want = String(name || "").trim().toLowerCase();
+    if (!want) return undefined;
+    const hits = (allEntries || []).filter(e => e && String(e.displayName || "").trim().toLowerCase() === want && !(takenIds && takenIds.has(e.id)));
+    return hits.length === 1 ? hits[0] : undefined;
 }
 
 // Unified adult (18+) age parser used across Character Sheets, Bloomr profiles, and Match Maker.
@@ -152,6 +177,117 @@ function parseAdultAgeInput(
     }
     const clamped = typeof opts?.maxAge === "number" ? Math.min(opts.maxAge, n) : n;
     return { empty: false, under18: false, valid: true, age: clamped };
+}
+
+// 9.1.6: the only contact age check (isContactKnownAdult) and age (getContactKnownAge).
+// Sources: the character sheet, then the lorebook entry. Adult means a known age and no
+// source under 18. An unknown age is not adult.
+type AdultCheckSources = { sheets: Record<string, any>; entries: any[] };
+
+async function loadAdultCheckSources(): Promise<AdultCheckSources> {
+    const src: AdultCheckSources = { sheets: {}, entries: [] };
+    try { src.sheets = (await getCharacterSheets()) || {}; } catch { }
+    try { src.entries = (await api.v1.lorebook.entries()) || []; } catch { }
+    return src;
+}
+
+// 9.1.6: the character's current age in a lorebook entry. An "Age: N" label wins
+// (more than one number in it: no age, ambiguous). Else a present-tense phrase
+// ("is 25 years old", "a 25-year-old"), else the first other phrase. Phrases about
+// the past ("When she was 14") or another person ("Her son is 8") are skipped.
+const LORE_AGE_LABEL = /(?:^|[\n,|;(\[{])[ \t>*#_\-]*age[ \t*_]*[:=\-][ \t*_]*([^\n;|]+)/i;
+const LORE_AGE_PHRASE = /\b(\d{1,3})\s*-?\s*(?:years?|yrs?)[\s-]*old\b|\b(\d{1,3})\s*(?:y\/o|yo)\b|\baged\s+(\d{1,3})\b/gi;
+const LORE_AGE_PAST = /\b(?:was|were|when|while|until|since|after|before|turned|used to|had|back then|as a (?:child|kid|teen))\b/i;
+const LORE_AGE_NOW = /(?:\b(?:is|am|are|now|currently|today)\b|'s\b|\b(?:a|an)\s*)\s*$/i;
+const LORE_AGE_OTHER_WORD = "(?:sons?|daughters?|kids?|child|children|bab(?:y|ies)|brothers?|sisters?|siblings?|twins?|cousins?|nieces?|nephews?|mother|father|mom|mum|dad|parents?|grand[a-z]*|step[a-z]*|husband|wife|boyfriend|girlfriend|partner|fianc[a-z]*|friends?|roommates?|neighbou?rs?|pets?|dogs?|cats?|pupp(?:y|ies)|kittens?)";
+const LORE_AGE_OTHER_BEFORE = new RegExp(`\\b${LORE_AGE_OTHER_WORD}\\b`, "i");
+const LORE_AGE_OTHER_AFTER = new RegExp(`^[\\s-]*(?:[a-z]+[\\s-]+){0,2}${LORE_AGE_OTHER_WORD}\\b`, "i");
+
+function readLoreAge(text: string): { age: string | null; ambiguous: boolean } {
+    if (!text) return { age: null, ambiguous: false };
+    // The label starts a line or follows "," "|" ";" "(" so "Son's age: 8" is not one.
+    const label = text.match(LORE_AGE_LABEL);
+    // The value runs over commas until a new "Word:" label ("Age: 25, Job: chef").
+    let value = "";
+    if (label) {
+        const parts = label[1].split(",");
+        value = parts[0];
+        for (let k = 1; k < parts.length && !/^\s*[a-z][a-z ]{0,20}:/i.test(parts[k]); k++) value += "," + parts[k];
+    }
+    if (/\d/.test(value)) {
+        const nums = value.match(/\d+/g) || [];
+        if (nums.length > 1) return { age: null, ambiguous: true };
+        return { age: nums[0], ambiguous: false };
+    }
+    let fallback: string | null = null;
+    for (const m of text.matchAll(LORE_AGE_PHRASE)) {
+        const at = m.index || 0;
+        // lead: the sentence part before the number, back to the last ".", "!", "?" or line break.
+        const before = text.slice(0, at);
+        const start = Math.max(before.lastIndexOf("."), before.lastIndexOf("!"), before.lastIndexOf("?"), before.lastIndexOf("\n")) + 1;
+        const lead = before.slice(start);
+        // clause: the lead back to the last comma, ";" or ":".
+        const clause = lead.slice(Math.max(lead.lastIndexOf(","), lead.lastIndexOf(";"), lead.lastIndexOf(":")) + 1);
+        // scope: where a person word counts. The lead after the last "and"/"but"/"while",
+        // or the last clause if it starts with she/he/they/I, whichever is shorter.
+        let scope = lead.split(/\b(?:and|but|while)\b/i).pop() || "";
+        if (/^\s*(?:she|he|they|i)\b/i.test(clause) && clause.length < scope.length) scope = clause;
+        const after = text.slice(at + m[0].length, at + m[0].length + 40);
+        const n = m[1] || m[2] || m[3];
+        if (LORE_AGE_OTHER_BEFORE.test(scope) || LORE_AGE_OTHER_AFTER.test(after) || /\b(?:has|have|with|of)\b/i.test(scope)) continue;
+        if (LORE_AGE_NOW.test(lead)) return { age: n, ambiguous: false };
+        if (LORE_AGE_PAST.test(lead) || /\b(?:at|by|from)\s*$/i.test(lead)) continue;
+        if (fallback === null) fallback = n;
+    }
+    return { age: fallback, ambiguous: false };
+}
+
+// age: the first known age (sheet first). under18: either source is under 18.
+function readContactAges(contactId: string, src: AdultCheckSources): { age: number | null; under18: boolean; loreAmbiguous: boolean } {
+    const id = String(contactId || "").trim();
+    const out = { age: null as number | null, under18: false, loreAmbiguous: false };
+    if (!id || id === SYSTEM_ID) return out;
+    const sheet: any = (src.sheets || {})[id] || null;
+    const entry: any = (src.entries || []).find((e: any) => e?.id === id) || null;
+    const lore = readLoreAge(String(entry?.text || ""));
+    out.loreAmbiguous = lore.ambiguous;
+    for (const a of [sheet?.fields?.age, lore.age]) {
+        if (a == null || String(a).trim() === "") continue;
+        const r = parseAdultAgeInput(a, { extractDigits: true, maxAge: 200 });
+        if (r.under18) {
+            out.under18 = true;
+            const n = parseInt((String(a).match(/\d+/) || [""])[0], 10);
+            if (out.age === null && n > 0) out.age = n;
+            continue;
+        }
+        if (out.age === null && !r.empty && r.valid) out.age = r.age;
+    }
+    return out;
+}
+
+async function getContactKnownAge(contactId: string, sources?: AdultCheckSources): Promise<number | null> {
+    return readContactAges(contactId, sources || await loadAdultCheckSources()).age;
+}
+
+async function isContactKnownAdult(contactId: string, sources?: AdultCheckSources): Promise<boolean> {
+    const r = readContactAges(contactId, sources || await loadAdultCheckSources());
+    // under18 covers every age below 18 (parseAdultAgeInput).
+    return !r.under18 && r.age !== null;
+}
+
+// The toast when the age check refuses a contact, with the reason and the fix.
+async function adultBlockedToast(app: string, contactId: string, name: string, sources?: AdultCheckSources): Promise<void> {
+    const r = readContactAges(contactId, sources || await loadAdultCheckSources());
+    const who = name || "This character";
+    const how = `Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`;
+    const why = r.under18
+        ? `${who} is under 18 by their character sheet or lorebook entry, and ${app} is for adults only.`
+        : r.age === null && r.loreAmbiguous
+            ? `${who}'s lorebook "Age:" line has more than one number, so ${app} cannot tell their age. ${how}`
+            : r.age === null
+                ? `${who} has no known age, and ${app} needs an age of 18 or more. ${how}`
+                : `${who} cannot use ${app}. ${app} needs a known age of 18 or more.`;
+    api.v1.ui.toast(why, { type: "warning" });
 }
 
 // Unified gender token parser ("female" | "male" | "") avoiding "ftm"/"mtf" partial collisions.
@@ -271,7 +407,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
             onChange: (v: boolean) => { draft.replace = v; }
         }),
         api.v1.ui.part.text({
-            text: "Ticked: the model reads the sheet in place of their lorebook entry (shorter, saves context; the entry itself is not changed). Unticked: the lorebook entry is used as now and the sheet only feeds the Camera and Hex.",
+            text: "Ticked: the model reads the sheet in place of their lorebook entry (shorter, saves context; the entry itself is not changed). A sheet with no personality or background text is added after the entry instead. Unticked: the lorebook entry is used as now and the sheet only feeds the Camera and Hex.",
             style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 8px", lineHeight: "1.4" }
         }),
         api.v1.ui.part.button({
@@ -370,7 +506,8 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 callback: async () => {
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
-                    api.v1.ui.toast(draft.replace ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved.", { type: "success" });
+                    // 9.1.6: a sheet with no personality or background text goes after the entry (loreEntriesForContext).
+                    api.v1.ui.toast(!draft.replace ? "Sheet saved." : sheetCanReplaceEntry(draft) ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved. It has no personality or background text, so it goes after the lorebook entry.", { type: "success" });
                     try { await handle?.close(); } catch {}
                     if (parentReopen) await parentReopen();
                 } })

@@ -152,6 +152,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     let groupMembersInfo: {id: string, name: string, keys: string[]}[] = [];
     const addedLorebookIds = new Set<string>();
     const allEntries = await loreEntriesForContext();
+    // 9.1.6: the chat's own characters. The lore trim keeps these blocks first.
+    const _firstLoreHeaders: string[] = [];
+    const _takenLoreIds = new Set<string>(state.contacts.map(c => c.lorebookId).filter(Boolean));
+    const _contactNameFor = (id: string) => state.contacts.find(c => c.lorebookId === id)?.displayName || "";
 
     if (includeAlwaysOn) {
         for (const e of allEntries) {
@@ -180,9 +184,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (addedLorebookIds.has(awareLoreId)) continue;
         const awareEntry = allEntries.find(e => e.id === awareLoreId);
         if (!awareEntry) continue;
-        const anyAwareEntry: any = awareEntry as any;
-        const awareAlwaysOn = anyAwareEntry.alwaysOn === true || anyAwareEntry.forceActivation === true || anyAwareEntry.insertionSettings?.alwaysOn === true;
-        if (anyAwareEntry.enabled === false || awareAlwaysOn) continue;
+        // 9.1.6: a chosen entry goes in even when it is disabled, or Always On with
+        // "Include 'Always On' Lore" off. The player picked it for this contact.
+        if (!(awareEntry.text || "").trim()) continue;
         loreText += `\n--- Context: ${awareEntry.displayName || 'General'} ---\n${awareEntry.text}\n`;
         addedLorebookIds.add(awareLoreId);
     }
@@ -217,11 +221,13 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: [] });
                 continue;
             }
-            const entry = allEntries.find(e => e.id === memberId);
+            const entry = findLoreEntryForContact(allEntries, memberId, _contactNameFor(memberId), _takenLoreIds);
             if (entry) {
                 if (!addedLorebookIds.has(memberId)) {
                     loreText += `\n--- Character: ${entry.displayName} ---\n${entry.text}\n`;
+                    _firstLoreHeaders.push(`Character: ${entry.displayName}`);
                     addedLorebookIds.add(memberId);
+                    addedLorebookIds.add(entry.id);
                 }
                 const cleanKeys = (entry.keys || []).map(k => k.replace(/^\/|\/$/g, ''));
                 groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: cleanKeys });
@@ -324,26 +330,33 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         });
     } else {
         if (contactId !== PROTAGONIST_ID) {
-            const entry = allEntries.find(e => e.id === contactId);
+            const entry = findLoreEntryForContact(allEntries, contactId, contact.displayName, _takenLoreIds);
             if (entry && !addedLorebookIds.has(contactId)) {
                 loreText += `\n--- Character: ${entry.displayName} ---\n${entry.text}\n`;
+                _firstLoreHeaders.push(`Character: ${entry.displayName}`);
                 addedLorebookIds.add(contactId);
+                addedLorebookIds.add(entry.id);
             }
         }
         // 8.71.0: your own linked lorebook entry. In a one-to-one chat you are
         // "you", never named, so it was never activated and the character knew
         // nothing about who they were talking to.
         if (currentPersonaId !== PROTAGONIST_ID && !addedLorebookIds.has(currentPersonaId)) {
-            const _pe = allEntries.find(e => e.id === currentPersonaId);
+            const _pe = findLoreEntryForContact(allEntries, currentPersonaId, _contactNameFor(currentPersonaId), _takenLoreIds);
             if (_pe && (_pe.text || "").trim() && (_pe as any).enabled !== false) {
                 loreText += `\n--- Character (user): ${_pe.displayName} ---\n${_pe.text}\n`;
+                _firstLoreHeaders.push(`Character (user): ${_pe.displayName}`);
                 addedLorebookIds.add(currentPersonaId);
+                addedLorebookIds.add(_pe.id);
             }
         }
         chatParams.stop.push(`\n${currentPersonaName}:`, `\n${currentPersonaName} :`);
 
+        // 9.1.6: not the location chat. It is talk in person at the player's place, not a group text
+        // the contact reads later, and it showed in their private chat as a "Group SMS Thread".
         const _dmGroups = state.contacts.filter(c =>
             c.isGroup &&
+            c.lorebookId !== LOCATION_CHAT_ID &&
             c.contextVisible !== false &&
             c.memberIds &&
             c.memberIds.includes(contactId)
@@ -537,6 +550,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (relatedChatsBlock.trim()) keywordScanParts.push(relatedChatsBlock.trim());
         const scrollrScanText = await buildScrollrKeywordScanText(contact, options?.excludedScrollrPostId);
         if (scrollrScanText) keywordScanParts.push(scrollrScanText);
+        // 9.1.6: the story text goes into the prompt, so places and people it
+        // names should bring their entries too. Only the chat was scanned before.
+        const storyScanText = await getStoryTailText(8000);
+        if (storyScanText.trim()) keywordScanParts.push(storyScanText);
     }
     forEachKeywordMatchedLorebook(keywordScanParts.join("\n\n"), allEntries, addedLorebookIds, (e) => {
         loreText += `\n--- Character: ${e.displayName || e.id} ---\n${e.text}\n`;
@@ -546,7 +563,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // the entry of everyone it names, could exceed the model's entire context
     // and crash the tokenizer on the oversized prompt.
     const _loreCap = Math.max(1024, Math.floor((totalContextBudget - reservedOverhead) * await getLoreBudgetShare()));
-    const _loreCapped = await capLoreTextToBudget(loreText, genParams.model, _loreCap);
+    const _loreCapped = await capLoreTextToBudget(loreText, genParams.model, _loreCap, _firstLoreHeaders);
     loreText = _loreCapped.text;
     if (_loreCapped.note && !_loreCapNoticed.has(contactId)) {
         _loreCapNoticed.add(contactId);
@@ -579,16 +596,39 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const localCtx = getContactLocalContext(contact);
     const strengthenLocalCtx = getContactStrengthenLocalContext(contact);
     const localCtxBlock = (!strengthenLocalCtx && localCtx) ? `\n${formatLocalContextBlock(localCtx)}` : "";
+    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
+    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
+    // the location". Replies read like texts. Now an in-person scene overrides those parts.
+    // 9.1.6: the card syncs from the location app first, so the place lines below can see it. With
+    // local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
+    // 9.1.6: the location chat is always in person (everyone in it is at the player's place).
+    let _inPerson = contactId === LOCATION_CHAT_ID;
+    let _scCard: SceneCard | null = null;
+    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
+        try {
+            if (localCtx) {
+                _scCard = await getSceneCard(threadId);
+                _inPerson = _scCard.auto === false && _scCard.together === true;
+            } else {
+                _scCard = await syncSceneCardFromLocation(threadId, contactId, currentPersonaId);
+                _inPerson = _scCard.together === true;
+            }
+        } catch {}
+    }
     let providerLocationBlock = "";
     let _togetherLine = "";
     if (!localCtx) {
         try {
             let _sceneCardHasPlace = false;
             if (!contact.isGroup && roleplayOn(contact)) {
-                const _scLoc = await getSceneCard(threadId);
+                const _scLoc = _scCard || await getSceneCard(threadId);
+                const _scPlace = String(_scLoc.place || "").trim();
                 // 9.1.6: only a place the player set by hand beats the location app. An automatic
                 // scene card guesses the place from chat text ("Mira's Flower Shop") and hid Mapr's place.
-                _sceneCardHasPlace = !!(_scLoc && (_scLoc.place || "").trim()) && _scLoc.auto === false;
+                // 9.1.6: a place the AI wrote (SCENE line) after the last copy from the location app wins
+                // too. Before, the prompt held that place and the app's old place at once.
+                _sceneCardHasPlace = !!_scPlace && (_scLoc.auto === false
+                    || (_scLoc.locPlace !== undefined && _scPlace !== String(_scLoc.locPlace).trim()));
             }
             if (!_sceneCardHasPlace) {
                 if (contact.isGroup) {
@@ -608,6 +648,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                     }
                 } else {
                     const _rl = await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false });
+                    const _me = await resolveEffectiveLocation(currentPersonaId, { appId: "messenger", allowLiveQuery: false });
+                    // 9.1.6: the same sub-zone too, not only the same locationId.
+                    const _together = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
                     if (_rl.source === "provider") {
                         const _sum = formatLocationContextSummary(_rl);
                         if (_sum) {
@@ -617,12 +660,18 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                         // 9.1.6: the location app put you both in one place, but the prompt only said where
                         // they were, so replies placed them somewhere else ("I'm at the shop"). Say so plainly,
                         // near the end of the prompt, where it outweighs the lore.
-                        const _me = await resolveEffectiveLocation(currentPersonaId, { appId: "messenger", allowLiveQuery: false });
-                        if (_me.source === "provider" && _me.locationId && _me.locationId === _rl.locationId && _me.locationId.indexOf("travel:") !== 0
-                            && await hasOwnLocationSnapshot(contactId)) {
+                        if (_together) {
                             const _cName = String(contact.displayName || "They");
                             const _place = [_rl.locationName, _rl.areaName && _rl.areaName === _me.areaName ? `(${_rl.areaName})` : ""].filter(Boolean).join(" ");
                             _togetherLine = `[ ${currentPersonaName} and ${_cName} are together in person at ${_place || "the same place"} right now. ${_cName} knows this and does not claim to be elsewhere. ]`;
+                        }
+                    }
+                    // 9.1.6: a reply written as the player needs the player's own place too.
+                    if (replyAsPersona && !_together && _me.source === "provider") {
+                        const _meSum = formatLocationContextSummary(_me);
+                        if (_meSum) {
+                            const _meLine = `[ Current location of ${currentPersonaName}: ${_meSum} ]`;
+                            providerLocationBlock = providerLocationBlock ? `${providerLocationBlock}\n${_meLine}` : _meLine;
                         }
                     }
                 }
@@ -635,16 +684,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const messengerLanguageBlock = messengerLanguage ? `\n[ Use following language: ${messengerLanguage} ]` : "";
     const reinforcementRaw = enableChatImages ? await getLlmInstructionText("messenger_image_reinforcement") : "";
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
-    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
-    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
-    // the location". Replies read like texts. Now an in-person scene overrides those parts.
-    let _inPerson = false;
-    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
-        try { _inPerson = (await syncSceneCardFromLocation(threadId, contactId, currentPersonaId)).together === true; } catch {}
-    }
     const _speaker = replyAsPersona ? currentPersonaName : String(contact.displayName || contactName || "They");
     const _listener = replyAsPersona ? String(contact.displayName || contactName || "them") : currentPersonaName;
-    const _inPersonSystem = _inPerson
+    const _inPersonSystem = _inPerson && contactId === LOCATION_CHAT_ID
+        ? `[ IN-PERSON SCENE: everyone in this chat is with ${currentPersonaName} in the same place, face to face, not texting. This overrides the texting rules above: each reply is what the speaker says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
+        : _inPerson
         ? `[ IN-PERSON SCENE: ${currentPersonaName} and ${String(contact.displayName || contactName)} are face to face, not texting. This overrides the texting rules above: ${_speaker}'s reply is what ${_speaker} says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
         : "";
     const systemBlocks = [
@@ -761,7 +805,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (!contact.isGroup && bloomrProfileCtxBlock) {
         try {
             const _myB = await getBloomrMyProfile(currentPersonaId);
-            if (_myB) _parts.push(formatBloomrMyProfile(await resolveContextName(currentPersonaId), _myB));
+            if (_myB) _parts.push(formatBloomrMyProfile(await resolveContextName(currentPersonaId), _myB, await getContactKnownAge(currentPersonaId)));
         } catch {}
     }
     // Scrollr feed context
@@ -871,7 +915,13 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         // a meeting. That is false while they stand together, so drop that sentence.
         nextReplyInstruction = nextReplyInstruction
             .replace(/\s*[^.\[\]]*\bis not aware of [^.]*\./i, "")
-            + `\n[ In person: write what ${_speaker} says out loud to ${_listener}, not a text message. ]`;
+            + (contactId === LOCATION_CHAT_ID
+                ? `\n[ In person: write what the speaker says out loud to the others there, not a text message. ]`
+                : `\n[ In person: write what ${_speaker} says out loud to ${_listener}, not a text message. ]`);
+    } else if (_togetherLine || contactId === LOCATION_CHAT_ID) {
+        // 9.1.6: the same sentence is false whenever the prompt says they are together: a chat
+        // with roleplay off (the together line) and the location chat (everyone there is present).
+        nextReplyInstruction = nextReplyInstruction.replace(/\s*[^.\[\]]*\bis not aware of [^.]*\./i, "");
     }
     const finalReplyInstruction = _timeLead + (banWordsLine
         ? `${nextReplyInstruction}\n[ NEVER use following words: ${banWordsLine} ]`

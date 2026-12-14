@@ -27,12 +27,12 @@ function _normalizeBloomrMatches(raw: any): Array<[string, number, number]> {
     return out;
 }
 
-function _bloomrProfileToMatchTuple(profile: any, displayNameFallback: string): [string, number, number] | null {
+// 9.1.6: age is getContactKnownAge, after the caller's isContactKnownAdult check.
+function _bloomrProfileToMatchTuple(profile: any, displayNameFallback: string, age: number | null): [string, number, number] | null {
     const name = String(profile?.name || displayNameFallback || "").trim();
-    if (!name) return null;
-    const rawNum = Math.trunc(Number(profile?.age) || 0);
-    const parsedAge = parseAdultAgeInput(rawNum || "", { defaultAge: 25, maxAge: 99 });
-    if (parsedAge.under18) return null;
+    if (!name || age === null) return null;
+    const parsedAge = parseAdultAgeInput(age, { maxAge: 99 });
+    if (!parsedAge.valid || parsedAge.empty) return null;
     return [name, parsedAge.age, _normalizeBloomrSexCode(profile?.sex, 2)];
 }
 
@@ -44,10 +44,14 @@ async function _listClickrBloomrProfileTargets(): Promise<Array<{ lorebookId: st
     const allEntries = await api.v1.lorebook.entries();
     const entryNameById = new Map<string, string>();
     for (const e of allEntries) entryNameById.set(e.id, String(e.displayName || e.id || "").trim());
+    const adultSources: AdultCheckSources = { sheets: (await getCharacterSheets()) || {}, entries: allEntries || [] };
+    const adultIds = new Set<string>();
+    for (const id of Object.keys(bloomrData)) if (await isContactKnownAdult(id, adultSources)) adultIds.add(id);
     return Object.keys(bloomrData)
         .filter(id => {
             if (!id) return false;
             if (id === state.currentPersonaId || id === PROTAGONIST_ID) return false;
+            if (!adultIds.has(id)) return false;
             const profile = bloomrData[id];
             return profile && typeof profile === "object";
         })
@@ -105,7 +109,7 @@ async function generateBloomrMatchesForProfile(lorebookId: string): Promise<numb
 
     const profileBlock = JSON.stringify({
         name: profile.name || ownerName,
-        age: profile.age,
+        age: await getContactKnownAge(lorebookId),
         sex: profile.sex,
         location: profile.location,
         interests: profile.interests,

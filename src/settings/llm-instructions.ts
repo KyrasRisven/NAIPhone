@@ -475,7 +475,6 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
                 "You must strictly follow this template:",
                 "",
                 "NAME: name, nickname or alias (e.g. \"Faye Valentine\", \"Bobby\")",
-                "AGE: biological age (single number, e.g. \"27\")",
                 "SEX: gender (Male/Female)",
                 "LOCATION: country, city or area (use logic if unclear, keep blank if no assumptions)",
                 "BIO: short self description in 1st person up to 240 symbols; take in account character's speech, tone and grammar; use following language: ${PREFERRED_LANGUAGE}",

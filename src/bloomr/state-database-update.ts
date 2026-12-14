@@ -18,35 +18,6 @@ const BLOOMR_SLOGANS = [
     "I'm not like other girls... said every girl here."
 ];
 
-function isBloomrCandidateUnder18(
-    entry: any,
-    sheet?: CharacterSheet | null,
-    existingProfile?: any
-): boolean {
-    if (existingProfile?.age != null && parseAdultAgeInput(existingProfile.age, { extractDigits: true }).under18) {
-        return true;
-    }
-    if (sheet?.fields?.age && parseAdultAgeInput(sheet.fields.age, { extractDigits: true }).under18) {
-        return true;
-    }
-    const text = String(entry?.text || "");
-    if (!text) return false;
-
-    const ageLabelMatch = text.match(/(?:^|\n|\b)age\s*[:\-]\s*([^\n,;]+)/i);
-    if (ageLabelMatch && parseAdultAgeInput(ageLabelMatch[1], { extractDigits: true }).under18) {
-        return true;
-    }
-
-    const phraseMatches = text.matchAll(/\b(\d{1,2})\s*(?:-\s*)?(?:years?\s*old|yrs?\s*old|y\/o|yo)\b|\baged?\s+(\d{1,2})\b/gi);
-    for (const m of phraseMatches) {
-        const rawNum = m[1] || m[2];
-        if (rawNum && parseAdultAgeInput(rawNum).under18) {
-            return true;
-        }
-    }
-
-    return false;
-}
 
 // Opens the "Update Database" modal for Bloomr profile generation.
 async function openBloomrUpdateDatabaseModal(): Promise<void> {
@@ -63,7 +34,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
         return !alwaysOn || _udContactIds.has(e.id);
     });
     const existingBloomrData = await getBloomrData();
-    const characterSheets = await getCharacterSheets();
+    const adultSources: AdultCheckSources = { sheets: (await getCharacterSheets()) || {}, entries: allEntries };
 
     let selectedIds: string[] = [];
     let searchText = "";
@@ -104,9 +75,9 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     style: { margin: "0" },
                     onChange: async (checked) => {
                         if (checked) {
-                            if (isBloomrCandidateUnder18(e, characterSheets[e.id], existingBloomrData[e.id])) {
+                            if (!(await isContactKnownAdult(e.id, adultSources))) {
                                 selectedIds = selectedIds.filter(id => id !== e.id);
-                                api.v1.ui.toast(`${e.displayName || "Unknown"} is under 18 and cannot be added to Bloomr.`, { type: "warning" });
+                                await adultBlockedToast("Bloomr", e.id, e.displayName || "Unknown", adultSources);
                                 if (modalHandle) modalHandle.close();
                                 modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
                                 return;
@@ -182,11 +153,12 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         text: "Select ALL",
                         style: { height: "24px", fontSize: "0.78em", flexGrow: 1, padding: "0", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
                         callback: async () => {
-                            const eligible = visible.filter(e => !isBloomrCandidateUnder18(e, characterSheets[e.id], existingBloomrData[e.id]));
+                            const eligible: any[] = [];
+                            for (const e of visible) if (await isContactKnownAdult(e.id, adultSources)) eligible.push(e);
                             const skipped = visible.length - eligible.length;
                             selectedIds = eligible.map(e => e.id);
                             if (skipped > 0) {
-                                api.v1.ui.toast(`Skipped ${skipped} under-18 ${skipped === 1 ? "entry" : "entries"}.`, { type: "warning" });
+                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
                             }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
@@ -197,11 +169,12 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         style: { height: "24px", fontSize: "0.78em", flexGrow: 1, padding: "0", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
                         callback: async () => {
                             const missing = visible.filter(e => !existingBloomrData[e.id]);
-                            const eligible = missing.filter(e => !isBloomrCandidateUnder18(e, characterSheets[e.id], existingBloomrData[e.id]));
+                            const eligible: any[] = [];
+                            for (const e of missing) if (await isContactKnownAdult(e.id, adultSources)) eligible.push(e);
                             const skipped = missing.length - eligible.length;
                             selectedIds = eligible.map(e => e.id);
                             if (skipped > 0) {
-                                api.v1.ui.toast(`Skipped ${skipped} under-18 ${skipped === 1 ? "entry" : "entries"}.`, { type: "warning" });
+                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
                             }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
@@ -334,7 +307,6 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
 
                         bloomrData[eid] = {
                             name: parsed.nameVal || charName,
-                            age: parsed.ageVal,
                             sex: parsed.sexVal,
                             location: parsed.locationVal,
                             interests: parsed.interestsVal,

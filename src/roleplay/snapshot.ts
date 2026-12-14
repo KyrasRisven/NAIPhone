@@ -158,13 +158,20 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
                 clothes: _cw || _memo?.clothes || "" };
         }
         let _providerSnapPlace = "";
-        if (!(_cardApplies && _sceneNow.place.trim()) && subject.lorebookId) {
+        // 9.1.6: the location app knows only where people are now. A moment more than 6 messages
+        // back keeps its snapshot memory, the same rule as the scene card above. A chat with its own
+        // place (local context, a scene card place) keeps that place too.
+        const _isRecentMoment = !atMsgId || _atIdx >= _hist.length - 6;
+        const _chatOwnPlace = (_cardApplies && !!_sceneNow.place.trim()) || !!getContactLocalContext(contact).trim();
+        let _snapLoc: ResolvedEffectiveLocation | null = null;
+        if (_isRecentMoment && !_chatOwnPlace && subject.lorebookId) {
             try {
                 const _rlSnap = await resolveEffectiveLocation(subject.lorebookId, {
                     appId: "messenger",
                     allowLiveQuery: false
                 });
                 if (_rlSnap.source === "provider") {
+                    _snapLoc = _rlSnap;
                     const _sum = formatLocationContextSummary(_rlSnap);
                     const _tags = buildLocationV5TagList(_rlSnap).join(", ");
                     _providerSnapPlace = _tags && _sum && _sum.toLowerCase() !== _tags.toLowerCase()
@@ -306,7 +313,12 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
             }
         }
         if (!msgId) msgId = await insertSystemMessage(contactId, `[ ${prompt} ]`);
-        if (msgId) await upsertImgRequest(msgId, prompt, "V", false, false, subject, { cfgRescale: 0.5 });
+        // 9.1.6: the photo uses the place the prompt was written for, or none.
+        if (msgId) await upsertImgRequest(msgId, prompt, "V", false, false, subject, {
+            cfgRescale: 0.5,
+            chatContactId: contactId,
+            ...(_snapLoc ? { resolvedLocation: _snapLoc } : { skipLocation: true })
+        });
     } catch (e) {
         api.v1.ui.toast(`Snapshot failed: ${(e as Error).message || e}`, { type: "error" });
     } finally {

@@ -870,7 +870,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             // autoViewImage: create request if missing so TM auto-generates
             if ((renderPrefs as any).autoViewImage === true && !req.seed) {
                 const senderForAV = state.contacts.find((c: any) => c.lorebookId === msg.senderId) || null;
-                req = await upsertImgRequest(_imgKey, rawPromptForGen, currentAspect, false, false, senderForAV);
+                req = await upsertImgRequest(_imgKey, rawPromptForGen, currentAspect, false, false, senderForAV, { chatContactId: contactId });
             }
 
             const dims = getImageRequestDimensions(req, currentAspect);
@@ -1020,13 +1020,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     const _combinedRaw = [textBefore.trim(), textAfter.trim()].filter(Boolean).join(' ');
                     const _voicePlayCombined = async () => {
                         try {
-                            const _ttsText = _combinedRaw
-                                .replace(/\*[^*]*\*/g, '')
-                                .replace(/[^\u0041-\u005A\u0061-\u007A\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u0400-\u04FF\u0300-\u036F0-9 !?,.:;'\-\n]/g, ' ')
-                                .replace(/ ([,.])/g, '$1')
-                                .replace(/ {2,}/g, ' ')
-                                .trim();
-                            await (api.v1 as any).tts.speak(_ttsText);
+                            await speakVoiceText(_combinedRaw);
                         } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                     };
                     const _voiceParts = _combinedRaw
@@ -1073,13 +1067,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 if (_combinedRaw) {
                     const _voicePlayCombined = async () => {
                         try {
-                            const _ttsText = _combinedRaw
-                                .replace(/\*[^*]*\*/g, '')
-                                .replace(/[^\u0041-\u005A\u0061-\u007A\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u0400-\u04FF\u0300-\u036F0-9 !?,.:;'\-\n]/g, ' ')
-                                .replace(/ ([,.])/g, '$1')
-                                .replace(/ {2,}/g, ' ')
-                                .trim();
-                            await (api.v1 as any).tts.speak(_ttsText);
+                            await speakVoiceText(_combinedRaw);
                         } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                     };
                     for (const _vp of buildVoiceBubbleParts(_combinedRaw, _voicePlayCombined)) {
@@ -1155,8 +1143,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             if (_useVoice) {
                 const _voicePlaySimple = async () => {
                     try {
-                        const _t = _msgText.replace(/\*[^*]*\*/g, '').replace(/[^\u0041-\u005A\u0061-\u007A\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u0400-\u04FF\u0300-\u036F0-9 !?,.:;'\-\n]/g, ' ').replace(/ ([,.])/g, '$1').replace(/ {2,}/g, ' ').trim();
-                        await (api.v1 as any).tts.speak(_t);
+                        await speakVoiceText(_msgText);
                     } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                 };
                 for (const _vp of buildVoiceBubbleParts(_msgText, _voicePlaySimple)) {
@@ -1370,7 +1357,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                 if (_editPromptBlock?.full) {
                                                     const _senderForEdit = s.contacts.find(c => c.lorebookId === msg.senderId) || null;
                                                     const _editAspect = getImageRequestDimensions((await getImageRequests() || {})[_editTargetId] || {}, lastUsedAspect).aspect;
-                                                    await upsertImgRequest(_editTargetId, _editPromptBlock.full, _editAspect, false, false, _senderForEdit);
+                                                    await upsertImgRequest(_editTargetId, _editPromptBlock.full, _editAspect, false, false, _senderForEdit, { chatContactId: contactId });
                                                 }
                                             }
                                             if (editModalHandle) editModalHandle.close();
@@ -3033,7 +3020,7 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     if (_pendingPurgePart) windowContent = [_pendingPurgePart, ...windowContent];
     // The adopt door lives on the messenger window, which is where images are
     // dropped in — it has to exist in the DOM before the bridge can write to it.
-    windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart()];
+    windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart(), await bridgeKeepPngPart(), ttsCuePart()];
     _currentScreen = contactId ? contactId : "contacts";
     const _messengerWindowOpts = {
         id: "chat-sim-main-window",

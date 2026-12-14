@@ -14,7 +14,10 @@
 // the section was deleted, the permission was revoked — the old photo is still
 // hanging there, which is strictly better than destroying it on the way to a
 // replacement that never arrived.
-async function retakeSnapshot(oldId: string, prompt: string, critique?: string, adjust?: CameraAdjust): Promise<void> {
+// 9.1.6: loc is the place to apply (from a reshoot). Without it, a retake applies no place:
+// the stored prompt already holds the place tags the shot was composed with, and a new lookup
+// could replace them (a move since, an earlier moment, or an edit by the player).
+async function retakeSnapshot(oldId: string, prompt: string, critique?: string, adjust?: CameraAdjust, loc?: ResolvedEffectiveLocation | null): Promise<void> {
     const old = await getCameraAnchor(oldId);
     if (!old) { api.v1.ui.toast("That photo is no longer pinned.", { type: "error" }); return; }
     if (!prompt || !prompt.includes("\u2997")) {
@@ -30,7 +33,10 @@ async function retakeSnapshot(oldId: string, prompt: string, critique?: string, 
     const critiques = (old.critiques || []).slice();
     if (critique && critique.trim()) critiques.push(critique.trim());
 
-    await upsertImgRequest(newId, prompt, old.aspect, true, false, null, { sourceApp: "various" });
+    await upsertImgRequest(newId, prompt, old.aspect, true, false, null, {
+        sourceApp: "various",
+        ...(loc ? { resolvedLocation: loc } : { skipLocation: true })
+    });
     // Keep seed (8.37.0): only when something changed, or a retake would be the same picture.
     const _changed = prompt !== old.prompt || JSON.stringify(nextAdjust || null) !== JSON.stringify(sanitizeCameraAdjust(old.adjust) || null);
     if (_changed && await getCameraKeepSeed()) {
@@ -108,8 +114,9 @@ async function reshootSnapshot(oldId: string): Promise<void> {
 
     const cache = await getAppCache();
     let prompt = "";
+    const _locOut: { loc?: ResolvedEffectiveLocation | null } = {};
     try {
-        prompt = await buildCameraPrompt(target, typeof cache.camera_note === "string" ? cache.camera_note : "", a);
+        prompt = await buildCameraPrompt(target, typeof cache.camera_note === "string" ? cache.camera_note : "", a, _locOut);
     } catch (e) {
         api.v1.error("[Camera] reshoot prompt failed", e);
         api.v1.ui.toast("Could not read the scene. Try again.", { type: "error" });
@@ -122,7 +129,7 @@ async function reshootSnapshot(oldId: string): Promise<void> {
 
     // Standing corrections outlive the prompt they were first applied to —
     // otherwise a reshoot would quietly undo every tag in the Adjust panel.
-    await retakeSnapshot(oldId, applyCameraAdjustToPrompt(prompt, a.adjust), undefined, a.adjust);
+    await retakeSnapshot(oldId, applyCameraAdjustToPrompt(prompt, a.adjust), undefined, a.adjust, target.mode === "latest" ? (_locOut.loc || null) : null);
 }
 
 // Rewrites a prompt from a plain-English complaint. Deliberately goes back

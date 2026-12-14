@@ -7,7 +7,9 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
     const relationships = await getRelationships();
     const activeScreenId = getActiveChatScreenContactId();
 
-    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false);
+    // 9.1.6: not the location chat. Its members are only the people at the player's place, and a
+    // background message there could come from nobody (only the player is in it).
+    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false && c.lorebookId !== LOCATION_CHAT_ID);
     const isEligiblePersonal = (c: ChatContact) =>
         !c.isGroup &&
         c.lorebookId !== PROTAGONIST_ID &&
@@ -95,7 +97,7 @@ async function triggerBackgroundMessengerActivity(probabilityFactor: number): Pr
             const _mine = await getBloomrMyProfile(state.currentPersonaId);
             const _thr = state.threads[threadId] || [];
             if (_mine && (_thr.length === 0 || api.v1.random.int(1, 100) <= 35)) {
-                _pingNote = `${formatBloomrMyProfile(personaName, _mine)}\n[ ${contact.displayName} has seen ${personaName}'s Bloomr profile above. Let something in it be why they are texting now (a match, something in the bio, an interest they share or tease about), in their own way. ]`;
+                _pingNote = `${formatBloomrMyProfile(personaName, _mine, await getContactKnownAge(state.currentPersonaId))}\n[ ${contact.displayName} has seen ${personaName}'s Bloomr profile above. Let something in it be why they are texting now (a match, something in the bio, an interest they share or tease about), in their own way. ]`;
             }
         } catch {}
     }
@@ -238,7 +240,7 @@ async function _triggerBackgroundPost(): Promise<void> {
 
         // Fetch author details
         const allEntries = await loreEntriesForContext();
-        const authorEntry = allEntries.find(e => e.id === authorId);
+        const authorEntry = findLoreEntryForContact(allEntries, authorId, allContacts.find(c => c.lorebookId === authorId)?.displayName, new Set(allContacts.map(c => c.lorebookId)));
         if (!authorEntry) return;
 
         const authorName = authorEntry.displayName || "Unknown";

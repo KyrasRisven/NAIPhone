@@ -1,0 +1,2044 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-needr
+name: NAIPhone ExtApp — Needr
+createdAt: 1797200000000
+updatedAt: 1797200000000
+version: 1.1.2
+author: Kyras
+description: Needs tracker external app for NAIPhone. Tracks hunger, social need, tiredness, intimacy and arousal for each character on the phone's clock, from Mapr presence and from story passages, and shares them with Mapr so the needs shape where characters go and which room they use.
+memoryLimit: 8
+---*/
+
+// ============================================================================
+// NAIPhone External App: Needr (character needs tracker)
+// Protocol: naiphone-ext/1.0 | Needs bus naiphone:needs:* 1.0 (docs/needr-spec.md)
+// ============================================================================
+//
+// 1.0.0: Needr runs without Mapr 1.0.32. When Mapr sends no
+// naiphone:presence:changed messages, Needr falls back to Hook D
+// (naiphone:location:invalidated) for home / away and who shares a place, and
+// else to the plain-day model (spec section 6.2). A high need has no penalty:
+// needs only bias choices in other apps and the story context.
+
+const APP_ID = "needr";
+const APP_VERSION = "1.1.2";
+const APP_PROTOCOL = "naiphone-ext/1.0";
+const APP_API_VERSION = "1.3";
+const HOOKS_API_VERSION = "1.5";
+const NEEDS_API_VERSION = "1.0";
+const STORAGE_KEY_STATE = "needr_state_v1";
+const CONTEXT_HEADER = "[ 🌡️ Needs ]";
+const CONTEXT_PRIORITY = 43;
+const MAX_LOG = 40;
+// 1.1.2: passage ids on the current story branch. historyStorage follows undo,
+// so a passage that undo or retry removed is missing here (see reconcilePassages).
+const STORAGE_KEY_PASSAGES = "needr_passages_v1";
+const MAX_APPLIED = 60;
+const STALE_MINUTES = 360;
+const MAX_JUMP_MINUTES = 10080;
+const STEP_MINUTES = 30;
+
+const NEED_IDS = ["hunger", "social", "tiredness", "intimacy", "arousal"];
+const ADULT_NEEDS = ["intimacy", "arousal"];
+const NEED_META = {
+    hunger:    { label: "Hunger",    emoji: "🍽️", word: "hungry",           adj: true },
+    social:    { label: "Social",    emoji: "💬", word: "lonely",           adj: true },
+    tiredness: { label: "Tiredness", emoji: "😴", word: "tired",            adj: true },
+    intimacy:  { label: "Intimacy",  emoji: "💞", word: "misses closeness", adj: false },
+    arousal:   { label: "Arousal",   emoji: "🔥", word: "restless",         adj: true }
+};
+const LEVELS = [
+    { id: "none",   min: 0,  color: "#22c55e" },
+    { id: "want",   min: 40, color: "#eab308" },
+    { id: "need",   min: 70, color: "#f97316" },
+    { id: "urgent", min: 90, color: "#ef4444" }
+];
+const LEVEL_RANK = { none: 0, want: 1, need: 2, urgent: 3 };
+
+// Meal times and the sleep window in minutes of the day, before tag shifts.
+const MEAL_TIMES = [420, 750, 1140];
+const SLEEP_START = 1380;
+const SLEEP_END = 420;
+const FAST_TIRED_START = 1320;
+const FAST_TIRED_END = 300;
+
+// Relief strength (spec 6.6): arousal drop and pause in minutes.
+const RELIEF_LEVELS = {
+    weak:   { drop: 40,  pause: 60 },
+    normal: { drop: 80,  pause: 120 },
+    strong: { drop: 100, pause: 240 },
+    total:  { drop: 100, pause: 480 }
+};
+// solo_content (spec 6.5): intimacy drop and whether the rise slows for 6 h.
+const SOLO_CONTENT_LEVELS = {
+    none: { drop: 0,  slow: false },
+    some: { drop: 10, slow: true },
+    most: { drop: 30, slow: true },
+    full: { drop: 50, slow: false }
+};
+const SOLO_CHANCE = { never: 0, low: 10, normal: 25, high: 50 };
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _isOpen = false;
+let _stateCache = null;
+let _stateLoadPromise = null;
+let _saveQueue = Promise.resolve();
+const _pendingRpcs = new Map();
+let _rpcSeq = 0;
+let _contactsCache = [];
+let _contactsAt = 0;
+let _adultContent = false;
+// Host isAdult answers by contact id. null (no answer): no one is an adult.
+let _adultById = null;
+let _persona = { personaId: "__PROTAGONIST__", displayName: "Player" };
+let _clock = { currTs: 0, hour: 9, minute: 0, tickSeq: 0 };
+let _tagsById = {};
+let _maprTagsById = {};
+let _conflictsById = {};
+let _tagsAt = 0;
+let _lastContextBody = null;
+let _tickQueue = Promise.resolve();
+let _passageQueue = Promise.resolve();
+const _pendingHistory = new Map();
+// Last Hook D location of the player's persona, for "with the player" without Mapr presence.
+let _personaHookD = null;
+
+// UI state
+let _screen = "list";
+let _selectedCid = "";
+let _hideEstimated = false;
+// 1.1.1: unsaved slider values on the detail screen, by need. A redraw from a clock
+// tick shows these instead of the stored values. Cleared on save, reset or leaving.
+let _handDrafts = {};
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+function getSelfScriptId() {
+    try {
+        if (api && api.v1 && api.v1.script && typeof api.v1.script.id === "string" && api.v1.script.id.trim()) {
+            return api.v1.script.id.trim();
+        }
+    } catch (e) {}
+    return "naiphone-ext-needr";
+}
+
+function randInt(min, max) {
+    const lo = Math.ceil(Number(min) || 0);
+    const hi = Math.floor(Number(max) || lo);
+    if (hi <= lo) return lo;
+    try {
+        if (api && api.v1 && api.v1.random && typeof api.v1.random.int === "function") {
+            return api.v1.random.int(lo, hi);
+        }
+    } catch (e) {}
+    return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+function setScriptTimer(fn, ms) {
+    try {
+        if (api && api.v1 && api.v1.timers && typeof api.v1.timers.setTimeout === "function") {
+            return api.v1.timers.setTimeout(fn, ms);
+        }
+    } catch (e) {}
+    return setTimeout(fn, ms);
+}
+
+// api.v1.timers.setTimeout returns a Promise of the id (see Mapr 1.0.20).
+function clearScriptTimer(id) {
+    if (id == null) return;
+    Promise.resolve(id).then(function (n) {
+        if (typeof n !== "number") return;
+        if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+            return api.v1.timers.clearTimeout(n);
+        }
+        clearTimeout(n);
+    }).catch(function () {});
+}
+
+function toast(msg, type) {
+    try {
+        if (api && api.v1 && api.v1.ui && typeof api.v1.ui.toast === "function") {
+            api.v1.ui.toast(String(msg || ""), { type: type || "info" });
+        }
+    } catch (e) {}
+}
+
+function logInfo(msg) {
+    try {
+        if (api && api.v1 && typeof api.v1.log === "function") api.v1.log("[Needr] " + String(msg || ""));
+    } catch (e) {}
+}
+
+function logError(msg, err) {
+    try {
+        if (api && api.v1 && typeof api.v1.error === "function") {
+            let detail = "";
+            if (err instanceof Error) detail = err.message || err.name || "Error";
+            else if (typeof err === "string") detail = err;
+            else if (err) { try { detail = JSON.stringify(err); } catch (e2) { detail = String(err); } }
+            api.v1.error("[Needr] " + String(msg || "") + (detail ? (": " + detail) : ""));
+        }
+    } catch (e) {}
+}
+
+function clampNum(v, lo, hi, fallback) {
+    const n = Number(v);
+    if (!isFinite(n)) return fallback;
+    return Math.max(lo, Math.min(hi, n));
+}
+
+function mod1440(m) {
+    return ((Math.floor(m) % 1440) + 1440) % 1440;
+}
+
+// True when minute of day m lies in [start, end), with wrap past midnight.
+function inWindow(m, start, end) {
+    const x = mod1440(m), s = mod1440(start), e = mod1440(end);
+    if (s === e) return false;
+    return s < e ? (x >= s && x < e) : (x >= s || x < e);
+}
+
+function hashText(s) {
+    let h = 5381;
+    const str = String(s || "");
+    for (let i = 0; i < str.length; i++) {
+        h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+    }
+    return (h >>> 0).toString(36) + ":" + str.length;
+}
+
+function escapeRegex(s) {
+    return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function levelOf(v) {
+    const n = Number(v) || 0;
+    if (n >= 90) return "urgent";
+    if (n >= 70) return "need";
+    if (n >= 40) return "want";
+    return "none";
+}
+
+function levelColor(level) {
+    for (let i = 0; i < LEVELS.length; i++) if (LEVELS[i].id === level) return LEVELS[i].color;
+    return "#22c55e";
+}
+
+function formatMinute(m) {
+    const x = mod1440(m);
+    const h = Math.floor(x / 60), mm = x % 60;
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return h12 + ":" + (mm < 10 ? "0" : "") + mm + (h < 12 ? " AM" : " PM");
+}
+
+// Minute of the day at world timestamp ts, from the last known clock reading.
+function minuteOfDayAt(ts) {
+    const nowMin = (Number(_clock.hour) || 0) * 60 + (Number(_clock.minute) || 0);
+    return mod1440(nowMin - ((_clock.currTs || 0) - ts));
+}
+
+// ============================================================================
+// State (needr_state_v1 in storyStorage)
+// ============================================================================
+
+function defaultSettings() {
+    return { speed: 1, trackAdult: true, readStoryAi: false, addContext: true, sendToMapr: true };
+}
+
+function normalizeNeeds(raw) {
+    const out = {};
+    const src = raw && typeof raw === "object" ? raw : {};
+    for (let i = 0; i < NEED_IDS.length; i++) {
+        const k = NEED_IDS[i];
+        if (typeof src[k] === "number" && isFinite(src[k])) out[k] = clampNum(src[k], 0, 100, 0);
+    }
+    return out;
+}
+
+function normalizeTsMap(raw) {
+    const out = {};
+    const src = raw && typeof raw === "object" ? raw : {};
+    Object.keys(src).forEach(function (k) {
+        if (typeof src[k] === "number" && isFinite(src[k])) out[k] = src[k];
+    });
+    return out;
+}
+
+function normalizeChar(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const num = function (v) { return typeof v === "number" && isFinite(v) ? v : null; };
+    return {
+        needs: normalizeNeeds(r.needs),
+        // holdUntilTs: no rate change at all (hand change). noRiseUntilTs: no rise (meal, release).
+        holdUntilTs: normalizeTsMap(r.holdUntilTs),
+        noRiseUntilTs: normalizeTsMap(r.noRiseUntilTs),
+        lastFedTs: num(r.lastFedTs),
+        asleep: r.asleep === true,
+        lastPresence: r.lastPresence && typeof r.lastPresence === "object" ? r.lastPresence : null,
+        hookD: r.hookD && typeof r.hookD === "object" ? r.hookD : null,
+        estimated: r.estimated !== false,
+        source: typeof r.source === "string" ? r.source : "plain",
+        diningVisit: r.diningVisit && typeof r.diningVisit === "object" ? r.diningVisit : null,
+        lastMealSlotKey: typeof r.lastMealSlotKey === "string" ? r.lastMealSlotKey : "",
+        lastSoloRollTs: num(r.lastSoloRollTs),
+        intimacySlowUntilTs: num(r.intimacySlowUntilTs),
+        lastPushTs: num(r.lastPushTs),
+        lastPushSig: typeof r.lastPushSig === "string" ? r.lastPushSig : "",
+        log: Array.isArray(r.log) ? r.log.slice(-MAX_LOG) : []
+    };
+}
+
+function normalizeState(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const s = Object.assign(defaultSettings(), r.settings && typeof r.settings === "object" ? r.settings : {});
+    s.speed = clampNum(s.speed, 0.25, 3, 1);
+    const chars = {};
+    const src = r.chars && typeof r.chars === "object" ? r.chars : {};
+    Object.keys(src).forEach(function (cid) { chars[cid] = normalizeChar(src[cid]); });
+    return {
+        version: 1,
+        settings: s,
+        chars: chars,
+        // Story passages Needr applied, in order: { id, deltas: { cid: { need: change } } }.
+        applied: Array.isArray(r.applied) ? r.applied.filter(function (a) { return a && typeof a.id === "string"; }).slice(-MAX_APPLIED) : [],
+        lastTickSeq: clampNum(r.lastTickSeq, 0, 1e12, 0),
+        lastTimestamp: typeof r.lastTimestamp === "number" && isFinite(r.lastTimestamp) ? r.lastTimestamp : null
+    };
+}
+
+function loadState() {
+    if (_stateCache) return Promise.resolve(_stateCache);
+    if (!_stateLoadPromise) {
+        _stateLoadPromise = (async function () {
+            let raw = null;
+            try {
+                raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
+            } catch (e) {
+                logError("storyStorage.get failed", e);
+            }
+            if (typeof raw === "string") {
+                try { raw = JSON.parse(raw); } catch (e) { raw = null; }
+            }
+            return normalizeState(raw);
+        })().then(function (st) {
+            if (!_stateCache) _stateCache = st;
+            _stateLoadPromise = null;
+            return _stateCache;
+        }, function (e) {
+            _stateLoadPromise = null;
+            throw e;
+        });
+    }
+    return _stateLoadPromise;
+}
+
+function saveState(state) {
+    _stateCache = state;
+    const serialized = JSON.stringify(state);
+    _saveQueue = _saveQueue.catch(function () {}).then(async function () {
+        try {
+            await api.v1.storyStorage.set(STORAGE_KEY_STATE, serialized);
+        } catch (e) {
+            logError("storyStorage.set failed", e);
+        }
+    });
+    return _saveQueue;
+}
+
+// ts: when it happened (default now), so changes made during a time skip show their own time.
+function addLog(rec, source, need, from, to, why, ts) {
+    const at = typeof ts === "number" ? ts : (_clock.currTs || 0);
+    rec.log.push({
+        at: at,
+        time: formatMinute(minuteOfDayAt(at)),
+        need: need || "",
+        from: typeof from === "number" ? Math.round(from) : null,
+        to: typeof to === "number" ? Math.round(to) : null,
+        source: source || "",
+        why: String(why || "").slice(0, 120)
+    });
+    if (rec.log.length > MAX_LOG) rec.log = rec.log.slice(-MAX_LOG);
+}
+
+// ============================================================================
+// Host Messaging & RPC
+// ============================================================================
+
+function unwrapEnvelope(arg0, arg1) {
+    if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
+        return { fromScriptId: arg0, data: arg1 };
+    }
+    if (arg0 && typeof arg0 === "object") {
+        const payload = (arg0.data && typeof arg0.data === "object")
+            ? arg0.data
+            : ((arg0.payload && typeof arg0.payload === "object") ? arg0.payload : arg0);
+        const from = String(arg0.fromScriptId || arg0.senderScriptId || arg0.senderId || (payload && payload.senderScriptId) || "");
+        return { fromScriptId: from, data: payload };
+    }
+    return null;
+}
+
+function buildEnvelope(payload, targetScriptId) {
+    return Object.assign({}, payload, {
+        protocol: APP_PROTOCOL,
+        apiVersion: APP_API_VERSION,
+        extHooksVersion: HOOKS_API_VERSION,
+        senderScriptId: getSelfScriptId(),
+        targetScriptId: targetScriptId || undefined
+    });
+}
+
+async function sendToHost(payload, preferDirect) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi) return;
+    const envelope = buildEnvelope(payload, _hostScriptId);
+    try {
+        if (preferDirect && _hostScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(_hostScriptId, envelope);
+            return;
+        }
+        if (typeof msgApi.broadcast === "function") {
+            await msgApi.broadcast(envelope);
+            return;
+        }
+        if (_hostScriptId && typeof msgApi.send === "function") await msgApi.send(_hostScriptId, envelope);
+    } catch (e) {
+        logError("sendToHost failed (" + String(payload && payload.type || "unknown") + ")", e);
+    }
+}
+
+// The needs bus goes to every script. No targetScriptId, so Mapr and Core both
+// accept it (they drop messages addressed to another script).
+async function broadcastBus(payload) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    try {
+        await msgApi.broadcast(buildEnvelope(payload, ""));
+    } catch (e) {
+        logError("broadcast failed (" + String(payload && payload.type || "unknown") + ")", e);
+    }
+}
+
+async function sendDirect(scriptId, payload) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi || !scriptId) return;
+    try {
+        if (typeof msgApi.send === "function") await msgApi.send(scriptId, buildEnvelope(payload, scriptId));
+        else if (typeof msgApi.broadcast === "function") await msgApi.broadcast(buildEnvelope(payload, scriptId));
+    } catch (e) {
+        logError("send failed (" + String(payload && payload.type || "unknown") + ")", e);
+    }
+}
+
+function rpcCall(method, params, timeoutMs) {
+    const reqId = "needr_rpc_" + Date.now() + "_" + (++_rpcSeq);
+    const ms = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 90000;
+    return new Promise(function (resolve, reject) {
+        let settled = false;
+        const timerId = setScriptTimer(function () {
+            if (settled) return;
+            settled = true;
+            _pendingRpcs.delete(reqId);
+            reject(new Error("RPC timeout: " + method));
+        }, ms);
+        _pendingRpcs.set(reqId, {
+            resolve: function (val) {
+                if (settled) return;
+                settled = true;
+                clearScriptTimer(timerId);
+                resolve(val);
+            },
+            reject: function (err) {
+                if (settled) return;
+                settled = true;
+                clearScriptTimer(timerId);
+                reject(err);
+            }
+        });
+        sendToHost({ type: "rpc:request", requestId: reqId, method: method, params: params || {} }, false);
+    });
+}
+
+async function registerAppWithHost() {
+    await sendToHost({
+        type: "app:register",
+        manifest: {
+            appId: APP_ID,
+            label: "Needr",
+            emoji: "🌡️",
+            iconBg: "linear-gradient(135deg, #f43f5e, #f97316, #eab308)",
+            iconShadow: "0 4px 12px rgba(244,63,94,0.45)",
+            homePartId: "chat-sim-home-app-icon-needr",
+            adultOnly: false,
+            hasSettings: true,
+            settingsSummary: "Character needs: hunger, social, tiredness and more",
+            hasBackgroundActivity: false,
+            skipCachedLaunchRender: true
+        }
+    }, false);
+}
+
+async function announceBus() {
+    await broadcastBus({
+        type: "naiphone:needs:ready",
+        providerId: APP_ID,
+        apiVersion: NEEDS_API_VERSION,
+        adultStats: _adultContent
+    });
+    // Mapr 1.0.32 answers with one naiphone:presence:changed per character.
+    await broadcastBus({ type: "naiphone:presence:query", providerId: APP_ID });
+}
+
+async function discoverHost() {
+    await sendToHost({ type: "host:discover" }, false);
+    await registerAppWithHost();
+}
+
+// ============================================================================
+// Contacts, Clock & Lorebook Tags
+// ============================================================================
+
+async function refreshContacts(force) {
+    if (!force && Date.now() - _contactsAt < 120000 && _contactsCache.length) return;
+    _contactsAt = Date.now();
+    try {
+        const res = await rpcCall("getContacts", { includeHidden: true, avatarSize: 40 }, 15000);
+        if (res && Array.isArray(res.contacts)) {
+            _contactsCache = res.contacts;
+            _adultContent = res.adultContentEnabled === true;
+            _persona = {
+                personaId: res.currentPersonaId || "__PROTAGONIST__",
+                displayName: res.currentPersonaDisplayName || res.protagonistDisplayName || "Player"
+            };
+            await refreshAdultFlags();
+        }
+    } catch (e) {
+        logError("getContacts failed", e);
+    }
+}
+
+async function refreshClock() {
+    try {
+        const res = await rpcCall("getClockState", {}, 15000);
+        if (res && res.clock) {
+            _clock = {
+                currTs: clampNum(res.currTimestamp, 0, 1e12, _clock.currTs),
+                hour: typeof res.clock.hour === "number" ? res.clock.hour : _clock.hour,
+                minute: typeof res.clock.minute === "number" ? res.clock.minute : _clock.minute,
+                tickSeq: clampNum(res.tickSeq, 0, 1e12, _clock.tickSeq)
+            };
+        }
+    } catch (e) {
+        logError("getClockState failed", e);
+    }
+}
+
+// 1.1.1: hidden contacts (inContacts false) keep their needs but do not show, push
+// or go into the story context. includeHidden lists them too.
+function getTrackedContacts(includeHidden) {
+    const out = [];
+    for (let i = 0; i < _contactsCache.length; i++) {
+        const c = _contactsCache[i];
+        if (!c || c.isGroup || !c.lorebookId) continue;
+        if (!includeHidden && c.inContacts === false) continue;
+        if (c.lorebookId === "__PROTAGONIST__" || c.lorebookId === "__SYSTEM__") continue;
+        if (c.lorebookId === _persona.personaId) continue;
+        out.push(c);
+    }
+    return out;
+}
+
+function isHiddenContact(cid) {
+    const c = getContact(cid);
+    return !!c && c.inContacts === false;
+}
+
+function getContact(cid) {
+    for (let i = 0; i < _contactsCache.length; i++) if (_contactsCache[i].lorebookId === cid) return _contactsCache[i];
+    return null;
+}
+
+function displayName(cid) {
+    if (cid === _persona.personaId || cid === "player") return _persona.displayName || "Player";
+    const c = getContact(cid);
+    return c ? (c.displayName || cid) : cid;
+}
+
+async function refreshAdultFlags() {
+    const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
+    // 1.1.2: the player's persona too, so the player counts as a partner only as an adult.
+    if (_persona.personaId && ids.indexOf(_persona.personaId) === -1) ids.push(_persona.personaId);
+    if (!ids.length) { _adultById = {}; return; }
+    // 1.1.1: a failed request keeps the last answer, so a timeout does not erase adult needs.
+    try {
+        const res = await rpcCall("isAdult", { contactIds: ids }, 15000);
+        if (res && res.results && typeof res.results === "object") _adultById = res.results;
+    } catch (e) {
+        logError("isAdult failed", e);
+    }
+}
+
+function isAdultContact(cid) {
+    return !!_adultById && _adultById[cid] === true;
+}
+
+// True only when the host answered "not adult" for this contact. No answer is not a "no".
+function isKnownNotAdult(cid) {
+    return !!_adultById && _adultById[cid] === false;
+}
+
+// Spec section 4: adult content on, the host says adult, Track adult needs on.
+function isAdultEligible(state, cid) {
+    if (!_adultContent || !state.settings.trackAdult) return false;
+    return isAdultContact(cid);
+}
+
+// ── Profile tags (spec 5.2, 5.3) ────────────────────────────────────────────
+// A lorebook line that starts with "##" is a NovelAI comment. Needr acts only
+// on "needr:" words. It reads "mapr:" words only to warn about opposite tags.
+const NEEDR_TAG_RE = /(?:^|[\s,;])needr:([a-zA-Z_]+)(?:=([^\s#]+))?/gi;
+const MAPR_TAG_RE = /(?:^|[\s,;])mapr:([a-zA-Z_]+(?:\.[a-zA-Z_]+)?)(?:=([^\s#]+))?/gi;
+const MAPR_CONFLICT_ALIASES = {
+    introvert: "loner", nightowl: "night_owl", earlybird: "early_bird",
+    avoid_person: "avoids_person", avoids_people: "avoids_person"
+};
+
+function parseCommentTags(text, re, stripScope) {
+    const out = {};
+    const lines = String(text || "").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        if (!/^\s*##/.test(lines[i])) continue;
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(lines[i])) !== null) {
+            let key = String(m[1] || "").toLowerCase();
+            if (stripScope && key.indexOf(".") !== -1) key = key.slice(key.indexOf(".") + 1);
+            const val = m[2] === undefined ? "" : String(m[2]).toLowerCase();
+            if (!out[key]) out[key] = [];
+            out[key].push(val);
+        }
+    }
+    return out;
+}
+
+function tagFirst(tags, key) {
+    return tags && tags[key] && tags[key].length ? tags[key][0] : "";
+}
+
+function tagScale(tags, key, low, high) {
+    const v = tagFirst(tags, key);
+    if (!v) return 1;
+    if (v === "low") return low;
+    if (v === "high") return high;
+    const n = Number(v);
+    if (isFinite(n) && n > 0) return n > 5 ? n / 100 : n;
+    return 1;
+}
+
+function tagsFor(cid) {
+    return _tagsById[cid] || {};
+}
+
+function sleepShift(tags) {
+    const v = tagFirst(tags, "sleep");
+    if (v === "night_owl") return 120;
+    if (v === "early_bird") return -60;
+    return 0;
+}
+
+function partnerInfo(tags) {
+    const ids = [];
+    let player = false, anyone = false;
+    (tags.partner || []).forEach(function (v) {
+        String(v || "").split(",").forEach(function (p) {
+            const x = p.trim();
+            if (!x) return;
+            if (x === "anyone") anyone = true;
+            else if (x === "player") player = true;
+            else ids.push(x);
+        });
+    });
+    return { ids: ids, player: player, anyone: anyone };
+}
+
+function soloLevel(tags) {
+    const v = tagFirst(tags, "solo");
+    if (!v) return "normal";
+    if (SOLO_CHANCE[v] !== undefined) return v;
+    const n = Number(v);
+    if (!isFinite(n) || n <= 0) return "never";
+    return n < 15 ? "low" : (n < 35 ? "normal" : "high");
+}
+
+function soloChance(tags) {
+    const v = tagFirst(tags, "solo");
+    if (!v) return SOLO_CHANCE.normal;
+    if (SOLO_CHANCE[v] !== undefined) return SOLO_CHANCE[v];
+    const n = Number(v);
+    return isFinite(n) ? clampNum(n, 0, 100, 25) : SOLO_CHANCE.normal;
+}
+
+function isFixed(tags, need) {
+    return (tags.fixed || []).some(function (v) {
+        return String(v || "").split(",").indexOf(need) !== -1;
+    });
+}
+
+function findConflicts(cid, tags, mtags) {
+    const out = [];
+    const has = function (k) { return !!(mtags[k] && mtags[k].length); };
+    const mval = function (k) { return mtags[k] || []; };
+    Object.keys(tags).forEach(function (k) {
+        if (k === "partner" || k === "fixed") return;
+        const uniq = tags[k].filter(function (v, i, a) { return a.indexOf(v) === i; });
+        if (uniq.length > 1) out.push("needr:" + k + " has two values (" + uniq.join(", ") + ")");
+    });
+    const social = tagFirst(tags, "social");
+    if (social === "high") {
+        if (has("loner")) out.push("needr:social=high conflicts with mapr:loner");
+        if (mval("social").indexOf("low") !== -1) out.push("needr:social=high conflicts with mapr:social=low");
+    }
+    if (social === "low") {
+        mval("social").forEach(function (v) {
+            if (v === "high" || v === "") out.push("needr:social=low conflicts with mapr:social" + (v ? "=" + v : ""));
+        });
+    }
+    const sleep = tagFirst(tags, "sleep");
+    if (sleep === "night_owl" && has("early_bird")) out.push("needr:sleep=night_owl conflicts with mapr:early_bird");
+    if (sleep === "early_bird") {
+        if (has("night_owl")) out.push("needr:sleep=early_bird conflicts with mapr:night_owl");
+        if (has("sleeps_in")) out.push("needr:sleep=early_bird conflicts with mapr:sleeps_in");
+    }
+    const avoided = [];
+    mval("avoids_person").forEach(function (v) {
+        String(v || "").split(",").forEach(function (p) { if (p.trim()) avoided.push(p.trim()); });
+    });
+    partnerInfo(tags).ids.forEach(function (id) {
+        if (avoided.indexOf(id) !== -1) out.push("needr:partner=" + id + " conflicts with mapr:avoids_person=" + id);
+    });
+    if (tagFirst(tags, "solo") === "never" && tags.solo_content && tags.solo_content.length) {
+        out.push("needr:solo=never with needr:solo_content (solo_content has no effect)");
+    }
+    return out;
+}
+
+async function refreshTags(force) {
+    if (!force && Date.now() - _tagsAt < 60000) return;
+    _tagsAt = Date.now();
+    try {
+        const res = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
+        const entries = res && Array.isArray(res.entries) ? res.entries : [];
+        const tags = {}, mtags = {}, conflicts = {};
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            if (!e || !e.id) continue;
+            const text = String(e.text || "");
+            if (text.indexOf("needr:") === -1 && text.indexOf("mapr:") === -1) continue;
+            const t = parseCommentTags(text, NEEDR_TAG_RE, false);
+            const raw = parseCommentTags(text, MAPR_TAG_RE, true);
+            const m = {};
+            Object.keys(raw).forEach(function (k) {
+                const key = MAPR_CONFLICT_ALIASES[k] || k;
+                m[key] = (m[key] || []).concat(raw[k]);
+            });
+            if (Object.keys(t).length) tags[e.id] = t;
+            if (Object.keys(m).length) mtags[e.id] = m;
+            if (Object.keys(t).length) {
+                const c = findConflicts(e.id, t, m);
+                if (c.length) conflicts[e.id] = c;
+            }
+        }
+        _tagsById = tags;
+        _maprTagsById = mtags;
+        _conflictsById = conflicts;
+    } catch (e) {
+        logError("getLorebookEntries failed", e);
+    }
+}
+
+// ============================================================================
+// Needs Engine
+// ============================================================================
+
+// Spec 6.3: start values from the time of day.
+function startValues(state, cid, ts) {
+    const tags = tagsFor(cid);
+    const shift = sleepShift(tags);
+    const m = minuteOfDayAt(ts);
+    const meals = MEAL_TIMES.map(function (x) { return mod1440(x + shift); });
+    let sinceMeal = 1440;
+    meals.forEach(function (mt) { sinceMeal = Math.min(sinceMeal, mod1440(m - mt)); });
+    const asleep = inWindow(m, SLEEP_START + shift, SLEEP_END + shift);
+    const sinceWake = mod1440(m - (SLEEP_END + shift));
+    const needs = {
+        hunger: Math.min(60, 20 + 7 * (sinceMeal / 60)),
+        social: 30,
+        tiredness: asleep ? 40 : Math.min(85, 15 + 5 * (sinceWake / 60))
+    };
+    if (isAdultEligible(state, cid)) {
+        needs.intimacy = 20;
+        needs.arousal = 25;
+    }
+    return { needs: needs, asleep: asleep };
+}
+
+function ensureChars(state) {
+    const ts = _clock.currTs || 0;
+    const tracked = getTrackedContacts();
+    let changed = false;
+    tracked.forEach(function (c) {
+        const cid = c.lorebookId;
+        if (!state.chars[cid]) {
+            const sv = startValues(state, cid, ts);
+            const rec = normalizeChar({});
+            rec.needs = sv.needs;
+            rec.asleep = sv.asleep;
+            addLog(rec, "start", "", null, null, "Started tracking");
+            state.chars[cid] = rec;
+            changed = true;
+        }
+        const rec = state.chars[cid];
+        const adult = isAdultEligible(state, cid);
+        if (adult) {
+            if (typeof rec.needs.intimacy !== "number") { rec.needs.intimacy = 20; changed = true; }
+            if (typeof rec.needs.arousal !== "number") { rec.needs.arousal = 25; changed = true; }
+        } else if ((!_adultContent || !state.settings.trackAdult || isKnownNotAdult(cid)) &&
+            (typeof rec.needs.intimacy === "number" || typeof rec.needs.arousal === "number")) {
+            // With no answer yet, the values stay (hidden) until the host answers.
+            delete rec.needs.intimacy;
+            delete rec.needs.arousal;
+            changed = true;
+        }
+    });
+    if (_contactsCache.length) {
+        const ids = getTrackedContacts(true).map(function (c) { return c.lorebookId; });
+        Object.keys(state.chars).forEach(function (cid) {
+            if (ids.indexOf(cid) === -1) {
+                delete state.chars[cid];
+                changed = true;
+                broadcastBus({ type: "naiphone:needs:clear", characterId: cid, providerId: APP_ID });
+            }
+        });
+    }
+    return changed;
+}
+
+function freshPresence(rec, ts) {
+    const p = rec.lastPresence;
+    if (!p || typeof p.currTimestamp !== "number") return null;
+    const age = ts - p.currTimestamp;
+    return age >= -1 && age <= STALE_MINUTES ? p : null;
+}
+
+function freshHookD(rec, ts) {
+    const h = rec.hookD;
+    if (!h || typeof h.at !== "number") return null;
+    const age = ts - h.at;
+    return age >= -1 && age <= STALE_MINUTES ? h : null;
+}
+
+function hasUse(list, use) {
+    return Array.isArray(list) && list.indexOf(use) !== -1;
+}
+
+// What the character does at ts: asleep, with whom, at what kind of place.
+// Sources in order: Mapr presence, Hook D location, plain-day model (spec 6.2).
+function contextAt(state, cid, ts, histSeg) {
+    const rec = state.chars[cid];
+    const tags = tagsFor(cid);
+    const shift = sleepShift(tags);
+    const m = minuteOfDayAt(ts);
+    const sleepWin = inWindow(m, SLEEP_START + shift, SLEEP_END + shift);
+    const nightWin = inWindow(m, 1260 + shift, 540 + shift);
+    const pi = partnerInfo(tags);
+    const ctx = {
+        source: "plain", asleep: sleepWin, withIds: [], withPlayer: false, hungerHere: false,
+        commitment: false, privatePlace: false, atRest: false, locationId: "", estimated: true
+    };
+    const p = histSeg || freshPresence(rec, ts);
+    if (p) {
+        const uses = Array.isArray(p.subZoneUses) ? p.subZoneUses : [];
+        const cat = String(p.category || "");
+        const wholeHome = cat === "home" && !p.subZoneId;
+        ctx.source = "mapr";
+        ctx.estimated = false;
+        ctx.locationId = String(p.locationId || "");
+        ctx.withIds = Array.isArray(p.withIds) ? p.withIds.filter(function (x) { return x && x !== cid; }) : [];
+        ctx.withPlayer = p.withPlayer === true;
+        ctx.asleep = p.status !== "traveling" && (
+            ((hasUse(uses, "sleep") || wholeHome) && nightWin) ||
+            /\b(asleep|sleeping)\b/i.test(String(p.activityText || "")));
+        ctx.hungerHere = cat === "dining" || hasUse(uses, "eat") || wholeHome;
+        ctx.commitment = cat === "work_school";
+        ctx.privatePlace = p.isHome === true || cat === "home" || cat === "private";
+        ctx.atRest = !ctx.asleep && (hasUse(uses, "rest") || /\b(rest|resting|relax|relaxing|lounging)\b/i.test(String(p.activityText || "")));
+    } else {
+        const h = freshHookD(rec, ts);
+        if (h) {
+            ctx.source = "location";
+            ctx.estimated = false;
+            ctx.locationId = String(h.locationId || "");
+            ctx.asleep = h.isHome === true && sleepWin;
+            ctx.privatePlace = h.isHome === true;
+            if (ctx.locationId) {
+                Object.keys(state.chars).forEach(function (other) {
+                    if (other === cid) return;
+                    const oh = freshHookD(state.chars[other], ts);
+                    if (oh && oh.locationId === ctx.locationId) ctx.withIds.push(other);
+                });
+                const ph = _personaHookD && ts - _personaHookD.at <= STALE_MINUTES ? _personaHookD : null;
+                ctx.withPlayer = !!(ph && ph.locationId === ctx.locationId);
+            }
+        } else {
+            // Plain day: home and alone in the 2 hours before sleep, else unknown.
+            ctx.privatePlace = sleepWin || inWindow(m, SLEEP_START + shift - 120, SLEEP_START + shift);
+        }
+    }
+    ctx.withAnyone = ctx.withIds.length > 0 || ctx.withPlayer;
+    // Named partners count in any shared place. "anyone" counts only at a home
+    // or a private place (spec 5.2). Mapr reports who shares the place, not the
+    // room, so the place stands in for the room here.
+    const playerAdult = ctx.withPlayer && isPlayerAdult();
+    const named = ctx.withIds.some(function (id) { return pi.ids.indexOf(id) !== -1; }) || (pi.player && playerAdult);
+    const anyAdult = ctx.withIds.some(function (id) { return isAdultEligibleQuiet(id); }) || playerAdult;
+    ctx.withPartner = named || (pi.anyone && ctx.privatePlace && anyAdult);
+    ctx.privateWithPartner = ctx.privatePlace && ctx.withPartner;
+    ctx.privateAlone = ctx.privatePlace && !ctx.withAnyone && !ctx.asleep;
+    return ctx;
+}
+
+function isPlayerAdult() {
+    return _adultContent && isAdultContact(_persona.personaId);
+}
+
+function isAdultEligibleQuiet(cid) {
+    if (!_adultContent) return false;
+    return isAdultContact(cid);
+}
+
+// Minutes of [t0, t0 + len) that lie at or after untilTs.
+function minutesAfter(t0, len, untilTs) {
+    if (typeof untilTs !== "number") return len;
+    return Math.max(0, Math.min(len, t0 + len - untilTs));
+}
+
+function applyRates(state, cid, ctx, t0, len) {
+    const rec = state.chars[cid];
+    const tags = tagsFor(cid);
+    const speed = state.settings.speed;
+    const shift = sleepShift(tags);
+    const m = minuteOfDayAt(t0);
+    const sleepV = tagFirst(tags, "sleep");
+    const n = rec.needs;
+    const change = function (need, perHour, isRise) {
+        if (typeof n[need] !== "number") return;
+        if (isFixed(tags, need)) { n[need] = 0; return; }
+        let mins = minutesAfter(t0, len, rec.holdUntilTs[need]);
+        if (isRise) mins = Math.min(mins, minutesAfter(t0, len, rec.noRiseUntilTs[need]));
+        if (mins <= 0) return;
+        n[need] = clampNum(n[need] + perHour * (mins / 60), 0, 100, n[need]);
+    };
+    // hunger
+    change("hunger", (ctx.asleep ? 2 : 7) * tagScale(tags, "appetite", 0.6, 1.5) * speed, true);
+    // social: any person in the same place meets it, friendly or not.
+    if (ctx.withAnyone) change("social", -20, false);
+    else change("social", 4 * tagScale(tags, "social", 0.5, 1.5) * speed * (ctx.estimated ? 0.5 : 1), true);
+    // tiredness
+    if (ctx.asleep) {
+        change("tiredness", -14 * (sleepV === "light" ? 0.75 : (sleepV === "heavy" ? 1.25 : 1)), false);
+    } else if (ctx.atRest) {
+        change("tiredness", -3, false);
+    } else {
+        const fast = inWindow(m, FAST_TIRED_START + shift, FAST_TIRED_END + shift);
+        change("tiredness", (fast ? 8 : 5) * speed, true);
+    }
+    // intimacy (emotional): only a partner meets it.
+    if (typeof n.intimacy === "number") {
+        if (ctx.withPartner) change("intimacy", -10, false);
+        else {
+            const slow = typeof rec.intimacySlowUntilTs === "number" && t0 < rec.intimacySlowUntilTs ? 0.5 : 1;
+            change("intimacy", 1.5 * tagScale(tags, "romance", 0.5, 1.5) * speed * slow, true);
+        }
+    }
+    // arousal (physical): builds over time, only a release lowers it.
+    if (typeof n.arousal === "number") {
+        const rise = (ctx.asleep ? 1 : 2) + (ctx.privateWithPartner ? 4 : 0);
+        change("arousal", rise * tagScale(tags, "drive", 0.5, 1.5) * speed, true);
+    }
+}
+
+function eatMeal(state, cid, ts, source, why) {
+    const rec = state.chars[cid];
+    const before = rec.needs.hunger;
+    rec.needs.hunger = Math.max(0, before - 60);
+    rec.noRiseUntilTs.hunger = ts + 60;
+    rec.lastFedTs = ts;
+    addLog(rec, source, "hunger", before, rec.needs.hunger, why || "Meal", ts);
+}
+
+// Spec 6.5 / 6.6. kind: "solo" or "shared".
+function applyRelease(state, cid, ts, kind, withPartner, source) {
+    const rec = state.chars[cid];
+    if (typeof rec.needs.arousal !== "number") return;
+    const tags = tagsFor(cid);
+    const rv = tagFirst(tags, "relief");
+    let drop = RELIEF_LEVELS.normal.drop, pause = RELIEF_LEVELS.normal.pause;
+    if (RELIEF_LEVELS[rv]) { drop = RELIEF_LEVELS[rv].drop; pause = RELIEF_LEVELS[rv].pause; }
+    else if (rv && isFinite(Number(rv))) drop = clampNum(Number(rv), 0, 100, 80);
+    const a0 = rec.needs.arousal;
+    rec.needs.arousal = Math.max(0, a0 - drop);
+    rec.noRiseUntilTs.arousal = ts + pause;
+    addLog(rec, source, "arousal", a0, rec.needs.arousal, kind === "solo" ? "Private time" : "Shared release", ts);
+    if (typeof rec.needs.intimacy !== "number") return;
+    const i0 = rec.needs.intimacy;
+    if (kind === "solo") {
+        const sc = SOLO_CONTENT_LEVELS[tagFirst(tags, "solo_content")] || SOLO_CONTENT_LEVELS.some;
+        if (sc.drop > 0) rec.needs.intimacy = Math.max(0, i0 - sc.drop);
+        if (sc.slow) rec.intimacySlowUntilTs = ts + 360;
+        if (sc.drop > 0) addLog(rec, source, "intimacy", i0, rec.needs.intimacy, "Private time", ts);
+    } else if (withPartner) {
+        rec.needs.intimacy = Math.max(0, i0 - 50);
+        addLog(rec, source, "intimacy", i0, rec.needs.intimacy, "Time with a partner", ts);
+    }
+}
+
+// Spec 6.1: meals in one step [t0, t0 + len).
+function checkMeals(state, cid, ctx, t0, len) {
+    const rec = state.chars[cid];
+    const tags = tagsFor(cid);
+    const shift = sleepShift(tags);
+    const m0 = minuteOfDayAt(t0);
+    // Dining visit: 20 minutes or more at a place that meets hunger, once per visit.
+    if (ctx.source === "mapr" && ctx.hungerHere && !ctx.asleep) {
+        if (!rec.diningVisit || rec.diningVisit.locationId !== ctx.locationId) {
+            rec.diningVisit = { locationId: ctx.locationId, sinceTs: t0, counted: false };
+        }
+        if (!rec.diningVisit.counted && t0 + len - rec.diningVisit.sinceTs >= 20) {
+            rec.diningVisit.counted = true;
+            eatMeal(state, cid, t0 + len, "mapr", "Meal at the current place");
+        }
+    } else {
+        rec.diningVisit = null;
+    }
+    // Implied meals at meal times.
+    for (let i = 0; i < MEAL_TIMES.length; i++) {
+        const mt = mod1440(MEAL_TIMES[i] + shift);
+        const off = mod1440(mt - m0);
+        if (off >= len) continue;
+        const tsCross = t0 + off;
+        const key = Math.round((tsCross - mt) / 1440) + ":" + mt;
+        if (rec.lastMealSlotKey === key) continue;
+        rec.lastMealSlotKey = key;
+        const recent = typeof rec.lastFedTs === "number" && tsCross - rec.lastFedTs >= 0 && tsCross - rec.lastFedTs <= 90;
+        if (recent) continue;
+        // With Mapr, a character at a place that meets hunger eats there (dining visit) instead.
+        if (ctx.source === "mapr" && ctx.hungerHere && !ctx.commitment) continue;
+        eatMeal(state, cid, tsCross, "clock", ctx.commitment ? "Meal during work or school" : "Meal at " + formatMinute(mt));
+    }
+}
+
+// Spec 6.5: one off-screen roll per in-game hour.
+function checkSolo(state, cid, ctx, t0, len) {
+    const rec = state.chars[cid];
+    if (typeof rec.needs.arousal !== "number") return;
+    if (typeof rec.lastSoloRollTs !== "number" || rec.lastSoloRollTs > t0 + len) rec.lastSoloRollTs = t0;
+    while (rec.lastSoloRollTs + 60 <= t0 + len) {
+        rec.lastSoloRollTs += 60;
+        const level = levelOf(rec.needs.arousal);
+        if (LEVEL_RANK[level] < LEVEL_RANK.need || ctx.asleep || !ctx.privateAlone) continue;
+        const tags = tagsFor(cid);
+        if (soloLevel(tags) === "never") continue;
+        let chance = soloChance(tags);
+        if (level === "urgent") chance = Math.min(90, chance * 2);
+        if (randInt(1, 100) <= chance) {
+            applyRelease(state, cid, rec.lastSoloRollTs, "solo", false, "clock");
+            if (levelOf(rec.needs.arousal) !== level) break;
+        }
+    }
+}
+
+function simulateChar(state, cid, fromTs, toTs, segments) {
+    const rec = state.chars[cid];
+    if (!rec) return;
+    let t = fromTs;
+    let last = null;
+    let wasAsleep = rec.asleep;
+    while (t < toTs) {
+        const len = Math.min(STEP_MINUTES, toTs - t);
+        let seg = null;
+        if (segments) {
+            for (let i = 0; i < segments.length; i++) {
+                const s = segments[i];
+                if (s && typeof s.fromTs === "number" && typeof s.toTs === "number" && t >= s.fromTs && t < s.toTs) { seg = s; break; }
+            }
+        }
+        const ctx = contextAt(state, cid, t, seg);
+        if (ctx.asleep !== wasAsleep) {
+            addLog(rec, "clock", "tiredness", rec.needs.tiredness, null, ctx.asleep ? "Fell asleep" : "Woke up", t);
+            wasAsleep = ctx.asleep;
+        }
+        applyRates(state, cid, ctx, t, len);
+        checkMeals(state, cid, ctx, t, len);
+        checkSolo(state, cid, ctx, t, len);
+        last = ctx;
+        t += len;
+    }
+    if (last) {
+        rec.asleep = last.asleep;
+        rec.estimated = last.estimated;
+        rec.source = last.source;
+    }
+}
+
+// Spec 7.3: ask Mapr for the past plan. Mapr 1.0.32 answers with
+// naiphone:presence:historyResult { requestId, characterId, segments: [{ fromTs,
+// toTs, ...naiphone:presence:changed fields }] }. No answer in 1 s: plain day.
+function requestHistory(cid, fromTs, toTs) {
+    const reqId = "needr_hist_" + Date.now() + "_" + (++_rpcSeq);
+    return new Promise(function (resolve) {
+        const timerId = setScriptTimer(function () {
+            _pendingHistory.delete(reqId);
+            resolve(null);
+        }, 1000);
+        _pendingHistory.set(reqId, function (segs) {
+            clearScriptTimer(timerId);
+            _pendingHistory.delete(reqId);
+            resolve(Array.isArray(segs) ? segs : null);
+        });
+        broadcastBus({ type: "naiphone:presence:history", requestId: reqId, characterId: cid, fromTs: fromTs, toTs: toTs });
+    });
+}
+
+// ============================================================================
+// Snapshots & Story Context
+// ============================================================================
+
+function topNeed(needs) {
+    let best = "", bestV = 39.999;
+    NEED_IDS.forEach(function (k) {
+        if (typeof needs[k] === "number" && needs[k] > bestV) { best = k; bestV = needs[k]; }
+    });
+    return best;
+}
+
+function buildSnapshot(state, cid) {
+    const rec = state.chars[cid];
+    if (!rec) return null;
+    const adult = isAdultEligible(state, cid);
+    const tags = tagsFor(cid);
+    const pi = partnerInfo(tags);
+    const needs = {}, levels = {};
+    NEED_IDS.forEach(function (k) {
+        if (ADULT_NEEDS.indexOf(k) !== -1 && !adult) return;
+        if (typeof rec.needs[k] !== "number") return;
+        needs[k] = Math.round(rec.needs[k]);
+        levels[k] = levelOf(rec.needs[k]);
+    });
+    const snap = {
+        providerId: APP_ID,
+        characterId: cid,
+        needs: needs,
+        levels: levels,
+        top: topNeed(needs),
+        asleep: rec.asleep === true,
+        partnerIds: pi.ids.concat(pi.player ? ["player"] : []),
+        partnerAnyone: pi.anyone,
+        currTimestamp: _clock.currTs || 0,
+        updatedAt: Date.now()
+    };
+    if (adult) snap.soloOutlet = soloLevel(tags);
+    return snap;
+}
+
+function snapshotSig(snap) {
+    return JSON.stringify([snap.levels, snap.top, snap.asleep, snap.partnerIds, snap.partnerAnyone, snap.soloOutlet || ""]);
+}
+
+async function pushSnapshots(state, force) {
+    if (!state.settings.sendToMapr) return;
+    const now = _clock.currTs || 0;
+    const cids = Object.keys(state.chars);
+    for (let i = 0; i < cids.length; i++) {
+        const rec = state.chars[cids[i]];
+        if (isHiddenContact(cids[i])) continue;
+        const snap = buildSnapshot(state, cids[i]);
+        if (!snap) continue;
+        const sig = snapshotSig(snap);
+        const due = force || sig !== rec.lastPushSig || typeof rec.lastPushTs !== "number" || now - rec.lastPushTs >= 30 || now < rec.lastPushTs;
+        if (!due) continue;
+        rec.lastPushSig = sig;
+        rec.lastPushTs = now;
+        await broadcastBus(Object.assign({ type: "naiphone:needs:pushSnapshot" }, snap));
+    }
+}
+
+function describeNeed(need, level) {
+    const meta = NEED_META[need];
+    if (level === "urgent") return (meta.adj ? "very " : "badly ") + meta.word;
+    return meta.word;
+}
+
+// Spec 10.2: one short line per character with a need at "need" or above.
+function buildContextBody(state) {
+    if (!state.settings.addContext) return "";
+    const rows = [];
+    Object.keys(state.chars).forEach(function (cid) {
+        if (isHiddenContact(cid)) return;
+        const rec = state.chars[cid];
+        const adult = isAdultEligible(state, cid);
+        const parts = [];
+        let maxV = 0;
+        NEED_IDS.forEach(function (k) {
+            if (ADULT_NEEDS.indexOf(k) !== -1 && !adult) return;
+            const v = rec.needs[k];
+            if (typeof v !== "number") return;
+            const lv = levelOf(v);
+            if (LEVEL_RANK[lv] < LEVEL_RANK.need) return;
+            parts.push(describeNeed(k, lv));
+            maxV = Math.max(maxV, v);
+        });
+        if (rec.asleep) parts.unshift("asleep");
+        if (parts.length) rows.push({ v: maxV, line: displayName(cid) + ": " + parts.join(", ") + "." });
+    });
+    rows.sort(function (a, b) { return b.v - a.v; });
+    return rows.slice(0, 6).map(function (r) { return r.line; }).join("\n");
+}
+
+async function syncContext(state) {
+    const body = buildContextBody(state);
+    if (body === _lastContextBody) return;
+    _lastContextBody = body;
+    await sendToHost({
+        type: "app:set-context",
+        appId: APP_ID,
+        header: CONTEXT_HEADER,
+        body: body,
+        enabled: !!body,
+        priority: CONTEXT_PRIORITY
+    }, false);
+}
+
+async function afterChange(state, forcePush) {
+    await saveState(state);
+    await pushSnapshots(state, forcePush);
+    await saveState(state);
+    await syncContext(state);
+    if (_isOpen) await renderApp();
+}
+
+// ============================================================================
+// Clock Ticks (Hook B)
+// ============================================================================
+
+function enqueueTick(data) {
+    _tickQueue = _tickQueue.catch(function () {}).then(function () {
+        return processClockTick(data);
+    }).catch(function (e) { logError("clock tick failed", e); });
+}
+
+async function processClockTick(d) {
+    const state = await loadState();
+    const reason = String(d.reason || "sync");
+    const tickSeq = clampNum(d.tickSeq, 0, 1e12, 0);
+    const curr = clampNum(d.currTimestamp, 0, 1e12, _clock.currTs);
+    if (d.clock && typeof d.clock.hour === "number") {
+        _clock = { currTs: curr, hour: d.clock.hour, minute: typeof d.clock.minute === "number" ? d.clock.minute : 0, tickSeq: tickSeq || _clock.tickSeq };
+    } else {
+        _clock.currTs = curr;
+    }
+    if (reason !== "sync" && tickSeq > 0 && tickSeq <= state.lastTickSeq) return;
+    if (tickSeq > state.lastTickSeq) state.lastTickSeq = tickSeq;
+
+    await refreshContacts(false);
+    await refreshTags(false);
+    const added = ensureChars(state);
+    // An undo between passages takes their changes back at the next tick.
+    if (state.applied.length) reconcilePassages(state, await readBranchPassages());
+    const prev = state.lastTimestamp;
+    state.lastTimestamp = curr;
+    // First tick, a sync, or the clock went back: record the time only.
+    if (prev === null || reason === "sync" || curr <= prev) {
+        await afterChange(state, added);
+        return;
+    }
+    const delta = Math.min(curr - prev, MAX_JUMP_MINUTES);
+    const fromTs = curr - delta;
+    const cids = Object.keys(state.chars);
+    for (let i = 0; i < cids.length; i++) {
+        let segs = null;
+        if (delta >= 360 && freshPresence(state.chars[cids[i]], prev)) {
+            segs = await requestHistory(cids[i], fromTs, curr);
+        }
+        simulateChar(state, cids[i], fromTs, curr, segs);
+    }
+    await afterChange(state, false);
+}
+
+// ============================================================================
+// Story Passages (spec 6, source 3; 6.4)
+// ============================================================================
+
+const EVENT_PATTERNS = [
+    { event: "meal",        re: /\b(ate|eats|eating|dinner|lunch|breakfast|brunch|supper|meal|snacked|devoured)\b/i },
+    { event: "slept",       re: /\b(woke|wakes|awoke|awakened|slept|napped)\b/i },
+    { event: "closeness",   re: /\b(hugged|hugs|kissed|kisses|cuddled|cuddles|cuddling|embraced|embraces)\b/i },
+    { event: "arousal_cue", re: /\b(aroused|arousal|turned on)\b/i },
+    { event: "release",     re: /\b(climax|climaxed|climaxes|orgasm|orgasmed|orgasms)\b/i }
+];
+const ADULT_EVENTS = ["arousal_cue", "release", "solo_release"];
+
+function enqueuePassage(data) {
+    _passageQueue = _passageQueue.catch(function () {}).then(function () {
+        return processPassage(data);
+    }).catch(function (e) { logError("passage failed", e); });
+}
+
+function nameTokens(cid) {
+    const full = String(displayName(cid) || "").trim();
+    const out = [];
+    if (full.length >= 2) out.push(full);
+    const first = full.split(/\s+/)[0] || "";
+    if (first.length >= 3 && out.indexOf(first) === -1) out.push(first);
+    return out;
+}
+
+function lineMentions(line, cid) {
+    const toks = nameTokens(cid);
+    for (let i = 0; i < toks.length; i++) {
+        // 1.1.1: case counts, so "Will" or "May" does not match "will" or "may".
+        if (new RegExp("\\b" + escapeRegex(toks[i]) + "\\b").test(line)) return true;
+    }
+    return false;
+}
+
+function splitSentences(text) {
+    // Lines and sentences. No lookbehind, to stay safe on QuickJS.
+    return String(text || "").replace(/([.!?])\s+/g, "$1\n").split("\n");
+}
+
+// 1.1.0: prose names a character once and then says "she" ("She ate slowly").
+// A sentence that names nobody and starts with a pronoun belongs to the
+// character that the last naming sentence named, if it named only one.
+const PRONOUN_START_RE = /^\s*["'“]?(she|he|they|her|his|him|their|them)\b/i;
+
+function soleNamed(line, cids) {
+    if (lineMentions(line, _persona.personaId)) return "";
+    const named = cids.filter(function (cid) { return lineMentions(line, cid); });
+    return named.length === 1 ? named[0] : "";
+}
+
+// Keyword reading: events for each tracked character from the lines that name
+// them, or that refer to the last named character with a pronoun.
+function keywordEvents(state, text, characterIds, priorText) {
+    const lines = splitSentences(text);
+    const cids = Object.keys(state.chars);
+    const events = [];
+    const seen = {};
+    // The subject carries over from the end of the text before the passage.
+    let carry = "";
+    const prior = splitSentences(priorText);
+    for (let pi = prior.length - 1; pi >= 0 && !carry; pi--) {
+        if (!prior[pi].trim()) continue;
+        const named = cids.filter(function (cid) { return lineMentions(prior[pi], cid); });
+        if (named.length || lineMentions(prior[pi], _persona.personaId)) { carry = soleNamed(prior[pi], cids); break; }
+    }
+    for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        if (!line.trim()) continue;
+        let present = cids.filter(function (cid) { return lineMentions(line, cid); });
+        const playerHere = lineMentions(line, _persona.personaId);
+        if (present.length || playerHere) carry = soleNamed(line, cids);
+        else if (carry && PRONOUN_START_RE.test(line)) present = [carry];
+        for (let pi = 0; pi < present.length; pi++) {
+            const cid = present[pi];
+            const others = present.filter(function (x) { return x !== cid; }).concat(playerHere ? ["player"] : []);
+            if (others.length && !seen[cid + ":social"]) {
+                seen[cid + ":social"] = true;
+                events.push({ cid: cid, event: "social", with: others });
+            }
+            for (let k = 0; k < EVENT_PATTERNS.length; k++) {
+                const ep = EVENT_PATTERNS[k];
+                if (!ep.re.test(line)) continue;
+                let ev = ep.event;
+                if (ev === "release" && !others.length) ev = "solo_release";
+                if (seen[cid + ":" + ev]) continue;
+                seen[cid + ":" + ev] = true;
+                events.push({ cid: cid, event: ev, with: others });
+            }
+        }
+    }
+    // A chat batch lists its characters: they talked with the player.
+    (Array.isArray(characterIds) ? characterIds : []).forEach(function (cid) {
+        if (state.chars[cid] && !seen[cid + ":social"]) {
+            seen[cid + ":social"] = true;
+            events.push({ cid: cid, event: "social", with: ["player"] });
+        }
+    });
+    return events;
+}
+
+async function aiEvents(state, text) {
+    const cids = Object.keys(state.chars).filter(function (cid) { return lineMentions(text, cid); });
+    if (!cids.length) return [];
+    const anyAdult = cids.some(function (cid) { return isAdultEligible(state, cid); });
+    const names = cids.map(function (cid) { return displayName(cid); });
+    const kinds = "meal (eats a meal or a real snack), slept (slept, or woke up after sleep), social (talks or spends time with someone, friendly or not), closeness (affection such as a hug, a kiss or a cuddle)" +
+        (anyAdult ? ", arousal_cue (something clearly arouses the character), release (the character reaches a climax with someone), solo_release (the character reaches a climax alone)" : "");
+    const system = "You read a story passage and list simple events for the listed characters. List only events that clearly happen in this passage. " +
+        "Output a JSON array and nothing else. Each item: {\"name\": character name, \"event\": event id, \"with\": [names of other people involved]}. " +
+        "Event ids: " + kinds + ". If nothing happened, output [].";
+    const user = "Characters: " + names.join(", ") + "\nThe player is " + (_persona.displayName || "Player") + ".\n\nPassage:\n" + String(text).slice(0, 6000);
+    try {
+        const res = await rpcCall("budgetGenerate", {
+            messages: [{ role: "system", content: system }, { role: "user", content: user }],
+            params: { max_tokens: 300 },
+            waitForIdle: true,
+            logSource: "Needr Story"
+        }, 120000);
+        let out = String((res && (res.cleanedText || res.text)) || "");
+        out = out.replace(/<think>[\s\S]*?<\/think>/gi, "");
+        const a = out.indexOf("["), b = out.lastIndexOf("]");
+        if (a === -1 || b <= a) return [];
+        const list = JSON.parse(out.slice(a, b + 1));
+        if (!Array.isArray(list)) return [];
+        const nameToId = function (nm) {
+            const q = String(nm || "").trim().toLowerCase();
+            if (!q) return "";
+            if (q === String(_persona.displayName || "").toLowerCase()) return "player";
+            for (let i = 0; i < cids.length; i++) {
+                const toks = nameTokens(cids[i]).map(function (t) { return t.toLowerCase(); });
+                if (toks.indexOf(q) !== -1) return cids[i];
+            }
+            return "";
+        };
+        const events = [];
+        list.forEach(function (it) {
+            if (!it || typeof it !== "object") return;
+            const cid = nameToId(it.name);
+            const ev = String(it.event || "");
+            if (!cid || cid === "player" || ["meal", "slept", "social", "closeness"].concat(ADULT_EVENTS).indexOf(ev) === -1) return;
+            const withIds = (Array.isArray(it.with) ? it.with : []).map(nameToId).filter(Boolean);
+            events.push({ cid: cid, event: ev, with: withIds });
+        });
+        return events;
+    } catch (e) {
+        logError("story read failed", e);
+        return null;
+    }
+}
+
+function withIncludesPartner(state, cid, withIds) {
+    const pi = partnerInfo(tagsFor(cid));
+    return withIds.some(function (id) {
+        if (id === "player") return (pi.player || pi.anyone) && isPlayerAdult();
+        if (pi.ids.indexOf(id) !== -1) return true;
+        return pi.anyone && isAdultEligibleQuiet(id);
+    });
+}
+
+function applyStoryEvent(state, ev, ts) {
+    const rec = state.chars[ev.cid];
+    if (!rec) return;
+    const adult = isAdultEligible(state, ev.cid);
+    if (ADULT_EVENTS.indexOf(ev.event) !== -1 && !adult) return;
+    const n = rec.needs;
+    const withPartner = withIncludesPartner(state, ev.cid, ev.with || []);
+    if (ev.event === "meal") {
+        eatMeal(state, ev.cid, ts, "story", "Meal in the story");
+    } else if (ev.event === "slept") {
+        const t0 = n.tiredness;
+        if (t0 > 20) { n.tiredness = 20; addLog(rec, "story", "tiredness", t0, 20, "Slept in the story"); }
+    } else if (ev.event === "social") {
+        const s0 = n.social;
+        n.social = Math.max(0, s0 - 15);
+        addLog(rec, "story", "social", s0, n.social, "Time with others in the story");
+    } else if (ev.event === "closeness") {
+        if (withPartner && typeof n.intimacy === "number") {
+            const i0 = n.intimacy;
+            n.intimacy = Math.max(0, i0 - 20);
+            addLog(rec, "story", "intimacy", i0, n.intimacy, "Closeness with a partner");
+        }
+    } else if (ev.event === "arousal_cue") {
+        const a0 = n.arousal;
+        n.arousal = Math.min(100, a0 + 15 * tagScale(tagsFor(ev.cid), "drive", 0.5, 1.5));
+        addLog(rec, "story", "arousal", a0, n.arousal, "Story cue");
+    } else if (ev.event === "release") {
+        applyRelease(state, ev.cid, ts, "shared", withPartner, "story");
+    } else if (ev.event === "solo_release") {
+        applyRelease(state, ev.cid, ts, "solo", false, "story");
+    }
+}
+
+async function readBranchPassages() {
+    try {
+        let raw = await api.v1.historyStorage.get(STORAGE_KEY_PASSAGES);
+        if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
+        return Array.isArray(raw) ? raw.map(String) : [];
+    } catch (e) {
+        logError("historyStorage.get failed", e);
+        return null;
+    }
+}
+
+async function writeBranchPassages(ids) {
+    try { await api.v1.historyStorage.set(STORAGE_KEY_PASSAGES, ids.slice(-MAX_APPLIED)); }
+    catch (e) { logError("historyStorage.set failed", e); }
+}
+
+// Undo or retry removes a passage from the branch list. Its changes are taken back:
+// each applied passage after the last one still on the branch, and not on it, is undone.
+function reconcilePassages(state, branch) {
+    if (!branch || !state.applied.length) return false;
+    let lastKept = -1;
+    for (let i = state.applied.length - 1; i >= 0; i--) {
+        if (branch.indexOf(state.applied[i].id) !== -1) { lastKept = i; break; }
+    }
+    const undone = state.applied.slice(lastKept + 1).filter(function (a) { return branch.indexOf(a.id) === -1; });
+    if (!undone.length) return false;
+    for (let u = undone.length - 1; u >= 0; u--) {
+        const deltas = undone[u].deltas || {};
+        Object.keys(deltas).forEach(function (cid) {
+            const rec = state.chars[cid];
+            if (!rec) return;
+            Object.keys(deltas[cid]).forEach(function (k) {
+                if (typeof rec.needs[k] !== "number") return;
+                const before = rec.needs[k];
+                rec.needs[k] = clampNum(before - deltas[cid][k], 0, 100, before);
+                addLog(rec, "story", k, before, rec.needs[k], "Story passage undone");
+            });
+        });
+    }
+    state.applied = state.applied.filter(function (a) { return undone.indexOf(a) === -1; });
+    return true;
+}
+
+async function processPassage(data) {
+    const text = String((data && data.text) || "").trim();
+    if (!text) return;
+    const state = await loadState();
+    const h = hashText(String(data.source || "") + "|" + text);
+    const branch = await readBranchPassages();
+    // A passage already on this branch was read before.
+    if (branch && branch.indexOf(h) !== -1) return;
+    reconcilePassages(state, branch);
+    if (branch) await writeBranchPassages(branch.concat([h]));
+    await refreshContacts(false);
+    await refreshTags(false);
+    ensureChars(state);
+    let events = null;
+    if (state.settings.readStoryAi) events = await aiEvents(state, text);
+    if (!events) events = keywordEvents(state, text, data.characterIds, data.priorText);
+    if (!events.length) { await afterChange(state, false); return; }
+    const fresh = await loadState();
+    const ts = _clock.currTs || 0;
+    const before = {};
+    events.forEach(function (ev) {
+        if (fresh.chars[ev.cid] && !before[ev.cid]) before[ev.cid] = Object.assign({}, fresh.chars[ev.cid].needs);
+    });
+    events.forEach(function (ev) { applyStoryEvent(fresh, ev, ts); });
+    // Changes from one passage clamp to ±60 per need. They are kept, so undo can take them back.
+    const deltas = {};
+    Object.keys(before).forEach(function (cid) {
+        const n = fresh.chars[cid].needs;
+        Object.keys(before[cid]).forEach(function (k) {
+            if (typeof n[k] !== "number") return;
+            n[k] = clampNum(n[k], before[cid][k] - 60, before[cid][k] + 60, n[k]);
+            const d = n[k] - before[cid][k];
+            if (Math.abs(d) >= 0.5) { if (!deltas[cid]) deltas[cid] = {}; deltas[cid][k] = d; }
+        });
+    });
+    // Only with a branch list: without one, the passage could look undone later.
+    if (branch && Object.keys(deltas).length) {
+        fresh.applied.push({ id: h, deltas: deltas });
+        if (fresh.applied.length > MAX_APPLIED) fresh.applied = fresh.applied.slice(-MAX_APPLIED);
+    }
+    await afterChange(fresh, false);
+}
+
+// ============================================================================
+// Presence (Mapr, Hook D)
+// ============================================================================
+
+async function handlePresenceChanged(d) {
+    const cid = String(d.characterId || "");
+    if (!cid) return;
+    const state = await loadState();
+    const rec = state.chars[cid];
+    if (!rec) return;
+    rec.lastPresence = {
+        locationId: String(d.locationId || ""),
+        locationName: String(d.locationName || ""),
+        category: String(d.category || ""),
+        subZoneId: d.subZoneId ? String(d.subZoneId) : "",
+        subZoneName: String(d.subZoneName || ""),
+        subZoneUses: Array.isArray(d.subZoneUses) ? d.subZoneUses.map(String) : [],
+        isHome: d.isHome === true,
+        status: d.status === "traveling" ? "traveling" : "present",
+        activityText: String(d.activityText || "").slice(0, 160),
+        withIds: Array.isArray(d.withIds) ? d.withIds.map(String) : [],
+        withPlayer: d.withPlayer === true,
+        currTimestamp: typeof d.currTimestamp === "number" ? d.currTimestamp : (_clock.currTs || 0)
+    };
+    await saveState(state);
+    if (_isOpen && _screen === "detail" && _selectedCid === cid) await renderApp();
+}
+
+async function handleLocationInvalidated(d) {
+    const cid = String(d.characterId || "");
+    if (!cid || cid === "*") return;
+    const entry = { locationId: String(d.locationId || ""), locationName: String(d.locationName || ""), isHome: d.isHome === true, at: _clock.currTs || 0 };
+    if (cid === _persona.personaId || cid === "__PROTAGONIST__") {
+        _personaHookD = entry;
+        return;
+    }
+    const state = await loadState();
+    if (!state.chars[cid]) return;
+    state.chars[cid].hookD = entry;
+    await saveState(state);
+}
+
+// ============================================================================
+// UI
+// ============================================================================
+
+function uiButton(text, actionId, opts) {
+    const o = opts || {};
+    return { kind: "button", id: o.id, text: text, disabled: o.disabled === true, actionId: actionId, closeModalId: o.closeModalId, payload: o.payload, style: o.style };
+}
+function uiText(text, style) { return { kind: "text", text: String(text || ""), style: style || {} }; }
+function uiRow(content, style) { return { kind: "row", style: style || {}, content: content || [] }; }
+function uiCol(content, style) { return { kind: "column", style: style || {}, content: content || [] }; }
+function uiBox(content, style) { return { kind: "box", style: style || {}, content: content || [] }; }
+
+function bar(value, height) {
+    const v = clampNum(value, 0, 100, 0);
+    return uiBox([uiBox([], {
+        width: v.toFixed(0) + "%", height: "100%", background: levelColor(levelOf(v)), borderRadius: "3px", margin: "0", padding: "0"
+    })], {
+        width: "100%", height: height || "6px", background: "rgba(255,255,255,0.1)", borderRadius: "3px", overflow: "hidden", margin: "0", padding: "0"
+    });
+}
+
+function visibleNeeds(state, cid) {
+    const adult = isAdultEligible(state, cid);
+    return NEED_IDS.filter(function (k) {
+        return typeof state.chars[cid].needs[k] === "number" && (adult || ADULT_NEEDS.indexOf(k) === -1);
+    });
+}
+
+function tabsRow() {
+    const tab = function (id, label) {
+        const active = _screen === id || (id === "list" && _screen === "detail");
+        return uiButton(label, "tab:" + id, {
+            style: {
+                flex: "1", margin: "0", padding: "6px", fontSize: "0.78em", fontWeight: active ? "700" : "500",
+                background: active ? "rgba(244,63,94,0.3)" : "rgba(255,255,255,0.05)",
+                border: "1px solid " + (active ? "#f43f5e" : "rgba(255,255,255,0.12)"), color: "#fff1f2"
+            }
+        });
+    };
+    return uiRow([tab("list", "🌡️ Characters"), tab("settings", "⚙️ Settings")], { gap: "6px", width: "100%", padding: "8px", boxSizing: "border-box" });
+}
+
+function buildListScreen(state) {
+    const items = [];
+    const contacts = getTrackedContacts().filter(function (c) {
+        const rec = state.chars[c.lorebookId];
+        return rec && !(_hideEstimated && rec.estimated);
+    });
+    items.push(uiRow([
+        uiText(contacts.length + " character" + (contacts.length === 1 ? "" : "s"), { flex: "1", fontSize: "0.75em", color: "#fecdd3", margin: "0" }),
+        uiButton(_hideEstimated ? "Show estimated" : "Hide estimated", "list:toggle_estimated", {
+            style: { margin: "0", padding: "3px 8px", fontSize: "0.68em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff1f2" }
+        })
+    ], { width: "100%", alignItems: "center", margin: "0 0 6px" }));
+    if (!contacts.length) {
+        items.push(uiText("No characters yet. Add contacts in NAIPhone, then open Needr again.", { fontSize: "0.78em", color: "#cbd5e1" }));
+    }
+    contacts.forEach(function (c) {
+        const cid = c.lorebookId;
+        const rec = state.chars[cid];
+        const top = topNeed(rec.needs);
+        const shown = visibleNeeds(state, cid);
+        const marks = (_conflictsById[cid] ? " ⚠️" : "") + (rec.estimated ? " · estimated" : "") + (rec.asleep ? " · 💤" : "");
+        items.push(uiCol([
+            uiRow([
+                { kind: "image", src: c.avatar || "", style: { width: "34px", height: "34px", borderRadius: "17px", objectFit: "cover", flexShrink: "0" } },
+                uiCol([
+                    uiText((isAdultContact(cid) ? "" : "🛡️ ") + c.displayName + marks, { fontWeight: "700", fontSize: "0.84em", color: "#fff1f2", margin: "0" }),
+                    ...(isAdultContact(cid) ? [] : [uiText("Underage or Age Unknown", { fontSize: "0.62em", color: "#fde68a", margin: "0" })]),
+                    uiText(top ? (NEED_META[top].emoji + " " + NEED_META[top].label + " · " + levelOf(rec.needs[top])) : "All needs met", {
+                        fontSize: "0.7em", color: top ? levelColor(levelOf(rec.needs[top])) : "#86efac", margin: "0"
+                    })
+                ], { flex: "1", margin: "0 0 0 8px", gap: "1px" }),
+                uiButton("Open ›", "char:open", {
+                    payload: { cid: cid },
+                    style: { margin: "0", padding: "4px 8px", fontSize: "0.7em", background: "rgba(244,63,94,0.25)", border: "1px solid #f43f5e", color: "#fff1f2" }
+                })
+            ], { width: "100%", alignItems: "center" }),
+            uiCol(shown.map(function (k) {
+                return uiRow([
+                    uiText(NEED_META[k].emoji, { width: "20px", fontSize: "0.72em", margin: "0" }),
+                    uiBox([bar(rec.needs[k], "5px")], { flex: "1", margin: "0", padding: "0" })
+                ], { width: "100%", alignItems: "center", gap: "4px" });
+            }), { width: "100%", gap: "2px", margin: "6px 0 0" })
+        ], {
+            width: "100%", padding: "8px 10px", margin: "0 0 6px", borderRadius: "10px", boxSizing: "border-box",
+            background: "rgba(30,10,20,0.75)", border: "1px solid " + (_conflictsById[cid] ? "rgba(234,179,8,0.6)" : "rgba(255,255,255,0.1)")
+        }));
+    });
+    return uiCol(items, { width: "100%", padding: "0 8px 8px", boxSizing: "border-box" });
+}
+
+function describeState(rec) {
+    const p = rec.lastPresence && rec.source === "mapr" ? rec.lastPresence : null;
+    if (p) {
+        const where = (p.locationName || "Somewhere") + (p.subZoneName ? (" · " + p.subZoneName) : "");
+        const withNames = (p.withIds || []).map(displayName).concat(p.withPlayer ? [displayName("player")] : []);
+        return "📍 " + where + (withNames.length ? (" · with " + withNames.join(", ")) : " · alone") + (rec.asleep ? " · asleep" : "");
+    }
+    if (rec.source === "location" && rec.hookD) {
+        return "📍 " + (rec.hookD.locationName || "Somewhere") + (rec.hookD.isHome ? " (home)" : "") + (rec.asleep ? " · asleep" : "");
+    }
+    return "Estimated: plain day (no place data)" + (rec.asleep ? " · asleep" : "");
+}
+
+function buildDetailScreen(state) {
+    const cid = _selectedCid;
+    const rec = state.chars[cid];
+    if (!rec) { _screen = "list"; return buildListScreen(state); }
+    const c = getContact(cid) || {};
+    const items = [];
+    items.push(uiRow([
+        uiButton("‹ Back", "char:back", { style: { margin: "0", padding: "4px 10px", fontSize: "0.74em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff1f2" } }),
+        { kind: "image", src: c.avatar || "", style: { width: "30px", height: "30px", borderRadius: "15px", objectFit: "cover", margin: "0 0 0 8px" } },
+        uiText((isAdultContact(cid) ? "" : "🛡️ ") + displayName(cid), { flex: "1", fontWeight: "700", fontSize: "0.9em", color: "#fff1f2", margin: "0 0 0 8px" })
+    ], { width: "100%", alignItems: "center", margin: "0 0 6px" }));
+    if (!isAdultContact(cid)) {
+        items.push(uiText("Underage or Age Unknown: no intimacy or arousal needs.", { fontSize: "0.66em", color: "#fde68a", margin: "0 0 6px" }));
+    }
+    items.push(uiText(describeState(rec), { fontSize: "0.72em", color: "#cbd5e1", margin: "0 0 8px" }));
+
+    (_conflictsById[cid] || []).forEach(function (line) {
+        items.push(uiText("⚠️ " + line, { fontSize: "0.7em", color: "#fde68a", margin: "0 0 3px" }));
+    });
+
+    visibleNeeds(state, cid).forEach(function (k) {
+        const v = rec.needs[k];
+        const lv = levelOf(v);
+        const draft = typeof _handDrafts[k] === "number" ? " → " + _handDrafts[k] + " (not saved)" : "";
+        items.push(uiCol([
+            uiRow([
+                uiText(NEED_META[k].emoji + " " + NEED_META[k].label, { flex: "1", fontSize: "0.78em", fontWeight: "700", color: "#fff1f2", margin: "0" }),
+                uiText(Math.round(v) + " · " + lv + draft, { fontSize: "0.72em", color: levelColor(lv), margin: "0" })
+            ], { width: "100%" }),
+            bar(v, "8px"),
+            { kind: "sliderInput", fieldKey: "hand_" + k, initialValue: typeof _handDrafts[k] === "number" ? _handDrafts[k] : Math.round(v), min: 0, max: 100, step: 1, immediate: true, changeActionId: "char:hand_draft", payload: { need: k }, style: { width: "100%", margin: "2px 0 0" } }
+        ], { width: "100%", margin: "0 0 8px", gap: "3px" }));
+    });
+    items.push(uiRow([
+        uiButton("Save changes", "char:save_hand", { payload: { cid: cid }, style: { flex: "1", margin: "0", padding: "6px", fontSize: "0.76em", fontWeight: "700", background: "#9f1239", border: "1px solid #f43f5e", color: "#fff1f2" } }),
+        uiButton("Reset", "char:reset_ask", { payload: { cid: cid }, style: { flex: "1", margin: "0", padding: "6px", fontSize: "0.76em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff1f2" } })
+    ], { width: "100%", gap: "6px", margin: "0 0 10px" }));
+    items.push(uiText("A change by hand holds that need for 30 in-game minutes.", { fontSize: "0.66em", color: "#94a3b8", margin: "0 0 8px" }));
+
+    const tags = _tagsById[cid];
+    if (tags) {
+        const parts = [];
+        Object.keys(tags).forEach(function (k) {
+            tags[k].forEach(function (v) { parts.push("needr:" + k + (v ? "=" + v : "")); });
+        });
+        items.push(uiText("Tags: " + parts.join(" "), { fontSize: "0.68em", color: "#fbcfe8", margin: "0 0 8px" }));
+    }
+
+    items.push(uiText("Recent changes", { fontSize: "0.78em", fontWeight: "700", color: "#fecdd3", margin: "0 0 4px" }));
+    const log = rec.log.slice().reverse();
+    if (!log.length) items.push(uiText("Nothing yet.", { fontSize: "0.7em", color: "#94a3b8" }));
+    log.forEach(function (e) {
+        const meta = e.need && NEED_META[e.need] ? NEED_META[e.need] : null;
+        if (meta && ADULT_NEEDS.indexOf(e.need) !== -1 && !isAdultEligible(state, cid)) return;
+        const nums = typeof e.from === "number" && typeof e.to === "number" ? (" " + e.from + " → " + e.to) : "";
+        items.push(uiText((e.time || "") + " · " + (meta ? meta.emoji + " " : "") + e.why + nums + " (" + e.source + ")", {
+            fontSize: "0.68em", color: "#e2e8f0", margin: "0 0 2px"
+        }));
+    });
+    return uiCol(items, { width: "100%", padding: "0 10px 10px", boxSizing: "border-box" });
+}
+
+function buildSettingsScreen(state) {
+    const s = state.settings;
+    const chk = function (label, key, help) {
+        return uiCol([
+            { kind: "checkboxInput", fieldKey: "set_" + key, label: label, initialValue: s[key] === true, changeActionId: "set:toggle", payload: { key: key }, style: { background: "transparent", border: "none", margin: "0" } },
+            uiText(help, { fontSize: "0.66em", color: "#94a3b8", margin: "0 0 6px 24px" })
+        ], { width: "100%" });
+    };
+    const items = [
+        uiText("Need speed: " + s.speed.toFixed(2) + "×", { fontSize: "0.8em", fontWeight: "700", color: "#fff1f2", margin: "0 0 2px" }),
+        { kind: "sliderInput", fieldKey: "set_speed", initialValue: s.speed, min: 0.25, max: 3, step: 0.25, immediate: true, changeActionId: "set:speed", style: { width: "100%" } },
+        uiText("Scales how fast every need rises.", { fontSize: "0.66em", color: "#94a3b8", margin: "0 0 10px" }),
+        chk("Track adult needs", "trackAdult", "Intimacy and arousal, only for characters 18 or older with adult content on."),
+        chk("Read the story with the AI", "readStoryAi", "One short generation per story passage. Off: Needr reads the story with word lists."),
+        chk("Add needs to story context", "addContext", "One short line per character with a strong need."),
+        chk("Send needs to Mapr", "sendToMapr", "Mapr then uses the needs to pick places and rooms.")
+    ];
+    items.push(uiText("Tag conflicts", { fontSize: "0.8em", fontWeight: "700", color: "#fecdd3", margin: "10px 0 4px" }));
+    const ids = Object.keys(_conflictsById);
+    if (!ids.length) items.push(uiText("None found.", { fontSize: "0.7em", color: "#94a3b8" }));
+    ids.forEach(function (cid) {
+        _conflictsById[cid].forEach(function (line) {
+            items.push(uiText("⚠️ " + displayName(cid) + ": " + line, { fontSize: "0.7em", color: "#fde68a", margin: "0 0 3px" }));
+        });
+    });
+    items.push(uiText("Needr " + APP_VERSION + ". Needs have no penalty: they only shape choices.", { fontSize: "0.64em", color: "#64748b", margin: "12px 0 0" }));
+    return uiCol(items, { width: "100%", padding: "0 12px 12px", boxSizing: "border-box" });
+}
+
+async function renderApp() {
+    const state = await loadState();
+    let body;
+    if (_screen === "settings") body = buildSettingsScreen(state);
+    else if (_screen === "detail") body = buildDetailScreen(state);
+    else body = buildListScreen(state);
+    const root = uiCol([
+        tabsRow(),
+        uiCol([body], { flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", width: "100%", margin: "0", padding: "0", justifyContent: "flex-start" })
+    ], {
+        height: "100%", width: "100%", display: "flex", flexDirection: "column", margin: "0", padding: "0",
+        background: "linear-gradient(170deg, #1c0710 0%, #220b16 60%, #16060d 100%)", color: "#fff1f2"
+    });
+    await sendToHost({
+        type: "app:render",
+        appId: APP_ID,
+        windowTitle: "🌡️ Needr",
+        statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true, showLastChat: true },
+        bodyStyle: { flexGrow: "1", minHeight: "0", overflow: "hidden", display: "flex", flexDirection: "column", width: "100%", margin: "0", padding: "0" },
+        root: root
+    }, false);
+}
+
+async function handleUiEvent(data) {
+    const actionId = String((data && data.actionId) || "");
+    const payload = data && data.payload && typeof data.payload === "object" ? data.payload : {};
+    const drafts = data && data.drafts && typeof data.drafts === "object" ? data.drafts : {};
+    if (!actionId || actionId === "noop") return;
+    const state = await loadState();
+
+    if (actionId === "tab:list") { _screen = "list"; _handDrafts = {}; await renderApp(); return; }
+    if (actionId === "tab:settings") { _screen = "settings"; _handDrafts = {}; await renderApp(); return; }
+    if (actionId === "list:toggle_estimated") { _hideEstimated = !_hideEstimated; await renderApp(); return; }
+    if (actionId === "char:open") { _selectedCid = String(payload.cid || ""); _handDrafts = {}; _screen = "detail"; await renderApp(); return; }
+    if (actionId === "char:back") { _screen = "list"; _handDrafts = {}; await renderApp(); return; }
+    // Only remembered here. No redraw, so the slider keeps moving freely.
+    if (actionId === "char:hand_draft") {
+        const k = String(payload.need || "");
+        if (NEED_IDS.indexOf(k) !== -1 && typeof data.value === "number" && isFinite(data.value)) _handDrafts[k] = clampNum(Math.round(data.value), 0, 100, 0);
+        return;
+    }
+
+    if (actionId === "char:save_hand") {
+        const cid = String(payload.cid || "");
+        const rec = state.chars[cid];
+        if (!rec) return;
+        const now = _clock.currTs || 0;
+        let changed = 0;
+        visibleNeeds(state, cid).forEach(function (k) {
+            const raw = typeof _handDrafts[k] === "number" ? _handDrafts[k] : drafts["hand_" + k];
+            if (typeof raw !== "number" || !isFinite(raw)) return;
+            const v = clampNum(raw, 0, 100, rec.needs[k]);
+            if (Math.abs(v - rec.needs[k]) < 1) return;
+            addLog(rec, "hand", k, rec.needs[k], v, "Changed by hand");
+            rec.needs[k] = v;
+            rec.holdUntilTs[k] = now + 30;
+            changed++;
+        });
+        _handDrafts = {};
+        if (changed) toast("Saved " + changed + " change" + (changed === 1 ? "" : "s") + ".", "success");
+        await afterChange(state, true);
+        return;
+    }
+
+    if (actionId === "char:reset_ask") {
+        const cid = String(payload.cid || "");
+        await sendToHost({
+            type: "app:open-modal",
+            appId: APP_ID,
+            modalId: "reset_confirm",
+            title: "Reset " + displayName(cid) + "?",
+            size: "small",
+            replaceExisting: true,
+            content: [
+                uiText("The needs go back to start values for the time of day, and the change log clears.", { fontSize: "0.76em", color: "#fff1f2", margin: "0 0 8px" }),
+                uiRow([
+                    uiButton("Reset", "char:reset", { payload: { cid: cid }, closeModalId: "reset_confirm", style: { flex: "1", margin: "0", padding: "6px", background: "#9f1239", border: "1px solid #f43f5e", color: "#fff1f2" } }),
+                    uiButton("Cancel", "noop", { closeModalId: "reset_confirm", style: { flex: "1", margin: "0", padding: "6px" } })
+                ], { width: "100%", gap: "6px" })
+            ]
+        }, false);
+        return;
+    }
+
+    if (actionId === "char:reset") {
+        const cid = String(payload.cid || "");
+        if (!state.chars[cid]) return;
+        const sv = startValues(state, cid, _clock.currTs || 0);
+        const rec = normalizeChar({});
+        rec.needs = sv.needs;
+        rec.asleep = sv.asleep;
+        rec.lastPresence = state.chars[cid].lastPresence;
+        rec.hookD = state.chars[cid].hookD;
+        addLog(rec, "hand", "", null, null, "Reset");
+        _handDrafts = {};
+        state.chars[cid] = rec;
+        await afterChange(state, true);
+        return;
+    }
+
+    if (actionId === "set:speed") {
+        const v = typeof data.value === "number" ? data.value : Number(drafts.set_speed);
+        state.settings.speed = clampNum(Math.round(v * 4) / 4, 0.25, 3, state.settings.speed);
+        await saveState(state);
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "set:toggle") {
+        const key = String(payload.key || "");
+        if (["trackAdult", "readStoryAi", "addContext", "sendToMapr"].indexOf(key) === -1) return;
+        state.settings[key] = data.value === true;
+        if (key === "sendToMapr" && !state.settings.sendToMapr) {
+            await broadcastBus({ type: "naiphone:needs:clear", characterId: "__all__", providerId: APP_ID });
+        }
+        if (key === "trackAdult") ensureChars(state);
+        await afterChange(state, true);
+        return;
+    }
+}
+
+// ============================================================================
+// Incoming Message Router & Initialization
+// ============================================================================
+
+async function handleIncomingMessage(arg0, arg1) {
+    const env = unwrapEnvelope(arg0, arg1);
+    if (!env || !env.data) return;
+    const data = env.data;
+    const t = String(data.type || "");
+    const selfId = getSelfScriptId();
+    const fromId = String(env.fromScriptId || data.senderScriptId || "").trim();
+    if (fromId === selfId) return;
+    if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId) return;
+    const isHookMsg = t.indexOf("naiphone:") === 0;
+    if (data.protocol !== APP_PROTOCOL && !isHookMsg) return;
+
+    if (t === "host:ready" || t === "naiphone:core:ready") {
+        _hostScriptId = String(data.hostScriptId || data.coreScriptId || fromId || _hostScriptId);
+        if (typeof data.adultContentEnabled === "boolean") _adultContent = data.adultContentEnabled;
+        await registerAppWithHost();
+        return;
+    }
+
+    if (t === "app:registered" && data.appId === APP_ID) {
+        _hostScriptId = String(data.hostScriptId || fromId || _hostScriptId);
+        _hostConnected = true;
+        const state = await loadState();
+        await refreshContacts(true);
+        await refreshClock();
+        await refreshTags(true);
+        ensureChars(state);
+        if (state.lastTimestamp === null) state.lastTimestamp = _clock.currTs || 0;
+        await announceBus();
+        await afterChange(state, true);
+        return;
+    }
+
+    if (t === "rpc:response") {
+        const pending = _pendingRpcs.get(String(data.requestId || ""));
+        if (pending) {
+            _pendingRpcs.delete(String(data.requestId || ""));
+            if (data.ok) pending.resolve(data.result);
+            else pending.reject(new Error(String(data.error || "RPC failed")));
+        }
+        return;
+    }
+
+    if (t === "naiphone:clock:tick") { enqueueTick(data); return; }
+    if (t === "naiphone:narrative:passage") { enqueuePassage(data); return; }
+    if (t === "naiphone:presence:changed") { await handlePresenceChanged(data); return; }
+    if (t === "naiphone:location:invalidated") { await handleLocationInvalidated(data); return; }
+
+    if (t === "naiphone:presence:historyResult") {
+        const cb = _pendingHistory.get(String(data.requestId || ""));
+        if (cb) cb(data.segments);
+        return;
+    }
+
+    if (t === "naiphone:needs:query") {
+        const state = await loadState();
+        const ids = Array.isArray(data.characterIds) && data.characterIds.length ? data.characterIds.map(String) : Object.keys(state.chars);
+        const snapshots = ids.filter(function (cid) { return !isHiddenContact(cid); }).map(function (cid) { return buildSnapshot(state, cid); }).filter(Boolean);
+        const reply = { type: "naiphone:needs:result", requestId: String(data.requestId || ""), providerId: APP_ID, snapshots: snapshots };
+        if (fromId) await sendDirect(fromId, reply);
+        else await broadcastBus(reply);
+        return;
+    }
+
+    if (t === "app:open" && data.appId === APP_ID) {
+        _isOpen = true;
+        _handDrafts = {};
+        _hostConnected = true;
+        if (data.context && typeof data.context.adultContentEnabled === "boolean") _adultContent = data.context.adultContentEnabled;
+        const state = await loadState();
+        await refreshContacts(true);
+        await refreshTags(true);
+        if (ensureChars(state)) await saveState(state);
+        if (data.params && typeof data.params.tab === "string") _screen = data.params.tab === "settings" ? "settings" : "list";
+        await renderApp();
+        return;
+    }
+
+    if (t === "app:leave" && data.appId === APP_ID) { _isOpen = false; return; }
+
+    if (t === "app:open-settings" && data.appId === APP_ID) {
+        _isOpen = true;
+        _screen = "settings";
+        await refreshContacts(false);
+        await renderApp();
+        return;
+    }
+
+    if (t === "app:event" && data.appId === APP_ID) {
+        await handleUiEvent(data);
+        return;
+    }
+}
+
+(function initNeedr() {
+    try {
+        if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
+            api.v1.messaging.onMessage(function (a, b) {
+                handleIncomingMessage(a, b).catch(function (err) { logError("handleIncomingMessage failed", err); });
+            });
+        }
+    } catch (e) {
+        logError("messaging.onMessage registration failed", e);
+    }
+    try {
+        if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+            api.v1.hooks.register("onScriptsLoaded", async function () { await discoverHost(); });
+        }
+    } catch (e) {}
+    discoverHost().catch(function (err) { logError("Initial host discovery failed", err); });
+    setScriptTimer(function () {
+        if (!_hostConnected) discoverHost().catch(function () {});
+    }, 1500);
+    logInfo("Needr v" + APP_VERSION + " initialized (needs bus " + NEEDS_API_VERSION + ").");
+})();

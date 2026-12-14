@@ -95,7 +95,9 @@ async function registerLocationProvider(fromScriptId: string, payload: any): Pro
             capability,
             priority,
             apiVersion,
-            registeredAt: Date.now()
+            registeredAt: Date.now(),
+            // 9.1.6: optional. True when the provider sends places for single characters.
+            ...(payload && payload.perCharacter === true ? { perCharacter: true } : {})
         };
         locationProviders.set(providerId, record);
         await _sendDirectHookMessage(scriptId, {
@@ -133,26 +135,41 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
                 registeredAt: Date.now()
             });
         }
-        const hasContent = !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
-        scheduleLocationChatSync();
+        const hasContent = _locationSnapshotHasContent(snap);
         const prevLoc = _locationSnapshotCache.get(snap.characterId) || null;
-        if (snap.mode === "default" && !hasContent) {
+        // 9.1.6: the cache holds one snapshot per character. A provider with a lower
+        // priority does not replace the snapshot of a provider with a higher one.
+        if (prevLoc && prevLoc.providerId !== snap.providerId
+            && _locationProviderPriority(prevLoc.providerId) > _locationProviderPriority(snap.providerId)) {
+            return null;
+        }
+        scheduleLocationChatSync();
+        // 9.1.6: a snapshot with no place in it is a clear, whatever its mode. Before, an empty
+        // push without a mode became an "override" with no place, and that entry hid the "*"
+        // fallback and the live query for that character.
+        const removed = !hasContent;
+        if (removed) {
             _locationSnapshotCache.delete(snap.characterId);
         } else {
             _locationSnapshotCache.set(snap.characterId, snap);
+            if (snap.characterId !== "*") _perCharLocationProviders.add(snap.providerId);
         }
         await _persistLocationSnapshotCache();
         // 9.1.5: a character who moved somewhere else is no longer in the clothes
         // the story/texts left them in: drop their narrative_sync outfit layer.
         // Only a real move counts (a known place before, a different one now);
         // the same place pushed again, or a cleared location, changes nothing.
-        if (prevLoc && hasContent && _locationKey(prevLoc) && _locationKey(prevLoc) !== _locationKey(snap)) {
+        // 9.1.6: a "*" move from a provider that also pushes single characters (Mapr) is the
+        // player's move only. The player's own snapshot resets the player's outfit, so the
+        // "*" move resets no one. Before, it reset the story outfit of every character.
+        if (prevLoc && hasContent && _locationKey(prevLoc) && _locationKey(prevLoc) !== _locationKey(snap)
+            && !(snap.characterId === "*" && _providerPushesPerCharacter(snap.providerId))) {
             void resetNarrativeOutfitForMove(snap.characterId, _locationKey(prevLoc), _locationKey(snap));
         }
         await _broadcastHookMessage({
             type: "naiphone:location:invalidated",
             characterId: snap.characterId,
-            source: "provider",
+            source: removed ? "base" : "provider",
             providerId: snap.providerId,
             locationId: snap.locationId,
             locationName: snap.locationName,
@@ -165,6 +182,52 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
         api.v1.error(`[ExtHooks] upsertLocationSnapshot failed: ${formatExtHostError(e)}`);
         return null;
     }
+}
+
+function _locationSnapshotHasContent(snap: ExtLocationSnapshot): boolean {
+    return !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
+}
+
+function _locationProviderPriority(providerId: string): number {
+    const p = locationProviders.get(providerId);
+    return p && isFinite(p.priority) ? p.priority : 60;
+}
+
+// 9.1.6: providers that ever sent a place for a single character (not "*"). The mark stays, so
+// a provider that sends "*" first after a start (before its single characters) still counts.
+const _perCharLocationProviders = new Set<string>();
+
+// 9.1.6: true when the provider sends places for single characters (Mapr), so its "*" is the
+// player's place. A provider can also say so with perCharacter: true when it registers.
+function _providerPushesPerCharacter(providerId: string): boolean {
+    if (_perCharLocationProviders.has(providerId)) return true;
+    const reg = locationProviders.get(providerId);
+    if (reg && reg.perCharacter === true) return true;
+    for (const s of _locationSnapshotCache.values()) {
+        if (s.characterId !== "*" && s.providerId === providerId) { _perCharLocationProviders.add(providerId); return true; }
+    }
+    return false;
+}
+
+// 9.1.6: true when two provider places are the same place: the same locationId and, when both
+// name a sub-zone (areaName), the same sub-zone. Before, the dining room and the staff changing
+// room of one cafe counted as face to face.
+function areLocationsCoLocated(a: ResolvedEffectiveLocation | null | undefined, b: ResolvedEffectiveLocation | null | undefined): boolean {
+    if (!a || !b || a.source !== "provider" || b.source !== "provider") return false;
+    if (!a.locationId || !b.locationId || a.locationId !== b.locationId) return false;
+    if (a.locationId.indexOf("travel:") === 0) return false;
+    const aa = String(a.areaName || "").trim().toLowerCase();
+    const bb = String(b.areaName || "").trim().toLowerCase();
+    return !aa || !bb || aa === bb;
+}
+
+// 9.1.6: a snapshot counts only while its provider is registered. The snapshots come back
+// from tempStorage after a reload, but the provider list starts empty. A provider that
+// unregistered (or never came back) must not keep its old places in photos and chats.
+function _locationSnapshotIsLive(snap: ExtLocationSnapshot | null | undefined): snap is ExtLocationSnapshot {
+    if (!snap) return false;
+    const p = locationProviders.get(snap.providerId);
+    return !!(p && p.capability === "location_provider" && p.scriptId);
 }
 
 function _locationKey(snap: ExtLocationSnapshot): string {
@@ -195,7 +258,13 @@ async function clearLocationSnapshot(fromScriptId: string, payload?: any): Promi
             : (fromScriptId || "external");
         const clearedIds: string[] = [];
         if (cid && cid !== "__all__") {
-            if (_locationSnapshotCache.delete(cid)) clearedIds.push(cid);
+            // 9.1.6: like "__all__", a clear that names a provider removes only that provider's
+            // snapshot. Before, one provider could clear the place another provider set.
+            const cur = _locationSnapshotCache.get(cid);
+            if (cur && (!payload || !payload.providerId || cur.providerId === providerId)) {
+                _locationSnapshotCache.delete(cid);
+                clearedIds.push(cid);
+            }
         } else {
             for (const [k, snap] of Array.from(_locationSnapshotCache.entries())) {
                 if (!payload || !payload.providerId || snap.providerId === providerId) {
@@ -205,6 +274,8 @@ async function clearLocationSnapshot(fromScriptId: string, payload?: any): Promi
             }
         }
         await _persistLocationSnapshotCache();
+        // 9.1.6: Location Chat follows a clear too, not only a push.
+        if (clearedIds.length > 0) scheduleLocationChatSync();
         const now = Date.now();
         if (clearedIds.length > 0) {
             for (const id of clearedIds) {
@@ -234,11 +305,19 @@ function handleLocationQueryResult(fromScriptId: string, payload: any): void {
         const pending = pendingLocationQueries.get(requestId);
         if (!pending) return;
         pendingLocationQueries.delete(requestId);
-        try {
-            api.v1.timers.clearTimeout(pending.timerId);
-        } catch { }
-        const snap = _normalizeLocationSnapshot(payload && payload.snapshot ? payload.snapshot : payload);
-        if (snap && fromScriptId) {
+        // 9.1.6: the timer id is a Promise, so clearTimeout on it threw and the timer stayed.
+        clearPendingTimer(pending.timerId);
+        // 9.1.6: fill characterId and providerId from the outer message or the query when the
+        // snapshot leaves them out, so a valid answer is not dropped.
+        const inner = payload && payload.snapshot && typeof payload.snapshot === "object" ? payload.snapshot : payload;
+        const snap = _normalizeLocationSnapshot(inner ? {
+            ...inner,
+            characterId: inner.characterId || (payload && payload.characterId) || pending.characterId,
+            providerId: inner.providerId || (payload && payload.providerId)
+        } : null);
+        // 9.1.6: cache only an answer with a place in it. An empty answer in the cache hid the
+        // "*" fallback and every later query for that character.
+        if (snap && fromScriptId && snap.mode !== "default" && _locationSnapshotHasContent(snap)) {
             _locationSnapshotCache.set(snap.characterId, snap);
             void _persistLocationSnapshotCache();
         }
@@ -267,14 +346,14 @@ async function _queryLiveLocationProvider(
             const entry = pendingLocationQueries.get(requestId);
             if (entry) {
                 pendingLocationQueries.delete(requestId);
-                try { api.v1.timers.clearTimeout(entry.timerId); } catch { }
+                clearPendingTimer(entry.timerId);
             }
             resolve(snap);
         };
         const timerId = api.v1.timers.setTimeout(() => {
             finish(null);
         }, 300);
-        pendingLocationQueries.set(requestId, { resolve: finish, timerId });
+        pendingLocationQueries.set(requestId, { resolve: finish, timerId, characterId });
         void (async () => {
             try {
                 await _sendDirectHookMessage(provider.scriptId, {
@@ -337,7 +416,13 @@ async function setHookDLocationDisabledForApp(appId: string, disabled: boolean):
 // player's own place. A comparison of two places must skip that fallback, or a contact with no
 // place of its own (a new contact) looks like it is "together" with the player.
 async function hasOwnLocationSnapshot(characterId: string): Promise<boolean> {
-    try { await _hydrateLocationSnapshotCache(); return _locationSnapshotCache.has(String(characterId || "").trim()); } catch { return false; }
+    try {
+        await _hydrateLocationSnapshotCache();
+        // 9.1.6: only a live snapshot with a place counts. A "default" entry, or one from a
+        // provider that is gone, said "has a place" and turned off the fallbacks.
+        const s = _locationSnapshotCache.get(String(characterId || "").trim());
+        return _locationSnapshotIsLive(s) && s.mode !== "default" && _locationSnapshotHasContent(s);
+    } catch { return false; }
 }
 
 async function resolveEffectiveLocation(
@@ -388,9 +473,20 @@ async function resolveEffectiveLocation(
 
     try {
         await _hydrateLocationSnapshotCache();
-        let snap: ExtLocationSnapshot | null = _locationSnapshotCache.get(cid) || null;
+        const _own = _locationSnapshotCache.get(cid);
+        let snap: ExtLocationSnapshot | null = _locationSnapshotIsLive(_own) ? _own : null;
+        // 9.1.6: from a provider that also pushes single characters, "*" is the player's own place.
+        // A photo with no known person (scenery, an unknown face) asked for "*" and got the player's room.
+        if (snap && cid === "*" && !(opts && opts.allowPerCharWildcard === true) && _providerPushesPerCharacter(snap.providerId)) {
+            return baseResult;
+        }
         if (!snap && cid !== "*") {
-            snap = _locationSnapshotCache.get("*") || null;
+            const _starRaw = _locationSnapshotCache.get("*");
+            const _star = _locationSnapshotIsLive(_starRaw) ? _starRaw : null;
+            // 9.1.6: a provider that also pushes places one character at a time (Mapr) means "*" as the
+            // player's own place. A character it left out is somewhere it does not know, not with the player,
+            // so the "*" fallback put the player's room tags on that character's photos and replies.
+            snap = _star && _providerPushesPerCharacter(_star.providerId) ? null : _star;
         }
         if (!snap && allowLiveQuery && locationProviders.size > 0) {
             snap = await _queryLiveLocationProvider(cid, appId, baseLocation);
@@ -455,8 +551,24 @@ function buildLocationV5TagList(loc: ResolvedEffectiveLocation | null | undefine
     return out;
 }
 
-const LOCATION_CONFLICT_TAG_RE = /\b(?:indoors?|outdoors?|interior|exterior|bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|moonlight|sunlight|starry\s+sky|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny|dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+// 9.1.6: the location tags in four groups. In "override" mode a caption loses only the groups that
+// the provider sends tags for. Before, one list removed all of them, so a place with no weather tags
+// still took "night, rain" out of the photo.
+const LOC_PLACE_RE = /\b(?:bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+const LOC_INDOOR_OUTDOOR_RE = /\b(?:indoors?|outdoors?|interior|exterior)\b/i;
+const LOC_LIGHTING_RE = /\b(?:dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|moonlight|sunlight|lighting)\b/i;
+const LOC_TIME_WEATHER_RE = /\b(?:sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny)\b/i;
+// 9.1.6: a segment with a person or an action in it is a sentence about the scene (the scene
+// description), not a place tag, so "override" keeps it ("she sits on the bed watching the rain").
+const LOC_CLAUSE_RE = /\b(?:she|he|they|we|i|someone|sitting|sits|lying|lies|leaning|leans|standing|stands|walking|walks|running|runs|holding|holds|hugging|hugs|watching|watches|looking|looks|resting|rests|sleeping|sleeps)\b/i;
 
+function _locSegmentIsClause(seg: string): boolean {
+    const bare = seg.replace(/^-?[\d.]+::/, "").replace(/::$/, "").trim();
+    return bare.split(/\s+/).filter(Boolean).length > 4 || LOC_CLAUSE_RE.test(bare);
+}
+
+// 9.1.6: give this the scene tags only, without the quality and style prefix. Before, the
+// prefix went in too, and only its first 2 tags were safe from removal.
 function applyLocationToBaseCaption(
     baseCaption: string,
     negative: string,
@@ -473,6 +585,11 @@ function applyLocationToBaseCaption(
         const parts = baseCaption.split(",").map(x => x.trim()).filter(Boolean);
         let kept = parts;
         if (loc.mode === "override") {
+            const ioOn = !!loc.indoorOutdoor || wantTags.some(t => LOC_INDOOR_OUTDOOR_RE.test(t));
+            const lightOn = !!loc.lightingTags || wantTags.some(t => LOC_LIGHTING_RE.test(t));
+            const timeOn = wantTags.some(t => LOC_TIME_WEATHER_RE.test(t));
+            // A tag in none of the other groups is a place tag ("flower shop", "wooden tables").
+            const placeOn = wantTags.some(t => !LOC_INDOOR_OUTDOOR_RE.test(t) && !LOC_LIGHTING_RE.test(t) && !LOC_TIME_WEATHER_RE.test(t));
             kept = parts.filter((tag, idx) => {
                 // Keep rating/quality/style prefix tags, weighted tags, people counts, and framing tags.
                 if (idx < 2 && /^(?:NSFW|[\d.]+::|rating:|masterpiece|best quality|very aesthetic|absurdres)/i.test(tag)) {
@@ -481,7 +598,12 @@ function applyLocationToBaseCaption(
                 if (/^(?:solo|pov|\d+\s*(?:girls?|boys?|others?)|multiple\s+(?:girls|boys))$/i.test(tag)) {
                     return true;
                 }
-                return !LOCATION_CONFLICT_TAG_RE.test(tag);
+                if (_locSegmentIsClause(tag)) return true;
+                if (placeOn && LOC_PLACE_RE.test(tag)) return false;
+                if (ioOn && LOC_INDOOR_OUTDOOR_RE.test(tag)) return false;
+                if (lightOn && LOC_LIGHTING_RE.test(tag)) return false;
+                if (timeOn && LOC_TIME_WEATHER_RE.test(tag)) return false;
+                return true;
             });
         }
         const haveLower = new Set(kept.map(x => x.toLowerCase()));
@@ -531,3 +653,21 @@ function cameraProviderLocationInstruction(loc: ResolvedEffectiveLocation | null
     return parts.join(" ");
 }
 
+
+// 9.1.6: true when a chat sets its own place, so its photos keep that place. The chat
+// prompt already skips the provider's place for these; photos did not, and "override"
+// swapped the chat's place for the provider's. Two cases count: local context on the
+// contact, and a scene card place set by hand in a one-on-one roleplay chat.
+async function chatOverridesProviderLocation(contactId: string): Promise<boolean> {
+    try {
+        const state = await getChatState();
+        const contact = state.contacts.find(c => c.lorebookId === contactId);
+        if (!contact) return false;
+        if (getContactLocalContext(contact).trim()) return true;
+        if (!contact.isGroup && roleplayOn(contact)) {
+            const card = await getSceneCard(getThreadId(state.currentPersonaId, contactId, false));
+            if (card.auto === false && card.place.trim()) return true;
+        }
+    } catch { }
+    return false;
+}

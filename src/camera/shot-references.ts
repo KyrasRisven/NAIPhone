@@ -163,8 +163,9 @@ async function captureStorySnapshot(aspect: 'V' | 'S' | 'H', userNote: string): 
     api.v1.ui.toast("Composing the shot\u2026", { type: "info" });
 
     let prompt = "";
+    const _locOut: { loc?: ResolvedEffectiveLocation | null } = {};
     try {
-        prompt = await buildCameraPrompt(target, userNote);
+        prompt = await buildCameraPrompt(target, userNote, undefined, _locOut);
     } catch (e) {
         api.v1.error("[Camera] prompt generation failed", e);
         api.v1.ui.toast("Could not read the scene. Try again.", { type: "error" });
@@ -177,13 +178,20 @@ async function captureStorySnapshot(aspect: 'V' | 'S' | 'H', userNote: string): 
     if (await getCameraPreview()) {
         const edited = await openCameraPreviewModal(prompt);
         if (edited === null) { api.v1.ui.toast("Photo cancelled.", { type: "info" }); return; }
+        const _beforeEdit = prompt;
         prompt = normalizeCharNameChevrons(edited, await getCameraNameAliases());
+        // 9.1.6: the player's own edit wins over the location app's place.
+        if (prompt !== _beforeEdit) _locOut.loc = null;
         if (!prompt.includes("\u2997")) { api.v1.ui.toast("The prompt needs its \u2997\u2998 scene block.", { type: "error" }); return; }
     }
 
     // Everything downstream — contacts, lorebook traits, precise references,
     // char_captions, per-contact negatives — is upsertImgRequest's job already.
-    await upsertImgRequest(id, prompt, aspect, true, false, null, { sourceApp: "various" });
+    // 9.1.6: the place the prompt was built for, or none for an earlier moment or a camera set.
+    await upsertImgRequest(id, prompt, aspect, true, false, null, {
+        sourceApp: "various",
+        ...(target.mode !== "latest" || !_locOut.loc ? { skipLocation: true } : { resolvedLocation: _locOut.loc })
+    });
 
     const anchor: CameraAnchor = {
         id, sectionId, status: "pending", aspect, prompt,

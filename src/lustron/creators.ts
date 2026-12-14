@@ -145,7 +145,6 @@ async function openLustronSearchProfileModal(): Promise<void> {
     const lustronData = await getLustronData();
     const allEntries = await loreEntriesForContext();
     const characterSheets = await getCharacterSheets();
-    const bloomrData = await getBloomrData();
     const selectableContacts = selectState.contacts.filter(c =>
         !c.isGroup &&
         c.lorebookId !== selectState.currentPersonaId &&
@@ -164,9 +163,10 @@ async function openLustronSearchProfileModal(): Promise<void> {
         style: { width: "100%", border: "1px solid rgba(200,200,200,0.4)", borderRadius: "6px", margin: "0", padding: "4px 10px", textAlign: "left" },
         callback: async () => {
             if (anyGenerationInProgress()) return;
-            const candidateEntry = allEntries.find(e => e.id === targetContact.lorebookId);
-            if (isBloomrCandidateUnder18(candidateEntry, characterSheets[targetContact.lorebookId], bloomrData[targetContact.lorebookId])) {
-                api.v1.ui.toast(`${targetContact.displayName || targetContact.lorebookId} is under 18 and cannot be added to Lustron.`, { type: "warning" });
+            // 9.1.6: the list shows everyone. The pick checks the age and says why it fails.
+            const _luSources: AdultCheckSources = { sheets: characterSheets || {}, entries: allEntries || [] };
+            if (!(await isContactKnownAdult(targetContact.lorebookId, _luSources))) {
+                await adultBlockedToast("Lustron", targetContact.lorebookId, targetContact.displayName || targetContact.lorebookId, _luSources);
                 return;
             }
             _isLustronBusy = true;

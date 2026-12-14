@@ -88,6 +88,7 @@ async function emitClockTick(
         await guardedStoryStorageSet(STORAGE_KEY_CLOCK_TICK_SEQ, nextSeq);
         const prefs = prefsObj || await getPrefs();
         const clock = clockObj || (await getChatState()).virtualClock;
+        await recordClockHistory(clock, prefs);
         const payload = buildClockPayload(nextSeq, prevTimestamp, currTimestamp, reason, clock, prefs);
         await _broadcastHookMessage(payload);
     } catch (e) {

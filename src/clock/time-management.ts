@@ -145,6 +145,71 @@ async function rollbackClockToMessage(displayTime: string | undefined, state: Ch
             await savePrefs({ ...prefs, currentMonth: shifted.month, currentDay: shifted.day });
         }
     }
+    await recordClockHistory(state.virtualClock, await getPrefs());
+}
+
+// 9.1.6: the clock follows undo and redo. The clock lives in story storage,
+// which does not follow undo. So each clock change also writes the time to
+// history storage, and an undo, redo or retry puts the time of that history
+// node back into the clock. History storage keeps one value per story
+// generation, so undoing a typed edit alone does not move the clock.
+const STORAGE_KEY_CLOCK_HISTORY = "naiphone_clock_history";
+let _clockHistoryKey = "";
+let _clockHistoryQueue: Promise<void> = Promise.resolve();
+
+function clockHistorySnap(vc: VirtualClock, prefs: UserPrefs) {
+    return { h: vc.hour, m: vc.minute, d: vc.dayIndex || 0, mo: prefs.currentMonth ?? 5, dy: prefs.currentDay ?? 9 };
+}
+
+async function recordClockHistory(vc: VirtualClock | null | undefined, prefs: UserPrefs | null | undefined): Promise<void> {
+    if (!vc || !prefs) return;
+    const snap = clockHistorySnap(vc, prefs);
+    const key = JSON.stringify(snap);
+    if (key === _clockHistoryKey) return;
+    try {
+        await guardedHistoryStorageSet(STORAGE_KEY_CLOCK_HISTORY, snap);
+        _clockHistoryKey = key;
+    } catch { }
+}
+
+async function restoreClockFromHistory(): Promise<void> {
+    // The history node changed, so the last written time may not be on this node.
+    _clockHistoryKey = "";
+    let snap: any = null;
+    try { snap = await guardedHistoryStorageGet(STORAGE_KEY_CLOCK_HISTORY); } catch { return; }
+    if (!snap || typeof snap !== "object" || typeof snap.h !== "number" || typeof snap.m !== "number") return;
+    // The cached chat state may hold the messages from before the undo. Saving
+    // it would write those messages onto this node, so read the state fresh.
+    invalidateChatStateSnap();
+    const state = await getChatState();
+    const vc = state.virtualClock;
+    if (!vc || !vc.enabled) return;
+    const prefs = await getPrefs();
+    const useDate = prefs.enableDate === true && typeof snap.mo === "number" && typeof snap.dy === "number";
+    const nextPrefs = useDate ? { ...prefs, currentMonth: snap.mo, currentDay: snap.dy } : prefs;
+    const hour = Math.max(0, Math.min(23, Math.trunc(snap.h)));
+    const minute = Math.max(0, Math.min(59, Math.trunc(snap.m)));
+    const dayIndex = typeof snap.d === "number" ? Math.trunc(snap.d) : (vc.dayIndex || 0);
+    const prevTs = computeWorldTimestampMinutes(vc, prefs);
+    // This node already holds this time, so the tick below need not save it again.
+    _clockHistoryKey = JSON.stringify(clockHistorySnap({ hour, minute, enabled: true, dayIndex }, nextPrefs));
+    if (vc.hour === hour && vc.minute === minute && (vc.dayIndex || 0) === dayIndex
+        && nextPrefs.currentMonth === prefs.currentMonth && nextPrefs.currentDay === prefs.currentDay) return;
+    vc.hour = hour;
+    vc.minute = minute;
+    vc.dayIndex = dayIndex;
+    if (useDate) await savePrefs(nextPrefs);
+    await saveChatState(state);
+    // A "sync" tick tells the apps the time without a time step, so they do not
+    // run the minutes between the two times.
+    await emitClockTick(prevTs, computeWorldTimestampMinutes(vc, nextPrefs), "sync", vc, nextPrefs);
+    try { await rerenderCurrentPhoneScreen(); } catch { }
+}
+
+function onHistoryNavigatedHook(): void {
+    _clockHistoryQueue = _clockHistoryQueue
+        .then(() => restoreClockFromHistory())
+        .catch(e => api.v1.error("[Clock] undo sync failed", e));
 }
 
 // Escapes special RegExp characters in a string so it can be used as a literal pattern.

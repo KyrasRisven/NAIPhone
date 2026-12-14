@@ -255,7 +255,7 @@ async function renderPhoneHome(): Promise<void> {
         const _bSeen = await getUnreadSeen();
         if (baselineUnreadSeen(_bSeen, _bState)) await saveUnreadSeen(_bSeen);
         const _visible = (n: string) => !_homeAppHide.has(n) && _homeAppOrder.includes(n as any);
-        if (_visible("Messenger")) _homeBadges.Messenger = countMessengerUnread(_bState, _bSeen);
+        if (_visible("Messenger")) _homeBadges.Messenger = countMessengerUnread(_bState, _bSeen, (await getPrefs()).hideLocationChat === true);
         if (_visible("Scrollr")) _homeBadges.Scrollr = countScrollrUnread((await getScrollrState()).posts, _bSeen, _bState.currentPersonaId);
         if (_visible("Lustron") && _lustronAdultEnabled) {
             const _lus = await getLustronData();
