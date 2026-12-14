@@ -1,0 +1,563 @@
+// ============================================================================
+// Clock: time management
+// ============================================================================
+
+type VirtualClock = {
+    hour: number;
+    minute: number;
+    enabled: boolean;
+    /** 9.1.5: midnights the phone clock has passed; the day key when the date is not tracked */
+    dayIndex?: number;
+};
+
+// Formats a VirtualClock as "HH:MM" string.
+function formatClockTime(clock: VirtualClock): string {
+    const h = clock.hour.toString().padStart(2, '0');
+    const m = clock.minute.toString().padStart(2, '0');
+    return `${h}:${m}`;
+}
+
+// Returns the clock face emoji matching the given hour (0-23) and minute.
+// 24 emoji cover every hour and half-hour:
+//   index 0 = 🕛 (12:00)  index 1 = 🕧 (12:30)
+//   index 2 = 🕐 (1:00)   index 3 = 🕜 (1:30) … index 23 = 🕦 (11:30)
+// If virtualClock is disabled, returns the static ⏰ emoji.
+// Returns the analog clock-face emoji (🕐…🕦) closest to the given hour and minute.
+function clockEmoji(hour: number, minute: number): string {
+    const CLOCK_FACES = [
+        "🕛","🕧",  // 12:00, 12:30
+        "🕐","🕜",  // 1:00,  1:30
+        "🕑","🕝",  // 2:00,  2:30
+        "🕒","🕞",  // 3:00,  3:30
+        "🕓","🕟",  // 4:00,  4:30
+        "🕔","🕠",  // 5:00,  5:30
+        "🕕","🕡",  // 6:00,  6:30
+        "🕖","🕢",  // 7:00,  7:30
+        "🕗","🕣",  // 8:00,  8:30
+        "🕘","🕤",  // 9:00,  9:30
+        "🕙","🕥",  // 10:00, 10:30
+        "🕚","🕦",  // 11:00, 11:30
+    ];
+    const h12 = hour % 12; // 0=12, 1=1 … 11=11
+    const half = minute >= 30 ? 1 : 0;
+    return CLOCK_FACES[h12 * 2 + half];
+}
+
+
+// 9.1.5: a clock that is SET (not advanced by minutes) does not say whether it
+// went forward past midnight or back. Moving it backwards is rare, so: from
+// 6 pm or later to before noon means a midnight was passed. Crossing 4 am from
+// before 4 am needs no rule: phoneDayKey() already counts hours before 4 am
+// as the previous day, so that move lands on the new day by itself.
+function inferClockDayDelta(prevHour: number, nextHour: number): number {
+    return prevHour >= 18 && nextHour < 12 ? 1 : 0;
+}
+
+// Sets the clock's time and returns the midnights it inferred (0 or 1).
+function setVirtualClockTime(vc: VirtualClock, hour: number, minute: number): number {
+    const d = inferClockDayDelta(vc.hour, hour);
+    vc.hour = hour;
+    vc.minute = minute;
+    if (d) vc.dayIndex = (vc.dayIndex || 0) + d;
+    return d;
+}
+
+// Moves the tracked date along with the clock (only when date tracking is on).
+async function shiftTrackedDateForClock(dayDelta: number): Promise<void> {
+    if (!dayDelta) return;
+    const prefs = await getPrefs();
+    if (prefs.enableDate !== true) return;
+    const shifted = shiftTrackedDate(prefs.currentMonth ?? 5, prefs.currentDay ?? 9, dayDelta);
+    await savePrefs({ ...prefs, currentMonth: shifted.month, currentDay: shifted.day });
+}
+
+// Advances the virtual clock by the given number of minutes, wrapping at 24 h.
+// Returns the new formatted time string, or "" if clock is disabled.
+async function advanceClock(
+    minutes: number,
+    reason: "manual_advance" | "auto_activity" | "weather_rollover" = "auto_activity"
+): Promise<string> {
+    const state = await getChatState();
+    if (!state.virtualClock.enabled) return "";
+
+    const prefsBefore = await getPrefs();
+    const prevTimestamp = computeWorldTimestampMinutes(state.virtualClock, prefsBefore);
+
+    let { hour, minute } = state.virtualClock;
+    let total = hour * 60 + minute + minutes;
+    let dayDelta = 0;
+    while (total < 0) {
+        total += 1440;
+        dayDelta -= 1;
+    }
+    while (total >= 1440) {
+        total -= 1440;
+        dayDelta += 1;
+    }
+    hour = Math.floor(total / 60);
+    minute = total % 60;
+
+    state.virtualClock.hour = hour;
+    state.virtualClock.minute = minute;
+    if (dayDelta !== 0) state.virtualClock.dayIndex = (state.virtualClock.dayIndex || 0) + dayDelta;
+
+    let prefsAfter = prefsBefore;
+    if (dayDelta !== 0) {
+        if (prefsBefore.enableDate === true) {
+            const currentMonth = prefsBefore.currentMonth ?? 5;
+            const currentDay = prefsBefore.currentDay ?? 9;
+            const shifted = shiftTrackedDate(currentMonth, currentDay, dayDelta);
+            prefsAfter = { ...prefsBefore, currentMonth: shifted.month, currentDay: shifted.day };
+            await savePrefs(prefsAfter);
+        }
+    }
+
+    await saveChatState(state);
+    const currTimestamp = minutes >= 0
+        ? prevTimestamp + Math.trunc(minutes)
+        : computeWorldTimestampMinutes(state.virtualClock, prefsAfter);
+    await emitClockTick(prevTimestamp, currTimestamp, reason, state.virtualClock, prefsAfter);
+
+    return formatClockTime(state.virtualClock);
+}
+
+// Rolls the virtual clock back to match a message's displayTime (used after deleting the tail message).
+async function rollbackClockToMessage(displayTime: string | undefined, state: ChatStorage): Promise<void> {
+    if (!state.virtualClock.enabled || !displayTime) return;
+    const previousHour = state.virtualClock.hour;
+    const previousMinute = state.virtualClock.minute;
+    const m = displayTime.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return;
+    const targetHour = parseInt(m[1], 10);
+    const targetMinute = parseInt(m[2], 10);
+    state.virtualClock.hour = targetHour;
+    state.virtualClock.minute = targetMinute;
+
+    const previousTotal = previousHour * 60 + previousMinute;
+    const targetTotal = targetHour * 60 + targetMinute;
+    if (targetTotal > previousTotal) {
+        state.virtualClock.dayIndex = (state.virtualClock.dayIndex || 0) - 1;
+        const prefs = await getPrefs();
+        if (prefs.enableDate === true) {
+            const currentMonth = prefs.currentMonth ?? 5;
+            const currentDay = prefs.currentDay ?? 9;
+            const shifted = shiftTrackedDate(currentMonth, currentDay, -1);
+            await savePrefs({ ...prefs, currentMonth: shifted.month, currentDay: shifted.day });
+        }
+    }
+}
+
+// Escapes special RegExp characters in a string so it can be used as a literal pattern.
+const TIME_NUDGE_COLORS: Record<string, string> = {
+    "-6hr": "#ff7070", "-1hr": "#da8080", "-20m": "#e19898", "-5m": "#e9b0b0", "-1m": "#f0c8c8",
+    "+1m": "#c8f0c8", "+5m": "#b6e9b6", "+20m": "#a4e2a4", "+1hr": "#92db92", "+6hr": "#72d672"
+};
+
+function buildTimeNudgeButton(label: string, delta: number, onAdjust: (deltaMins: number) => Promise<void>): UIPart {
+    return api.v1.ui.part.button({
+        text: label,
+        style: {
+            height: "24px", fontSize: "11px", padding: "0 4px", minWidth: 0,
+            textAlign: "center", justifyContent: "center", marginTop: "0", marginBottom: "0",
+            color: TIME_NUDGE_COLORS[label] || (delta < 0 ? "#ff7070" : "#72d672")
+        },
+        callback: async () => { await onAdjust(delta); }
+    });
+}
+
+// Helper function: Get month name by number (1-12)
+function getMonthName(month: number): string {
+    const months = ["January", "February", "March", "April", "May", "June",
+                    "July", "August", "September", "October", "November", "December"];
+    return months[Math.max(0, Math.min(11, month - 1))];
+}
+
+// Helper function: Get ordinal suffix for day (st, nd, rd, th)
+function getOrdinalSuffix(day: number): string {
+    if (day >= 11 && day <= 13) return "th";
+    const lastDigit = day % 10;
+    if (lastDigit === 1) return "st";
+    if (lastDigit === 2) return "nd";
+    if (lastDigit === 3) return "rd";
+    return "th";
+}
+
+// Helper function: Get max days in month
+function getMaxDaysInMonth(month: number): number {
+    // 8.71.0: real month lengths (it used to give February 31 days and January 30).
+    const days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return days[Math.max(0, Math.min(11, Math.trunc(month) - 1))] || 30;
+}
+
+function shiftTrackedDate(month: number, day: number, dayDelta: number): { month: number; day: number } {
+    let nextMonth = Math.max(1, Math.min(12, month));
+    let nextDay = Math.max(1, day);
+    let delta = dayDelta;
+    while (delta > 0) {
+        const maxDays = getMaxDaysInMonth(nextMonth);
+        if (nextDay < maxDays) {
+            nextDay += 1;
+        } else {
+            nextDay = 1;
+            nextMonth = nextMonth === 12 ? 1 : nextMonth + 1;
+        }
+        delta -= 1;
+    }
+    while (delta < 0) {
+        if (nextDay > 1) {
+            nextDay -= 1;
+        } else {
+            nextMonth = nextMonth === 1 ? 12 : nextMonth - 1;
+            nextDay = getMaxDaysInMonth(nextMonth);
+        }
+        delta += 1;
+    }
+    return { month: nextMonth, day: nextDay };
+}
+
+// Opens the virtual clock settings modal (hour/minute inputs + enable toggle).
+// Calls refreshCallback on save so the header clock emoji updates immediately.
+async function openClockModal(refreshCallback: () => void, contactId?: string) {
+    const state = await getChatState();
+    let { hour, minute, enabled } = state.virtualClock;
+    let tempHour = hour, tempMinute = minute, tempEnabled = enabled;
+    // CLOCK_ADVANCE_POOL presets stored as serialised string for comparison
+    let tempPool = [...CLOCK_ADVANCE_POOL];
+    
+    // Load date preferences
+    const prefs = await getPrefs();
+    let tempEnableDate = prefs.enableDate ?? false;
+    let tempCurrentMonth = prefs.currentMonth ?? 5;
+    let tempCurrentDay = prefs.currentDay ?? 9;
+    
+    let modalHandle: any = null;
+
+    const POOLS: Record<string, number[]> = {
+        off:     [0],
+        slowest: [0, 0, 0, 0, 0, 0, 1, 1],
+        slow:    [0, 0, 0, 0, 0, 1, 1, 2],
+        normal:  [0, 0, 0, 1, 1, 1, 2, 3],
+        fast:    [0, 0, 1, 1, 2, 2, 3, 3],
+        fastest: [1, 1, 1, 1, 2, 2, 3, 5],
+    };
+    const POOL_LABELS: Record<string, string> = {
+        off: "OFF", slowest: "Slowest", slow: "Slow",
+        normal: "Normal", fast: "Fast", fastest: "Fastest"
+    };
+    const poolKey = (p: number[]) => p.join(',');
+    const currentPoolKey = () => poolKey(tempPool);
+
+    const saveAndClose = async () => {
+        const stateToSave = await getChatState();
+        const _savedPrefs = await getPrefs();
+        const _prevClockTs = computeWorldTimestampMinutes(stateToSave.virtualClock, _savedPrefs);
+        // 9.1.5: a time typed past midnight counts as the next day (see inferClockDayDelta).
+        // The nudge buttons already move the date when they cross midnight, so the
+        // date is only moved here when it was left as it was.
+        const _prevVc = stateToSave.virtualClock;
+        const _clockDayDelta = _prevVc && _prevVc.enabled && tempEnabled ? inferClockDayDelta(_prevVc.hour, tempHour) : 0;
+        stateToSave.virtualClock = { hour: tempHour, minute: tempMinute, enabled: tempEnabled, dayIndex: ((_prevVc && _prevVc.dayIndex) || 0) + _clockDayDelta };
+        if (_clockDayDelta && tempEnableDate && tempCurrentMonth === (_savedPrefs.currentMonth ?? 5) && tempCurrentDay === (_savedPrefs.currentDay ?? 9)) {
+            const _sh = shiftTrackedDate(tempCurrentMonth, tempCurrentDay, _clockDayDelta);
+            tempCurrentMonth = _sh.month;
+            tempCurrentDay = _sh.day;
+        }
+        await saveChatState(stateToSave);
+        // Update global pool in-place and persist into user_preferences
+        CLOCK_ADVANCE_POOL.length = 0;
+        tempPool.forEach(v => CLOCK_ADVANCE_POOL.push(v));
+        const _nextPrefs = {
+            ..._savedPrefs,
+            timeIntervals: [...CLOCK_ADVANCE_POOL],
+            enableDate: tempEnableDate,
+            currentMonth: tempCurrentMonth,
+            currentDay: tempCurrentDay
+        };
+        await savePrefs(_nextPrefs);
+        if (tempEnabled) {
+            const _currClockTs = computeWorldTimestampMinutes(stateToSave.virtualClock, _nextPrefs);
+            await emitClockTick(_prevClockTs, _currClockTs, "manual_advance", stateToSave.virtualClock, _nextPrefs);
+        }
+        refreshCallback();
+        if (modalHandle) modalHandle.close();
+    };
+
+    // Compact nudge button — fixed 24px width, 21px height
+    // topRow=true → very light green text; topRow=false → very light red text
+    const nudgeBtn = (label: string, delta: number, isHour: boolean, topRow: boolean): UIPart =>
+        api.v1.ui.part.button({
+            text: label,
+            style: {
+                minWidth: "24px", width: "24px", maxWidth: "24px", padding: "0", margin: "0",
+                height: "21px", fontSize: "0.72em", flexShrink: "0",
+                textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center",
+                color: topRow ? "#c8f0c8" : "#f0c8c8",
+            },
+            callback: () => {
+                // 8.74.0: going past midnight either way moves the date too.
+                let totalMins = tempHour * 60 + tempMinute + (isHour ? delta * 60 : delta);
+                const dayDelta = Math.floor(totalMins / 1440);
+                totalMins = ((totalMins % 1440) + 1440) % 1440; // wrap 0-1439
+                tempHour   = Math.floor(totalMins / 60);
+                tempMinute = totalMins % 60;
+                if (dayDelta !== 0 && tempEnableDate) {
+                    const nd = shiftTrackedDate(tempCurrentMonth, tempCurrentDay, dayDelta);
+                    tempCurrentMonth = nd.month;
+                    tempCurrentDay = nd.day;
+                }
+                if (modalHandle) modalHandle.update({ content: renderContent() });
+            }
+        });
+
+    // 3×2 grid of nudge buttons — 4px gap between buttons
+    const nudgeGrid = (top: UIPart[], bot: UIPart[]): UIPart =>
+        api.v1.ui.part.column({
+            style: { gap: "4px", flexShrink: "0", alignSelf: "stretch" },
+            content: [
+                api.v1.ui.part.row({ style: { gap: "4px", margin: "0", padding: "0" }, content: top }),
+                api.v1.ui.part.row({ style: { gap: "4px", margin: "0", padding: "0" }, content: bot }),
+            ]
+        });
+
+    // Speed preset button
+    const speedBtn = (key: string): UIPart => {
+        const active = currentPoolKey() === poolKey(POOLS[key]);
+        return api.v1.ui.part.button({
+            text: POOL_LABELS[key],
+            style: {
+                minWidth: "0", width: "auto", padding: "0 6px", height: "20px", margin: "0",
+                fontSize: "0.72em", flexShrink: "0",
+                backgroundColor: active ? "var(--loader-color, #6366f1)" : "",
+                color:           active ? "var(--background-color, #111)" : "",
+                borderColor:     active ? "var(--loader-color, #6366f1)" : "",
+            },
+            callback: () => {
+                tempPool = [...POOLS[key]];
+                if (modalHandle) modalHandle.update({ content: renderContent() });
+            }
+        });
+    };
+
+    const renderContent = (): UIPart[] => {
+        const dim = (s: any) => ({ ...s, opacity: tempEnabled ? 1 : 0.4 });
+        return [
+            // "Time Progress" label + 6 speed preset buttons in one row
+            api.v1.ui.part.row({
+                style: { alignItems: "center", gap: "6px", margin: "10px 0" },
+                content: [
+                    api.v1.ui.part.text({ text: "Time Progress", style: { fontSize: "0.85em", opacity: 0.8, flexShrink: "0", margin: "0" } }),
+                    api.v1.ui.part.row({
+                        style: { gap: "3px", marginLeft: "auto", flexShrink: "0", flexWrap: "nowrap" },
+                        content: ["off", "slowest", "slow", "normal", "fast", "fastest"].map(k => speedBtn(k))
+                    })
+                ]
+            }),
+
+            // Time row: [hour nudges] [hour field] [:] [minute field] [minute nudges]
+            api.v1.ui.part.row({
+                style: { alignItems: "stretch", gap: "4px", margin: "0", padding: "0" },
+                content: [
+                    nudgeGrid(
+                        [nudgeBtn("+6", +6, true, true),  nudgeBtn("+2", +2, true, true),  nudgeBtn("+1", +1, true, true)],
+                        [nudgeBtn("-6", -6, true, false), nudgeBtn("-2", -2, true, false), nudgeBtn("-1", -1, true, false)]
+                    ),
+                    api.v1.ui.part.numberInput({
+                        id: "clock-modal-hour-input",
+                        initialValue: tempHour,
+                        disabled: !tempEnabled,
+                        onChange: (val) => {
+                            const parsed = typeof val === "number" ? val : parseInt(String(val).replace(/\D/g, "") || "0", 10);
+                            tempHour = Math.max(0, Math.min(23, isNaN(parsed) ? 0 : parsed));
+                            // 8.74.0: no redraw while typing (it moved the cursor and clamped mid-number).
+                        },
+                        style: dim({ textAlign: "right", fontSize: "1.8em", fontFamily: "monospace", padding: "0 8px", marginTop: "0", marginBottom: "0", minWidth: "0", width: "80px", flexShrink: "0" })
+                    }),
+                    api.v1.ui.part.text({ text: ":", style: { fontSize: "1.8em", opacity: tempEnabled ? 1 : 0.4, lineHeight: "1", alignSelf: "center", margin: "0", padding: "0" } }),
+                    api.v1.ui.part.numberInput({
+                        id: "clock-modal-minute-input",
+                        initialValue: tempMinute,
+                        disabled: !tempEnabled,
+                        onChange: (val) => {
+                            const parsed = typeof val === "number" ? val : parseInt(String(val).replace(/\D/g, "") || "0", 10);
+                            tempMinute = Math.max(0, Math.min(59, isNaN(parsed) ? 0 : parsed));
+                        },
+                        style: dim({ fontSize: "1.8em", fontFamily: "monospace", padding: "0 8px", marginTop: "0", marginBottom: "0", minWidth: "0", width: "80px", flexShrink: "0" })
+                    }),
+                    nudgeGrid(
+                        [nudgeBtn("+1",  +1,  false, true),  nudgeBtn("+5",  +5,  false, true),  nudgeBtn("+20", +20, false, true)],
+                        [nudgeBtn("-1",  -1,  false, false), nudgeBtn("-5",  -5,  false, false), nudgeBtn("-20", -20, false, false)]
+                    ),
+                ]
+            }),
+
+            // Date tracking section
+            api.v1.ui.part.box({
+                style: { height: "2px", background: "var(--color-border, #444)", margin: "4px 0" },
+                content: []
+            }),
+            api.v1.ui.part.checkboxInput({
+                label: "Enable date and change of day",
+                initialValue: tempEnableDate,
+                onChange: (val) => {
+                    tempEnableDate = val;
+                    if (modalHandle) modalHandle.update({ content: renderContent() });
+                },
+                style: { margin: "12px 0 0 0" }
+            }),
+
+            // Month and Day picker (shown when enableDate is true)
+            ...(tempEnableDate ? [
+                api.v1.ui.part.row({
+                    style: { gap: "12px", alignItems: "center", margin: "0", justifyContent: "center" },
+                    content: [
+                        // Month picker
+                        api.v1.ui.part.button({
+                            iconId: "chevron-left", text: "",
+                            style: { width: "16px", minWidth: "16px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent" },
+                            callback: () => {
+                                tempCurrentMonth = tempCurrentMonth === 1 ? 12 : tempCurrentMonth - 1;
+                                tempCurrentDay = Math.min(tempCurrentDay, getMaxDaysInMonth(tempCurrentMonth));
+                                if (modalHandle) modalHandle.update({ content: renderContent() });
+                            }
+                        }),
+                        api.v1.ui.part.text({
+                            text: getMonthName(tempCurrentMonth),
+                            style: { width: "128px", fontSize: "1.5em", textAlign: "center", margin: "0" }
+                        }),
+                        api.v1.ui.part.button({
+                            iconId: "chevron-right", text: "",
+                            style: { width: "16px", minWidth: "16px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent" },
+                            callback: () => {
+                                tempCurrentMonth = tempCurrentMonth === 12 ? 1 : tempCurrentMonth + 1;
+                                tempCurrentDay = Math.min(tempCurrentDay, getMaxDaysInMonth(tempCurrentMonth));
+                                if (modalHandle) modalHandle.update({ content: renderContent() });
+                            }
+                        }),
+                        // Day picker
+                        api.v1.ui.part.button({
+                            iconId: "chevron-left", text: "",
+                            style: { width: "16px", minWidth: "16px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent" },
+                            callback: () => {
+                                const maxDays = getMaxDaysInMonth(tempCurrentMonth);
+                                tempCurrentDay = tempCurrentDay === 1 ? maxDays : tempCurrentDay - 1;
+                                if (modalHandle) modalHandle.update({ content: renderContent() });
+                            }
+                        }),
+                        api.v1.ui.part.numberInput({
+                            id: "clock-modal-day-input",
+                            initialValue: tempCurrentDay,
+                            onChange: (val) => {
+                                const maxDays = getMaxDaysInMonth(tempCurrentMonth);
+                                const numVal = typeof val === "number" ? val : parseInt(String(val).replace(/\D/g, "") || "1", 10);
+                                tempCurrentDay = Math.max(1, Math.min(maxDays, numVal));
+                                if (modalHandle) modalHandle.update({ content: renderContent() });
+                            },
+                            style: { width: "60px", textAlign: "center", padding: "4px", fontSize: "1.5em", margin: "0" }
+                        }),
+                        api.v1.ui.part.button({
+                            iconId: "chevron-right", text: "",
+                            style: { width: "16px", minWidth: "16px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent" },
+                            callback: () => {
+                                const maxDays = getMaxDaysInMonth(tempCurrentMonth);
+                                tempCurrentDay = tempCurrentDay === maxDays ? 1 : tempCurrentDay + 1;
+                                if (modalHandle) modalHandle.update({ content: renderContent() });
+                            }
+                        })
+                    ]
+                })
+            ] : []),
+
+            api.v1.ui.part.button({
+                id: "clock-modal-btn-save", text: "Save & Close", iconId: "check",
+                style: { margin: "8px 0", width: "100%" },
+                callback: () => saveAndClose()
+            }),
+            // ── Skip Time (shown only when called from a chat) ─────────────────
+            ...(contactId ? [
+                api.v1.ui.part.box({
+                    style: { height: "1px", background: "var(--color-border, #444)", margin: "4px 0 6px 0" },
+                    content: []
+                }),
+                api.v1.ui.part.text({ text: "Skip Time:", style: { fontSize: "0.8em", opacity: 0.6, margin: "8px 0 0" } }),
+                ...([[["🕐 5 min", 5], ["🕑 10 min", 10], ["🕔 20 min", 20], ["🕕 30 min", 30], ["🕘 45 min", 45]], [["🕐 1 hr", 60], ["🕑 3 hr", 180], ["🕒 6 hr", 360], ["🕕 12 hr", 720], ["🕛 24 hr", 1440]]] as [string, number][][]).map((rowItems, rIdx) =>
+                    api.v1.ui.part.row({
+                        style: rIdx === 0 ? { gap: "4px", margin: "0" } : { gap: "4px" },
+                        content: rowItems.map(([label, minutes]) =>
+                            api.v1.ui.part.button({
+                                text: label,
+                                style: { flexGrow: 1, borderRadius: "16px", padding: "3px 0", fontSize: "0.78em", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", margin: "4px 0" },
+                                callback: async () => {
+                                    const hrs = minutes >= 60 ? Math.floor(minutes / 60) : 0;
+                                    const mins = minutes % 60;
+                                    const msg = hrs > 0 && mins === 0 ? `[${hrs} hour${hrs > 1 ? 's' : ''} later...]` : hrs > 0 ? `[${hrs}h ${mins}m later...]` : `[${minutes} minutes later...]`;
+                                    const newTime = await advanceClock(minutes);
+                                    if (newTime) api.v1.ui.toast(`🕐 ${newTime}`, { type: "info" });
+                                    await insertSystemMessage(contactId!, msg);
+                                    if (modalHandle) modalHandle.close();
+                                }
+                            })
+                        )
+                    })
+                )
+            ] : [])
+        ];
+    };
+
+    modalHandle = await navModalOpen({ title: "Clock Settings", size: "small", content: renderContent() });
+}
+
+// Returns [hour, minute] from virtual clock when enabled, otherwise system time.
+function resolveDisplayClockParts(state: ChatStorage): { hour: number; minute: number } {
+    if (state.virtualClock.enabled) {
+        return { hour: state.virtualClock.hour, minute: state.virtualClock.minute };
+    }
+    const now = new Date();
+    return { hour: now.getHours(), minute: now.getMinutes() };
+}
+
+function parseDisplayClock(displayTime: string | undefined): { h: number; m: number } | null {
+    if (!displayTime) return null;
+    const m = displayTime.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    if (!Number.isFinite(h) || !Number.isFinite(min)) return null;
+    return { h: Math.max(0, Math.min(23, h)), m: Math.max(0, Math.min(59, min)) };
+}
+
+function minutesElapsedOnVirtualClock(fromH: number, fromM: number, toH: number, toM: number): number {
+    const fromTotal = fromH * 60 + fromM;
+    let toTotal = toH * 60 + toM;
+    if (toTotal < fromTotal) toTotal += 1440;
+    return toTotal - fromTotal;
+}
+
+// 9.1.5: the phone's day (daily outfits, texting outfits) turns over at 4 am
+// on the phone's own clock, not at midnight: a lot of texting happens around
+// midnight and still belongs to the evening before. With the date tracked,
+// the key is that date (the one before it until 4 am); without it, the
+// clock's own midnight count (dayIndex). Real time only when the clock is off.
+const PHONE_DAY_ROLLOVER_HOUR = 4;
+
+async function phoneDayKey(): Promise<string> {
+    const prefs = await getPrefs();
+    let vc: VirtualClock | null = null;
+    try {
+        const st = await getChatState();
+        if (st.virtualClock && st.virtualClock.enabled) vc = st.virtualClock;
+    } catch { }
+    if (vc) {
+        const early = vc.hour < PHONE_DAY_ROLLOVER_HOUR;
+        if (prefs.enableDate) {
+            const m = prefs.currentMonth ?? 5, d = prefs.currentDay ?? 9;
+            const sh = early ? shiftTrackedDate(m, d, -1) : { month: m, day: d };
+            return `d${sh.month}-${sh.day}`;
+        }
+        return `p${(vc.dayIndex || 0) - (early ? 1 : 0)}`;
+    }
+    const t = new Date(Date.now() - PHONE_DAY_ROLLOVER_HOUR * 3600 * 1000);
+    return `r${t.getFullYear()}-${t.getMonth() + 1}-${t.getDate()}`;
+}
+
+let CLOCK_ADVANCE_POOL = [0, 0, 0, 1, 1, 1, 2, 3]; // "normal" preset; synced from user_preferences.timeIntervals
+

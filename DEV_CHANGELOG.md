@@ -4,6 +4,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.6
 
+### Repo
+- The main script is now split into about 190 parts, `src/<theme>/<subtheme>.ts`, with the load order in `src/order.txt`. `tools/join.js` joins them into `dist/NAIPhone.full.naiscript`. `npm run build` and `npm run check` join first, and the check fails when `order.txt` and the files in `src/` do not match. `tools/split.js` splits a whole old copy into parts.
+- Before the split, code moved to the part whose theme fits it, and the banners got "Theme: subtheme" titles. No code changed: the code lines are the same, only in a new order.
+- `tools/check.mjs` finds the repo root with `fileURLToPath`, so it runs on Windows. `.gitattributes` keeps LF endings in `src/`.
+
 ### Host API 1.4
 - New RPC `appendThreadMessages` `{ contactId, messages: [{ from: "persona" | "contact", text }] }`: adds up to 6 lines to a private thread through `insertMessageAs`, with no AI reply. Mapr 1.0.30 uses it for invites.
 - `getContacts` entries carry `age` when the character sheet (`fields.age`) or the Bloomr profile has one.

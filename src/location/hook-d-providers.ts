@@ -1,0 +1,533 @@
+// ── Location: Hook D providers ──────────────────────────────────────────────
+
+function _normalizeLocationMode(raw: any): ExtLocationMode {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "override" || s === "patch" || s === "default") return s;
+    return "override";
+}
+
+function _normalizeLocationIndoorOutdoor(raw: any): ExtLocationIndoorOutdoor {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "indoors" || s === "indoor") return "indoors";
+    if (s === "outdoors" || s === "outdoor") return "outdoors";
+    return "";
+}
+
+function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
+    if (!raw || typeof raw !== "object") return null;
+    const characterId = typeof raw.characterId === "string" ? raw.characterId.trim() : "";
+    if (!characterId) return null;
+    const providerId = typeof raw.providerId === "string" && raw.providerId.trim()
+        ? raw.providerId.trim()
+        : "external";
+    const locationId = typeof raw.locationId === "string" ? raw.locationId.trim() : "";
+    const locationName = typeof raw.locationName === "string" ? raw.locationName.trim() : "";
+    const areaName = typeof raw.areaName === "string" ? raw.areaName.trim() : "";
+    const v5Tags = typeof raw.v5Tags === "string" ? raw.v5Tags.trim() : "";
+    const suppressTags = typeof raw.suppressTags === "string" ? raw.suppressTags.trim() : "";
+    const proseSummary = typeof raw.proseSummary === "string" ? raw.proseSummary.trim() : "";
+    const lightingTags = typeof raw.lightingTags === "string" ? raw.lightingTags.trim() : "";
+    const suggestedOutfitCategory = typeof raw.suggestedOutfitCategory === "string" ? raw.suggestedOutfitCategory.trim() : "";
+    // 9.1.5: the provider says whether this place is the character's home (Mapr:
+    // they live there). Left out when it does not know; wardrobe apps then guess.
+    const isHome = typeof raw.isHome === "boolean" ? raw.isHome : undefined;
+    return {
+        providerId,
+        characterId,
+        mode: _normalizeLocationMode(raw.mode),
+        locationId,
+        locationName,
+        areaName,
+        v5Tags,
+        suppressTags,
+        proseSummary,
+        lightingTags,
+        indoorOutdoor: _normalizeLocationIndoorOutdoor(raw.indoorOutdoor),
+        suggestedOutfitCategory,
+        ...(isHome !== undefined ? { isHome } : {}),
+        stickyAcrossApps: raw.stickyAcrossApps !== false,
+        updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
+    };
+}
+
+async function _hydrateLocationSnapshotCache(): Promise<void> {
+    if (_locationSnapshotCacheHydrated) return;
+    _locationSnapshotCacheHydrated = true;
+    try {
+        const raw = await tryTempStorageGet(STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP);
+        const parsed = _tryParseObjectLikeStorageValue(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const key of Object.keys(parsed)) {
+                const snap = _normalizeLocationSnapshot((parsed as any)[key]);
+                if (snap) _locationSnapshotCache.set(snap.characterId, snap);
+            }
+        }
+    } catch { }
+}
+
+async function _persistLocationSnapshotCache(): Promise<void> {
+    try {
+        const record: Record<string, ExtLocationSnapshot> = {};
+        for (const [cid, snap] of _locationSnapshotCache.entries()) {
+            record[cid] = snap;
+        }
+        await tryTempStorageSet(STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP, record);
+    } catch { }
+}
+
+/**
+ * Registers or refreshes an external location provider using sender script ID.
+ * Replies via api.v1.messaging.send(fromScriptId, { type: "naiphone:provider:ack", ... }).
+ */
+async function registerLocationProvider(fromScriptId: string, payload: any): Promise<ExtLocationProviderRecord | null> {
+    try {
+        const scriptId = String((payload && payload.scriptId) || fromScriptId || "").trim();
+        const providerId = String((payload && payload.providerId) || scriptId || "").trim();
+        const capability = "location_provider";
+        if (!scriptId || !providerId) return null;
+        const priorityRaw = Number(payload && payload.priority);
+        const priority = isFinite(priorityRaw) ? priorityRaw : 60;
+        const apiVersionRaw = payload && payload.apiVersion != null ? String(payload.apiVersion).trim() : "";
+        const apiVersion = apiVersionRaw || EXT_HOOKS_VERSION;
+        const record: ExtLocationProviderRecord = {
+            scriptId,
+            providerId,
+            capability,
+            priority,
+            apiVersion,
+            registeredAt: Date.now()
+        };
+        locationProviders.set(providerId, record);
+        await _sendDirectHookMessage(scriptId, {
+            type: "naiphone:provider:ack",
+            ok: true,
+            coreScriptId: getNaiphoneHostScriptId(),
+            extHooksVersion: EXT_HOOKS_VERSION,
+            providerId,
+            capability,
+            priority
+        });
+        return record;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] registerLocationProvider failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+/**
+ * Validates and caches a location snapshot pushed by a registered provider.
+ * Writes to memory + api.v1.tempStorage, then broadcasts "naiphone:location:invalidated".
+ */
+async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promise<ExtLocationSnapshot | null> {
+    try {
+        await _hydrateLocationSnapshotCache();
+        const snap = _normalizeLocationSnapshot(payload);
+        if (!snap) return null;
+        if (fromScriptId && !locationProviders.has(snap.providerId)) {
+            locationProviders.set(snap.providerId, {
+                scriptId: fromScriptId,
+                providerId: snap.providerId,
+                capability: "location_provider",
+                priority: 60,
+                apiVersion: EXT_HOOKS_VERSION,
+                registeredAt: Date.now()
+            });
+        }
+        const hasContent = !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
+        scheduleLocationChatSync();
+        const prevLoc = _locationSnapshotCache.get(snap.characterId) || null;
+        if (snap.mode === "default" && !hasContent) {
+            _locationSnapshotCache.delete(snap.characterId);
+        } else {
+            _locationSnapshotCache.set(snap.characterId, snap);
+        }
+        await _persistLocationSnapshotCache();
+        // 9.1.5: a character who moved somewhere else is no longer in the clothes
+        // the story/texts left them in: drop their narrative_sync outfit layer.
+        // Only a real move counts (a known place before, a different one now);
+        // the same place pushed again, or a cleared location, changes nothing.
+        if (prevLoc && hasContent && _locationKey(prevLoc) && _locationKey(prevLoc) !== _locationKey(snap)) {
+            void resetNarrativeOutfitForMove(snap.characterId, _locationKey(prevLoc), _locationKey(snap));
+        }
+        await _broadcastHookMessage({
+            type: "naiphone:location:invalidated",
+            characterId: snap.characterId,
+            source: "provider",
+            providerId: snap.providerId,
+            locationId: snap.locationId,
+            locationName: snap.locationName,
+            suggestedOutfitCategory: snap.suggestedOutfitCategory || "",
+            ...(typeof snap.isHome === "boolean" ? { isHome: snap.isHome } : {}),
+            updatedAt: snap.updatedAt
+        });
+        return snap;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] upsertLocationSnapshot failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+function _locationKey(snap: ExtLocationSnapshot): string {
+    return String(snap.locationId || [snap.locationName, snap.areaName].filter(Boolean).join("|") || "").trim().toLowerCase();
+}
+
+async function resetNarrativeOutfitForMove(characterId: string, fromKey: string, toKey: string): Promise<void> {
+    try {
+        // "*" is a location for everyone (the shared scene), so everyone's story outfit resets.
+        const target = characterId === "*" || characterId === "__all__" ? "__all__" : characterId;
+        if (target !== "__all__" && !(await _getNarrativeLayer(target))) return;
+        const cleared = await clearNarrativeOutfit(target);
+        if (cleared.length) api.v1.log(`[NarrativeOutfit] location ${fromKey} \u2192 ${toKey}: reset story outfit for ${cleared.join(", ")}`);
+    } catch (e) {
+        api.v1.error("[NarrativeOutfit] location reset failed:", e);
+    }
+}
+
+/**
+ * Clears one character's (or all) cached location overrides and broadcasts invalidation.
+ */
+async function clearLocationSnapshot(fromScriptId: string, payload?: any): Promise<{ ok: boolean; clearedIds: string[] }> {
+    try {
+        await _hydrateLocationSnapshotCache();
+        const cid = typeof (payload && payload.characterId) === "string" ? payload.characterId.trim() : "";
+        const providerId = typeof (payload && payload.providerId) === "string" && payload.providerId.trim()
+            ? payload.providerId.trim()
+            : (fromScriptId || "external");
+        const clearedIds: string[] = [];
+        if (cid && cid !== "__all__") {
+            if (_locationSnapshotCache.delete(cid)) clearedIds.push(cid);
+        } else {
+            for (const [k, snap] of Array.from(_locationSnapshotCache.entries())) {
+                if (!payload || !payload.providerId || snap.providerId === providerId) {
+                    _locationSnapshotCache.delete(k);
+                    clearedIds.push(k);
+                }
+            }
+        }
+        await _persistLocationSnapshotCache();
+        const now = Date.now();
+        if (clearedIds.length > 0) {
+            for (const id of clearedIds) {
+                await _broadcastHookMessage({
+                    type: "naiphone:location:invalidated",
+                    characterId: id,
+                    source: "base",
+                    providerId,
+                    locationId: "",
+                    locationName: "",
+                    suggestedOutfitCategory: "",
+                    updatedAt: now
+                });
+            }
+        }
+        return { ok: true, clearedIds };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] clearLocationSnapshot failed: ${formatExtHostError(e)}`);
+        return { ok: false, clearedIds: [] };
+    }
+}
+
+function handleLocationQueryResult(fromScriptId: string, payload: any): void {
+    try {
+        const requestId = String((payload && payload.requestId) || "").trim();
+        if (!requestId) return;
+        const pending = pendingLocationQueries.get(requestId);
+        if (!pending) return;
+        pendingLocationQueries.delete(requestId);
+        try {
+            api.v1.timers.clearTimeout(pending.timerId);
+        } catch { }
+        const snap = _normalizeLocationSnapshot(payload && payload.snapshot ? payload.snapshot : payload);
+        if (snap && fromScriptId) {
+            _locationSnapshotCache.set(snap.characterId, snap);
+            void _persistLocationSnapshotCache();
+        }
+        pending.resolve(snap);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] handleLocationQueryResult failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function _queryLiveLocationProvider(
+    characterId: string,
+    appId: string,
+    baseLocation: string
+): Promise<ExtLocationSnapshot | null> {
+    const providers = Array.from(locationProviders.values())
+        .filter(p => p.capability === "location_provider" && !!p.scriptId)
+        .sort((a, b) => b.priority - a.priority);
+    if (providers.length === 0) return null;
+    const provider = providers[0];
+    const requestId = `loc_q_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
+    return await new Promise<ExtLocationSnapshot | null>((resolve) => {
+        let settled = false;
+        const finish = (snap: ExtLocationSnapshot | null) => {
+            if (settled) return;
+            settled = true;
+            const entry = pendingLocationQueries.get(requestId);
+            if (entry) {
+                pendingLocationQueries.delete(requestId);
+                try { api.v1.timers.clearTimeout(entry.timerId); } catch { }
+            }
+            resolve(snap);
+        };
+        const timerId = api.v1.timers.setTimeout(() => {
+            finish(null);
+        }, 300);
+        pendingLocationQueries.set(requestId, { resolve: finish, timerId });
+        void (async () => {
+            try {
+                await _sendDirectHookMessage(provider.scriptId, {
+                    type: "naiphone:location:query",
+                    requestId,
+                    characterId,
+                    appId,
+                    baseLocation
+                });
+            } catch {
+                finish(null);
+            }
+        })();
+    });
+}
+
+/**
+ * Resolves the active location for a character (or global "*" scene fallback)
+ * with cache-first lookup and optional 300ms live query fallback.
+ * Returns source: "base" whenever no location provider or active override exists.
+ */
+const HOOK_D_BUILTIN_APPS: { id: string; label: string }[] = [
+    { id: "messenger", label: "Messenger (chats & snapshots)" },
+    { id: "camera", label: "Camera" },
+    { id: "scrollr", label: "Scrollr" },
+    { id: "lustron", label: "Lustron" },
+    { id: "bloomr", label: "Bloomr" }
+];
+
+function normalizeHookDAppKey(appId: string | undefined): string {
+    return String(appId || "core").trim().toLowerCase().replace(/^ext:/, "") || "core";
+}
+
+async function isHookDLocationDisabledForApp(appId?: string): Promise<boolean> {
+    try {
+        const prefs = await getPrefs();
+        const map = prefs.hookDDisabledApps;
+        if (!map || typeof map !== "object") return false;
+        const key = normalizeHookDAppKey(appId);
+        if (map[key] === true) return true;
+        if (key !== "core" && key !== "external" && !HOOK_D_BUILTIN_APPS.some(a => a.id === key)) {
+            if (map["external"] === true) return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+async function setHookDLocationDisabledForApp(appId: string, disabled: boolean): Promise<void> {
+    const key = normalizeHookDAppKey(appId);
+    const prefs = await getPrefs();
+    const nextMap: Record<string, boolean> = { ...(prefs.hookDDisabledApps || {}) };
+    if (disabled) nextMap[key] = true;
+    else delete nextMap[key];
+    await savePrefs({ ...prefs, hookDDisabledApps: nextMap });
+}
+
+// 9.1.6: resolveEffectiveLocation falls back to the "*" snapshot, which Mapr fills with the
+// player's own place. A comparison of two places must skip that fallback, or a contact with no
+// place of its own (a new contact) looks like it is "together" with the player.
+async function hasOwnLocationSnapshot(characterId: string): Promise<boolean> {
+    try { await _hydrateLocationSnapshotCache(); return _locationSnapshotCache.has(String(characterId || "").trim()); } catch { return false; }
+}
+
+async function resolveEffectiveLocation(
+    characterId: string,
+    opts?: ResolveEffectiveLocationOptions
+): Promise<ResolvedEffectiveLocation> {
+    const cid = String(characterId || "").trim();
+    const appId = opts && typeof opts.appId === "string" && opts.appId.trim() ? opts.appId.trim() : "core";
+    const localOverride = opts && typeof opts.localOverride === "string" ? opts.localOverride.trim() : "";
+    const ignoreProviders = !!(opts && opts.ignoreProviders === true);
+    const allowLiveQuery = !!(opts && opts.allowLiveQuery === true);
+    const baseLocation = opts && typeof opts.baseLocation === "string" ? opts.baseLocation.trim() : "";
+
+    const baseResult: ResolvedEffectiveLocation = {
+        source: "base",
+        mode: "default",
+        locationId: "",
+        locationName: "",
+        areaName: "",
+        v5Tags: baseLocation,
+        suppressTags: "",
+        proseSummary: baseLocation,
+        lightingTags: "",
+        indoorOutdoor: "",
+        suggestedOutfitCategory: "",
+        updatedAt: 0
+    };
+
+    if (localOverride) {
+        return {
+            source: "local",
+            mode: "override",
+            locationId: "",
+            locationName: localOverride,
+            areaName: "",
+            v5Tags: localOverride,
+            suppressTags: "",
+            proseSummary: localOverride,
+            lightingTags: "",
+            indoorOutdoor: "",
+            suggestedOutfitCategory: "",
+            updatedAt: Date.now()
+        };
+    }
+
+    if (!cid || ignoreProviders) return baseResult;
+    if (await isHookDLocationDisabledForApp(appId)) return baseResult;
+
+    try {
+        await _hydrateLocationSnapshotCache();
+        let snap: ExtLocationSnapshot | null = _locationSnapshotCache.get(cid) || null;
+        if (!snap && cid !== "*") {
+            snap = _locationSnapshotCache.get("*") || null;
+        }
+        if (!snap && allowLiveQuery && locationProviders.size > 0) {
+            snap = await _queryLiveLocationProvider(cid, appId, baseLocation);
+        }
+        if (!snap || snap.mode === "default") return baseResult;
+        const hasContent = !!(snap.v5Tags || snap.proseSummary || snap.locationName || snap.areaName || snap.lightingTags || snap.indoorOutdoor);
+        if (!hasContent) return baseResult;
+
+        if (!snap.stickyAcrossApps && appId !== "core" && appId !== snap.providerId) {
+            return baseResult;
+        }
+
+        const labelFallback = [snap.locationName, snap.areaName].filter(Boolean).join(" — ");
+        return {
+            source: "provider",
+            mode: snap.mode,
+            locationId: snap.locationId,
+            locationName: snap.locationName,
+            areaName: snap.areaName,
+            v5Tags: snap.v5Tags,
+            suppressTags: snap.suppressTags,
+            proseSummary: snap.proseSummary || labelFallback || snap.v5Tags,
+            lightingTags: snap.lightingTags,
+            indoorOutdoor: snap.indoorOutdoor,
+            suggestedOutfitCategory: snap.suggestedOutfitCategory || "",
+            // A "*" snapshot is everyone's place, so it says nothing about home.
+            ...(typeof snap.isHome === "boolean" && snap.characterId === cid ? { isHome: snap.isHome } : {}),
+            updatedAt: snap.updatedAt
+        };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] resolveEffectiveLocation failed: ${formatExtHostError(e)}`);
+        return baseResult;
+    }
+}
+
+function formatLocationContextSummary(loc: ResolvedEffectiveLocation | null | undefined): string {
+    if (!loc || loc.source === "base") return "";
+    const parts: string[] = [];
+    const header = [loc.locationName, loc.areaName ? `(${loc.areaName})` : ""].filter(Boolean).join(" ").trim();
+    if (header) parts.push(header);
+    const prose = (loc.proseSummary || "").trim();
+    if (prose && prose.toLowerCase() !== header.toLowerCase() && prose.toLowerCase() !== (loc.locationName || "").toLowerCase()) {
+        parts.push(prose);
+    }
+    if (parts.length === 0 && loc.v5Tags) parts.push(loc.v5Tags.trim());
+    return parts.join(" — ").trim();
+}
+
+function buildLocationV5TagList(loc: ResolvedEffectiveLocation | null | undefined): string[] {
+    if (!loc || loc.source === "base") return [];
+    const rawPieces = [loc.v5Tags, loc.indoorOutdoor, loc.lightingTags].filter(Boolean).join(", ");
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const piece of rawPieces.split(",")) {
+        const clean = piece.trim();
+        if (!clean) continue;
+        const k = clean.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push(clean);
+    }
+    return out;
+}
+
+const LOCATION_CONFLICT_TAG_RE = /\b(?:indoors?|outdoors?|interior|exterior|bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|moonlight|sunlight|starry\s+sky|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny|dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+
+function applyLocationToBaseCaption(
+    baseCaption: string,
+    negative: string,
+    loc: ResolvedEffectiveLocation | null | undefined
+): { prompt: string; negative: string } {
+    if (!loc || loc.source !== "provider") return { prompt: baseCaption, negative };
+    const wantTags = buildLocationV5TagList(loc);
+    if (!wantTags.length && !loc.suppressTags) return { prompt: baseCaption, negative };
+
+    let nextPrompt = baseCaption;
+    let nextNeg = negative || "";
+
+    if (wantTags.length) {
+        const parts = baseCaption.split(",").map(x => x.trim()).filter(Boolean);
+        let kept = parts;
+        if (loc.mode === "override") {
+            kept = parts.filter((tag, idx) => {
+                // Keep rating/quality/style prefix tags, weighted tags, people counts, and framing tags.
+                if (idx < 2 && /^(?:NSFW|[\d.]+::|rating:|masterpiece|best quality|very aesthetic|absurdres)/i.test(tag)) {
+                    return true;
+                }
+                if (/^(?:solo|pov|\d+\s*(?:girls?|boys?|others?)|multiple\s+(?:girls|boys))$/i.test(tag)) {
+                    return true;
+                }
+                return !LOCATION_CONFLICT_TAG_RE.test(tag);
+            });
+        }
+        const haveLower = new Set(kept.map(x => x.toLowerCase()));
+        for (const t of wantTags) {
+            if (!haveLower.has(t.toLowerCase())) {
+                kept.push(t);
+                haveLower.add(t.toLowerCase());
+            }
+        }
+        nextPrompt = kept.join(", ");
+    }
+
+    if (loc.suppressTags) {
+        const supParts = loc.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+        const negCur = nextNeg.split(",").map(x => x.trim()).filter(Boolean);
+        const posSup: string[] = [];
+        for (const st of supParts) {
+            if (/^-\d+(?:\.\d+)?::/.test(st)) {
+                if (nextPrompt.toLowerCase().indexOf(st.toLowerCase()) === -1) posSup.push(st);
+            } else if (!negCur.some(n => n.toLowerCase() === st.toLowerCase())) {
+                negCur.push(st);
+            }
+        }
+        if (posSup.length) {
+            nextPrompt = `${nextPrompt.replace(/[\s,]+$/, "")}, ${posSup.join(", ")}`;
+        }
+        nextNeg = negCur.join(", ");
+    }
+
+    return { prompt: nextPrompt, negative: nextNeg };
+}
+
+function cameraProviderLocationInstruction(loc: ResolvedEffectiveLocation | null | undefined): string {
+    if (!loc || loc.source !== "provider") return "";
+    const desc = formatLocationContextSummary(loc);
+    const tags = buildLocationV5TagList(loc);
+    if (!desc && !tags.length) return "";
+    const parts = ["\n\nSETTING. An active location override places this scene here, and the shot must be composed for it."];
+    if (desc) {
+        parts.push(`The place: ${desc}`);
+        parts.push("Write the \u2997\u2998 block so it describes THIS place \u2014 pick the tags that render it, and add whatever detail the description implies that the story has not already given you.");
+    }
+    if (tags.length) {
+        parts.push(`Always include these: ${tags.join(", ")}. Put them in the \u2997\u2998 block.`);
+    }
+    parts.push("Do not contradict the setting with a different location, time of day or light.");
+    return parts.join(" ");
+}
+

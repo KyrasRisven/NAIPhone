@@ -1,0 +1,109 @@
+// ── Director: time skip & pacing ────────────────────────────────────────────
+//
+// A model continues the pattern in front of it: fifty messages of build-up
+// predict a fifty-first. A skip breaks the pattern for real:
+//   1. the chat so far is condensed into a recap
+//   2. what happened in the gap is written (or supplied by the player)
+//   3. a divider goes into the chat and the phone clock moves
+//   4. from then on the model is sent the recap INSTEAD of the older messages
+interface ChatTimeSkip { msgId: string; recap: string; label: string; }
+
+const TIME_SKIP_SPANS: { label: string; divider: string; hour?: number }[] = [
+    { label: "A few hours", divider: "A few hours later" },
+    { label: "Later that night", divider: "Later that night", hour: 23 },
+    { label: "Next morning", divider: "The next morning", hour: 9 },
+    { label: "A few days", divider: "A few days later" },
+    { label: "A week", divider: "One week later" },
+    { label: "A month", divider: "One month later" }
+];
+var _timeSkipSpanIdx = 2;
+
+type DirectorPacing = "" | "steady" | "push";
+const DIRECTOR_PACING_LABEL: Record<string, string> = { "": "Off (model decides)", steady: "Steady: keep things moving", push: "Push to a turning point" };
+const DIRECTOR_PACING_RULE: Record<string, string> = {
+    steady: "Keep the conversation moving forward. Each message adds something new: a decision, a disclosure, a change of footing. Do not circle the same beat.",
+    push: "This conversation has built long enough. Drive it toward its turning point: within the next few messages the tension must break, be acted on, or be decided. No more stalling, teasing or postponing."
+};
+const DIRECTOR_CLIMAX_INSTRUCTION = "[ This is the turning point, in this next message: what has been building between them is acted on, said outright, or decided, right now. Commit to it fully. Do not defer, hedge, interrupt it, or leave it for later. ]";
+
+async function getChatTimeSkip(contactId: string): Promise<ChatTimeSkip | null> {
+    const c = await getAppCache();
+    const sk = (((c as any).chat_sim_director || {})[contactId] || {}).skip;
+    return sk && typeof sk.msgId === "string" && typeof sk.recap === "string" ? sk : null;
+}
+
+
+async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "passes" | "head" | "custom", customText: string): Promise<void> {
+    const span = TIME_SKIP_SPANS[spanIdx] || TIME_SKIP_SPANS[2];
+    const state = await getChatState();
+    const contact = state.contacts.find(c => c.lorebookId === contactId);
+    if (!contact) return;
+    const me = await resolveDisplayName(state.currentPersonaId);
+    const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
+    const full = state.threads[threadId] || [];
+    const prev = await getChatTimeSkip(contactId);
+    const prevIdx = prev ? full.findIndex(m => m.id === prev.msgId) : -1;
+    const recent = (prevIdx >= 0 ? full.slice(prevIdx) : full).slice(-120);
+    const lines: string[] = [];
+    for (const m of recent) {
+        const txt = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim();
+        if (!txt) continue;
+        const who = m.senderId === SYSTEM_ID ? "(scene)"
+            : (m.senderNameFallback || (state.contacts.find(c => c.lorebookId === m.senderId) || {} as any).displayName || (m.senderId === state.currentPersonaId ? me : "Someone"));
+        lines.push(`${who}: ${txt.slice(0, 400)}`);
+    }
+    let transcript = lines.join("\n");
+    if (transcript.length > 9000) transcript = transcript.slice(-9000);
+
+    const modeRule = mode === "head"
+        ? "During the skipped time, whatever was building between them CAME TO A HEAD: it actually happened, or was decided, decisively. State concretely what happened and where it leaves them now. No vagueness, no 'almost'."
+        : mode === "custom"
+            ? `During the skipped time this happened. It is a fact given by the author; state it plainly and add only what follows from it: ${customText.trim()}`
+            : "Decide what plausibly happened during the skipped time. Something must have CHANGED between them or around them. It is not a continuation of the same situation.";
+    const prompt = [
+        `A text-message roleplay between ${me} and ${contact.displayName}.`,
+        prev && prev.recap ? `--- Earlier summary ---\n${prev.recap}` : "",
+        `--- Conversation so far ---\n${transcript || "(no messages yet)"}`,
+        `The story now skips ahead: ${span.divider}.\n${modeRule}`,
+        `Answer in exactly this format and nothing else:\nRECAP: <3 to 5 sentences. Everything that matters from before the skip: what happened between them, promises, lies, open tensions, where they stand. Include the earlier summary's key facts.>\nGAP: <2 to 3 sentences. What happened during the skipped time, as above. Past tense, concrete.>`
+    ].filter(Boolean).join("\n\n");
+
+    const genParams = await getEffectiveGenParams();
+    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 380 });
+    let raw = String(response?.choices?.[0]?.text || "");
+    await appendOutputTokenUsage(raw, genParams.model, "Director");
+    const endThink = raw.lastIndexOf("</think>");
+    if (endThink !== -1) raw = raw.slice(endThink + 8);
+    raw = raw.replace(/<think>[\s\S]*$/i, "").trim();
+    const recapM = raw.match(/RECAP\s*:\s*([\s\S]*?)(?=\n\s*GAP\s*:|$)/i);
+    const gapM = raw.match(/GAP\s*:\s*([\s\S]*)$/i);
+    const recap = (recapM ? recapM[1] : "").replace(/\s+/g, " ").trim().slice(0, 1200);
+    let gap = (gapM ? gapM[1] : "").replace(/\s+/g, " ").trim().slice(0, 600);
+    if (!gap && mode === "custom") gap = customText.trim();
+    if (!recap && !gap) throw new Error("time skip: model returned nothing usable");
+
+    const dividerText = `\u23e9 ${span.divider}` + (gap ? `\n${gap}` : "");
+    const newId = await insertSystemMessage(contactId, dividerText);
+    if (!newId) throw new Error("time skip: could not insert the divider");
+    await setDirectorData(contactId, { skip: { msgId: newId, recap: recap || (prev ? prev.recap : ""), label: span.divider } } as any);
+
+    if (span.hour !== undefined) {
+        const st = await getChatState();
+        if (st.virtualClock && st.virtualClock.enabled) {
+            const _tsPrefs = await getPrefs();
+            const _prevTs = computeWorldTimestampMinutes(st.virtualClock, _tsPrefs);
+            // 9.1.5: a skip from evening to morning is the next day.
+            const _skipDays = setVirtualClockTime(st.virtualClock, span.hour, 0);
+            await saveChatState(st);
+            await shiftTrackedDateForClock(_skipDays);
+            const _skipPrefs = _skipDays ? await getPrefs() : _tsPrefs;
+            const _currTs = computeWorldTimestampMinutes(st.virtualClock, _skipPrefs);
+            await emitClockTick(_prevTs, _currTs, "manual_advance", st.virtualClock, _skipPrefs);
+        }
+    }
+
+    await generateChatReply(contactId, null, false, false, undefined, undefined,
+        `[ Time has passed: ${span.divider.toLowerCase()}. ${gap} Open the conversation from this new situation, as ${contact.isGroup ? "one of them" : contact.displayName} would after that time and those events. Do not pick the previous exchange back up as if no time had passed. ]`);
+}
+
+

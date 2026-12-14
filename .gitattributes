@@ -1,0 +1,2 @@
+# The main script must use LF line endings (CLAUDE.md, tools/join.js).
+src/** text eol=lf

@@ -1,0 +1,329 @@
+// ── Outfits: Hook A provider registry ───────────────────────────────────────
+function _normalizeOutfitMode(raw: unknown): ExtOutfitMode {
+    if (raw === "override" || raw === "patch") return raw;
+    return "default";
+}
+
+function _normalizeOutfitTier(raw: unknown): ExtOutfitTier {
+    if (raw === "dressy" || raw === "cosplay" || raw === "intimate") return raw;
+    return "everyday";
+}
+
+function _getOutfitProviderPriority(providerId: string, snap?: ExtOutfitSnapshot | null): number {
+    // 9.1.5: Core's story layer is never registered, so its priority is fixed here.
+    if (providerId === NARRATIVE_SYNC_PROVIDER_ID) return _narrativeOverridesProvider ? NARRATIVE_SYNC_PRIORITY : NARRATIVE_SYNC_PRIORITY_BELOW;
+    const reg = outfitProviders.get(providerId);
+    if (reg && typeof reg.priority === "number" && isFinite(reg.priority)) {
+        return reg.priority;
+    }
+    if (snap && typeof snap.priority === "number" && isFinite(snap.priority)) {
+        return snap.priority;
+    }
+    return 60;
+}
+
+function _setCachedOutfitSnapshot(snap: ExtOutfitSnapshot): void {
+    let charMap = _outfitSnapshotCache.get(snap.characterId);
+    if (!charMap) {
+        charMap = new Map<string, ExtOutfitSnapshot>();
+        _outfitSnapshotCache.set(snap.characterId, charMap);
+    }
+    charMap.set(snap.providerId, snap);
+}
+
+function _deleteCachedOutfitSnapshot(characterId: string, providerId: string): boolean {
+    const charMap = _outfitSnapshotCache.get(characterId);
+    if (!charMap) return false;
+    const deleted = charMap.delete(providerId);
+    if (charMap.size === 0) {
+        _outfitSnapshotCache.delete(characterId);
+    }
+    return deleted;
+}
+
+function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
+    if (!raw || typeof raw !== "object") return null;
+    const characterId = typeof raw.characterId === "string" ? raw.characterId.trim() : "";
+    if (!characterId) return null;
+    const providerId = typeof raw.providerId === "string" && raw.providerId.trim()
+        ? raw.providerId.trim()
+        : "external";
+    const activeItemIds = Array.isArray(raw.activeItemIds)
+        ? raw.activeItemIds.map((x: any) => String(x || "").trim()).filter(Boolean)
+        : [];
+    const priorityRaw = Number(raw.priority);
+    const priority = (raw.priority !== undefined && raw.priority !== null && raw.priority !== "" && isFinite(priorityRaw))
+        ? priorityRaw
+        : undefined;
+    const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+    return {
+        providerId,
+        characterId,
+        mode: _normalizeOutfitMode(raw.mode),
+        v5Tags: typeof raw.v5Tags === "string" ? raw.v5Tags.trim() : "",
+        suppressTags: typeof raw.suppressTags === "string" ? raw.suppressTags.trim() : "",
+        proseSummary: typeof raw.proseSummary === "string" ? raw.proseSummary.trim() : "",
+        tier: _normalizeOutfitTier(raw.tier),
+        activeItemIds,
+        stickyAcrossApps: raw.stickyAcrossApps !== false,
+        updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+        priority,
+        reason,
+        ...(typeof raw.dayKey === "string" && raw.dayKey ? { dayKey: raw.dayKey } : {}),
+        ...(typeof raw.note === "string" && raw.note ? { note: raw.note.slice(0, 200) } : {})
+    };
+}
+
+async function _hydrateOutfitSnapshotCache(): Promise<void> {
+    if (_outfitSnapshotCacheHydrated) return;
+    _outfitSnapshotCacheHydrated = true;
+    try {
+        const raw = await tryTempStorageGet(STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP);
+        const parsed = _tryParseObjectLikeStorageValue(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const key of Object.keys(parsed)) {
+                const entry = (parsed as any)[key];
+                if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+                // Legacy flat format: Record<characterId, ExtOutfitSnapshot>
+                if (typeof entry.characterId === "string" && entry.characterId.trim()) {
+                    const snap = _normalizeOutfitSnapshot(entry);
+                    if (snap) _setCachedOutfitSnapshot(snap);
+                    continue;
+                }
+                // Layered format (Hook A v1.5): Record<characterId, Record<providerId, ExtOutfitSnapshot>>
+                for (const pid of Object.keys(entry)) {
+                    const snap = _normalizeOutfitSnapshot(entry[pid]);
+                    if (snap) _setCachedOutfitSnapshot(snap);
+                }
+            }
+        }
+    } catch { }
+}
+
+async function _persistOutfitSnapshotCache(): Promise<void> {
+    try {
+        const record: Record<string, Record<string, ExtOutfitSnapshot>> = {};
+        for (const [cid, charMap] of _outfitSnapshotCache.entries()) {
+            if (!charMap || charMap.size === 0) continue;
+            const inner: Record<string, ExtOutfitSnapshot> = {};
+            for (const [pid, snap] of charMap.entries()) {
+                inner[pid] = snap;
+            }
+            record[cid] = inner;
+        }
+        await tryTempStorageSet(STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP, record);
+    } catch { }
+}
+
+async function _isContactAdultEligibleForIntimate(characterId: string): Promise<boolean> {
+    try {
+        const adultEnabled = (await getConfigValue("enable_adult_content")) === true;
+        if (!adultEnabled) return false;
+        const sheet = await getCharacterSheet(characterId);
+        if (sheet && sheet.fields && typeof sheet.fields.age === "string" && sheet.fields.age.trim()) {
+            if (parseAdultAgeInput(sheet.fields.age, { extractDigits: true }).under18) return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function _sendDirectHookMessage(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi) return;
+    const envelope = {
+        ...payload,
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        senderScriptId: getNaiphoneHostScriptId(),
+        targetScriptId: targetScriptId || undefined
+    };
+    try {
+        if (targetScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(targetScriptId, envelope);
+            return;
+        }
+    } catch (e) {
+        api.v1.error(`[ExtHooks] messaging.send failed (${String(payload && payload.type ? payload.type : "unknown")}): ${formatExtHostError(e)}`);
+    }
+    await sendToExternalScript(targetScriptId, envelope);
+}
+
+async function _broadcastHookMessage(payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    const envelope = {
+        ...payload,
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        senderScriptId: getNaiphoneHostScriptId()
+    };
+    try {
+        await msgApi.broadcast(envelope);
+    } catch (e) {
+        api.v1.error(`[ExtHooks] messaging.broadcast failed (${String(payload && payload.type ? payload.type : "unknown")}): ${formatExtHostError(e)}`);
+    }
+}
+
+/**
+ * Registers or refreshes an external outfit provider using sender script ID.
+ * Replies via api.v1.messaging.send(fromScriptId, { type: "naiphone:provider:ack", ... }).
+ */
+async function registerOutfitProvider(fromScriptId: string, payload: any): Promise<ExtOutfitProviderRecord | null> {
+    try {
+        const scriptId = String((payload && payload.scriptId) || fromScriptId || "").trim();
+        const providerId = String((payload && payload.providerId) || scriptId || "").trim();
+        const capability = String((payload && payload.capability) || "outfit_provider").trim();
+        if (!scriptId || !providerId) return null;
+        const priorityRaw = Number(payload && payload.priority);
+        const priority = isFinite(priorityRaw) ? priorityRaw : 60;
+        const apiVersionRaw = payload && payload.apiVersion != null ? String(payload.apiVersion).trim() : "";
+        const apiVersion = apiVersionRaw || EXT_HOOKS_VERSION;
+        const record: ExtOutfitProviderRecord = {
+            scriptId,
+            providerId,
+            capability,
+            priority,
+            apiVersion,
+            registeredAt: Date.now(),
+            handlesItems: !!(payload && payload.handlesItems === true)
+        };
+        outfitProviders.set(providerId, record);
+        // Sync updated priority onto any cached snapshots owned by this provider
+        for (const charMap of _outfitSnapshotCache.values()) {
+            const existing = charMap.get(providerId);
+            if (existing) existing.priority = priority;
+        }
+        await _sendDirectHookMessage(scriptId, {
+            type: "naiphone:provider:ack",
+            ok: true,
+            coreScriptId: getNaiphoneHostScriptId(),
+            extHooksVersion: EXT_HOOKS_VERSION,
+            providerId,
+            capability,
+            priority
+        });
+        return record;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] registerOutfitProvider failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+async function _broadcastOutfitInvalidated(
+    characterId: string,
+    changedProviderId: string,
+    reason: string,
+    updatedAt: number
+): Promise<void> {
+    const effective = await resolveEffectiveOutfit(characterId, {
+        appId: "core",
+        allowIntimate: true,
+        allowLiveQuery: false
+    });
+    await _broadcastHookMessage({
+        type: "naiphone:outfit:invalidated",
+        characterId,
+        source: effective.source,
+        providerId: changedProviderId,
+        changedProviderId,
+        reason: reason || "sync",
+        effectiveProviderId: effective.providerId || "",
+        effectiveMode: effective.mode,
+        effectiveProse: effective.proseSummary || "",
+        effectiveV5Tags: effective.v5Tags || "",
+        appliedProviders: effective.appliedProviders || [],
+        updatedAt
+    });
+}
+
+/**
+ * Validates and caches an outfit snapshot pushed by a registered provider
+ * inside the layered (characterId -> providerId) registry.
+ * Writes to memory + api.v1.tempStorage, then broadcasts enriched "naiphone:outfit:invalidated".
+ */
+async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise<ExtOutfitSnapshot | null> {
+    try {
+        await _hydrateOutfitSnapshotCache();
+        const snap = _normalizeOutfitSnapshot(payload);
+        if (!snap) return null;
+        if (fromScriptId && !outfitProviders.has(snap.providerId)) {
+            outfitProviders.set(snap.providerId, {
+                scriptId: fromScriptId,
+                providerId: snap.providerId,
+                capability: "outfit_provider",
+                priority: typeof snap.priority === "number" && isFinite(snap.priority) ? snap.priority : 60,
+                apiVersion: EXT_HOOKS_VERSION,
+                registeredAt: Date.now()
+            });
+        }
+        snap.priority = _getOutfitProviderPriority(snap.providerId, snap);
+        snap.slotCoverage = validateOutfitSlotCoverage(snap.v5Tags || snap.proseSummary);
+        if (snap.mode === "default" && !snap.v5Tags && !snap.proseSummary) {
+            _deleteCachedOutfitSnapshot(snap.characterId, snap.providerId);
+        } else {
+            _setCachedOutfitSnapshot(snap);
+        }
+        // 9.1.5: a manual equip/reset in a wardrobe app beats the story's layer.
+        if (snap.providerId !== NARRATIVE_SYNC_PROVIDER_ID && _isOverrideClearingReason(payload)) {
+            _deleteCachedOutfitSnapshot(snap.characterId, NARRATIVE_SYNC_PROVIDER_ID);
+        }
+        await _persistOutfitSnapshotCache();
+        await _broadcastOutfitInvalidated(snap.characterId, snap.providerId, snap.reason || "sync", snap.updatedAt);
+        return snap;
+    } catch (e) {
+        api.v1.error(`[ExtHooks] upsertOutfitSnapshot failed: ${formatExtHostError(e)}`);
+        return null;
+    }
+}
+
+/**
+ * Clears one character's (or all) cached outfit layers owned by a specific provider
+ * without disturbing lower or higher priority providers, then broadcasts invalidation.
+ */
+async function clearOutfitSnapshot(fromScriptId: string, payload?: any): Promise<{ ok: boolean; clearedIds: string[] }> {
+    try {
+        await _hydrateOutfitSnapshotCache();
+        const cid = typeof (payload && payload.characterId) === "string" ? payload.characterId.trim() : "";
+        const providerId = typeof (payload && payload.providerId) === "string" && payload.providerId.trim()
+            ? payload.providerId.trim()
+            : (fromScriptId || "external");
+        const reason = typeof (payload && payload.reason) === "string" && payload.reason.trim()
+            ? payload.reason.trim()
+            : "clear";
+        const clearedIds: string[] = [];
+        // 9.1.5: a wardrobe reset by the user also drops the story's layer for those characters.
+        const dropNarrative = providerId !== NARRATIVE_SYNC_PROVIDER_ID && _isOverrideClearingReason(payload);
+        if (cid && cid !== "__all__") {
+            const a = _deleteCachedOutfitSnapshot(cid, providerId);
+            const b = dropNarrative && _deleteCachedOutfitSnapshot(cid, NARRATIVE_SYNC_PROVIDER_ID);
+            if (a || b) {
+                clearedIds.push(cid);
+            }
+        } else {
+            for (const [k, charMap] of Array.from(_outfitSnapshotCache.entries())) {
+                if (charMap && charMap.has(providerId)) {
+                    if (_deleteCachedOutfitSnapshot(k, providerId)) {
+                        if (dropNarrative) _deleteCachedOutfitSnapshot(k, NARRATIVE_SYNC_PROVIDER_ID);
+                        clearedIds.push(k);
+                    }
+                }
+            }
+        }
+        await _persistOutfitSnapshotCache();
+        const now = Date.now();
+        if (clearedIds.length > 0) {
+            for (const id of clearedIds) {
+                await _broadcastOutfitInvalidated(id, providerId, reason, now);
+            }
+        }
+        return { ok: true, clearedIds };
+    } catch (e) {
+        api.v1.error(`[ExtHooks] clearOutfitSnapshot failed: ${formatExtHostError(e)}`);
+        return { ok: false, clearedIds: [] };
+    }
+}
+

@@ -1,0 +1,430 @@
+// ── Contacts: character sheet ───────────────────────────────────────────────
+//
+// A structured sheet per character, like a tabletop character sheet. Its
+// fields are used directly: appearance becomes the Camera look, the stats are
+// Hex's starting points. "Use instead of the lorebook entry" makes the compiled
+// sheet stand in for that character's entry wherever the app builds context;
+// unticked, the lorebook entry is what the model reads and the sheet only
+// feeds those features. Stored per story.
+const STORAGE_KEY_SHEETS = "chat_sim_character_sheets";
+type SheetStatId = "warmth" | "temper" | "confidence" | "jealousy" | "honesty" | "intellect";
+const SHEET_STAT_IDS: SheetStatId[] = ["warmth", "temper", "confidence", "jealousy", "honesty", "intellect"];
+type CharacterSheet = {
+    replace?: boolean;
+    // 8.42.0: made automatically from the lorebook for Hex. Until you save the
+    // sheet yourself it only feeds Hex (not the Camera, never replaces the entry).
+    auto?: boolean;
+    fields: Record<string, string>;
+    stats: Partial<Record<SheetStatId, number>>;
+    // 8.52.0: a new outfit every day, in the style of the clothing field.
+    dailyOutfit?: boolean;
+};
+const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; multi?: boolean; ph?: string }[] }[] = [
+    { title: "Basic information", fields: [
+        { key: "fullName", label: "Full name" },
+        { key: "gender", label: "Gender" },
+        { key: "age", label: "Age" },
+        { key: "occupation", label: "Occupation" }
+    ] },
+    { title: "Physical appearance", fields: [
+        { key: "height", label: "Height" },
+        { key: "weight", label: "Weight" },
+        { key: "build", label: "Build" },
+        { key: "hairColor", label: "Hair colour" },
+        { key: "hairStyle", label: "Hair style" },
+        { key: "eyeColor", label: "Eye colour" },
+        { key: "skinTone", label: "Skin tone" },
+        { key: "marks", label: "Distinguishing marks", ph: "tattoos, scars, piercings" },
+        { key: "clothing", label: "Usual clothing style", multi: true }
+    ] },
+    { title: "Personality", fields: [
+        { key: "personality", label: "Overall personality", multi: true },
+        { key: "habits", label: "Habits" },
+        { key: "smoke", label: "Smokes" },
+        { key: "drink", label: "Drinks" },
+        { key: "vices", label: "Vices & quirks", ph: "gambling, nail biting, sugar, doomscrolling" },
+        { key: "kinks", label: "Kinks / fetishes", ph: "only shown with adult content on" },
+        { key: "abilities", label: "Abilities" },
+        { key: "fears", label: "Fears" },
+        { key: "motivations", label: "Motivations" },
+        { key: "goals", label: "Goals" },
+        { key: "hobbies", label: "Hobbies / interests" },
+        { key: "notes", label: "Anything else", multi: true, ph: "backstory, relationships, quirks" }
+    ] }
+];
+
+async function getCharacterSheets(): Promise<Record<string, CharacterSheet>> {
+    const v = await guardedStoryStorageGet(STORAGE_KEY_SHEETS);
+    return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, CharacterSheet> : {};
+}
+async function getCharacterSheet(lorebookId: string): Promise<CharacterSheet | null> {
+    const all = await getCharacterSheets();
+    const sh = all[lorebookId];
+    return sh && typeof sh === "object" ? { replace: sh.replace === true, auto: sh.auto === true, fields: sh.fields || {}, stats: sh.stats || {}, dailyOutfit: sh.dailyOutfit === true } : null;
+}
+async function saveCharacterSheet(lorebookId: string, sheet: CharacterSheet | null): Promise<void> {
+    const all = await getCharacterSheets();
+    if (sheet) all[lorebookId] = sheet; else delete all[lorebookId];
+    await guardedStoryStorageSet(STORAGE_KEY_SHEETS, all);
+}
+function sheetHasContent(sh: CharacterSheet | null | undefined): boolean {
+    if (!sh) return false;
+    return sh.dailyOutfit === true || Object.values(sh.fields || {}).some(v => String(v || "").trim()) || Object.values(sh.stats || {}).some(v => typeof v === "number");
+}
+function sheetStatWords(id: SheetStatId, v: number): string {
+    const d = HEX_DIALS.find(x => x.id === id);
+    if (!d) return "";
+    if (v <= 3) return d.low;
+    if (v >= 8) return d.high;
+    return `between ${d.lowShort} and ${d.highShort}`;
+}
+
+// The sheet as compact text for the model (used when it replaces the entry).
+function compileCharacterSheet(sh: CharacterSheet, fallbackName: string): string {
+    const f = (k: string) => String((sh.fields || {})[k] || "").trim();
+    const out: string[] = [];
+    const name = f("fullName") || fallbackName;
+    const idBits = [f("age") ? `${f("age")} years old` : "", f("gender"), f("occupation")].filter(Boolean);
+    out.push(`${name}${idBits.length ? ": " + idBits.join(", ") : ""}.`);
+    const looks = [
+        f("height"), f("weight"), f("build") ? `${f("build")} build` : "",
+        f("hairColor") || f("hairStyle") ? `${[f("hairColor"), "hair"].filter(Boolean).join(" ")}${f("hairStyle") ? " (" + f("hairStyle") + ")" : ""}` : "",
+        f("eyeColor") ? `${f("eyeColor")} eyes` : "", f("skinTone") ? `${f("skinTone")} skin` : "", f("marks")
+    ].filter(Boolean);
+    if (looks.length) out.push(`Appearance: ${looks.join(", ")}.`);
+    if (f("clothing")) out.push(`Usually wears: ${f("clothing")}.`);
+    if (f("personality")) out.push(`Personality: ${f("personality")}`);
+    const stats = SHEET_STAT_IDS.filter(id => typeof (sh.stats || {})[id] === "number")
+        .map(id => `${id} ${sh.stats[id]}/10 (${sheetStatWords(id, sh.stats[id] as number)})`);
+    if (stats.length) out.push(`Temperament: ${stats.join("; ")}.`);
+    const misc: [string, string][] = [["Habits", "habits"], ["Smokes", "smoke"], ["Drinks", "drink"], ["Vices and quirks", "vices"], ["Kinks", "kinks"], ["Abilities", "abilities"], ["Fears", "fears"], ["Motivations", "motivations"], ["Goals", "goals"], ["Hobbies", "hobbies"]];
+    for (const [label, k] of misc) if (f(k)) out.push(`${label}: ${f(k)}.`);
+    if (f("notes")) out.push(f("notes"));
+    return out.join("\n").replace(/\.\./g, ".");
+}
+
+// Image tags from the appearance fields (Camera look when no Cast look is set).
+function sheetCameraLook(sh: CharacterSheet): string {
+    const f = (k: string) => String((sh.fields || {})[k] || "").trim();
+    const age = parseInt(f("age"), 10);
+    const g = f("gender").toLowerCase();
+    const fem = /^(f|w|girl|female|woman)/.test(g), masc = /^(m|boy|male|man)/.test(g);
+    const tags: string[] = [];
+    if (age >= 40) tags.push(fem ? "mature female" : masc ? "mature male" : "mature");
+    if (f("hairColor")) tags.push(`${f("hairColor").toLowerCase()} hair`);
+    if (f("hairStyle")) tags.push(f("hairStyle").split(/[,;]/)[0].trim().toLowerCase().replace(/^(usually|often|mostly|normally|occasionally|sometimes)\s+(a\s+|an\s+)?/, "").replace(/\s+pulled back$/, ""));
+    if (f("eyeColor")) tags.push(`${f("eyeColor").toLowerCase()} eyes`);
+    if (f("skinTone")) tags.push(`${f("skinTone").toLowerCase()} skin`);
+    if (f("build")) tags.push(`${f("build").toLowerCase()} build`);
+    if (f("marks")) tags.push(...f("marks").split(/[,;]/).map(x => x.trim().toLowerCase()).filter(Boolean));
+    return tags.join(", ");
+}
+
+// Lorebook entries for building context, with "replace" sheets swapped in.
+// Read-only: never pass these back to the lorebook.
+async function loreEntriesForContext(): Promise<any[]> {
+    const entries = await api.v1.lorebook.entries();
+    let sheets: Record<string, CharacterSheet>;
+    try { sheets = await getCharacterSheets(); } catch { return entries; }
+    const ids = Object.keys(sheets).filter(id => sheets[id] && sheets[id].replace === true && sheets[id].auto !== true && sheetHasContent(sheets[id]));
+    if (!ids.length) return entries;
+    return (entries || []).map((e: any) => {
+        if (!e || ids.indexOf(e.id) === -1) return e;
+        return { ...e, text: compileCharacterSheet(sheets[e.id], String(e.displayName || "")) };
+    });
+}
+
+// Unified adult (18+) age parser used across Character Sheets, Bloomr profiles, and Match Maker.
+function parseAdultAgeInput(
+    raw: unknown,
+    opts?: { defaultAge?: number; maxAge?: number; extractDigits?: boolean }
+): { empty: boolean; under18: boolean; valid: boolean; age: number } {
+    const str = String(raw ?? "").trim();
+    const def = opts?.defaultAge ?? 0;
+    if (!str) return { empty: true, under18: false, valid: true, age: def };
+    const token = opts?.extractDigits ? ((str.match(/\d+/) || [""])[0]) : str;
+    const n = parseInt(token, 10);
+    if (!Number.isFinite(n) || n <= 0) {
+        return { empty: false, under18: false, valid: false, age: def };
+    }
+    if (n < 18) {
+        return { empty: false, under18: true, valid: false, age: def };
+    }
+    const clamped = typeof opts?.maxAge === "number" ? Math.min(opts.maxAge, n) : n;
+    return { empty: false, under18: false, valid: true, age: clamped };
+}
+
+// Unified gender token parser ("female" | "male" | "") avoiding "ftm"/"mtf" partial collisions.
+function parseGenderToken(raw: unknown): "male" | "female" | "" {
+    const s = String(raw ?? "").trim().toLowerCase();
+    if (!s) return "";
+    if (s === "f" || s === "w" || /\b(female|woman|girl)\b/.test(s)) return "female";
+    if (s === "m" || /\b(male|man|boy)\b/.test(s)) return "male";
+    return "";
+}
+
+async function loreTextFor(lorebookId: string): Promise<string> {
+    try {
+        const ents = await api.v1.lorebook.entries();
+        const e = (ents || []).find((x: any) => x && x.id === lorebookId);
+        return String(e?.text || "");
+    } catch { return ""; }
+}
+
+async function fillCharacterSheetFromLore(lorebookId: string, name: string, quiet = false): Promise<CharacterSheet | null> {
+    let loreText = "";
+    try {
+        const ents = await api.v1.lorebook.entries();
+        const e = (ents || []).find((x: any) => x && x.id === lorebookId);
+        loreText = String(e?.text || "").trim();
+    } catch {}
+    if (!loreText) { if (!quiet) api.v1.ui.toast("This character has no lorebook text to read.", { type: "warning" }); return null; }
+    const _fillAdult = (await getConfigValue("enable_adult_content")) === true;
+    const keys = SHEET_SECTIONS.flatMap(sec => sec.fields.map(x => x.key)).filter(k => k !== "kinks" || _fillAdult);
+    const prompt = `Fill in a character sheet for ${name} from their lorebook entry below. Use only what the entry says or clearly implies; leave a field empty if it is unknown. For clothing, include a complete outfit covering both top and bottom (or a full-body garment) when described. Write each field on its own line as KEY: value, using exactly these keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1 = cold, 10 = affectionate; temper 1 = patient, 10 = volatile; confidence 1 = timid, 10 = cocky; jealousy 1 = secure, 10 = possessive; honesty 1 = liar, 10 = can't lie; intellect 1 = dim, 10 = brilliant).\nThe character is an adult. Output only the lines.\n\nLOREBOOK ENTRY:\n${loreText.slice(0, 6000)}`;
+    try {
+        const gp = await getEffectiveGenParams();
+        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 1100 });
+        const text = _stripThoughtBlocksFromReply(stripThinkBlocks(String(res?.choices?.[0]?.text || "")));
+        await appendOutputTokenUsage(text, gp.model, "Character sheet");
+        const sh: CharacterSheet = { replace: false, fields: {}, stats: {} };
+        for (const line of text.split("\n")) {
+            const m = line.replace(/\*\*/g, "").match(/^\s*[-*]?\s*([A-Za-z]+)\s*:\s*(.*)$/);
+            if (!m) continue;
+            const k = m[1], v = m[2].trim();
+            if (!v || /^(unknown|n\/a|none|-)$/i.test(v)) continue;
+            const fk = keys.find(x => x.toLowerCase() === k.toLowerCase());
+            if (fk) { sh.fields[fk] = v.slice(0, 1200); continue; }
+            const st = SHEET_STAT_IDS.find(x => x === k.toLowerCase());
+            if (st) { const n = parseInt(v, 10); if (n >= 1 && n <= 10) sh.stats[st] = n; }
+        }
+        if (parseAdultAgeInput(sh.fields.age, { extractDigits: true }).under18) delete sh.fields.age;
+        if (sheetHasContent(sh)) {
+            const _clothCov = validateOutfitSlotCoverage(sh.fields.clothing || "");
+            if (!_clothCov.valid && !_clothCov.isUndressed) {
+                const _filled = await fillMissingOutfitSlots(sh.fields.clothing || "", {
+                    characterId: lorebookId,
+                    characterName: name,
+                    loreText,
+                    sheetFields: sh.fields,
+                    logSource: "Character sheet"
+                });
+                if (_filled.filled && _filled.tags) {
+                    sh.fields.clothing = _filled.tags.slice(0, 1200);
+                }
+            }
+        }
+        return sheetHasContent(sh) ? sh : null;
+    } catch (e) {
+        api.v1.error("[Sheet] fill failed", e);
+        return null;
+    }
+}
+
+
+// 8.42.0: Hex reads the lorebook for you. The first time Hex opens on someone
+// with no sheet, their entry is read once and an automatic sheet is saved
+// (stats and vices for Hex). Tried once per character; "Re-read" redoes it.
+async function ensureAutoSheetForHex(lorebookId: string, name: string, force = false): Promise<CharacterSheet | null> {
+    const have = await getCharacterSheet(lorebookId);
+    if (have && !force) return have;
+    const c = await getAppCache();
+    const tried: Record<string, number> = (c as any).sheet_auto_tried || {};
+    if (!force && tried[lorebookId]) return have;
+    tried[lorebookId] = Date.now();
+    (c as any).sheet_auto_tried = tried;
+    await saveAppCache(c);
+    api.v1.ui.toast(`Reading ${name}'s lorebook for Hex (once)…`, { type: "info" });
+    const filled = await fillCharacterSheetFromLore(lorebookId, name, true);
+    if (!filled) return have;
+    if (have && !have.auto) {
+        // A sheet you wrote: only fill its empty fields.
+        const merged: CharacterSheet = {
+            ...have,
+            fields: { ...filled.fields, ...Object.fromEntries(Object.entries(have.fields || {}).filter(([, v]) => String(v || "").trim())) },
+            stats: { ...filled.stats, ...(have.stats || {}) }
+        };
+        await saveCharacterSheet(lorebookId, merged);
+        return merged;
+    }
+    const auto: CharacterSheet = { ...filled, auto: true, replace: false };
+    await saveCharacterSheet(lorebookId, auto);
+    return auto;
+}
+
+// 8.70.0: part = "who" shows the personality side and the stats (Identity on the
+// character page); "looks" shows appearance and clothing; no part shows it all.
+const SHEET_LOOK_SECTIONS = ["Physical appearance"];
+async function openCharacterSheetModal(lorebookId: string, name: string, parentReopen?: () => Promise<void>, part?: "who" | "looks"): Promise<void> {
+    const existing = await getCharacterSheet(lorebookId);
+    const draft: CharacterSheet = existing || { replace: false, fields: {}, stats: {} };
+    let handle: any = null;
+    const reopen = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part); };
+    const content: UIPart[] = [
+        api.v1.ui.part.text({
+            text: "Appearance becomes this character's Camera look (unless the Camera Cast sets one), and the stats are where Hex starts from. Leave anything blank.",
+            style: { fontSize: "0.76em", opacity: "0.72", margin: "0 0 8px", lineHeight: "1.45" }
+        }),
+        api.v1.ui.part.checkboxInput({
+            label: "Use this sheet instead of the lorebook entry",
+            initialValue: draft.replace === true,
+            onChange: (v: boolean) => { draft.replace = v; }
+        }),
+        api.v1.ui.part.text({
+            text: "Ticked: the model reads the sheet in place of their lorebook entry (shorter, saves context; the entry itself is not changed). Unticked: the lorebook entry is used as now and the sheet only feeds the Camera and Hex.",
+            style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 8px", lineHeight: "1.4" }
+        }),
+        api.v1.ui.part.button({
+            text: `Conditions (${(await getConditions(lorebookId)).length}): drunk, soaked, hurt\u2026  \u203a`,
+            style: { width: "100%", padding: "6px", margin: "0 0 6px", fontSize: "0.85em", textAlign: "left" },
+            callback: async () => { try { await handle?.close(); } catch {} await openConditionsModal(lorebookId, name, async () => { await openCharacterSheetModal(lorebookId, name, parentReopen); }); }
+        }),
+        api.v1.ui.part.button({
+            text: "✨ Fill from lorebook",
+            style: { width: "100%", padding: "6px", margin: "0 0 6px", fontSize: "0.85em" },
+            callback: async () => {
+                api.v1.ui.toast(`Reading ${name}'s lorebook entry…`, { type: "info" });
+                const filled = await fillCharacterSheetFromLore(lorebookId, name);
+                if (!filled) { api.v1.ui.toast("Could not fill the sheet. Details in the console.", { type: "warning" }); return; }
+                const cur = await getCharacterSheet(lorebookId);
+                const merged: CharacterSheet = {
+                    replace: (cur && cur.replace) || draft.replace === true,
+                    // Only empty fields are filled; nothing you wrote is replaced.
+                    fields: { ...filled.fields, ...Object.fromEntries(Object.entries({ ...(cur?.fields || {}), ...draft.fields }).filter(([, v]) => String(v || "").trim())) },
+                    stats: { ...filled.stats, ...(cur?.stats || {}), ...draft.stats },
+                    dailyOutfit: (cur && cur.dailyOutfit) || draft.dailyOutfit === true
+                };
+                await saveCharacterSheet(lorebookId, merged);
+                await reopen();
+            }
+        })
+    ];
+    const _sheetAdult = (await getConfigValue("enable_adult_content")) === true;
+    for (const sec of SHEET_SECTIONS) {
+        const _isLook = SHEET_LOOK_SECTIONS.indexOf(sec.title) !== -1 || sec.fields.some(f => f.key === "clothing");
+        if (part === "who" && _isLook) continue;
+        if (part === "looks" && !_isLook) continue;
+        content.push(api.v1.ui.part.text({ text: sec.title, style: { fontSize: "0.82em", fontWeight: "bold", margin: "10px 0 2px" } }));
+        for (const fd of sec.fields) {
+            if (fd.key === "kinks" && !_sheetAdult) continue;
+            content.push(api.v1.ui.part.text({ text: fd.label, style: { fontSize: "0.72em", opacity: "0.65", margin: "4px 0 1px" } }));
+            content.push(fd.multi
+                ? api.v1.ui.part.multilineTextInput({ initialValue: draft.fields[fd.key] || "", placeholder: fd.ph || "", onChange: (v: string) => { draft.fields[fd.key] = v; }, style: { width: "100%", minHeight: "60px", resize: "none", margin: "0" } })
+                : api.v1.ui.part.textInput({ initialValue: draft.fields[fd.key] || "", placeholder: fd.ph || "", onChange: (v: string) => { draft.fields[fd.key] = v; }, style: { width: "100%", margin: "0", padding: "5px 8px" } }));
+            if (fd.key === "clothing") {
+                // 8.52.0: daily outfits live here, next to the style they follow.
+                content.push(api.v1.ui.part.checkboxInput({
+                    label: "New outfit every day, in this style",
+                    initialValue: draft.dailyOutfit === true,
+                    onChange: (v: boolean) => { draft.dailyOutfit = v; }
+                }));
+                content.push(api.v1.ui.part.text({
+                    text: "Each new phone day they get a fresh outfit that fits the style above (or their lorebook, if it is blank), never a recent repeat. Every photo uses it and the chat knows what they have on. An Outfit in the Camera Cast still wins.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 4px", lineHeight: "1.4" }
+                }));
+                if (existing?.dailyOutfit) {
+                    const _today = (await getDailyOutfits())[lorebookId];
+                    const _isToday = !!_today && _today.day === await phoneDayKey();
+                    content.push(api.v1.ui.part.row({
+                        style: { gap: "6px", alignItems: "center", margin: "0 0 4px" },
+                        content: [
+                            api.v1.ui.part.text({ text: _isToday ? `Today: ${_today.tags}` : "Today: picked with their next photo or reply", style: { fontSize: "0.74em", opacity: "0.75", flex: "1", margin: "0" } }),
+                            api.v1.ui.part.button({ text: "New one now", style: { padding: "4px 8px", fontSize: "0.74em", margin: "0" }, callback: async () => {
+                                api.v1.ui.toast("Picking an outfit\u2026", { type: "info" });
+                                const t = await ensureDailyOutfit(lorebookId, name, true, draft.fields.clothing);
+                                if (t) await reopen(); else api.v1.ui.toast("Could not pick one. Describe their style above.", { type: "warning" });
+                            } })
+                        ]
+                    }));
+                }
+            }
+        }
+    }
+    if (part !== "looks") content.push(api.v1.ui.part.text({ text: "Stats (1 to 10, blank = not set)", style: { fontSize: "0.82em", fontWeight: "bold", margin: "10px 0 2px" } }));
+    for (const id of (part === "looks" ? [] : SHEET_STAT_IDS)) {
+        const d = HEX_DIALS.find(x => x.id === id)!;
+        content.push(api.v1.ui.part.row({
+            style: { alignItems: "center", gap: "6px", margin: "2px 0" },
+            content: [
+                api.v1.ui.part.text({ text: `${d.label}`, style: { fontSize: "0.82em", width: "80px", margin: "0" } }),
+                api.v1.ui.part.text({ text: `${d.lowShort} ↔ ${d.highShort}`, style: { fontSize: "0.7em", opacity: "0.55", flex: "1", margin: "0" } }),
+                api.v1.ui.part.textInput({
+                    initialValue: typeof draft.stats[id] === "number" ? String(draft.stats[id]) : "",
+                    placeholder: "-",
+                    onChange: (v: string) => {
+                        const n = parseInt(v, 10);
+                        if (!v.trim()) delete draft.stats[id];
+                        else if (n >= 1 && n <= 10) draft.stats[id] = n;
+                    },
+                    style: { width: "52px", margin: "0", padding: "4px 6px", textAlign: "center" }
+                })
+            ]
+        }));
+    }
+    content.push(api.v1.ui.part.row({
+        style: { gap: "8px", margin: "12px 0 0" },
+        content: [
+            api.v1.ui.part.button({ text: "Delete sheet", style: { padding: "8px 10px", fontSize: "0.82em" },
+                callback: async () => { await saveCharacterSheet(lorebookId, null); try { await handle?.close(); } catch {} if (parentReopen) await parentReopen(); } }),
+            api.v1.ui.part.button({ text: "Save", style: { flex: "1", padding: "8px", fontWeight: "bold" },
+                callback: async () => {
+                    draft.auto = false;
+                    await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
+                    api.v1.ui.toast(draft.replace ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved.", { type: "success" });
+                    try { await handle?.close(); } catch {}
+                    if (parentReopen) await parentReopen();
+                } })
+        ]
+    }));
+    handle = await navModalOpen({ title: part === "who" ? `${name}: personality and stats` : part === "looks" ? `${name}: appearance and clothing` : `${name}: character sheet`, size: "medium", content });
+}
+
+async function buildAppendLorePreciseReferenceRow(
+    characterId: string,
+    appendValue: boolean,
+    onAppendChange: (val: boolean) => void | Promise<void>,
+    onPreciseRefParentReopen?: () => Promise<void>
+): Promise<UIPart> {
+    const refs = await getImageReferencesStore();
+    const ref = refs[characterId];
+    const border = preciseReferenceButtonBorder(ref);
+    const _sheetHas = sheetHasContent(await getCharacterSheet(characterId));
+    return api.v1.ui.part.row({
+        style: { alignItems: "center", gap: "8px", margin: "4px 0 0", width: "100%" },
+        content: [
+            api.v1.ui.part.checkboxInput({
+                label: "Append Lorebook Traits",
+                initialValue: appendValue,
+                style: { background: "transparent", border: "none", flexGrow: "1", margin: "0" },
+                onChange: async (val) => { await onAppendChange(val); }
+            }),
+            api.v1.ui.part.button({
+                iconId: "image",
+                text: "Precise Reference",
+                style: {
+                    margin: "0", padding: "4px 8px", flexShrink: "0",
+                    border: border || "1px solid transparent",
+                    borderRadius: "4px", fontSize: "0.85em"
+                },
+                callback: async () => {
+                    await openPreciseReferenceModal(characterId, onPreciseRefParentReopen);
+                }
+            }),
+            api.v1.ui.part.button({
+                iconId: "file-text",
+                text: "Sheet",
+                style: {
+                    margin: "0", padding: "4px 8px", flexShrink: "0",
+                    border: _sheetHas ? "1px solid rgba(120,200,255,0.8)" : "1px solid transparent",
+                    borderRadius: "4px", fontSize: "0.85em"
+                },
+                callback: async () => {
+                    const st = await getChatState();
+                    const c = st.contacts.find(x => x.lorebookId === characterId);
+                    await openCharacterSheetModal(characterId, c?.displayName || characterId, onPreciseRefParentReopen);
+                }
+            })
+        ]
+    });
+}
+

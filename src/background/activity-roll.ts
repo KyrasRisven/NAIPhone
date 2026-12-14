@@ -1,0 +1,465 @@
+// ── Background: activity roll ───────────────────────────────────────────────
+async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isGroup: boolean } | null> {
+    const state = await getChatState();
+    const cache = await getAppCache();
+    const recentChats = Array.isArray(cache.recentChats) ? cache.recentChats.filter(Boolean) : [];
+    const personaId = state.currentPersonaId;
+    const relationships = await getRelationships();
+    const activeScreenId = getActiveChatScreenContactId();
+
+    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false);
+    const isEligiblePersonal = (c: ChatContact) =>
+        !c.isGroup &&
+        c.lorebookId !== PROTAGONIST_ID &&
+        c.lorebookId !== personaId &&
+        c.inContacts !== false &&
+        isMessengerInboxEligible(c);
+    const personalContacts = state.contacts.filter(isEligiblePersonal);
+
+    const emptyThreadIds = new Set<string>();
+    const relationshipIds = new Set<string>();
+    for (const c of personalContacts) {
+        const tid = getThreadId(personaId, c.lorebookId, false);
+        const thread = state.threads[tid] || [];
+        const hasContent = thread.some(m => (getActiveMsgText(m) || "").trim().length > 0);
+        if (!hasContent) emptyThreadIds.add(c.lorebookId);
+        if (hasRelationshipWithPersona(c.lorebookId, personaId, relationships)) {
+            relationshipIds.add(c.lorebookId);
+        }
+    }
+
+    const weighted: string[] = [];
+    const pushTwice = (id: string) => { weighted.push(id, id); };
+
+    for (const c of personalContacts) pushTwice(c.lorebookId);
+    for (const c of personalContacts) {
+        if (relationshipIds.has(c.lorebookId)) pushTwice(c.lorebookId);
+    }
+    for (const c of personalContacts) {
+        if (emptyThreadIds.has(c.lorebookId)) pushTwice(c.lorebookId);
+    }
+    for (const id of recentChats) {
+        if (personalContacts.some(c => c.lorebookId === id)) pushTwice(id);
+    }
+
+    let contactWeighted = weighted;
+    if (activeScreenId) {
+        const activeIsGroup = groupPool.some(g => g.lorebookId === activeScreenId);
+        if (!activeIsGroup) {
+            contactWeighted = weighted.filter(id => id !== activeScreenId);
+        }
+    }
+
+    if (groupPool.length > 0 && api.v1.random.int(1, 100) <= 25) {
+        const g = groupPool[api.v1.random.int(0, groupPool.length - 1)];
+        return { contactId: g.lorebookId, isGroup: true };
+    }
+
+    if (!contactWeighted.length) return null;
+    const pickId = contactWeighted[api.v1.random.int(0, contactWeighted.length - 1)];
+    return { contactId: pickId, isGroup: false };
+}
+
+async function triggerBackgroundMessengerActivity(probabilityFactor: number): Promise<void> {
+    const prefs = await getPrefs();
+    if ((prefs as any).messengerActivity === false) return;
+    if (anyGenerationInProgress()) return;
+
+    const rate = normalizeActivityRate((prefs as any).messengerActivityRate);
+    const effectiveFactor = probabilityFactor * (rate / 100);
+    const triggerChance = Math.min(100, 5 * effectiveFactor);
+    if (api.v1.random.int(1, 100) > triggerChance) return;
+
+    const target = await pickBackgroundMessengerTarget();
+    if (!target) return;
+
+    const state = await getChatState();
+    const contact = state.contacts.find(c => c.lorebookId === target.contactId);
+    if (!contact) return;
+
+    const prefsForName = await getPrefs();
+    const personaName =
+        state.contacts.find(c => c.lorebookId === state.currentPersonaId)?.displayName ||
+        prefsForName.protagonistName ||
+        "Player";
+
+    let contextOptions: ChatContextBuildOptions = { backgroundActivity: true };
+    let _pingNote: string | undefined = undefined;
+    if (!target.isGroup) {
+        const threadId = getThreadId(state.currentPersonaId, target.contactId, false);
+        const append = buildMessengerIdleTranscriptAppend(state, threadId, personaName);
+        if (append) contextOptions.appendTranscriptEntry = append;
+        // 8.51.0: your Bloomr profile can be why they text. Always for someone
+        // who has never texted you; now and then otherwise.
+        try {
+            const _mine = await getBloomrMyProfile(state.currentPersonaId);
+            const _thr = state.threads[threadId] || [];
+            if (_mine && (_thr.length === 0 || api.v1.random.int(1, 100) <= 35)) {
+                _pingNote = `${formatBloomrMyProfile(personaName, _mine)}\n[ ${contact.displayName} has seen ${personaName}'s Bloomr profile above. Let something in it be why they are texting now (a match, something in the bio, an interest they share or tease about), in their own way. ]`;
+            }
+        } catch {}
+    }
+
+    await generateChatReply(
+        target.contactId,
+        null,
+        false,
+        false,
+        undefined,
+        async (cid) => { phoneCue("notify"); await setNewMessageNotice(cid); },   // 8.71.0: only when a message actually came
+        _pingNote,
+        false,
+        false,
+        false,
+        contextOptions
+    );
+}
+
+// Background method to probabilistically generate Scrollr posts and comments without UI feedback
+// 9.1.2: at most one background roll every 15 seconds. A background reply that
+// failed re-drew the contact list, and drawing the contact list rolls for
+// background activity again, so a failing generation could start the next one
+// straight away, over and over, until the page was reloaded.
+let _lastBackgroundRollAt = 0;
+const BACKGROUND_ROLL_MIN_GAP_MS = 15000;
+
+async function triggerBackgroundScrollrActivity(probabilityFactor: number): Promise<void> {
+    const _rollNow = Date.now();
+    if (_rollNow - _lastBackgroundRollAt < BACKGROUND_ROLL_MIN_GAP_MS) return;
+    _lastBackgroundRollAt = _rollNow;
+    const prefs = await getPrefs();
+    const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
+    const scrollrOn = (prefs as any).enableScrollrActivity !== false;
+    const messengerOn = (prefs as any).messengerActivity !== false;
+    const lustronOn = adultContentEnabled && (prefs as any).enableLustronActivity !== false;
+    const extBgList = getBackgroundEligibleExternalApps(adultContentEnabled);
+    if (!scrollrOn && !messengerOn && !lustronOn && extBgList.length === 0) return;
+
+    if (anyGenerationInProgress()) return;
+    if (inputAllowanceLow()) return;   // 8.50.0: keep the allowance for your own chats
+
+    const scrollrRate = scrollrOn ? normalizeActivityRate((prefs as any).scrollrActivityRate) : 0;
+    const messengerRate = messengerOn ? normalizeActivityRate((prefs as any).messengerActivityRate) : 0;
+    const lustronRate = lustronOn ? normalizeActivityRate((prefs as any).lustronActivityRate) : 0;
+    const extBgTotal = extBgList.reduce((acc, x) => acc + x.weight, 0);
+    const totalWeight = scrollrRate + messengerRate + lustronRate + extBgTotal;
+    if (totalWeight <= 0) return;
+
+    const branchRoll = api.v1.random.int(1, totalWeight);
+    if (extBgTotal > 0 && branchRoll > scrollrRate + messengerRate + lustronRate) {
+        let cursor = scrollrRate + messengerRate + lustronRate;
+        for (const item of extBgList) {
+            cursor += item.weight;
+            if (branchRoll <= cursor) {
+                await dispatchExternalAppBackgroundTick(item.appId, probabilityFactor, adultContentEnabled);
+                return;
+            }
+        }
+    }
+    if (branchRoll <= messengerRate) {
+        await triggerBackgroundMessengerActivity(probabilityFactor);
+        return;
+    }
+    if (branchRoll <= messengerRate + scrollrRate) {
+        if (!scrollrOn) {
+            if (lustronOn) {
+                const lustronOk = await triggerBackgroundLustronActivity(probabilityFactor);
+                if (!lustronOk) await triggerBackgroundMessengerActivity(probabilityFactor);
+            } else await triggerBackgroundMessengerActivity(probabilityFactor);
+            return;
+        }
+    } else {
+        if (lustronOn) {
+            const lustronOk = await triggerBackgroundLustronActivity(probabilityFactor);
+            if (!lustronOk) {
+                const subWeight = (scrollrOn ? scrollrRate : 0) + (messengerOn ? messengerRate : 0);
+                if (subWeight > 0) {
+                    const subRoll = api.v1.random.int(1, subWeight);
+                    if (subRoll <= messengerRate) await triggerBackgroundMessengerActivity(probabilityFactor);
+                    else if (scrollrOn) { /* fall through to scrollr below */ }
+                    else await triggerBackgroundMessengerActivity(probabilityFactor);
+                }
+            } else {
+                return;
+            }
+        } else {
+            if (!scrollrOn) {
+                await triggerBackgroundMessengerActivity(probabilityFactor);
+                return;
+            }
+        }
+    }
+
+    if (!scrollrOn) return;
+
+    const adjustedFactor = probabilityFactor * (scrollrRate / 100);
+
+    const roll = api.v1.random.int(1, 100);
+    const chanceA = Math.min(100, (1 * adjustedFactor));
+
+    if (roll <= chanceA) {
+        await _triggerBackgroundPost();
+    } else if (roll <= chanceA + Math.min(100, (4 * adjustedFactor))) {
+        await _triggerBackgroundComment();
+    }
+}
+
+async function _triggerBackgroundPost(): Promise<void> {
+    try {
+        const chatState = await getChatState();
+        const scrollrState = await getScrollrState();
+        const allContacts = chatState.contacts;
+        
+        // Determine post author
+        let authorId: string | null = null;
+        // 8.71.0: it lives in the app cache; the old read always found nothing.
+        const lastConversation = (String((await getAppCache()).lastConversation || "").trim()) || null;
+        
+        if (lastConversation && lastConversation !== "group") {
+            // It's a personal chat - 40% chance it's that character, 60% random
+            const lastContact = allContacts.find(c => c.lorebookId === lastConversation);
+            if (api.v1.random.int(1, 100) <= 40 && lastContact && isScrollrBackgroundActivityEligible(lastContact)) {
+                authorId = lastConversation;
+            } else {
+                const randomContacts = allContacts.filter(c => !c.isGroup && c.lorebookId !== chatState.currentPersonaId && c.lorebookId !== PROTAGONIST_ID && isScrollrBackgroundActivityEligible(c));
+                if (randomContacts.length > 0) {
+                    authorId = randomContacts[api.v1.random.int(0, randomContacts.length - 1)].lorebookId;
+                }
+            }
+        } else {
+            // lastConversation is empty or points to group - select random character
+            const randomContacts = allContacts.filter(c => !c.isGroup && c.lorebookId !== chatState.currentPersonaId && c.lorebookId !== PROTAGONIST_ID && isScrollrBackgroundActivityEligible(c));
+            if (randomContacts.length > 0) {
+                authorId = randomContacts[api.v1.random.int(0, randomContacts.length - 1)].lorebookId;
+            }
+        }
+        
+        if (!authorId) return;
+
+        // Fetch author details
+        const allEntries = await loreEntriesForContext();
+        const authorEntry = allEntries.find(e => e.id === authorId);
+        if (!authorEntry) return;
+
+        const authorName = authorEntry.displayName || "Unknown";
+        const loreText = `--- Character: ${authorName} ---\n${authorEntry.text}\n`;
+        const prefs = await getPrefs();
+        const genParams = await getEffectiveGenParams();
+        const maxOut = Math.min((prefs as any).outputTokenLimit || 300, 200);
+        const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
+        let _bgLocSuffix = "";
+        try {
+            const _rlBg = await resolveEffectiveLocation(authorId, { appId: "scrollr", allowLiveQuery: false });
+            if (_rlBg.source === "provider") {
+                const _sum = formatLocationContextSummary(_rlBg);
+                if (_sum) _bgLocSuffix = `\n[ Current location of ${authorName}: ${_sum} ]`;
+            }
+        } catch {}
+        const _bgPostHistoryGlobalCtx = getStrengthenedGlobalContextBlock(prefs);
+        const _bgPostGlobalSuffix = _bgPostHistoryGlobalCtx ? `\n\n${_bgPostHistoryGlobalCtx}` : "";
+        const systemBlock = `${loreText}\n${await getLlmInstructionText("scrollr_bg_post_system", undefined, {
+            AUTHOR_NAME: authorName,
+            TIME_CTX: timeCtx + _bgLocSuffix,
+            GLOBAL_CTX: _bgPostGlobalSuffix
+        })}`;
+        
+        const messages: Message[] = [
+            { role: 'system', content: systemBlock },
+            { role: 'user', content: await getLlmInstructionText("scrollr_bg_post_user") }
+        ];
+
+        const response = await routedGenerate(messages, { ...genParams, max_tokens: maxOut });
+        await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
+        let postText = cleanScrollrText(response.choices[0].text || "", genParams.model, { names: scrollrKnownNames(chatState.contacts) });
+        
+        if (!postText) return;
+
+        // Determine if post includes image (40% chance)
+        let imagePrompt = "";
+        if (api.v1.random.int(1, 100) <= 40 && (prefs as any).enableChatImages !== false) {
+            const imageMessages: Message[] = [
+                { role: 'system', content: `${loreText}\n${await getLlmInstructionText("scrollr_bg_post_image_system", undefined, { AUTHOR_NAME: authorName })}` },
+                { role: 'user', content: await getLlmInstructionText("scrollr_bg_post_image_user", undefined, { POST_TEXT: postText }) }
+            ];
+            const imgResponse = await routedGenerate(imageMessages, { ...genParams, max_tokens: 100 });
+            await appendOutputTokenUsage((imgResponse?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
+            imagePrompt = (imgResponse.choices[0].text || "").trim();
+        }
+
+        // Normalize generated image prompt into an inline block that Scrollr renderer/Bridge can consume.
+        const _normalizedImgPrompt = imagePrompt
+            .replace(/<think>[\s\S]*?<\/think>/gi, "")
+            .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
+            .replace(/^"|"$/g, "")
+            .trim();
+        const _imgBlock = _normalizedImgPrompt
+            ? (_normalizedImgPrompt.includes('\u2997')
+                ? (extractFullPromptBlock(_normalizedImgPrompt)?.full || _normalizedImgPrompt)
+                : `\u2997${_normalizedImgPrompt}\u2998`)
+            : "";
+        const _postTextWithPrompt = _imgBlock ? `${postText}\n${_imgBlock}` : postText;
+
+        // Create post
+        const timeInfo = chatState.virtualClock.enabled ? formatClockTime(chatState.virtualClock) : undefined;
+        const newPost: ScrollrPost = {
+            id: api.v1.uuid(),
+            authorId: authorId,
+            text: _postTextWithPrompt,
+            generatedImagePrompt: imagePrompt || undefined,
+            timestamp: Date.now(),
+            displayTime: timeInfo,
+            comments: []
+        };
+        
+        scrollrState.posts.unshift(newPost);
+        await saveScrollrState(scrollrState);
+    } catch (e) {
+        // Silently fail - no UI feedback
+    }
+}
+
+async function _triggerBackgroundComment(): Promise<void> {
+    try {
+        const chatState = await getChatState();
+        const scrollrState = await getScrollrState();
+        const prefs = await getPrefs();
+        
+        // Find posts with < 4 comments
+        const postsWithSpace = scrollrState.posts.filter(p => p.comments.length < 4);
+        
+        let targetPost: ScrollrPost | null = null;
+        
+        if (postsWithSpace.length > 0) {
+            // Select random post with space
+            targetPost = postsWithSpace[api.v1.random.int(0, postsWithSpace.length - 1)];
+        } else {
+            // No posts with space - try probabilistic selection from all posts
+            const commentingPosts = scrollrState.posts.filter(p => p.comments.length > 0);
+            if (commentingPosts.length === 0) return;
+            
+            for (const post of commentingPosts) {
+                const count = post.comments.length;
+                // Probability: (100 - count²) / 2, minimum 3%
+                const baseProbability = Math.floor((100 - (count * count)) / 2);
+                const finalProbability = Math.max(3, baseProbability);
+                
+                if (api.v1.random.int(1, 100) <= finalProbability) {
+                    targetPost = post;
+                    break;
+                }
+            }
+        }
+        
+        if (!targetPost) return;
+
+        // Pick commenter by users activity preference: random fan for public posts, otherwise known contact.
+        const isPublic = targetPost.visibility === 'public' || !targetPost.visibility;
+        const usersActPct = (prefs as any).scrollrUsersActivity ?? 70;
+        const usersIntl = (prefs as any).scrollrUsersInternational !== false;
+
+        const allContacts = chatState.contacts;
+        const _bgAll = allContacts.filter(c =>
+            !c.isGroup && c.lorebookId !== targetPost.authorId &&
+            c.lorebookId !== chatState.currentPersonaId && c.lorebookId !== PROTAGONIST_ID && c.inContacts !== false &&
+            isScrollrBackgroundActivityEligible(c)
+        );
+        // 8.36.0: not the last commenter again, unless nobody else is left.
+        const _bgLast = targetPost.comments.length ? targetPost.comments[targetPost.comments.length - 1].authorId : "";
+        const _bgOthers = _bgAll.filter(c => c.lorebookId !== _bgLast);
+        const potentialCommenters = _bgOthers.length ? _bgOthers : _bgAll;
+
+        const useRandomFan = isPublic && api.v1.random.int(1, 100) <= usersActPct;
+        let isRandomFan = false;
+        let commenterContact: ChatContact | null = null;
+        let commenterName = "";
+        let finalAuthorId = "";
+
+        if (useRandomFan) {
+            commenterName = "%random";
+            finalAuthorId = "public_user_" + api.v1.uuid();
+            isRandomFan = true;
+        } else {
+            if (potentialCommenters.length === 0) return;
+            commenterContact = potentialCommenters[api.v1.random.int(0, potentialCommenters.length - 1)];
+            commenterName = await resolveDisplayName(commenterContact.lorebookId);
+            finalAuthorId = commenterContact.lorebookId;
+        }
+
+        const postAuthorName = await resolveDisplayName(targetPost.authorId);
+
+        // Fetch commenter details for character comments.
+        const allEntries = await loreEntriesForContext();
+        const commenterEntry = commenterContact ? allEntries.find(e => e.id === commenterContact!.lorebookId) : null;
+        if (!isRandomFan && !commenterEntry) return;
+
+        const loreText = commenterEntry ? `--- Character: ${commenterName} ---\n${commenterEntry.text}\n` : "";
+        const genParams = await getEffectiveGenParams();
+        const maxOut = Math.min((prefs as any).outputTokenLimit || 300, 150);
+        const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
+        const _bgCommentHistoryGlobalCtx = getStrengthenedGlobalContextBlock(prefs);
+        
+        const postCtxText = await formatScrollrPostForContext(targetPost, postAuthorName);
+        let systemBlock = `${loreText}\n${await getLlmInstructionText("scrollr_bg_comment_contact", undefined, {
+            COMMENTER_NAME: commenterName,
+            TIME_CTX: timeCtx
+        })}`;
+        if (isRandomFan) {
+            const topic = rollScrollrFilterTopic(prefs);
+            let tone = "normal internet reaction";
+            if (topic === "ads") tone = "advertisement-like";
+            else if (topic === "sexual") tone = "sexually suggestive";
+            else if (topic === "perverted") tone = "lewd and perverted";
+            else if (topic === "toxic") tone = "trolling";
+            else if (topic === "hateful") tone = "offensive";
+            else if (topic === "creepy") tone = "creepy and unsettling";
+            systemBlock = await getLlmInstructionText("scrollr_bg_comment_random_fan", undefined, {
+                TONE: tone,
+                TIME_CTX: timeCtx
+            });
+        }
+        
+        const _bgCommentGlobalSuffix = _bgCommentHistoryGlobalCtx ? `\n\n${_bgCommentHistoryGlobalCtx}` : "";
+        const userPrompt = isRandomFan
+            ? await getLlmInstructionText("scrollr_bg_comment_user_random")
+            : await getLlmInstructionText("scrollr_bg_comment_user_contact", undefined, { COMMENTER_NAME: commenterName });
+        const messages: Message[] = [
+            { role: 'system', content: systemBlock },
+            { role: 'user', content: `Post by ${postAuthorName}:\n"${postCtxText}"${_bgCommentGlobalSuffix}\n\n${userPrompt}` }
+        ];
+
+        const response = await routedGenerate(messages, { ...genParams, max_tokens: maxOut });
+        let commentText = cleanScrollrText(response.choices[0].text || "", genParams.model, {
+            names: scrollrKnownNames(chatState.contacts),
+            self: isRandomFan ? "" : commenterName
+        });
+        await appendOutputTokenUsage(commentText, genParams.model, "Scrollr");
+        
+        if (!commentText) return;
+
+        // Add comment to post
+        const timeInfo = chatState.virtualClock.enabled ? formatClockTime(chatState.virtualClock) : undefined;
+        let extractedNickname: string | undefined = undefined;
+        if (isRandomFan) {
+            const parsed = extractRandomFanNicknameAndBody(commentText, commenterName === "%random" ? "" : commenterName);
+            if (parsed.nickname) {
+                extractedNickname = parsed.nickname;
+                commentText = parsed.body;
+            }
+        }
+        commentText = normalizeScrollrCommentBody(commentText);
+        targetPost.comments.push({
+            id: api.v1.uuid(),
+            authorId: finalAuthorId,
+            authorName: extractedNickname,
+            userImage: isRandomFan ? getRandomHeadEmoji(usersIntl) : undefined,
+            text: commentText,
+            timestamp: Date.now(),
+            displayTime: timeInfo
+        });
+        
+        await saveScrollrState(scrollrState);
+    } catch (e) {
+        // Silently fail - no UI feedback
+    }
+}
+

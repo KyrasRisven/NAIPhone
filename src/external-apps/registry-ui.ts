@@ -1,0 +1,809 @@
+// ── External apps: registry & UI ────────────────────────────────────────────
+// 9.1.0: EXTERNAL APP HOST (naiphone-ext/1.0), by Kyras.
+// Other .naiscript files can add an app to the phone: a home-screen icon, their
+// own screens and pop-ups drawn inside the phone window, settings under
+// Settings > Apps, background activity, story context, and calls back into
+// NAIPhone (contacts, clock, generation, photos, Bloomr) over script messaging.
+// Card games (Discard) moved out to NAIPhone-ExtApp-Discard.naiscript.
+const _externalInstructionCategoryFilters = new Map<string, {
+    id: string;
+    emoji: string;
+}>();
+
+const _externalLlmInstructionDefaults: Record<string, LlmInstructionEntry> = {};
+
+const _externalLlmInstructionXialongOverrides: Record<string, string> = {};
+
+function getAllInstructionCategoryFilters(): {
+    id: string;
+    emoji: string;
+}[] {
+    const base: {
+        id: string;
+        emoji: string;
+    }[] = INSTRUCTION_CATEGORY_FILTERS.map(f => ({ id: f.id, emoji: f.emoji }));
+    const seen = new Set(base.map(f => f.id));
+    for (const f of _externalInstructionCategoryFilters.values()) {
+        if (!seen.has(f.id)) {
+            seen.add(f.id);
+            base.push(f);
+        }
+    }
+    return base;
+}
+
+function isValidExtHomeAppKey(n: unknown): n is string {
+    return typeof n === "string" && /^ext:[a-z0-9_-]{1,48}$/i.test(n);
+}
+
+function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry> {
+    return { ...LLM_INSTRUCTION_DEFAULTS, ..._externalLlmInstructionDefaults };
+}
+
+const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
+
+const NAIPHONE_EXT_API_VERSION = "1.4";
+
+type ExternalAppManifest = {
+    appId: string;
+    ownerScriptId: string;
+    label: string;
+    emoji: string;
+    iconBg: string;
+    iconShadow: string;
+    homePartId?: string;
+    adultOnly?: boolean;
+    hasSettings?: boolean;
+    settingsSummary?: string;
+    hasBackgroundActivity?: boolean;
+    backgroundWeight?: number;
+    skipCachedLaunchRender?: boolean;
+    supportsHexHitNow?: boolean;
+    registeredAt: number;
+};
+
+type ExternalUiDescriptor = {
+    kind: string;
+    id?: string;
+    text?: string;
+    title?: string;
+    label?: string;
+    src?: string;
+    alt?: string;
+    iconId?: string;
+    placeholder?: string;
+    initialValue?: any;
+    initialCollapsed?: boolean;
+    disabled?: boolean;
+    min?: number;
+    max?: number;
+    step?: number;
+    style?: Record<string, any>;
+    actionId?: string;
+    submitActionId?: string;
+    changeActionId?: string;
+    fieldKey?: string;
+    immediate?: boolean;
+    closeModalId?: string;
+    payload?: any;
+    content?: ExternalUiDescriptor[];
+};
+
+type ExternalAppRenderCache = {
+    appId: string;
+    windowTitle?: string;
+    containerStyle?: Record<string, any>;
+    bodyStyle?: Record<string, any>;
+    imageReferenceContactIds?: string[];
+    statusBar?: {
+        showClock?: boolean;
+        showHome?: boolean;
+        showSettings?: boolean;
+        showBars?: boolean;
+        showBattery?: boolean;
+        showLastChat?: boolean;
+        extraLeft?: ExternalUiDescriptor[];
+        extraRight?: ExternalUiDescriptor[];
+    };
+    root?: ExternalUiDescriptor;
+    roots?: ExternalUiDescriptor[];
+};
+
+const _externalApps = new Map<string, ExternalAppManifest>();
+
+const _externalRenderCache = new Map<string, ExternalAppRenderCache>();
+
+const _externalDrafts = new Map<string, Record<string, any>>();
+
+const _externalModals = new Map<string, any>();
+
+const _externalContextBlocks = new Map<string, {
+    header: string;
+    body: string;
+    enabled: boolean;
+    priority: number;
+}>();
+
+let _extMessagingInitialized = false;
+let _lastHostReadyBroadcastAt = 0;
+const _lastHostReadyUnicastAt = new Map<string, number>();
+const _lastExtAppAckAt = new Map<string, number>();
+
+function formatExtHostError(err: unknown): string {
+    if (err instanceof Error) {
+        return err.message || err.name || "Error";
+    }
+    if (err && typeof err === "object") {
+        const msg = (err as any).message;
+        if (typeof msg === "string" && msg.trim())
+            return msg.trim();
+        try {
+            const json = JSON.stringify(err);
+            if (json && json !== "{}")
+                return json;
+        }
+        catch { }
+    }
+    return String(err ?? "Unknown error");
+}
+
+function getNaiphoneHostScriptId(): string {
+    try {
+        const sid = (api.v1 as any).script?.id;
+        if (typeof sid === "string" && sid.trim())
+            return sid.trim();
+    }
+    catch { }
+    return "chat-simulator-v3";
+}
+
+function sanitizeExtAppId(raw: unknown): string {
+    const s = String(raw || "").trim().replace(/^ext:/i, "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+    return s;
+}
+
+function getRegisteredExtHomeKeys(): string[] {
+    return Array.from(_externalApps.keys()).map(id => `ext:${id}`);
+}
+
+
+function mergeRegisteredExtAppOrder(baseOrder: readonly string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of (baseOrder || [])) {
+        const migrated = item === "Discard" ? "ext:discard" : item;   // 9.1.0: Bloomr is still built in
+        if (typeof migrated === "string" && !seen.has(migrated)) {
+            seen.add(migrated);
+            out.push(migrated);
+        }
+    }
+    for (const key of getRegisteredExtHomeKeys()) {
+        if (!seen.has(key)) {
+            seen.add(key);
+            out.push(key);
+        }
+    }
+    return out;
+}
+
+function resolveHomeAppSettingsLabel(appName: string): string {
+    if (appName.startsWith("ext:")) {
+        const id = appName.slice(4);
+        const m = _externalApps.get(id);
+        return m ? `${m.emoji} ${m.label} (ext)` : `${id} (unloaded ext)`;
+    }
+    return appName;
+}
+
+function getExternalAppForScreen(screenId: string): ExternalAppManifest | null {
+    if (!screenId || !screenId.startsWith("ext:"))
+        return null;
+    return _externalApps.get(screenId.slice(4)) || null;
+}
+
+function buildExternalAppsSettingsRows(go: (fn: () => Promise<void>) => Promise<void>): UIPart[] {
+    const rows: UIPart[] = [];
+    for (const m of _externalApps.values()) {
+        if (!m.hasSettings)
+            continue;
+        rows.push(_settingsRowButton(m.emoji || "🧩", m.label, m.settingsSummary || "external app settings", () => go(() => requestExternalAppSettings(m.appId, "settings_apps"))));
+    }
+    return rows;
+}
+
+function buildExternalHomeAppDefs(adultContentEnabled: boolean): Record<string, {
+    partId: string;
+    emoji: string;
+    label: string;
+    iconBg: string;
+    iconShadow: string;
+    launch: () => void | Promise<void>;
+    disabled?: boolean;
+}> {
+    const out: Record<string, any> = {};
+    for (const m of _externalApps.values()) {
+        const blocked = m.adultOnly === true && !adultContentEnabled;
+        out[`ext:${m.appId}`] = {
+            partId: m.homePartId || `chat-sim-home-app-icon-ext-${m.appId}`,
+            emoji: blocked ? "🔞" : (m.emoji || "🧩"),
+            label: m.label || m.appId,
+            iconBg: blocked ? "linear-gradient(135deg, #666666, #888888)" : (m.iconBg || "linear-gradient(135deg, #0f766e, #14b8a6)"),
+            iconShadow: blocked ? "0 4px 10px rgba(0,0,0,0.35)" : (m.iconShadow || "0 4px 10px rgba(20,184,166,0.45)"),
+            disabled: blocked,
+            launch: async () => { await launchExternalPhoneApp(m.appId, "launch"); }
+        };
+    }
+    return out;
+}
+
+function getActiveExternalContextBlocks(): string[] {
+    const list = Array.from(_externalContextBlocks.entries())
+        .filter(([appId, entry]) => entry.enabled && !!entry.body.trim() && _externalApps.has(appId))
+        .sort((a, b) => a[1].priority - b[1].priority);
+    return list.map(([, entry]) => {
+        const hdr = entry.header.trim() || "[ External Phone App Context ]";
+        return `${hdr}\n${entry.body.trim()}\n[ End of external app block ]`;
+    });
+}
+
+function getBackgroundEligibleExternalApps(adultContentEnabled: boolean): {
+    appId: string;
+    weight: number;
+}[] {
+    const out: {
+        appId: string;
+        weight: number;
+    }[] = [];
+    for (const m of _externalApps.values()) {
+        if (!m.hasBackgroundActivity)
+            continue;
+        if (m.adultOnly && !adultContentEnabled)
+            continue;
+        const w = Math.max(1, Math.min(100, Math.round(Number(m.backgroundWeight) || 20)));
+        out.push({ appId: m.appId, weight: w });
+    }
+    return out;
+}
+
+async function sendToExternalScript(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi)
+        return;
+    const envelope = {
+        ...payload,
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        senderScriptId: getNaiphoneHostScriptId(),
+        targetScriptId: targetScriptId || undefined
+    };
+    try {
+        if (typeof msgApi.broadcast === "function") {
+            await msgApi.broadcast(envelope);
+            return;
+        }
+    }
+    catch (e) {
+        api.v1.error(`[ExtHost] Failed broadcasting external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
+    }
+    try {
+        if (targetScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(targetScriptId, envelope);
+        }
+    }
+    catch (e) {
+        api.v1.error(`[ExtHost] Failed sending external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
+    }
+}
+
+async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolean = false): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi)
+        return;
+    const now = Date.now();
+    const target = typeof targetScriptId === "string" ? targetScriptId.trim() : "";
+    if (target) {
+        if (!force && now - (_lastHostReadyUnicastAt.get(target) || 0) < 500)
+            return;
+        _lastHostReadyUnicastAt.set(target, now);
+    }
+    else {
+        if (typeof msgApi.broadcast !== "function")
+            return;
+        if (!force && now - _lastHostReadyBroadcastAt < 500)
+            return;
+        _lastHostReadyBroadcastAt = now;
+    }
+    let adult = false;
+    try {
+        adult = (await getConfigValue("enable_adult_content")) === true;
+    }
+    catch { }
+    const readyPayload = {
+        type: "host:ready",
+        hostScriptId: getNaiphoneHostScriptId(),
+        hostVersion: SCRIPT_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        adultContentEnabled: adult,
+        currentScreen: _currentScreen
+    };
+    const coreReadyPayload = {
+        type: "naiphone:core:ready",
+        coreScriptId: getNaiphoneHostScriptId(),
+        hostVersion: SCRIPT_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]
+    };
+    if (target) {
+        await sendToExternalScript(target, readyPayload);
+        await _sendDirectHookMessage(target, coreReadyPayload);
+        return;
+    }
+    try {
+        await msgApi.broadcast({
+            protocol: NAIPHONE_EXT_PROTOCOL,
+            apiVersion: NAIPHONE_EXT_API_VERSION,
+            senderScriptId: getNaiphoneHostScriptId(),
+            ...readyPayload
+        });
+        await _broadcastHookMessage(coreReadyPayload);
+    }
+    catch (e) {
+        api.v1.error(`[ExtHost] broadcast host:ready failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function buildExternalHostSnapshot(): Promise<Record<string, any>> {
+    const state = await getChatState();
+    const prefs = await getPrefs();
+    const adult = (await getConfigValue("enable_adult_content")) === true;
+    const personaName = await resolveDisplayName(state.currentPersonaId);
+    return {
+        hostVersion: SCRIPT_VERSION,
+        apiVersion: NAIPHONE_EXT_API_VERSION,
+        extHooksVersion: EXT_HOOKS_VERSION,
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"],
+        currentScreen: _currentScreen,
+        adultContentEnabled: adult,
+        storyInjectionAuto: prefs.autoStoryInjection !== false,
+        persona: {
+            personaId: state.currentPersonaId,
+            displayName: personaName,
+            isProtagonist: state.currentPersonaId === PROTAGONIST_ID
+        },
+        clock: {
+            enabled: state.virtualClock.enabled,
+            hour: state.virtualClock.hour,
+            minute: state.virtualClock.minute,
+            formatted: state.virtualClock.enabled ? formatClockTime(state.virtualClock) : "",
+            enableDate: prefs.enableDate === true,
+            month: prefs.currentMonth ?? 5,
+            day: prefs.currentDay ?? 9,
+            weather: normalizeStoredWeatherType(prefs.currentWeather)
+        },
+        theme: prefs.colorTheme || DEFAULT_THEME
+    };
+}
+
+async function notifyActiveExternalAppOnLeave(nextScreen?: string): Promise<void> {
+    if (!_currentScreen || !_currentScreen.startsWith("ext:"))
+        return;
+    if (nextScreen && _currentScreen === nextScreen)
+        return;
+    const prevAppId = _currentScreen.slice(4);
+    const m = _externalApps.get(prevAppId);
+    if (!m)
+        return;
+    try {
+        const snapshot = await buildExternalHostSnapshot();
+        await sendToExternalScript(m.ownerScriptId, {
+            type: "app:leave",
+            appId: prevAppId,
+            nextScreen: nextScreen || "",
+            context: snapshot
+        });
+    }
+    catch { }
+}
+
+function ensureExternalDraftMap(appId: string): Record<string, any> {
+    let map = _externalDrafts.get(appId);
+    if (!map) {
+        map = {};
+        _externalDrafts.set(appId, map);
+    }
+    return map;
+}
+
+async function dispatchExternalUiEvent(appId: string, actionId: string, eventKind: "click" | "submit" | "change", value?: any, payload?: any, modalId?: string): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m)
+        return;
+    const drafts = { ...ensureExternalDraftMap(appId) };
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:event",
+        appId,
+        actionId,
+        eventKind,
+        value,
+        payload,
+        drafts,
+        modalId: modalId || undefined
+    });
+}
+
+function hydrateExternalUiNode(appId: string, node: ExternalUiDescriptor | null | undefined, modalId?: string, depth: number = 0): UIPart | null {
+    if (!node || typeof node !== "object" || depth > 80)
+        return null;
+    const drafts = ensureExternalDraftMap(appId);
+    const kind = String(node.kind || "text");
+    const id = (typeof node.id === "string" && node.id.trim()) ? node.id.trim() : undefined;
+    const style = (node.style && typeof node.style === "object" && !Array.isArray(node.style)) ? { ...node.style } : undefined;
+    const hydrateChildren = (): UIPart[] => {
+        if (!Array.isArray(node.content))
+            return [];
+        const out: UIPart[] = [];
+        for (const c of node.content) {
+            const h = hydrateExternalUiNode(appId, c, modalId, depth + 1);
+            if (h)
+                out.push(h);
+        }
+        return out;
+    };
+    if (kind === "column")
+        return api.v1.ui.part.column({ ...(id ? { id } : {}), ...(style ? { style } : {}), content: hydrateChildren() });
+    if (kind === "row")
+        return api.v1.ui.part.row({ ...(id ? { id } : {}), ...(style ? { style } : {}), content: hydrateChildren() });
+    if (kind === "box")
+        return api.v1.ui.part.box({ ...(id ? { id } : {}), ...(style ? { style } : {}), content: hydrateChildren() });
+    if (kind === "collapsibleSection") {
+        return api.v1.ui.part.collapsibleSection({
+            ...(id ? { id } : {}),
+            title: String(node.title || ""),
+            initialCollapsed: node.initialCollapsed === true,
+            ...(style ? { style } : {}),
+            content: hydrateChildren()
+        });
+    }
+    if (kind === "text") {
+        return api.v1.ui.part.text({
+            ...(id ? { id } : {}),
+            text: String(node.text ?? ""),
+            ...(style ? { style } : {})
+        });
+    }
+    if (kind === "image") {
+        return api.v1.ui.part.image({
+            ...(id ? { id } : {}),
+            src: String(node.src || ""),
+            ...(typeof node.alt === "string" ? { alt: node.alt } : {}),
+            ...(style ? { style } : {})
+        } as any);
+    }
+    if (kind === "button") {
+        const actionId = String(node.actionId || "noop");
+        const closeMid = typeof node.closeModalId === "string" ? node.closeModalId : "";
+        return api.v1.ui.part.button({
+            ...(id ? { id } : {}),
+            text: String(node.text ?? ""),
+            ...(typeof node.iconId === "string" && node.iconId ? { iconId: node.iconId as any } : {}),
+            ...(node.disabled === true ? { disabled: true } : {}),
+            ...(style ? { style } : {}),
+            callback: async () => {
+                if (closeMid) {
+                    const mh = _externalModals.get(`${appId}:${closeMid}`);
+                    if (mh) {
+                        _externalModals.delete(`${appId}:${closeMid}`);
+                        try {
+                            await mh.close();
+                        }
+                        catch { }
+                    }
+                }
+                await dispatchExternalUiEvent(appId, actionId, "click", undefined, node.payload, modalId);
+            }
+        });
+    }
+    if (kind === "textInput" || kind === "multilineTextInput") {
+        const fk = typeof node.fieldKey === "string" && node.fieldKey ? node.fieldKey : "";
+        const initVal = node.initialValue !== undefined ? String(node.initialValue) : (fk && drafts[fk] !== undefined ? String(drafts[fk]) : "");
+        if (fk && (node.initialValue !== undefined || drafts[fk] === undefined))
+            drafts[fk] = initVal;
+        const opts: any = {
+            ...(id ? { id } : {}),
+            initialValue: initVal,
+            ...(typeof node.placeholder === "string" ? { placeholder: node.placeholder } : {}),
+            ...(node.disabled === true ? { disabled: true } : {}),
+            ...(style ? { style } : {}),
+            onChange: async (v: string) => {
+                if (fk)
+                    drafts[fk] = v;
+                if (node.immediate === true && node.changeActionId)
+                    await dispatchExternalUiEvent(appId, String(node.changeActionId), "change", v, node.payload, modalId);
+            }
+        };
+        if (node.submitActionId) {
+            opts.onSubmit = async (v: string) => {
+                if (fk)
+                    drafts[fk] = v;
+                await dispatchExternalUiEvent(appId, String(node.submitActionId), "submit", v, node.payload, modalId);
+            };
+        }
+        return kind === "multilineTextInput" ? api.v1.ui.part.multilineTextInput(opts) : api.v1.ui.part.textInput(opts);
+    }
+    if (kind === "numberInput" || kind === "sliderInput") {
+        const fk = typeof node.fieldKey === "string" && node.fieldKey ? node.fieldKey : "";
+        const initNum = typeof node.initialValue === "number" ? node.initialValue : (fk && typeof drafts[fk] === "number" ? drafts[fk] : 0);
+        if (fk && (typeof node.initialValue === "number" || drafts[fk] === undefined))
+            drafts[fk] = initNum;
+        const opts: any = {
+            ...(id ? { id } : {}),
+            initialValue: initNum,
+            ...(typeof node.label === "string" ? { label: node.label } : {}),
+            ...(typeof node.min === "number" ? { min: node.min } : {}),
+            ...(typeof node.max === "number" ? { max: node.max } : {}),
+            ...(typeof node.step === "number" ? { step: node.step } : {}),
+            ...(node.disabled === true ? { disabled: true } : {}),
+            ...(style ? { style } : {}),
+            onChange: async (v: number) => {
+                const num = typeof v === "number" ? v : Number(v) || 0;
+                if (fk)
+                    drafts[fk] = num;
+                if (node.immediate === true && node.changeActionId)
+                    await dispatchExternalUiEvent(appId, String(node.changeActionId), "change", num, node.payload, modalId);
+            }
+        };
+        return kind === "sliderInput" ? api.v1.ui.part.sliderInput(opts) : api.v1.ui.part.numberInput(opts);
+    }
+    if (kind === "checkboxInput") {
+        const fk = typeof node.fieldKey === "string" && node.fieldKey ? node.fieldKey : "";
+        const initBool = typeof node.initialValue === "boolean" ? node.initialValue : (fk ? !!drafts[fk] : false);
+        if (fk && (typeof node.initialValue === "boolean" || drafts[fk] === undefined))
+            drafts[fk] = initBool;
+        const fireImmediate = node.immediate !== false && !!node.changeActionId;
+        return api.v1.ui.part.checkboxInput({
+            ...(id ? { id } : {}),
+            label: String(node.label || node.text || ""),
+            initialValue: initBool,
+            ...(node.disabled === true ? { disabled: true } : {}),
+            ...(style ? { style } : {}),
+            onChange: async (v: boolean) => {
+                const b = !!v;
+                if (fk)
+                    drafts[fk] = b;
+                if (fireImmediate)
+                    await dispatchExternalUiEvent(appId, String(node.changeActionId), "change", b, node.payload, modalId);
+            }
+        });
+    }
+    return api.v1.ui.part.text({ text: String(node.text || "") });
+}
+
+async function renderCachedExternalAppScreen(appId: string): Promise<void> {
+    const m = _externalApps.get(appId);
+    const cached = _externalRenderCache.get(appId);
+    if (!m || !cached)
+        return;
+    const sbCfg = cached.statusBar || {};
+    const extraLeftParts: UIPart[] = [];
+    if (Array.isArray(sbCfg.extraLeft)) {
+        for (const n of sbCfg.extraLeft) {
+            const h = hydrateExternalUiNode(appId, n);
+            if (h)
+                extraLeftParts.push(h);
+        }
+    }
+    const extraRightParts: UIPart[] = [];
+    if (Array.isArray(sbCfg.extraRight)) {
+        for (const n of sbCfg.extraRight) {
+            const h = hydrateExternalUiNode(appId, n);
+            if (h)
+                extraRightParts.push(h);
+        }
+    }
+    if (sbCfg.showLastChat === true) {
+        const lastBtn = await buildLastConversationShortcutButton();
+        if (lastBtn)
+            extraRightParts.push(lastBtn);
+    }
+    const statusBar = await buildPhoneStatusBar({
+        showClock: sbCfg.showClock !== false,
+        showHome: sbCfg.showHome !== false,
+        showSettings: sbCfg.showSettings !== false,
+        showBars: sbCfg.showBars !== false,
+        showBattery: sbCfg.showBattery !== false,
+        ...(extraLeftParts.length ? { extraLeft: extraLeftParts } : {}),
+        ...(extraRightParts.length ? { extraRight: extraRightParts } : {}),
+        onRefresh: () => rerenderCurrentPhoneScreen()
+    });
+    const bodyParts: UIPart[] = [];
+    if (Array.isArray(cached.roots) && cached.roots.length > 0) {
+        for (const r of cached.roots) {
+            const h = hydrateExternalUiNode(appId, r);
+            if (h)
+                bodyParts.push(h);
+        }
+    }
+    else if (cached.root) {
+        const h = hydrateExternalUiNode(appId, cached.root);
+        if (h)
+            bodyParts.push(h);
+    }
+    if (bodyParts.length === 0) {
+        bodyParts.push(api.v1.ui.part.text({ text: "(Empty external view)" }));
+    }
+    const content: UIPart[] = [];
+    if (Array.isArray(cached.imageReferenceContactIds) && cached.imageReferenceContactIds.length > 0) {
+        const refIds = new Set<string>(cached.imageReferenceContactIds.map(id => String(id || "").trim()).filter(Boolean));
+        if (refIds.size > 0) {
+            const refsPart = await imageReferencesBridgeHiddenPart(refIds);
+            if (refsPart)
+                content.push(refsPart);
+        }
+    }
+    const pendingSync = takePendingImageReferencesBridgeSyncPart(false);
+    if (pendingSync)
+        content.push(pendingSync);
+    const outerStyle: Record<string, any> = {
+        height: "100%",
+        display: "flex",
+        flexDirection: "column",
+        ...(cached.containerStyle && typeof cached.containerStyle === "object" ? cached.containerStyle : {})
+    };
+    const innerBodyStyle: Record<string, any> = (cached.bodyStyle && typeof cached.bodyStyle === "object")
+        ? { ...cached.bodyStyle }
+        : { flexGrow: "1", overflowY: "auto", overflowX: "hidden", display: "flex", flexDirection: "column", width: "100%" };
+    content.push(api.v1.ui.part.column({
+        style: outerStyle,
+        content: [
+            api.v1.ui.part.column({ style: { flexShrink: "0" }, content: statusBar }),
+            api.v1.ui.part.column({
+                style: innerBodyStyle,
+                content: bodyParts
+            })
+        ]
+    }));
+    _currentScreen = `ext:${appId}`;
+    await openMainPhoneWindow({
+        id: "chat-sim-main-window",
+        title: cached.windowTitle || `${m.emoji || "📱"} ${m.label}`,
+        defaultWidth: 380,
+        defaultHeight: 600,
+        resizable: true,
+        content
+    });
+    currentWindowId = "chat-sim-main-window";
+}
+
+async function launchExternalPhoneApp(appId: string, reason: "launch" | "rerender" | "back" = "launch", openParams?: Record<string, any>): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m) {
+        api.v1.ui.toast(`External app "${appId}" is not loaded.`, { type: "warning" });
+        await renderPhoneHome();
+        return;
+    }
+    await notifyActiveExternalAppOnLeave(`ext:${appId}`);
+    _currentScreen = `ext:${appId}`;
+    if (_externalRenderCache.has(appId) && reason === "launch" && !m.skipCachedLaunchRender && !openParams) {
+        await renderCachedExternalAppScreen(appId);
+    }
+    const snapshot = await buildExternalHostSnapshot();
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:open",
+        appId,
+        reason,
+        ...(openParams ? { params: openParams } : {}),
+        context: snapshot
+    });
+}
+
+async function sendExternalAppCommand(appId: string, command: string, params: Record<string, any> = {}): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m) {
+        api.v1.ui.toast(`External app "${appId}" is not loaded.`, { type: "warning" });
+        return;
+    }
+    const snapshot = await buildExternalHostSnapshot();
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:command",
+        appId,
+        command,
+        params,
+        context: snapshot
+    });
+}
+
+async function rerenderExternalPhoneApp(appId: string): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m) {
+        await renderPhoneHome();
+        return;
+    }
+    if (_externalRenderCache.has(appId) && !m.skipCachedLaunchRender) {
+        await renderCachedExternalAppScreen(appId);
+    }
+    const snapshot = await buildExternalHostSnapshot();
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:open",
+        appId,
+        reason: "rerender",
+        context: snapshot
+    });
+}
+
+async function requestExternalAppSettings(appId: string, source: "status_bar" | "settings_apps"): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m)
+        return;
+    const snapshot = await buildExternalHostSnapshot();
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:open-settings",
+        appId,
+        source,
+        context: snapshot
+    });
+}
+
+async function dispatchExternalAppBackgroundTick(appId: string, probabilityFactor: number, adultContentEnabled: boolean): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m)
+        return;
+    const snapshot = await buildExternalHostSnapshot();
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:background-tick",
+        appId,
+        probabilityFactor,
+        adultContentEnabled,
+        context: snapshot
+    });
+}
+
+async function collectExternalRoleplayLoreContext(participantIds: string[]): Promise<string> {
+    const blocks: string[] = [];
+    const added = new Set<string>();
+    try {
+        const mem = await api.v1.memory.get();
+        if (mem?.trim())
+            blocks.push(mem.trim());
+    }
+    catch { }
+    try {
+        const an = await api.v1.an.get();
+        if (an?.trim())
+            blocks.push(an.trim());
+    }
+    catch { }
+    const includeAlwaysOn = await getConfigValue("include_always_on") !== false;
+    const entries = await loreEntriesForContext();
+    if (includeAlwaysOn) {
+        for (const e of entries) {
+            if (e.enabled === false)
+                continue;
+            const anyE = e as any;
+            const isAlwaysOn = anyE.alwaysOn === true || anyE.forceActivation === true || anyE.insertionSettings?.alwaysOn === true;
+            if (!isAlwaysOn || !e.id || added.has(e.id))
+                continue;
+            const text = (e.text || "").trim();
+            if (!text)
+                continue;
+            blocks.push(`--- Context: ${e.displayName || e.id} ---\n${text}`);
+            added.add(e.id);
+        }
+    }
+    const state = await getChatState();
+    const humanId = state.currentPersonaId;
+    const ids = [...new Set([humanId, ...participantIds])];
+    for (const id of ids) {
+        if (!id || added.has(id))
+            continue;
+        const entry = entries.find(e => e.id === id);
+        if (!entry)
+            continue;
+        const text = (entry.text || "").trim();
+        if (!text)
+            continue;
+        blocks.push(`--- Character: ${entry.displayName || id} ---\n${text}`);
+        added.add(id);
+    }
+    return blocks.join("\n\n");
+}
+

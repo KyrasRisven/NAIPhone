@@ -1,0 +1,373 @@
+// ── Images: request storage ─────────────────────────────────────────────────
+type ImageRequestCategory = "messenger" | "scrollr" | "bloomr" | "lustron" | "various";
+type ImageRequestsStorage = Record<ImageRequestCategory, Record<string, any>>;
+
+const IMAGE_REQUEST_CATEGORIES: ImageRequestCategory[] = ["messenger", "scrollr", "bloomr", "lustron", "various"];
+let _imageRequestCategoryIndex: Record<string, ImageRequestCategory> = {};
+let _imageRequestCategoryIndexReady = false;
+
+function createEmptyImageRequestsStorage(): ImageRequestsStorage {
+    return { messenger: {}, scrollr: {}, bloomr: {}, lustron: {}, various: {} };
+}
+
+function isLikelyReferenceBase64Payload(value: string): boolean {
+    const t = String(value || "").trim();
+    if (!t) return false;
+    if (t.startsWith("data:image")) return true;
+    return t.length > 180;
+}
+
+function sanitizePreciseReferenceForPersistence(pr: any): any {
+    if (!pr || typeof pr !== "object" || !Array.isArray(pr.images)) return pr;
+    const loreIds: string[] = Array.isArray(pr.lorebookIds) ? pr.lorebookIds.map(String) : [];
+    const images: string[] = pr.images.map((img: any, i: number) => {
+        const id = loreIds[i] || "";
+        if (id && (img === id || !isLikelyReferenceBase64Payload(String(img || "")))) return id;
+        if (id) return id;
+        return String(img || "");
+    });
+    return { ...pr, images, lorebookIds: loreIds.length ? loreIds : images };
+}
+
+function sanitizeImageRequestRecord(req: any): any {
+    if (!req || typeof req !== "object" || Array.isArray(req)) return req;
+    const out = { ...req };
+    if (out.preciseReference) {
+        out.preciseReference = sanitizePreciseReferenceForPersistence(out.preciseReference);
+    }
+    // JPEG previews live in Bridge IDB — keep base64 out of the UI/storage working set.
+    if (typeof out.base64 === "string") delete out.base64;
+    return out;
+}
+
+function imageRequestHasStoredPreview(req: any): boolean {
+    if (!req || typeof req !== "object") return false;
+    if (req.seed) return true;
+    return typeof req.base64 === "string" && req.base64.length > 0;
+}
+
+async function getMessengerImageRequestsForMessageIds(messageIds: Set<string>): Promise<Record<string, any>> {
+    if (messageIds.size === 0) return {};
+    const categorized = await getImageRequestsByCategory();
+    const out: Record<string, any> = {};
+    for (const id of messageIds) {
+        const raw = categorized.messenger[id];
+        if (raw) out[id] = sanitizeImageRequestRecord(raw);
+    }
+    return out;
+}
+
+async function purgeImageRequestBase64FromStorageOnce(): Promise<void> {
+    const cache = await getAppCache();
+    if (cache._imageBase64PurgedOnLoad === true) return;
+    const categorized = await getImageRequestsByCategory();
+    let dirty = false;
+    for (const cat of IMAGE_REQUEST_CATEGORIES) {
+        for (const req of Object.values(categorized[cat] || {})) {
+            if (req && typeof req === "object" && typeof (req as any).base64 === "string") {
+                delete (req as any).base64;
+                dirty = true;
+            }
+        }
+    }
+    if (dirty) await saveImageRequestsByCategory(categorized);
+    cache._imageBase64PurgedOnLoad = true;
+    await saveAppCache(cache);
+}
+
+function sanitizeImageRequestBucket(raw: any): Record<string, any> {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        const bucket = raw as Record<string, any>;
+        const out: Record<string, any> = {};
+        for (const [id, req] of Object.entries(bucket)) {
+            out[id] = sanitizeImageRequestRecord(req);
+        }
+        return out;
+    }
+    if (!Array.isArray(raw)) return {};
+    const out: Record<string, any> = {};
+    for (const item of raw) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const id = typeof (item as any).id === "string" ? (item as any).id : "";
+        if (!id) continue;
+        out[id] = item;
+    }
+    return out;
+}
+
+function normalizeImageRequestsStorage(raw: any): { storage: ImageRequestsStorage; isLegacyFlatFormat: boolean } {
+    const parsed = _tryParseObjectLikeStorageValue(raw);
+    const empty = createEmptyImageRequestsStorage();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { storage: empty, isLegacyFlatFormat: false };
+    }
+
+    const source = parsed as Record<string, any>;
+    const hasCategorizedKey = IMAGE_REQUEST_CATEGORIES.some((k) => Object.prototype.hasOwnProperty.call(source, k));
+    if (hasCategorizedKey) {
+        return {
+            storage: {
+                messenger: sanitizeImageRequestBucket(source.messenger),
+                scrollr: sanitizeImageRequestBucket(source.scrollr),
+                bloomr: sanitizeImageRequestBucket(source.bloomr),
+                lustron: sanitizeImageRequestBucket(source.lustron),
+                various: sanitizeImageRequestBucket(source.various)
+            },
+            isLegacyFlatFormat: false
+        };
+    }
+
+    return {
+        storage: { messenger: {}, scrollr: {}, bloomr: {}, lustron: {}, various: source },
+        isLegacyFlatFormat: true
+    };
+}
+
+function flattenImageRequestsStorage(storage: ImageRequestsStorage): Record<string, any> {
+    const flat: Record<string, any> = {};
+    for (const cat of IMAGE_REQUEST_CATEGORIES) {
+        const bucket = storage[cat] || {};
+        for (const [id, req] of Object.entries(bucket)) {
+            flat[id] = req;
+        }
+    }
+    return flat;
+}
+
+function rebuildImageRequestCategoryIndex(storage: ImageRequestsStorage): void {
+    _imageRequestCategoryIndex = {};
+    for (const cat of IMAGE_REQUEST_CATEGORIES) {
+        const bucket = storage[cat] || {};
+        for (const id of Object.keys(bucket)) {
+            _imageRequestCategoryIndex[id] = cat;
+        }
+    }
+    _imageRequestCategoryIndexReady = true;
+}
+
+function mergeImageRequestsStorage(base: ImageRequestsStorage, patch: ImageRequestsStorage): ImageRequestsStorage {
+    return {
+        messenger: { ...(base.messenger || {}), ...(patch.messenger || {}) },
+        scrollr: { ...(base.scrollr || {}), ...(patch.scrollr || {}) },
+        bloomr: { ...(base.bloomr || {}), ...(patch.bloomr || {}) },
+        lustron: { ...(base.lustron || {}), ...(patch.lustron || {}) },
+        various: { ...(base.various || {}), ...(patch.various || {}) }
+    };
+}
+
+function hasAnyImageRequests(storage: ImageRequestsStorage): boolean {
+    return IMAGE_REQUEST_CATEGORIES.some((cat) => Object.keys(storage[cat] || {}).length > 0);
+}
+
+async function getImageRequestsByCategory(): Promise<ImageRequestsStorage> {
+    let raw = await guardedStoryStorageGet(STORAGE_KEY_IMAGE);
+    if (!raw) {
+        raw = await guardedStoryStorageGet("nai_img_requests");
+    }
+    if (!raw) {
+        raw = await guardedStorageGet("nai_img_requests");
+    }
+    const normalized = normalizeImageRequestsStorage(raw).storage;
+    rebuildImageRequestCategoryIndex(normalized);
+    return normalized;
+}
+
+async function saveImageRequestsByCategory(storage: ImageRequestsStorage): Promise<void> {
+    const safe = {
+        messenger: sanitizeImageRequestBucket(storage?.messenger),
+        scrollr: sanitizeImageRequestBucket(storage?.scrollr),
+        bloomr: sanitizeImageRequestBucket(storage?.bloomr),
+        lustron: sanitizeImageRequestBucket(storage?.lustron),
+        various: sanitizeImageRequestBucket(storage?.various)
+    };
+    await guardedStoryStorageSet(STORAGE_KEY_IMAGE, safe);
+    rebuildImageRequestCategoryIndex(safe);
+}
+
+async function getImageRequests(): Promise<Record<string, any>> {
+    const categorized = await getImageRequestsByCategory();
+    return flattenImageRequestsStorage(categorized);
+}
+
+async function saveImageRequests(data: Record<string, any>): Promise<void> {
+    const safeFlat = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+    // 9.0.2: reading storage below rebuilds the category index from what is
+    // already saved, which forgot the app of a photo being saved for the first
+    // time (new Lustron and Scrollr photos ended up under "various").
+    const _priorIndex = { ..._imageRequestCategoryIndex };
+    const current = await getImageRequestsByCategory();
+    const next = createEmptyImageRequestsStorage();
+    let liveSourceIds: { messenger: Set<string>; scrollr: Set<string>; bloomr: Set<string>; lustron: Set<string> } | null = null;
+    for (const [id, req] of Object.entries(safeFlat)) {
+        let cat = _priorIndex[id] || _imageRequestCategoryIndex[id]
+            || ((id in (current.messenger || {})) ? "messenger" : undefined)
+            || ((id in (current.scrollr || {})) ? "scrollr" : undefined)
+            || ((id in (current.bloomr || {})) ? "bloomr" : undefined)
+            || ((id in (current.lustron || {})) ? "lustron" : undefined)
+            || ((id in (current.various || {})) ? "various" : undefined)
+            ;
+        if (!cat) {
+            if (!liveSourceIds) {
+                liveSourceIds = await collectLiveImageSourceIds();
+            }
+            cat = detectImageRequestCategoryById(id, liveSourceIds) || "various";
+        }
+        const resolvedCat: ImageRequestCategory = cat || "various";
+        next[resolvedCat][id] = req;
+    }
+    await saveImageRequestsByCategory(next);
+}
+
+function collectMessengerMessageIdsFromStorage(rawMessenger: any): Set<string> {
+    const out = new Set<string>();
+    const parsed = tryParseMessengerStorage(rawMessenger);
+    if (!parsed) return out;
+    for (const arr of Object.values(parsed.threads || {})) {
+        if (!Array.isArray(arr)) continue;
+        for (const msg of arr) {
+            if (!msg || typeof msg !== "object") continue;
+            for (const id of allImageIdsForMessage(msg)) out.add(id);
+        }
+    }
+    return out;
+}
+
+// 8.71.0: every photo a message owns: the message itself and every swipe. Only
+// the shown swipe used to count, so a purge or edit deleted the other swipes' photos.
+function allImageIdsForMessage(msg: any): string[] {
+    const out: string[] = [];
+    if (!msg || typeof msg !== "object") return out;
+    if (typeof msg.id === "string" && msg.id) out.push(msg.id);
+    if (Array.isArray(msg.attempts)) for (const a of msg.attempts) { if (a && typeof a.id === "string" && a.id) out.push(a.id); }
+    try { out.push(messengerMessageIdForImageRequest(msg as ChatMessage)); } catch {}
+    return out;
+}
+/** Image-request keys that still map to a visible messenger message (active attempt id). */
+function collectActiveMessengerImageRequestIds(state: ChatStorage): Set<string> {
+    const out = new Set<string>();
+    for (const arr of Object.values(state.threads || {})) {
+        if (!Array.isArray(arr)) continue;
+        for (const msg of arr as ChatMessage[]) {
+            if (!msg?.id) continue;
+            for (const id of allImageIdsForMessage(msg)) out.add(id);
+        }
+    }
+    return out;
+}
+
+/** Drops messenger image-generation records that no longer belong to any live message. */
+async function pruneStaleMessengerImageRequests(state?: ChatStorage): Promise<void> {
+    const chatState = state || await getChatState();
+    const activeIds = collectActiveMessengerImageRequestIds(chatState);
+    for (const _aid of await archivedSceneImageIds()) activeIds.add(_aid);   // 8.67.0: photos in ended scenes
+    const current = await getImageRequestsByCategory();
+    let dirty = false;
+    for (const id of Object.keys(current.messenger || {})) {
+        if (!activeIds.has(id)) {
+            delete current.messenger[id];
+            if (_imageRequestCategoryIndex[id] === "messenger") delete _imageRequestCategoryIndex[id];
+            dirty = true;
+        }
+    }
+    if (dirty) {
+        _imageRequestCategoryIndexReady = false;
+        await saveImageRequestsByCategory(current);
+    }
+}
+
+async function collectLiveImageSourceIds(): Promise<{ messenger: Set<string>; scrollr: Set<string>; bloomr: Set<string>; lustron: Set<string> }> {
+    const messengerIds = new Set<string>();
+    const scrollrIds = new Set<string>();
+    const bloomrIds = new Set<string>();
+    const lustronIds = new Set<string>();
+
+    const messengerRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+    for (const id of collectMessengerMessageIdsFromStorage(messengerRaw)) {
+        messengerIds.add(id);
+    }
+    for (const id of await archivedSceneImageIds()) messengerIds.add(id);   // 8.67.0
+
+    const scrollrRaw = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR);
+    if (scrollrRaw && typeof scrollrRaw === "object" && !Array.isArray(scrollrRaw)) {
+        const posts = Array.isArray((scrollrRaw as any).posts) ? (scrollrRaw as any).posts : [];
+        for (const post of posts) {
+            const id = post && typeof (post as any).id === "string" ? (post as any).id : "";
+            if (id) scrollrIds.add(id);
+        }
+    }
+
+    const bloomrData = await getBloomrData();
+    for (const [profileId, profile] of Object.entries(bloomrData || {})) {
+        if (profileId) bloomrIds.add(profileId);
+        const imageId = profile && typeof (profile as any).imageId === "string" ? (profile as any).imageId : "";
+        if (imageId) bloomrIds.add(imageId);
+    }
+
+    const lustronRaw = await guardedStoryStorageGet("lustron_data");
+    const lustronParsed = _tryParseObjectLikeStorageValue(lustronRaw);
+    if (lustronParsed && typeof lustronParsed === "object" && !Array.isArray(lustronParsed)) {
+        const creators = (lustronParsed as any).creators;
+        if (creators && typeof creators === "object") {
+            for (const creator of Object.values(creators)) {
+                const posts = Array.isArray((creator as any)?.posts) ? (creator as any).posts : [];
+                for (const post of posts) {
+                    const pid = post && typeof (post as any).id === "string" ? (post as any).id : "";
+                    if (pid) lustronIds.add(pid);
+                }
+            }
+        }
+    }
+
+    return { messenger: messengerIds, scrollr: scrollrIds, bloomr: bloomrIds, lustron: lustronIds };
+}
+
+function detectImageRequestCategoryById(id: string, sourceIds: { messenger: Set<string>; scrollr: Set<string>; bloomr: Set<string>; lustron: Set<string> }): ImageRequestCategory | undefined {
+    if (!id) return undefined;
+    if (sourceIds.messenger.has(id)) return "messenger";
+    if (sourceIds.scrollr.has(id)) return "scrollr";
+    if (sourceIds.bloomr.has(id)) return "bloomr";
+    if (sourceIds.lustron.has(id)) return "lustron";
+    return undefined;
+}
+
+
+// 8.65.0: photo records whose message, post or profile no longer exists. Run
+// after every purge, so emptied apps stop leaving their image data behind.
+// Camera and other standalone photos ("various") are never touched.
+async function pruneOrphanImageRequests(): Promise<number> {
+    try {
+        const current = await getImageRequestsByCategory();
+        const live = await collectLiveImageSourceIds();
+        let cleared = 0;
+        const clearedIds: string[] = [];
+        for (const cat of ["messenger", "scrollr", "bloomr", "lustron"] as ImageRequestCategory[]) {
+            for (const id of Object.keys(current[cat] || {})) {
+                if (detectImageRequestCategoryById(id, live)) continue;
+                delete current[cat][id];
+                delete _imageRequestCategoryIndex[id];
+                cleared++;
+                clearedIds.push(id);
+            }
+        }
+        if (cleared) {
+            _imageRequestCategoryIndexReady = false;
+            await saveImageRequestsByCategory(current);
+            await broadcastGalleryPurged(clearedIds, "scoped_purge", "core");
+            api.v1.log(`[Storage] cleared ${cleared} leftover photo record${cleared === 1 ? "" : "s"}`);
+        }
+        return cleared;
+    } catch { return 0; }
+}
+
+async function getImageRequestsSubsetForMessageIds(messageIds: Set<string>): Promise<ImageRequestsStorage> {
+    const all = await getImageRequestsByCategory();
+    const subset = createEmptyImageRequestsStorage();
+    if (messageIds.size === 0) return subset;
+    for (const cat of IMAGE_REQUEST_CATEGORIES) {
+        for (const [id, req] of Object.entries(all[cat] || {})) {
+            if (messageIds.has(id)) subset[cat][id] = req;
+        }
+    }
+    return subset;
+}
+

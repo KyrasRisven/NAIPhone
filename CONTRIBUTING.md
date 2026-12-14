@@ -2,13 +2,14 @@
 
 ## The one rule
 
-Edit `src/NAIPhone.naiscript`, never the built file. The build strips comments and spaces to fit NovelAI's 2 MB script limit, so the built file is not meant to be read or changed.
+Edit the parts in `src/`, never a file in `dist/`. The build joins the parts and strips comments and spaces to fit NovelAI's 2 MB script limit, so the built file is not meant to be read or changed.
 
 ## Making a change
 
 1. Branch from `main`.
-2. Edit `src/NAIPhone.naiscript`. Leave a short comment on anything a later reader could get wrong, starting with the version number, for example `// 9.1.0: ...`.
+2. Edit the part in `src/` whose theme fits the change (see "Where code goes" below). Leave a short comment on anything a later reader could get wrong, starting with the version number, for example `// 9.1.0: ...`.
 3. Run `npm run check`. Every line must pass. It checks that:
+   - every `.ts` file in `src/` is listed once in `src/order.txt`, and every listed file exists;
    - the built file is the same program as the source (token by token);
    - the header `version:` matches `SCRIPT_VERSION`;
    - there are no type errors;
@@ -17,9 +18,18 @@ Edit `src/NAIPhone.naiscript`, never the built file. The build strips comments a
    - the built file is under 2 MB.
 4. Open a pull request. Say what changed for players, in a sentence or two.
 
+## Where code goes
+
+The main script is split into parts: `src/<theme>/<subtheme>.ts`, or `src/<theme>.ts` when the theme needs no subtheme. The theme is the app the code is for (`messenger`, `scrollr`, `lustron`, `camera`, ...) or the shared system (`core`, `storage`, `settings`, `generation`, `images`, `outfits`, ...). The subtheme says what kind of code it is (`storage`, `screen`, `post-generation`, ...).
+
+- `src/order.txt` lists the parts in load order. `npm run join` writes them as one file, `dist/NAIPhone.full.naiscript`, which you can paste into a story to test.
+- All parts share one global scope, like the single file they came from. A function or type can go in any part. A top-level `const` or `let` that code reads while the script loads must come earlier in `order.txt` than that code.
+- To add a part: create the file, start it with a banner such as `// ── Scrollr: polls ──`, and add its path to `src/order.txt`.
+- `node tools/split.js <file>` splits a whole old copy of the script into parts in an empty folder.
+
 ## Releasing
 
-Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. Then `npm run check`, and attach `dist/NAIPhone.naiscript` (renamed `NAIPhone-vX.Y.Z.naiscript`) to a GitHub release. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
+Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. The header is in `src/core/header.ts`. `SCRIPT_VERSION` and `updateNote` are in `src/core/constants-storage-keys-update-note.ts`. Then `npm run check`, and attach `dist/NAIPhone.naiscript` (renamed `NAIPhone-vX.Y.Z.naiscript`) to a GitHub release. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
 
 ## Things that have bitten us
 

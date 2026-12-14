@@ -1,0 +1,329 @@
+// ── Storage: chat state load & save ─────────────────────────────────────────
+
+let _chatStateRecoveredWarned = false;
+
+let _chatStateWriteCorruptionWarned = false;
+
+async function getChatState(): Promise<ChatStorage> {
+    const _snapNow = _chatStateSnap;
+    if (_snapNow && Date.now() - _snapNow.at < CHAT_STATE_SNAP_TTL_MS) {
+        return cloneChatStateTree(_snapNow.state);
+    }
+    const _snapEpochAtStart = _chatStateSnapEpoch;
+    const defaultState: ChatStorage = {
+        contacts: [],
+        threads: {},
+        virtualClock: { hour: 9, minute: 0, enabled: true },
+        currentPersonaId: PROTAGONIST_ID
+    };
+
+    const rawContacts = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+    let splitContacts = tryParseContactsStorage(rawContacts);
+    const rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+    const splitMessenger = tryParseMessengerStorage(rawMessenger);
+
+    let stored: ChatStorage | null = null;
+    let shouldPersistSplit = false;
+
+    if (!splitContacts) {
+        const healed = await healContactsStorageIfNeeded();
+        if (healed) {
+            splitContacts = healed;
+            shouldPersistSplit = true;
+        }
+    } else {
+        await maybeBackupContacts(splitContacts);
+    }
+
+    const combinedMessenger = tryParseChatState(rawMessenger);
+    if (combinedMessenger && combinedMessenger.contacts && combinedMessenger.threads) {
+        stored = combinedMessenger;
+        shouldPersistSplit = true;
+    } else if (splitContacts && splitMessenger) {
+        stored = combineSplitChatState(splitContacts, splitMessenger);
+    } else {
+        const legacyStored = await guardedHistoryStorageGet("chat_sim_data_v3");
+        const legacyCombined = tryParseChatState(legacyStored);
+        if (legacyCombined) {
+            stored = legacyCombined;
+            shouldPersistSplit = true;
+            try { await guardedHistoryStorageSet("chat_sim_data_v3", "[DELETE]"); } catch (e) {}
+        }
+    }
+
+    if (!stored) {
+        const recovered = await readLastGoodChatStateFromTemp();
+        if (recovered) {
+            stored = recovered;
+            shouldPersistSplit = true;
+            if (!_chatStateRecoveredWarned) {
+                _chatStateRecoveredWarned = true;
+                api.v1.ui.toast("DATA CORRUPTION DETECTED. CHAT DATA RESTORED FROM TEMP SNAPSHOT.", { type: "error" });
+            }
+        } else if (splitContacts || splitMessenger) {
+            stored = combineSplitChatState(splitContacts, splitMessenger);
+        } else {
+            stored = defaultState;
+        }
+    }
+
+    if (!stored.threads) stored.threads = {};
+    if (!stored.contacts) stored.contacts = [];
+    if (!stored.currentPersonaId) stored.currentPersonaId = pickDefaultPersonaId(stored.contacts);
+    if (!stored.virtualClock) stored.virtualClock = { hour: 9, minute: 0, enabled: true };
+    for (const c of stored.contacts) {
+        if (typeof c.avatarPrompt !== "string") c.avatarPrompt = "";
+        if (typeof c.banWords !== "string") c.banWords = "";
+        if (typeof c.banTags !== "string") c.banTags = "";
+        if (typeof c.forceTags !== "string") c.forceTags = "";
+        if (c.isGroup) {
+            const rawMembers = Array.isArray(c.memberIds) ? c.memberIds : [];
+            const normalizedMembers = Array.from(new Set(rawMembers
+                .map((id: any) => typeof id === "string" ? id.trim() : "")
+                .filter((id: string) => !!id)));
+            c.memberIds = normalizedMembers.length > 0
+                ? normalizedMembers
+                : [stored.currentPersonaId || PROTAGONIST_ID];
+        }
+        c.lorebookAwareness = normalizeAwarenessIds(c.lorebookAwareness);
+        c.chatsAwareness = normalizeAwarenessIds(c.chatsAwareness);
+        syncGroupMemberOfflineStates(c);
+    }
+
+    if (migrateLegacyContactRealism(stored)) shouldPersistSplit = true;
+    if (migrateLegacyThreadRealismKeys(stored)) shouldPersistSplit = true;
+    if (pruneAllEmptyThreadRealism(stored)) shouldPersistSplit = true;
+    if (dedupeProtagonistContacts(stored)) shouldPersistSplit = true;
+
+    const prefs = await getPrefs();
+    const protagName = prefs.protagonistName || "Player";
+    const pContact = findPlayerSettingsContact(stored, protagName);
+    if (!pContact) {
+        if ((stored.contacts || []).length === 0) {
+            stored.contacts.push({
+                lorebookId: PROTAGONIST_ID,
+                displayName: protagName,
+                charId: cleanNameForContext(protagName),
+                isGroup: false,
+                avatarPrompt: "",
+                banWords: "",
+                banTags: "",
+                forceTags: ""
+            });
+            stored.currentPersonaId = PROTAGONIST_ID;
+        }
+    } else {
+        if (!String(pContact.displayName || "").trim()) {
+            pContact.displayName = protagName;
+        }
+        if (!pContact.charId) {
+            pContact.charId = cleanNameForContext(pContact.displayName || protagName);
+        }
+        if (typeof pContact.avatarPrompt !== "string") pContact.avatarPrompt = "";
+        if (typeof pContact.banWords !== "string") pContact.banWords = "";
+        if (typeof pContact.banTags !== "string") pContact.banTags = "";
+        if (typeof pContact.forceTags !== "string") pContact.forceTags = "";
+    }
+
+    const _hasCurrentPersona = (stored.contacts || []).some(c => c.lorebookId === stored.currentPersonaId);
+    if (!_hasCurrentPersona) {
+        stored.currentPersonaId = pickDefaultPersonaId(stored.contacts);
+    }
+
+    if (!_chatForceImageResetOnLoadDone) {
+        _chatForceImageResetOnLoadDone = true;
+        const { stateChanged, cacheChanged } = await resetForceImageOnChatInit(stored);
+        if (stateChanged) shouldPersistSplit = true;
+        if (cacheChanged) { /* cache already saved in resetForceImageOnChatInit */ }
+    }
+
+    if (!_contactsOnlineResetOnLoadDone) {
+        _contactsOnlineResetOnLoadDone = true;
+        const { stateChanged } = await resetAllContactsOnlineOnChatInit(stored);
+        if (stateChanged) shouldPersistSplit = true;
+    }
+
+    if (shouldPersistSplit) {
+        const split = splitChatState(stored);
+        await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
+        await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
+    }
+
+    // 8.37.0: this rewrote the entire chat state on EVERY read. With many
+    // contacts that is a lot of large writes, overlapping with real saves. Saves
+    // still refresh it every time; reads now do so at most every 30 seconds.
+    if (!(await isSpeedOverSafetyEnabled()) && Date.now() - _lastGoodReadWriteAt > 30000) {
+        _lastGoodReadWriteAt = Date.now();
+        await writeLastGoodChatStateToTemp(stored);
+    }
+
+    // Keep it only if nothing was written while this load was running.
+    if (_chatStateSnapEpoch === _snapEpochAtStart) {
+        _chatStateSnap = { at: Date.now(), state: cloneChatStateTree(stored) };
+    }
+    return stored;
+}
+
+// Persists full chat state across split storages.
+// Concurrent calls are serialized via _saveStateQueue to prevent interleaved writes.
+async function saveChatState(state: ChatStorage, options?: { fastPath?: boolean }): Promise<void> {
+    invalidateChatStateSnap();
+    try {
+        return await saveChatStateInner(state, options);
+    } finally {
+        invalidateChatStateSnap();
+    }
+}
+
+async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boolean }): Promise<void> {
+    const fastPath = options?.fastPath === true;
+    const skipSafety = await isSpeedOverSafetyEnabled();
+    if (!state || typeof state !== "object" || Array.isArray(state)) {
+        throw new Error("Invalid chat state payload.");
+    }
+    if (!Array.isArray(state.contacts)) state.contacts = [];
+    dedupeProtagonistContacts(state);
+    if (!state.threads || typeof state.threads !== "object" || Array.isArray(state.threads)) state.threads = {};
+    if (!state.virtualClock || typeof state.virtualClock !== "object") state.virtualClock = { hour: 9, minute: 0, enabled: true };
+    if (!state.currentPersonaId) state.currentPersonaId = pickDefaultPersonaId(state.contacts);
+    for (const c of state.contacts) {
+        if (typeof c.avatarPrompt !== "string") c.avatarPrompt = "";
+    }
+
+    // Data-loss guard: if new state has no real contacts/threads, check what's currently stored.
+    // If the stored state has real contacts, refuse the write — this prevents accidental wipes.
+    if (!skipSafety) {
+        const realContacts = (state.contacts || []).filter(c => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID);
+        const realThreads  = Object.keys(state.threads || {}).length;
+        if (realContacts.length === 0 && realThreads === 0) {
+            let rawStored = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+            if (!rawStored) {
+                rawStored = await healContactsStorageIfNeeded();
+            }
+            if (rawStored) {
+                let ex = tryParseContactsStorage(rawStored);
+                if (!ex) {
+                    ex = await healContactsStorageIfNeeded();
+                }
+                if (!ex) {
+                    api.v1.error(`[Storage] save blocked, stored contact list unreadable: ${describeUnreadableStorage(rawStored)}`);
+                    api.v1.ui.toast("SAVE BLOCKED: STORED CONTACT DATA IS CORRUPTED. RESTORE OR REFRESH FIRST.", { type: "error" });
+                    throw new Error("saveChatState blocked: stored contacts data is corrupted.");
+                }
+                const existingContacts = (ex.contacts || []).filter((c: any) => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID).length;
+                if (existingContacts > 0) {
+                    api.v1.ui.toast("SAVE BLOCKED: OPERATION WOULD ERASE EXISTING CONTACTS.", { type: "error" });
+                    throw new Error("saveChatState blocked: new state is empty but stored state has contacts.");
+                }
+            }
+        }
+    }
+    _saveStateQueue = _saveStateQueue
+        .catch(() => {})
+        .then(async () => {
+            if (!skipSafety) {
+                await assertContactsRosterNotStaleWiped(state);
+            }
+            if (!skipSafety && !fastPath) {
+                // Last-resort guard: re-read stored contacts and block if incoming would silently
+                // erase all non-player contacts (symptom of stale-state overwrite / transient-null race).
+                // Threshold >=2 stored: user deleting their single remaining contact is still allowed.
+                const _preWriteRaw = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+                const _preWrite = tryParseContactsStorage(_preWriteRaw);
+                if (_preWrite) {
+                    const _storedReal = (_preWrite.contacts || []).filter(
+                        (c: any) => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID
+                    ).length;
+                    const _incomingReal = (state.contacts || []).filter(
+                        (c: any) => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID
+                    ).length;
+                    if (_storedReal >= 2 && _incomingReal === 0) {
+                        api.v1.ui.toast(
+                            `SAVE BLOCKED: Would erase ${_storedReal} contacts (stale-state write detected). Reload if UI is stuck.`,
+                            { type: "error" }
+                        );
+                        throw new Error(`saveChatState blocked: stale-state overwrite (stored=${_storedReal} contacts, incoming=0).`);
+                    }
+                }
+            }
+            // 9.1.2: messages guard. The checks above only protect contacts, so a
+            // state that loaded with no messages (the message store failed to read)
+            // could be saved over every chat, even after the player sent a new one.
+            // Block a save that empties two or more chats whose contact still
+            // exists, or that writes over a message store that is there but
+            // unreadable. Deleting a contact (and with it the chat) is still
+            // allowed, and the purge in Settings does not go through here.
+            if (!skipSafety) {
+                const _storedRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+                const _storedPresent = _storedRaw !== null && _storedRaw !== undefined && _storedRaw !== "";
+                const _storedParsed = tryParseMessengerStorage(_storedRaw);
+                let _lost = 0, _lostMsgs = 0;
+                if (_storedParsed) {
+                    const _liveIds = (state.contacts || [])
+                        .map(c => String(c.lorebookId || ""))
+                        .filter(id => id && id !== PROTAGONIST_ID && id !== SYSTEM_ID);
+                    for (const [tid, msgs] of Object.entries(_storedParsed.threads || {})) {
+                        if (!Array.isArray(msgs) || !msgs.length) continue;
+                        const now = (state.threads || {})[tid];
+                        if (Array.isArray(now) && now.length) continue;
+                        if (_liveIds.some(id => tid === id || tid.includes(id))) { _lost++; _lostMsgs += msgs.length; }
+                    }
+                }
+                if ((_storedPresent && !_storedParsed) || _lost >= 2) {
+                    api.v1.error(`[Storage] save blocked: would erase ${_lostMsgs} messages in ${_lost} chats (stored readable: ${!!_storedParsed}).`);
+                    api.v1.ui.toast("SAVE BLOCKED: this would erase your messages. Refresh the page; if they are still missing, restore a backup in Settings > Data.", { type: "error" });
+                    throw new Error("saveChatState blocked: would erase messages.");
+                }
+            }
+            const split = splitChatState(state);
+            await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
+            await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
+            if (fastPath || skipSafety) {
+                if (!skipSafety) {
+                    await writeLastGoodChatStateToTemp(state);
+                }
+                return;
+            }
+            const verifyContactsRaw = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
+            const verifyMessengerRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+            const verifiedContacts = tryParseContactsStorage(verifyContactsRaw);
+            const verifiedMessenger = tryParseMessengerStorage(verifyMessengerRaw);
+            if (!verifiedContacts || !verifiedMessenger) {
+                const rollback = await readLastGoodChatStateFromTemp();
+                if (rollback) {
+                    const rollbackSplit = splitChatState(rollback);
+                    await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, rollbackSplit.contactsData);
+                    await guardedHistoryStorageSet(STORAGE_KEY_DATA, rollbackSplit.messengerData);
+                }
+                if (!_chatStateWriteCorruptionWarned) {
+                    _chatStateWriteCorruptionWarned = true;
+                    api.v1.ui.toast("DATA CORRUPTION DETECTED AFTER SAVE. LAST GOOD SNAPSHOT RESTORED.", { type: "error" });
+                }
+                throw new Error("saveChatState failed integrity check after write.");
+            }
+            await writeLastGoodChatStateToTemp(combineSplitChatState(verifiedContacts, verifiedMessenger));
+            await maybeBackupContacts(verifiedContacts);
+        });
+    return _saveStateQueue;
+}
+
+/** Once per script session: forceImage off in app cache and contact records. */
+async function resetForceImageOnChatInit(state: ChatStorage): Promise<{ stateChanged: boolean; cacheChanged: boolean }> {
+    let stateChanged = false;
+    for (const c of state.contacts || []) {
+        if ((c as ChatContact).forceImage !== undefined) {
+            delete (c as any).forceImage;
+            stateChanged = true;
+        }
+    }
+    const cache = await getAppCache();
+    const prev = cache.chat_sim_force_image;
+    const hadActive = prev && typeof prev === "object" && Object.values(prev).some(v => v === true);
+    if (hadActive) {
+        cache.chat_sim_force_image = {};
+        await saveAppCache(cache);
+        return { stateChanged, cacheChanged: true };
+    }
+    return { stateChanged, cacheChanged: false };
+}
+

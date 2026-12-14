@@ -1,0 +1,193 @@
+// ── Hooks: types & registries ───────────────────────────────────────────────
+// External Hook API (v1): Effective Outfit Providers, Clock Ticks, Gallery Bus, Location Providers
+// Strictly additive; existing apps continue working unmodified with no providers.
+
+type ExtOutfitMode = "default" | "override" | "patch";
+type ExtOutfitTier = "everyday" | "dressy" | "cosplay" | "intimate";
+
+type ExtOutfitProviderRecord = {
+    scriptId: string;
+    providerId: string;
+    capability: string;
+    priority: number;
+    apiVersion: string;
+    registeredAt: number;
+    // 9.1.5: true when the provider handles removeItem/addItem/discardItem (a closet app).
+    // Untargeted item commands go only to these, so a uniform layer (Mapr) can't take them.
+    handlesItems?: boolean;
+};
+
+type OutfitSlotKind = "top" | "bottom" | "full_body" | "footwear" | "accessory" | "other";
+
+type OutfitSlotCoverageResult = {
+    valid: boolean;
+    hasTop: boolean;
+    hasBottom: boolean;
+    hasFullBody: boolean;
+    isUndressed: boolean;
+    missingSlots: ("top" | "bottom")[];
+    matchedTop: string[];
+    matchedBottom: string[];
+    matchedFullBody: string[];
+};
+
+type EnsureOutfitCoverageOptions = {
+    characterId?: string;
+    characterName?: string;
+    loreText?: string;
+    sheetFields?: Record<string, string>;
+    styleHint?: string;
+    allowUndressed?: boolean;
+    maxTags?: number;
+    logSource?: string;
+};
+
+type EnsureOutfitCoverageResult = {
+    tags: string;
+    coverage: OutfitSlotCoverageResult;
+    filled: boolean;
+    addedTags: string[];
+};
+
+type ExtOutfitSnapshot = {
+    providerId: string;
+    characterId: string;
+    mode: ExtOutfitMode;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    tier: ExtOutfitTier;
+    activeItemIds: string[];
+    stickyAcrossApps: boolean;
+    updatedAt: number;
+    priority?: number;
+    reason?: string;
+    slotCoverage?: OutfitSlotCoverageResult;
+    /** 9.1.5: narrative_sync layers from texting chats only hold for this phoneDayKey() (rolls over at 4 am) */
+    dayKey?: string;
+    /** 9.1.5: narrative_sync only: what NAIPhone saw that made this change, for the outfit pop-up */
+    note?: string;
+};
+
+type ResolveEffectiveOutfitOptions = {
+    appId?: string;
+    allowIntimate?: boolean;
+    localOverride?: string | null;
+    ignoreProviders?: boolean;
+    allowLiveQuery?: boolean;
+    baseSheetOutfit?: string;
+    ensureFullCoverage?: boolean;
+};
+
+type ResolvedEffectiveOutfit = {
+    source: "base" | "provider" | "local";
+    providerId?: string;
+    appliedProviders?: string[];
+    mode: ExtOutfitMode;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    tier: ExtOutfitTier;
+    activeItemIds: string[];
+    updatedAt: number;
+    slotCoverage?: OutfitSlotCoverageResult;
+};
+
+type LayeredCharacterTagsInput = {
+    baseIdentityTags?: string;
+    baseOutfitTags?: string;
+    hexModifierTags?: string;
+    resolvedOutfit?: ResolvedEffectiveOutfit | null;
+    localOutfitTags?: string;
+};
+
+type ExternalGalleryEntry = {
+    galleryEntryId: string;
+    imageId: string;
+    characterId: string;
+    sourceApp: string;
+    createdAt: number;
+    category: string;
+    caption: string;
+    promptMeta?: Record<string, any> | null;
+    linkedEntityId?: string;
+    visibility: "gallery" | "hidden_thumbnail";
+};
+
+type BridgePurgeQueuePayload = {
+    gen: number;
+    ids: string[];
+    includeSources?: string[];
+    excludeSources?: string[];
+};
+
+type ExtLocationMode = "default" | "override" | "patch";
+type ExtLocationIndoorOutdoor = "indoors" | "outdoors" | "";
+
+type ExtLocationProviderRecord = {
+    scriptId: string;
+    providerId: string;
+    capability: string;
+    priority: number;
+    apiVersion: string;
+    registeredAt: number;
+};
+
+type ExtLocationSnapshot = {
+    providerId: string;
+    characterId: string;
+    mode: ExtLocationMode;
+    locationId: string;
+    locationName: string;
+    areaName: string;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    lightingTags: string;
+    indoorOutdoor: ExtLocationIndoorOutdoor;
+    suggestedOutfitCategory?: string;
+    isHome?: boolean;
+    stickyAcrossApps: boolean;
+    updatedAt: number;
+};
+
+type ResolveEffectiveLocationOptions = {
+    appId?: string;
+    localOverride?: string | null;
+    ignoreProviders?: boolean;
+    allowLiveQuery?: boolean;
+    baseLocation?: string;
+};
+
+type ResolvedEffectiveLocation = {
+    source: "base" | "provider" | "local";
+    mode: ExtLocationMode;
+    locationId: string;
+    locationName: string;
+    areaName: string;
+    v5Tags: string;
+    suppressTags: string;
+    proseSummary: string;
+    lightingTags: string;
+    indoorOutdoor: ExtLocationIndoorOutdoor;
+    suggestedOutfitCategory?: string;
+    isHome?: boolean;
+    updatedAt: number;
+};
+
+const outfitProviders = new Map<string, ExtOutfitProviderRecord>();
+const pendingOutfitQueries = new Map<string, { resolve: (snap: ExtOutfitSnapshot | null) => void; timerId: any }>();
+const _outfitSnapshotCache = new Map<string, Map<string, ExtOutfitSnapshot>>();
+let _outfitSnapshotCacheHydrated = false;
+const locationProviders = new Map<string, ExtLocationProviderRecord>();
+// 9.1.6: while a location app (Mapr) runs, roleplay is the default chat type, so the
+// scene card can switch between in person and texting from where the two are.
+// A contact that the player switched off (allowRoleplay false) stays off.
+function hasLocationProvider(): boolean {
+    for (const p of locationProviders.values()) if (p.capability === "location_provider" && p.scriptId) return true;
+    return false;
+}
+const pendingLocationQueries = new Map<string, { resolve: (snap: ExtLocationSnapshot | null) => void; timerId: any }>();
+const _locationSnapshotCache = new Map<string, ExtLocationSnapshot>();
+let _locationSnapshotCacheHydrated = false;
+
