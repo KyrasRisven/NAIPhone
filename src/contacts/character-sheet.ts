@@ -196,7 +196,8 @@ async function loadAdultCheckSources(): Promise<AdultCheckSources> {
 // ("is 25 years old", "a 25-year-old"), else the first other phrase. Phrases about
 // the past ("When she was 14") or another person ("Her son is 8") are skipped.
 const LORE_AGE_LABEL = /(?:^|[\n,|;(\[{])[ \t>*#_\-]*age[ \t*_]*[:=\-][ \t*_]*([^\n;|]+)/i;
-const LORE_AGE_PHRASE = /\b(\d{1,3})\s*-?\s*(?:years?|yrs?)[\s-]*old\b|\b(\d{1,3})\s*(?:y\/o|yo)\b|\baged\s+(\d{1,3})\b/gi;
+// 9.1.7: any number of digits, so "1000 years old" is read.
+const LORE_AGE_PHRASE = /\b(\d+)\s*-?\s*(?:years?|yrs?)[\s-]*old\b|\b(\d+)\s*(?:y\/o|yo)\b|\baged\s+(\d+)\b/gi;
 const LORE_AGE_PAST = /\b(?:was|were|when|while|until|since|after|before|turned|used to|had|back then|as a (?:child|kid|teen))\b/i;
 const LORE_AGE_NOW = /(?:\b(?:is|am|are|now|currently|today)\b|'s\b|\b(?:a|an)\s*)\s*$/i;
 const LORE_AGE_OTHER_WORD = "(?:sons?|daughters?|kids?|child|children|bab(?:y|ies)|brothers?|sisters?|siblings?|twins?|cousins?|nieces?|nephews?|mother|father|mom|mum|dad|parents?|grand[a-z]*|step[a-z]*|husband|wife|boyfriend|girlfriend|partner|fianc[a-z]*|friends?|roommates?|neighbou?rs?|pets?|dogs?|cats?|pupp(?:y|ies)|kittens?)";
@@ -253,7 +254,8 @@ function readContactAges(contactId: string, src: AdultCheckSources): { age: numb
     out.loreAmbiguous = lore.ambiguous;
     for (const a of [sheet?.fields?.age, lore.age]) {
         if (a == null || String(a).trim() === "") continue;
-        const r = parseAdultAgeInput(a, { extractDigits: true, maxAge: 200 });
+        // 9.1.7: no upper limit on the age (it was clamped to 200, which apps then read as no age).
+        const r = parseAdultAgeInput(a, { extractDigits: true });
         if (r.under18) {
             out.under18 = true;
             const n = parseInt((String(a).match(/\d+/) || [""])[0], 10);
