@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.6
+- Fixed: With Mapr running, the player's place leaked into other places. A character with no known place got your room in photos, snapshots and replies, and Mapr's postcards and scene photos mixed your place with theirs (Mapr 1.0.35).
 - New: Streamr! Watch your characters stream live, with generated stream images, a live chat of viewers and your contacts, tips and Superchats that steer the stream, polls, tip goals, guests, and location streams from where the character is. A character can stream as a VTuber: give them a VTuber avatar with 7 emotions, and the avatar reacts on top of the stream while the real person stays hidden. Add it to the story as a second script (`apps/streamr/`, Streamr 1.12.10).
 - Change: Chats know when you are together. When Mapr puts you and a character in the same place, their replies no longer claim they are somewhere else.
 - Change: A Mapr invite and the character's answer now show in your chat with them, so later replies know about the meet-up (Mapr 1.0.30).

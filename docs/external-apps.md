@@ -124,6 +124,7 @@ Lets external apps register generated images into NAIPhone's Gallery index (`nai
 Lets external map/location apps override or patch where a character (or the global `"*"` scene fallback) currently is across Messenger (chats & snapshots), Camera (when no Camera Set is active), Scrollr, Lustron, and `getRoleplayContextBundle`.
 
 - Cached in memory and `api.v1.tempStorage` (`naiphone_location_snapshots`).
+- A character with no snapshot of its own gets the `"*"` snapshot, unless the provider of `"*"` also pushes snapshots for single characters. Then `"*"` counts as the player's place, and a character the provider left out gets no place (`source: "base"`).
 - Modes: `"default" | "override" | "patch"`. In `"override"` mode, conflicting location/lighting tags are stripped from base image captions before applying the provider's tags.
 - Per-app opt-out: Users can disable Hook D per app under **Settings › Apps › Location providers (Hook D)**.
 

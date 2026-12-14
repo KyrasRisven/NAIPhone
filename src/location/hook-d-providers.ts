@@ -390,7 +390,15 @@ async function resolveEffectiveLocation(
         await _hydrateLocationSnapshotCache();
         let snap: ExtLocationSnapshot | null = _locationSnapshotCache.get(cid) || null;
         if (!snap && cid !== "*") {
-            snap = _locationSnapshotCache.get("*") || null;
+            const _star = _locationSnapshotCache.get("*") || null;
+            // 9.1.6: a provider that also pushes places one character at a time (Mapr) means "*" as the
+            // player's own place. A character it left out is somewhere it does not know, not with the player,
+            // so the "*" fallback put the player's room tags on that character's photos and replies.
+            let _perChar = false;
+            if (_star) for (const s of _locationSnapshotCache.values()) {
+                if (s.characterId !== "*" && s.providerId === _star.providerId) { _perChar = true; break; }
+            }
+            snap = _perChar ? null : _star;
         }
         if (!snap && allowLiveQuery && locationProviders.size > 0) {
             snap = await _queryLiveLocationProvider(cid, appId, baseLocation);

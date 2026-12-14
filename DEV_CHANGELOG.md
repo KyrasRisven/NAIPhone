@@ -10,6 +10,8 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `tools/check.mjs` finds the repo root with `fileURLToPath`, so it runs on Windows. `.gitattributes` keeps LF endings in `src/`.
 
 ### Host API 1.4
+- `resolveEffectiveLocation` no longer falls back to the `"*"` snapshot for a character when the provider of `"*"` also has snapshots for single characters (Mapr). Mapr fills `"*"` with the player's place and clears characters it cannot place, so those characters got the player's place in Hook D image tags, snapshots and chat context. A provider that pushes only `"*"` keeps the old fallback.
+- Mapr 1.0.35: postcards, the map backdrop and scene photos send `skipLocation: true`, since their prompts hold the place.
 - `upsertImageRequest` takes `skipLocation: true`: the request gets no location from the location provider (Hook D). Without it, a prompt with no known character got the global location. Streamr's VTuber avatars use it.
 - New RPC `appendThreadMessages` `{ contactId, messages: [{ from: "persona" | "contact", text }] }`: adds up to 6 lines to a private thread through `insertMessageAs`, with no AI reply. Mapr 1.0.30 uses it for invites.
 - `getContacts` entries carry `age` from `getContactKnownAge` (character sheet, else lorebook entry).

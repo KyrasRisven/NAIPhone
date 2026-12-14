@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797221220751
-version: 1.0.34
+updatedAt: 1799481600000
+version: 1.0.35
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.34";
+const APP_VERSION = "1.0.35";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -9812,6 +9812,9 @@ async function generateLocationPostcard(locationId, customPromptOverride) {
             aspect: "H",
             forceNewSeed: true,
             sourceApp: "various",
+            // 1.0.35: the prompt already holds this place. Without this, the host added
+            // the player's place (Hook D "*") on top, and two places mixed in one picture.
+            skipLocation: true,
             purgeIds: oldId ? [oldId] : [],
             deleteFromBridge: !!oldId
         }, 25000);
@@ -9865,6 +9868,7 @@ async function generateMapBackdrop(customPromptOverride) {
             aspect: "S",
             forceNewSeed: true,
             sourceApp: "various",
+            skipLocation: true,
             purgeIds: oldId ? [oldId] : [],
             deleteFromBridge: !!oldId
         }, 25000);
@@ -9989,6 +9993,8 @@ async function generateCoLocatedScenePhoto(locationId, subZoneId, charIds, poseH
             forceNewSeed: true,
             senderContactId: selectedIds.length === 1 ? selectedIds[0] : "",
             sourceApp: "various",
+            // 1.0.35: the prompt already holds this place (see generateLocationPostcard).
+            skipLocation: true,
             preciseReferenceContactIds: selectedIds
         }, 25000);
 
