@@ -593,16 +593,38 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const localCtx = getContactLocalContext(contact);
     const strengthenLocalCtx = getContactStrengthenLocalContext(contact);
     const localCtxBlock = (!strengthenLocalCtx && localCtx) ? `\n${formatLocalContextBlock(localCtx)}` : "";
+    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
+    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
+    // the location". Replies read like texts. Now an in-person scene overrides those parts.
+    // 9.1.6: the card syncs from the location app first, so the place lines below can see it. With
+    // local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
+    let _inPerson = false;
+    let _scCard: SceneCard | null = null;
+    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
+        try {
+            if (localCtx) {
+                _scCard = await getSceneCard(threadId);
+                _inPerson = _scCard.auto === false && _scCard.together === true;
+            } else {
+                _scCard = await syncSceneCardFromLocation(threadId, contactId, currentPersonaId);
+                _inPerson = _scCard.together === true;
+            }
+        } catch {}
+    }
     let providerLocationBlock = "";
     let _togetherLine = "";
     if (!localCtx) {
         try {
             let _sceneCardHasPlace = false;
             if (!contact.isGroup && roleplayOn(contact)) {
-                const _scLoc = await getSceneCard(threadId);
+                const _scLoc = _scCard || await getSceneCard(threadId);
+                const _scPlace = String(_scLoc.place || "").trim();
                 // 9.1.6: only a place the player set by hand beats the location app. An automatic
                 // scene card guesses the place from chat text ("Mira's Flower Shop") and hid Mapr's place.
-                _sceneCardHasPlace = !!(_scLoc && (_scLoc.place || "").trim()) && _scLoc.auto === false;
+                // 9.1.6: a place the AI wrote (SCENE line) after the last copy from the location app wins
+                // too. Before, the prompt held that place and the app's old place at once.
+                _sceneCardHasPlace = !!_scPlace && (_scLoc.auto === false
+                    || (_scLoc.locPlace !== undefined && _scPlace !== String(_scLoc.locPlace).trim()));
             }
             if (!_sceneCardHasPlace) {
                 if (contact.isGroup) {
@@ -622,6 +644,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                     }
                 } else {
                     const _rl = await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false });
+                    const _me = await resolveEffectiveLocation(currentPersonaId, { appId: "messenger", allowLiveQuery: false });
+                    // 9.1.6: the same sub-zone too, not only the same locationId.
+                    const _together = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
                     if (_rl.source === "provider") {
                         const _sum = formatLocationContextSummary(_rl);
                         if (_sum) {
@@ -631,12 +656,18 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                         // 9.1.6: the location app put you both in one place, but the prompt only said where
                         // they were, so replies placed them somewhere else ("I'm at the shop"). Say so plainly,
                         // near the end of the prompt, where it outweighs the lore.
-                        const _me = await resolveEffectiveLocation(currentPersonaId, { appId: "messenger", allowLiveQuery: false });
-                        if (_me.source === "provider" && _me.locationId && _me.locationId === _rl.locationId && _me.locationId.indexOf("travel:") !== 0
-                            && await hasOwnLocationSnapshot(contactId)) {
+                        if (_together) {
                             const _cName = String(contact.displayName || "They");
                             const _place = [_rl.locationName, _rl.areaName && _rl.areaName === _me.areaName ? `(${_rl.areaName})` : ""].filter(Boolean).join(" ");
                             _togetherLine = `[ ${currentPersonaName} and ${_cName} are together in person at ${_place || "the same place"} right now. ${_cName} knows this and does not claim to be elsewhere. ]`;
+                        }
+                    }
+                    // 9.1.6: a reply written as the player needs the player's own place too.
+                    if (replyAsPersona && !_together && _me.source === "provider") {
+                        const _meSum = formatLocationContextSummary(_me);
+                        if (_meSum) {
+                            const _meLine = `[ Current location of ${currentPersonaName}: ${_meSum} ]`;
+                            providerLocationBlock = providerLocationBlock ? `${providerLocationBlock}\n${_meLine}` : _meLine;
                         }
                     }
                 }
@@ -649,13 +680,6 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const messengerLanguageBlock = messengerLanguage ? `\n[ Use following language: ${messengerLanguage} ]` : "";
     const reinforcementRaw = enableChatImages ? await getLlmInstructionText("messenger_image_reinforcement") : "";
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
-    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
-    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
-    // the location". Replies read like texts. Now an in-person scene overrides those parts.
-    let _inPerson = false;
-    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
-        try { _inPerson = (await syncSceneCardFromLocation(threadId, contactId, currentPersonaId)).together === true; } catch {}
-    }
     const _speaker = replyAsPersona ? currentPersonaName : String(contact.displayName || contactName || "They");
     const _listener = replyAsPersona ? String(contact.displayName || contactName || "them") : currentPersonaName;
     const _inPersonSystem = _inPerson
@@ -886,6 +910,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         nextReplyInstruction = nextReplyInstruction
             .replace(/\s*[^.\[\]]*\bis not aware of [^.]*\./i, "")
             + `\n[ In person: write what ${_speaker} says out loud to ${_listener}, not a text message. ]`;
+    } else if (_togetherLine || contactId === LOCATION_CHAT_ID) {
+        // 9.1.6: the same sentence is false whenever the prompt says they are together: a chat
+        // with roleplay off (the together line) and the location chat (everyone there is present).
+        nextReplyInstruction = nextReplyInstruction.replace(/\s*[^.\[\]]*\bis not aware of [^.]*\./i, "");
     }
     const finalReplyInstruction = _timeLead + (banWordsLine
         ? `${nextReplyInstruction}\n[ NEVER use following words: ${banWordsLine} ]`

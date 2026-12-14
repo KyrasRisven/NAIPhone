@@ -49,6 +49,14 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `takeSnapshot` looks up the place only for a moment in the last 6 messages with no local context or scene card place, and passes it as `resolvedLocation` (else `skipLocation`).
 - `applyLocationToBaseCaption` gets the scene tags without the quality/style prefix. In `override` mode it removes only the groups the provider sends (place, indoors/outdoors, lighting, time/weather), and keeps segments of more than 4 words or with a person or action word.
 
+### Together and in person
+- `areLocationsCoLocated(a, b)`: both from a provider, the same `locationId` (not `travel:`), and the same `areaName` when both have one. `syncSceneCardFromLocation`, the Messenger together line and `syncLocationChat` use it. `locationChatPlace` also returns the player's resolved place.
+- `SceneCard.locPlace`: the place text the last location copy wrote. When the contact has no live provider place, `syncSceneCardFromLocation` clears `together`, `locKey`, `locPlace`, and `place` when it still equals `locPlace`. A card that was in person also loses the player from `present`.
+- `buildChatGenerationContext` syncs the card before the location lines. With local context it does not sync, and `_inPerson` needs `auto === false && together === true`. An automatic card whose place differs from `locPlace` (the AI moved the scene) skips the provider place and together lines, like a card set by hand.
+- The "is not aware of … location" sentence is also removed when the together line is in the prompt and in the location chat.
+- A DM reply as the persona gets `[ Current location of <persona>: … ]` when apart.
+- `_providerPushesPerCharacter` remembers each provider that ever sent a single-character place (`_perCharLocationProviders`), and accepts `perCharacter: true` from `naiphone:provider:register`. `resolveEffectiveLocation` uses it for the `"*"` fallback, so `"*"` sent first after a start does not reach characters.
+
 ### Scene card
 - `syncSceneCardFromLocation` runs when the chat draws the card and before each roleplay reply. For an automatic card it copies the provider place and together / apart onto the card when `locKey` (`locationId|area|together`) changes. `SceneCard` gets the optional `locKey`. Messenger adds the provider location line unless the card was set by hand (`auto === false`).
 - The sync also keeps `present` in step: the player leaves the list when apart and joins it when together. It skips a contact without its own location snapshot (`hasOwnLocationSnapshot`). Otherwise the `"*"` fallback, which holds the player's place, made a new contact look "together" with the player. The Messenger together line uses the same check.

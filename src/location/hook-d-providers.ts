@@ -95,7 +95,9 @@ async function registerLocationProvider(fromScriptId: string, payload: any): Pro
             capability,
             priority,
             apiVersion,
-            registeredAt: Date.now()
+            registeredAt: Date.now(),
+            // 9.1.6: optional. True when the provider sends places for single characters.
+            ...(payload && payload.perCharacter === true ? { perCharacter: true } : {})
         };
         locationProviders.set(providerId, record);
         await _sendDirectHookMessage(scriptId, {
@@ -150,6 +152,7 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
             _locationSnapshotCache.delete(snap.characterId);
         } else {
             _locationSnapshotCache.set(snap.characterId, snap);
+            if (snap.characterId !== "*") _perCharLocationProviders.add(snap.providerId);
         }
         await _persistLocationSnapshotCache();
         // 9.1.5: a character who moved somewhere else is no longer in the clothes
@@ -190,12 +193,32 @@ function _locationProviderPriority(providerId: string): number {
     return p && isFinite(p.priority) ? p.priority : 60;
 }
 
-// 9.1.6: true when the provider has a snapshot for a single character (not "*").
+// 9.1.6: providers that ever sent a place for a single character (not "*"). The mark stays, so
+// a provider that sends "*" first after a start (before its single characters) still counts.
+const _perCharLocationProviders = new Set<string>();
+
+// 9.1.6: true when the provider sends places for single characters (Mapr), so its "*" is the
+// player's place. A provider can also say so with perCharacter: true when it registers.
 function _providerPushesPerCharacter(providerId: string): boolean {
+    if (_perCharLocationProviders.has(providerId)) return true;
+    const reg = locationProviders.get(providerId);
+    if (reg && reg.perCharacter === true) return true;
     for (const s of _locationSnapshotCache.values()) {
-        if (s.characterId !== "*" && s.providerId === providerId) return true;
+        if (s.characterId !== "*" && s.providerId === providerId) { _perCharLocationProviders.add(providerId); return true; }
     }
     return false;
+}
+
+// 9.1.6: true when two provider places are the same place: the same locationId and, when both
+// name a sub-zone (areaName), the same sub-zone. Before, the dining room and the staff changing
+// room of one cafe counted as face to face.
+function areLocationsCoLocated(a: ResolvedEffectiveLocation | null | undefined, b: ResolvedEffectiveLocation | null | undefined): boolean {
+    if (!a || !b || a.source !== "provider" || b.source !== "provider") return false;
+    if (!a.locationId || !b.locationId || a.locationId !== b.locationId) return false;
+    if (a.locationId.indexOf("travel:") === 0) return false;
+    const aa = String(a.areaName || "").trim().toLowerCase();
+    const bb = String(b.areaName || "").trim().toLowerCase();
+    return !aa || !bb || aa === bb;
 }
 
 // 9.1.6: a snapshot counts only while its provider is registered. The snapshots come back
@@ -463,11 +486,7 @@ async function resolveEffectiveLocation(
             // 9.1.6: a provider that also pushes places one character at a time (Mapr) means "*" as the
             // player's own place. A character it left out is somewhere it does not know, not with the player,
             // so the "*" fallback put the player's room tags on that character's photos and replies.
-            let _perChar = false;
-            if (_star) for (const s of _locationSnapshotCache.values()) {
-                if (s.characterId !== "*" && s.providerId === _star.providerId) { _perChar = true; break; }
-            }
-            snap = _perChar ? null : _star;
+            snap = _star && _providerPushesPerCharacter(_star.providerId) ? null : _star;
         }
         if (!snap && allowLiveQuery && locationProviders.size > 0) {
             snap = await _queryLiveLocationProvider(cid, appId, baseLocation);

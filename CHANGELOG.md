@@ -34,6 +34,12 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Camera shots of an earlier moment and snapshots of older messages no longer use the place where people are now. A Camera Retake keeps the place of the first shot.
 - Fixed: Mapr's place no longer removes your style tags, the sentence about what people do, or time and weather tags that Mapr has no replacement for.
 - Fixed: the Mapr switch for one external app under Settings › Apps › Location providers now works for that app's photos.
+- Fixed: with Mapr, a character in another sub-zone of the same place (such as the staff changing room of a cafe) no longer counts as with you, in chats, on the scene card or in Location Chat.
+- Fixed: when Mapr stops giving a place (Mapr off for Messenger, places cleared, the app removed), the scene card drops the place and the "in person" state that Mapr set. Before, the chat stayed in person.
+- Fixed: a chat with its own local context no longer turns to "in person" from Mapr. Only a scene card you set to in person by hand counts there.
+- Fixed: when a roleplay reply moves the scene somewhere else, the prompt no longer also gives Mapr's old place.
+- Fixed: replies no longer say a character does not know where you are while Mapr puts you together (chats with roleplay off, and replies as you in Location Chat).
+- Fixed: a reply written as you in a one-on-one chat now knows where you are when you are apart.
 - Fixed: A Scrollr post could show the app's own instructions instead of a post. Such replies are now thrown away and tried again.
 - Fixed: In a short phone window the home screen clock covered your picture and the last row of app names was cut off. The home screen now scrolls.
 - Fixed: Mapr's Radar tab had a large empty space at the top, and its invite answers stayed on screen after everyone arrived (Mapr 1.0.30).

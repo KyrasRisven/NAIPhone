@@ -131,6 +131,8 @@ type ExtLocationProviderRecord = {
     priority: number;
     apiVersion: string;
     registeredAt: number;
+    // 9.1.6: the provider sends places for single characters, so its "*" is the player's place.
+    perCharacter?: boolean;
 };
 
 type ExtLocationSnapshot = {

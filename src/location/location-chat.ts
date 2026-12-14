@@ -4,11 +4,11 @@
 // the same place and removes one who left, with a system line for each. It runs when the chat
 // opens, before each reply in it, and shortly after the app sends new places.
 const LOCATION_CHAT_ID = "location-chat";
-async function locationChatPlace(): Promise<{ id: string; name: string }> {
+async function locationChatPlace(): Promise<{ id: string; name: string; loc: ResolvedEffectiveLocation | null }> {
     const st = await getChatState();
     const me = await resolveEffectiveLocation(st.currentPersonaId, { appId: "messenger", allowLiveQuery: false });
-    if (me.source !== "provider" || !me.locationId || me.locationId.indexOf("travel:") === 0) return { id: "", name: "" };
-    return { id: me.locationId, name: String(me.locationName || "").trim() };
+    if (me.source !== "provider" || !me.locationId || me.locationId.indexOf("travel:") === 0) return { id: "", name: "", loc: null };
+    return { id: me.locationId, name: String(me.locationName || "").trim(), loc: me };
 }
 let _locChatSyncing = false;
 async function syncLocationChat(): Promise<boolean> {
@@ -25,7 +25,8 @@ async function syncLocationChat(): Promise<boolean> {
                 if (c.isGroup || id === me || id === PROTAGONIST_ID || id === SYSTEM_ID || c.isOffline === true) continue;
                 if (!(await hasOwnLocationSnapshot(id))) continue;
                 const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
-                if (loc.source === "provider" && loc.locationId === place.id) here.push(id);
+                // 9.1.6: the same sub-zone too, not only the same place.
+                if (areLocationsCoLocated(place.loc, loc)) here.push(id);
             }
         }
         const st = await getChatState();

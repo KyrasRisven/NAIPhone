@@ -8,7 +8,8 @@
 // ============================================================================
 // together (8.67.0): true = in person, false = apart and texting, null = not set.
 // locKey (9.1.6): the location-app place last copied onto the card ("locationId|area|together").
-type SceneCard = { place: string; present: string; wearing: string; also: string; auto: boolean; at: number; together: boolean | null; locKey?: string };
+// locPlace (9.1.6): the place text that copy wrote, so later code can tell it from a place the AI wrote.
+type SceneCard = { place: string; present: string; wearing: string; also: string; auto: boolean; at: number; together: boolean | null; locKey?: string; locPlace?: string };
 const SCENE_FIELDS: ("place" | "present" | "wearing" | "also")[] = ["place", "present", "wearing", "also"];
 function emptySceneCard(): SceneCard { return { place: "", present: "", wearing: "", also: "", auto: true, at: 0, together: null }; }
 function sceneCardHasContent(c: SceneCard | null | undefined): boolean {
@@ -24,6 +25,7 @@ async function getSceneCard(threadId: string): Promise<SceneCard> {
         c.at = Number(r.at) || 0;
         c.together = r.together === true ? true : r.together === false ? false : null;
         if (typeof r.locKey === "string" && r.locKey) c.locKey = r.locKey.slice(0, 300);
+        if (typeof r.locPlace === "string") c.locPlace = r.locPlace.slice(0, 300);
     }
     return c;
 }
@@ -36,13 +38,32 @@ async function syncSceneCardFromLocation(threadId: string, contactId: string, pe
     const card = await getSceneCard(threadId);
     if (!card.auto) return card;
     try {
-        if (!(await hasOwnLocationSnapshot(contactId))) return card;
-        const loc = await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false });
-        if (loc.source !== "provider" || !loc.locationId) return card;
+        const loc = (await hasOwnLocationSnapshot(contactId))
+            ? await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false })
+            : null;
+        if (!loc || loc.source !== "provider" || !loc.locationId) {
+            // 9.1.6: the location app no longer gives a place (Hook D off for Messenger, places
+            // cleared, app gone). Before, the card kept the last copy, and "in person" stayed on.
+            // Drop what the copy wrote. A place the AI wrote after the copy stays.
+            if (card.locKey) {
+                if (card.locPlace !== undefined && card.place === card.locPlace) card.place = "";
+                // The copy put the player in "present" when together; take them out with it.
+                if (card.together === true) {
+                    const meName = String(await resolveContextName(personaId) || "").trim().toLowerCase();
+                    if (meName) card.present = String(card.present || "").split(",").map(x => x.trim()).filter(x => x && x.toLowerCase() !== meName).join(", ");
+                }
+                card.together = null;
+                delete card.locKey;
+                delete card.locPlace;
+                await saveSceneCard(threadId, card);
+            }
+            return card;
+        }
         const me = await resolveEffectiveLocation(personaId, { appId: "messenger", allowLiveQuery: false });
         const meKnown = me.source === "provider" && !!me.locationId;
         const traveling = loc.locationId.indexOf("travel:") === 0;
-        const together: boolean | null = !meKnown ? null : (!traveling && me.locationId === loc.locationId);
+        // 9.1.6: the same sub-zone too (areLocationsCoLocated), not only the same locationId.
+        const together: boolean | null = !meKnown ? null : areLocationsCoLocated(me, loc);
         const key = [loc.locationId, loc.areaName || "", together === null ? "" : together ? "1" : "0"].join("|");
         if (key === card.locKey) return card;
         const place = traveling ? String(loc.locationName || "").trim()
@@ -62,6 +83,7 @@ async function syncSceneCardFromLocation(threadId: string, contactId: string, pe
             }
         }
         card.locKey = key;
+        card.locPlace = card.place;
         await saveSceneCard(threadId, card);
     } catch {}
     return card;
