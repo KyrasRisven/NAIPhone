@@ -87,6 +87,7 @@ generation/reply-clean-up.ts
 messenger/persona-prompt-builders.ts
 messenger/context-blocks-for-groups-scrollr-bloomr.ts
 messenger/reply-parsing-xialong-cleanup.ts
+messenger/xialong-leash.ts
 messenger/reply-hygiene.ts
 messenger/texting-style.ts
 messenger/texting-rules.ts

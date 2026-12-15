@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.8
+- New: A tighter leash on Xialong in chats. Each reply is checked for leaked thinking, image tags written as text, notes about the scene, and names or other people's lines in the message. A broken reply is thrown away and tried once more, with a note saying what went wrong; anything still broken after that is cleaned out. The last thing Xialong reads before replying is now a short reminder of who the character is, to keep it in character and on the story.
 - New: Story Arc pace. Each arc has a pace: slow burn (each beat takes at least 30 replies), steady (12) or quick (4). Until a beat's replies are up, the AI only builds toward it with small moments and is told not to let it happen; after that it may happen when the moment feels natural. The arc editor shows how far along the current beat is, and Let it happen now skips the wait. New arcs start on slow burn; arcs made before this keep steady. Plix can change the pace too.
 - Fixed: A chat's own arc (Director › Story arc › Arc for this chat only) was saved but never used. It now steers that chat.
 - Fixed: Chats could get none of the story text, so characters did not know what was happening in the story. With a small context size (8k, the default with Opus off) the room left for the story was often under 2048 tokens, and it was rounded down to nothing. Chats now get whatever story text fits.
