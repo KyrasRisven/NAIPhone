@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.5`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.6`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.6`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -44,7 +44,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 
 Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
 
-## Cross-App Hooks (`extHooksVersion: "1.6"`)
+## Cross-App Hooks (`extHooksVersion: "1.7"`)
 
 NAIPhone exposes four additive cross-app hooks so external apps can share clothing state, world time, gallery images, and character locations with core apps and with each other. All hooks are optional; when no provider is registered, core apps behave identically to stock NAIPhone.
 
@@ -148,11 +148,13 @@ A stream app (Streamr) tells Core about its one active stream. When the streamer
 
 The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_state`). `app:unregister` clears it.
 
+**A stream that the player hosts** (since 9.1.8, hooks 1.7): the app sends `isPlayerHost: true` with `streamerId` set to the persona. Such a stream is wherever the persona is: it counts as present whenever the persona has a place from the location provider (not a travel place), and only while that persona plays. Its context block lists who is on and off camera, the mic state (`micMuted`), a paused camera (`camPaused`) and the VTuber secret (`kayfabe`). It never offers the `⟪STREAM_END⟫` marker. The Location Chat pill reads "🔴 YOU ARE LIVE". `getStreamPresence` for the persona's own id answers before the stream starts too, so the app can offer the room as guests.
+
 | Message | Direction | Payload |
 | --- | --- | --- |
-| `naiphone:stream:pushState` | App → Core | `{ appId, scriptId, streamId, streamerId, streamerName, vtuberName, vtuberMode ("" \| "full" \| "hybrid"), kayfabe, guestIds, guestNames, category, categoryLabel, isOneOnOne, title, viewers, spiciness, cameraRig, phoneCarryMode, backgroundTags, currentOutfit, goal?, poll?, playerInFrame ("off_camera" \| "on_camera"), unseenBackgroundStart, endedByStreamer, playerEndsStream, syncLocationChat, recentChat (up to 6), latestAction, latestSpeech }` on each start, beat, edit and end |
+| `naiphone:stream:pushState` | App → Core | `{ appId, scriptId, streamId, streamerId, streamerName, vtuberName, vtuberMode ("" \| "full" \| "hybrid"), kayfabe, guestIds, guestNames, category, categoryLabel, isOneOnOne, title, viewers, spiciness, cameraRig, phoneCarryMode, backgroundTags, currentOutfit, goal?, poll?, playerInFrame ("off_camera" \| "on_camera"), unseenBackgroundStart, endedByStreamer, playerEndsStream, syncLocationChat, recentChat (up to 6), latestAction, latestSpeech, isPlayerHost?, micMuted?, camPaused?, onCameraNames?, offCameraNames?, remoteGuestNames? }` on each start, beat, edit and end (the last six since 1.7, for a hosted stream) |
 | `naiphone:stream:clear` | App → Core | `{ appId }` when no stream is live |
-| `naiphone:stream:presence` | Core → App | `{ appId, streamId, streamerId, present, personaId, personaName, placeName, areaName }` when the player arrives or leaves |
+| `naiphone:stream:presence` | Core → App | `{ appId, streamId, streamerId, present, personaId, personaName, placeName, areaName, locationId?, placeTags?, roomMembers?: [{ id, name }] }` when the player arrives or leaves. For a hosted stream (since 1.7), also when the player moves, when people come or go (`locationId`, `placeTags` and `roomMembers` are set), and when the persona changes (`personaId` differs from `streamerId`: the app should end the stream) |
 | `naiphone:stream:inRoomEvent` | Core → App | `{ appId, streamId, events: [{ eventId, threadId, senderId, senderName, isPlayer, isStreamer, kind ("speech" \| "blurb"), text, displayTime, timestamp, presentIds }] }` after a Location Chat line, only while the streamer is at the player's place |
 | `naiphone:stream:inRoomRevert` | Core → App | `{ appId, streamId, msgIds }` after a delete, rewind or retry in the Location Chat |
 | `naiphone:stream:inRoomEdit` | Core → App | `{ appId, streamId, msgId, text }` after an edit in the Location Chat |
@@ -183,9 +185,9 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages |
-| `syncStreamToLocationChat` | `streamId`, `beatId`, `streamerId`, `streamerName`, `vtuberName`, `kayfabe`, `systemNotice?`, `action?`, `speech?`, `guestSpeakers?: [{ id, text }]`, `chatHighlight?`, `closingNotice?` | `{ synced, reason?, added? }`. Writes one stream beat into the Location Chat (`action` as a narration card, `speech` as the streamer's line). The same `beatId` replaces its old lines. No reply, no outfit sync, no clock move. `reason: "not_colocated"` when the streamer is not at the player's place (since 1.5) |
+| `syncStreamToLocationChat` | `streamId`, `beatId`, `streamerId`, `streamerName`, `vtuberName`, `kayfabe`, `systemNotice?`, `action?`, `speech?`, `guestSpeakers?: [{ id, text }]`, `blurbs?: [{ source, text }]` (since 1.6: more narration cards, such as a guest's action), `chatHighlight?`, `closingNotice?` | `{ synced, reason?, added? }`. Writes one stream beat into the Location Chat (`action` as a narration card, `speech` as the streamer's line). The same `beatId` replaces its old lines. No reply, no outfit sync, no clock move. `reason: "not_colocated"` when the streamer is not at the player's place (since 1.5) |
 | `removeSyncedThreadMessages` | `contactId` (default `location-chat`), `beatId` or `streamId` | `{ removed }`. Removes the lines that `syncStreamToLocationChat` wrote (since 1.5) |
-| `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5) |
+| `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5). For the persona's own stream also `locationId`, `placeTags` and `roomMembers` (since 1.6) |
 | `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
 | `ensureContact` | `lorebookId`, `addToContacts` | |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |

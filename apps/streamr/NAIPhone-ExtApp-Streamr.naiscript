@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1799654400000
-version: 1.13.0
+version: 1.14.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -533,7 +533,8 @@ let enableDebug = false;
 let _isStreamrOpen = false;
 // 1.8.7: Counts onOpen events, so hexHitNow can tell whether the player opened the app while the hit ran.
 let _streamrOpenCount = 0;
-let _streamrViewMode: "lobby" | "watch" | "edit" = "lobby";
+// 1.14.0: "golive" = the setup screen of the player's own stream.
+let _streamrViewMode: "lobby" | "watch" | "edit" | "golive" = "lobby";
 let _streamrBusy = false;
 // 1.9.1: A hexHitNow command that arrives while the app is busy waits here. It runs when the busy work ends.
 // Before 1.9.1, the app dropped such a hit with only a "wait" message.
@@ -2373,6 +2374,10 @@ type BeatUndoSnapshot = {
   cohostId?: string;
   cohostName?: string;
   cohostGender?: string;
+  // 1.14.0: A hosted stream's tips, peak and guest lines before the beat.
+  sessionTipsEarned?: number;
+  peakViewers?: number;
+  hostGuestLines?: HostGuestLine[];
 };
 
 
@@ -2412,6 +2417,35 @@ type ChannelMemoryRecord = {
 };
 
 type StreamClosetItem = { slot: string; itemId: string; name: string };
+
+// 1.14.0: The player's own channel, one for each persona. The 30-viewer roster of this channel lives in
+// streamProfiles under the persona ID, the same as a contact's roster (see ensureStreamerChannelProfile).
+type PlayerStreamProfile = {
+  personaId: string;
+  channelHandle: string;
+  displayName: string;
+  bio: string;
+  defaultCategory: StreamCategoryKey;
+  defaultCameraRig: StreamCameraRig;
+  defaultBackgroundTags: string;
+  vtuberMode: "" | "full" | "hybrid";
+  vtuberName: string;
+  vtuberVisualTags: string;
+  kayfabe: boolean;
+  // Contacts who know who plays the avatar. With kayfabe on, the others know only the avatar name.
+  knownIdentityContactIds: string[];
+  followers: number;
+  subscribers: number;
+  streamCount: number;
+  lifetimeCreditsEarned: number;
+  // Contacts who follow the channel. One of them can show up in the chat.
+  followerContactIds: string[];
+  lastRecap: string;
+  updatedAt: number;
+};
+// 1.14.0: A person in the player's room (the host's Location Chat), and a guest's line on a hosted beat.
+type HostRoomMember = { id: string; name: string };
+type HostGuestLine = { name: string; kind: "action" | "speech"; text: string; remote: boolean };
 
 type ActiveStreamSession = {
   streamerId: string;
@@ -2487,6 +2521,33 @@ type ActiveStreamSession = {
   // (when beatCount equals forBeat) tells the AI to show their reaction. An undo lowers beatCount, so the
   // reaction from an undone beat never fires.
   noiseReaction?: StreamNoiseReaction | null;
+  // 1.14.0: A stream that the player hosts. streamerId is the persona then, and executePlayerHostBeat runs it.
+  isPlayerHost?: boolean;
+  micMuted?: boolean;
+  // 1.14.0: the mic state when the host said the last line. The subtitle shows that state, not the state now.
+  speechMuted?: boolean;
+  camPaused?: boolean;
+  // The people in the player's room now, and the ones of them in view of the camera.
+  roomMembers?: HostRoomMember[];
+  onCameraGuestIds?: string[];
+  // Contacts on a call with the stream (not in the room).
+  remoteGuestIds?: string[];
+  remoteGuestNames?: string[];
+  // The place of the stream: the desk of a webcam stream, or where the phone is now.
+  streamLocationId?: string;
+  // Where the player is now, and its image tags (for "Switch to Phone").
+  hereLocationId?: string;
+  herePlaceTags?: string;
+  // True while the player is away from the desk of a webcam stream.
+  awayFromDesk?: boolean;
+  // True after the player picked "Leave Desk Cam (BRB)": the banner hides, but the player is still away.
+  awayBannerSeen?: boolean;
+  sessionTipsEarned?: number;
+  peakViewers?: number;
+  hostGuestLines?: HostGuestLine[];
+  // The one viewer of a private hosted stream.
+  privateViewerId?: string;
+  privateViewerName?: string;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3201,6 +3262,8 @@ type StreamrStorageData = {
   pendingPurgeIds: string[];
   channelHistory: Record<string, ChannelMemoryRecord>;
   streamProfiles: Record<string, StreamerChannelProfile>;
+  // 1.14.0: The player's channels by persona ID.
+  playerProfiles: Record<string, PlayerStreamProfile>;
   settings: StreamrSettings;
   missedRecap?: MissedStreamRecap | null;
 };
@@ -3366,6 +3429,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       roomPlace: String(s.roomPlace || "").slice(0, 120),
       inRoomFeed: normalizeRoomFeed(s.inRoomFeed),
       lastSyncedBeatId: String(s.lastSyncedBeatId || "").slice(0, 80),
+      ...normalizeHostStreamFields(s),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -3550,7 +3614,14 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       viewed: mr.viewed === true
     };
   }
-  return { activeStream, pendingPurgeIds, channelHistory, streamProfiles, settings, missedRecap };
+  const playerProfiles: Record<string, PlayerStreamProfile> = {};
+  if (raw && raw.playerProfiles && typeof raw.playerProfiles === "object") {
+    for (const [pid, pp] of Object.entries(raw.playerProfiles as Record<string, any>)) {
+      const n = normalizePlayerProfile(pid, pp);
+      if (n) playerProfiles[pid] = n;
+    }
+  }
+  return { activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, settings, missedRecap };
 }
 
 async function saveStreamrState(state: StreamrStorageData): Promise<void> {
@@ -3816,6 +3887,8 @@ async function replaceStreamFrameImage(opts: {
   currentOutfit?: string;
   wardrobeHistory?: string[];
   enforceOutfit?: boolean;
+  // 1.14.0: A full VTuber host: the frame shows only the avatar, never the persona's real look.
+  avatarOnly?: boolean;
 }): Promise<Record<string, any>> {
   // 1.8.6: Never purge the frame that the rewind snapshot points to. The reroll, the aspect change and the
   // image prompt editor all pass the current frame as old, and after a beat without a new image, that frame is
@@ -3840,7 +3913,7 @@ async function replaceStreamFrameImage(opts: {
     _domPurgeQueue = _domPurgeQueue.slice(-24);
   }
 
-  const refIds = await imageRefIdsFor(opts.streamerId, opts.guestIds || []);
+  const refIds = opts.avatarOnly ? [] : await imageRefIdsFor(opts.streamerId, opts.guestIds || []);
 
   // 1.12.0: With an overlay model, the frame leaves the streamer out: no character block, no subject tags for them,
   // and no sender, so the host adds nothing of the streamer's look. This also covers a reroll, a new image shape,
@@ -3849,13 +3922,14 @@ async function replaceStreamFrameImage(opts: {
   let senderId = opts.streamerId;
   // 1.12.2: The stream image of an overlay stream also gets no location and no reference images.
   const overlayFrame = !!(await getStreamModelOverlay(opts.streamerId));
+  if (opts.avatarOnly) senderId = "";
   if (overlayFrame) {
     const vtName = vtuberNameFromTags(await getStreamrTags(opts.streamerId));
     framePrompt = stripClothingFromPrompt(removeStreamerFromImagePrompt(opts.prompt, [opts.streamerName, vtName]));
     senderId = "";
   }
   // 1.12.7: A VTuber frame never gets the human's real outfit.
-  const hideRealOutfit = overlayFrame || await vtuberHidesRealOutfit(opts.streamerId);
+  const hideRealOutfit = overlayFrame || opts.avatarOnly === true || await vtuberHidesRealOutfit(opts.streamerId);
 
   // 1.8.7: If the call fails, take the old frames back out of the browser purge queue, so the caller can keep
   // showing the old frame. Then pass the error on.
@@ -3872,7 +3946,7 @@ async function replaceStreamFrameImage(opts: {
       sourceApp: "various",
       // 1.12.3: No fallback name on an overlay frame. The host adds a character block for that name when the prompt
       // has none, and then adds the streamer's look from the lorebook.
-      ...(overlayFrame ? {} : { fallbackCharName: opts.streamerName }),
+      ...(overlayFrame || opts.avatarOnly ? {} : { fallbackCharName: opts.streamerName }),
       preciseReferenceContactIds: overlayFrame ? [] : refIds,
       // 1.12.10: Every stream image gets its place only from Streamr (the stream's background tags). The host's place
       // for the streamer can differ from the stream's place, and the image then showed both places at once.
@@ -3962,6 +4036,18 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
     return;
   }
   const cat = getStreamCategoryDef(s);
+  // 1.14.0: The player's own stream.
+  if (s.isPlayerHost) {
+    const hl: string[] = [
+      `${s.streamerName} (the player's character) is hosting a live stream as ${s.handle}${s.vtuberName ? ` with the VTuber avatar ${s.vtuberName}` : ""}: "${s.title}" [${cat.fullLabel}, ${isOneOnOneCategory(s.category) ? `a private stream for ${s.privateViewerName || "one viewer"}` : `${s.viewers.toLocaleString()} viewers`}].`,
+      `Mic: ${s.micMuted ? "muted" : "live"}. Camera: ${s.camPaused ? "paused (BRB screen)" : "on"}.`
+    ];
+    if (s.goal) hl.push(`Stream Tip Goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
+    const hc = s.chatLog.filter((c) => c.kind !== "system" && c.kind !== "room").slice(-6);
+    if (hc.length) hl.push("Recent livestream chat:", ...hc.map((c) => `- ${c.kind === "superchat" ? `[SUPERCHAT ${c.amount || 0} Cr] ` : ""}${c.authorName}: ${c.text}`));
+    await extClient.setStoryContext({ header: `[ 📺 ${s.streamerName} is live on Streamr ]`, body: hl.join("\n"), enabled: true, priority: 52 });
+    return;
+  }
   const ctxGuests = getStreamGuests(s).map((g) => g.name);
   const cohostTag = ctxGuests.length ? ` with co-stream guest${ctxGuests.length > 1 ? "s" : ""} ${joinGuestNames(ctxGuests)}` : "";
   const audienceDesc = isOneOnOneCategory(s.category)
@@ -4049,8 +4135,10 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
     await extClient.sendHook({ type: "naiphone:stream:clear", appId: "streamr" });
     return;
   }
-  const vtMode = await streamVtuberMode(s.streamerId);
-  const rn = await streamRoomName(s);
+  // 1.14.0: The player's own stream takes its VTuber settings from the player's channel.
+  const hp = s.isPlayerHost ? state.playerProfiles[s.streamerId] : null;
+  const vtMode = hp ? (s.vtuberName ? hp.vtuberMode : "") : await streamVtuberMode(s.streamerId);
+  const rn = hp ? { name: s.streamerName, kayfabe: hp.kayfabe } : await streamRoomName(s);
   const guests = getStreamGuests(s);
   await extClient.sendHook({
     type: "naiphone:stream:pushState",
@@ -4084,7 +4172,8 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
     recentChat: s.chatLog.filter((c) => c.kind !== "system" && c.kind !== "room").slice(-6)
       .map((c) => ({ authorName: c.authorName, kind: c.kind, amount: c.amount || 0, text: c.text })),
     latestAction: s.streamerAction,
-    latestSpeech: s.streamerSpeech
+    latestSpeech: s.streamerSpeech,
+    ...(s.isPlayerHost ? hostPushFields(s) : {})
   });
 }
 
@@ -4249,6 +4338,7 @@ async function rerenderWatchIfOpen(): Promise<void> {
 }
 
 async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, data: any): Promise<void> {
+  if (s.isPlayerHost) return onHostStreamPresence(st, s, data);
   const was = s.playerInRoom === true;
   const present = data?.present === true && st.settings.syncLocationChat !== false;
   const frameBefore = s.playerInFrame;
@@ -4304,7 +4394,8 @@ async function onInRoomEvents(st: StreamrStorageData, s: ActiveStreamSession, ev
         s.streamerSpeech = text;
       }
     }
-    if (e.isPlayer) {
+    // 1.14.0: On the player's own stream, the player is the streamer (the lines above).
+    if (e.isPlayer && !s.isPlayerHost) {
       playerActed = true;
       if (!s.playerInRoom) applyStreamPresence(s, true, s.roomPlace || "");
       // The player's own action can move them into view of the camera or out of it.
@@ -4335,7 +4426,7 @@ async function onInRoomEvents(st: StreamrStorageData, s: ActiveStreamSession, ev
   await saveStreamrState(st);
   await pushStreamStateToHost(st);
   await rerenderWatchIfOpen();
-  if (st.settings.autoReactInLocationChat && !isOneOnOneCategory(s.category) && !s.endedByStreamer) scheduleRoomReaction();
+  if (st.settings.autoReactInLocationChat && !isOneOnOneCategory(s.category) && !s.endedByStreamer && !s.isPlayerHost) scheduleRoomReaction();
 }
 
 async function onInRoomRevert(st: StreamrStorageData, s: ActiveStreamSession, ids: string[]): Promise<void> {
@@ -5122,7 +5213,9 @@ function parseStreamBeatOutput(
   channelRoster: StreamViewerProfileEntry[],
   guestNames: string[] = [],
   guestGenders: string[] = [],
-  isOneOnOne = false
+  isOneOnOne = false,
+  // 1.14.0: A hosted beat asks for up to 14 chat lines.
+  maxChat = 8
 ): ParsedStreamBeat | null {
   const cleaned = stripReasoningBlocks(rawText);
   if (!cleaned) return null;
@@ -5291,7 +5384,7 @@ function parseStreamBeatOutput(
           text: msg.slice(0, 220)
         });
       }
-      if (chatLines.length >= 8) break;
+      if (chatLines.length >= maxChat) break;
     }
   }
 
@@ -5466,7 +5559,12 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     cohostGender: s.cohostGender || "",
     chatLog: s.chatLog.map((c) => ({ ...c })),
     goal: s.goal ? { ...s.goal } : null,
-    poll: s.poll ? { ...s.poll, options: s.poll.options.map((o) => ({ ...o })) } : null
+    poll: s.poll ? { ...s.poll, options: s.poll.options.map((o) => ({ ...o })) } : null,
+    ...(s.isPlayerHost ? {
+      sessionTipsEarned: s.sessionTipsEarned || 0,
+      peakViewers: s.peakViewers || 0,
+      hostGuestLines: (s.hostGuestLines || []).map((g) => ({ ...g }))
+    } : {})
   };
 }
 
@@ -5495,6 +5593,11 @@ async function executeStreamBeat(opts: {
   const state = await loadStreamrState();
   const stream = state.activeStream;
   if (!stream) return false;
+  // 1.14.0: The player's own stream has its own beat (Hex hits, the Director and polls come here too).
+  if (stream.isPlayerHost) {
+    if (opts.silentBackground) return false;
+    return executePlayerHostBeat({ mode: opts.mode === "reframe" ? "reframe" : "run", forceNewImage: opts.forceNewImage });
+  }
   // 1.9.4: The streamer signed off, so no more beats. Rewind can make the stream live again.
   if (stream.endedByStreamer) {
     if (!opts.silentBackground) api.v1.ui.toast(`${stream.vtuberName || stream.streamerName} already ended the stream.`, { type: "info" });
@@ -9207,6 +9310,12 @@ async function startNewLivestream(target: HostContactEntry): Promise<void> {
 // 1.11.3: The start steps before the first beat. The caller holds the busy flag. Returns true when the stream is
 // ready for its first beat.
 async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> {
+  // 1.14.0: The player's own stream ends only through its End button, which pays out the tips.
+  const hostNow = (await loadStreamrState()).activeStream;
+  if (hostNow && hostNow.isPlayerHost) {
+    api.v1.ui.toast("You are live on your own channel. End your stream first.", { type: "info" });
+    return false;
+  }
   // 1.9.7: With debug on, read the lorebook tags now, so the script log shows what the parser found.
   if (enableDebug) await loadAllStreamrTags(true);
   const rosterInfo = await fetchHostRoster();
@@ -9447,6 +9556,10 @@ async function endCurrentLivestream(): Promise<void> {
   if (_streamrBusy) return;
   const state = await loadStreamrState();
   const s = state.activeStream;
+  if (s && s.isPlayerHost) {
+    await endPlayerHostedStream("player");
+    return;
+  }
   const oldIds: string[] = [];
 
   if (s) {
@@ -10382,14 +10495,21 @@ async function openEndStreamSheet(nextTarget?: HostContactEntry): Promise<void> 
     if (nextTarget) await startNewLivestream(nextTarget);
     return;
   }
-  const mins = Math.max(1, Math.round((Date.now() - (s.startedAt || Date.now())) / 60000));
+  if (s.isPlayerHost && nextTarget) {
+    api.v1.ui.toast("You are live on your own channel. End your stream first.", { type: "info" });
+    return;
+  }
+  // 1.14.0: a hosted stream counts phone-clock minutes, the same as its recap after the end.
+  const mins = s.isPlayerHost && s.liveMinutes ? Math.max(1, s.liveMinutes) : Math.max(1, Math.round((Date.now() - (s.startedAt || Date.now())) / 60000));
   const durLabel = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
   const cat = getStreamCategoryDef(s);
   const lines: string[] = [
     `${cat.emoji} ${s.title}`,
     `⏱ ${durLabel} · ${s.beatCount} beat(s)`,
     `👀 ${s.viewers.toLocaleString()} viewers now`,
-    `💸 ${s.totalTips.toLocaleString()} Cr in tips (${(s.playerTips || 0).toLocaleString()} Cr from you)`
+    s.isPlayerHost
+      ? `💎 ${(s.sessionTipsEarned || 0).toLocaleString()} Cr earned · ⬆ peak ${(s.peakViewers || s.viewers).toLocaleString()} viewers`
+      : `💸 ${s.totalTips.toLocaleString()} Cr in tips (${(s.playerTips || 0).toLocaleString()} Cr from you)`
   ];
   if (s.goal) {
     const done = s.goal.currentCredits >= s.goal.targetCredits;
@@ -10544,6 +10664,12 @@ async function rewindLastBeat(): Promise<void> {
     cur.chatLog = snap.chatLog;
     cur.goal = snap.goal;
     cur.poll = snap.poll;
+    // 1.14.0: A hosted stream also gets its tips, peak and guest lines back.
+    if (cur.isPlayerHost) {
+      cur.sessionTipsEarned = snap.sessionTipsEarned || 0;
+      cur.peakViewers = snap.peakViewers || cur.viewers;
+      cur.hostGuestLines = (snap.hostGuestLines || []).map((g) => ({ ...g }));
+    }
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -11597,12 +11723,19 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     fetchHostRoster()
   ]);
 
+  // 1.14.0: The player switched persona, so the player's own stream ends.
+  if (stream.isPlayerHost && rosterInfo.currentPersonaId !== stream.streamerId) {
+    await endPlayerHostedStream("persona");
+    return;
+  }
   _vuiScreenTrackers.clear();
   _activeTrackerTarget = _vuiScreenTrackers;
 
   const streamerEntry = rosterInfo.candidates.find((c) => c.lorebookId === stream.streamerId);
   // 1.11.3: A full VTuber shows a picture made from the avatar name, not the real contact picture.
-  const fullVtuber = !!stream.vtuberName && tagEnum(await getStreamrTags(stream.streamerId), "vtuber") === "full";
+  const fullVtuber = !!stream.vtuberName && (stream.isPlayerHost
+    ? state.playerProfiles[stream.streamerId]?.vtuberMode === "full"
+    : tagEnum(await getStreamrTags(stream.streamerId), "vtuber") === "full");
   const avatarSrc = fullVtuber
     ? makeFallbackAvatarSvg(stream.vtuberName || stream.streamerName, 36)
     : (streamerEntry?.avatar || makeFallbackAvatarSvg(stream.streamerName, 36));
@@ -11686,7 +11819,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
                 style: { fontSize: "0.69em", color: "rgba(255,255,255,0.58)", margin: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "1", minWidth: "0" }
               }),
               // 1.13.0: The player is at the streamer's place. A tap moves the player into view of the camera or out of it.
-              ...(stream.playerInRoom
+              ...(stream.playerInRoom && !stream.isPlayerHost
                 ? [vui.part.button({
                     text: stream.playerInFrame === "on_camera" ? "\u{1F4CD} In Room (On-Cam)" : "\u{1F4CD} In Room (Off-Cam)",
                     disabled: _streamrBusy,
@@ -11704,7 +11837,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       }),
       // Single dedicated Hex target button in header (no duplicate status-bar button)
       // 1.8.9: The header buttons show a word next to the icon.
-      vui.part.button({
+      // 1.14.0: Not on the player's own stream.
+      ...(stream.isPlayerHost ? [] : [vui.part.button({
         text: "🔮 Hex",
         style: {
           height: "26px", padding: "0 6px", margin: "0", fontSize: "0.66em", flexShrink: "0", color: "#fff",
@@ -11713,7 +11847,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           border: hexSnap.active ? "1px solid #c084fc" : "1px solid rgba(255,255,255,0.12)"
         },
         callback: async () => { await openStreamerHexEditor(stream.streamerId); }
-      }),
+      })]),
       vui.part.button({
         text: "🎬 Director",
         style: {
@@ -11724,7 +11858,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       }),
       // 1.9.1: End opens a recap sheet, so a misclick next to Director never ends the stream.
       vui.part.button({
-        text: "⏹ End",
+        text: stream.isPlayerHost ? "🛑 End" : "⏹ End",
         disabled: _streamrBusy,
         style: {
           height: "26px",
@@ -11818,7 +11952,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   const chatBoxHeight: StreamChatBoxHeight = state.settings.chatBoxHeight || "high";
   // 1.12.0: The overlay model for the current emotion (or the base avatar).
   const modelOverlay = await getStreamModelOverlay(stream.streamerId, stream.modelEmotion || "");
-  const videoStage = buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay);
+  // 1.14.0: The player's paused camera shows the BRB screen.
+  const videoStage = stream.isPlayerHost && stream.camPaused ? buildBrbStage() : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay);
 
   const oneOnOneView = isOneOnOneCategory(stream.category);
   // 1.11.3: The time scopes use the Lobby's cached clock when it has one, so the watch screen makes no clock call.
@@ -11835,7 +11970,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       gap: "2px",
       flexShrink: "0"
     },
-    content: [
+    content: stream.isPlayerHost ? buildHostSubtitleNodes(stream) : [
       ...(stream.streamerAction ? [
         vui.part.text({
           text: `*${stream.streamerAction}*`,
@@ -11954,7 +12089,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     chatRows.push(
       vui.part.text({
         // 1.12.9: Stream texts use the avatar name on a VTuber stream.
-        text: oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
+        text: stream.isPlayerHost ? (oneOnOneView ? "⏳ Your viewer is responding..." : "⏳ Live chat is reacting...") : oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
         style: { fontSize: "0.74em", color: "#a78bfa", fontStyle: "italic", padding: "3px 4px", margin: "0 0 2px" }
       })
     );
@@ -12025,7 +12160,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ]
   });
 
-  const bottomDock = stream.endedByStreamer ? endedDock : vui.part.column({
+  const bottomDock = stream.isPlayerHost ? buildHostDock(stream, pollsAllowed) : stream.endedByStreamer ? endedDock : vui.part.column({
     style: {
       width: "100%",
       padding: "5px 7px 6px",
@@ -12144,7 +12279,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       flexGrow: "1", minHeight: "0", overflow: "hidden",
       display: "flex", flexDirection: "column", width: "100%"
     },
-    imageReferenceContactIds: await imageRefIdsFor(stream.streamerId, getStreamGuests(stream).map((g) => g.id)),
+    imageReferenceContactIds: stream.isPlayerHost
+      ? (fullVtuber ? [] : await imageRefIdsFor(stream.streamerId, stream.onCameraGuestIds || []))
+      : await imageRefIdsFor(stream.streamerId, getStreamGuests(stream).map((g) => g.id)),
     initialDrafts,
     resetDrafts: shouldReset,
     statusBar: {
@@ -12630,6 +12767,16 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
                 text: `💎 ${credits.toLocaleString()} Cr`,
                 style: { fontSize: "0.78em", color: "#fbbf24", fontWeight: "bold", margin: "0" }
               }),
+              // 1.14.0: The player's own stream.
+              vui.part.button({
+                text: "🔴 Go Live",
+                disabled: _streamrBusy,
+                style: {
+                  height: "24px", padding: "0 7px", margin: "0", fontSize: "0.7em", fontWeight: "bold", color: "#fff", borderRadius: "6px",
+                  background: "#dc2626", border: "1px solid #f87171"
+                },
+                callback: async () => { await openGoLiveSetup(); }
+              }),
               // 1.11.3: Streamr's settings also open from the Lobby, not only from the phone's app settings.
               vui.part.button({
                 text: "⚙️ Settings",
@@ -13021,11 +13168,1509 @@ async function renderStreamr(): Promise<void> {
     return;
   }
   const state = await loadStreamrState();
+  if (_streamrViewMode === "golive") {
+    await renderGoLiveView(state);
+    return;
+  }
   if (state.activeStream && _streamrViewMode === "watch") {
     await renderStreamrWatchView(state, state.activeStream);
   } else {
     await renderStreamrLobbyView(state);
   }
+}
+
+// ============================================================================
+// PART 9B: Player-Hosted Streams (1.14.0)
+// ============================================================================
+// The player goes live on their own channel. The stream is an ActiveStreamSession with isPlayerHost true and
+// streamerId = the persona. The hard rule: the AI never writes the player's words or actions. The player types
+// them in the Host Dock (Say, Do, Say+Do), and the AI writes only the guests, the viewers, the tips and the chat.
+// The stream follows the player's place from NAIPhone's Location Chat (presence), and its beats show there.
+
+const HOST_CATEGORY_KEYS: StreamCategoryKey[] = ["chatting", "gaming", "irl", "asmr", "cosplay", "fitness", "lewd", "private"];
+
+function newPlayerProfile(personaId: string, name: string): PlayerStreamProfile {
+  const base = String(name || "Player").replace(/[^A-Za-z0-9_]/g, "") || "Player";
+  return {
+    personaId,
+    channelHandle: `@${base}Live`,
+    displayName: name || "Player",
+    bio: "",
+    defaultCategory: "chatting",
+    defaultCameraRig: "webcam",
+    defaultBackgroundTags: "",
+    vtuberMode: "",
+    vtuberName: "",
+    vtuberVisualTags: "",
+    kayfabe: false,
+    knownIdentityContactIds: [],
+    followers: 0,
+    subscribers: 0,
+    streamCount: 0,
+    lifetimeCreditsEarned: 0,
+    followerContactIds: [],
+    lastRecap: "",
+    updatedAt: Date.now()
+  };
+}
+
+function normalizePlayerProfile(pid: string, p: any): PlayerStreamProfile | null {
+  if (!pid || !p || typeof p !== "object") return null;
+  const d = newPlayerProfile(pid, String(p.displayName || ""));
+  const num = (v: any): number => Math.max(0, Math.trunc(Number(v) || 0));
+  const ids = (v: any): string[] => (Array.isArray(v) ? v : []).map((x: any) => String(x || "")).filter(Boolean).slice(0, 40);
+  const vt = String(p.vtuberMode || "");
+  return {
+    ...d,
+    channelHandle: String(p.channelHandle || d.channelHandle).slice(0, 40),
+    bio: String(p.bio || "").slice(0, 300),
+    defaultCategory: HOST_CATEGORY_KEYS.includes(p.defaultCategory) ? p.defaultCategory : "chatting",
+    defaultCameraRig: p.defaultCameraRig === "phone" ? "phone" : "webcam",
+    defaultBackgroundTags: String(p.defaultBackgroundTags || "").slice(0, 300),
+    vtuberMode: vt === "full" || vt === "hybrid" ? vt : "",
+    vtuberName: String(p.vtuberName || "").slice(0, 60),
+    vtuberVisualTags: String(p.vtuberVisualTags || "").slice(0, 300),
+    kayfabe: p.kayfabe === true,
+    knownIdentityContactIds: ids(p.knownIdentityContactIds),
+    followers: num(p.followers),
+    subscribers: num(p.subscribers),
+    streamCount: num(p.streamCount),
+    lifetimeCreditsEarned: num(p.lifetimeCreditsEarned),
+    followerContactIds: ids(p.followerContactIds),
+    lastRecap: String(p.lastRecap || "").slice(0, 400),
+    updatedAt: Number(p.updatedAt) || Date.now()
+  };
+}
+
+function normalizeHostStreamFields(s: any): Partial<ActiveStreamSession> {
+  if (!s || s.isPlayerHost !== true) return {};
+  const ids = (v: any, n: number): string[] => (Array.isArray(v) ? v : []).map((x: any) => String(x || "").slice(0, 120)).filter(Boolean).slice(0, n);
+  return {
+    isPlayerHost: true,
+    micMuted: s.micMuted === true,
+    speechMuted: s.speechMuted === true,
+    camPaused: s.camPaused === true,
+    roomMembers: (Array.isArray(s.roomMembers) ? s.roomMembers : []).filter((m: any) => m && m.id).slice(0, 8)
+      .map((m: any) => ({ id: String(m.id).slice(0, 120), name: String(m.name || m.id).slice(0, 80) })),
+    onCameraGuestIds: ids(s.onCameraGuestIds, 6),
+    remoteGuestIds: ids(s.remoteGuestIds, 3),
+    remoteGuestNames: (Array.isArray(s.remoteGuestNames) ? s.remoteGuestNames : []).map((x: any) => String(x || "").slice(0, 80)).slice(0, 3),
+    streamLocationId: String(s.streamLocationId || "").slice(0, 160),
+    hereLocationId: String(s.hereLocationId || "").slice(0, 160),
+    herePlaceTags: String(s.herePlaceTags || "").slice(0, 300),
+    awayFromDesk: s.awayFromDesk === true,
+    awayBannerSeen: s.awayBannerSeen === true,
+    sessionTipsEarned: Math.max(0, Math.trunc(Number(s.sessionTipsEarned) || 0)),
+    peakViewers: Math.max(0, Math.trunc(Number(s.peakViewers) || 0)),
+    hostGuestLines: (Array.isArray(s.hostGuestLines) ? s.hostGuestLines : []).filter((g: any) => g && g.text).slice(0, 8)
+      .map((g: any) => ({ name: String(g.name || "").slice(0, 80), kind: g.kind === "action" ? "action" : "speech", text: String(g.text).slice(0, 400), remote: g.remote === true } as HostGuestLine)),
+    privateViewerId: String(s.privateViewerId || "").slice(0, 120),
+    privateViewerName: String(s.privateViewerName || "").slice(0, 80)
+  };
+}
+
+function hostSystemLine(s: ActiveStreamSession, text: string): void {
+  s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text });
+  s.chatLog = s.chatLog.slice(-36);
+}
+
+// The fields of a hosted stream that the host's stream bus reads (see pushStreamStateToHost).
+function hostPushFields(s: ActiveStreamSession): Record<string, any> {
+  const room = s.roomMembers || [];
+  const onCam = new Set(s.onCameraGuestIds || []);
+  return {
+    isPlayerHost: true,
+    micMuted: s.micMuted === true,
+    camPaused: s.camPaused === true,
+    onCameraNames: room.filter((m) => onCam.has(m.id)).map((m) => m.name),
+    offCameraNames: room.filter((m) => !onCam.has(m.id)).map((m) => m.name),
+    remoteGuestNames: s.remoteGuestNames || []
+  };
+}
+
+// ── Presence: the player's place, the people in the room, and a move ──
+// Changes the stream in place. Returns the notices for the Location Chat.
+// The player's spot: the place and its sub-zone. A move from the studio to the kitchen of the same flat is a
+// move too, because the Location Chat room follows the sub-zone.
+// The background of the player's spot: the sub-zone (or place) name, then the location app's scenery tags.
+// The tags alone can be weather only ("clear light outside windows") when the place has no scenery tags.
+function hostSpotTags(p: any): string {
+  const spotName = String(p?.areaName || p?.placeName || "").trim().toLowerCase();
+  return [spotName, String(p?.placeTags || "").trim()].filter(Boolean).join(", ").slice(0, 300);
+}
+function hostSpotKey(p: any): string {
+  const id = String(p?.locationId || "").trim();
+  if (!id) return "";
+  const area = String(p?.areaName || "").trim().toLowerCase();
+  return area ? `${id}#${area}` : id;
+}
+
+function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
+  const notices: string[] = [];
+  const present = data?.present === true;
+  s.playerInRoom = present;
+  const placeLabel = [data?.placeName, data?.areaName].filter(Boolean).join(" · ");
+  s.roomPlace = present ? String(placeLabel).slice(0, 120) : "";
+  // No place (no location app, or on the way somewhere): the stream stays as it is.
+  if (!present) return notices;
+  const members: HostRoomMember[] = (Array.isArray(data?.roomMembers) ? data.roomMembers : []).filter((m: any) => m && m.id)
+    .slice(0, 8).map((m: any) => ({ id: String(m.id), name: String(m.name || m.id).slice(0, 80) }));
+  const before = s.roomMembers || [];
+  const loc = hostSpotKey(data);
+  const tags = hostSpotTags(data);
+  // The player moved: the people at the old spot did not leave, so no "left the room" lines.
+  const moved = !!loc && !!s.hereLocationId && loc !== s.hereLocationId;
+  if (!moved) {
+    for (const m of members) {
+      if (!before.some((b) => b.id === m.id)) hostSystemLine(s, `\u{1F465} ${m.name} came into the room (off camera).`);
+    }
+    for (const b of before) {
+      if (!members.some((m) => m.id === b.id)) hostSystemLine(s, `\u{1F6AA} ${b.name} left the room.`);
+    }
+  }
+  s.roomMembers = members;
+  s.hereLocationId = loc;
+  s.herePlaceTags = tags;
+  if (!loc) {
+    s.onCameraGuestIds = (s.onCameraGuestIds || []).filter((id) => members.some((m) => m.id === id));
+    return notices;
+  }
+  if (!s.streamLocationId) s.streamLocationId = loc;
+  if (loc !== s.streamLocationId) {
+    if (s.cameraRig === "phone") {
+      // The phone moves with the player: a new place and a new background.
+      s.streamLocationId = loc;
+      if (tags) s.backgroundTags = tags;
+      hostSystemLine(s, `\u{1F4FA} Moved to ${placeLabel || "a new place"}`);
+      notices.push(`Moved to ${placeLabel || "a new place"}`);
+      if (members.length) hostSystemLine(s, `\u{1F465} Here: ${members.map((m) => m.name).join(", ")} (off camera).`);
+    } else if (!s.awayFromDesk) {
+      // The webcam stays at the desk. The camera pauses until the player picks what to do (see the banner).
+      s.awayFromDesk = true;
+      s.awayBannerSeen = false;
+      s.camPaused = true;
+      hostSystemLine(s, `⏸ ${s.streamerName} left the desk. Viewers see the BRB screen.`);
+    }
+  } else if (s.awayFromDesk) {
+    // The move paused the camera, so the return turns it back on.
+    s.awayFromDesk = false;
+    s.awayBannerSeen = false;
+    s.camPaused = false;
+    hostSystemLine(s, `\u{1F5A5}️ ${s.streamerName} is back at the desk. The camera is back on.`);
+  }
+  // Away from the desk, the desk camera keeps the people it had. Otherwise only people here can be on camera.
+  if (!s.awayFromDesk) s.onCameraGuestIds = (s.onCameraGuestIds || []).filter((id) => members.some((m) => m.id === id));
+  return notices;
+}
+
+async function sendHostRoomNotices(s: ActiveStreamSession, notices: string[]): Promise<void> {
+  for (const n of notices) {
+    try {
+      await extClient.rpc("syncStreamToLocationChat", {
+        streamId: s.startedAt,
+        beatId: `${s.startedAt}:move:${Date.now()}`,
+        streamerId: s.streamerId,
+        streamerName: s.streamerName,
+        systemNotice: n
+      }, 8000);
+    } catch {}
+  }
+}
+
+// A presence message for a hosted stream. Another persona ends the stream.
+async function onHostStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, data: any): Promise<void> {
+  const pid = String(data?.personaId || "");
+  if (pid && pid !== s.streamerId) {
+    await endPlayerHostedStream("persona");
+    return;
+  }
+  if (st.settings.syncLocationChat === false) return;
+  const notices = applyHostPresence(s, data);
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await sendHostRoomNotices(s, notices);
+  await rerenderWatchIfOpen();
+}
+
+// Asks the host for the player's place now, and saves it. Returns false when the persona changed (the stream
+// then ended).
+async function refreshHostPresenceSaved(): Promise<boolean> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.isPlayerHost) return false;
+  let r: any = null;
+  try { r = await extClient.rpc<any>("getStreamPresence", { streamerId: s.streamerId }, 6000); } catch {}
+  if (!r) return true;
+  if (r.personaId && String(r.personaId) !== s.streamerId) {
+    await endPlayerHostedStream("persona");
+    return false;
+  }
+  if (st.settings.syncLocationChat === false) return true;
+  const notices = applyHostPresence(s, r);
+  await saveStreamrState(st);
+  await sendHostRoomNotices(s, notices);
+  return true;
+}
+
+// ── Go Live setup view ──
+let _glLoadedFor = "";
+let _glTitle = "";
+let _glCategory: StreamCategoryKey = "chatting";
+let _glRig: "webcam" | "phone_carry" | "phone_set" = "webcam";
+let _glVtMode: "" | "full" | "hybrid" = "";
+let _glVtName = "";
+let _glVtTags = "";
+let _glKayfabe = false;
+let _glKnownIds: string[] = [];
+let _glHandle = "";
+let _glBio = "";
+let _glOnCam: Record<string, boolean> = {};
+let _glRemoteIds: string[] = [];
+let _glPrivateId = "";
+let _glGoalLabel = "";
+let _glGoalAmt = "";
+let _glPollQ = "";
+let _glPollOpts = "";
+let _glPresence: any = null;
+
+async function openGoLiveSetup(): Promise<void> {
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  if (st.activeStream && st.activeStream.isPlayerHost) {
+    _streamrViewMode = "watch";
+    await renderStreamr();
+    return;
+  }
+  _glLoadedFor = "";
+  _streamrViewMode = "golive";
+  markDraftsForReset();
+  await renderStreamr();
+}
+
+async function suggestHostTitle(personaName: string): Promise<void> {
+  if (_streamrBusy) return;
+  _streamrBusy = true;
+  try {
+    const cat = getCategoryDef(_glCategory);
+    const res = await extClient.rpc<{ text: string }>("budgetGenerate", {
+      messages: [
+        { role: "system", content: "You write one catchy livestream title. Reply with the title only, at most 60 characters, no quotes." },
+        { role: "user", content: `Streamer: ${_glVtMode && _glVtName ? _glVtName : personaName}. Category: ${cat.fullLabel} (${cat.sceneHint}).${_glTitle ? ` Idea: ${_glTitle}` : ""}` }
+      ],
+      params: { max_tokens: 40 },
+      waitForIdle: true,
+      logSource: "Streamr"
+    }, 60000);
+    const t = stripReasoningBlocks(String(res?.text || "")).split(/\r?\n/).map((x) => x.trim()).filter(Boolean)[0] || "";
+    if (t) _glTitle = stripMdDecor(t).replace(/^["']|["']$/g, "").slice(0, 80);
+    markDraftsForReset();
+  } catch (e) {
+    api.v1.ui.toast(`No title idea: ${formatExtClientError(e).slice(0, 80)}`, { type: "warning" });
+  } finally {
+    _streamrBusy = false;
+  }
+  await renderStreamr();
+}
+
+function glChip(text: string, on: boolean, onClick: () => Promise<void>, disabled = false): ExtUiNode {
+  return vui.part.button({
+    text,
+    disabled: disabled || _streamrBusy,
+    style: {
+      height: "24px", padding: "0 7px", margin: "0", fontSize: "0.7em", borderRadius: "12px", color: "#fff", flexShrink: "0",
+      background: on ? "rgba(225,29,72,0.45)" : "rgba(255,255,255,0.06)",
+      border: on ? "1px solid #f43f5e" : "1px solid rgba(255,255,255,0.14)"
+    },
+    callback: async () => { await onClick(); }
+  });
+}
+
+function glLabel(text: string): ExtUiNode {
+  return vui.part.text({ text, style: { fontSize: "0.64em", fontWeight: "bold", letterSpacing: "0.07em", opacity: "0.6", margin: "8px 0 3px" } });
+}
+
+function glInput(fieldKey: string, value: string, placeholder: string, onChange: (v: string) => void, extra?: Record<string, any>): ExtUiNode {
+  return vui.part.textInput({
+    fieldKey,
+    initialValue: value,
+    placeholder,
+    style: { width: "100%", height: "26px", margin: "0 0 4px", padding: "3px 8px", fontSize: "0.76em", ...(extra || {}) },
+    onChange: (v) => { onChange(v); }
+  });
+}
+
+async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
+  const roster = await fetchHostRoster();
+  const pid = roster.currentPersonaId;
+  const pname = roster.currentPersonaName || "Player";
+  const prof = state.playerProfiles[pid] || newPlayerProfile(pid, pname);
+  if (_glLoadedFor !== pid) {
+    _glLoadedFor = pid;
+    _glTitle = "";
+    _glCategory = prof.defaultCategory;
+    _glRig = prof.defaultCameraRig === "phone" ? "phone_set" : "webcam";
+    _glVtMode = prof.vtuberMode;
+    _glVtName = prof.vtuberName;
+    _glVtTags = prof.vtuberVisualTags;
+    _glKayfabe = prof.kayfabe;
+    _glKnownIds = [...prof.knownIdentityContactIds];
+    _glHandle = prof.channelHandle;
+    _glBio = prof.bio;
+    _glOnCam = {};
+    _glRemoteIds = [];
+    _glPrivateId = "";
+    _glGoalLabel = "";
+    _glGoalAmt = "";
+    _glPollQ = "";
+    _glPollOpts = "";
+    try { _glPresence = await extClient.rpc<any>("getStreamPresence", { streamerId: pid }, 6000); } catch { _glPresence = null; }
+  }
+  const outfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && _lobbySpiciness >= 4);
+  const credits = await getClickrCredits();
+  _vuiScreenTrackers.clear();
+  _activeTrackerTarget = _vuiScreenTrackers;
+
+  const room: HostRoomMember[] = _glPresence?.present && Array.isArray(_glPresence.roomMembers) ? _glPresence.roomMembers : [];
+  const placeLabel = _glPresence?.present ? [_glPresence.placeName, _glPresence.areaName].filter(Boolean).join(" · ") : "";
+  const contacts = roster.candidates.filter((c) => c.inContacts);
+  const notInRoom = contacts.filter((c) => !room.some((m) => m.id === c.lorebookId));
+  const rerender = async (): Promise<void> => { await renderStreamr(); };
+
+  const nodes: ExtUiNode[] = [];
+  nodes.push(vui.part.row({
+    style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" },
+    content: [
+      vui.part.text({ text: "\u{1F534} GO LIVE", style: { fontSize: "1.1em", fontWeight: "bold", color: "#fff", margin: "0" } }),
+      vui.part.text({ text: `\u{1F48E} ${credits.toLocaleString()} Cr`, style: { fontSize: "0.76em", color: "#fbbf24", fontWeight: "bold", margin: "0" } })
+    ]
+  }));
+  nodes.push(vui.part.text({
+    text: `${prof.channelHandle} · \u{1F465} ${prof.followers.toLocaleString()} followers · ⭐ ${prof.subscribers.toLocaleString()} subs · \u{1F4FA} ${prof.streamCount} streams · \u{1F48E} ${prof.lifetimeCreditsEarned.toLocaleString()} Cr earned`,
+    style: { fontSize: "0.68em", opacity: "0.75", margin: "0 0 4px" }
+  }));
+
+  nodes.push(glLabel("CHANNEL"));
+  nodes.push(glInput("gl_handle", _glHandle, "@YourChannel", (v) => { _glHandle = v; }));
+  nodes.push(glInput("gl_bio", _glBio, "Channel bio (optional)", (v) => { _glBio = v; }));
+
+  nodes.push(glLabel("TITLE"));
+  nodes.push(vui.part.row({
+    style: { gap: "5px", alignItems: "center" },
+    content: [
+      vui.part.textInput({
+        fieldKey: "gl_title", initialValue: _glTitle, placeholder: "Stream title...",
+        style: { flexGrow: "1", height: "26px", margin: "0", padding: "3px 8px", fontSize: "0.76em" },
+        onChange: (v) => { _glTitle = v; }
+      }),
+      glChip("✨ Spark", false, async () => { await suggestHostTitle(pname); })
+    ]
+  }));
+
+  nodes.push(glLabel("CATEGORY"));
+  nodes.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap" },
+    content: HOST_CATEGORY_KEYS
+      .filter((k) => k !== "lewd" || roster.adultContentEnabled)
+      .map((k) => {
+        const d = getCategoryDef(k);
+        return glChip(k === "private" ? "\u{1F512} Private" : `${d.emoji} ${d.shortLabel}`, _glCategory === k, async () => {
+          _glCategory = k;
+          if (k === "lewd" && _lobbySpiciness < 4) _lobbySpiciness = 4;
+          await rerender();
+        });
+      })
+  }));
+  if (_glCategory === "private") {
+    nodes.push(vui.part.text({ text: "Who watches this private stream?", style: { fontSize: "0.7em", opacity: "0.7", margin: "4px 0 2px" } }));
+    nodes.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap" },
+      content: contacts.slice(0, 12).map((c) => glChip(c.displayName, _glPrivateId === c.lorebookId, async () => { _glPrivateId = c.lorebookId; await rerender(); }))
+    }));
+  }
+  if (roster.adultContentEnabled) {
+    nodes.push(glLabel("SPICINESS"));
+    nodes.push(vui.part.row({
+      style: { gap: "4px" },
+      content: [1, 2, 3, 4, 5].map((n) => glChip(`\u{1F336}️ ${n}`, _lobbySpiciness === n, async () => { _lobbySpiciness = n; await rerender(); }))
+    }));
+  }
+
+  nodes.push(glLabel("CAMERA"));
+  nodes.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap" },
+    content: [
+      glChip("\u{1F5A5}️ Webcam", _glRig === "webcam", async () => { _glRig = "webcam"; await rerender(); }),
+      glChip("\u{1F4F1} Phone in hand", _glRig === "phone_carry", async () => { _glRig = "phone_carry"; await rerender(); }),
+      glChip("\u{1F4F1} Phone set down", _glRig === "phone_set", async () => { _glRig = "phone_set"; await rerender(); })
+    ]
+  }));
+  nodes.push(vui.part.text({
+    text: placeLabel
+      ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
+      : "\u{1F4CD} No place from the location app, so the stream uses a home background.",
+    style: { fontSize: "0.66em", opacity: "0.65", margin: "3px 0 0" }
+  }));
+
+  nodes.push(glLabel("OUTFIT"));
+  nodes.push(vui.part.text({
+    text: outfit ? `\u{1F457} ${(outfit.v5Tags || outfit.proseSummary).slice(0, 200)}` : "\u{1F457} No outfit from the wardrobe app. The AI picks clothes that fit the stream.",
+    style: { fontSize: "0.7em", opacity: "0.8", margin: "0" }
+  }));
+
+  nodes.push(glLabel("VTUBER"));
+  nodes.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap" },
+    content: [
+      glChip("Off", _glVtMode === "", async () => { _glVtMode = ""; await rerender(); }),
+      glChip("\u{1F3AD} Hybrid", _glVtMode === "hybrid", async () => { _glVtMode = "hybrid"; await rerender(); }),
+      glChip("\u{1F3AD} Full avatar", _glVtMode === "full", async () => { _glVtMode = "full"; await rerender(); })
+    ]
+  }));
+  if (_glVtMode) {
+    nodes.push(glInput("gl_vt_name", _glVtName, "Avatar name", (v) => { _glVtName = v; }, { marginTop: "4px" }));
+    nodes.push(glInput("gl_vt_tags", _glVtTags, "Avatar look tags (pink hair, cat ears, ...)", (v) => { _glVtTags = v; }));
+    nodes.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", alignItems: "center" },
+      content: [
+        glChip(_glKayfabe ? "\u{1F92B} Kayfabe: on" : "Kayfabe: off", _glKayfabe, async () => { _glKayfabe = !_glKayfabe; await rerender(); }),
+        ...(_glKayfabe ? [vui.part.text({ text: "Knows it is you:", style: { fontSize: "0.66em", opacity: "0.7", margin: "0 2px" } })] : []),
+        ...(_glKayfabe ? contacts.slice(0, 10).map((c) => glChip(c.displayName, _glKnownIds.includes(c.lorebookId), async () => {
+          _glKnownIds = _glKnownIds.includes(c.lorebookId) ? _glKnownIds.filter((x) => x !== c.lorebookId) : [..._glKnownIds, c.lorebookId];
+          await rerender();
+        })) : [])
+      ]
+    }));
+  }
+
+  nodes.push(glLabel("ROOM GUESTS"));
+  nodes.push(room.length
+    ? vui.part.row({
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: room.map((m) => glChip(`${m.name}: ${_glOnCam[m.id] ? "On-Cam" : "Off-Cam"}`, _glOnCam[m.id] === true, async () => {
+          _glOnCam[m.id] = !_glOnCam[m.id];
+          await rerender();
+        }))
+      })
+    : vui.part.text({ text: "Nobody else is in your room.", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } }));
+  nodes.push(vui.part.text({ text: "Remote collab guests (on a call, up to 2):", style: { fontSize: "0.68em", opacity: "0.7", margin: "5px 0 2px" } }));
+  nodes.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap" },
+    content: notInRoom.slice(0, 12).map((c) => glChip(c.displayName, _glRemoteIds.includes(c.lorebookId), async () => {
+      if (_glRemoteIds.includes(c.lorebookId)) _glRemoteIds = _glRemoteIds.filter((x) => x !== c.lorebookId);
+      else if (_glRemoteIds.length < 2) _glRemoteIds = [..._glRemoteIds, c.lorebookId];
+      await rerender();
+    }))
+  }));
+
+  if (_glCategory !== "private") {
+    nodes.push(glLabel("TIP GOAL (OPTIONAL)"));
+    nodes.push(vui.part.row({
+      style: { gap: "5px" },
+      content: [
+        vui.part.textInput({ fieldKey: "gl_goal_label", initialValue: _glGoalLabel, placeholder: "Goal (new mic, ...)", style: { flexGrow: "1", height: "26px", margin: "0", padding: "3px 8px", fontSize: "0.76em" }, onChange: (v) => { _glGoalLabel = v; } }),
+        vui.part.textInput({ fieldKey: "gl_goal_amt", initialValue: _glGoalAmt, placeholder: "Cr", style: { width: "70px", height: "26px", margin: "0", padding: "3px 8px", fontSize: "0.76em" }, onChange: (v) => { _glGoalAmt = v; } })
+      ]
+    }));
+    nodes.push(glLabel("OPENING POLL (OPTIONAL)"));
+    nodes.push(glInput("gl_poll_q", _glPollQ, "Question", (v) => { _glPollQ = v; }));
+    nodes.push(glInput("gl_poll_opts", _glPollOpts, "Options: a / b / c", (v) => { _glPollOpts = v; }));
+  }
+
+  nodes.push(vui.part.row({
+    style: { gap: "6px", marginTop: "10px" },
+    content: [
+      vui.part.button({
+        text: "‹ Back",
+        disabled: _streamrBusy,
+        style: { flex: "1", height: "32px", margin: "0", fontSize: "0.8em", borderRadius: "8px", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff" },
+        callback: async () => { _streamrViewMode = "lobby"; markDraftsForReset(); await renderStreamr(); }
+      }),
+      vui.part.button({
+        text: _streamrBusy ? "⏳ Starting..." : "\u{1F534} Go Live",
+        disabled: _streamrBusy,
+        style: { flex: "2", height: "32px", margin: "0", fontSize: "0.86em", fontWeight: "bold", borderRadius: "8px", background: "#dc2626", border: "1px solid #f87171", color: "#fff" },
+        callback: async () => { await startPlayerHostedStream(); }
+      })
+    ]
+  }));
+
+  const initialDrafts: Record<string, any> = {};
+  for (const [fk, tr] of _vuiScreenTrackers.entries()) initialDrafts[fk] = tr.lastValue;
+  const shouldReset = _pendingResetDrafts;
+  _pendingResetDrafts = false;
+  await extClient.render({
+    windowTitle: "\u{1F534} Go Live",
+    containerStyle: { background: "linear-gradient(180deg, #1f0b14 0%, #0b0b12 100%)" },
+    bodyStyle: { flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", display: "flex", flexDirection: "column", padding: "10px", width: "100%", boxSizing: "border-box" },
+    initialDrafts,
+    resetDrafts: shouldReset,
+    statusBar: { showClock: true, showHome: true, showLastChat: true },
+    roots: nodes
+  });
+}
+
+async function startPlayerHostedStream(): Promise<void> {
+  if (_streamrBusy) return;
+  const roster = await fetchHostRoster();
+  const pid = roster.currentPersonaId;
+  const pname = roster.currentPersonaName || "Player";
+  const cat = _glCategory;
+  if (cat === "private" && !_glPrivateId) {
+    api.v1.ui.toast("Pick the contact who watches the private stream.", { type: "info" });
+    return;
+  }
+  let spice = roster.adultContentEnabled ? _lobbySpiciness : 1;
+  if (spice > STREAMR_ALL_AGES_MAX_SPICE || cat === "lewd") {
+    const adult = (await fetchKnownAdults([pid]))[pid] === true;
+    if (!adult) {
+      if (cat === "lewd") {
+        api.v1.ui.toast(`${pname} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, { type: "warning" });
+        return;
+      }
+      spice = STREAMR_ALL_AGES_MAX_SPICE;
+    }
+  }
+  if (cat === "lewd" && spice < 4) spice = 4;
+  if (_glVtMode && !_glVtName.trim()) {
+    api.v1.ui.toast("Give your VTuber avatar a name, or turn VTuber off.", { type: "info" });
+    return;
+  }
+  _streamrBusy = true;
+  let ready = false;
+  try {
+    await renderStreamr();
+    const state = await loadStreamrState();
+    // Only one stream at a time: the stream that runs now ends first.
+    if (state.activeStream) {
+      const old = state.activeStream;
+      recordChannelHistory(state, old);
+      await redressStreamerInCloset(old);
+      await noticeStreamEndInRoom(old);
+      const oldIds = [...getStreamFrameIds(old), ...(state.pendingPurgeIds || [])];
+      if (oldIds.length) await purgeOldStreamImages(oldIds, state);
+      state.activeStream = null;
+    }
+    const prof = state.playerProfiles[pid] || newPlayerProfile(pid, pname);
+    prof.displayName = pname;
+    prof.channelHandle = (_glHandle.trim() || prof.channelHandle).replace(/\s+/g, "").slice(0, 40);
+    if (!prof.channelHandle.startsWith("@")) prof.channelHandle = `@${prof.channelHandle}`;
+    prof.bio = _glBio.trim().slice(0, 300);
+    prof.defaultCategory = cat;
+    prof.defaultCameraRig = _glRig === "webcam" ? "webcam" : "phone";
+    prof.vtuberMode = _glVtMode;
+    prof.vtuberName = _glVtName.trim().slice(0, 60);
+    prof.vtuberVisualTags = _glVtTags.trim().slice(0, 300);
+    prof.kayfabe = _glKayfabe && !!_glVtMode;
+    prof.knownIdentityContactIds = [..._glKnownIds];
+    prof.updatedAt = Date.now();
+    state.playerProfiles[pid] = prof;
+
+    const pres = _glPresence?.present ? _glPresence : null;
+    const room: HostRoomMember[] = pres && Array.isArray(pres.roomMembers) ? pres.roomMembers : [];
+    const rig: StreamCameraRig = _glRig === "webcam" ? "webcam" : "phone";
+    const carry: StreamPhoneCarryMode = _glRig === "phone_carry" ? "carrying" : "set_down";
+    const catDef = getCategoryDef(cat);
+    const shown = prof.vtuberMode ? prof.vtuberName : pname;
+    const startOutfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && spice >= 4);
+    const remote = roster.candidates.filter((c) => _glRemoteIds.includes(c.lorebookId));
+    const privateViewer = roster.candidates.find((c) => c.lorebookId === _glPrivateId) || null;
+    const goalAmt = parseInt(_glGoalAmt.replace(/[^\d]/g, ""), 10);
+    const pollOpts = _glPollOpts.split(/\s*[\/|,]\s*/).map((x) => x.trim()).filter(Boolean).slice(0, 4);
+    const startViewers = isOneOnOneCategory(cat) ? 1 : Math.max(4, Math.round(prof.followers * 0.12) + api.v1.random.int(6, 30));
+    state.activeStream = {
+      streamerId: pid,
+      streamerName: pname,
+      streamerGender: roster.currentPersonaGender,
+      handle: prof.channelHandle,
+      vtuberName: prof.vtuberMode ? prof.vtuberName : "",
+      cohostId: "",
+      cohostName: "",
+      cohostGender: "",
+      guests: [],
+      category: cat,
+      locationPlan: null,
+      plannedStop: null,
+      liveMinutes: 0,
+      title: _glTitle.trim().slice(0, 80) || `${shown} — ${catDef.fullLabel}!`,
+      spiciness: spice,
+      aspect: _lobbyAspect,
+      autoCamera: (await api.v1.config.get("default_auto_camera")) !== false,
+      cameraRig: rig,
+      phoneCarryMode: rig === "webcam" ? "set_down" : carry,
+      cameraViewTags: buildCameraViewTags(cat, rig, rig === "webcam" ? "set_down" : carry),
+      backgroundTags: hostSpotTags(pres) || prof.defaultBackgroundTags || generateInitialBackgroundTags(cat, _glTitle),
+      viewers: startViewers,
+      totalTips: 0,
+      beatCount: 0,
+      currentOutfit: "",
+      wardrobeHistory: [],
+      directorNote: "",
+      pinnedWatcherIds: [],
+      streamerAction: "",
+      streamerSpeech: "",
+      frameId: "",
+      framePrompt: "",
+      goal: _glGoalLabel.trim() && Number.isFinite(goalAmt) && goalAmt > 0 && cat !== "private"
+        ? { label: _glGoalLabel.trim().slice(0, 64), targetCredits: Math.max(50, Math.min(20000, goalAmt)), currentCredits: 0, completedNotified: false }
+        : null,
+      poll: _glPollQ.trim() && pollOpts.length >= 2 && cat !== "private"
+        ? { question: _glPollQ.trim().slice(0, 80), options: pollOpts.map((o, i) => ({ id: `opt_${i + 1}`, label: o.slice(0, 42), votes: 0 })), playerVotedOptionId: "", isOpen: true, openedAtBeat: 1 }
+        : null,
+      lastUndo: null,
+      chatLog: [{
+        id: `sys_${api.v1.uuid().slice(0, 8)}`,
+        kind: "system",
+        authorName: "Streamr",
+        text: cat === "private" && privateViewer
+          ? `\u{1F512} You started a private stream for ${privateViewer.displayName}`
+          : `\u{1F534} You went live as ${shown} in ${catDef.fullLabel}`
+      }],
+      startedAt: Date.now(),
+      isPlayerHost: true,
+      micMuted: false,
+      camPaused: false,
+      playerInRoom: !!pres,
+      playerInFrame: "on_camera",
+      roomPlace: pres ? [pres.placeName, pres.areaName].filter(Boolean).join(" · ").slice(0, 120) : "",
+      roomMembers: room.map((m) => ({ id: String(m.id), name: String(m.name || m.id) })),
+      onCameraGuestIds: room.filter((m) => _glOnCam[m.id]).map((m) => String(m.id)),
+      remoteGuestIds: remote.map((c) => c.lorebookId),
+      remoteGuestNames: remote.map((c) => c.displayName),
+      streamLocationId: hostSpotKey(pres),
+      hereLocationId: hostSpotKey(pres),
+      herePlaceTags: hostSpotTags(pres),
+      awayFromDesk: false,
+      sessionTipsEarned: 0,
+      peakViewers: startViewers,
+      hostGuestLines: [],
+      privateViewerId: privateViewer ? privateViewer.lorebookId : "",
+      privateViewerName: privateViewer ? privateViewer.displayName : "",
+      inRoomFeed: []
+    };
+    seedStreamOutfit(state.activeStream, startOutfit);
+    _glLoadedFor = "";
+    _chatInputDraft = "";
+    _hostInputMode = "say";
+    _streamrViewMode = "watch";
+    markDraftsForReset();
+    await saveStreamrState(state);
+    try { await pushStreamStateToHost(state); } catch {}
+    ready = true;
+  } catch (e) {
+    api.v1.error(`[Streamr] go live failed: ${formatExtClientError(e)}`);
+    api.v1.ui.toast("Could not start your stream. Try again.", { type: "warning" });
+  } finally {
+    _streamrBusy = false;
+  }
+  if (ready) await executePlayerHostBeat({ mode: "start", forceNewImage: true });
+  else await renderStreamr();
+}
+
+// ── The hosted beat ──
+type HostBeatExtras = {
+  guestLines: { name: string; kind: "action" | "speech"; text: string }[];
+  superchat: { handle: string; amount: number; text: string } | null;
+  contactLines: { name: string; text: string }[];
+  rest: string;
+};
+
+// Takes out the host-only labels. The rest goes to parseStreamBeatOutput.
+function parseHostBeatExtras(raw: string): HostBeatExtras {
+  const out: HostBeatExtras = { guestLines: [], superchat: null, contactLines: [], rest: "" };
+  const keep: string[] = [];
+  for (const line of stripReasoningBlocks(raw).split(/\r?\n/)) {
+    const m = line.match(/^[ \t]*\**(GUEST_ACTION|GUEST_SPEECH|SUPERCHAT|CONTACT_CHAT)\**[ \t]*[:：]\**[ \t]*(.*)$/i);
+    if (!m) {
+      keep.push(line);
+      continue;
+    }
+    const label = m[1].toUpperCase();
+    const parts = m[2].split("|").map((x) => stripMdDecor(x).replace(/^["'\[]|["'\]]$/g, "").trim());
+    if (/^(NONE|N\/A|NO)$/i.test(parts[0] || "")) continue;
+    if ((label === "GUEST_ACTION" || label === "GUEST_SPEECH") && parts.length >= 2 && parts[0] && parts[1]) {
+      let gt = parts.slice(1).join(" | ").replace(/^\*+|\*+$/g, "");
+      // The view puts speech in quotes. The AI sometimes adds its own, as in (whispering) "Got it."
+      if (label === "GUEST_SPEECH") gt = gt.replace(/["\u201c\u201d]/g, "");
+      out.guestLines.push({ name: parts[0], kind: label === "GUEST_ACTION" ? "action" : "speech", text: gt.trim().slice(0, 400) });
+    } else if (label === "SUPERCHAT" && parts.length >= 3 && !out.superchat) {
+      const amt = parseInt(String(parts[1]).replace(/[^\d]/g, ""), 10);
+      if (Number.isFinite(amt) && amt > 0) out.superchat = { handle: parts[0], amount: Math.max(10, Math.min(1000, amt)), text: parts.slice(2).join(" | ").slice(0, 240) };
+    } else if (label === "CONTACT_CHAT" && parts.length >= 2 && parts[0] && parts[1]) {
+      out.contactLines.push({ name: parts[0], text: parts.slice(1).join(" | ").slice(0, 220) });
+    }
+  }
+  out.rest = keep.join("\n");
+  return out;
+}
+
+function matchHostGuestName(name: string, people: { id: string; name: string }[]): { id: string; name: string } | null {
+  const lc = name.toLowerCase().replace(/^@/, "").trim();
+  const first = lc.split(/\s+/)[0] || lc;
+  return people.find((p) => p.name.toLowerCase() === lc) || people.find((p) => (p.name.toLowerCase().split(/\s+/)[0] || "") === first) || null;
+}
+
+let _hostInputMode: "say" | "do" | "saydo" = "say";
+
+// Splits the dock text by the input mode. In Say+Do, the text inside *asterisks* is the action.
+function splitHostInput(text: string, mode: "say" | "do" | "saydo"): { say: string; act: string } {
+  const t = String(text || "").trim();
+  if (mode === "say") return { say: t.replace(/^["“]+|["”]+$/g, ""), act: "" };
+  if (mode === "do") return { say: "", act: t.replace(/^\*+|\*+$/g, "") };
+  const acts: string[] = [];
+  const say = t.replace(/\*([^*]+)\*/g, (_m, a) => { acts.push(String(a).trim()); return " "; }).replace(/\s+/g, " ").trim();
+  return { say: say.replace(/^["“]+|["”]+$/g, ""), act: acts.join(" ").trim() };
+}
+
+async function sendHostInput(raw?: string): Promise<void> {
+  if (_streamrBusy) return;
+  const text = String(raw ?? _chatInputDraft ?? "").trim();
+  if (!text) {
+    api.v1.ui.toast("Type what you say or do, or tap ▶ Let Chat Run.", { type: "info" });
+    return;
+  }
+  const parts = splitHostInput(text, _hostInputMode);
+  if (!parts.say && !parts.act) return;
+  _chatInputDraft = "";
+  markDraftsForReset();
+  await executePlayerHostBeat({ mode: "host", say: parts.say, act: parts.act });
+}
+
+// 1.14.0: NovelAI refuses a request larger than the output tokens left ("Requested: 900, Available: 873").
+// The channel roster build on the first beat drains most of that allowance, so ask again for what is
+// left when it is still enough for a beat. A smaller cut stays an error.
+async function hostBudgetGenerate(messages: any[], want: number): Promise<string> {
+  try {
+    const res = await extClient.rpc<{ text: string }>("budgetGenerate", { messages, params: { max_tokens: want }, waitForIdle: true, logSource: "Streamr" }, 180000);
+    return String(res?.text || "");
+  } catch (e: any) {
+    const m = String(e?.message || e || "").match(/Available:\s*(\d+)/i);
+    const left = m ? Number(m[1]) : 0;
+    if (left < 560 || left >= want) throw e;
+    const res = await extClient.rpc<{ text: string }>("budgetGenerate", { messages, params: { max_tokens: left }, waitForIdle: true, logSource: "Streamr" }, 180000);
+    return String(res?.text || "");
+  }
+}
+
+async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "reframe"; say?: string; act?: string; forceNewImage?: boolean }): Promise<boolean> {
+  if (_streamrBusy) {
+    api.v1.ui.toast("Stream is updating — wait a moment.", { type: "info" });
+    return false;
+  }
+  const say = String(opts.say || "").replace(/\s+/g, " ").trim().slice(0, 600);
+  const act = String(opts.act || "").replace(/\s+/g, " ").trim().slice(0, 600);
+  _streamrBusy = true;
+  if (_isStreamrOpen) await renderStreamr();
+  try {
+    const rosterInfo = await fetchHostRoster();
+    const st0 = await loadStreamrState();
+    if (!st0.activeStream || !st0.activeStream.isPlayerHost) return false;
+    // A persona switch ends the stream: it belongs to the persona that started it.
+    if (rosterInfo.currentPersonaId !== st0.activeStream.streamerId) {
+      _streamrBusy = false;
+      await endPlayerHostedStream("persona");
+      return false;
+    }
+    if (!(await refreshHostPresenceSaved())) return false;
+    const state = await loadStreamrState();
+    const stream = state.activeStream;
+    if (!stream || !stream.isPlayerHost) return false;
+    const P = stream.streamerName;
+    // 1.14.0: the start beat can fail (no tokens left after the roster build). The first beat that works is
+    // then the opening, and it posts the "went live" line in the Location Chat.
+    const first = stream.beatCount === 0;
+    const mode = opts.mode === "run" && first ? "start" : opts.mode;
+    const prof = state.playerProfiles[stream.streamerId] || newPlayerProfile(stream.streamerId, P);
+    const vtMode = stream.vtuberName ? prof.vtuberMode : "";
+    const fullVt = vtMode === "full";
+    const shown = stream.vtuberName || P;
+    const oneOnOne = isOneOnOneCategory(stream.category);
+    const muted = stream.micMuted === true;
+    const paused = stream.camPaused === true;
+    const room = stream.roomMembers || [];
+    const onCamIds = new Set(stream.onCameraGuestIds || []);
+    const onCam = room.filter((m) => onCamIds.has(m.id));
+    const offCam = room.filter((m) => !onCamIds.has(m.id));
+    const remote = (stream.remoteGuestIds || []).map((id, i) => ({ id, name: (stream.remoteGuestNames || [])[i] || id }));
+    const guestPeople = [...room, ...remote];
+    const genderOf = (id: string): string => rosterInfo.candidates.find((c) => c.lorebookId === id)?.gender || "";
+
+    // Muted and paused: viewers see the BRB screen and hear nothing, so no AI call. The room still sees the player.
+    if (muted && paused && opts.mode !== "start") {
+      const cur = stream;
+      const oldUndoFrame = String(cur.lastUndo?.frameId || "").trim();
+      cur.lastUndo = cur.beatCount > 0 ? captureUndoSnapshot(cur) : null;
+      if (oldUndoFrame && oldUndoFrame !== cur.frameId) await purgeOldStreamImages([oldUndoFrame], state);
+      cur.streamerAction = act;
+      cur.streamerSpeech = say;
+      cur.speechMuted = muted;
+      cur.hostGuestLines = [];
+      cur.viewers = oneOnOne ? 1 : Math.max(1, cur.viewers - api.v1.random.int(1, Math.max(2, Math.round(cur.viewers * 0.08))));
+      cur.beatCount += 1;
+      hostSystemLine(cur, "⏸ BRB screen. Chat waits for the stream to come back.");
+      await mirrorHostBeatToLocationChat(state, cur, first ? "start" : opts.mode, say, act);
+      await saveStreamrState(state);
+      await syncStreamrStoryContext(state);
+      return true;
+    }
+
+    const channelProfile = oneOnOne ? null : await ensureStreamerChannelProfile(stream.streamerId, P);
+    const roster = channelProfile ? selectActiveBeatViewers(channelProfile) : [];
+    // One contact in the chat: a pinned watcher (Director) first, then a follower, then any free contact.
+    const busy = new Set(guestPeople.map((g) => g.id));
+    const free = rosterInfo.candidates.filter((c) => c.inContacts && !busy.has(c.lorebookId));
+    let watcher: HostContactEntry | null = null;
+    if (oneOnOne) {
+      watcher = rosterInfo.candidates.find((c) => c.lorebookId === stream.privateViewerId) || null;
+    } else {
+      const pinned = free.filter((c) => stream.pinnedWatcherIds.includes(c.lorebookId));
+      const followers = free.filter((c) => prof.followerContactIds.includes(c.lorebookId));
+      if (pinned.length) watcher = pinned[api.v1.random.int(0, pinned.length - 1)];
+      else if (api.v1.random.int(1, 100) <= state.settings.contactCameoRate) {
+        const pool = followers.length ? followers : free;
+        if (pool.length) watcher = pool[api.v1.random.int(0, pool.length - 1)];
+      }
+    }
+    const watcherKnows = !!watcher && (!vtMode || !prof.kayfabe || prof.knownIdentityContactIds.includes(watcher.lorebookId));
+
+    let bundle: any = {};
+    try {
+      bundle = await extClient.rpc<any>("getRoleplayContextBundle", {
+        participantIds: [stream.streamerId, ...guestPeople.map((g) => g.id), ...(watcher ? [watcher.lorebookId] : [])],
+        speakerId: stream.streamerId,
+        includeLore: true,
+        includeEnvironment: true,
+        includePersonaPrompt: true,
+        includeStory: true,
+        storyMaxTokens: 400,
+        includeBloomr: false,
+        includeRelationships: true
+      }, 12000);
+    } catch {}
+
+    const catDef = getStreamCategoryDef(stream);
+    const spiceInfo = ratingGuidanceForSpiciness(stream.spiciness, rosterInfo.adultContentEnabled);
+    const camTags = stream.cameraViewTags || buildCameraViewTags(stream.category, stream.cameraRig, stream.phoneCarryMode);
+    const bgTags = stream.backgroundTags || generateInitialBackgroundTags(stream.category, "");
+    const drawHost = !fullVt;
+    const imgGuests = fullVt ? [] : onCam;
+    const imageRule = paused
+      ? "[ IMAGE ]\nThe camera is paused. Under IMAGE:, write only the word NONE."
+      : (await getStreamrInstruction("streamr_image_protocol", {
+          CHAR_NAME: drawHost ? P : shown,
+          RATING_GUIDANCE: spiceInfo.ratingGuidance,
+          SUBJECT_TAG_RULE: buildSubjectTagsForStream(drawHost ? stream.streamerGender : "", imgGuests.map((g) => genderOf(g.id))),
+          COHOST_IMAGE_RULE: imgGuests.length
+            ? `Followed by one character block for each person on camera with ${P}:\n` + imgGuests.map((g) => `⟬⟨${g.name}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭`).join("\n")
+            : ""
+        })) +
+        (fullVt
+          ? `\n- ${shown} is a VTuber avatar: draw ${shown} as an anime avatar with this look: ${prof.vtuberVisualTags || "a cute anime avatar"}. Never draw ${P}'s real look, the real room or the people in it.`
+          : `\n- Draw ${P} only doing what HOST INPUT says, or sitting at the stream if HOST INPUT has no action.`) +
+        (offCam.length && !fullVt ? `\n- OFF CAMERA (never draw them): ${offCam.map((m) => m.name).join(", ")}.` : "") +
+        `\n- REQUIRED CAMERA & BACKGROUND TAGS: camera (${camTags}), background (${fullVt ? "a simple stream backdrop" : bgTags}).`;
+
+    const guestNamesAll = guestPeople.map((g) => g.name);
+    const rosterLines = roster.map((rv) => `- ${rv.handle} [${rv.badge}] ${rv.personaDescription} | Typing style: ${rv.typingStyle}`).join("\n");
+    const lines: string[] = [];
+    lines.push(`Channel: ${stream.handle} (${prof.followers.toLocaleString()} followers, ${prof.subscribers.toLocaleString()} subscribers)${prof.bio ? ` — ${prof.bio}` : ""}`);
+    lines.push(`Title: "${stream.title}" · Category: ${catDef.fullLabel} (${catDef.sceneHint}) · Viewers now: ${oneOnOne ? 1 : stream.viewers.toLocaleString()}`);
+    lines.push(`Content: ${spiceInfo.spicinessRule}`);
+    lines.push(`Camera: ${stream.cameraRig === "phone" ? (stream.phoneCarryMode === "carrying" ? "phone in hand" : "phone set down") : "webcam"}. ${paused ? "PAUSED: viewers see a BRB screen, nothing of the room." : `Background: ${bgTags}.`}`);
+    lines.push(muted
+      ? `Mic: MUTED. The stream hears nothing from the room: not ${P}, not the people in the room.`
+      : "Mic: LIVE. The stream hears everything said out loud in the room.");
+    if (vtMode) {
+      lines.push(fullVt
+        ? `VTuber: viewers see only the avatar ${shown} (${prof.vtuberVisualTags || "anime avatar"}), never the room or the people in it.`
+        : `VTuber: ${P} streams as ${shown}, with the avatar on screen next to the camera.`);
+      if (prof.kayfabe) lines.push(`Kayfabe: the stream knows the host only as ${shown}. Nobody in chat knows or says the name ${P}.`);
+    }
+    if (!fullVt && !paused) lines.push(`On camera: ${[P, ...onCam.map((m) => m.name)].join(", ")}.`);
+    if (room.length) lines.push(`In the room${fullVt || paused ? "" : `, off camera`}: ${(fullVt || paused ? room : offCam).map((m) => m.name).join(", ") || "nobody"}. They are physically present and can talk with ${P}.${muted ? " The muted mic does not carry their words." : " The live mic carries their words to the stream."}`);
+    if (remote.length) lines.push(`On a call with the stream (not in the room, everyone on the stream hears them): ${remote.map((r) => r.name).join(", ")}.`);
+    if (stream.currentOutfit && /[<>\[\]]|clothing tags|HOST INPUT/i.test(stream.currentOutfit)) stream.currentOutfit = "";
+    if (!fullVt) lines.push(stream.currentOutfit ? `${P} wears: ${stream.currentOutfit}.` : `${P}'s clothes are not set yet: pick a plain outfit that fits the stream.`);
+    if (stream.goal) lines.push(`Tip goal: "${stream.goal.label}" (${stream.goal.currentCredits}/${stream.goal.targetCredits} Cr).`);
+    if (stream.poll && stream.poll.isOpen) lines.push(`Open poll: "${stream.poll.question}" (${stream.poll.options.map((o) => o.label).join(" / ")}).`);
+    if (stream.directorNote) lines.push(`Director's note: ${stream.directorNote}`);
+
+    const recent = stream.chatLog.filter((c) => c.kind !== "room").slice(-12).map((c) =>
+      c.kind === "superchat" ? `[SUPERCHAT ${c.amount} Cr] ${c.authorName}: ${c.text}`
+        : c.kind === "system" ? `[Stream Event] ${c.text}`
+        : `${c.authorName}: ${c.text}`);
+    // A line said with the mic muted never reached the stream.
+    if (stream.streamerSpeech && stream.beatCount > 0 && stream.speechMuted !== true) recent.unshift(`(${P} said before: "${stream.streamerSpeech.slice(0, 200)}")`);
+    // The player's own Location Chat lines count too: the player wrote them.
+    const fresh = (stream.inRoomFeed || []).filter((e) => e.consumedAtBeat === null).slice(-8);
+
+    let hostInput = "";
+    if (mode === "start") hostInput = `${P} just went live and has not said or done anything yet. Chat arrives and says hello.`;
+    else if (mode === "run" || (!say && !act)) hostInput = `${P} says and does nothing new. Chat keeps talking on its own about the stream so far.`;
+    else {
+      const parts: string[] = [];
+      if (say) parts.push(muted ? `${P} says [MUTED — INAUDIBLE TO STREAM]: "${say}"` : `${P} says: "${say}"`);
+      if (act) parts.push(paused || fullVt ? `${P} does [${paused ? "CAMERA PAUSED" : "AVATAR ONLY"} — VIEWERS CANNOT SEE THIS]: *${act}*` : `${P} does: *${act}*`);
+      hostInput = parts.join("\n");
+    }
+
+    const watcherRule = watcher
+      ? (oneOnOne
+          ? `The only viewer is ${watcher.displayName}. Write 1 to 3 CONTACT_CHAT lines, all from ${watcher.displayName}, true to their lore and their relationship with ${watcherKnows ? P : shown}.`
+          : `${watcher.displayName} (a contact) watches the stream. Write exactly 1 CONTACT_CHAT line from ${watcher.displayName}, true to their lore.` +
+            (watcherKnows ? "" : ` ${watcher.displayName} does NOT know that ${shown} is ${P}: they call the streamer ${shown} and never ${P}.`))
+      : "Write no CONTACT_CHAT line.";
+    const guestRule = guestNamesAll.length
+      ? `GUEST_ACTION and GUEST_SPEECH lines only for: ${guestNamesAll.join(", ")} (0 to 2 of each). They react to ${P} in character. People in the room who are off camera can still talk.`
+      : "There are no guests: write no GUEST_ACTION or GUEST_SPEECH lines.";
+    const chatCount = oneOnOne ? "Under CHAT:, write only NONE." : `Under CHAT:, write 8 to 14 lines from these viewer handles only:\n${rosterLines}`;
+
+    const sys = [
+      "[ STREAMR — PLAYER-HOSTED LIVESTREAM ]",
+      `${P} is the player's character and the HOST of this livestream${vtMode ? ` (as the VTuber ${shown})` : ""}. You simulate everything around ${P}: the people in the room, guests on the call, the viewer count, the tips and the live chat.`,
+      `HARD RULE: never write, quote, invent or change ${P}'s words, thoughts, feelings, choices or actions. ${P}'s only words and actions this beat are in [ HOST INPUT ]. Others may react to them, but nobody speaks or acts for ${P}.`,
+      bundle?.loreContext ? String(bundle.loreContext).trim().slice(0, 6000) : "",
+      bundle?.personaPrompt ? String(bundle.personaPrompt).trim().slice(0, 1500) : "",
+      bundle?.environmentContext ? String(bundle.environmentContext).trim() : "",
+      Array.isArray(bundle?.relationshipLines) && bundle.relationshipLines.length ? bundle.relationshipLines.join("\n") : "",
+      bundle?.storyContext && stream.beatCount <= 1 ? `[ Recent Story Context ]\n${String(bundle.storyContext).trim()}` : "",
+      imageRule
+    ].filter(Boolean).join("\n\n");
+    const user = [
+      `[ STREAM ]\n${lines.join("\n")}`,
+      recent.length ? `[ LIVESTREAM SO FAR ]\n${recent.join("\n")}` : "",
+      fresh.length ? `[ IN THE ROOM SINCE THE LAST BEAT ] (already happened in person; react to it, do not repeat it)\n${fresh.map((e) => (e.kind === "blurb" ? `- *${e.text}*` : `- ${e.senderName}: "${e.text}"`)).join("\n")}` : "",
+      `[ HOST INPUT ]\n${hostInput}`,
+      [
+        "[ RULES ]",
+        `- Chat reacts only to what the stream can hear and see.${muted ? " The mic is muted: chat cannot hear any words, so it asks why the sound is gone or reacts only to what it sees." : ""}${paused ? " The camera is paused: chat sees only the BRB screen." : ""}`,
+        `- ${guestRule}`,
+        `- ${watcherRule}`,
+        "- SUPERCHAT: at most one paid message from a viewer handle when the moment earns it, else NONE.",
+        `- ${chatCount}`
+      ].join("\n"),
+      [
+        "[ OUTPUT FORMAT ] Write exactly these labels and nothing else:",
+        "GUEST_ACTION: <guest name> | <what the guest does>",
+        "GUEST_SPEECH: <guest name> | <what the guest says out loud>",
+        `OUTFIT: <comma-separated clothing tags for ${P}, the same as before unless HOST INPUT changes clothes>`,
+        "VIEWERS_DELTA: <whole number, -40 to 80>",
+        "COMMUNITY_TIP: <0 to 80 Cr from the crowd, usually 0>",
+        "SUPERCHAT: <@handle> | <amount 20 to 500> | <message>",
+        "CONTACT_CHAT: <contact name> | <their comment>",
+        "CHAT:",
+        "<@handle | badge | comment, one per line>",
+        "IMAGE:",
+        "<the image prompt, or NONE>"
+      ].join("\n")
+    ].filter(Boolean).join("\n\n");
+
+    let raw = "";
+    let parsed: ParsedStreamBeat | null = null;
+    let extras: HostBeatExtras | null = null;
+    const imgNames = drawHost ? imgGuests.map((g) => g.name) : [];
+    for (let attempt = 1; attempt <= 2 && !parsed; attempt++) {
+      raw = await hostBudgetGenerate([{ role: "system", content: sys }, { role: "user", content: user }], attempt === 1 ? 900 : 1200);
+      if (enableDebug) await openStreamrDebugModal(`${sys}\n\n---\n\n${user}`, raw);
+      extras = parseHostBeatExtras(raw);
+      // The ACTION line only keeps the parser from failing on a beat with no chat. The host's action never
+      // comes from the AI.
+      parsed = parseStreamBeatOutput(`ACTION: (host)\n${extras.rest}`, drawHost ? P : shown, drawHost ? stream.streamerGender : "", [], channelProfile ? channelProfile.viewers : [], imgNames, imgGuests.map((g) => genderOf(g.id)), oneOnOne, 14);
+    }
+    if (!parsed || !extras) {
+      api.v1.ui.toast("Stream signal glitched (could not parse model output). Try again.", { type: "warning" });
+      return false;
+    }
+
+    const latest = await loadStreamrState();
+    const cur = latest.activeStream;
+    if (!cur || cur.startedAt !== stream.startedAt) return false;
+    const discardedUndoFrameId = String(cur.lastUndo?.frameId || "").trim();
+    cur.lastUndo = cur.beatCount > 0 ? captureUndoSnapshot(cur) : null;
+
+    // The player's own lines. Only the player writes them.
+    if (opts.mode !== "reframe") {
+      cur.streamerAction = act;
+      cur.streamerSpeech = say;
+      cur.speechMuted = muted;
+    }
+    // Guest lines: only real guests, never the host.
+    const gl: HostGuestLine[] = [];
+    for (const g of extras.guestLines.slice(0, 4)) {
+      const who = matchHostGuestName(g.name, guestPeople);
+      if (!who || who.name === P) continue;
+      gl.push({ name: who.name, kind: g.kind, text: g.text, remote: remote.some((r) => r.id === who.id) });
+    }
+    cur.hostGuestLines = gl;
+
+    // Outfit: only the player's own words and actions change the clothes.
+    // 1.14.0: the AI sometimes copies the format line itself ("<Player's clothing tags ...>"). That is no outfit.
+    const copiedFormat = /[<>\[\]]|clothing tags|HOST INPUT/i;
+    if (parsed.outfit && copiedFormat.test(parsed.outfit)) parsed.outfit = "";
+    if (cur.currentOutfit && copiedFormat.test(cur.currentOutfit)) cur.currentOutfit = "";
+    const outfitText = `${act} ${say}`;
+    if (!fullVt && outfitText.trim() && (REMOVAL_VERB_RE.test(outfitText) || PUT_ON_VERB_RE.test(outfitText))) {
+      const outfitBefore = cur.currentOutfit;
+      const oRes = reconcileOutfitAfterBeat(cur.currentOutfit, parsed.outfit, act, say, cur.wardrobeHistory || [], cur.lastFullOutfit || "");
+      if (oRes.outfit) cur.currentOutfit = oRes.outfit;
+      cur.wardrobeHistory = oRes.updatedWardrobe;
+      cur.lastFullOutfit = oRes.lastFullOutfit;
+      await syncStreamOutfitToCloset(cur, outfitBefore, cur.currentOutfit);
+    } else if (!cur.currentOutfit && parsed.outfit) {
+      cur.currentOutfit = parsed.outfit.slice(0, 260);
+    }
+
+    // Viewers, tips and chat.
+    if (oneOnOne) cur.viewers = 1;
+    else cur.viewers = Math.max(1, cur.viewers + Math.max(-40, Math.min(80, parsed.viewersDelta)) - (paused ? api.v1.random.int(2, 8) : 0));
+    cur.peakViewers = Math.max(cur.peakViewers || 0, cur.viewers);
+    const crowdTip = oneOnOne ? 0 : Math.max(0, Math.min(80, parsed.communityTip));
+    if (crowdTip > 0) {
+      cur.totalTips += crowdTip;
+      cur.sessionTipsEarned = (cur.sessionTipsEarned || 0) + crowdTip;
+      if (cur.goal) cur.goal.currentCredits += crowdTip;
+      hostSystemLine(cur, `\u{1F48E} Chat tipped +${crowdTip} Cr${cur.goal ? ` toward "${cur.goal.label}"` : ""}!`);
+    }
+    if (!parsed.chatLines.length && !oneOnOne) api.v1.log(`[Streamr] Host beat with no chat lines. Raw output: ${raw.slice(0, 1500)}`);
+    for (const cl of parsed.chatLines) cur.chatLog.push(cl);
+    if (watcher) {
+      for (const c of extras.contactLines.slice(0, oneOnOne ? 3 : 1)) {
+        cur.chatLog.push({
+          id: `cc_${api.v1.uuid().slice(0, 8)}`,
+          kind: "contact",
+          authorName: watcher.displayName,
+          contactId: watcher.lorebookId,
+          badge: "contact",
+          color: watcher.avatarColor || "#38bdf8",
+          text: c.text
+        });
+      }
+    }
+    if (extras.superchat && !oneOnOne) {
+      const sc = extras.superchat;
+      const rv = channelProfile?.viewers.find((v) => v.handle.toLowerCase().replace(/^@/, "") === sc.handle.toLowerCase().replace(/^@/, ""));
+      cur.totalTips += sc.amount;
+      cur.sessionTipsEarned = (cur.sessionTipsEarned || 0) + sc.amount;
+      if (cur.goal) cur.goal.currentCredits += sc.amount;
+      cur.chatLog.push({ id: `sc_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: rv ? rv.handle : (sc.handle.startsWith("@") ? sc.handle : `@${sc.handle}`), amount: sc.amount, text: sc.text });
+    }
+    if (cur.goal && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
+      cur.goal.completedNotified = true;
+      hostSystemLine(cur, `\u{1F389} TIP GOAL REACHED (${cur.goal.targetCredits.toLocaleString()} Cr): ${cur.goal.label}!`);
+    }
+    if (!oneOnOne && cur.poll && cur.poll.isOpen && cur.poll.options.length >= 2) {
+      const lean = parsed.pollLean - 1;
+      cur.poll.options.forEach((o, i) => { o.votes += lean >= 0 && lean < cur.poll!.options.length ? (i === lean ? api.v1.random.int(8, 18) : api.v1.random.int(1, 7)) : api.v1.random.int(2, 16); });
+    }
+    cur.beatCount += 1;
+    for (const e of cur.inRoomFeed || []) {
+      if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
+    }
+    cur.chatLog = cur.chatLog.slice(-36);
+
+    // The image: none while the camera is paused.
+    const newImage = !paused && (opts.forceNewImage === true || mode === "start" || opts.mode === "reframe" || cur.autoCamera === true || !cur.frameId);
+    if (newImage && parsed.imagePrompt && !/^NONE\b/i.test(parsed.imagePrompt.trim())) {
+      // A person with no known looks (often the player) gets the template word itself, ⦇CONSTANT_APPEARANCE⦈.
+      // The host keeps the text inside ⦇⦈ as tags, so empty the block.
+      let prompt = parsed.imagePrompt.replace(/\u2987\s*[A-Z_]{6,}\s*\u2988/g, "\u2987\u2988");
+      if (!fullVt && cur.currentOutfit && latest.settings.enforceStreamOutfit !== false) prompt = applyStreamOutfitToBracketedPrompt(prompt, cur.currentOutfit);
+      if (spiceInfo.nsfwPrefix && prompt.startsWith(IMG_BASE_OPEN)) prompt = prompt.replace(/^⦗/, `⦗${spiceInfo.nsfwPrefix}`);
+      const oldFrameId = cur.frameId;
+      const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
+      cur.frameId = newFrameId;
+      cur.framePrompt = prompt;
+      await replaceStreamFrameImage({
+        state: latest,
+        newFrameId,
+        prompt,
+        aspect: cur.aspect,
+        streamerId: cur.streamerId,
+        streamerName: drawHost ? P : shown,
+        guestIds: imgGuests.map((g) => g.id),
+        forceNewSeed: true,
+        oldFrameIds: oldFrameId ? [oldFrameId] : [],
+        currentOutfit: fullVt ? "" : cur.currentOutfit,
+        wardrobeHistory: cur.wardrobeHistory,
+        enforceOutfit: !fullVt,
+        avatarOnly: fullVt
+      });
+    }
+    if (discardedUndoFrameId && discardedUndoFrameId !== cur.frameId && discardedUndoFrameId !== String(cur.lastUndo?.frameId || "")) {
+      await purgeOldStreamImages([discardedUndoFrameId], latest);
+    }
+
+    const clockMinutes = api.v1.random.int(1, 3);
+    cur.liveMinutes = (cur.liveMinutes || 0) + clockMinutes;
+    try {
+      await extClient.rpc("advanceClock", { minutes: clockMinutes }, 5000);
+      if (cur.lastUndo) cur.lastUndo.clockMinutes = clockMinutes;
+    } catch {}
+    if (opts.mode !== "reframe") await mirrorHostBeatToLocationChat(latest, cur, first ? "start" : opts.mode, say, act);
+    await saveStreamrState(latest);
+    await syncStreamrStoryContext(latest);
+    return true;
+  } catch (err: any) {
+    api.v1.error(`[Streamr] executePlayerHostBeat failed: ${formatExtClientError(err)}`);
+    api.v1.ui.toast(`Stream error: ${String(err?.message || err).slice(0, 100)}`, { type: "error" });
+    return false;
+  } finally {
+    _streamrBusy = false;
+    if (_isStreamrOpen) await renderStreamr();
+  }
+}
+
+// Writes the player's Say and Do and the guests' lines into the Location Chat. The host adds no reply.
+async function mirrorHostBeatToLocationChat(state: StreamrStorageData, cur: ActiveStreamSession, mode: string, say: string, act: string): Promise<void> {
+  if (!cur.playerInRoom || state.settings.syncLocationChat === false) return;
+  const params: Record<string, any> = {
+    streamId: cur.startedAt,
+    beatId: streamBeatSyncId(cur),
+    streamerId: cur.streamerId,
+    streamerName: cur.streamerName
+  };
+  if (mode === "start") params.systemNotice = `${cur.streamerName} went live: "${cur.title}"`;
+  if (act) params.action = act;
+  if (say) params.speech = say;
+  const roomIds = new Map((cur.roomMembers || []).map((m) => [m.name, m.id] as [string, string]));
+  const speakers: { id: string; text: string }[] = [];
+  const blurbs: { source: string; text: string }[] = [];
+  for (const g of cur.hostGuestLines || []) {
+    const rid = roomIds.get(g.name);
+    if (g.kind === "speech" && rid && !g.remote) speakers.push({ id: rid, text: g.text });
+    else blurbs.push({ source: g.remote ? `${g.name} · on the call` : g.name, text: g.kind === "speech" ? `"${g.text}"` : g.text });
+  }
+  if (speakers.length) params.guestSpeakers = speakers;
+  if (blurbs.length) params.blurbs = blurbs;
+  if (!params.systemNotice && !params.action && !params.speech && !speakers.length && !blurbs.length) return;
+  try {
+    const r = await extClient.rpc<any>("syncStreamToLocationChat", params, 8000);
+    if (r?.synced) cur.lastSyncedBeatId = params.beatId;
+  } catch {}
+}
+
+// ── End: the payout and the channel stats ──
+async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void> {
+  const state = await loadStreamrState();
+  const s = state.activeStream;
+  if (!s || !s.isPlayerHost) return;
+  const prof = state.playerProfiles[s.streamerId] || newPlayerProfile(s.streamerId, s.streamerName);
+  const oneOnOne = isOneOnOneCategory(s.category);
+  const mins = Math.max(1, s.liveMinutes || Math.round((Date.now() - s.startedAt) / 60000));
+  const peak = Math.max(s.peakViewers || 0, s.viewers);
+  const tips = Math.max(0, s.sessionTipsEarned || 0);
+  const newFollowers = oneOnOne ? 0 : Math.max(0, Math.round(peak * (0.02 + api.v1.random.int(0, 40) / 1000) + s.beatCount * 0.6 + tips / 120));
+  const newSubs = oneOnOne ? 0 : Math.max(0, Math.round(newFollowers * 0.08 + tips / 400));
+  const byTipper = new Map<string, number>();
+  for (const c of s.chatLog) {
+    if (c.kind === "superchat" && c.amount) byTipper.set(c.authorName, (byTipper.get(c.authorName) || 0) + c.amount);
+  }
+  const top = Array.from(byTipper.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+  prof.followers += newFollowers;
+  prof.subscribers += newSubs;
+  prof.streamCount += 1;
+  prof.lifetimeCreditsEarned += tips;
+  // A contact who chatted on the stream now follows the channel.
+  for (const c of s.chatLog) {
+    if (c.kind === "contact" && c.contactId && !prof.followerContactIds.includes(c.contactId)) prof.followerContactIds.push(c.contactId);
+  }
+  prof.followerContactIds = prof.followerContactIds.slice(-40);
+  prof.lastRecap = `"${s.title}" (${mins} min, peak ${peak.toLocaleString()} viewers, ${tips.toLocaleString()} Cr)`.slice(0, 400);
+  prof.updatedAt = Date.now();
+  state.playerProfiles[s.streamerId] = prof;
+  const paid = tips > 0 ? await adjustClickrCredits(tips) : { ok: true, balance: 0 };
+  await noticeStreamEndInRoom(s);
+  const oldIds = [...getStreamFrameIds(s), ...(state.pendingPurgeIds || [])];
+  state.activeStream = null;
+  await purgeOldStreamImages(oldIds, state);
+  await saveStreamrState(state);
+  await syncStreamrStoryContext(state);
+  _streamrViewMode = "lobby";
+  markDraftsForReset();
+  const recap = [
+    `⏱ ${mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`} · ${s.beatCount} beat(s)`,
+    `⬆ Peak: ${peak.toLocaleString()} viewers`,
+    `\u{1F465} +${newFollowers.toLocaleString()} followers · ⭐ +${newSubs.toLocaleString()} subs`,
+    `\u{1F48E} ${tips.toLocaleString()} Cr earned${tips > 0 ? (paid.ok ? " (added to your balance)" : " (the balance did not change: no Clickr host)") : ""}`,
+    ...(top ? [`\u{1F3C6} Top tipper: ${top[0]} (${top[1].toLocaleString()} Cr)`] : [])
+  ];
+  if (reason === "persona") api.v1.ui.toast(`You switched persona, so ${s.streamerName}'s stream ended.`, { type: "info" });
+  if (_isStreamrOpen) {
+    await renderStreamr();
+    await extNavModalOpen({
+      title: "Stream ended",
+      size: "small",
+      build: () => [
+        vui.part.text({ text: `Recap of "${s.title}":`, style: { fontSize: "0.82em", fontWeight: "bold", marginBottom: "6px", color: "#e5e7eb" } }),
+        vui.part.column({
+          style: { gap: "3px", padding: "8px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" },
+          content: recap.map((ln) => vui.part.text({ text: ln, style: { fontSize: "0.76em", color: "#d1d5db" } }))
+        })
+      ]
+    });
+  }
+}
+
+// ── Host Dock (watch view) ──
+async function setHostFlag(key: "micMuted" | "camPaused", on: boolean): Promise<void> {
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.isPlayerHost) return;
+  s[key] = on;
+  if (key === "camPaused" && !on) { s.awayFromDesk = false; s.awayBannerSeen = false; }
+  hostSystemLine(s, key === "micMuted"
+    ? (on ? "\u{1F507} The host muted the mic." : "\u{1F3A4} The mic is live again.")
+    : (on ? "⏸ The camera is paused (BRB screen)." : "\u{1F4F7} The camera is back on."));
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await renderStreamr();
+}
+
+// The banner after the player left the desk of a webcam stream.
+async function resolveAwayFromDesk(choice: "phone" | "brb" | "end"): Promise<void> {
+  if (_streamrBusy) return;
+  if (choice === "end") {
+    await openEndStreamSheet();
+    return;
+  }
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.isPlayerHost) return;
+  if (choice === "phone") {
+    s.awayFromDesk = false;
+    s.awayBannerSeen = false;
+    s.cameraRig = "phone";
+    s.phoneCarryMode = "carrying";
+    s.cameraViewTags = buildCameraViewTags(s.category, "phone", "carrying");
+    s.camPaused = false;
+    if (s.hereLocationId) s.streamLocationId = s.hereLocationId;
+    if (s.herePlaceTags) s.backgroundTags = s.herePlaceTags;
+    hostSystemLine(s, `\u{1F4F1} The stream moved to ${s.streamerName}'s phone${s.roomPlace ? ` at ${s.roomPlace}` : ""}.`);
+  } else {
+    // 1.14.0: the player is still away. A return to the desk turns the camera back on.
+    s.awayBannerSeen = true;
+    hostSystemLine(s, "⏸ The desk camera keeps the BRB screen up.");
+  }
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await renderStreamr();
+}
+
+async function openHostRoomDrawer(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.isPlayerHost) return;
+  const roster = await fetchHostRoster();
+  let handle: any = null;
+  const toggleCam = async (id: string): Promise<void> => {
+    const x = await loadStreamrState();
+    const cur = x.activeStream;
+    if (!cur || !cur.isPlayerHost) return;
+    const set = new Set(cur.onCameraGuestIds || []);
+    const m = (cur.roomMembers || []).find((r) => r.id === id);
+    if (!m) return;
+    if (set.has(id)) set.delete(id); else set.add(id);
+    cur.onCameraGuestIds = Array.from(set);
+    hostSystemLine(cur, set.has(id) ? `\u{1F3A5} ${m.name} is now on camera.` : `\u{1F648} ${m.name} moved off camera.`);
+    await saveStreamrState(x);
+    await pushStreamStateToHost(x);
+    s.onCameraGuestIds = cur.onCameraGuestIds;
+    if (handle) await handle.refresh();
+  };
+  const toggleRemote = async (c: HostContactEntry): Promise<void> => {
+    const x = await loadStreamrState();
+    const cur = x.activeStream;
+    if (!cur || !cur.isPlayerHost) return;
+    const ids = [...(cur.remoteGuestIds || [])];
+    const names = [...(cur.remoteGuestNames || [])];
+    const at = ids.indexOf(c.lorebookId);
+    if (at >= 0) { ids.splice(at, 1); names.splice(at, 1); hostSystemLine(cur, `\u{1F4F4} ${c.displayName} left the call.`); }
+    else if (ids.length < 2) { ids.push(c.lorebookId); names.push(c.displayName); hostSystemLine(cur, `\u{1F4DE} ${c.displayName} joined on a call.`); }
+    else { api.v1.ui.toast("Up to 2 guests on a call.", { type: "info" }); return; }
+    cur.remoteGuestIds = ids;
+    cur.remoteGuestNames = names;
+    await saveStreamrState(x);
+    await pushStreamStateToHost(x);
+    s.remoteGuestIds = ids;
+    s.remoteGuestNames = names;
+    if (handle) await handle.refresh();
+  };
+  handle = await extNavModalOpen({
+    title: `\u{1F465} Room (${(s.roomMembers || []).length})`,
+    size: "medium",
+    build: () => {
+      const room = s.roomMembers || [];
+      const onCam = new Set(s.onCameraGuestIds || []);
+      const others = roster.candidates.filter((c) => c.inContacts && !room.some((m) => m.id === c.lorebookId)).slice(0, 14);
+      return [
+        vui.part.text({ text: s.roomPlace ? `\u{1F4CD} ${s.roomPlace}` : "\u{1F4CD} No place from the location app.", style: { fontSize: "0.74em", opacity: "0.75", margin: "0 0 6px" } }),
+        vui.part.text({ text: "In the room (tap to move on or off camera):", style: { fontSize: "0.72em", fontWeight: "bold", margin: "0 0 4px" } }),
+        room.length
+          ? vui.part.row({ style: { gap: "4px", flexWrap: "wrap" }, content: room.map((m) => glChip(`${m.name}: ${onCam.has(m.id) ? "On-Cam" : "Off-Cam"}`, onCam.has(m.id), async () => { await toggleCam(m.id); })) })
+          : vui.part.text({ text: "Nobody else is here.", style: { fontSize: "0.7em", opacity: "0.6", margin: "0" } }),
+        vui.part.text({ text: "On a call (remote guests):", style: { fontSize: "0.72em", fontWeight: "bold", margin: "10px 0 4px" } }),
+        vui.part.row({ style: { gap: "4px", flexWrap: "wrap" }, content: others.map((c) => glChip(c.displayName, (s.remoteGuestIds || []).includes(c.lorebookId), async () => { await toggleRemote(c); })) })
+      ];
+    }
+  });
+}
+
+async function openHostGoalModal(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.isPlayerHost) return;
+  let label = s.goal ? s.goal.label : "";
+  let amt = s.goal ? String(s.goal.targetCredits) : "";
+  let handle: any = null;
+  handle = await extNavModalOpen({
+    title: "\u{1F3AF} Tip goal",
+    size: "small",
+    build: () => [
+      vui.part.textInput({ fieldKey: "hg_label", initialValue: label, placeholder: "Goal", style: { width: "100%", height: "26px", margin: "0 0 5px", fontSize: "0.78em" }, onChange: (v) => { label = v; } }),
+      vui.part.textInput({ fieldKey: "hg_amt", initialValue: amt, placeholder: "Credits", style: { width: "100%", height: "26px", margin: "0 0 8px", fontSize: "0.78em" }, onChange: (v) => { amt = v; } }),
+      vui.part.row({
+        style: { gap: "6px", justifyContent: "flex-end" },
+        content: [
+          vui.part.button({
+            text: "Clear", style: { height: "28px", margin: "0", fontSize: "0.76em" },
+            callback: async () => {
+              const x = await loadStreamrState();
+              if (x.activeStream && x.activeStream.isPlayerHost) { x.activeStream.goal = null; await saveStreamrState(x); await pushStreamStateToHost(x); }
+              if (handle) await handle.close();
+              await renderStreamr();
+            }
+          }),
+          vui.part.button({
+            text: "Save", style: { height: "28px", margin: "0", fontSize: "0.76em", fontWeight: "bold", background: "#7c3aed", color: "#fff" },
+            callback: async () => {
+              const n = parseInt(String(amt).replace(/[^\d]/g, ""), 10);
+              if (!label.trim() || !Number.isFinite(n) || n <= 0) { api.v1.ui.toast("Enter a goal and an amount.", { type: "info" }); return; }
+              const x = await loadStreamrState();
+              const cur = x.activeStream;
+              if (cur && cur.isPlayerHost) {
+                const was = cur.goal && cur.goal.label === label.trim() ? cur.goal.currentCredits : 0;
+                cur.goal = { label: label.trim().slice(0, 64), targetCredits: Math.max(50, Math.min(20000, n)), currentCredits: was, completedNotified: was >= n };
+                hostSystemLine(cur, `\u{1F3AF} New tip goal: "${cur.goal.label}" (${cur.goal.targetCredits.toLocaleString()} Cr)`);
+                await saveStreamrState(x);
+                await pushStreamStateToHost(x);
+              }
+              if (handle) await handle.close();
+              await renderStreamr();
+            }
+          })
+        ]
+      })
+    ]
+  });
+}
+
+function buildBrbStage(): ExtUiNode {
+  return vui.part.box({
+    style: { width: "100%", flexGrow: "1", minHeight: "0", flexShrink: "1", display: "flex", justifyContent: "center", alignItems: "center", background: "radial-gradient(circle at 50% 40%, #3b0d1f 0%, #09090f 80%)", borderBottom: "1px solid rgba(255,255,255,0.08)" },
+    content: [
+      vui.part.column({
+        style: { alignItems: "center", gap: "4px" },
+        content: [
+          vui.part.text({ text: "⏸ BE RIGHT BACK", style: { fontSize: "1.2em", fontWeight: "bold", color: "#fecdd3", margin: "0", letterSpacing: "0.1em" } }),
+          vui.part.text({ text: "The camera is paused. Viewers see this screen.", style: { fontSize: "0.7em", opacity: "0.6", margin: "0" } })
+        ]
+      })
+    ]
+  });
+}
+
+function buildHostSubtitleNodes(stream: ActiveStreamSession): ExtUiNode[] {
+  const out: ExtUiNode[] = [];
+  if (stream.streamerAction) out.push(vui.part.text({ text: `*${stream.streamerAction}*`, style: { fontSize: "0.73em", color: "#c4b5fd", fontStyle: "italic", lineHeight: "1.3", margin: "0" } }));
+  const sm = stream.speechMuted === true;
+  if (stream.streamerSpeech) out.push(vui.part.text({ text: `${sm ? "\u{1F507}" : "\u{1F399}️"} "${stream.streamerSpeech}"${sm ? " (muted)" : ""}`, style: { fontSize: "0.79em", color: sm ? "#9ca3af" : "#fff", lineHeight: "1.34", margin: "0" } }));
+  for (const g of stream.hostGuestLines || []) {
+    out.push(vui.part.text({
+      text: g.kind === "action" ? `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: *${g.text}*` : `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: "${g.text}"`,
+      style: { fontSize: "0.72em", color: "#a5f3fc", lineHeight: "1.3", margin: "0" }
+    }));
+  }
+  return out;
+}
+
+function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtUiNode {
+  const muted = stream.micMuted === true;
+  const paused = stream.camPaused === true;
+  const oneOnOne = isOneOnOneCategory(stream.category);
+  const modeChip = (m: "say" | "do" | "saydo", label: string): ExtUiNode => dockToolButton(label, async () => { _hostInputMode = m; await renderStreamr(); },
+    _hostInputMode === m ? { background: "rgba(225,29,72,0.4)", border: "1px solid #f43f5e" } : undefined);
+  const placeholder = _hostInputMode === "say" ? "Say something on stream..." : _hostInputMode === "do" ? "Do something (an action)..." : "Say it, and put *actions* in asterisks...";
+  const telemetry = `\u{1F441} ${oneOnOne ? 1 : stream.viewers.toLocaleString()} · ⬆ ${(stream.peakViewers || stream.viewers).toLocaleString()} · \u{1F48E} ${(stream.sessionTipsEarned || 0).toLocaleString()} Cr${stream.roomPlace ? ` · \u{1F4CD} ${stream.roomPlace}` : ""}`;
+  const awayBanner: ExtUiNode[] = stream.awayFromDesk && !stream.awayBannerSeen ? [
+    vui.part.column({
+      style: { width: "100%", gap: "4px", padding: "6px", borderRadius: "6px", background: "rgba(127,29,29,0.45)", border: "1px solid rgba(248,113,113,0.5)" },
+      content: [
+        vui.part.text({ text: "⚠️ You left the desk. The webcam stays there, so the camera is paused.", style: { fontSize: "0.72em", color: "#fee2e2", margin: "0" } }),
+        vui.part.row({
+          style: { gap: "4px", width: "100%" },
+          content: [
+            dockToolButton("\u{1F4F1} Switch to Phone", async () => { await resolveAwayFromDesk("phone"); }),
+            dockToolButton("⏸ Leave Desk Cam (BRB)", async () => { await resolveAwayFromDesk("brb"); }),
+            dockToolButton("\u{1F6D1} End Stream", async () => { await resolveAwayFromDesk("end"); })
+          ]
+        })
+      ]
+    })
+  ] : [];
+  return vui.part.column({
+    style: { width: "100%", padding: "5px 7px 6px", background: "#1a0f17", borderTop: "1px solid rgba(244,63,94,0.35)", gap: "5px", flexShrink: "0" },
+    content: [
+      ...awayBanner,
+      vui.part.text({ text: telemetry, style: { fontSize: "0.68em", color: "#fda4af", margin: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }),
+      vui.part.row({
+        style: { gap: "4px", alignItems: "center", width: "100%" },
+        content: [
+          dockToolButton(muted ? "\u{1F507} Muted" : "\u{1F3A4} Live", async () => { await setHostFlag("micMuted", !muted); },
+            muted ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }),
+          dockToolButton(paused ? "⏸ BRB" : "\u{1F4F7} Cam On", async () => { await setHostFlag("camPaused", !paused); },
+            paused ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }),
+          dockToolButton(`\u{1F465} Room (${(stream.roomMembers || []).length + (stream.remoteGuestIds || []).length})`, async () => { await openHostRoomDrawer(); }),
+          ...(!oneOnOne ? [dockToolButton("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : []),
+          ...(!oneOnOne && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [dockToolButton(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
+          ...(stream.lastUndo ? [dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })] : [])
+        ]
+      }),
+      vui.part.row({
+        style: { gap: "4px", alignItems: "center", width: "100%" },
+        content: [
+          modeChip("say", "\u{1F4AC} Say"),
+          modeChip("do", "\u{1F3AC} Do"),
+          modeChip("saydo", "\u{1F4AC}+\u{1F3AC}"),
+          vui.part.button({
+            text: _streamrBusy ? "⏳ Live..." : "▶ Let Chat Run",
+            disabled: _streamrBusy,
+            style: { flex: "1.6", height: "28px", padding: "0 5px", margin: "0", fontSize: "0.72em", fontWeight: "bold", background: "rgba(145,70,255,0.34)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff" },
+            callback: async () => { await executePlayerHostBeat({ mode: "run" }); }
+          })
+        ]
+      }),
+      vui.part.row({
+        style: { gap: "5px", alignItems: "center", width: "100%" },
+        content: [
+          vui.part.textInput({
+            fieldKey: "streamr_live_chat_input",
+            initialValue: _chatInputDraft,
+            placeholder,
+            disabled: _streamrBusy,
+            style: { flexGrow: "1", height: "28px", margin: "0", padding: "4px 8px", fontSize: "0.8em", borderRadius: "6px", background: "rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.16)", color: "#fff" },
+            onChange: (v) => { _chatInputDraft = v; },
+            onSubmit: async (v) => { await sendHostInput(v); }
+          }),
+          vui.part.button({
+            text: "Send",
+            disabled: _streamrBusy,
+            style: { height: "28px", padding: "0 10px", margin: "0", fontSize: "0.78em", fontWeight: "bold", background: "#e11d48", border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0" },
+            callback: async () => { await sendHostInput(); }
+          })
+        ]
+      })
+    ]
+  });
 }
 
 // ============================================================================
@@ -13320,7 +14965,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.13.0 (location chat sync) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.14.0 (player-hosted streams) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

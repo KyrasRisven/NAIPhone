@@ -425,11 +425,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             return;
         }
         if (method === "getStreamPresence") {
-            const st = await getChatState();
-            const sid = String(params.streamerId || "").trim();
-            const present = await isStreamerCoLocated(sid, st.currentPersonaId);
-            const place = present ? await locationChatPlace() : null;
-            await reply(true, { present, personaId: st.currentPersonaId, personaName: await resolveDisplayName(st.currentPersonaId), placeName: place?.name || "", areaName: place?.area || "" });
+            await reply(true, await streamPresenceFor(String(params.streamerId || "").trim()));
             return;
         }
         if (method === "appendThreadMessages") {

@@ -2,6 +2,9 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.8
+- New in Streamr 1.14.0: go live on your own channel. Tap 🔴 Go Live in Streamr, then pick a title (✨ Spark suggests one), a category, a webcam or your phone, a VTuber avatar (with a secret identity if you want), the people in your room who are on camera, guests on a call, a tip goal and a poll. The AI never writes your words or actions: you Say and Do things in the Host Dock, or tap ▶ Let Chat Run, and the AI writes your guests, viewers, tips and chat. Mute the mic or pause the camera, and chat reacts only to what it can hear and see. Your stream shows in the Location Chat with a 🔴 YOU ARE LIVE pill, and the people there know who is on camera and whether the mic is live. A phone stream follows you to a new place. If you leave the desk on a webcam stream, Streamr asks whether to switch to the phone, keep a BRB screen or end the stream. When you end the stream, your channel gains followers and subscribers, and your tips go to your Clickr balance. Undo takes back the last stream moment, its tips and its Location Chat lines.
+
 ## 9.1.7
 - New in Streamr 1.13.0: a stream and the Location Chat share the room. When you are at the place of a character who streams, the Location Chat shows a 🔴 LIVE pill, and the characters there know that the stream is on, what chat says and whether you are on camera. Each stream moment shows in the Location Chat, and what you and the others say or do there reaches the stream on the next moment. Tap "📍 In Room" in the stream to step into view of the camera or out of it. A streamer can end the stream in the Location Chat too. Turn it off, or let the live chat react at once, in Streamr's settings.
 

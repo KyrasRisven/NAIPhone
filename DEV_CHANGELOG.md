@@ -2,6 +2,19 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.8
+
+### Hosted streams on the stream bus (hooks 1.7, host API 1.6)
+- `ActiveStreamState` gets `isPlayerHost`, `micMuted`, `camPaused`, `onCameraNames`, `offCameraNames` and `remoteGuestNames`.
+- `isStreamHereFor` replaces `isStreamerCoLocated` in `getCoLocatedActiveStream`, presence, `syncStreamToLocationChat` and RPC `getStreamPresence`. A hosted stream (`_isHostedStreamId`: the active stream's `isPlayerHost`, or no stream and the persona's own id) is present whenever the persona has a non-travel provider place.
+- `streamPresenceFor` builds the presence for the RPC and the hook. A hosted stream adds `locationId`, `placeTags` and `roomMembers` (the Location Chat members). The presence key includes them, so a move or a member change sends a new `naiphone:stream:presence`. A persona switch sends one too.
+- `buildHostedStreamContextBlock`: on and off camera, mic live or muted, BRB camera, kayfabe warning, last 6 chat lines, no `⟪STREAM_END⟫`. It applies to the Location Chat and every in-person chat.
+- `syncStreamToLocationChat` takes `blurbs: [{ source, text }]`. The Location Chat pill shows "🔴 YOU ARE LIVE (viewers)" with the mic and camera state.
+
+### Apps
+- Streamr 1.14.0: `PlayerStreamProfile` per persona in `playerProfiles` (the roster stays in `streamProfiles` under the persona id). New host fields on `ActiveStreamSession` (normalized by `normalizeHostStreamFields`) and on `BeatUndoSnapshot`. `executePlayerHostBeat` (modes start, host, run, reframe) with its own prompt and the labels GUEST_ACTION, GUEST_SPEECH, SUPERCHAT and CONTACT_CHAT (`parseHostBeatExtras`). `parseStreamBeatOutput` takes `maxChat`. `replaceStreamFrameImage` takes `avatarOnly`. `executeStreamBeat` routes a hosted stream to the host beat. Muted plus paused runs a BRB beat with no AI call. `endPlayerHostedStream` pays out `sessionTipsEarned` with `adjustClickrBalance` and updates the profile. Presence moves the phone stream or pauses the webcam (`awayFromDesk`). New view mode "golive".
+- Streamr 1.14.0, host stream details: the spot key is the place id plus the sub-zone (`hostSpotKey`), so a move between sub-zones counts as a move, with no "left the room" lines. `hostSpotTags` puts the sub-zone name before the place tags. `awayBannerSeen` hides the desk banner after the BRB choice, and a return to the desk turns the camera back on. `speechMuted` marks a line said with the mic muted, for the subtitle and the next prompt. `hostBudgetGenerate` retries a beat with a smaller `max_tokens` when the output budget is short. A beat with no chat lines logs the raw output.
+
 ## 9.1.7
 
 ### Live stream bus (hooks 1.6, host API 1.5)

@@ -41,6 +41,14 @@ type ActiveStreamState = {
     recentChat: ActiveStreamChatLine[];
     latestAction: string;
     latestSpeech: string;
+    // 9.1.8: a stream that the player hosts. streamerId is then the persona, and the stream is
+    // wherever the player is (see isStreamHereFor). The names are people in the room and on the call.
+    isPlayerHost: boolean;
+    micMuted: boolean;
+    camPaused: boolean;
+    onCameraNames: string[];
+    offCameraNames: string[];
+    remoteGuestNames: string[];
     updatedAt: number;
 };
 const ACTIVE_STREAM_TEMP_KEY = "naiphone_active_stream_state";
@@ -51,6 +59,10 @@ let _streamPresenceSent: { streamId: number; present: boolean; place: string } |
 
 function _streamStr(v: any, max: number): string {
     return String(v == null ? "" : v).replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function _streamNames(v: any): string[] {
+    return (Array.isArray(v) ? v : []).map((x: any) => _streamStr(x, 80)).filter(Boolean).slice(0, 8);
 }
 
 function _normalizeActiveStreamState(scriptId: string, d: any): ActiveStreamState | null {
@@ -99,6 +111,12 @@ function _normalizeActiveStreamState(scriptId: string, d: any): ActiveStreamStat
         })).filter((c: ActiveStreamChatLine) => c.text),
         latestAction: _streamStr(d.latestAction, 600),
         latestSpeech: _streamStr(d.latestSpeech, 600),
+        isPlayerHost: d.isPlayerHost === true,
+        micMuted: d.micMuted === true,
+        camPaused: d.camPaused === true,
+        onCameraNames: _streamNames(d.onCameraNames),
+        offCameraNames: _streamNames(d.offCameraNames),
+        remoteGuestNames: _streamNames(d.remoteGuestNames),
         updatedAt: Date.now()
     };
 }
@@ -151,38 +169,87 @@ async function isStreamerCoLocated(streamerId: string, personaId: string): Promi
     return areLocationsCoLocated(me, them);
 }
 
+// 9.1.8: a stream that the player hosts, or a stream that the persona is about to host (the stream
+// app asks before it starts). A contact's stream with this id is never one.
+async function _isHostedStreamId(streamerId: string, personaId: string): Promise<boolean> {
+    const s = await getActiveStreamState();
+    return s && s.streamerId === streamerId ? s.isPlayerHost : streamerId === personaId;
+}
+
+// 9.1.8: true when the stream is at the player's place. A hosted stream is wherever the persona is
+// (any place from the location app), and only while that persona plays.
+async function isStreamHereFor(streamerId: string, personaId: string): Promise<boolean> {
+    if (await _isHostedStreamId(streamerId, personaId)) return !!streamerId && streamerId === personaId && !!(await locationChatPlace()).id;
+    return isStreamerCoLocated(streamerId, personaId);
+}
+
 async function getCoLocatedActiveStream(personaId?: string): Promise<ActiveStreamState | null> {
     const s = await getActiveStreamState();
     if (!s || s.endedByStreamer || !s.syncLocationChat) return null;
     const me = personaId || (await getChatState()).currentPersonaId;
-    return (await isStreamerCoLocated(s.streamerId, me)) ? s : null;
+    return (await isStreamHereFor(s.streamerId, me)) ? s : null;
+}
+
+// The presence that the RPC getStreamPresence and the "naiphone:stream:presence" message send.
+// 9.1.8: a hosted stream also gets the place id, its image tags and the people in the room, so the
+// stream app can follow a move and offer the room as guests.
+async function streamPresenceFor(streamerId: string): Promise<Record<string, any>> {
+    const st = await getChatState();
+    const me = st.currentPersonaId;
+    const present = await isStreamHereFor(streamerId, me);
+    const place = present ? await locationChatPlace() : null;
+    const out: Record<string, any> = { present, personaId: me, personaName: await resolveDisplayName(me), placeName: place?.name || "", areaName: place?.area || "" };
+    if (present && place && await _isHostedStreamId(streamerId, me)) {
+        const g = st.contacts.find(c => c.lorebookId === LOCATION_CHAT_ID);
+        const ids = (g?.memberIds || []).filter(id => id && id !== me);
+        out.locationId = place.id;
+        out.placeTags = String(place.loc?.v5Tags || "").slice(0, 300);
+        out.roomMembers = ids.slice(0, 8).map(id => ({ id, name: st.contacts.find(c => c.lorebookId === id)?.displayName || id }));
+    }
+    return out;
 }
 
 async function notifyStreamPresence(force = false): Promise<void> {
     const s = await getActiveStreamState();
     if (!s || !s.scriptId) return;
-    const st = await getChatState();
-    const present = !s.endedByStreamer && await isStreamerCoLocated(s.streamerId, st.currentPersonaId);
-    const place = present ? await locationChatPlace() : null;
-    const placeKey = place ? `${place.id}|${place.area}` : "";
+    const p = s.endedByStreamer ? { present: false } as Record<string, any> : await streamPresenceFor(s.streamerId);
+    // A hosted stream also learns when people come or go.
+    const placeKey = p.present ? `${p.placeName}|${p.areaName}|${p.locationId || ""}|${(p.roomMembers || []).map((m: any) => m.id).join(",")}` : `|${p.personaId || ""}`;
     if (!force && _streamPresenceSent && _streamPresenceSent.streamId === s.streamId
-        && _streamPresenceSent.present === present && _streamPresenceSent.place === placeKey) return;
-    _streamPresenceSent = { streamId: s.streamId, present, place: placeKey };
-    await _sendDirectHookMessage(s.scriptId, {
-        type: "naiphone:stream:presence",
-        appId: s.appId,
-        streamId: s.streamId,
-        streamerId: s.streamerId,
-        present,
-        personaId: st.currentPersonaId,
-        personaName: await resolveDisplayName(st.currentPersonaId),
-        placeName: place?.name || "",
-        areaName: place?.area || ""
-    });
+        && _streamPresenceSent.present === p.present && _streamPresenceSent.place === placeKey) return;
+    _streamPresenceSent = { streamId: s.streamId, present: p.present, place: placeKey };
+    await _sendDirectHookMessage(s.scriptId, { type: "naiphone:stream:presence", appId: s.appId, streamId: s.streamId, streamerId: s.streamerId, ...p });
 }
 
 // The [ ACTIVE LIVESTREAM IN THIS ROOM ] block for a chat in person. About 150 to 250 tokens.
+// 9.1.8: the block for a stream that the player hosts. The people in the room know who is on camera
+// and whether the mic carries their words.
+function buildHostedStreamContextBlock(s: ActiveStreamState, personaName: string): string {
+    const avatar = s.vtuberMode && s.vtuberName ? s.vtuberName : "";
+    const audience = s.isOneOnOne ? "a private 1-on-1 stream" : `${s.viewers.toLocaleString()} viewers`;
+    const lines: string[] = [];
+    lines.push(`${personaName} is live-streaming right now${avatar ? ` as the VTuber avatar ${avatar}` : ""}: "${s.title || "Live Stream"}" (${s.categoryLabel || s.category}, ${audience}).`);
+    lines.push(s.cameraRig === "phone" ? `${personaName} streams from a phone.` : `A webcam on ${personaName}'s desk streams the setup.`);
+    if (s.camPaused) lines.push("The camera is paused: viewers see a BRB screen.");
+    else if (s.vtuberMode === "full") lines.push(`Viewers see only the avatar ${avatar || "on the screen"}. They never see the room or the people in it.`);
+    else lines.push(`On camera: ${[personaName, ...s.onCameraNames].join(", ")}.`);
+    if (s.offCameraNames.length) lines.push(`In the room but off camera: ${s.offCameraNames.join(", ")}. Viewers cannot see them.`);
+    if (s.remoteGuestNames.length) lines.push(`On a call with the stream (not in the room): ${s.remoteGuestNames.join(", ")}.`);
+    lines.push(s.micMuted
+        ? `${personaName}'s mic is MUTED. The stream cannot hear anything said in the room.`
+        : `${personaName}'s mic is LIVE. Anything said out loud in the room goes out on the stream.`);
+    if (avatar && s.kayfabe) lines.push(`${personaName} keeps the avatar's identity secret. Near a live mic, people in the room say "${avatar}", never the real name ${personaName}.`);
+    if (s.goal && s.goal.targetCredits > 0) lines.push(`Tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
+    const chat = s.recentChat.filter(c => c.kind !== "system").slice(-6);
+    if (chat.length) {
+        lines.push("Live chat on the screen:");
+        for (const c of chat) lines.push(`- ${c.amount ? `[SUPERCHAT ${c.amount} Cr] ` : ""}${c.authorName}: ${c.text}`);
+    }
+    return `[ ACTIVE LIVESTREAM IN THIS ROOM ]\n${lines.join("\n")}`;
+}
+
 function buildActiveStreamContextBlock(s: ActiveStreamState, personaName: string, allowEndMarker: boolean): string {
+    if (s.isPlayerHost) return buildHostedStreamContextBlock(s, personaName);
     const who = s.streamerName;
     const avatar = s.vtuberMode && s.vtuberName ? s.vtuberName : "";
     const guests = s.guestNames.length ? ` with ${s.guestNames.join(", ")} on camera as guest${s.guestNames.length > 1 ? "s" : ""}` : "";
@@ -218,6 +285,8 @@ async function activeStreamBlockForChat(contactId: string, inPerson: boolean, pe
     if (contactId !== LOCATION_CHAT_ID && !inPerson) return "";
     const s = await getCoLocatedActiveStream(personaId);
     if (!s) return "";
+    // 9.1.8: with a hosted stream, everyone in person with the player is in the room.
+    if (s.isPlayerHost) return buildHostedStreamContextBlock(s, personaName);
     if (contactId !== LOCATION_CHAT_ID && contactId !== s.streamerId && s.guestIds.indexOf(contactId) < 0) return "";
     const allowEnd = !s.playerEndsStream && (contactId === LOCATION_CHAT_ID || contactId === s.streamerId);
     return buildActiveStreamContextBlock(s, personaName, allowEnd);
@@ -301,7 +370,7 @@ async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{
     if (!streamerId || !beatId) return { synced: false, reason: "bad_params" };
     await syncLocationChat();
     const st0 = await getChatState();
-    if (!(await isStreamerCoLocated(streamerId, st0.currentPersonaId))) return { synced: false, reason: "not_colocated" };
+    if (!(await isStreamHereFor(streamerId, st0.currentPersonaId))) return { synced: false, reason: "not_colocated" };
     const st = await getChatState();
     if (!st.contacts.some(c => c.lorebookId === LOCATION_CHAT_ID)) return { synced: false, reason: "no_location_chat" };
     const tid = getThreadId(st.currentPersonaId, LOCATION_CHAT_ID, true);
@@ -321,6 +390,13 @@ async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{
     if (notice) add({ senderId: SYSTEM_ID, text: `[ \u{1F4FA} ${notice} ]` });
     if (action) add({ senderId: SYSTEM_ID, text: action, blurb: { source: `${name} · Live` } });
     if (speech) add({ senderId: streamerId, text: speech });
+    // 9.1.8: more narration lines, such as a guest's action or a remote guest on the call. They go before
+    // the guests' speech, so a guest acts and then speaks.
+    for (const b of (Array.isArray(p.blurbs) ? p.blurbs : []).slice(0, 6)) {
+        const bs = _streamStr(b?.source, 80);
+        const bt = _streamStr(b?.text, 600);
+        if (bs && bt) add({ senderId: SYSTEM_ID, text: bt, blurb: { source: bs } });
+    }
     for (const gs of (Array.isArray(p.guestSpeakers) ? p.guestSpeakers : []).slice(0, 4)) {
         const gid = _streamStr(gs?.id, 120);
         const gt = _streamStr(gs?.text, 600);
@@ -373,9 +449,11 @@ async function buildLocationChatLivePill(personaId: string): Promise<UIPart | nu
     const s = await getCoLocatedActiveStream(personaId);
     if (!s || !_externalApps.has(s.appId)) return null;
     const shown = s.vtuberMode === "full" && s.vtuberName ? `${s.streamerName} (${s.vtuberName})` : s.streamerName;
+    // 9.1.8: the player's own stream.
+    const hostText = `\u{1F534} YOU ARE LIVE (${s.viewers.toLocaleString()})${s.micMuted ? " \u00b7 \u{1F507} muted" : ""}${s.camPaused ? " \u00b7 \u23F8 BRB" : ""}${s.title ? ` — ${s.title}` : ""}`;
     return api.v1.ui.part.button({
         id: "chat-sim-live-pill",
-        text: `\u{1F534} LIVE: ${shown}${s.title ? ` — ${s.title}` : ""}`,
+        text: s.isPlayerHost ? hostText : `\u{1F534} LIVE: ${shown}${s.title ? ` — ${s.title}` : ""}`,
         style: { width: "100%", margin: "2px 0 0", padding: "3px 8px", fontSize: "0.72em", textAlign: "left", background: "rgba(225,29,72,0.16)", border: "1px solid rgba(225,29,72,0.45)", borderRadius: "8px",
             whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block", minHeight: "0", lineHeight: "1.5" },
         callback: async () => { await launchExternalPhoneApp(s.appId, "launch"); }
