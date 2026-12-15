@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.6`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.7`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -168,9 +168,9 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 
 | Method | Params | Returns |
 | --- | --- | --- |
-| `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, persona, clock, theme |
+| `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, `socialEditMode` (the Settings edit mode, since 1.7), persona, clock, theme |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
-| `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4) |
+| `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4). Also `socialEditMode` (since 1.7) |
 | `isAdult` | `contactId`, or `contactIds` (up to 200) | `{ contactId, isAdult }`, or `{ results: { id: boolean } }`. `true` only for a known age of 18 or more (character sheet or lorebook entry) and no source under 18. An unknown age gives `false`. Ignores the adult content setting (since 1.4) |
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |

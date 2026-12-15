@@ -71,6 +71,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 protagonistDisplayName: await resolveDisplayName(PROTAGONIST_ID),
                 clock: snap.clock,
                 adultContentEnabled: snap.adultContentEnabled,
+                socialEditMode: snap.socialEditMode,
                 contacts
             });
             return;

@@ -143,7 +143,7 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
             const disabledCount = Object.values((p.hookDDisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
             return disabledCount > 0 ? `${disabledCount} app${disabledCount === 1 ? "" : "s"} disabled` : "enabled for all apps";
         })(), () => go(() => openHookDLocationSettingsModal(refresh))),
-        _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, "edit any Scrollr, Bloomr or Lustron post or profile", async () => {
+        _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, "edit any Scrollr, Bloomr or Lustron post or profile, and OurSpace profiles", async () => {
             const q = await getPrefs();
             await savePrefs({ ...q, socialEditMode: !((q as any).socialEditMode === true) } as any);
             await go(() => openSettingsApps(refresh));

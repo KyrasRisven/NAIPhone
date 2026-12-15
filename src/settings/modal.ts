@@ -525,7 +525,7 @@ async function openSettingsModal(
                 if (modalHandle) modalHandle.close();
                 await _persistDraft(); await openSettingsModal(refreshCallback);
             }),
-            rowBtn("Edit mode (Bloomr, Scrollr, Lustron)", (cur as any).socialEditMode === true ? "on" : "off", async () => {
+            rowBtn("Edit mode (Bloomr, Scrollr, Lustron, OurSpace)", (cur as any).socialEditMode === true ? "on" : "off", async () => {
                 const p = await getPrefs();
                 await savePrefs({ ...p, socialEditMode: !((p as any).socialEditMode === true) } as any);
                 if (modalHandle) modalHandle.close();
