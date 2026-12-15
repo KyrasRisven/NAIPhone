@@ -82,13 +82,27 @@ function prepareTtsText(raw: string): string {
         .trim();
 }
 
-async function speakVoiceText(raw: string): Promise<void> {
+async function speakVoiceText(raw: string, speaker?: {
+    ttsVoice?: string;
+    ttsRate?: number;
+    ttsPitch?: number;
+} | null): Promise<void> {
     const text = prepareTtsText(raw);
     if (!text) { api.v1.ui.toast("Nothing to speak.", { type: "warning" }); return; }
+    const own = String(speaker?.ttsVoice || "").trim();
+    if (own === TTS_NOVELAI_VOICE) {
+        await (api.v1 as any).tts.speak(text);
+        return;
+    }
     const prefs: any = await getPrefs();
+    const rate = speaker?.ttsRate ?? prefs.ttsRate ?? 1;
+    const pitch = speaker?.ttsPitch ?? prefs.ttsPitch ?? 1;
+    if (own) {
+        await sendBrowserTtsCue(own, text, rate, pitch);
+        return;
+    }
     if (prefs.ttsBrowser === true) {
-        const voice = String(prefs.ttsBrowserVoice || "").replace(/[|\n]/g, " ").trim();
-        await api.v1.ui.updateParts([{ id: TTS_CUE_PART_ID, text: `nai-tts:${api.v1.uuid()}|${voice}|${text}` } as any]);
+        await sendBrowserTtsCue(String(prefs.ttsBrowserVoice || ""), text, rate, pitch);
         return;
     }
     await (api.v1 as any).tts.speak(text);

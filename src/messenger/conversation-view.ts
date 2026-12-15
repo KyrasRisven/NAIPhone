@@ -1020,8 +1020,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     const _combinedRaw = [textBefore.trim(), textAfter.trim()].filter(Boolean).join(' ');
                     const _voicePlayCombined = async () => {
                         try {
-                            await speakVoiceText(_combinedRaw);
-                        } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
+                                await speakVoiceText(_combinedRaw, _senderContactForVoice);
+                            } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                     };
                     const _voiceParts = _combinedRaw
                         ? buildVoiceBubbleParts(_combinedRaw, _voicePlayCombined)
@@ -1065,10 +1065,12 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 // Combine textBefore + textAfter into a single voice bubble (one waveform)
                 const _combinedRaw = [textBefore.trim(), textAfter.trim()].filter(Boolean).join(' ');
                 if (_combinedRaw) {
-                    const _voicePlayCombined = async () => {
-                        try {
-                            await speakVoiceText(_combinedRaw);
-                        } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
+                        const _voicePlayCombined = async () => {
+                            try {
+                                await speakVoiceText(_combinedRaw, _senderContactForVoice);
+                            }
+                            catch (e) {
+                                api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                     };
                     for (const _vp of buildVoiceBubbleParts(_combinedRaw, _voicePlayCombined)) {
                         msgContent.push(_vp);
@@ -1143,8 +1145,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             if (_useVoice) {
                 const _voicePlaySimple = async () => {
                     try {
-                        await speakVoiceText(_msgText);
-                    } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
+                                await speakVoiceText(_msgText, _senderContactForVoice);
+                            } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                 };
                 for (const _vp of buildVoiceBubbleParts(_msgText, _voicePlaySimple)) {
                     msgContent.push(_vp);

@@ -46,6 +46,9 @@ type ChatContact = {
     overridePreferableLanguage?: boolean; // group only: use chat language for all members; legacy: disableMembersSettings
     allowRoleplay?: boolean; // unset = on while a location app runs (9.1.6), else off. Read it with roleplayOn().
     enableVoice?: boolean;   // default false — if true, renders char messages as voice bubbles
+    ttsVoice?: string;       // 9.1.8 (Cable): "" = phone default, "@novelai" = NovelAI voice, or a language code
+    ttsRate?: number;        // 9.1.8 (Cable): this character's voice speed; empty = phone default
+    ttsPitch?: number;       // 9.1.8 (Cable): this character's voice pitch; empty = phone default
     inContacts?: boolean;   // false = hidden from contact list (deleted personal chat), lorebook data preserved
     avatarDecryption?: string; // description of protagonist's profile picture
     imageNegativeTags?: string;
