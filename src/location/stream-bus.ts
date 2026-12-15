@@ -41,7 +41,7 @@ type ActiveStreamState = {
     recentChat: ActiveStreamChatLine[];
     latestAction: string;
     latestSpeech: string;
-    // 9.1.8: a stream that the player hosts. streamerId is then the persona, and the stream is
+    // 9.1.7: a stream that the player hosts. streamerId is then the persona, and the stream is
     // wherever the player is (see isStreamHereFor). The names are people in the room and on the call.
     isPlayerHost: boolean;
     micMuted: boolean;
@@ -49,10 +49,10 @@ type ActiveStreamState = {
     onCameraNames: string[];
     offCameraNames: string[];
     remoteGuestNames: string[];
-    // 9.1.8: a stranger who walked up to a public IRL stream (Streamr). Not a contact, and gone at the
+    // 9.1.7: a stranger who walked up to a public IRL stream (Streamr). Not a contact, and gone at the
     // stream end. The people in the room see the stranger too.
     encounter: { name: string; vibe: string; onCamera: boolean } | null;
-    // 9.1.8: the streamer's mood (Streamr 1.17.0), 0 to 100. arousal is left out on a stream that is not adult.
+    // 9.1.7: the streamer's mood (Streamr 1.17.0), 0 to 100. arousal is left out on a stream that is not adult.
     // Low composure means flustered. The block turns the numbers into words the people in the room can see.
     mood: { arousal?: number; composure: number; flags: string[] } | null;
     updatedAt: number;
@@ -190,14 +190,14 @@ async function isStreamerCoLocated(streamerId: string, personaId: string): Promi
     return areLocationsCoLocated(me, them);
 }
 
-// 9.1.8: a stream that the player hosts, or a stream that the persona is about to host (the stream
+// 9.1.7: a stream that the player hosts, or a stream that the persona is about to host (the stream
 // app asks before it starts). A contact's stream with this id is never one.
 async function _isHostedStreamId(streamerId: string, personaId: string): Promise<boolean> {
     const s = await getActiveStreamState();
     return s && s.streamerId === streamerId ? s.isPlayerHost : streamerId === personaId;
 }
 
-// 9.1.8: true when the stream is at the player's place. A hosted stream is wherever the persona is
+// 9.1.7: true when the stream is at the player's place. A hosted stream is wherever the persona is
 // (any place from the location app), and only while that persona plays.
 async function isStreamHereFor(streamerId: string, personaId: string): Promise<boolean> {
     if (await _isHostedStreamId(streamerId, personaId)) return !!streamerId && streamerId === personaId && !!(await locationChatPlace()).id;
@@ -212,7 +212,7 @@ async function getCoLocatedActiveStream(personaId?: string): Promise<ActiveStrea
 }
 
 // The presence that the RPC getStreamPresence and the "naiphone:stream:presence" message send.
-// 9.1.8: a hosted stream also gets the place id, its image tags and the people in the room, so the
+// 9.1.7: a hosted stream also gets the place id, its image tags and the people in the room, so the
 // stream app can follow a move and offer the room as guests.
 async function streamPresenceFor(streamerId: string): Promise<Record<string, any>> {
     const st = await getChatState();
@@ -242,12 +242,12 @@ async function notifyStreamPresence(force = false): Promise<void> {
     await _sendDirectHookMessage(s.scriptId, { type: "naiphone:stream:presence", appId: s.appId, streamId: s.streamId, streamerId: s.streamerId, ...p });
 }
 
-// 9.1.8: one line about the stranger with the stream (a public IRL encounter).
+// 9.1.7: one line about the stranger with the stream (a public IRL encounter).
 function _streamEncounterLine(e: { name: string; vibe: string; onCamera: boolean }): string {
     return `A stranger, ${e.name}, came up to the stream here${e.vibe ? ` (${e.vibe})` : ""}. ${e.name} is ${e.onCamera ? "in view of the camera" : "off camera"}, and is not someone the player knows.`;
 }
 
-// 9.1.8: what the people in the room can see of the streamer's mood, or "" when the streamer looks calm.
+// 9.1.7: what the people in the room can see of the streamer's mood, or "" when the streamer looks calm.
 function _streamMoodLine(m: ActiveStreamState["mood"], who: string): string {
     if (!m) return "";
     const signs: string[] = [];
@@ -265,7 +265,7 @@ function _streamMoodLine(m: ActiveStreamState["mood"], who: string): string {
 }
 
 // The [ ACTIVE LIVESTREAM IN THIS ROOM ] block for a chat in person. About 150 to 250 tokens.
-// 9.1.8: the block for a stream that the player hosts. The people in the room know who is on camera
+// 9.1.7: the block for a stream that the player hosts. The people in the room know who is on camera
 // and whether the mic carries their words.
 function buildHostedStreamContextBlock(s: ActiveStreamState, personaName: string): string {
     const avatar = s.vtuberMode && s.vtuberName ? s.vtuberName : "";
@@ -334,7 +334,7 @@ async function activeStreamBlockForChat(contactId: string, inPerson: boolean, pe
     if (contactId !== LOCATION_CHAT_ID && !inPerson) return "";
     const s = await getCoLocatedActiveStream(personaId);
     if (!s) return "";
-    // 9.1.8: with a hosted stream, everyone in person with the player is in the room.
+    // 9.1.7: with a hosted stream, everyone in person with the player is in the room.
     if (s.isPlayerHost) return buildHostedStreamContextBlock(s, personaName);
     if (contactId !== LOCATION_CHAT_ID && contactId !== s.streamerId && s.guestIds.indexOf(contactId) < 0) return "";
     const allowEnd = !s.playerEndsStream && (contactId === LOCATION_CHAT_ID || contactId === s.streamerId);
@@ -439,7 +439,7 @@ async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{
     if (notice) add({ senderId: SYSTEM_ID, text: `[ \u{1F4FA} ${notice} ]` });
     if (action) add({ senderId: SYSTEM_ID, text: action, blurb: { source: `${name} · Live` } });
     if (speech) add({ senderId: streamerId, text: speech });
-    // 9.1.8: more narration lines, such as a guest's action or a remote guest on the call. They go before
+    // 9.1.7: more narration lines, such as a guest's action or a remote guest on the call. They go before
     // the guests' speech, so a guest acts and then speaks.
     for (const b of (Array.isArray(p.blurbs) ? p.blurbs : []).slice(0, 6)) {
         const bs = _streamStr(b?.source, 80);
@@ -498,7 +498,7 @@ async function buildLocationChatLivePill(personaId: string): Promise<UIPart | nu
     const s = await getCoLocatedActiveStream(personaId);
     if (!s || !_externalApps.has(s.appId)) return null;
     const shown = s.vtuberMode === "full" && s.vtuberName ? `${s.streamerName} (${s.vtuberName})` : s.streamerName;
-    // 9.1.8: the player's own stream.
+    // 9.1.7: the player's own stream.
     const hostText = `\u{1F534} YOU ARE LIVE (${s.viewers.toLocaleString()})${s.micMuted ? " \u00b7 \u{1F507} muted" : ""}${s.camPaused ? " \u00b7 \u23F8 BRB" : ""}${s.title ? ` — ${s.title}` : ""}`;
     return api.v1.ui.part.button({
         id: "chat-sim-live-pill",

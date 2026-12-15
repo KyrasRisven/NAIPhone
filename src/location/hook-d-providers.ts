@@ -518,7 +518,7 @@ async function resolveEffectiveLocation(
             suggestedOutfitCategory: snap.suggestedOutfitCategory || "",
             // A "*" snapshot is everyone's place, so it says nothing about home.
             ...(typeof snap.isHome === "boolean" && snap.characterId === cid ? { isHome: snap.isHome } : {}),
-            // 9.1.8: these say what kind of place it is, so a "*" snapshot keeps them.
+            // 9.1.7: these say what kind of place it is, so a "*" snapshot keeps them.
             ...(snap.placeCategory ? { placeCategory: snap.placeCategory } : {}),
             ...(typeof snap.isPublic === "boolean" ? { isPublic: snap.isPublic } : {}),
             updatedAt: snap.updatedAt
