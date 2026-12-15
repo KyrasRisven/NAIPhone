@@ -76,7 +76,7 @@ async function buildPlixContext(focusId: string | null): Promise<string> {
     const parts: string[] = [`The player is ${me}.`];
     const sa = await getArc("story");
     parts.push(sa
-        ? `STORY ARC (${sa.enabled ? "on" : "paused"}; steers chats: ${sa.inChats ? "yes" : "no"}; steers story text: ${sa.inStory ? "yes" : "no"}):\n` +
+        ? `STORY ARC (${sa.enabled ? "on" : "paused"}; pace: ${ARC_PACE[sa.pace].label}, ${Math.min(sa.sinceBeat, ARC_PACE[sa.pace].minReplies)} of ${ARC_PACE[sa.pace].minReplies} replies into the current beat; steers chats: ${sa.inChats ? "yes" : "no"}; steers story text: ${sa.inStory ? "yes" : "no"}):\n` +
           sa.beats.map((b, i) => `${i + 1}. ${b.done ? "[done] " : ""}${b.text}`).join("\n") + `\nEnding (${sa.endingMode === "fixed" ? "fixed" : "direction"}): ${sa.ending || "(none)"}`
         : "STORY ARC: none yet.");
     const chats = s.contacts.filter(c => c.inContacts !== false && c.lorebookId !== s.currentPersonaId && c.lorebookId !== PROTAGONIST_ID && !isEavesdropThread(c));
@@ -104,6 +104,7 @@ You can change the story's controls. Use an action only when the player asks for
 DO: beat add | <one short sentence>          (adds a beat to the story arc, right after the current one)
 DO: beat replace | <one short sentence>      (rewrites the story arc's current beat)
 DO: beat done                                (marks the story arc's current beat as happened)
+DO: pace | slow|steady|quick                 (how many replies each story beat takes: slow burn 30, steady 12, quick 4)
 DO: ending | <one or two sentences>          (sets where the story is heading)
 DO: chat beat add | <chat name> | <sentence> (a beat for that one chat's own arc)
 DO: pacing | <chat name> | off|steady|push   (steady keeps things moving, push drives to a turning point)
@@ -157,7 +158,12 @@ async function applyPlixActions(lines: string[]): Promise<string[]> {
             } else if (cmd === "beat done") {
                 const a = await storyArc();
                 const cur = arcCurrentBeat(a);
-                if (cur) { cur.done = true; delete a.pendingBeatId; await saveArc("story", a); done.push(`✓ Beat done: ${cur.text}`); }
+                if (cur) { cur.done = true; a.sinceBeat = 0; delete a.pendingBeatId; await saveArc("story", a); done.push(`✓ Beat done: ${cur.text}`); }
+            } else if (cmd === "pace" && p[1]) {
+                const v = p[1].toLowerCase();
+                const pace: ArcPace = v.startsWith("slow") ? "slow" : v.startsWith("quick") || v.startsWith("fast") ? "quick" : "steady";
+                const a = await storyArc(); a.pace = pace;
+                await saveArc("story", a); done.push(`🐢 Story pace: ${ARC_PACE[pace].label}`);
             } else if (cmd === "ending" && p[1]) {
                 const a = await storyArc();
                 a.ending = p[1]; a.enabled = true;

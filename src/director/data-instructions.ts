@@ -38,7 +38,10 @@ async function getDirectorData(contactId: string): Promise<DirectorData> {
         ...(d.skip ? { skip: d.skip } : {}), ...(d.pacing ? { pacing: d.pacing } : {}),
         ...(d.goal ? { goal: d.goal } : {}), ...(d.stance ? { stance: d.stance } : {}),
         ...(d.beats ? { beats: d.beats } : {}), ...(d.noCarry ? { noCarry: true } : {}),
-        ...(d.guardSecrets ? { guardSecrets: true } : {})
+        ...(d.guardSecrets ? { guardSecrets: true } : {}),
+        // 9.1.8: the chat's own story arc. 9.1.7 saved it but this read left it
+        // out, so chat arcs never took effect.
+        ...(d.arc ? { arc: d.arc } : {})
     } as DirectorData;
 }
 
