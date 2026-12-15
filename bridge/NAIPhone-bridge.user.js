@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.22
+// @version      8.4.23
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1083,7 +1083,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.22';
+    const BRIDGE_VERSION = '8.4.23';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8158,13 +8158,71 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const voice = pickTtsVoice(m[2]);
             if (voice) { u.voice = voice; u.lang = voice.lang; }
             else if (/^[a-z]{2}(-[a-z]{2})?$/i.test(m[2].trim())) u.lang = m[2].trim();
+            // NAIPhone 9.1.7-TTS: speed and pitch ride in the cue id as ";r=1.2;p=0.9".
+            const ttsNum = (k) => {
+                const mm = new RegExp(';' + k + '=([0-9.]+)').exec(m[1]);
+                const n = mm ? parseFloat(mm[1]) : 1;
+                return Number.isFinite(n) ? Math.min(2, Math.max(0.5, n)) : 1;
+            };
+            u.rate = ttsNum('r');
+            u.pitch = ttsNum('p');
             window.speechSynthesis.cancel();
             window.speechSynthesis.speak(u);
-            dbg('browser voice: ' + (voice ? voice.name : 'default') + ', ' + m[3].length + ' chars');
+            dbg('browser voice: ' + (voice ? voice.name : 'default') + ', rate ' + u.rate + ', pitch ' + u.pitch + ', ' + m[3].length + ' chars');
         } catch (_) {}
     }, 300);
     // Some browsers load their voice list late. Asking once here starts the load.
     try { window.speechSynthesis && window.speechSynthesis.getVoices(); } catch (_) {}
+
+    // NAIPhone 9.1.7-TTS: the voice-language drop-down. The script can't see the
+    // device's voices, so it renders a hidden input with placeholder
+    // "nai-tts-voices"; the bridge fills it with the voice list as JSON
+    // ([{n:name,l:lang,d:1}]) and fires input/change so the script receives it.
+    (function ttsVoiceListFeed() {
+        const synth = window.speechSynthesis;
+        if (!synth) return;
+        const MARK = 'nai-tts-voices';
+        let payload = '';
+        const build = () => {
+            try {
+                const vs = synth.getVoices() || [];
+                payload = vs.length
+                    ? JSON.stringify(vs.map(x => (x.default ? { n: x.name, l: x.lang, d: 1 } : { n: x.name, l: x.lang })))
+                    : '';
+            } catch (_) { payload = ''; }
+        };
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        const setVal = desc && desc.set;
+        const fill = (el, force) => {
+            if (!payload || !setVal) return;
+            const sig = String(payload.length);
+            if (!force && el.dataset.naiVoices === sig) return;
+            el.dataset.naiVoices = sig;
+            setVal.call(el, payload);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const scan = (force) => {
+            try { document.querySelectorAll('input[placeholder="' + MARK + '"]').forEach(el => fill(el, force)); } catch (_) {}
+        };
+        let queued = false;
+        new MutationObserver(() => {
+            if (queued) return;
+            queued = true;
+            requestAnimationFrame(() => { queued = false; scan(false); });
+        }).observe(document.documentElement, { childList: true, subtree: true });
+        const onVoices = () => { build(); scan(true); dbg('tts voices: ' + (payload ? JSON.parse(payload).length : 0)); };
+        try {
+            if (typeof synth.addEventListener === 'function') synth.addEventListener('voiceschanged', onVoices);
+            else synth.onvoiceschanged = onVoices;
+        } catch (_) {}
+        build();
+        let tries = 0;
+        const poll = setInterval(() => {
+            if (!payload) { build(); if (payload) scan(true); }
+            if (payload || ++tries > 30) clearInterval(poll);
+        }, 500);
+    })();
 
     // 8.4.21: a preview's data URL and file type come from its bytes. With the
     // fixed "image/jpeg" label, a PNG preview still saved as a .jpg file.

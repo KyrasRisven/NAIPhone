@@ -29,8 +29,11 @@ async function editContact(contact: ChatContact) {
     let newAppendLore: boolean = contact.appendLoreTraits !== false;
     let newVerbosity: number | undefined = contact.replyVerbosity;
     let newAllowRoleplay: boolean = roleplayOn(contact);
-    let newEnableVoice: boolean   = contact.enableVoice === true;
-    let newReplyLanguage: string   = contact.replyLanguage || "";
+    let newEnableVoice: boolean = contact.enableVoice === true;
+    let newTtsVoice: string = String(contact.ttsVoice || "");
+    let newTtsRate: number | undefined = contact.ttsRate;
+    let newTtsPitch: number | undefined = contact.ttsPitch;
+    let newReplyLanguage: string = contact.replyLanguage || "";
     let newGender: "" | "male" | "female" = normalizeContactGender(contact.gender);
     let newAvatarColor: string | undefined = await resolveAvatarColor(contact);
     let modalHandle: any = null;
@@ -84,6 +87,9 @@ async function editContact(contact: ChatContact) {
             enableVoice: newEnableVoice,
             // 8.74.0: these two were lost when another button redrew the screen.
             replyLanguage: newReplyLanguage.trim() || undefined,
+            ttsVoice: newTtsVoice || undefined,
+            ttsRate: newTtsRate,
+            ttsPitch: newTtsPitch,
             avatarDecryption: tempAvatarDecryption.trim() || undefined
         };
         if (newGender) d.gender = newGender;
@@ -727,7 +733,47 @@ async function editContact(contact: ChatContact) {
                             if (c) { c.enableVoice = val; await saveChatState(s); }
                         }
                     }),
-                    api.v1.ui.part.text({ text: "Preferable Language and manner of speech", style: { fontSize: "0.8em", opacity: 0.7, margin: "4px 0px 0px" } }),
+                            await ttsLanguageDropdown({
+                                idBase: "nai-tts-char-lang",
+                                label: "Voice language",
+                                current: newTtsVoice,
+                                forCharacter: true,
+                                onPick: async (v) => {
+                                    newTtsVoice = v;
+                                    const s = await getChatState();
+                                    const c = s.contacts.find(x => x.lorebookId === contact.lorebookId);
+                                    if (c) {
+                                        c.ttsVoice = v || undefined;
+                                        await saveChatState(s);
+                                    }
+                                }
+                            }),
+                            ...ttsRatePitchParts({
+                                rate: newTtsRate ?? prefs.ttsRate ?? 1,
+                                pitch: newTtsPitch ?? prefs.ttsPitch ?? 1,
+                                onRate: async (v) => {
+                                    newTtsRate = v;
+                                    const s = await getChatState();
+                                    const c = s.contacts.find(x => x.lorebookId === contact.lorebookId);
+                                    if (c) {
+                                        c.ttsRate = v;
+                                        await saveChatState(s);
+                                    }
+                                },
+                                onPitch: async (v) => {
+                                    newTtsPitch = v;
+                                    const s = await getChatState();
+                                    const c = s.contacts.find(x => x.lorebookId === contact.lorebookId);
+                                    if (c) {
+                                        c.ttsPitch = v;
+                                        await saveChatState(s);
+                                    }
+                                }
+                            }),
+                            ttsTestRow("nai-tts-char", async (phrase) => {
+                                await speakVoiceText(phrase, { ttsVoice: newTtsVoice, ttsRate: newTtsRate, ttsPitch: newTtsPitch });
+                            }),
+                            api.v1.ui.part.text({ text: "Preferable Language and manner of speech", style: { fontSize: "0.8em", opacity: 0.7, margin: "4px 0px 0px" } }),
                     api.v1.ui.part.row({
                         style: { alignItems: "center", gap: "0", height: "32px", margin: "0", paddingRight: "4px" },
                         content: [
@@ -787,6 +833,9 @@ async function editContact(contact: ChatContact) {
                                 // 9.1.6: write it only when the player changed it, so an unset value keeps the default.
                                 if (newAllowRoleplay !== roleplayOn(contact)) c.allowRoleplay = newAllowRoleplay;
                                 c.enableVoice = newEnableVoice;
+                                c.ttsVoice = newTtsVoice || undefined;
+                                c.ttsRate = newTtsRate;
+                                c.ttsPitch = newTtsPitch;
                                 c.avatarColor = newAvatarColor;
                                 c.imageNegativeTags = newNegativeTags.trim() || undefined;
                                 c.styleOverride = newStyleOverride.trim() || undefined;

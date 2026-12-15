@@ -21,6 +21,7 @@ settings/llm-instructions.ts
 settings/instructions-manager.ts
 ui/design-tokens.ts
 sound-cues.ts
+sound-voices.ts
 core/state-management.ts
 generation/progress-check-redraw.ts
 messenger/threads-awareness-names.ts
