@@ -2,6 +2,12 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.8
+- New: Story Arc pace. Each arc has a pace: slow burn (each beat takes at least 30 replies), steady (12) or quick (4). Until a beat's replies are up, the AI only builds toward it with small moments and is told not to let it happen; after that it may happen when the moment feels natural. The arc editor shows how far along the current beat is, and Let it happen now skips the wait. New arcs start on slow burn; arcs made before this keep steady. Plix can change the pace too.
+- Fixed: A chat's own arc (Director › Story arc › Arc for this chat only) was saved but never used. It now steers that chat.
+- Fixed: Chats could get none of the story text, so characters did not know what was happening in the story. With a small context size (8k, the default with Opus off) the room left for the story was often under 2048 tokens, and it was rounded down to nothing. Chats now get whatever story text fits.
+- Changed: Chat replies pay more attention to the story. The last few sentences of the story are repeated right before each reply, and characters who were there or would have heard are told they know what happened and can bring it up. (If you changed the "Story context awareness instruction" yourself, yours is kept.)
+
 ## 9.1.7
 - Streamr › Go Live: tap 🔴 Go Live to host your own stream on a webcam or your phone, with a VTuber avatar, guests and a tip goal if you want. You say and do things yourself, and the AI writes the viewers, the guests and the chat. Your stream shows in the Location Chat, and your channel grows when the stream ends.
 - Streamr › Location Chat: a stream and the Location Chat share the room. At a streamer's place, the Location Chat shows a LIVE pill, and what happens in one reaches the other. Tap 📍 In Room to step into view of the camera or out of it.

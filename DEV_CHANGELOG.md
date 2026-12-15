@@ -2,6 +2,12 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.8
+- Story arc pace: `StoryArc.pace` (`ArcPace`, `ARC_PACE` minimum replies per beat) and `sinceBeat`. `arcInstructionBlock` has three phases by `arcBeatProgress` (under 50%: distant, nothing decisive; under 100%: build tension, no payoff; ready). `maybeCheckArc` counts `sinceBeat` on every tick and runs the beat check only once progress reaches 1. `sinceBeat` resets when a beat is done or the current beat changes. Old arcs (no `pace`) load as steady and ready. Plix action `pace | slow|steady|quick`.
+- `getDirectorData` now returns `arc`. In 9.1.7 it built its result from a fixed list of fields without `arc`, so chat arcs were written by `setDirectorData` but always read back as missing.
+- `stickyStoryBudget` (messenger/generation-context.ts) rounded every story budget down to a multiple of 2048, so budgets under 2048 became 0 and `getStoryContextTokens` returned nothing. It now uses a 256-token step below 4096. Also affects Context Preview.
+- Chat prompt: a `[ Latest in the story: … ]` line (the last ~700 characters of the story excerpt, cut at a sentence start) goes before the final reply instruction. Default `messenger_narrative_awareness` rewritten from "Take in consideration whether character is aware of this context" to say characters who were there or would have heard know the events.
+
 ## 9.1.7
 
 ### Hosted streams on the stream bus (hooks 1.7, host API 1.6)

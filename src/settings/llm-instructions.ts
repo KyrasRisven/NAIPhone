@@ -164,7 +164,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Story context awareness instruction",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: Take in consideration whether character is aware of this context. ]"
+            default: "[ Instruction: This is what has happened most recently. Characters who were there, or would have heard about it by now, know it: they bring it up, react to it and act on it. Only someone who could not have known stays unaware. ]"
         },
         messenger_private_mode: {
             description: "Private DM chat mode header block",
