@@ -4,13 +4,14 @@ Newest first. The same notes show in the phone after an update. These are for pl
 
 ## 9.1.7
 - Streamr › Go Live: tap 🔴 Go Live to host your own stream on a webcam or your phone, with a VTuber avatar, guests and a tip goal if you want. You say and do things yourself, and the AI writes the viewers, the guests and the chat. Your stream shows in the Location Chat, and your channel grows when the stream ends.
+- Streamr › Custom streams: pick ✍️ Custom as the stream type and write what the stream is about. The AI follows your idea for the whole stream, on your own stream too. Turn on 1-on-1 to make it a private stream for one viewer.
 - Streamr › Location Chat: a stream and the Location Chat share the room. At a streamer's place, the Location Chat shows a LIVE pill, and what happens in one reaches the other. Tap 📍 In Room to step into view of the camera or out of it.
 - Streamr › Stream screen: the status pills sit on the stream image, and the layout pill switches between Split, Cinema and Chat views. Live chat can show on the image as a box or in random spots on the screen, danmaku style. Settings set the text size of the streamer and of the chat, and the size of the chat box. The dock has two rows, and the other tools are in the 🧰 Tools sheet.
 - Streamr › Tip menu and goals: tap 📋 Menu to buy a request at a fixed price, and the streamer does it on camera. A goal ladder is a row of tip goals, each with its own reward. Edit both in the Director or on your own stream.
 - Streamr › Camera angles: tap 🎥 Angle to pick the angle of the next stream image, or lock it.
 - Streamr › Mood: a streamer's mood carries from moment to moment, and the stream image shows it. With Needr, a stream starts from the character's Needr state and sends its changes back. See and set the mood with 🌡️.
 - Streamr › Running gags: tap 📌 Pin to save a moment as an inside joke, and the regulars bring it up in later streams. Edit the gags under 📜 Lore.
-- Streamr › Strangers: with Mapr, a phone stream at a café, a park or a bar can draw a stranger who talks with the streamer for a few moments. Call one with 🎲 Encounter in the Director. Settings set how often strangers walk up.
+- Streamr › Strangers: with Mapr, a phone stream at a café, a park or a bar can draw a stranger who talks with the streamer for a few moments. Call one with 🎲 Encounter in the Director. A stranger can also come as a small group or a crowd. Settings set how often strangers walk up, and how often they come as a group.
 - Streamr › Viewer control: on some streams, viewer tips change what happens for a moment or two. Tap 🎮 to take control yourself, or give control to a VIP on your own stream.
 - Streamr › Off camera: in the streamer's room but off camera, you can try to distract the streamer, and chat notices. At a public place, a 🕵️ meter shows how close the people nearby are to noticing.
 - Streamr fixes: a stream moment no longer shows an empty chat, and chat messages no longer start with "[sub]" or "[vip]". A custom Superchat amount works without a tap on Apply, and a VTuber's clothes stay correct for the whole stream. A poll closes on its last beat, also on your own stream.
