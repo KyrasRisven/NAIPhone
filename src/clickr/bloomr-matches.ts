@@ -19,7 +19,7 @@ function _normalizeBloomrMatches(raw: any): Array<[string, number, number]> {
     for (const row of raw) {
         if (!Array.isArray(row) || row.length < 3) continue;
         const name = String(row[0] || "").trim();
-        const parsedAge = parseAdultAgeInput(row[1], { maxAge: 99 });
+        const parsedAge = parseAdultAgeInput(row[1]);
         if (!name || !parsedAge.valid || parsedAge.empty) continue;
         const sex = Number(row[2]) === 0 ? 0 : Number(row[2]) === 2 ? 2 : 1;
         out.push([name, parsedAge.age, sex]);
@@ -31,7 +31,7 @@ function _normalizeBloomrMatches(raw: any): Array<[string, number, number]> {
 function _bloomrProfileToMatchTuple(profile: any, displayNameFallback: string, age: number | null): [string, number, number] | null {
     const name = String(profile?.name || displayNameFallback || "").trim();
     if (!name || age === null) return null;
-    const parsedAge = parseAdultAgeInput(age, { maxAge: 99 });
+    const parsedAge = parseAdultAgeInput(age);
     if (!parsedAge.valid || parsedAge.empty) return null;
     return [name, parsedAge.age, _normalizeBloomrSexCode(profile?.sex, 2)];
 }
@@ -76,10 +76,10 @@ function parseBloomrMatchesList(raw: string, defaultSexCode: number): Array<[str
     const seen = new Set<string>();
     for (const line of lines) {
         // 8.71.0: tolerate **bold** and trailing punctuation.
-        const m = line.replace(/\*\*/g, "").replace(/[\s.\-\u2013\u2014]+$/, "").match(/^(.+?),\s*(\d{1,3})\s*\(([^)]+)\)/i);
+        const m = line.replace(/\*\*/g, "").replace(/[\s.\-\u2013\u2014]+$/, "").match(/^(.+?),\s*(\d+)\s*\(([^)]+)\)/i);
         if (!m) continue;
         const name = m[1].trim().replace(/^"|"$/g, "");
-        const _parsedMatchAge = parseAdultAgeInput(m[2], { maxAge: 99 });
+        const _parsedMatchAge = parseAdultAgeInput(m[2]);
         if (!name || !_parsedMatchAge.valid || _parsedMatchAge.empty) continue;
         const age = _parsedMatchAge.age;
         const sexCode = _normalizeBloomrSexCode(m[3], defaultSexCode);

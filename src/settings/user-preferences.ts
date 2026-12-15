@@ -209,7 +209,7 @@ const DEFAULT_THEME = THEMES[0];
 const STORAGE_KEY_PREFS = "user_preferences";
 const STORAGE_KEY_PREFS_BACKUP = "user_preferences_backup";
 
-const HOME_APP_NAMES = ["Messenger", "Scrollr", "Gallery", "Camera", "Tempest", "Bloomr", "Clickr", "Lustron", "Hex"] as const;
+const HOME_APP_NAMES = ["Messenger", "Scrollr", "Gallery", "Camera", "Tempest", "Bloomr", "Clickr", "Lustron", "Hex", "Plix"] as const;
 type HomeAppName = typeof HOME_APP_NAMES[number];
 const DEFAULT_HOME_APP_ORDER: HomeAppName[] = [...HOME_APP_NAMES];
 

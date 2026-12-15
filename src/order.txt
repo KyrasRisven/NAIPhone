@@ -51,6 +51,7 @@ location/hook-d-providers.ts
 location/location-chat.ts
 location/stream-bus.ts
 clock/hook-b-tick-bus.ts
+clock/time-management.ts
 gallery/hook-c-index-purge-queue.ts
 external-apps/registry-ui.ts
 external-apps/rpc-requests.ts
@@ -65,7 +66,6 @@ contacts/character-sheet.ts
 images/flexy-meta.ts
 images/v5-budget.ts
 images/model-choice.ts
-clock/time-management.ts
 ui/color-helpers.ts
 weather/state-context-text.ts
 weather/phone-background-images.ts
@@ -101,11 +101,13 @@ roleplay/end-scene-past-scenes.ts
 messenger/alternative-replies.ts
 director/data-instructions.ts
 director/time-skip-pacing.ts
+director/story-arc.ts
 messenger/listen-in.ts
 messenger/directing-a-listen-in.ts
 hex/state-instructions.ts
 hex/presets-screens.ts
 director/screen.ts
+plix/plix.ts
 messenger/group-turn-taking.ts
 messenger/reply-generation.ts
 story/context-injection.ts

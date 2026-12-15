@@ -370,6 +370,14 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
                     });
             })(),
             ...(_has("plan") ? [_row("\u{1F5FA}\uFE0F", "Plan ahead", _j([Array.isArray(_dd.beats) && _dd.beats.length ? `${_dd.beats.length} beats` : "", "beats, pacing, where it is heading"]), _go("plan"))] : []),
+            await (async () => {
+                const _sa = await getArc("story");
+                const _ca = await getArc(contactId);
+                const _beat = (a: StoryArc | null) => a && arcIsActive(a) ? (arcCurrentBeat(a) || { text: "all beats done" }).text : "";
+                return _row("\u{1F9ED}", "Story arc", _j([_beat(_ca) ? `this chat: ${_beat(_ca)}` : "", _beat(_sa) ? `story: ${_beat(_sa)}` : "", !_beat(_sa) && !_beat(_ca) ? "an ending and the beats on the way" : ""]),
+                    async () => { await close(); await openArcPicker(contactId); });
+            })(),
+            _row("\u{1FAE7}", "Talk to Plix", "out of character: say how this chat feels", async () => { await close(); await openPlix(contactId); }),
             ...(_has("time") ? [_row("\u23ED\uFE0F", "Move time", "skip ahead", _go("time"))] : []),
             ...(_has("people") ? [_row("\u{1F465}", "Other people", _j([_dd.secret ? "secret set" : "", "secret agenda, play as, listen in, let them talk"]), _go("people"))] : []),
             _row("\u{1F4F8}", "Picture and summary", "visualize the scene, summarize the chat", async () => { await close(); await openThisChat(contactId, "generate"); }),
@@ -383,3 +391,18 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
 let _directorGroup: string | null = null;
 async function openDirectorHome(contactId: string): Promise<void> { _directorGroup = null; await openDirectorModal(contactId); }
 
+
+// Story arc or this chat's own arc.
+async function openArcPicker(contactId: string): Promise<void> {
+    const s = await getChatState();
+    const name = (s.contacts.find(c => c.lorebookId === contactId) || {} as any).displayName || "this chat";
+    let h: any = null;
+    const back = () => openDirectorHome(contactId);
+    h = await navModalOpen({
+        title: "\u{1F9ED} Story arc", size: "small", content: [
+            api.v1.ui.part.text({ text: "The story arc steers every chat (and the story text, if you choose). A chat arc steers only this chat, on top of it.", style: { fontSize: "0.76em", opacity: "0.7", margin: "0 0 6px" } }),
+            api.v1.ui.part.button({ text: "Story arc", style: { width: "100%", margin: "2px 0" }, callback: async () => { try { await h?.close(); } catch { } await openStoryArcModal("story", back); } }),
+            api.v1.ui.part.button({ text: `Arc for ${name} only`, style: { width: "100%", margin: "2px 0" }, callback: async () => { try { await h?.close(); } catch { } await openStoryArcModal(contactId, back); } })
+        ]
+    }, back);
+}

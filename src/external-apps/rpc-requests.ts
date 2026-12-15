@@ -44,7 +44,8 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 contacts.push({
                     lorebookId: c.lorebookId,
                     displayName: disp,
-                    ...(_ageNum > 0 && _ageNum < 200 ? { age: _ageNum } : {}),
+                    // 9.1.7: any known age goes to apps. A cutoff at 200 left long-lived characters with no age.
+                    ...(_ageNum > 0 ? { age: _ageNum } : {}),
                     fullName: String(c.fullName || ""),
                     gender: normalizeContactGender(c.gender),
                     isGroup: !!c.isGroup,

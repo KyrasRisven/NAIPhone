@@ -1072,19 +1072,20 @@ function extractAgeFromText(text: string): { age: number | null; estimated: bool
     const raw = String(text || "");
     if (!raw.trim()) return { age: null, estimated: false };
 
+    // 1.9.2: no upper limit on the age, and any number of digits (it was 5 to 120, 3 digits).
     // 1. Explicit numeric age patterns
     const patterns: RegExp[] = [
-        /\bage\s*[:=\-]\s*(\d{1,3})\b/i,
-        /\b(\d{1,3})\s*(?:-\s*)?(?:years?|yrs?)\s*(?:-\s*)?old\b/i,
-        /\b(\d{1,3})\s*(?:y\/o|yo)\b/i,
-        /\baged?\s+(\d{1,3})\b/i,
-        /\bis\s+(?:a\s+|an\s+)?(\d{1,3})\s*(?:-\s*)?(?:year|yr)/i
+        /\bage\s*[:=\-]\s*(\d+)\b/i,
+        /\b(\d+)\s*(?:-\s*)?(?:years?|yrs?)\s*(?:-\s*)?old\b/i,
+        /\b(\d+)\s*(?:y\/o|yo)\b/i,
+        /\baged?\s+(\d+)\b/i,
+        /\bis\s+(?:a\s+|an\s+)?(\d+)\s*(?:-\s*)?(?:year|yr)/i
     ];
     for (const re of patterns) {
         const m = raw.match(re);
         if (m && m[1]) {
             const n = parseInt(m[1], 10);
-            if (Number.isFinite(n) && n >= 5 && n <= 120) {
+            if (Number.isFinite(n) && n >= 5) {
                 return { age: n, estimated: false };
             }
         }
