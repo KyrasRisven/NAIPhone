@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.18.0
+version: 1.19.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2401,6 +2401,8 @@ type BeatUndoSnapshot = {
   // 1.18.0: The ladder and the waiting rewards before the beat. The menu itself is not part of a beat.
   goalLadder?: GoalLadderStep[];
   pendingRewards?: StreamRewardRequest[];
+  // 1.19.0: The camera angle before the beat, so a rewind brings back a used "Next beat" angle.
+  cameraAngleOverride?: string | null;
 };
 
 
@@ -2582,6 +2584,9 @@ type ActiveStreamSession = {
   tipMenu?: TipMenuItem[];
   goalLadder?: GoalLadderStep[];
   pendingRewards?: StreamRewardRequest[];
+  // 1.19.0: The camera angle preset for the next image (see "Camera angles"), and whether it stays.
+  cameraAngleOverride?: string | null;
+  cameraAngleLock?: boolean;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3477,6 +3482,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       ...normalizeEncounterFields(s),
       moodState: normalizeStreamMood(s.moodState),
       ...normalizeTipMenuFields(s),
+      ...normalizeCameraAngleFields(s),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -5644,7 +5650,8 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     encounterRequested: s.encounterRequested === true,
     moodState: s.moodState ? normalizeStreamMood(s.moodState) : null,
     goalLadder: (s.goalLadder || []).map((x) => ({ ...x })),
-    pendingRewards: (s.pendingRewards || []).map((x) => ({ ...x }))
+    pendingRewards: (s.pendingRewards || []).map((x) => ({ ...x })),
+    cameraAngleOverride: s.cameraAngleOverride || null
   };
 }
 
@@ -6660,6 +6667,7 @@ async function executeStreamBeat(opts: {
         opts.mode === "hex_hit" ||
         opts.mode === "reframe" ||
         cur.autoCamera === true ||
+        (!streamerFullVt && !!cameraAnglePreset(cur.cameraAngleOverride)) ||
         !cur.frameId;
 
     let finalImgPrompt = parsed.imagePrompt;
@@ -6704,6 +6712,8 @@ async function executeStreamBeat(opts: {
     finalImgPrompt = applyEncounterToImagePrompt(finalImgPrompt, cur.activeEncounter);
     // 1.17.0: The mood's blush and sweat tags, and the body props (not on a VTuber avatar).
     finalImgPrompt = applyMoodToImagePrompt(finalImgPrompt, cur.moodState, [cur.streamerName, cur.vtuberName || ""], !_beatHidesRealOutfit);
+    // 1.19.0: The camera angle preset (image tags only, no text tokens). A full VTuber shows an avatar, so it has none.
+    if (!streamerFullVt) finalImgPrompt = applyCameraAngleToImagePrompt(finalImgPrompt, cur.cameraAngleOverride);
     // 1.12.2: With an overlay model, Streamr writes the stream image itself: no character, no place, no outfit.
     if (_beatModelOverlay) finalImgPrompt = buildVtuberScreenPrompt(effectiveStreamStyle(cur), parsed.gameScreen);
 
@@ -6726,6 +6736,8 @@ async function executeStreamBeat(opts: {
         wardrobeHistory: cur.wardrobeHistory,
         enforceOutfit
       });
+      // 1.19.0: A "Next beat" angle is used up by this image.
+      if (!streamerFullVt) consumeCameraAngle(cur);
     } else {
       cur.framePrompt = finalImgPrompt;
     }
@@ -10567,6 +10579,121 @@ async function toggleEncounterCamera(): Promise<void> {
   await renderStreamr();
 }
 
+// ── Camera angles (1.19.0) ──
+// 1.19.0: One tap sets the camera angle of the next stream image. The preset only adds image tags after the AI
+// writes the IMAGE line, so it costs no text tokens. "Next beat" clears the angle after one image, and "Lock" keeps
+// it until the player picks Auto. A full VTuber shows an avatar on an overlay, not a camera, so it has no angles.
+
+type CameraAnglePreset = { id: string; label: string; short: string; tags: string[] };
+
+const CAMERA_ANGLE_PRESETS: CameraAnglePreset[] = [
+  { id: "default", label: "Auto", short: "Auto", tags: [] },
+  { id: "pov_closeup", label: "POV / Close-Up", short: "Close-Up", tags: ["close-up", "looking at viewer", "shallow depth of field", "intimate framing"] },
+  { id: "from_behind", label: "From Behind", short: "Behind", tags: ["from behind", "looking back at viewer", "over-the-shoulder angle"] },
+  { id: "low_angle", label: "Low Angle", short: "Low", tags: ["low angle", "looking down at viewer", "dramatic perspective"] },
+  { id: "high_angle", label: "Top-Down", short: "Top-Down", tags: ["from above", "high angle", "looking up at viewer"] },
+  { id: "mirror_shot", label: "Mirror Shot", short: "Mirror", tags: ["mirror reflection", "full-to-upper body framing", "candid angle"] },
+  { id: "tease_crop", label: "Tease Crop", short: "Tease", tags: ["cropped framing", "focus on torso and expression", "teasing composition"] }
+];
+
+// Angle and gaze tags that the AI often writes. A preset removes them, so two angles never fight in one image.
+const CAMERA_ANGLE_CONFLICT_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|pov|over[- ]the[- ]shoulder( angle)?|looking (back |down |up )?at viewer|mirror reflection|cropped framing|upper body|cowboy shot|full body|portrait)$/i;
+
+// The angle chip strip under the dock, open or closed. Only the screen state, not stored.
+let _angleStripOpen = false;
+
+function cameraAnglePreset(id: string | null | undefined): CameraAnglePreset | null {
+  const p = CAMERA_ANGLE_PRESETS.find((x) => x.id === id);
+  return p && p.tags.length ? p : null;
+}
+
+// The subject tags at the start of the base block (rating, NSFW weight, "1girl", "solo"). The angle goes after them.
+const IMG_LEAD_TAG_RE = /^(rating:\S+|-?[\d.]+::.*|nsfw|\d+(girl|boy|person|other)s?|solo|multiple (girls|boys|people)|virtual youtuber|live2d|stream overlay)$/i;
+
+// Puts the preset's tags in the base block ⦗...⦘ and removes the angle and gaze tags of every block.
+function applyCameraAngleToImagePrompt(prompt: string, presetId: string | null | undefined): string {
+  const p = cameraAnglePreset(presetId);
+  const text = String(prompt || "");
+  if (!p || !text.trim()) return text;
+  const keepTags = (inner: string): string[] => String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !CAMERA_ANGLE_CONFLICT_RE.test(t));
+  let placed = false;
+  let out = text.replace(/([⦗⟬])([\s\S]*?)([⦘⟭])/g, (_m, open, inner, close) => {
+    const tags = keepTags(inner);
+    if (open === "⦗" && !placed) {
+      placed = true;
+      let at = 0;
+      while (at < tags.length && at < 10 && IMG_LEAD_TAG_RE.test(tags[at])) at++;
+      tags.splice(at, 0, ...p.tags);
+    }
+    return `${open}${tags.join(", ")}${close}`;
+  });
+  if (!placed) out = `${p.tags.join(", ")}, ${out}`;
+  return out;
+}
+
+// After an image: a "Next beat" angle is used up. Returns true when the angle cleared.
+function consumeCameraAngle(s: ActiveStreamSession): boolean {
+  if (!s.cameraAngleOverride || s.cameraAngleLock) return false;
+  s.cameraAngleOverride = null;
+  return true;
+}
+
+function normalizeCameraAngleFields(s: any): Partial<ActiveStreamSession> {
+  const id = cameraAnglePreset(s?.cameraAngleOverride) ? String(s.cameraAngleOverride) : null;
+  return { cameraAngleOverride: id, cameraAngleLock: s?.cameraAngleLock === true };
+}
+
+async function setCameraAngle(id: string | null | undefined, lock?: boolean): Promise<void> {
+  if (blockedByActiveBeat()) return;
+  const st = await loadStreamrState();
+  const cur = st.activeStream;
+  if (!cur) return;
+  if (id !== undefined) cur.cameraAngleOverride = cameraAnglePreset(id) ? id : null;
+  if (lock !== undefined) cur.cameraAngleLock = lock;
+  // Auto also ends the lock, so the next pick is for one beat again (the default).
+  else if (id !== undefined && !cur.cameraAngleOverride) cur.cameraAngleLock = false;
+  await saveStreamrState(st);
+  await renderStreamr();
+}
+
+// The 🎥 button for the action row. It shows the angle that waits for the next image.
+function cameraAngleButton(stream: ActiveStreamSession): ExtUiNode {
+  const p = cameraAnglePreset(stream.cameraAngleOverride);
+  return vui.part.button({
+    text: p ? `\u{1F3A5} ${p.short}${stream.cameraAngleLock ? " \u{1F512}" : ""}` : "\u{1F3A5} Angle",
+    disabled: _streamrBusy,
+    style: {
+      flex: "0.9", minWidth: "0", height: "28px", padding: "0 4px", margin: "0", fontSize: "0.7em", fontWeight: "bold",
+      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", borderRadius: "6px", color: "#fff",
+      background: p ? "rgba(14,165,233,0.32)" : (_angleStripOpen ? "rgba(14,165,233,0.18)" : "rgba(255,255,255,0.06)"),
+      border: p || _angleStripOpen ? "1px solid #0ea5e9" : "1px solid rgba(255,255,255,0.15)"
+    },
+    callback: async () => { _angleStripOpen = !_angleStripOpen; await renderStreamr(); }
+  });
+}
+
+// The chip strip: one row that scrolls sideways, with the presets and the Next beat / Lock switch.
+function cameraAngleStrip(stream: ActiveStreamSession): ExtUiNode[] {
+  if (!_angleStripOpen) return [];
+  const cur = stream.cameraAngleOverride || "default";
+  const chip = (text: string, on: boolean, fn: () => Promise<void>): ExtUiNode => vui.part.button({
+    text,
+    disabled: _streamrBusy,
+    style: {
+      flex: "0 0 auto", height: "24px", padding: "0 8px", margin: "0", fontSize: "0.66em", whiteSpace: "nowrap", borderRadius: "999px", color: "#fff",
+      background: on ? "rgba(14,165,233,0.4)" : "rgba(255,255,255,0.06)", border: on ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.15)"
+    },
+    callback: fn
+  });
+  return [vui.part.row({
+    style: { gap: "4px", alignItems: "center", width: "100%", overflowX: "auto", flexWrap: "nowrap", paddingBottom: "2px" },
+    content: [
+      chip(stream.cameraAngleLock ? "\u{1F512} Lock" : "1× Next beat", stream.cameraAngleLock === true, async () => { await setCameraAngle(undefined, !stream.cameraAngleLock); }),
+      ...CAMERA_ANGLE_PRESETS.map((p) => chip(p.label, cur === p.id, async () => { await setCameraAngle(p.id === "default" ? null : p.id); }))
+    ]
+  })];
+}
+
 // ── Tip menu & goal ladder (1.18.0) ──
 // 1.18.0: A stream can have a tip menu (fixed-price requests) and a goal ladder (tip goals in a row). The ladder's
 // active tier is the stream's normal `goal`, linked by goal.ladderStepId. A tier that fills rolls the extra credits
@@ -12698,6 +12825,8 @@ async function rewindLastBeat(): Promise<void> {
     // 1.18.0: The ladder and the waiting rewards as before the beat (cur.goal came back above).
     if (Array.isArray(snap.goalLadder)) cur.goalLadder = normalizeGoalLadder(snap.goalLadder);
     if (Array.isArray(snap.pendingRewards)) cur.pendingRewards = normalizeRewardRequests(snap.pendingRewards);
+    // 1.19.0: A "Next beat" angle that the undone beat used waits again.
+    if (snap.cameraAngleOverride !== undefined) cur.cameraAngleOverride = cameraAnglePreset(snap.cameraAngleOverride) ? snap.cameraAngleOverride : null;
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -14188,7 +14317,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ]
   });
 
-  const bottomDock = stream.isPlayerHost ? buildHostDock(stream, pollsAllowed) : stream.endedByStreamer ? endedDock : vui.part.column({
+  const bottomDock = stream.isPlayerHost ? buildHostDock(stream, pollsAllowed, !fullVtuber) : stream.endedByStreamer ? endedDock : vui.part.column({
     style: {
       width: "100%",
       padding: "5px 7px 6px",
@@ -14260,6 +14389,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
               await executeStreamBeat({ mode: "watch" });
             }
           }),
+          // 1.19.0: The camera angle of the next image (not for a full VTuber).
+          ...(!fullVtuber ? [cameraAngleButton(stream)] : []),
           vui.part.button({
             text: "💸 Tip",
             disabled: _streamrBusy,
@@ -14274,6 +14405,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           })
         ]
       }),
+      ...(!fullVtuber ? cameraAngleStrip(stream) : []),
       vui.part.row({
         style: { gap: "5px", alignItems: "center", width: "100%" },
         content: [
@@ -16367,7 +16499,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     cur.chatLog = cur.chatLog.slice(-36);
 
     // The image: none while the camera is paused.
-    const newImage = !paused && (opts.forceNewImage === true || mode === "start" || opts.mode === "reframe" || cur.autoCamera === true || !cur.frameId);
+    const newImage = !paused && (opts.forceNewImage === true || mode === "start" || opts.mode === "reframe" || cur.autoCamera === true || !cur.frameId ||
+      (!fullVt && !!cameraAnglePreset(cur.cameraAngleOverride)));
     if (newImage && parsed.imagePrompt && !/^NONE\b/i.test(parsed.imagePrompt.trim())) {
       // A person with no known looks (often the player) gets the template word itself, ⦇CONSTANT_APPEARANCE⦈.
       // The host keeps the text inside ⦇⦈ as tags, so empty the block.
@@ -16378,6 +16511,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       prompt = applyEncounterToImagePrompt(prompt, cur.activeEncounter);
       // 1.17.0: The host's mood tags, and the body props (not on a VTuber avatar).
       prompt = applyMoodToImagePrompt(prompt, cur.moodState, [drawHost ? P : shown], !fullVt);
+      // 1.19.0: The camera angle preset. A full VTuber shows an avatar, so it has no angle.
+      if (!fullVt) prompt = applyCameraAngleToImagePrompt(prompt, cur.cameraAngleOverride);
       const oldFrameId = cur.frameId;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
@@ -16397,6 +16532,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         enforceOutfit: !fullVt,
         avatarOnly: fullVt
       });
+      if (!fullVt) consumeCameraAngle(cur);
     }
     if (discardedUndoFrameId && discardedUndoFrameId !== cur.frameId && discardedUndoFrameId !== String(cur.lastUndo?.frameId || "")) {
       await purgeOldStreamImages([discardedUndoFrameId], latest);
@@ -16700,7 +16836,7 @@ function buildHostSubtitleNodes(stream: ActiveStreamSession): ExtUiNode[] {
   return out;
 }
 
-function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtUiNode {
+function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean, angleAllowed: boolean): ExtUiNode {
   const muted = stream.micMuted === true;
   const paused = stream.camPaused === true;
   const oneOnOne = isOneOnOneCategory(stream.category);
@@ -16757,6 +16893,8 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
           modeChip("say", "\u{1F4AC} Say"),
           modeChip("do", "\u{1F3AC} Do"),
           modeChip("saydo", "\u{1F4AC}+\u{1F3AC}"),
+          // 1.19.0: The camera angle of the next image (not for a full VTuber avatar).
+          ...(angleAllowed ? [cameraAngleButton(stream)] : []),
           vui.part.button({
             text: _streamrBusy ? "⏳ Live..." : "▶ Let Chat Run",
             disabled: _streamrBusy,
@@ -16765,6 +16903,7 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
           })
         ]
       }),
+      ...(angleAllowed ? cameraAngleStrip(stream) : []),
       vui.part.row({
         style: { gap: "5px", alignItems: "center", width: "100%" },
         content: [
@@ -17082,7 +17221,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.18.0 (tip menu) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.19.0 (camera angles) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
