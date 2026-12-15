@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.20.0
+version: 1.21.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -1753,6 +1753,27 @@ function isStreamClothingTag(tag: string): boolean {
 // 1.12.7: True when the stream image never shows the human's real clothes: a full VTuber (the avatar is all chat
 // sees, also with an overlay model), or a hybrid VTuber with "Keep Kayfabe". The tracked OUTFIT then stays out of
 // the image prompt and the frame meta.
+// 1.21.0: The image rules name the avatar's base tags ("virtual youtuber, live2d, stream overlay"), and the AI
+// sometimes copies them into OUTFIT. They are no clothes. Once saved as the outfit, every later beat repeated them as
+// the streamer's real clothes, so the real clothes stayed lost until the stream ended.
+const AVATAR_TAG_RE = /^(virtual youtuber|vtuber|live2d|3d model|pngtuber|stream overlay|.*\bavatar\b.*)$/i;
+
+function dropAvatarTags(outfit: string): string {
+  return String(outfit || "").split(",").map((t) => t.trim()).filter((t) => t && !AVATAR_TAG_RE.test(t)).join(", ");
+}
+
+// 1.21.0: Cleans a stream that saved the avatar tags as its outfit. With no real tag left, the outfit goes back to
+// the last full outfit, or else to the outfit at stream start.
+function healAvatarOutfit(s: ActiveStreamSession): void {
+  const was = String(s.currentOutfit || "").trim();
+  s.wardrobeHistory = (s.wardrobeHistory || []).filter((t) => !AVATAR_TAG_RE.test(String(t).trim()));
+  s.lastFullOutfit = dropAvatarTags(s.lastFullOutfit || "");
+  const clean = dropAvatarTags(was);
+  if (clean === was) return;
+  const start = s.preStreamOutfit ? dropAvatarTags(s.preStreamOutfit.v5Tags || s.preStreamOutfit.proseSummary) : "";
+  s.currentOutfit = (clean || s.lastFullOutfit || start).slice(0, 260);
+}
+
 async function vtuberHidesRealOutfit(streamerId: string): Promise<boolean> {
   const vt = tagEnum(await getStreamrTags(streamerId), "vtuber");
   if (!vt) return false;
@@ -2407,6 +2428,8 @@ type BeatUndoSnapshot = {
   stealthSuspicion?: number;
   stealthLocationId?: string;
   stealthActive?: boolean;
+  // 1.21.0: The toy before the beat.
+  activeToy?: InteractiveToyState;
 };
 
 
@@ -2597,6 +2620,8 @@ type ActiveStreamSession = {
   stealthSuspicion?: number;
   stealthLocationId?: string;
   stealthActive?: boolean;
+  // 1.21.0: The remote toy (see "Toy control").
+  activeToy?: InteractiveToyState;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3494,6 +3519,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       ...normalizeTipMenuFields(s),
       ...normalizeCameraAngleFields(s),
       ...normalizeStealthFields(s),
+      ...normalizeToyFields(s),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -4629,8 +4655,9 @@ async function runRoomReaction(): Promise<void> {
     let lines: StreamChatLine[] = [];
     let delta = 0;
     let tip = 0;
+    // 1.21.0: Read here, so the tip step below can use it for the toy.
+    const rosterNow = await fetchHostRoster();
     if (profile && roster.length) {
-      const rosterNow = await fetchHostRoster();
       const roomName = rosterNow.currentPersonaName || "The player";
       const shown = s0.vtuberName || s0.streamerName;
       // 1.20.0: An off-camera tease stays hidden from chat.
@@ -4684,6 +4711,8 @@ async function runRoomReaction(): Promise<void> {
         noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
         // 1.20.0: The tip can raise the stealth meter.
         bumpStealth(cur, [tip], "tips");
+        // 1.21.0: The tip can set the toy level.
+        toyTipBetweenBeats(cur, toyAllowed(cur, rosterNow.adultContentEnabled), tip);
       }
       cur.chatLog = cur.chatLog.slice(-36);
     }
@@ -5672,7 +5701,8 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     cameraAngleOverride: s.cameraAngleOverride || null,
     stealthSuspicion: s.stealthSuspicion || 0,
     stealthLocationId: s.stealthLocationId || "",
-    stealthActive: s.stealthActive === true
+    stealthActive: s.stealthActive === true,
+    activeToy: normalizeToy(s.activeToy)
   };
 }
 
@@ -6042,6 +6072,8 @@ async function executeStreamBeat(opts: {
     if (_beatModelOverlay) {
       eventParts.push(`MODEL EMOTION: Directly below the COMMUNITY_TIP line, add one line "MODEL_EMOTION: <emotion>" with the emotion that ${stream.vtuberName || stream.streamerName}'s avatar shows at the end of this moment. Use exactly one of: neutral, ${VTUBER_EMOTION_KEYS.join(", ")}.`);
     }
+    // 1.21.0: An outfit with avatar tags in it is cleaned before the prompt shows it.
+    healAvatarOutfit(stream);
     // 1.12.7: A VTuber's real clothes never show, so they stay out of the IMAGE prompt.
     if (stream.currentOutfit && _beatHidesRealOutfit) {
       eventParts.push(`${stream.streamerName}'s real clothes (off camera, chat never sees them): ${stream.currentOutfit}. Keep OUTFIT up to date, but never put these clothes or any undressed tags in IMAGE.`);
@@ -6178,6 +6210,14 @@ async function executeStreamBeat(opts: {
       eventParts.push(`KEEP KAYFABE: Write ACTION and SPEECH about ${kayfabeName} the avatar only. Never mention the human behind ${kayfabeName}.`);
     }
     const proseName = kayfabeName || stream.streamerName;
+    // 1.21.0: The remote toy (see "Toy control"). The player's own tip of this beat sets the level now.
+    const playerTipNow = opts.mode === "superchat" && opts.playerComment && opts.superchatTier ? Math.max(10, Math.trunc(opts.superchatAmount || 50))
+      : opts.mode === "menu" && opts.menuItem ? opts.menuItem.cost : 0;
+    const toyOn = toyAllowed(stream, rosterInfo.adultContentEnabled);
+    const toyPrep = opts.mode === "reframe" ? TOY_NONE : prepareToyForBeat(stream, toyOn, {
+      hosted: false, name: proseName, nowTip: playerTipNow
+    });
+    if (toyPrep.directive) eventParts.push(toyPrep.directive);
     // 1.17.0: The streamer's mood (see "Stream mood"). A reframe keeps the mood and asks for no mood lines.
     const moodRun = opts.mode !== "reframe";
     const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
@@ -6394,6 +6434,9 @@ async function executeStreamBeat(opts: {
       }
     }
 
+    // 1.21.0: Avatar tags in OUTFIT are no clothes. With only avatar tags, the line is empty, so the outfit stays.
+    healAvatarOutfit(cur);
+    parsed.outfit = dropAvatarTags(parsed.outfit);
     // 2) Reconcile outfit tags (updating if changed, stripping removed garments, and restoring put-on garments)
     const outfitResult = reconcileOutfitAfterBeat(
       cur.currentOutfit,
@@ -6633,6 +6676,8 @@ async function executeStreamBeat(opts: {
       if (opts.mode === "menu" && opts.menuItem?.arousalBump) needrEvents.push(...(await applyArousalBump(cur, opts.menuItem.arousalBump, `Tip menu: ${opts.menuItem.label}`)));
       // 1.20.0: An off-camera tease costs composure and adds arousal.
       if (teaseRun) needrEvents.push(...(await applyOffCamTeaseAfterBeat(cur)));
+      // 1.21.0: A running toy costs composure and adds arousal. The crowd tip sets the level for the next beats.
+      needrEvents.push(...(await applyToyAfterBeat(cur, stream, toyPrep, toyOn, [!curOneOnOne && cur.goal && parsed.communityTip > 0 ? parsed.communityTip : 0], false)));
       if (cur.lastUndo && needrEvents.length) cur.lastUndo.needrEvents = needrEvents;
     } else {
       cur.moodState = moodPrep;
@@ -10615,6 +10660,278 @@ async function toggleEncounterCamera(): Promise<void> {
   await renderStreamr();
 }
 
+// ── Toy control (1.21.0) ──
+// 1.21.0: The remote toy counts only on an adult stream at spiciness TOY_SPICE_MIN or more. Its level
+// goes from 0 (Off) to 4 (Ultra). Tips set the level for 1 or 2 beats. The player can buy 🎮 control of a contact's
+// toy, and on the player's own stream a VIP viewer can hold the remote. On a contact's stream each toy beat costs
+// composure and adds arousal (Needr gets the arousal). The player's own mood never changes here, because only the
+// player sets it (the HARD RULE of the hosted beat).
+
+type ToyLevel = 0 | 1 | 2 | 3 | 4;
+type ToyPattern = "steady" | "pulse" | "wave" | "random";
+type InteractiveToyState = {
+  active: boolean;
+  level: ToyLevel;
+  pattern: ToyPattern;
+  // The beats left at this level. A beat with the toy on counts one down. At 0 the toy stops and tips run it again.
+  beatsRemaining: number;
+  controller: "tips" | "player" | "vip";
+  controllerName?: string;
+};
+type ToyPrep = { running: boolean; level: ToyLevel; pattern: ToyPattern; who: string; directive: string; note: string };
+
+const TOY_SPICE_MIN = 4;
+const TOY_CONTROL_COST = 250;
+const TOY_CONTROL_BEATS = 4;
+const TOY_LEVEL_NAMES = ["Off", "Low", "Medium", "High", "Ultra"];
+const TOY_PATTERNS: ToyPattern[] = ["steady", "pulse", "wave", "random"];
+const TOY_TELLS = ["", "a small twitch and a quick smile", "a shaky breath and a pause in a sentence", "gasps, squirming, losing the thread", "barely able to talk, gripping the desk"];
+const TOY_OFF: InteractiveToyState = { active: false, level: 0, pattern: "steady", beatsRemaining: 0, controller: "tips" };
+const TOY_NONE: ToyPrep = { running: false, level: 0, pattern: "steady", who: "", directive: "", note: "" };
+
+function toyAllowed(s: ActiveStreamSession, adultEnabled: boolean): boolean {
+  return adultEnabled && s.spiciness >= TOY_SPICE_MIN;
+}
+
+// Under 50 Cr is Low, 50 to 149 Medium, 150 to 299 High, 300 or more Ultra.
+function toyLevelForTip(a: number): ToyLevel {
+  return a <= 0 ? 0 : a < 50 ? 1 : a < 150 ? 2 : a < 300 ? 3 : 4;
+}
+
+function normalizeToy(raw: any): InteractiveToyState {
+  if (!raw || typeof raw !== "object") return { ...TOY_OFF };
+  const level = Math.max(0, Math.min(4, Math.trunc(Number(raw.level) || 0))) as ToyLevel;
+  const beats = Math.max(0, Math.min(9, Math.trunc(Number(raw.beatsRemaining) || 0)));
+  const controller = raw.controller === "player" || raw.controller === "vip" ? raw.controller : "tips";
+  const name = String(raw.controllerName || "").trim().slice(0, 40);
+  return {
+    active: level > 0 && beats > 0,
+    level,
+    pattern: TOY_PATTERNS.includes(raw.pattern) ? raw.pattern : "steady",
+    beatsRemaining: beats,
+    controller,
+    ...(controller !== "tips" && name ? { controllerName: name } : {})
+  };
+}
+
+// Older streams load with the toy off.
+function normalizeToyFields(s: any): Partial<ActiveStreamSession> {
+  return { activeToy: normalizeToy(s?.activeToy) };
+}
+
+// A tip sets the level, and a bigger tip wins. Level 3 and 4 last 2 beats.
+function raiseToyForTip(t: InteractiveToyState, amount: number): ToyLevel {
+  const lvl = toyLevelForTip(amount);
+  if (!lvl) return 0;
+  if (lvl >= (t.beatsRemaining > 0 ? t.level : 0)) t.level = lvl;
+  t.beatsRemaining = Math.max(t.beatsRemaining, lvl >= 3 ? 2 : 1);
+  t.active = true;
+  return lvl;
+}
+
+// Runs when the prompt is built, and changes the prompt-time stream's toy. nowTip is the player's own tip of this beat
+// (known before the beat). A VIP changes the level and the pattern each beat.
+function prepareToyForBeat(s: ActiveStreamSession, allowed: boolean, o: { hosted: boolean; name: string; nowTip: number }): ToyPrep {
+  if (!allowed) {
+    s.activeToy = { ...TOY_OFF };
+    return { ...TOY_NONE };
+  }
+  const t = normalizeToy(s.activeToy);
+  const notes: string[] = [];
+  if (t.controller === "tips" && o.nowTip > 0) raiseToyForTip(t, o.nowTip);
+  if (t.controller === "vip" && t.beatsRemaining > 0) {
+    t.level = Math.max(1, Math.min(4, t.level + api.v1.random.int(-1, 2))) as ToyLevel;
+    if (api.v1.random.int(1, 100) <= 40) t.pattern = TOY_PATTERNS[api.v1.random.int(0, TOY_PATTERNS.length - 1)];
+    notes.push(`\u{1F3AE} ${t.controllerName || "A VIP"} sets the toy to ${TOY_LEVEL_NAMES[t.level]} · ${t.pattern}.`);
+  }
+  t.active = t.level > 0 && t.beatsRemaining > 0;
+  s.activeToy = t;
+  if (!t.active) return { ...TOY_NONE, note: notes.join(" ") };
+  const who = t.controller === "tips" ? "tips from chat" : t.controllerName || (t.controller === "player" ? "a viewer" : "a VIP");
+  const head = `[ TOY: ${TOY_LEVEL_NAMES[t.level]} (${t.level}/4), ${t.pattern} pattern, controlled by ${who} ]`;
+  const body = o.hosted
+    ? `${o.name} wears a remote toy, and its level shows on the stream overlay. ${t.controller === "vip" ? `Chat cheers on ${who}, who holds the remote.` : "Chat tips to push the level up."} ${o.name}'s reactions come only from HOST INPUT.`
+    : `${o.name} wears a remote toy, and its level shows on the stream overlay. ${o.name} reacts on camera (${TOY_TELLS[t.level]}) and tries to keep streaming. COMPOSURE_DELTA is minus.`;
+  return { running: true, level: t.level, pattern: t.pattern, who, directive: `${head}\n${body}`, note: notes.join(" ") };
+}
+
+// After the beat: copy the toy to the saved stream, take the mood cost (a contact's stream only), count the beat down,
+// and let this beat's later tips (crowd, viewer superchats) set the level for the next beats.
+async function applyToyAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSession, prep: ToyPrep, allowed: boolean, laterTips: number[], hosted: boolean): Promise<StreamNeedrEvent[]> {
+  if (!allowed) {
+    cur.activeToy = { ...TOY_OFF };
+    return [];
+  }
+  const t = normalizeToy(s.activeToy);
+  const line = (text: string) => cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text });
+  if (prep.note) line(prep.note);
+  let events: StreamNeedrEvent[] = [];
+  if (prep.running) {
+    const m = cur.moodState;
+    if (!hosted && m) {
+      m.composure = clampMood(m.composure - 3 * prep.level, m.composure);
+      if (prep.level >= 3 && !m.flags.includes("flustered")) m.flags = [...m.flags, "flustered"];
+      events = await applyArousalBump(cur, 2 + 2 * prep.level, `Toy: ${TOY_LEVEL_NAMES[prep.level]}`);
+    }
+    t.beatsRemaining = Math.max(0, t.beatsRemaining - 1);
+    if (!t.beatsRemaining) {
+      if (t.controller !== "tips") line(`\u{1F3AE} ${t.controllerName || "The controller"}'s turn ended. Tips run the toy again.`);
+      t.level = 0;
+      t.controller = "tips";
+      delete t.controllerName;
+    }
+  }
+  const best = Math.max(0, ...laterTips);
+  if (t.controller === "tips" && best > 0) {
+    const lvl = raiseToyForTip(t, best);
+    if (lvl) line(`\u{1F4F3} Toy: ${TOY_LEVEL_NAMES[t.level]} for ${t.beatsRemaining} beat${t.beatsRemaining === 1 ? "" : "s"} (${best} Cr tip).`);
+  }
+  t.active = t.level > 0 && t.beatsRemaining > 0;
+  cur.activeToy = t;
+  return events;
+}
+
+// A tip between beats (the room reaction) sets the level for the next beats.
+function toyTipBetweenBeats(cur: ActiveStreamSession, allowed: boolean, tip: number): void {
+  if (!allowed || tip <= 0) return;
+  const t = normalizeToy(cur.activeToy);
+  if (t.controller !== "tips" || !raiseToyForTip(t, tip)) return;
+  cur.activeToy = t;
+  cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4F3} Toy: ${TOY_LEVEL_NAMES[t.level]} for ${t.beatsRemaining} beat${t.beatsRemaining === 1 ? "" : "s"} (${tip} Cr tip).` });
+}
+
+// The toy in the stream header: "📳 High · 2".
+function toyBadge(s: ActiveStreamSession): ExtUiNode[] {
+  const t = normalizeToy(s.activeToy);
+  if (!t.active) return [];
+  return [vui.part.text({
+    text: `\u{1F4F3} ${TOY_LEVEL_NAMES[t.level]}${t.controller !== "tips" ? " \u{1F3AE}" : ""}`,
+    style: { fontSize: "0.66em", margin: "0", flexShrink: "0", fontWeight: "bold", color: t.level >= 3 ? "#f472b6" : "#f9a8d4" }
+  })];
+}
+
+// Watch view: the player's remote, above the dock while the player holds control.
+function toyControlStrip(s: ActiveStreamSession): ExtUiNode[] {
+  const t = normalizeToy(s.activeToy);
+  if (t.controller !== "player" || !t.beatsRemaining) return [];
+  const btn = (lvl: ToyLevel) => vui.part.button({
+    text: TOY_LEVEL_NAMES[lvl].slice(0, lvl === 2 ? 3 : 5),
+    disabled: _streamrBusy,
+    style: { flex: "1", height: "24px", padding: "0 3px", margin: "0", fontSize: "0.68em", borderRadius: "5px", color: "#fff", background: t.level === lvl ? "rgba(236,72,153,0.55)" : "rgba(236,72,153,0.14)", border: "1px solid rgba(244,114,182,0.6)" },
+    callback: async () => { await setPlayerToy({ level: lvl }); }
+  });
+  return [vui.part.row({
+    style: { gap: "4px", alignItems: "center", width: "100%" },
+    content: [
+      vui.part.text({ text: `\u{1F3AE} ${t.beatsRemaining} left`, style: { fontSize: "0.66em", margin: "0", color: "#f9a8d4", flexShrink: "0" } }),
+      btn(1), btn(2), btn(3), btn(4),
+      vui.part.button({
+        text: `〰 ${t.pattern}`,
+        disabled: _streamrBusy,
+        style: { flex: "1.2", height: "24px", padding: "0 3px", margin: "0", fontSize: "0.68em", borderRadius: "5px", color: "#fff", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.2)" },
+        callback: async () => { await setPlayerToy({ pattern: TOY_PATTERNS[(TOY_PATTERNS.indexOf(t.pattern) + 1) % TOY_PATTERNS.length] }); }
+      })
+    ]
+  })];
+}
+
+// The level or pattern from the player's remote. The next beat uses it.
+async function setPlayerToy(ch: { level?: ToyLevel; pattern?: ToyPattern }): Promise<void> {
+  if (blockedByActiveBeat()) return;
+  const st = await loadStreamrState();
+  const cur = st.activeStream;
+  if (!cur) return;
+  const t = normalizeToy(cur.activeToy);
+  if (t.controller !== "player") return;
+  if (ch.level) t.level = ch.level;
+  if (ch.pattern) t.pattern = ch.pattern;
+  t.active = t.level > 0 && t.beatsRemaining > 0;
+  cur.activeToy = t;
+  await saveStreamrState(st);
+  await renderStreamr();
+}
+
+// 🎮: the toy panel. Watch view: buy control. Host view: the VIP handoff.
+async function openToyPanel(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s) return;
+  const roster = await fetchHostRoster();
+  const toyOn = toyAllowed(s, roster.adultContentEnabled);
+  const freeMode = (await api.v1.config.get("free_superchats")) === true;
+  const credits = freeMode ? 0 : await getClickrCredits();
+  const t = normalizeToy(s.activeToy);
+  const shown = s.isPlayerHost ? "your" : `${s.vtuberName || s.streamerName}'s`;
+  const small = { fontSize: "0.72em", opacity: "0.85", margin: "0 0 6px" };
+  const wide = { width: "100%", height: "30px", margin: "0 0 4px", fontSize: "0.76em" };
+  let handle: any = null;
+  const state = t.active
+    ? `Now: ${TOY_LEVEL_NAMES[t.level]} · ${t.pattern} · ${t.beatsRemaining} beat${t.beatsRemaining === 1 ? "" : "s"} left · ${t.controller === "tips" ? "tips" : t.controllerName || t.controller}`
+    : "Now: off.";
+  const vips = s.isPlayerHost ? (st.streamProfiles[s.streamerId]?.viewers || []).filter((v) => v.badge === "vip" || v.badge === "mod" || v.tier === "power") : [];
+  const body: ExtUiNode[] = [];
+  if (toyOn) {
+    body.push(vui.part.text({ text: `\u{1F4F3} ${state}`, style: small }));
+    body.push(vui.part.text({ text: "Tips set the level: under 50 Cr Low, 50+ Medium, 150+ High, 300+ Ultra.", style: small }));
+  } else {
+    body.push(vui.part.text({ text: `The toy needs adult content and spiciness ${TOY_SPICE_MIN} or more.`, style: small }));
+  }
+  if (toyOn && !s.isPlayerHost) {
+    body.push(vui.part.button({
+      text: t.controller === "player" ? "\u{1F3AE} You hold the remote" : `\u{1F3AE} Take control · ${TOY_CONTROL_COST} Cr (${TOY_CONTROL_BEATS} beats)`,
+      disabled: _streamrBusy || t.controller !== "tips" || (!freeMode && credits < TOY_CONTROL_COST),
+      style: wide,
+      callback: async () => {
+        if (blockedByActiveBeat()) return;
+        if (!freeMode) {
+          const pay = await adjustClickrCredits(-TOY_CONTROL_COST);
+          if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+        }
+        const x = await loadStreamrState();
+        const cur = x.activeStream;
+        if (!cur) return;
+        const me = x.settings.playerHandle || roster.currentPersonaName || "Player";
+        cur.activeToy = { active: true, level: 2, pattern: "steady", beatsRemaining: TOY_CONTROL_BEATS, controller: "player", controllerName: me };
+        cur.totalTips += TOY_CONTROL_COST;
+        cur.playerTips = (cur.playerTips || 0) + TOY_CONTROL_COST;
+        cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: me, badge: "player", amount: TOY_CONTROL_COST, text: "\u{1F3AE} took control of the toy" });
+        await saveStreamrState(x);
+        if (handle) await handle.close();
+        await renderStreamr();
+      }
+    }));
+  }
+  if (s.isPlayerHost && !isOneOnOneCategory(s.category)) {
+    if (toyOn) {
+      body.push(vui.part.button({
+        text: t.controller === "vip" ? `\u{1F3AE} Take the remote back from ${t.controllerName || "the VIP"}` : `\u{1F3AE} Hand the remote to a VIP (${TOY_CONTROL_BEATS} beats)`,
+        disabled: _streamrBusy || (t.controller !== "vip" && !vips.length),
+        style: wide,
+        callback: async () => {
+          if (blockedByActiveBeat()) return;
+          const x = await loadStreamrState();
+          const cur = x.activeStream;
+          if (!cur) return;
+          const ct = normalizeToy(cur.activeToy);
+          if (ct.controller === "vip") {
+            hostSystemLine(cur, `\u{1F3AE} You took the remote back from ${ct.controllerName || "the VIP"}.`);
+            cur.activeToy = { ...TOY_OFF };
+          } else {
+            const v = vips[api.v1.random.int(0, vips.length - 1)];
+            cur.activeToy = { active: true, level: Math.max(1, ct.level) as ToyLevel, pattern: ct.pattern, beatsRemaining: TOY_CONTROL_BEATS, controller: "vip", controllerName: v.handle };
+            hostSystemLine(cur, `\u{1F3AE} You handed the remote to ${v.handle} for ${TOY_CONTROL_BEATS} beats.`);
+          }
+          await saveStreamrState(x);
+          if (handle) await handle.close();
+          await renderStreamr();
+        }
+      }));
+      if (!vips.length && t.controller !== "vip") body.push(vui.part.text({ text: "Your channel has no VIP, mod or power viewer yet.", style: small }));
+    }
+  }
+  handle = await extNavModalOpen({ title: `\u{1F3AE} Toy · ${shown} stream`, size: "small", build: () => body });
+}
+
 // ── Off-camera tease & stealth risk (1.20.0) ──
 // 1.20.0: Two games of composure, with no extra AI call.
 // Off-camera tease: the player is in the streamer's room, off camera, and teases the streamer (the 🔥 Tease switch
@@ -13038,6 +13355,8 @@ async function rewindLastBeat(): Promise<void> {
     if (snap.cameraAngleOverride !== undefined) cur.cameraAngleOverride = cameraAnglePreset(snap.cameraAngleOverride) ? snap.cameraAngleOverride : null;
     // 1.20.0: The stealth meter goes back too.
     if (typeof snap.stealthSuspicion === "number") Object.assign(cur, normalizeStealthFields({ ...snap, offCamTease: cur.offCamTease }));
+    // 1.21.0: The toy as before the beat.
+    if (snap.activeToy !== undefined) Object.assign(cur, normalizeToyFields(snap));
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -14212,7 +14531,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
                     callback: async () => { await toggleOffCamTease(); }
                   })]
                 : []),
-              ...stealthBadge(stream)
+              ...stealthBadge(stream),
+              ...toyBadge(stream)
             ]
           })
         ]
@@ -14552,6 +14872,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       flexShrink: "0"
     },
     content: [
+      // 1.21.0: The player's toy remote, while the player holds control.
+      ...toyControlStrip(stream),
       // 1.8.9: Every dock button now has a word next to its icon, and the tools sit in their own row with
       // 28 px tall buttons. Before 1.8.9, five of these buttons showed only an icon in a 25 px square.
       vui.part.row({
@@ -14616,6 +14938,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           }),
           // 1.19.0: The camera angle of the next image (not for a full VTuber).
           ...(!fullVtuber ? [cameraAngleButton(stream)] : []),
+          // 1.21.0: The toy panel on a stream where the toy counts (see "Toy control").
+          ...(toyAllowed(stream, rosterInfo.adultContentEnabled) ? [dockToolButton("\u{1F3AE} Toy", async () => { await openToyPanel(); },
+            normalizeToy(stream.activeToy).controller === "player" ? { background: "rgba(236,72,153,0.4)", border: "1px solid #f472b6" } : undefined)] : []),
           vui.part.button({
             text: "💸 Tip",
             disabled: _streamrBusy,
@@ -16555,6 +16880,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     // 1.20.0: The stealth meter (see "Off-camera tease & stealth risk").
     const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
       : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: P, hosted: true, newStranger: !!encPrep.start });
+    // 1.21.0: The toy (see "Toy control").
+    const toyOn = toyAllowed(stream, rosterInfo.adultContentEnabled);
+    const toyPrep = opts.mode === "reframe" ? TOY_NONE : prepareToyForBeat(stream, toyOn, { hosted: true, name: P, nowTip: 0 });
     // 1.17.0: The host's mood, set by the player. The AI only adds or clears body props.
     const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
     const moodBlock = buildMoodBlock(moodPrep, P, true);
@@ -16570,6 +16898,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       `[ HOST INPUT ]\n${hostInput}`,
       encPrep.directive ? `[ IRL ENCOUNTER ]\n${encPrep.directive}` : "",
       stealthPrep.directive ? `[ STEALTH RISK ]\n${stealthPrep.directive}` : "",
+      toyPrep.directive,
       [
         "[ RULES ]",
         `- Chat reacts only to what the stream can hear and see.${muted ? " The mic is muted: chat cannot hear any words, so it asks why the sound is gone or reacts only to what it sees." : ""}${paused ? " The camera is paused: chat sees only the BRB screen." : ""}`,
@@ -16642,6 +16971,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     // 1.14.0: the AI sometimes copies the format line itself ("<Player's clothing tags ...>"). That is no outfit.
     const copiedFormat = /[<>\[\]]|clothing tags|HOST INPUT/i;
     if (parsed.outfit && copiedFormat.test(parsed.outfit)) parsed.outfit = "";
+    // 1.21.0: Avatar tags are no clothes (see dropAvatarTags).
+    parsed.outfit = dropAvatarTags(parsed.outfit);
     if (cur.currentOutfit && copiedFormat.test(cur.currentOutfit)) cur.currentOutfit = "";
     const outfitText = `${act} ${say}`;
     if (!fullVt && outfitText.trim() && (REMOVAL_VERB_RE.test(outfitText) || PUT_ON_VERB_RE.test(outfitText))) {
@@ -16711,6 +17042,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     }
     // 1.20.0: The tips of this beat raise the stealth meter while someone nearby can notice.
     if (opts.mode !== "reframe") applyStealthAfterBeat(cur, stream, stealthPrep, [crowdTip, extras.superchat && !oneOnOne ? extras.superchat.amount : 0, menuTip ? menuTip.item.cost : 0]);
+    // 1.21.0: The toy counts the beat down, and this beat's tips set its next level. The host's own mood stays as
+    // the player set it.
+    if (opts.mode !== "reframe") {
+      await applyToyAfterBeat(cur, stream, toyPrep, toyOn, [crowdTip, extras.superchat && !oneOnOne ? extras.superchat.amount : 0, menuTip ? menuTip.item.cost : 0], true);
+    }
     // 1.18.0: A request left alone for HOST_REWARD_KEEP_BEATS beats leaves the dock.
     if (opts.mode !== "reframe") cur.pendingRewards = (cur.pendingRewards || []).filter((r) => cur.beatCount + 1 - r.atBeat < HOST_REWARD_KEEP_BEATS);
     // 1.18.0: A ladder tier. Its reward waits in the dock for the player.
@@ -17109,6 +17445,8 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean, angle
           ...(!oneOnOne ? [dockToolButton("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : []),
           // 1.18.0: The tip menu and the goal ladder.
           dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuEditor(); }),
+          // 1.21.0: The VIP handoff of the toy (the panel says when adult content is off).
+          ...(!oneOnOne && stream.spiciness >= TOY_SPICE_MIN ? [dockToolButton(normalizeToy(stream.activeToy).controller === "vip" ? "\u{1F3AE} Toy ●" : "\u{1F3AE} Toy", async () => { await openToyPanel(); })] : []),
           ...(!oneOnOne && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [dockToolButton(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
           ...(stream.beatCount > 0 && !oneOnOne ? [dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
           // 1.16.0: The stranger in or out of the camera's view.
@@ -17452,7 +17790,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.20.0 (off-camera tease) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.21.0 (toy control) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
