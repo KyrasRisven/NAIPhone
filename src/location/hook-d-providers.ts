@@ -31,6 +31,8 @@ function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
     // 9.1.5: the provider says whether this place is the character's home (Mapr:
     // they live there). Left out when it does not know; wardrobe apps then guess.
     const isHome = typeof raw.isHome === "boolean" ? raw.isHome : undefined;
+    const placeCategory = typeof raw.placeCategory === "string" ? raw.placeCategory.trim().slice(0, 40) : "";
+    const isPublic = typeof raw.isPublic === "boolean" ? raw.isPublic : undefined;
     return {
         providerId,
         characterId,
@@ -45,6 +47,8 @@ function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
         indoorOutdoor: _normalizeLocationIndoorOutdoor(raw.indoorOutdoor),
         suggestedOutfitCategory,
         ...(isHome !== undefined ? { isHome } : {}),
+        ...(placeCategory ? { placeCategory } : {}),
+        ...(isPublic !== undefined ? { isPublic } : {}),
         stickyAcrossApps: raw.stickyAcrossApps !== false,
         updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now()
     };
@@ -514,6 +518,9 @@ async function resolveEffectiveLocation(
             suggestedOutfitCategory: snap.suggestedOutfitCategory || "",
             // A "*" snapshot is everyone's place, so it says nothing about home.
             ...(typeof snap.isHome === "boolean" && snap.characterId === cid ? { isHome: snap.isHome } : {}),
+            // 9.1.8: these say what kind of place it is, so a "*" snapshot keeps them.
+            ...(snap.placeCategory ? { placeCategory: snap.placeCategory } : {}),
+            ...(typeof snap.isPublic === "boolean" ? { isPublic: snap.isPublic } : {}),
             updatedAt: snap.updatedAt
         };
     } catch (e) {

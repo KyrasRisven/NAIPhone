@@ -49,6 +49,9 @@ type ActiveStreamState = {
     onCameraNames: string[];
     offCameraNames: string[];
     remoteGuestNames: string[];
+    // 9.1.8: a stranger who walked up to a public IRL stream (Streamr). Not a contact, and gone at the
+    // stream end. The people in the room see the stranger too.
+    encounter: { name: string; vibe: string; onCamera: boolean } | null;
     updatedAt: number;
 };
 const ACTIVE_STREAM_TEMP_KEY = "naiphone_active_stream_state";
@@ -117,6 +120,9 @@ function _normalizeActiveStreamState(scriptId: string, d: any): ActiveStreamStat
         onCameraNames: _streamNames(d.onCameraNames),
         offCameraNames: _streamNames(d.offCameraNames),
         remoteGuestNames: _streamNames(d.remoteGuestNames),
+        encounter: d.encounter && typeof d.encounter === "object" && _streamStr(d.encounter.name, 60)
+            ? { name: _streamStr(d.encounter.name, 60), vibe: _streamStr(d.encounter.vibe, 160), onCamera: d.encounter.onCamera === true }
+            : null,
         updatedAt: Date.now()
     };
 }
@@ -221,6 +227,11 @@ async function notifyStreamPresence(force = false): Promise<void> {
     await _sendDirectHookMessage(s.scriptId, { type: "naiphone:stream:presence", appId: s.appId, streamId: s.streamId, streamerId: s.streamerId, ...p });
 }
 
+// 9.1.8: one line about the stranger with the stream (a public IRL encounter).
+function _streamEncounterLine(e: { name: string; vibe: string; onCamera: boolean }): string {
+    return `A stranger, ${e.name}, came up to the stream here${e.vibe ? ` (${e.vibe})` : ""}. ${e.name} is ${e.onCamera ? "in view of the camera" : "off camera"}, and is not someone the player knows.`;
+}
+
 // The [ ACTIVE LIVESTREAM IN THIS ROOM ] block for a chat in person. About 150 to 250 tokens.
 // 9.1.8: the block for a stream that the player hosts. The people in the room know who is on camera
 // and whether the mic carries their words.
@@ -235,6 +246,7 @@ function buildHostedStreamContextBlock(s: ActiveStreamState, personaName: string
     else lines.push(`On camera: ${[personaName, ...s.onCameraNames].join(", ")}.`);
     if (s.offCameraNames.length) lines.push(`In the room but off camera: ${s.offCameraNames.join(", ")}. Viewers cannot see them.`);
     if (s.remoteGuestNames.length) lines.push(`On a call with the stream (not in the room): ${s.remoteGuestNames.join(", ")}.`);
+    if (s.encounter) lines.push(_streamEncounterLine(s.encounter));
     lines.push(s.micMuted
         ? `${personaName}'s mic is MUTED. The stream cannot hear anything said in the room.`
         : `${personaName}'s mic is LIVE. Anything said out loud in the room goes out on the stream.`);
@@ -262,6 +274,7 @@ function buildActiveStreamContextBlock(s: ActiveStreamState, personaName: string
     lines.push(s.playerInFrame === "on_camera"
         ? `${personaName} is in view of the camera, so viewers can see ${personaName}.`
         : `${personaName} is nearby but off camera. Viewers cannot see ${personaName}.`);
+    if (s.encounter) lines.push(_streamEncounterLine(s.encounter));
     if (s.goal && s.goal.targetCredits > 0) lines.push(`Tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
     if (s.poll && s.poll.isOpen) lines.push(`Open poll: "${s.poll.question}" (${s.poll.options.join(" / ")}).`);
     if (s.latestAction) lines.push(`Last moment on stream: ${s.latestAction.slice(0, 260)}`);

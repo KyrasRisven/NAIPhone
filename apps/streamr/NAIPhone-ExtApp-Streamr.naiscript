@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.15.0
+version: 1.16.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2378,6 +2378,10 @@ type BeatUndoSnapshot = {
   sessionTipsEarned?: number;
   peakViewers?: number;
   hostGuestLines?: HostGuestLine[];
+  // 1.16.0: The stranger before the beat.
+  activeEncounter?: PublicStreamEncounter | null;
+  lastEncounterBeat?: number;
+  encounterRequested?: boolean;
 };
 
 
@@ -2548,6 +2552,11 @@ type ActiveStreamSession = {
   // The one viewer of a private hosted stream.
   privateViewerId?: string;
   privateViewerName?: string;
+  // 1.16.0: A stranger with a public IRL stream (see "Public IRL encounters"), the beat when the last one left,
+  // and the Director's request for one on the next beat.
+  activeEncounter?: PublicStreamEncounter | null;
+  lastEncounterBeat?: number;
+  encounterRequested?: boolean;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -2580,6 +2589,8 @@ type StreamrSettings = {
   // 1.15.0: Channels remember running gags (Channel Lore): the prompt block and the gag search at the stream end.
   // True by default.
   channelLore: boolean;
+  // 1.16.0: How often a stranger walks up to a phone stream at a public place. "normal" by default.
+  irlEncounterRate: IrlEncounterRate;
   chatBoxHeight: StreamChatBoxHeight;
   defaultAspect: StreamAspect;
   defaultSpiciness: number;
@@ -3337,6 +3348,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     syncLocationChat: rawSettings.syncLocationChat !== false,
     autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
     channelLore: rawSettings.channelLore !== false,
+    irlEncounterRate: (["off", "low", "normal", "high"] as string[]).includes(rawSettings.irlEncounterRate) ? rawSettings.irlEncounterRate : "normal",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
@@ -3436,6 +3448,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       inRoomFeed: normalizeRoomFeed(s.inRoomFeed),
       lastSyncedBeatId: String(s.lastSyncedBeatId || "").slice(0, 80),
       ...normalizeHostStreamFields(s),
+      ...normalizeEncounterFields(s),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -4186,6 +4199,8 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
       .map((c) => ({ authorName: c.authorName, kind: c.kind, amount: c.amount || 0, text: c.text })),
     latestAction: s.streamerAction,
     latestSpeech: s.streamerSpeech,
+    // 1.16.0: the stranger, so the people in the room see them too.
+    encounter: s.activeEncounter ? { name: s.activeEncounter.name, vibe: s.activeEncounter.vibe, onCamera: s.activeEncounter.onCamera } : null,
     ...(s.isPlayerHost ? hostPushFields(s) : {})
   });
 }
@@ -4242,7 +4257,9 @@ async function mirrorBeatToLocationChat(
   cur: ActiveStreamSession,
   mode: string,
   silent: boolean,
-  highlight: string
+  highlight: string,
+  // 1.16.0: the stranger's lines. Only the people in the same room see them (the check above).
+  blurbs: { source: string; text: string }[] = []
 ): Promise<void> {
   if (!cur.playerInRoom || state.settings.syncLocationChat === false) return;
   const rn = await streamRoomName(cur);
@@ -4261,6 +4278,7 @@ async function mirrorBeatToLocationChat(
     params.action = cur.streamerAction;
     params.speech = cur.streamerSpeech;
     if (highlight) params.chatHighlight = highlight;
+    if (blurbs.length) params.blurbs = blurbs.slice(0, 6);
   }
   if (cur.endedByStreamer) params.closingNotice = `${shown} ended the livestream`;
   if (!params.systemNotice && !params.action && !params.speech) return;
@@ -5292,11 +5310,12 @@ function parseStreamBeatOutput(
     return m ? stripMdDecor(m[1]) : "";
   };
 
-  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", "OUTFIT", "VIEWERS_DELTA", "COMMUNITY_TIP"])
+  // 1.16.0: The ENCOUNTER_* lines belong to the stranger (parseEncounterOutput), not to ACTION or SPEECH.
+  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", "OUTFIT", "VIEWERS_DELTA", "COMMUNITY_TIP", "ENCOUNTER_[A-Z]+"])
     .replace(/^\*+|\*+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION"])
+  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", "ENCOUNTER_[A-Z]+"])
     .replace(/^["\u201c]+|["\u201d]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -5306,7 +5325,7 @@ function parseStreamBeatOutput(
   // 1.9.1: Remove a stray POLL_LEAN line from the image text.
   const imageSectionRaw = (imgIdx !== -1
     ? cleaned.slice(imgIdx)
-    : extractSection("IMAGE", [])).replace(/^[ \t]*\**(?:POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN)\**[ \t]*[:\uFF1A].*$/gim, "").trim();
+    : extractSection("IMAGE", [])).replace(/^[ \t]*\**(?:POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|ENCOUNTER_[A-Z]+)\**[ \t]*[:\uFF1A].*$/gim, "").trim();
 
   const watcherMap = new Map<string, HostContactEntry>();
   for (const w of knownWatchers) {
@@ -5335,7 +5354,7 @@ function parseStreamBeatOutput(
       if (!line || line.startsWith(IMG_BASE_OPEN) || line.startsWith(IMG_CHAR_OPEN)) continue;
       if (/^(IMAGE|ACTION|SPEECH)\s*:/i.test(line)) break;
       // 1.9.1: Skip a stray label line (such as POLL_LEAN) instead of showing it as a chat message.
-      if (/^\**(POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|VIEWERS_DELTA|COMMUNITY_TIP|OUTFIT|BACKGROUND|TITLE)\**\s*[:\uFF1A]/i.test(line)) continue;
+      if (/^\**(POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|VIEWERS_DELTA|COMMUNITY_TIP|OUTFIT|BACKGROUND|TITLE|ENCOUNTER_[A-Z]+)\**\s*[:\uFF1A]/i.test(line)) continue;
 
       let author = "";
       let msg = "";
@@ -5582,7 +5601,10 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
       sessionTipsEarned: s.sessionTipsEarned || 0,
       peakViewers: s.peakViewers || 0,
       hostGuestLines: (s.hostGuestLines || []).map((g) => ({ ...g }))
-    } : {})
+    } : {}),
+    activeEncounter: s.activeEncounter ? { ...s.activeEncounter } : null,
+    ...(typeof s.lastEncounterBeat === "number" ? { lastEncounterBeat: s.lastEncounterBeat } : {}),
+    encounterRequested: s.encounterRequested === true
   };
 }
 
@@ -6058,6 +6080,13 @@ async function executeStreamBeat(opts: {
       }
     }
 
+    // 1.16.0: A stranger at a public place (see "Public IRL encounters"). A reframe only changes the camera.
+    const encPrep: EncounterPrep = opts.mode === "reframe"
+      ? { directive: "", formatLines: [], start: null }
+      : await prepareEncounterForBeat(state, stream, { mode: opts.mode, background: opts.silentBackground === true, hostName: stream.streamerName, hosted: false, viewerName: playerName });
+    if (encPrep.directive) {
+      eventParts.push(`${encPrep.directive}\nDirectly below the COMMUNITY_TIP line, add these lines:\n${encPrep.formatLines.join("\n")}`);
+    }
     // 1.12.5: With "Keep Kayfabe", the beat instruction names the avatar, not the human, and a reminder goes last.
     const kayfabeName = _beatKayfabe.has(stream.streamerId) && tagEnum(sTags, "vtuber")
       ? (stream.vtuberName || tagText(sTags, "vtuber_name") || "") : "";
@@ -6152,6 +6181,11 @@ async function executeStreamBeat(opts: {
     const lore = buildChannelLoreBlock(state, stream, `${opts.playerComment || ""}\n${stream.streamerSpeech || ""}`);
     if (lore.block) userBlocks.push(lore.block);
     userBlocks.push(beatInstruction);
+    // 1.16.0: The template lists its own labels at the end, and the AI skipped the stranger's lines that sat higher
+    // up. So the stranger's labels go last too.
+    if (encPrep.directive) {
+      userBlocks.push(`[ IRL ENCOUNTER: REQUIRED LINES ]\nThe output MUST also have these lines, directly below the COMMUNITY_TIP line:\n${encPrep.formatLines.join("\n")}`);
+    }
 
     const messages = [
       { role: "system", content: sysBlocks.filter(Boolean).join("\n\n") },
@@ -6471,6 +6505,7 @@ async function executeStreamBeat(opts: {
         text: parsed.speech.slice(0, 420)
       });
     }
+    const encBlurbs = applyEncounterAfterBeat(cur, stream, encPrep, lastRaw, cur.beatCount);
     for (const cl of parsed.chatLines) {
       cur.chatLog.push(cl);
     }
@@ -6576,6 +6611,8 @@ async function executeStreamBeat(opts: {
     if (spiceInfo.nsfwPrefix && finalImgPrompt.startsWith(IMG_BASE_OPEN)) {
       finalImgPrompt = finalImgPrompt.replace(/^\u2997/, `\u2997${spiceInfo.nsfwPrefix}`);
     }
+    // 1.16.0: The stranger is in the image only while on camera.
+    finalImgPrompt = applyEncounterToImagePrompt(finalImgPrompt, cur.activeEncounter);
     // 1.12.2: With an overlay model, Streamr writes the stream image itself: no character, no place, no outfit.
     if (_beatModelOverlay) finalImgPrompt = buildVtuberScreenPrompt(effectiveStreamStyle(cur), parsed.gameScreen);
 
@@ -6627,7 +6664,7 @@ async function executeStreamBeat(opts: {
         opts.pollWinnerLine || "",
         goalReachedNow && cur.goal ? `Tip goal reached: ${cur.goal.label}` : ""
       ].filter(Boolean).join(" \u00b7 ");
-      await mirrorBeatToLocationChat(latestState, cur, opts.mode, opts.silentBackground === true, highlight);
+      await mirrorBeatToLocationChat(latestState, cur, opts.mode, opts.silentBackground === true, highlight, encBlurbs);
     }
 
     await saveStreamrState(latestState);
@@ -8472,11 +8509,12 @@ async function openStreamDirectorModal(): Promise<void> {
         })
       ] : []),
 
+      // 1.16.0: the row wraps, because the 🎲 button made it too wide for the phone.
       vui.part.row({
-        style: { justifyContent: "space-between", gap: "6px", marginTop: "8px" },
+        style: { justifyContent: "space-between", gap: "6px", marginTop: "8px", flexWrap: "wrap" },
         content: [
           vui.part.row({
-            style: { gap: "4px", margin: "0" },
+            style: { gap: "4px", margin: "0", flexWrap: "wrap" },
             content: [
               vui.part.button({
                 text: "📊 Poll",
@@ -8502,7 +8540,16 @@ async function openStreamDirectorModal(): Promise<void> {
                   if (modalHandle) await modalHandle.close();
                   await openChannelLoreModal(stream.streamerId, stream.vtuberName || stream.streamerName, stream.isPlayerHost === true);
                 }
-              })
+              }),
+              // 1.16.0: A stranger walks up on the next beat, or the stranger leaves.
+              ...(!isOneOnOneCategory(stream.category) ? [vui.part.button({
+                text: stream.activeEncounter ? "\u{1F44B} Send Off" : (stream.encounterRequested ? "\u{1F3B2} Encounter \u25cf" : "\u{1F3B2} Encounter"),
+                style: { padding: "6px 8px", margin: "0", background: "rgba(16,185,129,0.18)", border: "1px solid #10b981", color: "#d1fae5" },
+                callback: async () => {
+                  if (modalHandle) await modalHandle.close();
+                  await requestEncounterChange();
+                }
+              })] : [])
             ]
           }),
           vui.part.row({
@@ -8569,6 +8616,7 @@ type StreamrSettingsDrafts = {
   syncLoc: boolean;
   autoReact: boolean;
   chanLore: boolean;
+  encRate: IrlEncounterRate;
   chatHeight: StreamChatBoxHeight;
   defAspect: StreamAspect;
   defSpice: number;
@@ -8593,6 +8641,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
   let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
   let chanLore = drafts ? drafts.chanLore : state.settings.channelLore;
+  let encRate: IrlEncounterRate = drafts ? drafts.encRate : state.settings.irlEncounterRate;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
@@ -8602,7 +8651,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
   let modalHandle: any = null;
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -8644,6 +8693,29 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               },
               callback: async () => {
                 defAspect = asp;
+                if (modalHandle) await modalHandle.refresh();
+              }
+            });
+          })
+        ]
+      }),
+      // 1.16.0
+      vui.part.row({
+        style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+        content: [
+          vui.part.text({ text: "Strangers at public IRL streams:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+          ...(["off", "low", "normal", "high"] as IrlEncounterRate[]).map((r) => {
+            const active = encRate === r;
+            return vui.part.button({
+              text: r === "off" ? "Off" : r === "low" ? "Low" : r === "normal" ? "Normal" : "High",
+              style: {
+                padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                borderRadius: "6px", color: "#fff"
+              },
+              callback: async () => {
+                encRate = r;
                 if (modalHandle) await modalHandle.refresh();
               }
             });
@@ -8850,6 +8922,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.syncLocationChat = syncLoc;
               st.settings.autoReactInLocationChat = autoReact;
               st.settings.channelLore = chanLore;
+              st.settings.irlEncounterRate = encRate;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
@@ -9886,6 +9959,8 @@ async function runChannelGagJob(job: LoreExtractJob): Promise<void> {
 function pinMomentDraft(s: ActiveStreamSession): string {
   const name = s.vtuberName || s.streamerName;
   const guest = (s.hostGuestLines || []).slice(-1)[0];
+  // 1.16.0: A stranger's line is the moment to pin while the stranger is there.
+  if (s.activeEncounter && s.activeEncounter.lastLine) return s.activeEncounter.lastLine.slice(0, 90);
   if (s.streamerSpeech) return `${name}: "${s.streamerSpeech}"`.slice(0, 90);
   if (guest) return (guest.kind === "speech" ? `${guest.name}: "${guest.text}"` : `${guest.name} ${guest.text}`).slice(0, 90);
   if (s.streamerAction) return `${name} ${s.streamerAction}`.slice(0, 90);
@@ -10029,6 +10104,341 @@ async function openChannelLoreModal(ownerId: string, ownerName: string, isPlayer
         })
     ]
   });
+}
+
+// ── Public IRL encounters (1.16.0) ──
+// A stranger can walk up to a phone stream at a public place. The location app (Mapr) says which places are
+// public (isPublic, since hooks 1.7). The stranger lives only in the stream (activeEncounter): never a contact,
+// never a lorebook entry. The beat prompt asks for the stranger's lines (the ENCOUNTER_* labels), and the code
+// adds or removes the stranger's image block, so the image follows onCamera whatever the AI writes.
+type EncounterArchetype = "fan" | "passerby" | "staff" | "quirky_local" | "heckler" | "photobomber";
+type PublicStreamEncounter = {
+  id: string;
+  archetype: EncounterArchetype;
+  name: string;
+  appearanceTags: string;
+  vibe: string;
+  onCamera: boolean;
+  // True after the host set onCamera by hand. ENCOUNTER_ONCAM then no longer changes it.
+  camByPlayer?: boolean;
+  startedAtBeat: number;
+  turnsActive: number;
+  // The place where the stranger walked up. A stream that moves to another place leaves the stranger there.
+  locationId: string;
+  // The stranger's last line, for 📌 Pin.
+  lastLine: string;
+  // The Director's "Send off": the next beat writes the stranger's exit.
+  wrapUp?: boolean;
+};
+type IrlEncounterRate = "off" | "low" | "normal" | "high";
+const ENCOUNTER_RATE_PCT: Record<IrlEncounterRate, number> = { off: 0, low: 10, normal: 20, high: 32 };
+// An encounter can start again only after this many beats.
+const ENCOUNTER_COOLDOWN_BEATS = 4;
+// The longest encounter in beats. The last one asks for the exit, and the code ends it after that.
+const ENCOUNTER_MAX_TURNS = 5;
+const ENCOUNTER_HINTS: Record<EncounterArchetype, string> = {
+  fan: "a fan who knows the channel and is excited to meet the streamer in person",
+  passerby: "a random person walking past who notices the phone and the stream",
+  staff: "someone who works here (a barista, a clerk, a server or a guard) and has to deal with the stream",
+  quirky_local: "an odd local with a strange story, question or request",
+  heckler: "a rude or tipsy stranger who mocks the stream",
+  photobomber: "a stranger who jumps into the frame for attention"
+};
+const ENCOUNTER_LABELS: Record<EncounterArchetype, string> = {
+  fan: "Fan", passerby: "Passerby", staff: "Staff member", quirky_local: "Local", heckler: "Heckler", photobomber: "Photobomber"
+};
+
+function normalizeEncounter(raw: any): PublicStreamEncounter | null {
+  if (!raw || typeof raw !== "object" || !String(raw.name || "").trim()) return null;
+  const a = String(raw.archetype || "");
+  return {
+    id: String(raw.id || "").slice(0, 40) || `enc_${api.v1.uuid().slice(0, 8)}`,
+    archetype: (Object.keys(ENCOUNTER_HINTS).includes(a) ? a : "passerby") as EncounterArchetype,
+    name: String(raw.name).trim().slice(0, 60),
+    appearanceTags: String(raw.appearanceTags || "").slice(0, 240),
+    vibe: String(raw.vibe || "").slice(0, 160),
+    onCamera: raw.onCamera === true,
+    ...(raw.camByPlayer === true ? { camByPlayer: true } : {}),
+    startedAtBeat: Math.max(0, Math.trunc(Number(raw.startedAtBeat) || 0)),
+    turnsActive: Math.max(0, Math.trunc(Number(raw.turnsActive) || 0)),
+    locationId: String(raw.locationId || "").slice(0, 160),
+    lastLine: String(raw.lastLine || "").slice(0, 300),
+    ...(raw.wrapUp === true ? { wrapUp: true } : {})
+  };
+}
+
+function normalizeEncounterFields(s: any): Partial<ActiveStreamSession> {
+  return {
+    activeEncounter: normalizeEncounter(s?.activeEncounter),
+    ...(Number.isFinite(Number(s?.lastEncounterBeat)) && s?.lastEncounterBeat !== null && s?.lastEncounterBeat !== undefined
+      ? { lastEncounterBeat: Math.trunc(Number(s.lastEncounterBeat)) } : {}),
+    encounterRequested: s?.encounterRequested === true
+  };
+}
+
+type StreamPlaceInfo = { known: boolean; isPublic: boolean; locationId: string; name: string; category: string };
+
+// The host's place: the persona's for a hosted stream, the streamer's otherwise.
+async function resolveStreamPlace(s: ActiveStreamSession): Promise<StreamPlaceInfo> {
+  let loc: any = null;
+  try {
+    loc = await extClient.rpc<any>("getEffectiveLocation", { characterId: s.streamerId, appId: "streamr", allowLiveQuery: true }, 6000);
+  } catch {}
+  const known = !!loc && loc.source !== "base" && !!String(loc.locationId || "").trim();
+  return {
+    known,
+    isPublic: known && loc.isPublic === true,
+    locationId: known ? String(loc.locationId).trim() : "",
+    name: known ? [String(loc.locationName || "").trim(), String(loc.areaName || "").trim()].filter(Boolean).join(" · ") : "",
+    category: known ? String(loc.placeCategory || "").trim() : ""
+  };
+}
+
+// The kind of stranger: the venue sets the weights, and a bigger channel draws more fans.
+function pickEncounterArchetype(place: StreamPlaceInfo, audience: number, hour: number): EncounterArchetype {
+  const w: Record<EncounterArchetype, number> = { fan: 1, passerby: 3, staff: 0, quirky_local: 1, heckler: 0, photobomber: 1 };
+  const c = place.category;
+  if (c === "dining" || c === "shopping" || c === "work_school") { w.staff = 4; w.passerby = 3; }
+  else if (c === "outdoors" || c === "recreation") { w.quirky_local = 3; w.photobomber = 3; w.fan = 2; w.passerby = 2; }
+  else if (c === "nightlife") { w.heckler = 4; w.passerby = 2; w.photobomber = 2; w.staff = 1; }
+  else if (c === "transit") { w.passerby = 4; w.quirky_local = 2; w.heckler = 1; }
+  if ((hour >= 21 || hour < 4) && c !== "nightlife") w.heckler += 2;
+  w.fan = w.fan * (1 + Math.min(3, Math.log10(Math.max(1, audience))));
+  const keys = Object.keys(w) as EncounterArchetype[];
+  const total = keys.reduce((n, k) => n + w[k], 0);
+  let r = (api.v1.random.int(0, 9999) / 10000) * total;
+  for (const k of keys) {
+    r -= w[k];
+    if (r < 0) return k;
+  }
+  return "passerby";
+}
+
+type EncounterPrep = {
+  // The prompt text for this beat ("" = no stranger this beat).
+  directive: string;
+  // The ENCOUNTER_* lines that the output gets.
+  formatLines: string[];
+  // A new stranger starts on this beat.
+  start: { archetype: EncounterArchetype; hint: string; locationId: string } | null;
+};
+
+// Runs at the start of a beat. Changes the prompt-time stream: a stranger who stayed at the old place ends here.
+// The beat copies the encounter fields from it to the saved stream (applyEncounterAfterBeat).
+async function prepareEncounterForBeat(
+  state: StreamrStorageData,
+  s: ActiveStreamSession,
+  o: { mode: string; background: boolean; hostName: string; hosted: boolean; viewerName: string }
+): Promise<EncounterPrep> {
+  const none: EncounterPrep = { directive: "", formatLines: [], start: null };
+  if (isOneOnOneCategory(s.category)) return none;
+  const beatNo = s.beatCount + 1;
+  const enc = s.activeEncounter || null;
+  if (enc) {
+    // The stream moved on: the stranger stays at the old place.
+    const place = enc.locationId ? await resolveStreamPlace(s) : null;
+    if (place && place.known && place.locationId !== enc.locationId) {
+      s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F44B} ${enc.name} stayed behind at the old place.` });
+      s.activeEncounter = null;
+      s.lastEncounterBeat = s.beatCount;
+      return none;
+    }
+    return buildOngoingEncounterPrep(enc, o);
+  }
+  const manual = s.encounterRequested === true;
+  if (!manual) {
+    const pct = ENCOUNTER_RATE_PCT[state.settings.irlEncounterRate] || 0;
+    if (!pct || o.background || o.mode === "start" || beatNo < 2) return none;
+    if (s.cameraRig !== "phone" || s.camPaused === true) return none;
+    if (typeof s.lastEncounterBeat === "number" && beatNo - s.lastEncounterBeat <= ENCOUNTER_COOLDOWN_BEATS) return none;
+    // Roll before the place call, so most beats cost no call.
+    if (api.v1.random.int(1, 100) > pct) return none;
+  }
+  const place = await resolveStreamPlace(s);
+  if (!manual && !place.isPublic) return none;
+  const audience = s.isPlayerHost ? (state.playerProfiles[s.streamerId]?.followers || 0) : s.viewers;
+  const archetype = place.isPublic ? pickEncounterArchetype(place, audience, (await readStreamClockInfo()).hour) : "passerby";
+  // The Director's button also works at a private place: then someone comes to the door.
+  const hint = place.isPublic ? ENCOUNTER_HINTS[archetype] : "someone who comes to the door or into the room, such as a neighbor or a delivery driver";
+  const host = o.hostName;
+  const where = place.name ? ` at ${place.name}` : "";
+  const directive = [
+    `NEW IRL ENCOUNTER (THIS MOMENT): A stranger walks up to ${host}${where}: ${hint}. The stranger is not a contact and not in the live chat.`,
+    o.hosted
+      ? `The stranger reacts to what ${host} says and does in HOST INPUT, and never speaks or acts for ${host}.`
+      : `${host} reacts to the stranger directly.`,
+    "Chat reacts to the stranger too.",
+    "When the camera shows the stranger, IMAGE draws them next to the streamer."
+  ].join(" ");
+  return {
+    directive,
+    formatLines: [
+      `ENCOUNTER_NAME: <a short name or role, such as "Barista" or "Skater Kid">`,
+      "ENCOUNTER_TAGS: <comma-separated image tags for their looks and clothes, such as 1boy, teenage boy, beanie, skateboard>",
+      "ENCOUNTER_VIBE: <one short line: who they are and what they want>",
+      "ENCOUNTER_ACTION: <what the stranger does this moment>",
+      "ENCOUNTER_SPEECH: <what the stranger says out loud, or NONE>",
+      "ENCOUNTER_ONCAM: <YES when the camera shows them, NO when not>"
+    ],
+    start: { archetype, hint, locationId: place.locationId }
+  };
+}
+
+function buildOngoingEncounterPrep(enc: PublicStreamEncounter, o: { hostName: string; hosted: boolean; viewerName: string }): EncounterPrep {
+  const host = o.hostName;
+  const last = enc.wrapUp === true || enc.turnsActive + 1 >= ENCOUNTER_MAX_TURNS;
+  const directive = [
+    `IRL ENCOUNTER (STILL HERE): ${enc.name}, a stranger${enc.vibe ? ` (${enc.vibe})` : ""}, is still with the stream. This is moment ${enc.turnsActive + 1} of the encounter.`,
+    enc.onCamera
+      ? `${enc.name} is in view of the camera. Looks: ${enc.appearanceTags || "a stranger"}.`
+      : `${enc.name} is off camera: viewers can hear ${enc.name} but not see them, and IMAGE never shows ${enc.name}.`,
+    o.hosted
+      ? `${enc.name} reacts to what ${host} says and does in HOST INPUT, and never speaks or acts for ${host}.`
+      : `${enc.name} and ${host} react to each other${o.viewerName ? `, and to what ${o.viewerName} writes in chat` : ""}.`,
+    last
+      ? `This is the last moment: ${enc.name} leaves now. Write the ENCOUNTER_END line.`
+      : "Most encounters last 2 to 5 moments. When this one ends in a natural way, write the ENCOUNTER_END line."
+  ].join(" ");
+  return {
+    directive,
+    formatLines: [
+      "ENCOUNTER_ACTION: <what the stranger does this moment>",
+      "ENCOUNTER_SPEECH: <what the stranger says out loud, or NONE>",
+      "ENCOUNTER_ONCAM: <YES when the camera shows them, NO when not>",
+      last ? "ENCOUNTER_END: <how the stranger leaves>" : "ENCOUNTER_END: <how the stranger leaves> (only when they leave now)"
+    ],
+    start: null
+  };
+}
+
+type EncounterOutput = { name: string; tags: string; vibe: string; action: string; speech: string; onCam: boolean | null; end: string };
+
+function parseEncounterOutput(raw: string): EncounterOutput {
+  const text = stripReasoningBlocks(raw || "");
+  const get = (label: string): string => {
+    const m = text.match(new RegExp(`^[ \\t]*\\**ENCOUNTER_${label}\\**[ \\t]*[:\\uFF1A]\\**[ \\t]*(.*)$`, "im"));
+    const v = m ? stripMdDecor(m[1]).replace(/^["'“]+|["'”]+$/g, "").replace(/\s+/g, " ").trim() : "";
+    return /^(NONE|N\/A|-|NULL)$/i.test(v) ? "" : v;
+  };
+  const cam = get("ONCAM");
+  const end = get("END");
+  return {
+    name: get("NAME").replace(/^@/, "").slice(0, 60),
+    tags: get("TAGS").replace(/[⦗⦘⟬⟭⟨⟩]/g, "").slice(0, 240),
+    vibe: get("VIBE").slice(0, 160),
+    action: get("ACTION").replace(/^\*+|\*+$/g, "").slice(0, 400),
+    speech: get("SPEECH").slice(0, 400),
+    onCam: /^(YES|TRUE|Y)\b/i.test(cam) ? true : /^(NO|FALSE|N)\b/i.test(cam) ? false : null,
+    end: /^(NO|FALSE|N)\b/i.test(end) ? "" : end.replace(/^\*+|\*+$/g, "").slice(0, 300)
+  };
+}
+
+function encounterSystemLine(cur: ActiveStreamSession, text: string): void {
+  cur.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text });
+}
+
+// After a beat: copies the encounter fields from the prompt-time stream, then applies the stranger's lines.
+// Returns the Location Chat lines of the stranger. Call before the chat lines go in, so the stranger shows first.
+function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSession, prep: EncounterPrep, raw: string, beatNo: number): { source: string; text: string }[] {
+  // A notice from the beat start (the stranger stayed behind) is in s.chatLog only.
+  const curIds = new Set(cur.chatLog.map((c) => c.id));
+  for (const c of s.chatLog) {
+    if (c.kind === "system" && !curIds.has(c.id) && c.text.startsWith("\u{1F44B}")) cur.chatLog.push(c);
+  }
+  cur.activeEncounter = s.activeEncounter ? { ...s.activeEncounter } : null;
+  cur.lastEncounterBeat = s.lastEncounterBeat;
+  cur.encounterRequested = s.encounterRequested === true;
+  if (!prep.directive) return [];
+  const out = parseEncounterOutput(raw);
+  // The AI skipped the stranger: no stranger. A request from the Director stays for the next beat.
+  if (prep.start && !out.name && !out.action && !out.speech) {
+    api.v1.log("[Streamr] The AI wrote no ENCOUNTER lines, so no stranger this beat.");
+    return [];
+  }
+  if (prep.start) {
+    cur.encounterRequested = false;
+    const name = out.name || ENCOUNTER_LABELS[prep.start.archetype];
+    cur.activeEncounter = {
+      id: `enc_${api.v1.uuid().slice(0, 8)}`,
+      archetype: prep.start.archetype,
+      name,
+      appearanceTags: out.tags || "1other, stranger, casual clothes",
+      vibe: out.vibe || prep.start.hint,
+      onCamera: out.onCam !== false,
+      startedAtBeat: beatNo,
+      turnsActive: 0,
+      locationId: prep.start.locationId,
+      lastLine: ""
+    };
+    encounterSystemLine(cur, `\u{1F6B6} A stranger walks up: ${name}${out.vibe ? ` (${out.vibe})` : ""}`);
+  }
+  const enc = cur.activeEncounter;
+  if (!enc) return [];
+  enc.turnsActive += 1;
+  if (!prep.start && out.onCam !== null && !enc.camByPlayer) enc.onCamera = out.onCam;
+  const blurbs: { source: string; text: string }[] = [];
+  if (out.action) encounterSystemLine(cur, `\u{1F6B6} ${enc.name} ${out.action}`);
+  if (out.speech) encounterSystemLine(cur, `\u{1F6B6} ${enc.name}: "${out.speech}"`);
+  if (out.action || out.speech) {
+    enc.lastLine = (out.speech ? `${enc.name}: "${out.speech}"` : `${enc.name} ${out.action}`).slice(0, 300);
+    blurbs.push({ source: `${enc.name} · stranger`, text: [out.action, out.speech ? `"${out.speech}"` : ""].filter(Boolean).join(" ") });
+  }
+  if (out.end || enc.turnsActive >= ENCOUNTER_MAX_TURNS) {
+    encounterSystemLine(cur, `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
+    if (out.end) blurbs.push({ source: `${enc.name} · stranger`, text: out.end });
+    cur.activeEncounter = null;
+    cur.lastEncounterBeat = beatNo;
+  }
+  if (enableDebug) api.v1.log(`[Streamr] Encounter after beat ${beatNo}: ${cur.activeEncounter ? `${enc.name}, ${enc.onCamera ? "on" : "off"} camera, moment ${enc.turnsActive}` : "none"}`);
+  return blurbs;
+}
+
+// The stranger's image block: added when on camera, removed when off camera. The AI's own block for the
+// stranger goes, so the tags stay the same from beat to beat.
+function applyEncounterToImagePrompt(prompt: string, enc: PublicStreamEncounter | null | undefined): string {
+  if (!enc || !prompt || /^NONE\b/i.test(prompt.trim())) return prompt;
+  const nameLc = enc.name.toLowerCase();
+  const blocks = prompt.match(/⟬[\s\S]*?⟭/g) || [];
+  let out = prompt;
+  blocks.forEach((b, i) => {
+    if (i === 0) return;
+    const body = b.slice(1).trim().toLowerCase();
+    if (body.includes(`⟨${nameLc}⟩`) || body.startsWith(nameLc)) out = out.replace(b, "");
+  });
+  out = out.replace(/\n{2,}/g, "\n").trim();
+  if (!enc.onCamera) return out;
+  // The base block's "solo" no longer fits.
+  out = out.replace(/^(⦗[^⦘]*?)\bsolo\b,?\s*/, "$1");
+  return `${out}\n${IMG_CHAR_OPEN}${enc.appearanceTags || "1other, stranger"}, stranger next to the streamer${IMG_CHAR_CLOSE}`;
+}
+
+// The Director's button: a stranger on the next beat, or the current stranger's exit.
+async function requestEncounterChange(): Promise<void> {
+  if (blockedByActiveBeat()) return;
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s) return;
+  if (s.activeEncounter) {
+    s.activeEncounter.wrapUp = true;
+    api.v1.ui.toast(`${s.activeEncounter.name} leaves on the next moment.`, { type: "info" });
+  } else {
+    s.encounterRequested = true;
+    api.v1.ui.toast("A stranger walks up on the next moment.", { type: "info" });
+  }
+  await saveStreamrState(st);
+}
+
+// The host's camera button for the stranger.
+async function toggleEncounterCamera(): Promise<void> {
+  if (blockedByActiveBeat()) return;
+  const st = await loadStreamrState();
+  const enc = st.activeStream?.activeEncounter;
+  if (!enc) return;
+  enc.onCamera = !enc.onCamera;
+  enc.camByPlayer = true;
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await renderStreamr();
 }
 
 async function endCurrentLivestream(): Promise<void> {
@@ -11157,6 +11567,10 @@ async function rewindLastBeat(): Promise<void> {
       cur.peakViewers = snap.peakViewers || cur.viewers;
       cur.hostGuestLines = (snap.hostGuestLines || []).map((g) => ({ ...g }));
     }
+    // 1.16.0: The stranger as before the beat. The undone beat's Location Chat lines are gone (unmirror above).
+    cur.activeEncounter = normalizeEncounter(snap.activeEncounter);
+    cur.lastEncounterBeat = snap.lastEncounterBeat;
+    cur.encounterRequested = snap.encounterRequested === true;
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -12692,6 +13106,10 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           ...(stream.beatCount > 0 && !isOneOnOneCategory(stream.category) ? [
             dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })
           ] : []),
+          // 1.16.0: The stranger in or out of the camera's view.
+          ...(stream.activeEncounter ? [
+            dockToolButton(stream.activeEncounter.onCamera ? "\u{1F6B6} In Frame" : "\u{1F6B6} Out of Frame", async () => { await toggleEncounterCamera(); })
+          ] : []),
           // 1-Step Beat Rewind button when undo snapshot exists
           ...(stream.lastUndo ? [
             dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })
@@ -13833,6 +14251,13 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
       s.streamLocationId = loc;
       if (tags) s.backgroundTags = tags;
       hostSystemLine(s, `\u{1F4FA} Moved to ${placeLabel || "a new place"}`);
+      // 1.16.0: A stranger stays at the old place.
+      const enc = s.activeEncounter;
+      if (enc && enc.locationId && enc.locationId !== String(data?.locationId || "")) {
+        hostSystemLine(s, `\u{1F44B} ${enc.name} stayed behind at the old place.`);
+        s.activeEncounter = null;
+        s.lastEncounterBeat = s.beatCount;
+      }
       notices.push(`Moved to ${placeLabel || "a new place"}`);
       if (members.length) hostSystemLine(s, `\u{1F465} Here: ${members.map((m) => m.name).join(", ")} (off camera).`);
     } else if (!s.awayFromDesk) {
@@ -14634,12 +15059,17 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     ].filter(Boolean).join("\n\n");
     // 1.15.0: The channel's running gags (about 75 tokens).
     const lore = buildChannelLoreBlock(state, stream, `${say}\n${act}`);
+    // 1.16.0: A stranger at a public place (see "Public IRL encounters").
+    const encPrep: EncounterPrep = opts.mode === "reframe"
+      ? { directive: "", formatLines: [], start: null }
+      : await prepareEncounterForBeat(state, stream, { mode, background: false, hostName: P, hosted: true, viewerName: "" });
     const user = [
       `[ STREAM ]\n${lines.join("\n")}`,
       recent.length ? `[ LIVESTREAM SO FAR ]\n${recent.join("\n")}` : "",
       fresh.length ? `[ IN THE ROOM SINCE THE LAST BEAT ] (already happened in person; react to it, do not repeat it)\n${fresh.map((e) => (e.kind === "blurb" ? `- *${e.text}*` : `- ${e.senderName}: "${e.text}"`)).join("\n")}` : "",
       lore.block,
       `[ HOST INPUT ]\n${hostInput}`,
+      encPrep.directive ? `[ IRL ENCOUNTER ]\n${encPrep.directive}` : "",
       [
         "[ RULES ]",
         `- Chat reacts only to what the stream can hear and see.${muted ? " The mic is muted: chat cannot hear any words, so it asks why the sound is gone or reacts only to what it sees." : ""}${paused ? " The camera is paused: chat sees only the BRB screen." : ""}`,
@@ -14655,6 +15085,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         `OUTFIT: <comma-separated clothing tags for ${P}, the same as before unless HOST INPUT changes clothes>`,
         "VIEWERS_DELTA: <whole number, -40 to 80>",
         "COMMUNITY_TIP: <0 to 80 Cr from the crowd, usually 0>",
+        ...encPrep.formatLines,
         "SUPERCHAT: <@handle> | <amount 20 to 500> | <message>",
         "CONTACT_CHAT: <contact name> | <their comment>",
         "CHAT:",
@@ -14731,6 +15162,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       hostSystemLine(cur, `\u{1F48E} Chat tipped +${crowdTip} Cr${cur.goal ? ` toward "${cur.goal.label}"` : ""}!`);
     }
     if (!parsed.chatLines.length && !oneOnOne) api.v1.log(`[Streamr] Host beat with no chat lines. Raw output: ${raw.slice(0, 1500)}`);
+    // 1.16.0: beatCount goes up below, so this beat is beatCount + 1.
+    const encBlurbs = applyEncounterAfterBeat(cur, stream, encPrep, raw, cur.beatCount + 1);
     for (const cl of parsed.chatLines) cur.chatLog.push(cl);
     markChannelLoreUses(latest, stream, lore.used, parsed.chatLines, `${say}\n${act}`);
     if (watcher) {
@@ -14776,6 +15209,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       let prompt = parsed.imagePrompt.replace(/\u2987\s*[A-Z_]{6,}\s*\u2988/g, "\u2987\u2988");
       if (!fullVt && cur.currentOutfit && latest.settings.enforceStreamOutfit !== false) prompt = applyStreamOutfitToBracketedPrompt(prompt, cur.currentOutfit);
       if (spiceInfo.nsfwPrefix && prompt.startsWith(IMG_BASE_OPEN)) prompt = prompt.replace(/^⦗/, `⦗${spiceInfo.nsfwPrefix}`);
+      // 1.16.0: The stranger is in the image only while on camera.
+      prompt = applyEncounterToImagePrompt(prompt, cur.activeEncounter);
       const oldFrameId = cur.frameId;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
@@ -14806,7 +15241,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       await extClient.rpc("advanceClock", { minutes: clockMinutes }, 5000);
       if (cur.lastUndo) cur.lastUndo.clockMinutes = clockMinutes;
     } catch {}
-    if (opts.mode !== "reframe") await mirrorHostBeatToLocationChat(latest, cur, first ? "start" : opts.mode, say, act);
+    if (opts.mode !== "reframe") await mirrorHostBeatToLocationChat(latest, cur, first ? "start" : opts.mode, say, act, encBlurbs);
     await saveStreamrState(latest);
     await syncStreamrStoryContext(latest);
     return true;
@@ -14821,7 +15256,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
 }
 
 // Writes the player's Say and Do and the guests' lines into the Location Chat. The host adds no reply.
-async function mirrorHostBeatToLocationChat(state: StreamrStorageData, cur: ActiveStreamSession, mode: string, say: string, act: string): Promise<void> {
+async function mirrorHostBeatToLocationChat(state: StreamrStorageData, cur: ActiveStreamSession, mode: string, say: string, act: string, encBlurbs: { source: string; text: string }[] = []): Promise<void> {
   if (!cur.playerInRoom || state.settings.syncLocationChat === false) return;
   const params: Record<string, any> = {
     streamId: cur.startedAt,
@@ -14840,8 +15275,10 @@ async function mirrorHostBeatToLocationChat(state: StreamrStorageData, cur: Acti
     if (g.kind === "speech" && rid && !g.remote) speakers.push({ id: rid, text: g.text });
     else blurbs.push({ source: g.remote ? `${g.name} · on the call` : g.name, text: g.kind === "speech" ? `"${g.text}"` : g.text });
   }
+  // 1.16.0: the stranger's lines.
+  blurbs.push(...encBlurbs);
   if (speakers.length) params.guestSpeakers = speakers;
-  if (blurbs.length) params.blurbs = blurbs;
+  if (blurbs.length) params.blurbs = blurbs.slice(0, 6);
   if (!params.systemNotice && !params.action && !params.speech && !speakers.length && !blurbs.length) return;
   try {
     const r = await extClient.rpc<any>("syncStreamToLocationChat", params, 8000);
@@ -15136,6 +15573,8 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
           ...(!oneOnOne ? [dockToolButton("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : []),
           ...(!oneOnOne && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [dockToolButton(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
           ...(stream.beatCount > 0 && !oneOnOne ? [dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
+          // 1.16.0: The stranger in or out of the camera's view.
+          ...(stream.activeEncounter ? [dockToolButton(stream.activeEncounter.onCamera ? "\u{1F6B6} In Frame" : "\u{1F6B6} Out of Frame", async () => { await toggleEncounterCamera(); })] : []),
           ...(stream.lastUndo ? [dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })] : [])
         ]
       }),
@@ -15469,7 +15908,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.15.0 (channel lore) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.16.0 (IRL encounters) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
