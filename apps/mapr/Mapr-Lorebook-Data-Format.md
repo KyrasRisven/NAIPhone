@@ -23,6 +23,7 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 * **Pull Single Location (`📥 From Lore`):** Entries linked to a `<<<MAPR_DATA>>>` block show a **`⚡ Map Data`** badge and import directly with **0 AI calls**.
 * **Sync All (`📖 Sync All`) & Gen All Schedules:** Imports all `<<<MAPR_DATA>>>` blocks first and skips any locations or characters already covered before calling the LLM.
 * **Parse & Export:** Use **📦 Parse Map Data (No AI)** in **Places** or **Opts** to sync on demand (or keep **Auto-parse on open** enabled in **Opts**), and use **📤 Export Map Data** to generate a ready-to-paste `<<<MAPR_DATA>>>` block from your current Mapr world.
+* **Generate Layout (v1.0.37+):** Tap **✨ Layout** on the **Map** (or **🗺️ Gen Layout** in **Places**) and describe a town. The AI writes `[WORLD]`, `[DISTRICT]`, `[LOCATION]` and `[SUBZONE]` sections in this format, and Mapr shows a preview map. Then pick **Append**, **Overwrite** or **Reject**. The new places count as your own places, like places you make with **+ Add**. To keep a generated map in the Lorebook, use **📤 Export Map Data**.
 
 ---
 

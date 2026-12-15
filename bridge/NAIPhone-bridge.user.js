@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.22
+// @version      8.4.23
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -166,6 +166,18 @@
         const s = document.createElement('style');
         s.id = 'nai-bridge-styles';
         s.textContent = `
+        /* 8.4.23: Mapr pin drag. Only in Pin mode, where Mapr adds mapr-drop-pin. */
+        [data-partid="mapr-canvas-box"]:has([data-partid="mapr-drop-pin"]) [data-partid^="mapr-pin-"] {
+            cursor: grab !important;
+            touch-action: none !important;
+            user-select: none !important;
+        }
+        [data-partid^="mapr-pin-"].nai-pin-dragging {
+            cursor: grabbing !important;
+            opacity: 0.85 !important;
+            z-index: 20 !important;
+            transition: none !important;
+        }
         .nai-generating {
             animation: nai-generate-pulse 1.15s ease-in-out infinite !important;
             outline: none !important;
@@ -1083,7 +1095,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.22';
+    const BRIDGE_VERSION = '8.4.23';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -9556,6 +9568,110 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         scheduleScan();
         window.setTimeout(scheduleScan, 120);
         window.setTimeout(scheduleScan, 300);
+    }, true);
+
+    // ── Mapr pin drag (8.4.23) ────────────────────────────────────────────────
+    // Mapr draws each map pin as a button "mapr-pin-<locationId>", placed in %
+    // inside "mapr-canvas-box". In Pin mode, Mapr also adds a hidden text input
+    // "mapr-drop-pin". The bridge drags a pin only while that input exists. On
+    // drop it types {"locationId","x","y","n"} into the input, and Mapr saves
+    // the new place. The script cannot see pointer events, so this is the path.
+    // A re-render can replace the pin element during a drag, so every step
+    // looks the pin up again by its part ID.
+    const PIN_DRAG_START_PX = 5;
+    let _pinDrag = null;
+    let _pinDragEatClickUntil = 0;
+
+    function _pinDropInput() {
+        const host = document.querySelector('[data-partid="mapr-drop-pin"]');
+        if (!host) return null;
+        return host.matches('input,textarea') ? host : host.querySelector('input,textarea');
+    }
+    function _pinEl(partId) {
+        return document.querySelector('[data-partid="' + partId + '"]');
+    }
+    function _pinPercent(clientX, clientY) {
+        const box = document.querySelector('[data-partid="mapr-canvas-box"]');
+        const r = box && box.getBoundingClientRect();
+        if (!r || r.width < 10 || r.height < 10) return null;
+        // Mapr draws a pin at x 8..90 and y 10..90, so a drop outside that
+        // range lands on the nearest edge, the same as on the map.
+        const x = Math.max(8, Math.min(90, ((clientX - r.left) / r.width) * 100));
+        const y = Math.max(10, Math.min(90, ((clientY - r.top) / r.height) * 100));
+        return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+    }
+    function _pinDragEnd(cancel) {
+        const d = _pinDrag;
+        _pinDrag = null;
+        if (!d || !d.moving) return;
+        const el = _pinEl(d.partId);
+        if (el) el.classList.remove('nai-pin-dragging');
+        const input = _pinDropInput();
+        if (cancel || !d.last || !input) {
+            if (el) { el.style.left = d.left; el.style.top = d.top; }
+            return;
+        }
+        const value = JSON.stringify({
+            locationId: d.partId.slice('mapr-pin-'.length),
+            x: d.last.x, y: d.last.y,
+            n: Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+        });
+        const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+        if (desc && typeof desc.set === 'function' && input instanceof HTMLInputElement) desc.set.call(input, value);
+        else input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    document.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || !(e.target instanceof Element)) return;
+        const pin = e.target.closest('[data-partid^="mapr-pin-"]');
+        if (!pin || !_pinDropInput()) return;
+        if (!pin.closest('[data-partid="mapr-canvas-box"]')) return;
+        _pinDrag = {
+            partId: pin.getAttribute('data-partid'),
+            pointerId: e.pointerId,
+            startX: e.clientX, startY: e.clientY,
+            left: pin.style.left, top: pin.style.top,
+            moving: false, last: null
+        };
+    }, true);
+
+    window.addEventListener('pointermove', (e) => {
+        const d = _pinDrag;
+        if (!d || e.pointerId !== d.pointerId) return;
+        if (!d.moving) {
+            if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < PIN_DRAG_START_PX) return;
+            if (!_pinDropInput()) { _pinDrag = null; return; }
+            d.moving = true;
+        }
+        e.preventDefault();
+        const pos = _pinPercent(e.clientX, e.clientY);
+        const el = _pinEl(d.partId);
+        if (!pos || !el) return;
+        d.last = pos;
+        el.classList.add('nai-pin-dragging');
+        el.style.left = pos.x + '%';
+        el.style.top = pos.y + '%';
+    }, { capture: true, passive: false });
+
+    window.addEventListener('pointerup', (e) => {
+        const d = _pinDrag;
+        if (!d || e.pointerId !== d.pointerId) return;
+        // A drag ends with a click on the pin. Mapr would read that click as
+        // "select this pin" and draw the map again before the drop arrives.
+        if (d.moving) _pinDragEatClickUntil = Date.now() + 400;
+        _pinDragEnd(false);
+    }, true);
+    window.addEventListener('pointercancel', (e) => {
+        if (_pinDrag && e.pointerId === _pinDrag.pointerId) _pinDragEnd(true);
+    }, true);
+    window.addEventListener('click', (e) => {
+        if (Date.now() > _pinDragEatClickUntil) return;
+        if (!(e.target instanceof Element) || !e.target.closest('[data-partid^="mapr-pin-"]')) return;
+        _pinDragEatClickUntil = 0;
+        e.preventDefault();
+        e.stopImmediatePropagation();
     }, true);
 
     // ── Gallery ───────────────────────────────────────────────────────────────
