@@ -52,6 +52,9 @@ type ActiveStreamState = {
     // 9.1.8: a stranger who walked up to a public IRL stream (Streamr). Not a contact, and gone at the
     // stream end. The people in the room see the stranger too.
     encounter: { name: string; vibe: string; onCamera: boolean } | null;
+    // 9.1.8: the streamer's mood (Streamr 1.17.0), 0 to 100. arousal is left out on a stream that is not adult.
+    // Low composure means flustered. The block turns the numbers into words the people in the room can see.
+    mood: { arousal?: number; composure: number; flags: string[] } | null;
     updatedAt: number;
 };
 const ACTIVE_STREAM_TEMP_KEY = "naiphone_active_stream_state";
@@ -123,8 +126,20 @@ function _normalizeActiveStreamState(scriptId: string, d: any): ActiveStreamStat
         encounter: d.encounter && typeof d.encounter === "object" && _streamStr(d.encounter.name, 60)
             ? { name: _streamStr(d.encounter.name, 60), vibe: _streamStr(d.encounter.vibe, 160), onCamera: d.encounter.onCamera === true }
             : null,
+        mood: _normalizeStreamMood(d.mood),
         updatedAt: Date.now()
     };
+}
+
+function _normalizeStreamMood(m: any): ActiveStreamState["mood"] {
+    if (!m || typeof m !== "object") return null;
+    const num = (v: any): number | undefined => Number.isFinite(Number(v)) ? Math.max(0, Math.min(100, Math.round(Number(v)))) : undefined;
+    const composure = num(m.composure);
+    if (composure === undefined) return null;
+    const arousal = num(m.arousal);
+    const known = ["flustered", "breathless", "holding_back", "edging", "post_climax"];
+    const flags = (Array.isArray(m.flags) ? m.flags : []).map((f: any) => _streamStr(f, 24)).filter((f: string) => known.includes(f)).slice(0, 5);
+    return { ...(arousal !== undefined ? { arousal } : {}), composure, flags };
 }
 
 async function getActiveStreamState(): Promise<ActiveStreamState | null> {
@@ -232,6 +247,23 @@ function _streamEncounterLine(e: { name: string; vibe: string; onCamera: boolean
     return `A stranger, ${e.name}, came up to the stream here${e.vibe ? ` (${e.vibe})` : ""}. ${e.name} is ${e.onCamera ? "in view of the camera" : "off camera"}, and is not someone the player knows.`;
 }
 
+// 9.1.8: what the people in the room can see of the streamer's mood, or "" when the streamer looks calm.
+function _streamMoodLine(m: ActiveStreamState["mood"], who: string): string {
+    if (!m) return "";
+    const signs: string[] = [];
+    const a = m.arousal;
+    if (typeof a === "number" && a >= 76) signs.push("deeply flushed", "short of breath", "trembling");
+    else if (typeof a === "number" && a >= 51) signs.push("flushed", "a little sweaty");
+    else if (typeof a === "number" && a >= 25) signs.push("lightly flushed");
+    if (m.composure <= 25) signs.push("badly flustered");
+    else if (m.composure <= 50 || m.flags.includes("flustered")) signs.push("flustered");
+    if (m.flags.includes("breathless") && !signs.includes("short of breath")) signs.push("breathless");
+    if (m.flags.includes("holding_back")) signs.push("holding something back");
+    if (m.flags.includes("post_climax")) signs.push("spent and catching their breath");
+    if (!signs.length) return "";
+    return `${who} looks ${signs.join(", ")} right now. Keep this state, do not reset ${who} to calm.`;
+}
+
 // The [ ACTIVE LIVESTREAM IN THIS ROOM ] block for a chat in person. About 150 to 250 tokens.
 // 9.1.8: the block for a stream that the player hosts. The people in the room know who is on camera
 // and whether the mic carries their words.
@@ -247,6 +279,8 @@ function buildHostedStreamContextBlock(s: ActiveStreamState, personaName: string
     if (s.offCameraNames.length) lines.push(`In the room but off camera: ${s.offCameraNames.join(", ")}. Viewers cannot see them.`);
     if (s.remoteGuestNames.length) lines.push(`On a call with the stream (not in the room): ${s.remoteGuestNames.join(", ")}.`);
     if (s.encounter) lines.push(_streamEncounterLine(s.encounter));
+    const hostMood = _streamMoodLine(s.mood, personaName);
+    if (hostMood) lines.push(hostMood.replace(/ Keep this state.*$/, " The player sets this, so never change it."));
     lines.push(s.micMuted
         ? `${personaName}'s mic is MUTED. The stream cannot hear anything said in the room.`
         : `${personaName}'s mic is LIVE. Anything said out loud in the room goes out on the stream.`);
@@ -275,6 +309,8 @@ function buildActiveStreamContextBlock(s: ActiveStreamState, personaName: string
         ? `${personaName} is in view of the camera, so viewers can see ${personaName}.`
         : `${personaName} is nearby but off camera. Viewers cannot see ${personaName}.`);
     if (s.encounter) lines.push(_streamEncounterLine(s.encounter));
+    const mood = _streamMoodLine(s.mood, who);
+    if (mood) lines.push(mood);
     if (s.goal && s.goal.targetCredits > 0) lines.push(`Tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
     if (s.poll && s.poll.isOpen) lines.push(`Open poll: "${s.poll.question}" (${s.poll.options.join(" / ")}).`);
     if (s.latestAction) lines.push(`Last moment on stream: ${s.latestAction.slice(0, 260)}`);

@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.16.0
+version: 1.17.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -194,6 +194,17 @@ class NAIPhoneExternalAppClient {
   // 1.13.0: Sends a host hook message, such as "naiphone:stream:pushState".
   async sendHook(payload: Record<string, any>): Promise<void> {
     await this.sendToHost(payload);
+  }
+
+  // 1.17.0: Sends a message to every script with no target, such as "naiphone:needs:query" for Needr.
+  async broadcastBus(payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    try {
+      await msgApi.broadcast({ ...payload, protocol: NAIPHONE_EXT_PROTOCOL, senderScriptId: getOwnScriptId() });
+    } catch (err) {
+      api.v1.error(`[ExtClient:${this.manifest.appId}] broadcast (${String(payload?.type || "unknown")}) failed: ${formatExtClientError(err)}`);
+    }
   }
 
   onBackgroundTick(fn: (probFactor: number, hostCtx: any) => Promise<void>): void {
@@ -2382,6 +2393,9 @@ type BeatUndoSnapshot = {
   activeEncounter?: PublicStreamEncounter | null;
   lastEncounterBeat?: number;
   encounterRequested?: boolean;
+  // 1.17.0: The mood before the beat, and the Needr events that the beat sent (a rewind reverts them).
+  moodState?: StreamMoodState | null;
+  needrEvents?: StreamNeedrEvent[];
 };
 
 
@@ -2557,6 +2571,8 @@ type ActiveStreamSession = {
   activeEncounter?: PublicStreamEncounter | null;
   lastEncounterBeat?: number;
   encounterRequested?: boolean;
+  // 1.17.0: The streamer's arousal, composure, flags and body props (see "Stream mood"). Null until the first beat.
+  moodState?: StreamMoodState | null;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3449,6 +3465,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       lastSyncedBeatId: String(s.lastSyncedBeatId || "").slice(0, 80),
       ...normalizeHostStreamFields(s),
       ...normalizeEncounterFields(s),
+      moodState: normalizeStreamMood(s.moodState),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -4201,6 +4218,8 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
     latestSpeech: s.streamerSpeech,
     // 1.16.0: the stranger, so the people in the room see them too.
     encounter: s.activeEncounter ? { name: s.activeEncounter.name, vibe: s.activeEncounter.vibe, onCamera: s.activeEncounter.onCamera } : null,
+    // 1.17.0: the streamer's mood, so the people in the room notice it.
+    ...moodPushFields(s),
     ...(s.isPlayerHost ? hostPushFields(s) : {})
   });
 }
@@ -4337,6 +4356,11 @@ async function toggleStreamPlayerFrame(): Promise<void> {
 let _streamrHookChain: Promise<void> = Promise.resolve();
 
 function handleStreamrHook(type: string, data: any): Promise<void> {
+  // 1.17.0: Needr's messages only fill a cache, and a beat waits for a Needr answer, so they skip the queue.
+  if (type.indexOf("naiphone:needs:") === 0) {
+    onNeedrBusMessage(type, data);
+    return Promise.resolve();
+  }
   _streamrHookChain = _streamrHookChain.then(() => runStreamrHook(type, data, 0)).catch((err) => {
     api.v1.error(`[Streamr] hook ${type} failed: ${formatExtClientError(err)}`);
   });
@@ -5311,11 +5335,11 @@ function parseStreamBeatOutput(
   };
 
   // 1.16.0: The ENCOUNTER_* lines belong to the stranger (parseEncounterOutput), not to ACTION or SPEECH.
-  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", "OUTFIT", "VIEWERS_DELTA", "COMMUNITY_TIP", "ENCOUNTER_[A-Z]+"])
+  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", "OUTFIT", "VIEWERS_DELTA", "COMMUNITY_TIP", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"])
     .replace(/^\*+|\*+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", "ENCOUNTER_[A-Z]+"])
+  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"])
     .replace(/^["\u201c]+|["\u201d]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -5325,7 +5349,7 @@ function parseStreamBeatOutput(
   // 1.9.1: Remove a stray POLL_LEAN line from the image text.
   const imageSectionRaw = (imgIdx !== -1
     ? cleaned.slice(imgIdx)
-    : extractSection("IMAGE", [])).replace(/^[ \t]*\**(?:POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|ENCOUNTER_[A-Z]+)\**[ \t]*[:\uFF1A].*$/gim, "").trim();
+    : extractSection("IMAGE", [])).replace(/^[ \t]*\**(?:POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|ENCOUNTER_[A-Z]+|AROUSAL_DELTA|COMPOSURE_DELTA|MOOD_FLAGS|BODY_PROP_[A-Z]+)\**[ \t]*[:\uFF1A].*$/gim, "").trim();
 
   const watcherMap = new Map<string, HostContactEntry>();
   for (const w of knownWatchers) {
@@ -5354,7 +5378,7 @@ function parseStreamBeatOutput(
       if (!line || line.startsWith(IMG_BASE_OPEN) || line.startsWith(IMG_CHAR_OPEN)) continue;
       if (/^(IMAGE|ACTION|SPEECH)\s*:/i.test(line)) break;
       // 1.9.1: Skip a stray label line (such as POLL_LEAN) instead of showing it as a chat message.
-      if (/^\**(POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|VIEWERS_DELTA|COMMUNITY_TIP|OUTFIT|BACKGROUND|TITLE|ENCOUNTER_[A-Z]+)\**\s*[:\uFF1A]/i.test(line)) continue;
+      if (/^\**(POLL_LEAN|STREAM_END|GUEST_LEAVES|NEW_POLL|NEW_GOAL|MODEL_EMOTION|GAME_SCREEN|VIEWERS_DELTA|COMMUNITY_TIP|OUTFIT|BACKGROUND|TITLE|ENCOUNTER_[A-Z]+|AROUSAL_DELTA|COMPOSURE_DELTA|MOOD_FLAGS|BODY_PROP_[A-Z]+)\**\s*[:\uFF1A]/i.test(line)) continue;
 
       let author = "";
       let msg = "";
@@ -5604,7 +5628,8 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     } : {}),
     activeEncounter: s.activeEncounter ? { ...s.activeEncounter } : null,
     ...(typeof s.lastEncounterBeat === "number" ? { lastEncounterBeat: s.lastEncounterBeat } : {}),
-    encounterRequested: s.encounterRequested === true
+    encounterRequested: s.encounterRequested === true,
+    moodState: s.moodState ? normalizeStreamMood(s.moodState) : null
   };
 }
 
@@ -6094,6 +6119,10 @@ async function executeStreamBeat(opts: {
       eventParts.push(`KEEP KAYFABE: Write ACTION and SPEECH about ${kayfabeName} the avatar only. Never mention the human behind ${kayfabeName}.`);
     }
     const proseName = kayfabeName || stream.streamerName;
+    // 1.17.0: The streamer's mood (see "Stream mood"). A reframe keeps the mood and asks for no mood lines.
+    const moodRun = opts.mode !== "reframe";
+    const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
+    const moodLines = moodRun ? moodFormatLines(moodPrep, proseName, false, stream.spiciness) : [];
     const beatInstruction = oneOnOne
       ? await getStreamrInstruction(
           stream.category === "vip" ? "streamr_vip_beat_instruction" : "streamr_private_beat_instruction",
@@ -6180,11 +6209,14 @@ async function executeStreamBeat(opts: {
     // 1.15.0: The channel's running gags (about 75 tokens).
     const lore = buildChannelLoreBlock(state, stream, `${opts.playerComment || ""}\n${stream.streamerSpeech || ""}`);
     if (lore.block) userBlocks.push(lore.block);
+    userBlocks.push(buildMoodBlock(moodPrep, proseName, false));
     userBlocks.push(beatInstruction);
     // 1.16.0: The template lists its own labels at the end, and the AI skipped the stranger's lines that sat higher
     // up. So the stranger's labels go last too.
-    if (encPrep.directive) {
-      userBlocks.push(`[ IRL ENCOUNTER: REQUIRED LINES ]\nThe output MUST also have these lines, directly below the COMMUNITY_TIP line:\n${encPrep.formatLines.join("\n")}`);
+    // 1.17.0: The mood's labels go there too.
+    const extraLines = [...(encPrep.directive ? encPrep.formatLines : []), ...moodLines];
+    if (extraLines.length) {
+      userBlocks.push(`[ REQUIRED EXTRA LINES ]\nThe output MUST also have these lines, directly below the COMMUNITY_TIP line:\n${extraLines.join("\n")}`);
     }
 
     const messages = [
@@ -6506,6 +6538,14 @@ async function executeStreamBeat(opts: {
       });
     }
     const encBlurbs = applyEncounterAfterBeat(cur, stream, encPrep, lastRaw, cur.beatCount);
+    // 1.17.0: The mood after the beat. Its Needr events go into the snapshot, so a rewind reverts them.
+    if (moodRun) {
+      const moodRes = applyMoodAfterBeat(cur, moodPrep, lastRaw, false, stream.spiciness);
+      const needrEvents = await syncMoodToNeedr(cur, moodRes);
+      if (cur.lastUndo && needrEvents.length) cur.lastUndo.needrEvents = needrEvents;
+    } else {
+      cur.moodState = moodPrep;
+    }
     for (const cl of parsed.chatLines) {
       cur.chatLog.push(cl);
     }
@@ -6613,6 +6653,8 @@ async function executeStreamBeat(opts: {
     }
     // 1.16.0: The stranger is in the image only while on camera.
     finalImgPrompt = applyEncounterToImagePrompt(finalImgPrompt, cur.activeEncounter);
+    // 1.17.0: The mood's blush and sweat tags, and the body props (not on a VTuber avatar).
+    finalImgPrompt = applyMoodToImagePrompt(finalImgPrompt, cur.moodState, [cur.streamerName, cur.vtuberName || ""], !_beatHidesRealOutfit);
     // 1.12.2: With an overlay model, Streamr writes the stream image itself: no character, no place, no outfit.
     if (_beatModelOverlay) finalImgPrompt = buildVtuberScreenPrompt(effectiveStreamStyle(cur), parsed.gameScreen);
 
@@ -7439,6 +7481,8 @@ async function planLocationStream(opts: {
   silent: boolean;
   // 1.12.11: what the character wears now (Hook A), so the planned stream fits the clothes too.
   outfitSummary?: string;
+  // 1.17.0: one line from Needr's needs (a background stream only), for example a restless streamer.
+  moodHint?: string;
 }): Promise<LocationStreamDecision | null> {
   let loc: any = null;
   try {
@@ -7549,7 +7593,8 @@ async function planLocationStream(opts: {
       : "") +
     (opts.outfitSummary
       ? `\n- ${opts.streamerName} wears this right now: ${opts.outfitSummary}. The stream starts in these clothes, so pick a stream that fits them too.`
-      : "");
+      : "") +
+    (opts.moodHint ? `\n- ${opts.moodHint}` : "");
 
   const sysBlocks: string[] = [];
   if (bundle?.loreContext) sysBlocks.push(await cappedBundleLore(bundle, [{ id: opts.streamerId, name: opts.streamerName }]));
@@ -8549,7 +8594,16 @@ async function openStreamDirectorModal(): Promise<void> {
                   if (modalHandle) await modalHandle.close();
                   await requestEncounterChange();
                 }
-              })] : [])
+              })] : []),
+              // 1.17.0: The mood, with the 🌡️ Needr mark when Needr backs the arousal.
+              vui.part.button({
+                text: moodButtonLabel(stream),
+                style: { padding: "6px 8px", margin: "0", background: "rgba(244,63,94,0.18)", border: "1px solid #fb7185", color: "#ffe4e6" },
+                callback: async () => {
+                  if (modalHandle) await modalHandle.close();
+                  await openStreamMoodModal();
+                }
+              })
             ]
           }),
           vui.part.row({
@@ -9661,6 +9715,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
 // Record compact text-only persistent channel memory (~200 bytes, zero images)
 // 1.8.7: Both the End button and a stream replacement call this. Before 1.8.7, a replaced stream left no history.
 function recordChannelHistory(state: StreamrStorageData, s: ActiveStreamSession): void {
+  // 1.17.0: Needr learns that the streamer spent time with chat.
+  noteStreamEndToNeedr(s);
   const prev = state.channelHistory[s.streamerId];
   state.channelHistory[s.streamerId] = {
     streamerId: s.streamerId,
@@ -10439,6 +10495,443 @@ async function toggleEncounterCamera(): Promise<void> {
   await saveStreamrState(st);
   await pushStreamStateToHost(st);
   await renderStreamr();
+}
+
+// ── Stream mood (1.17.0) ──
+// 1.17.0: The streamer's arousal and composure carry from beat to beat, so the AI does not reset a flustered
+// streamer to calm. Arousal counts only on an adult stream (adult content on, spiciness MOOD_SPICE_MIN or more).
+// Composure counts on every stream. For a contact, Needr (naiphone:needs:*) seeds the arousal at the start, and
+// each beat sends its change back with naiphone:needs:applyEvent. The player's own stream never writes to Needr,
+// and there the AI never changes the mood: the player sets it in 🌡️ Mood (the HARD RULE of the hosted beat).
+
+type StreamMoodFlag = "flustered" | "edging" | "breathless" | "post_climax" | "holding_back";
+type StreamMoodState = {
+  arousal: number;
+  composure: number;
+  flags: StreamMoodFlag[];
+  bodyProps: string[];
+  // True when Needr seeded the arousal. Only then do beats send their changes to Needr.
+  needrSynced?: boolean;
+  // True when arousal counts on this stream, as of the last beat (the UI and the push state read it).
+  adult?: boolean;
+};
+// A Needr event of one beat. A rewind sends a "revert" for each one.
+type StreamNeedrEvent = { eventId: string; event: string; delta?: number };
+
+const MOOD_FLAGS: StreamMoodFlag[] = ["flustered", "breathless", "holding_back", "edging", "post_climax"];
+// Only at spiciness 4 or more.
+const MOOD_EXPLICIT_FLAGS: StreamMoodFlag[] = ["edging", "post_climax"];
+const MOOD_SPICE_MIN = 3;
+const MOOD_MAX_STEP = 30;
+const MOOD_MAX_PROPS = 4;
+// The arousal that a release takes away on Streamr's side. Needr uses the character's own "needr:relief".
+const MOOD_RELEASE_DROP = 70;
+const MOOD_FLAG_TAGS: Record<StreamMoodFlag, string> = {
+  flustered: "flustered",
+  breathless: "heavy breathing",
+  holding_back: "biting lip",
+  edging: "trembling, biting lip",
+  post_climax: "afterglow, heavy breathing"
+};
+
+function newStreamMood(): StreamMoodState {
+  return { arousal: 0, composure: 100, flags: [], bodyProps: [] };
+}
+
+function clampMood(v: any, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : fallback;
+}
+
+function normalizeMoodProp(raw: any): string {
+  return stripMdDecor(String(raw || "")).replace(/[⦗⦘⟬⟭⟨⟩⦇⦈|]/g, "").replace(/^["'“]+|["'”]+$/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+
+function normalizeStreamMood(raw: any): StreamMoodState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const flags = Array.isArray(raw.flags) ? raw.flags.filter((f: any) => MOOD_FLAGS.includes(f)) : [];
+  const props = Array.isArray(raw.bodyProps) ? raw.bodyProps.map(normalizeMoodProp).filter(Boolean) : [];
+  return {
+    arousal: clampMood(raw.arousal, 0),
+    composure: clampMood(raw.composure, 100),
+    flags: Array.from(new Set(flags)) as StreamMoodFlag[],
+    bodyProps: Array.from(new Set(props)).slice(0, MOOD_MAX_PROPS) as string[],
+    ...(raw.needrSynced === true ? { needrSynced: true } : {}),
+    ...(raw.adult === true ? { adult: true } : {})
+  };
+}
+
+function moodAdultAllowed(s: ActiveStreamSession, adultEnabled: boolean): boolean {
+  return adultEnabled && s.spiciness >= MOOD_SPICE_MIN;
+}
+
+function moodIsNeutral(m: StreamMoodState): boolean {
+  return (!m.adult || m.arousal < 25) && m.composure > 75 && !m.flags.length && !m.bodyProps.length;
+}
+
+// ── Needr bridge ──
+type NeedrSnapshot = { needs: Record<string, number>; levels: Record<string, string>; receivedAt: number };
+const _needrSnapshots: Record<string, NeedrSnapshot> = {};
+// True after any Needr message, so a beat asks Needr only when Needr runs.
+let _needrSeen = false;
+const _needrQueries = new Map<string, (snaps: any[]) => void>();
+
+function cacheNeedrSnapshot(snap: any): void {
+  const cid = String(snap?.characterId || "");
+  if (!cid || !snap.needs || typeof snap.needs !== "object") return;
+  _needrSnapshots[cid] = { needs: { ...snap.needs }, levels: { ...(snap.levels || {}) }, receivedAt: Date.now() };
+}
+
+// The naiphone:needs:* messages. They only fill the cache, so they skip the hook queue.
+function onNeedrBusMessage(type: string, data: any): void {
+  _needrSeen = true;
+  if (type === "naiphone:needs:pushSnapshot") cacheNeedrSnapshot(data);
+  else if (type === "naiphone:needs:clear") {
+    const cid = String(data?.characterId || "");
+    if (cid === "__all__") for (const k of Object.keys(_needrSnapshots)) delete _needrSnapshots[k];
+    else delete _needrSnapshots[cid];
+  } else if (type === "naiphone:needs:result") {
+    const snaps = Array.isArray(data?.snapshots) ? data.snapshots : [];
+    snaps.forEach(cacheNeedrSnapshot);
+    const cb = _needrQueries.get(String(data?.requestId || ""));
+    if (cb) cb(snaps);
+  }
+}
+
+// One character's needs from Needr, or the cached snapshot when Needr does not answer in time.
+async function queryNeedr(cid: string, timeoutMs = 500): Promise<NeedrSnapshot | null> {
+  const requestId = `streamr_needs_${api.v1.uuid().slice(0, 8)}`;
+  const answer = new Promise<void>((res) => {
+    _needrQueries.set(requestId, () => res());
+    try { api.v1.timers.setTimeout(() => res(), timeoutMs); } catch { res(); }
+  });
+  await extClient.broadcastBus({ type: "naiphone:needs:query", requestId, characterIds: [cid] });
+  await answer;
+  _needrQueries.delete(requestId);
+  return _needrSnapshots[cid] || null;
+}
+
+async function sendNeedrEvent(cid: string, event: string, extra: Record<string, any>): Promise<StreamNeedrEvent> {
+  const eventId = `streamr_${api.v1.uuid().slice(0, 12)}`;
+  await extClient.broadcastBus({ type: "naiphone:needs:applyEvent", characterId: cid, source: "streamr", event, eventId, ...extra });
+  return { eventId, event, ...(typeof extra.delta === "number" ? { delta: extra.delta } : {}) };
+}
+
+// The mood at a contact stream's first beat. Needr's arousal counts only on an adult stream, and Needr sends it only
+// for an adult-eligible character. A tired streamer starts less composed.
+async function seedStreamMood(s: ActiveStreamSession, adult: boolean): Promise<StreamMoodState> {
+  const m = newStreamMood();
+  m.adult = adult;
+  if (s.isPlayerHost) return m;
+  const snap = await queryNeedr(s.streamerId);
+  if (snap) {
+    if (adult && typeof snap.needs.arousal === "number") {
+      m.arousal = clampMood(snap.needs.arousal, 0);
+      m.needrSynced = true;
+    }
+    if (typeof snap.needs.tiredness === "number" && snap.needs.tiredness >= 70) m.composure = 80;
+  }
+  return m;
+}
+
+// The mood for this beat: seeded on the first beat, and seeded again when the stream turns adult later.
+async function prepareMoodForBeat(s: ActiveStreamSession, adultEnabled: boolean): Promise<StreamMoodState> {
+  const adult = moodAdultAllowed(s, adultEnabled);
+  let m = normalizeStreamMood(s.moodState);
+  if (!m) m = await seedStreamMood(s, adult);
+  else if (adult && !m.adult && !s.isPlayerHost && !m.needrSynced && _needrSeen) {
+    const seed = await seedStreamMood(s, true);
+    if (seed.needrSynced) { m.arousal = seed.arousal; m.needrSynced = true; }
+  }
+  m.adult = adult;
+  if (!adult) m.flags = m.flags.filter((f) => f === "flustered");
+  else if (s.spiciness < 4) m.flags = m.flags.filter((f) => !MOOD_EXPLICIT_FLAGS.includes(f));
+  s.moodState = m;
+  return m;
+}
+
+// About 25 tokens.
+function buildMoodBlock(m: StreamMoodState, name: string, hosted: boolean): string {
+  if (hosted && moodIsNeutral(m)) return "";
+  const parts = [
+    ...(m.adult ? [`Arousal: ${m.arousal}/100`] : []),
+    `Composure: ${m.composure}/100`,
+    `Flags: ${m.flags.length ? m.flags.join(", ").replace(/_/g, " ") : "none"}`,
+    `Visual props: ${m.bodyProps.length ? m.bodyProps.join(", ") : "none"}`
+  ];
+  const rule = hosted
+    ? `This is how ${name} looks and sounds right now (the player set it). Others react only to what they can see and hear. Never change it.`
+    : `Keep ${name} in this physical and emotional state; do not reset ${name} to calm. Change it only through the lines below.`;
+  return `[ CONTINUITY STATE ]\n${parts.join(" | ")}\n${rule}`;
+}
+
+// The labels at the end of the prompt (the AI skips labels that sit above the template's own list).
+function moodFormatLines(m: StreamMoodState, name: string, hosted: boolean, spiciness: number): string[] {
+  const props = [
+    `BODY_PROP_ADD: <a new visible detail that stays on ${name}'s body or face, as one image tag, or NONE>`,
+    "BODY_PROP_CLEAR: <a visual prop that is gone now, ALL, or NONE>"
+  ];
+  if (hosted) return props;
+  const flags = MOOD_FLAGS.filter((f) => (m.adult || f === "flustered") && (spiciness >= 4 || !MOOD_EXPLICIT_FLAGS.includes(f)));
+  return [
+    `COMPOSURE_DELTA: <-${MOOD_MAX_STEP} to ${MOOD_MAX_STEP}, usually 0. Minus means more flustered>`,
+    ...(m.adult ? [`AROUSAL_DELTA: <-${MOOD_MAX_STEP} to ${MOOD_MAX_STEP}, usually 0>`] : []),
+    `MOOD_FLAGS: <the flags that fit ${name} now, from ${flags.join(", ")}, or NONE>`,
+    ...props
+  ];
+}
+
+type MoodOutput = { arousalDelta: number | null; composureDelta: number | null; flags: StreamMoodFlag[] | null; propAdd: string; propClear: string };
+
+function parseMoodOutput(raw: string): MoodOutput {
+  const text = stripReasoningBlocks(raw || "");
+  const get = (label: string): string | null => {
+    const m = text.match(new RegExp(`^[ \\t]*\\**${label}\\**[ \\t]*[:\\uFF1A]\\**[ \\t]*(.*)$`, "im"));
+    return m ? stripMdDecor(m[1]).replace(/\s+/g, " ").trim() : null;
+  };
+  const num = (label: string): number | null => {
+    const v = get(label);
+    if (v === null) return null;
+    const m = v.match(/^[<(]?\s*([+-]?\s*\d{1,3})/);
+    return m ? Math.max(-MOOD_MAX_STEP, Math.min(MOOD_MAX_STEP, parseInt(m[1].replace(/\s+/g, ""), 10))) : null;
+  };
+  const none = (v: string | null): boolean => v === null || /^(NONE|N\/A|-|NULL|NO)\b/i.test(v);
+  const fl = get("MOOD_FLAGS");
+  const add = get("BODY_PROP_ADD");
+  const clear = get("BODY_PROP_CLEAR");
+  return {
+    arousalDelta: num("AROUSAL_DELTA"),
+    composureDelta: num("COMPOSURE_DELTA"),
+    flags: fl === null ? null : none(fl) ? [] : Array.from(new Set(fl.toLowerCase().split(/[,;/]+/).map((x) => x.trim().replace(/[\s-]+/g, "_"))
+      .filter((x): x is StreamMoodFlag => (MOOD_FLAGS as string[]).includes(x)))),
+    propAdd: none(add) ? "" : normalizeMoodProp(add),
+    propClear: none(clear) ? "" : normalizeMoodProp(clear)
+  };
+}
+
+type MoodBeatResult = { arousalDelta: number; released: boolean };
+
+// After a beat: applies the AI's mood lines to the prompt-time mood and stores it in cur. A hosted stream takes only
+// the body props, because the player sets the host's mood.
+function applyMoodAfterBeat(cur: ActiveStreamSession, prepared: StreamMoodState, raw: string, hosted: boolean, spiciness: number): MoodBeatResult {
+  const m: StreamMoodState = { ...prepared, flags: [...prepared.flags], bodyProps: [...prepared.bodyProps] };
+  const out = parseMoodOutput(raw);
+  let arousalDelta = 0;
+  let released = false;
+  if (!hosted) {
+    if (out.composureDelta !== null) m.composure = clampMood(m.composure + out.composureDelta, m.composure);
+    if (m.adult && out.arousalDelta !== null) {
+      const a0 = m.arousal;
+      m.arousal = clampMood(a0 + out.arousalDelta, a0);
+      arousalDelta = m.arousal - a0;
+    }
+    if (out.flags !== null) {
+      const allowed = out.flags.filter((f) => (m.adult || f === "flustered") && (spiciness >= 4 || !MOOD_EXPLICIT_FLAGS.includes(f)));
+      released = m.adult === true && allowed.includes("post_climax") && !prepared.flags.includes("post_climax");
+      m.flags = allowed;
+    }
+    // A release: the arousal falls, and the AI's own delta for this beat counts as part of it.
+    if (released) {
+      m.arousal = Math.max(0, prepared.arousal - MOOD_RELEASE_DROP);
+      arousalDelta = 0;
+    }
+  }
+  if (out.propClear) {
+    const lc = out.propClear.toLowerCase();
+    m.bodyProps = /^all\b/.test(lc) ? [] : m.bodyProps.filter((p) => !p.toLowerCase().includes(lc) && !lc.includes(p.toLowerCase()));
+  }
+  if (out.propAdd && !m.bodyProps.some((p) => p.toLowerCase() === out.propAdd.toLowerCase())) {
+    m.bodyProps = [...m.bodyProps, out.propAdd].slice(-MOOD_MAX_PROPS);
+  }
+  cur.moodState = m;
+  if (enableDebug) api.v1.log(`[Streamr] Mood after beat: ${JSON.stringify(m)}${released ? " (release)" : ""}`);
+  return { arousalDelta, released };
+}
+
+// Sends the beat's changes to Needr (a contact whose arousal Needr seeded) and returns the events for the rewind.
+async function syncMoodToNeedr(cur: ActiveStreamSession, res: MoodBeatResult): Promise<StreamNeedrEvent[]> {
+  const m = cur.moodState;
+  if (cur.isPlayerHost || !m || !m.needrSynced || !m.adult) return [];
+  const events: StreamNeedrEvent[] = [];
+  if (res.arousalDelta) events.push(await sendNeedrEvent(cur.streamerId, "arousal_delta", { delta: res.arousalDelta, why: "Livestream" }));
+  if (res.released) {
+    const withPartner = cur.playerInRoom === true;
+    events.push(await sendNeedrEvent(cur.streamerId, withPartner ? "release" : "solo_release", { withPartner, why: "Livestream" }));
+  }
+  return events;
+}
+
+// A rewind takes back the Needr events of the undone beat, newest first. Needr restores the exact values when it
+// still knows the event, else it applies the opposite delta.
+async function revertNeedrEvents(cid: string, events: StreamNeedrEvent[] | undefined): Promise<void> {
+  for (const e of [...(events || [])].reverse()) {
+    await extClient.broadcastBus({
+      type: "naiphone:needs:applyEvent", characterId: cid, source: "streamr", event: "revert", eventId: e.eventId,
+      ...(typeof e.delta === "number" ? { delta: e.delta } : {}), why: "Stream beat rewound"
+    });
+  }
+}
+
+// 1.17.0: A background stream's planner hint. A Needr arousal of "need" or "urgent" makes a flirtier style a little
+// more likely, only on a stream that may be adult. The spiciness and the streamer's tags still set the limits.
+async function needrPlannerHint(cid: string, name: string, spice: number, adultEnabled: boolean): Promise<string> {
+  if (!adultEnabled || spice < MOOD_SPICE_MIN || !_needrSeen) return "";
+  const snap = _needrSnapshots[cid] || await queryNeedr(cid);
+  const lv = snap?.levels?.arousal || "";
+  if (lv !== "need" && lv !== "urgent") return "";
+  return `${name} feels ${lv === "urgent" ? "very " : ""}restless and frisky today, so a flirtier stream style fits a bit better, within the allowed styles.`;
+}
+
+// The stream end: the chat's company meets some of a contact's social need.
+function noteStreamEndToNeedr(s: ActiveStreamSession): void {
+  if (s.isPlayerHost || !_needrSeen || s.beatCount < 2 || isOneOnOneCategory(s.category)) return;
+  void extClient.broadcastBus({
+    type: "naiphone:needs:applyEvent", characterId: s.streamerId, source: "streamr", event: "social",
+    delta: -Math.min(30, s.beatCount * 3), why: "Chatted with stream viewers"
+  });
+}
+
+// The mood's image tags. Arousal tiers (adult only), composure, flags, and the body props (not on an avatar).
+function moodImageTags(m: StreamMoodState, withProps: boolean): string[] {
+  const tags: string[] = [];
+  if (m.adult) {
+    if (m.arousal >= 76) tags.push("heavy blush", "sweat", "messy hair", "trembling", "overwhelmed expression");
+    else if (m.arousal >= 51) tags.push("blush", "light sweat", "tousled hair", "flustered expression");
+    else if (m.arousal >= 25) tags.push("light blush", "parted lips");
+  }
+  if (m.composure <= 25) tags.push("blush", "flustered expression", "nervous sweat");
+  else if (m.composure <= 50) tags.push("blush", "nervous");
+  for (const f of m.flags) tags.push(...MOOD_FLAG_TAGS[f].split(", "));
+  if (withProps) tags.push(...m.bodyProps);
+  const seen = new Set<string>();
+  return tags.filter((t) => {
+    const k = t.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+// Adds the mood tags to the character block of one of "names" (else the first block). Tags already there stay once.
+function applyMoodToImagePrompt(prompt: string, m: StreamMoodState | null | undefined, names: string[], withProps: boolean): string {
+  if (!m || !prompt || /^NONE\b/i.test(prompt.trim())) return prompt;
+  const tags = moodImageTags(m, withProps);
+  if (!tags.length) return prompt;
+  const blocks = prompt.match(/⟬[\s\S]*?⟭/g) || [];
+  if (!blocks.length) return prompt;
+  const lcs = names.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean);
+  const target = blocks.find((b) => lcs.some((n) => b.toLowerCase().includes(`⟨${n}⟩`))) || blocks[0];
+  const inner = target.slice(1, -1).trim();
+  const have = new Set(inner.split(",").map((t) => t.trim().toLowerCase()));
+  const add = tags.filter((t) => !have.has(t.toLowerCase()));
+  if (!add.length) return prompt;
+  return prompt.replace(target, `${IMG_CHAR_OPEN}${inner}, ${add.join(", ")}${IMG_CHAR_CLOSE}`);
+}
+
+// What the people in the room see (naiphone:stream:pushState).
+function moodPushFields(s: ActiveStreamSession): { mood: { arousal?: number; composure: number; flags: string[] } | null } {
+  const m = normalizeStreamMood(s.moodState);
+  if (!m) return { mood: null };
+  return { mood: { ...(m.adult ? { arousal: m.arousal } : {}), composure: m.composure, flags: [...m.flags] } };
+}
+
+// The Director's button: "🌡️ 68/35" (arousal/composure) or "🌡️ 35" (composure only), plus "· Needr".
+function moodButtonLabel(s: ActiveStreamSession): string {
+  const m = normalizeStreamMood(s.moodState);
+  if (!m) return "\u{1F321}\u{FE0F} Mood";
+  return `\u{1F321}\u{FE0F} ${m.adult ? `${m.arousal}/` : ""}${m.composure}${m.needrSynced ? " \u00b7 Needr" : ""}`;
+}
+
+// 🌡️ Mood: the Director's (and the host dock's) editor for the mood and the body props.
+async function openStreamMoodModal(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s) return;
+  const roster = await fetchHostRoster();
+  const adult = moodAdultAllowed(s, roster.adultContentEnabled);
+  const m0 = normalizeStreamMood(s.moodState) || newStreamMood();
+  let arousal = String(m0.arousal);
+  let composure = String(m0.composure);
+  let props = m0.bodyProps.join(", ");
+  const flags = new Set<StreamMoodFlag>(m0.flags);
+  const shown = s.isPlayerHost ? (roster.currentPersonaName || "You") : (s.vtuberName || s.streamerName);
+  const flagChoices = MOOD_FLAGS.filter((f) => (adult || f === "flustered") && (s.spiciness >= 4 || !MOOD_EXPLICIT_FLAGS.includes(f)));
+  let handle: any = null;
+  const small = { fontSize: "0.72em", opacity: "0.8", margin: "0 0 4px" };
+  handle = await extNavModalOpen({
+    title: `\u{1F321}\u{FE0F} Mood · ${shown}`,
+    size: "small",
+    build: () => [
+      vui.part.text({
+        text: s.isPlayerHost
+          ? "How you look and sound on stream. The AI never changes it, but chat and guests react to it."
+          : `${shown}'s state carries from moment to moment. The AI changes it, and you can set it here.`,
+        style: small
+      }),
+      ...(m0.needrSynced ? [vui.part.text({ text: "\u{1F321}\u{FE0F} Needr: the arousal comes from Needr, and changes go back to it.", style: { ...small, color: "#fca5a5" } })] : []),
+      vui.part.row({
+        style: { gap: "6px", margin: "0 0 6px", alignItems: "center" },
+        content: [
+          ...(adult ? [
+            vui.part.text({ text: "Arousal", style: { fontSize: "0.74em", margin: "0" } }),
+            vui.part.textInput({ fieldKey: "mood_arousal", initialValue: arousal, style: { width: "52px", height: "26px", margin: "0", fontSize: "0.78em" }, onChange: (v) => { arousal = v; } })
+          ] : []),
+          vui.part.text({ text: "Composure", style: { fontSize: "0.74em", margin: "0" } }),
+          vui.part.textInput({ fieldKey: "mood_composure", initialValue: composure, style: { width: "52px", height: "26px", margin: "0", fontSize: "0.78em" }, onChange: (v) => { composure = v; } })
+        ]
+      }),
+      vui.part.row({
+        style: { gap: "4px", flexWrap: "wrap", margin: "0 0 6px" },
+        content: flagChoices.map((f) => vui.part.button({
+          text: f.replace(/_/g, " "),
+          style: { padding: "3px 7px", height: "24px", margin: "0", fontSize: "0.72em", background: flags.has(f) ? "rgba(244,63,94,0.42)" : "rgba(255,255,255,0.06)" },
+          callback: async () => {
+            if (flags.has(f)) flags.delete(f); else flags.add(f);
+            if (handle) await handle.refresh();
+          }
+        }))
+      }),
+      vui.part.text({ text: "Visual props (comma-separated image tags, they stay until cleared)", style: small }),
+      vui.part.textInput({ fieldKey: "mood_props", initialValue: props, placeholder: "e.g. lipstick mark on cheek", style: { width: "100%", height: "26px", margin: "0 0 8px", fontSize: "0.78em" }, onChange: (v) => { props = v; } }),
+      vui.part.row({
+        style: { gap: "6px", justifyContent: "flex-end" },
+        content: [
+          vui.part.button({
+            text: "Clear props", style: { height: "28px", margin: "0", fontSize: "0.76em" },
+            callback: async () => { props = ""; if (handle) await handle.refresh(); }
+          }),
+          vui.part.button({
+            text: "Save", style: { height: "28px", margin: "0", fontSize: "0.76em", fontWeight: "bold", background: "#7c3aed", color: "#fff" },
+            callback: async () => {
+              if (blockedByActiveBeat()) return;
+              const x = await loadStreamrState();
+              const cur = x.activeStream;
+              if (!cur || cur.startedAt !== s.startedAt) return;
+              const before = normalizeStreamMood(cur.moodState) || newStreamMood();
+              const next: StreamMoodState = {
+                ...before,
+                adult,
+                arousal: adult ? clampMood(arousal, before.arousal) : before.arousal,
+                composure: clampMood(composure, before.composure),
+                flags: flagChoices.filter((f) => flags.has(f)),
+                bodyProps: Array.from(new Set(props.split(",").map(normalizeMoodProp).filter(Boolean))).slice(0, MOOD_MAX_PROPS)
+              };
+              cur.moodState = next;
+              // A hand change of a Needr-backed arousal goes to Needr too. A rewind does not take it back.
+              if (!cur.isPlayerHost && next.needrSynced && adult && next.arousal !== before.arousal) {
+                await sendNeedrEvent(cur.streamerId, "arousal_delta", { delta: next.arousal - before.arousal, why: "Stream Director" });
+              }
+              await saveStreamrState(x);
+              await pushStreamStateToHost(x);
+              api.v1.ui.toast("Mood saved. The next moment uses it.", { type: "info" });
+              if (handle) await handle.close();
+              await renderStreamr();
+            }
+          })
+        ]
+      })
+    ]
+  });
 }
 
 async function endCurrentLivestream(): Promise<void> {
@@ -11571,6 +12064,9 @@ async function rewindLastBeat(): Promise<void> {
     cur.activeEncounter = normalizeEncounter(snap.activeEncounter);
     cur.lastEncounterBeat = snap.lastEncounterBeat;
     cur.encounterRequested = snap.encounterRequested === true;
+    // 1.17.0: The mood as before the beat, and Needr takes back what the beat sent.
+    cur.moodState = normalizeStreamMood(snap.moodState);
+    await revertNeedrEvents(cur.streamerId, snap.needrEvents);
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -15063,11 +15559,15 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const encPrep: EncounterPrep = opts.mode === "reframe"
       ? { directive: "", formatLines: [], start: null }
       : await prepareEncounterForBeat(state, stream, { mode, background: false, hostName: P, hosted: true, viewerName: "" });
+    // 1.17.0: The host's mood, set by the player. The AI only adds or clears body props.
+    const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
+    const moodBlock = buildMoodBlock(moodPrep, P, true);
     const user = [
       `[ STREAM ]\n${lines.join("\n")}`,
       recent.length ? `[ LIVESTREAM SO FAR ]\n${recent.join("\n")}` : "",
       fresh.length ? `[ IN THE ROOM SINCE THE LAST BEAT ] (already happened in person; react to it, do not repeat it)\n${fresh.map((e) => (e.kind === "blurb" ? `- *${e.text}*` : `- ${e.senderName}: "${e.text}"`)).join("\n")}` : "",
       lore.block,
+      moodBlock,
       `[ HOST INPUT ]\n${hostInput}`,
       encPrep.directive ? `[ IRL ENCOUNTER ]\n${encPrep.directive}` : "",
       [
@@ -15075,6 +15575,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         `- Chat reacts only to what the stream can hear and see.${muted ? " The mic is muted: chat cannot hear any words, so it asks why the sound is gone or reacts only to what it sees." : ""}${paused ? " The camera is paused: chat sees only the BRB screen." : ""}`,
         `- ${guestRule}`,
         `- ${watcherRule}`,
+        // 1.17.0: without this line, chat called a flustered host "calm" (the HARD RULE kept the AI away from it).
+        ...(moodBlock && !paused && !fullVt ? [`- Chat and the people in the room notice how ${P} looks in [ CONTINUITY STATE ] and react to it (teasing, worry, hype). They guess from what they see. They never state ${P}'s feelings as fact.`] : []),
         "- SUPERCHAT: at most one paid message from a viewer handle when the moment earns it, else NONE.",
         `- ${chatCount}`
       ].join("\n"),
@@ -15086,6 +15588,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         "VIEWERS_DELTA: <whole number, -40 to 80>",
         "COMMUNITY_TIP: <0 to 80 Cr from the crowd, usually 0>",
         ...encPrep.formatLines,
+        ...(opts.mode !== "reframe" ? moodFormatLines(moodPrep, P, true, stream.spiciness) : []),
         "SUPERCHAT: <@handle> | <amount 20 to 500> | <message>",
         "CONTACT_CHAT: <contact name> | <their comment>",
         "CHAT:",
@@ -15164,6 +15667,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     if (!parsed.chatLines.length && !oneOnOne) api.v1.log(`[Streamr] Host beat with no chat lines. Raw output: ${raw.slice(0, 1500)}`);
     // 1.16.0: beatCount goes up below, so this beat is beatCount + 1.
     const encBlurbs = applyEncounterAfterBeat(cur, stream, encPrep, raw, cur.beatCount + 1);
+    // 1.17.0: Only the body props change here. A hosted stream never writes to Needr.
+    if (opts.mode !== "reframe") applyMoodAfterBeat(cur, moodPrep, raw, true, stream.spiciness);
+    else cur.moodState = moodPrep;
     for (const cl of parsed.chatLines) cur.chatLog.push(cl);
     markChannelLoreUses(latest, stream, lore.used, parsed.chatLines, `${say}\n${act}`);
     if (watcher) {
@@ -15211,6 +15717,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       if (spiceInfo.nsfwPrefix && prompt.startsWith(IMG_BASE_OPEN)) prompt = prompt.replace(/^⦗/, `⦗${spiceInfo.nsfwPrefix}`);
       // 1.16.0: The stranger is in the image only while on camera.
       prompt = applyEncounterToImagePrompt(prompt, cur.activeEncounter);
+      // 1.17.0: The host's mood tags, and the body props (not on a VTuber avatar).
+      prompt = applyMoodToImagePrompt(prompt, cur.moodState, [drawHost ? P : shown], !fullVt);
       const oldFrameId = cur.frameId;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
@@ -15575,6 +16083,8 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
           ...(stream.beatCount > 0 && !oneOnOne ? [dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
           // 1.16.0: The stranger in or out of the camera's view.
           ...(stream.activeEncounter ? [dockToolButton(stream.activeEncounter.onCamera ? "\u{1F6B6} In Frame" : "\u{1F6B6} Out of Frame", async () => { await toggleEncounterCamera(); })] : []),
+          // 1.17.0: how the host looks and sounds on stream.
+          dockToolButton("\u{1F321}\u{FE0F} Mood", async () => { await openStreamMoodModal(); }),
           ...(stream.lastUndo ? [dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })] : [])
         ]
       }),
@@ -15799,7 +16309,8 @@ extClient.onBackgroundTick(async (probFactor) => {
       adultEnabled: roster.adultContentEnabled,
       allowDecline: true,
       silent: true,
-      outfitSummary: bgOutfit ? (bgOutfit.proseSummary || bgOutfit.v5Tags) : ""
+      outfitSummary: bgOutfit ? (bgOutfit.proseSummary || bgOutfit.v5Tags) : "",
+      moodHint: await needrPlannerHint(pick.lorebookId, pick.displayName, bgSpice, roster.adultContentEnabled)
     });
   } finally {
     _bgPlanRunning = false;
@@ -15908,7 +16419,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.16.0 (IRL encounters) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.17.0 (stream mood) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

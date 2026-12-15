@@ -4,7 +4,7 @@ id: naiphone-ext-needr
 name: NAIPhone ExtApp — Needr
 createdAt: 1797200000000
 updatedAt: 1797200000000
-version: 1.1.2
+version: 1.2.0
 author: Kyras
 description: Needs tracker external app for NAIPhone. Tracks hunger, social need, tiredness, intimacy and arousal for each character on the phone's clock, from Mapr presence and from story passages, and shares them with Mapr so the needs shape where characters go and which room they use.
 memoryLimit: 8
@@ -12,7 +12,7 @@ memoryLimit: 8
 
 // ============================================================================
 // NAIPhone External App: Needr (character needs tracker)
-// Protocol: naiphone-ext/1.0 | Needs bus naiphone:needs:* 1.0 (docs/needr-spec.md)
+// Protocol: naiphone-ext/1.0 | Needs bus naiphone:needs:* 1.1 (docs/needr-spec.md)
 // ============================================================================
 //
 // 1.0.0: Needr runs without Mapr 1.0.32. When Mapr sends no
@@ -22,11 +22,11 @@ memoryLimit: 8
 // needs only bias choices in other apps and the story context.
 
 const APP_ID = "needr";
-const APP_VERSION = "1.1.2";
+const APP_VERSION = "1.2.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
-const NEEDS_API_VERSION = "1.0";
+const NEEDS_API_VERSION = "1.1";
 const STORAGE_KEY_STATE = "needr_state_v1";
 const CONTEXT_HEADER = "[ 🌡️ Needs ]";
 const CONTEXT_PRIORITY = 43;
@@ -106,6 +106,10 @@ let _lastContextBody = null;
 let _tickQueue = Promise.resolve();
 let _passageQueue = Promise.resolve();
 const _pendingHistory = new Map();
+// 1.2.0: the values before each applyEvent, by eventId, so a "revert" (a rewound stream beat) restores them.
+// Memory only: after a reload, a revert applies the opposite delta instead.
+const _appliedEvents = new Map();
+const MAX_APPLIED_EVENTS = 40;
 // Last Hook D location of the player's persona, for "with the player" without Mapr presence.
 let _personaHookD = null;
 
@@ -1924,6 +1928,96 @@ async function handleUiEvent(data) {
 }
 
 // ============================================================================
+// Events from other apps (spec 7.5)
+// ============================================================================
+
+// 1.2.0: naiphone:needs:applyEvent. Another app (Streamr) changes a need directly. It runs in the tick queue, so it
+// never saves over a tick. It keeps the same guards as the clock: a hand change holds the need (holdUntilTs), a
+// release pause stops a rise (noRiseUntilTs), and arousal changes only for an adult-eligible character.
+function enqueueApplyEvent(data) {
+    _tickQueue = _tickQueue.catch(function () {}).then(function () {
+        return processApplyEvent(data);
+    }).catch(function (e) { logError("applyEvent failed", e); });
+}
+
+async function processApplyEvent(d) {
+    const cid = String(d.characterId || "");
+    const ev = String(d.event || "");
+    const source = String(d.source || "app").replace(/[^a-z0-9_-]/gi, "").slice(0, 24) || "app";
+    const eventId = String(d.eventId || "").slice(0, 80);
+    const why = String(d.why || "").slice(0, 80);
+    const state = await loadState();
+    const rec = state.chars[cid];
+    if (!rec) return;
+    const ts = _clock.currTs || 0;
+    if (ev === "revert") {
+        if (!revertAppliedEvent(rec, cid, eventId, d, source, why, ts)) return;
+        await afterChange(state, true);
+        return;
+    }
+    const need = ev === "social" ? "social" : "arousal";
+    if (need === "arousal" && !isAdultEligible(state, cid)) return;
+    if (typeof rec.needs[need] !== "number") return;
+    if (typeof rec.holdUntilTs[need] === "number" && ts < rec.holdUntilTs[need]) return;
+    const before = {
+        cid: cid,
+        needs: { arousal: rec.needs.arousal, intimacy: rec.needs.intimacy, social: rec.needs.social },
+        noRiseArousal: rec.noRiseUntilTs.arousal,
+        intimacySlowUntilTs: rec.intimacySlowUntilTs
+    };
+    if (ev === "arousal_delta" || ev === "social") {
+        const delta = Math.round(clampNum(d.delta, -100, 100, 0));
+        if (!delta) return;
+        if (delta > 0 && typeof rec.noRiseUntilTs[need] === "number" && ts < rec.noRiseUntilTs[need]) return;
+        const v0 = rec.needs[need];
+        rec.needs[need] = clampNum(v0 + delta, 0, 100, v0);
+        if (rec.needs[need] === v0) return;
+        addLog(rec, source, need, v0, rec.needs[need], why || (need === "social" ? "Time with people" : "Excitement"), ts);
+    } else if (ev === "release" || ev === "solo_release") {
+        applyRelease(state, cid, ts, ev === "release" ? "shared" : "solo", d.withPartner === true, source);
+    } else {
+        return;
+    }
+    if (eventId) {
+        // Only the needs that this event changed. A clock tick between the event and a revert keeps its own change.
+        before.keys = ["arousal", "intimacy", "social"].filter(function (k) { return rec.needs[k] !== before.needs[k]; });
+        _appliedEvents.set(eventId, before);
+        while (_appliedEvents.size > MAX_APPLIED_EVENTS) _appliedEvents.delete(_appliedEvents.keys().next().value);
+    }
+    // A forced push, so Streamr's cache has the new value for its next beat.
+    await afterChange(state, true);
+}
+
+// Restores the values from before the event. An unknown event (after a reload) with a delta gets the opposite
+// delta. Returns true when something changed.
+function revertAppliedEvent(rec, cid, eventId, d, source, why, ts) {
+    const before = eventId ? _appliedEvents.get(eventId) : null;
+    if (before && before.cid === cid) {
+        _appliedEvents.delete(eventId);
+        const keys = before.keys || [];
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            const v = before.needs[k];
+            if (typeof v !== "number" || typeof rec.needs[k] !== "number" || rec.needs[k] === v) continue;
+            const v0 = rec.needs[k];
+            rec.needs[k] = v;
+            addLog(rec, source, k, v0, v, why || "Undone", ts);
+        }
+        if (typeof before.noRiseArousal === "number") rec.noRiseUntilTs.arousal = before.noRiseArousal;
+        else delete rec.noRiseUntilTs.arousal;
+        rec.intimacySlowUntilTs = typeof before.intimacySlowUntilTs === "number" ? before.intimacySlowUntilTs : null;
+        return true;
+    }
+    const delta = Math.round(clampNum(d.delta, -100, 100, 0));
+    if (!delta || typeof rec.needs.arousal !== "number") return false;
+    const v0 = rec.needs.arousal;
+    rec.needs.arousal = clampNum(v0 - delta, 0, 100, v0);
+    if (rec.needs.arousal === v0) return false;
+    addLog(rec, source, "arousal", v0, rec.needs.arousal, why || "Undone", ts);
+    return true;
+}
+
+// ============================================================================
 // Incoming Message Router & Initialization
 // ============================================================================
 
@@ -1980,6 +2074,8 @@ async function handleIncomingMessage(arg0, arg1) {
         if (cb) cb(data.segments);
         return;
     }
+
+    if (t === "naiphone:needs:applyEvent") { enqueueApplyEvent(data); return; }
 
     if (t === "naiphone:needs:query") {
         const state = await loadState();
