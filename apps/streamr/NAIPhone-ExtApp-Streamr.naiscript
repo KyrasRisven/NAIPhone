@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.22.1
+version: 1.22.3
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2667,6 +2667,8 @@ type StreamrSettings = {
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
   chatOverlayCorner: ChatOverlayCorner;
+  // 1.22.2: The size of the streamer's action and words on the stream screen. 1.22.3: a px number.
+  streamerTextSize: number;
   defaultAspect: StreamAspect;
   defaultSpiciness: number;
   // 1.9.0: When true, the option that the player votes for always gets the most votes.
@@ -3429,6 +3431,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
+    streamerTextSize: normalizeStreamerTextPx(rawSettings.streamerTextSize),
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
     rigPlayerPollVote: rawSettings.rigPlayerPollVote === true,
@@ -8887,6 +8890,7 @@ type StreamrSettingsDrafts = {
   chatHeight: StreamChatBoxHeight;
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
+  textSize: string;
   defAspect: StreamAspect;
   defSpice: number;
   rigPoll: boolean;
@@ -8918,6 +8922,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
+  let textSize = drafts ? drafts.textSize : String(state.settings.streamerTextSize);
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
   let rigPoll = drafts ? drafts.rigPoll : state.settings.rigPlayerPollVote;
@@ -8943,7 +8948,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, ovMode, ovCorner, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, ovMode, ovCorner, textSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9015,6 +9020,22 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                       }
                     });
                   })
+                ]
+              }),
+              // 1.22.2: The size of the streamer's action and words (under the image, and the Cinema caption).
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Streamer text size:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  // 1.22.3: A number field (px). Save turns a value that is not a number from 8 to 40 into 14.
+                  vui.part.textInput({
+                    fieldKey: "streamr_cfg_text_size",
+                    initialValue: textSize,
+                    placeholder: "14",
+                    style: { width: "56px", height: "24px", margin: "0", padding: "2px 6px", fontSize: "0.78em", textAlign: "center" },
+                    onChange: (v) => { textSize = v; }
+                  }),
+                  vui.part.text({ text: "px (8 to 40)", style: { fontSize: "0.72em", opacity: "0.6", margin: "0" } })
                 ]
               }),
               // 1.22.0: The live chat on the stream image. The 🧰 Tools sheet switches it during a stream too.
@@ -9259,6 +9280,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.chatBoxHeight = chatHeight;
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
+              st.settings.streamerTextSize = normalizeStreamerTextPx(textSize);
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
               st.settings.rigPlayerPollVote = rigPoll;
@@ -14652,9 +14674,11 @@ function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, co
     if (!lines.length) return [];
     // A VTuber model sits at the bottom right, so the box moves to the bottom left.
     const at = corner === "bottom_right" && modelOn ? "bottom_left" : corner;
+    // 1.22.2: The Cinema caption grows upward, so a bottom box moves to the top of the same side.
     const pos: Record<string, string> = at === "top_left"
       ? { top: "32px", left: "8px" }
-      : at === "bottom_right" ? { bottom: captionOn ? "30px" : "10px", right: "8px" } : { bottom: captionOn ? "30px" : "10px", left: "8px" };
+      : captionOn ? (at === "bottom_right" ? { top: "32px", right: "8px" } : { top: "32px", left: "8px" })
+      : at === "bottom_right" ? { bottom: "10px", right: "8px" } : { bottom: "10px", left: "8px" };
     return [vui.part.column({
       style: {
         position: "absolute", ...pos, width: "52%", maxWidth: "210px", maxHeight: "44%", zIndex: "4", pointerEvents: "none",
@@ -14699,22 +14723,47 @@ function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, co
   })];
 }
 
-// Cinema mode: the streamer's line as one caption bar at the bottom of the image.
-function buildCinemaCaption(stream: ActiveStreamSession): ExtUiNode[] {
+// Cinema mode: the streamer's action and words as a caption at the bottom of the image.
+// 1.22.2: The caption wraps and grows upward to fit the text (it was one cut-off line). Past 70% of the image,
+// it cuts the top, so the newest words at the bottom stay in view. The text size follows the setting.
+function buildCinemaCaption(stream: ActiveStreamSession, px: number): ExtUiNode[] {
   const speech = stream.streamerSpeech && !(isOneOnOneCategory(stream.category) && !stream.isPlayerHost) ? stream.streamerSpeech : "";
+  const action = stream.streamerAction || "";
   // On the player's own stream, the newest guest line fills in when the player said and did nothing.
-  const guest = stream.isPlayerHost ? (stream.hostGuestLines || [])[(stream.hostGuestLines || []).length - 1] : undefined;
-  const text = speech ? `\u{1F399}\u{FE0F} "${speech}"` : stream.streamerAction ? `*${stream.streamerAction}*`
-    : guest ? (guest.kind === "action" ? `${guest.name}: *${guest.text}*` : `${guest.name}: "${guest.text}"`) : "";
-  if (!text) return [];
-  return [vui.part.text({
-    text,
+  const guest = stream.isPlayerHost && !speech && !action ? (stream.hostGuestLines || [])[(stream.hostGuestLines || []).length - 1] : undefined;
+  const lines: ExtUiNode[] = [
+    ...(action ? [vui.part.text({ text: `*${action}*`, style: { fontSize: textPx(0.92, px), color: "#ddd6fe", fontStyle: "italic", lineHeight: "1.3", margin: "0", whiteSpace: "normal" } })] : []),
+    ...(speech ? [vui.part.text({ text: `\u{1F399}\u{FE0F} "${speech}"`, style: { fontSize: textPx(1, px), color: "#fff", lineHeight: "1.32", margin: "0", whiteSpace: "normal" } })] : []),
+    ...(guest ? [vui.part.text({
+      text: guest.kind === "action" ? `${guest.name}: *${guest.text}*` : `${guest.name}: "${guest.text}"`,
+      style: { fontSize: textPx(0.92, px), color: "#a5f3fc", lineHeight: "1.3", margin: "0", whiteSpace: "normal" }
+    })] : [])
+  ];
+  if (!lines.length) return [];
+  return [vui.part.column({
     style: {
-      position: "absolute", bottom: "4px", left: "6px", right: "6px", zIndex: "4", pointerEvents: "none", margin: "0",
-      padding: "3px 8px", borderRadius: "6px", background: "rgba(0,0,0,0.58)", color: "#fff", fontSize: "0.72em",
-      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", textShadow: "0 1px 2px rgba(0,0,0,0.9)"
-    }
+      position: "absolute", bottom: "4px", left: "6px", right: "6px", maxHeight: "70%", zIndex: "5", pointerEvents: "none", margin: "0",
+      padding: "4px 8px", gap: "2px", borderRadius: "6px", background: "rgba(0,0,0,0.6)", overflow: "hidden", justifyContent: "flex-end",
+      textShadow: "0 1px 2px rgba(0,0,0,0.9)"
+    },
+    content: lines
   })];
+}
+
+// 1.22.2: The size of the streamer's words in px (the line under the image and the Cinema caption). The action
+// and the guest lines are a little smaller (ratio). 1.22.3: a number (it was small, medium or large). A value
+// that is not a number from 8 to 40 falls back to 14.
+const STREAMER_TEXT_PX_DEFAULT = 14;
+function normalizeStreamerTextPx(v: any): number {
+  // Old 1.22.2 values were words.
+  if (v === "small") return 12;
+  if (v === "medium") return 14;
+  if (v === "large") return 17;
+  const n = typeof v === "number" ? v : parseFloat(String(v ?? "").trim());
+  return Number.isFinite(n) && n >= 8 && n <= 40 ? Math.round(n * 10) / 10 : STREAMER_TEXT_PX_DEFAULT;
+}
+function textPx(ratio: number, px: number): string {
+  return `${Math.round(ratio * px * 10) / 10}px`;
 }
 
 // The style of the stage's outer box for each layout.
@@ -15009,12 +15058,13 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   const layout = _watchLayoutMode;
   const brb = stream.isPlayerHost && stream.camPaused === true;
   const captionOn = layout === "cinema";
+  const textSizePx = normalizeStreamerTextPx(state.settings.streamerTextSize);
   // The Chat layout shows the whole feed, and its image is too small for a box, so the overlay stays off there.
   const overlayNodes = layout === "chat" ? [] : buildChatOverlay(stream, state.settings.chatOverlayMode, state.settings.chatOverlayCorner, !!modelOverlay, captionOn);
   const stageExtras = [
     ...buildStageHud(stream, { hexActive: hexSnap.active, hexLeft: hexSnap.left }),
     ...overlayNodes,
-    ...(captionOn ? buildCinemaCaption(stream) : [])
+    ...(captionOn ? buildCinemaCaption(stream, textSizePx) : [])
   ];
   // 1.14.0: The player's paused camera shows the BRB screen.
   const videoStage = brb ? buildBrbStage(stageExtras, stageLayoutStyle(layout)) : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay, stageExtras, stageLayoutStyle(layout));
@@ -15032,20 +15082,21 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       borderBottom: "1px solid rgba(255,255,255,0.09)",
       gap: "2px",
       flexShrink: "0",
-      maxHeight: "54px",
+      // 1.22.2: A larger text size gets a taller strip.
+      maxHeight: `${Math.max(54, Math.round(textSizePx * 4))}px`,
       overflowY: "auto"
     },
-    content: stream.isPlayerHost ? buildHostSubtitleNodes(stream) : [
+    content: stream.isPlayerHost ? buildHostSubtitleNodes(stream, textSizePx) : [
       ...(stream.streamerAction ? [
         vui.part.text({
           text: `*${stream.streamerAction}*`,
-          style: { fontSize: "0.73em", color: "#c4b5fd", fontStyle: "italic", lineHeight: "1.3", margin: "0" }
+          style: { fontSize: textPx(0.92, textSizePx), color: "#c4b5fd", fontStyle: "italic", lineHeight: "1.3", margin: "0" }
         })
       ] : []),
       ...(!oneOnOneView && stream.streamerSpeech ? [
         vui.part.text({
           text: `🎙️ "${stream.streamerSpeech}"`,
-          style: { fontSize: "0.79em", color: "#ffffff", lineHeight: "1.34", margin: "0", fontWeight: "500" }
+          style: { fontSize: textPx(1, textSizePx), color: "#ffffff", lineHeight: "1.34", margin: "0", fontWeight: "500" }
         })
       ] : [])
     ]
@@ -17838,15 +17889,15 @@ function buildBrbStage(extras: ExtUiNode[] = [], stageStyle: Record<string, any>
   });
 }
 
-function buildHostSubtitleNodes(stream: ActiveStreamSession): ExtUiNode[] {
+function buildHostSubtitleNodes(stream: ActiveStreamSession, px = STREAMER_TEXT_PX_DEFAULT): ExtUiNode[] {
   const out: ExtUiNode[] = [];
-  if (stream.streamerAction) out.push(vui.part.text({ text: `*${stream.streamerAction}*`, style: { fontSize: "0.73em", color: "#c4b5fd", fontStyle: "italic", lineHeight: "1.3", margin: "0" } }));
+  if (stream.streamerAction) out.push(vui.part.text({ text: `*${stream.streamerAction}*`, style: { fontSize: textPx(0.92, px), color: "#c4b5fd", fontStyle: "italic", lineHeight: "1.3", margin: "0" } }));
   const sm = stream.speechMuted === true;
-  if (stream.streamerSpeech) out.push(vui.part.text({ text: `${sm ? "\u{1F507}" : "\u{1F399}️"} "${stream.streamerSpeech}"${sm ? " (muted)" : ""}`, style: { fontSize: "0.79em", color: sm ? "#9ca3af" : "#fff", lineHeight: "1.34", margin: "0" } }));
+  if (stream.streamerSpeech) out.push(vui.part.text({ text: `${sm ? "\u{1F507}" : "\u{1F399}️"} "${stream.streamerSpeech}"${sm ? " (muted)" : ""}`, style: { fontSize: textPx(1, px), color: sm ? "#9ca3af" : "#fff", lineHeight: "1.34", margin: "0" } }));
   for (const g of stream.hostGuestLines || []) {
     out.push(vui.part.text({
       text: g.kind === "action" ? `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: *${g.text}*` : `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: "${g.text}"`,
-      style: { fontSize: "0.72em", color: "#a5f3fc", lineHeight: "1.3", margin: "0" }
+      style: { fontSize: textPx(0.92, px), color: "#a5f3fc", lineHeight: "1.3", margin: "0" }
     }));
   }
   return out;
@@ -18227,7 +18278,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.22.1 (see-through danmaku) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.22.3 (streamer text size in px) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
