@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.17.0
+version: 1.18.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2279,6 +2279,8 @@ type StreamGoalState = {
   targetCredits: number;
   currentCredits: number;
   completedNotified: boolean;
+  // 1.18.0: The goal ladder tier that this goal is (see "Tip menu & goal ladder"). Left out for a plain goal.
+  ladderStepId?: string;
 };
 
 type StreamPollOption = {
@@ -2396,6 +2398,9 @@ type BeatUndoSnapshot = {
   // 1.17.0: The mood before the beat, and the Needr events that the beat sent (a rewind reverts them).
   moodState?: StreamMoodState | null;
   needrEvents?: StreamNeedrEvent[];
+  // 1.18.0: The ladder and the waiting rewards before the beat. The menu itself is not part of a beat.
+  goalLadder?: GoalLadderStep[];
+  pendingRewards?: StreamRewardRequest[];
 };
 
 
@@ -2573,6 +2578,10 @@ type ActiveStreamSession = {
   encounterRequested?: boolean;
   // 1.17.0: The streamer's arousal, composure, flags and body props (see "Stream mood"). Null until the first beat.
   moodState?: StreamMoodState | null;
+  // 1.18.0: The tip menu, the goal ladder, and the rewards that wait (see "Tip menu & goal ladder").
+  tipMenu?: TipMenuItem[];
+  goalLadder?: GoalLadderStep[];
+  pendingRewards?: StreamRewardRequest[];
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3386,7 +3395,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
         label: String(s.goal.label).trim().slice(0, 64),
         targetCredits: Math.max(50, Math.trunc(Number(s.goal.targetCredits) || 500)),
         currentCredits: Math.max(0, Math.trunc(Number(s.goal.currentCredits) || 0)),
-        completedNotified: s.goal.completedNotified === true
+        completedNotified: s.goal.completedNotified === true,
+        ...(s.goal.ladderStepId ? { ladderStepId: String(s.goal.ladderStepId).slice(0, 40) } : {})
       };
     }
     let poll: StreamPollState | null = null;
@@ -3466,6 +3476,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       ...normalizeHostStreamFields(s),
       ...normalizeEncounterFields(s),
       moodState: normalizeStreamMood(s.moodState),
+      ...normalizeTipMenuFields(s),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -4647,6 +4658,8 @@ async function runRoomReaction(): Promise<void> {
         cur.totalTips += tip;
         cur.goal.currentCredits += tip;
         cur.chatLog.push({ id: `tip_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F48E} Chat viewers chipped in +${tip} Cr toward "${cur.goal.label}"!` });
+        // 1.18.0: The tip can fill a ladder tier. Its reward comes on the next beat.
+        noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
       }
       cur.chatLog = cur.chatLog.slice(-36);
     }
@@ -5629,13 +5642,17 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     activeEncounter: s.activeEncounter ? { ...s.activeEncounter } : null,
     ...(typeof s.lastEncounterBeat === "number" ? { lastEncounterBeat: s.lastEncounterBeat } : {}),
     encounterRequested: s.encounterRequested === true,
-    moodState: s.moodState ? normalizeStreamMood(s.moodState) : null
+    moodState: s.moodState ? normalizeStreamMood(s.moodState) : null,
+    goalLadder: (s.goalLadder || []).map((x) => ({ ...x })),
+    pendingRewards: (s.pendingRewards || []).map((x) => ({ ...x }))
   };
 }
 
 async function executeStreamBeat(opts: {
-  mode: "start" | "watch" | "comment" | "superchat" | "hex_hit" | "reframe" | "poll_result";
+  mode: "start" | "watch" | "comment" | "superchat" | "hex_hit" | "reframe" | "poll_result" | "menu";
   playerComment?: string;
+  // 1.18.0: The tip menu item that the player bought for this beat (mode "menu").
+  menuItem?: TipMenuItem;
   superchatAmount?: number;
   superchatTier?: SuperchatTier;
   // 1.8.6: Credits that the caller already took from Clickr for this beat (0 in free Superchat mode).
@@ -5966,10 +5983,15 @@ async function executeStreamBeat(opts: {
       );
     }
 
+    // 1.18.0: The tier rewards that wait, and the menu on screen. A reframe only redraws the frame.
+    const tierRewardsNow = opts.mode === "reframe" ? [] : (stream.pendingRewards || []).filter((r) => r.kind === "tier");
+    if (tierRewardsNow.length) eventParts.push(tierRewardDirective(tierRewardsNow, stream.streamerName, tagFlag(sTags, "never_undresses")));
+    const menuLine = tipMenuPromptLine(stream, tipMenuSpice(stream, rosterInfo.adultContentEnabled));
+    if (menuLine) eventParts.push(menuLine);
     if (stream.goal) {
       const rem = Math.max(0, stream.goal.targetCredits - stream.goal.currentCredits);
       eventParts.push(
-        `Active Stream Tip Goal: "${stream.goal.label}" (${stream.goal.currentCredits}/${stream.goal.targetCredits} Cr` +
+        `Active Stream Tip Goal: "${goalDisplayLabel(stream)}" (${stream.goal.currentCredits}/${stream.goal.targetCredits} Cr` +
         (rem === 0 ? " — GOAL JUST REACHED! Celebrate and fulfill the goal reward on stream!)" : `, ${rem} Cr remaining).`)
       );
     }
@@ -6075,6 +6097,8 @@ async function executeStreamBeat(opts: {
         `Influence: ${opts.superchatTier.influenceRule}` +
         (stream.category === "vip" ? ` (Combined with this already-exclusive VIP session, ${stream.streamerName} is especially eager to indulge "${playerName}"'s request!)` : "")
       );
+    } else if (opts.mode === "menu" && opts.menuItem) {
+      eventParts.push(menuTriggerDirective(opts.menuItem, playerName, stream.streamerName, tagFlag(sTags, "never_undresses")));
     } else if (opts.mode === "comment" && opts.playerComment) {
       if (oneOnOne) {
         eventParts.push(
@@ -6289,7 +6313,7 @@ async function executeStreamBeat(opts: {
     const discardedUndoFrameId = String(cur.lastUndo?.frameId || "").trim();
     if (cur.beatCount > 0) {
       cur.lastUndo = captureUndoSnapshot(cur);
-      if (opts.mode === "superchat") {
+      if (opts.mode === "superchat" || opts.mode === "menu") {
         cur.lastUndo.creditsSpent = Math.max(0, Math.trunc(opts.creditsCharged || 0));
       }
     } else {
@@ -6404,6 +6428,25 @@ async function executeStreamBeat(opts: {
         tierId: opts.superchatTier.id,
         text: opts.playerComment.slice(0, 260)
       });
+    } else if (opts.mode === "menu" && opts.menuItem) {
+      // 1.18.0: A menu tip counts like a Superchat of the item's price.
+      const amt = opts.menuItem.cost;
+      cur.totalTips += amt;
+      cur.playerTips = (cur.playerTips || 0) + amt;
+      if (cur.goal) cur.goal.currentCredits += amt;
+      cur.chatLog.push({
+        id: `menu_${api.v1.uuid().slice(0, 8)}`,
+        kind: "superchat",
+        authorName: playerName,
+        badge: "player",
+        amount: amt,
+        text: `\u{1F4CB} Tip menu: ${opts.menuItem.label}`
+      });
+    }
+    // 1.18.0: The tier rewards of this beat are done.
+    if (tierRewardsNow.length) {
+      const doneIds = new Set(tierRewardsNow.map((r) => r.id));
+      cur.pendingRewards = (cur.pendingRewards || []).filter((r) => !doneIds.has(r.id));
     }
 
     const curOneOnOne = isOneOnOneCategory(cur.category);
@@ -6421,7 +6464,9 @@ async function executeStreamBeat(opts: {
         text: `💎 Chat viewers chipped in +${parsed.communityTip} Cr toward "${cur.goal.label}"!`
       });
     }
-    if (cur.goal && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
+    // 1.18.0: A ladder tier that filled passes its extra credits to the next tier. Its reward comes on the next beat.
+    const tiersNow = noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
+    if (cur.goal && !cur.goal.ladderStepId && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
       cur.goal.completedNotified = true;
       goalReachedNow = true;
       cur.chatLog.push({
@@ -6492,7 +6537,8 @@ async function executeStreamBeat(opts: {
     if (curOneOnOne) {
       cur.viewers = 1;
     } else {
-      const superBoost = opts.mode === "superchat" ? Math.round((opts.superchatAmount || 50) * 0.18) : 0;
+      const superBoost = opts.mode === "superchat" ? Math.round((opts.superchatAmount || 50) * 0.18)
+        : opts.mode === "menu" && opts.menuItem ? Math.round(opts.menuItem.cost * 0.12) : 0;
       cur.viewers = Math.max(3, cur.viewers + parsed.viewersDelta + superBoost);
       // 1.9.8: "audience" keeps the viewer count near its range.
       const aud = parseAudienceRange(tagList(sTags, "audience")[0] || "");
@@ -6542,6 +6588,8 @@ async function executeStreamBeat(opts: {
     if (moodRun) {
       const moodRes = applyMoodAfterBeat(cur, moodPrep, lastRaw, false, stream.spiciness);
       const needrEvents = await syncMoodToNeedr(cur, moodRes);
+      // 1.18.0: A menu item's arousal bump, after the AI's own change.
+      if (opts.mode === "menu" && opts.menuItem?.arousalBump) needrEvents.push(...(await applyArousalBump(cur, opts.menuItem.arousalBump, `Tip menu: ${opts.menuItem.label}`)));
       if (cur.lastUndo && needrEvents.length) cur.lastUndo.needrEvents = needrEvents;
     } else {
       cur.moodState = moodPrep;
@@ -6608,6 +6656,7 @@ async function executeStreamBeat(opts: {
       : opts.forceNewImage === true ||
         opts.mode === "start" ||
         opts.mode === "superchat" ||
+        opts.mode === "menu" ||
         opts.mode === "hex_hit" ||
         opts.mode === "reframe" ||
         cur.autoCamera === true ||
@@ -6704,7 +6753,9 @@ async function executeStreamBeat(opts: {
       const highlight = [
         opts.mode === "superchat" && opts.playerComment ? `${playerName} sent a ${opts.superchatAmount || 0} Cr Superchat: "${opts.playerComment.slice(0, 120)}"` : "",
         opts.pollWinnerLine || "",
-        goalReachedNow && cur.goal ? `Tip goal reached: ${cur.goal.label}` : ""
+        opts.mode === "menu" && opts.menuItem ? `${playerName} paid ${opts.menuItem.cost} Cr for "${opts.menuItem.label}" from the tip menu` : "",
+        goalReachedNow && cur.goal ? `Tip goal reached: ${cur.goal.label}` : "",
+        ...tiersNow.map((l) => `Tip goal tier reached: ${l}`)
       ].filter(Boolean).join(" \u00b7 ");
       await mirrorBeatToLocationChat(latestState, cur, opts.mode, opts.silentBackground === true, highlight, encBlurbs);
     }
@@ -8127,12 +8178,21 @@ async function openStreamDirectorModal(): Promise<void> {
     const gAmt = Math.max(50, parseInt(goalTargetDraft.replace(/[^\d]/g, ""), 10) || 500);
     if (gLbl) {
       const prevCur = cur.goal?.currentCredits || 0;
+      // 1.18.0: The same label keeps the ladder tier, and a new target goes to that tier too.
+      const tierId = cur.goal?.ladderStepId && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.ladderStepId : "";
+      const tier = tierId ? (cur.goalLadder || []).find((x) => x.id === tierId) : null;
+      if (tier) tier.targetCredits = gAmt;
       cur.goal = {
         label: gLbl.slice(0, 64),
         targetCredits: gAmt,
         currentCredits: prevCur,
-        completedNotified: prevCur >= gAmt
+        completedNotified: !tier && prevCur >= gAmt,
+        ...(tier ? { ladderStepId: tierId } : {})
       };
+      if (tier) {
+        const reached = advanceGoalLadder(cur);
+        if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+      }
     } else {
       cur.goal = null;
     }
@@ -8595,6 +8655,15 @@ async function openStreamDirectorModal(): Promise<void> {
                   await requestEncounterChange();
                 }
               })] : []),
+              // 1.18.0: The tip menu and the goal ladder.
+              vui.part.button({
+                text: `\u{1F4CB} Menu${(stream.tipMenu || []).length ? ` (${(stream.tipMenu || []).length})` : ""}`,
+                style: { padding: "6px 8px", margin: "0", background: "rgba(245,158,11,0.16)", border: "1px solid #f59e0b", color: "#fef3c7" },
+                callback: async () => {
+                  if (modalHandle) await modalHandle.close();
+                  await openTipMenuEditor();
+                }
+              }),
               // 1.17.0: The mood, with the 🌡️ Needr mark when Needr backs the arousal.
               vui.part.button({
                 text: moodButtonLabel(stream),
@@ -9479,7 +9548,8 @@ async function startNewLivestream(target: HostContactEntry): Promise<void> {
     _startingStreamerId = "";
   }
   if (ready) {
-    await executeStreamBeat({ mode: "start", forceNewImage: true });
+    // 1.18.0: A Lewd, Private or VIP stream gets a tip menu after its first beat.
+    if (await executeStreamBeat({ mode: "start", forceNewImage: true })) await autoTipMenuAtStart();
   } else if (_isStreamrOpen) {
     await renderStreamr();
   }
@@ -10497,6 +10567,552 @@ async function toggleEncounterCamera(): Promise<void> {
   await renderStreamr();
 }
 
+// ── Tip menu & goal ladder (1.18.0) ──
+// 1.18.0: A stream can have a tip menu (fixed-price requests) and a goal ladder (tip goals in a row). The ladder's
+// active tier is the stream's normal `goal`, linked by goal.ladderStepId. A tier that fills rolls the extra credits
+// into the next tier, and its reward waits in pendingRewards for the next beat. An outfit effect only asks the AI
+// for an OUTFIT change, so the usual closet sync after the beat moves Dressr (Hook A), and a rewind moves it back.
+// On the player's own stream, chat buys menu items (MENU_TIP). The player does them or skips them in the host dock,
+// because the AI never acts for the host.
+
+type TipOutfitEffect = "none" | "remove_outer" | "remove_layer" | "lingerie_only";
+type TipMenuItem = {
+  id: string;
+  label: string;
+  cost: number;
+  // 1 to 5, as the stream spice. The item shows on a stream with at least this spice (see tipMenuSpice).
+  spicinessMin: number;
+  outfitEffect?: TipOutfitEffect;
+  // Added to the mood's arousal (adult streams only), and to Needr when Needr backs the mood.
+  arousalBump?: number;
+};
+type GoalLadderStep = { id: string; label: string; targetCredits: number; completed: boolean; outfitEffect?: TipOutfitEffect };
+// A reward that waits: a tier that filled, or (on the player's stream) a menu item that a viewer bought.
+type StreamRewardRequest = {
+  id: string;
+  kind: "menu" | "tier";
+  label: string;
+  by: string;
+  cost: number;
+  outfitEffect?: TipOutfitEffect;
+  atBeat: number;
+};
+
+const TIP_EFFECTS: TipOutfitEffect[] = ["none", "remove_outer", "remove_layer", "lingerie_only"];
+// The lowest spice for each effect. A layer (3) and underwear (4) are adult, as in ratingGuidanceForSpiciness.
+const TIP_EFFECT_SPICE: Record<TipOutfitEffect, number> = { none: 1, remove_outer: 1, remove_layer: 3, lingerie_only: 4 };
+const TIP_EFFECT_LABEL: Record<TipOutfitEffect, string> = { none: "no clothes", remove_outer: "\u{1F9E5} outer piece", remove_layer: "\u{1F45A} one layer", lingerie_only: "\u{1FA72} to underwear" };
+const TIP_MENU_MAX = 6;
+const LADDER_MAX = 4;
+// The categories that get a menu at the start.
+const TIP_MENU_AUTO_CATEGORIES = ["lewd", "private", "vip"];
+// A host request leaves the dock after this many beats.
+const HOST_REWARD_KEEP_BEATS = 4;
+
+// The spice that the menu uses. With adult content off, every stream counts as spice 1.
+function tipMenuSpice(s: ActiveStreamSession, adultEnabled: boolean): number {
+  return adultEnabled ? Math.max(1, Math.min(5, Math.trunc(s.spiciness || 1))) : 1;
+}
+
+function normalizeTipEffect(v: any): TipOutfitEffect {
+  const s = String(v || "").toLowerCase().replace(/[\s-]+/g, "_");
+  return (TIP_EFFECTS as string[]).includes(s) ? (s as TipOutfitEffect) : "none";
+}
+
+function normalizeTipMenu(raw: any): TipMenuItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x: any) => x && String(x.label || "").trim()).slice(0, TIP_MENU_MAX).map((x: any) => {
+    const eff = normalizeTipEffect(x.outfitEffect);
+    const bump = Math.max(0, Math.min(25, Math.trunc(Number(x.arousalBump) || 0)));
+    return {
+      id: String(x.id || `tm_${api.v1.uuid().slice(0, 8)}`).slice(0, 40),
+      label: stripMdDecor(String(x.label)).replace(/\s+/g, " ").trim().slice(0, 48),
+      cost: Math.max(10, Math.min(5000, Math.trunc(Number(x.cost) || 100))),
+      spicinessMin: Math.max(TIP_EFFECT_SPICE[eff], Math.min(5, Math.max(1, Math.trunc(Number(x.spicinessMin) || 1)))),
+      ...(eff !== "none" ? { outfitEffect: eff } : {}),
+      ...(bump ? { arousalBump: bump } : {})
+    };
+  });
+}
+
+function normalizeGoalLadder(raw: any): GoalLadderStep[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x: any) => x && String(x.label || "").trim()).slice(0, LADDER_MAX).map((x: any) => {
+    const eff = normalizeTipEffect(x.outfitEffect);
+    return {
+      id: String(x.id || `gl_${api.v1.uuid().slice(0, 8)}`).slice(0, 40),
+      label: stripMdDecor(String(x.label)).replace(/\s+/g, " ").trim().slice(0, 64),
+      targetCredits: Math.max(50, Math.min(20000, Math.trunc(Number(x.targetCredits) || 300))),
+      completed: x.completed === true,
+      ...(eff !== "none" ? { outfitEffect: eff } : {})
+    };
+  });
+}
+
+function normalizeRewardRequests(raw: any): StreamRewardRequest[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x: any) => x && String(x.label || "").trim()).slice(-4).map((x: any) => {
+    const eff = normalizeTipEffect(x.outfitEffect);
+    return {
+      id: String(x.id || `rw_${api.v1.uuid().slice(0, 8)}`).slice(0, 40),
+      kind: (x.kind === "tier" ? "tier" : "menu") as "tier" | "menu",
+      label: String(x.label).slice(0, 64),
+      by: String(x.by || "").slice(0, 40),
+      cost: Math.max(0, Math.trunc(Number(x.cost) || 0)),
+      ...(eff !== "none" ? { outfitEffect: eff } : {}),
+      atBeat: Math.max(0, Math.trunc(Number(x.atBeat) || 0))
+    };
+  });
+}
+
+function normalizeTipMenuFields(s: any): Partial<ActiveStreamSession> {
+  return {
+    tipMenu: normalizeTipMenu(s?.tipMenu),
+    goalLadder: normalizeGoalLadder(s?.goalLadder),
+    pendingRewards: normalizeRewardRequests(s?.pendingRewards)
+  };
+}
+
+// The first open tier becomes the stream goal. Credits already in a goal stay.
+function linkGoalToLadder(s: ActiveStreamSession): void {
+  const step = (s.goalLadder || []).find((x) => !x.completed);
+  if (!step) return;
+  const have = s.goal ? s.goal.currentCredits : 0;
+  s.goal = { label: step.label, targetCredits: step.targetCredits, currentCredits: have, completedNotified: false, ladderStepId: step.id };
+}
+
+// After tips: a filled tier completes, and the next tier takes the extra credits. Returns the tiers that filled.
+function advanceGoalLadder(s: ActiveStreamSession): GoalLadderStep[] {
+  const reached: GoalLadderStep[] = [];
+  const lad = s.goalLadder || [];
+  for (let guard = 0; guard < LADDER_MAX && s.goal && s.goal.ladderStepId && s.goal.currentCredits >= s.goal.targetCredits; guard++) {
+    const step = lad.find((x) => x.id === s.goal!.ladderStepId);
+    if (!step || step.completed) break;
+    step.completed = true;
+    reached.push(step);
+    const next = lad.find((x) => !x.completed);
+    if (!next) {
+      s.goal.completedNotified = true;
+      break;
+    }
+    s.goal = {
+      label: next.label,
+      targetCredits: next.targetCredits,
+      currentCredits: s.goal.currentCredits - s.goal.targetCredits,
+      completedNotified: false,
+      ladderStepId: next.id
+    };
+  }
+  return reached;
+}
+
+// The chat lines and the waiting rewards for the tiers that filled.
+function noteTiersReached(s: ActiveStreamSession, reached: GoalLadderStep[], beat: number): string[] {
+  const total = (s.goalLadder || []).length;
+  const labels: string[] = [];
+  for (const step of reached) {
+    const n = (s.goalLadder || []).findIndex((x) => x.id === step.id) + 1;
+    s.chatLog.push({ id: `tier_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F389} TIER ${n}/${total} REACHED (${step.targetCredits.toLocaleString()} Cr): ${step.label}!` });
+    s.pendingRewards = [...(s.pendingRewards || []), { id: `rw_${api.v1.uuid().slice(0, 8)}`, kind: "tier" as const, label: step.label, by: "chat", cost: step.targetCredits, ...(step.outfitEffect ? { outfitEffect: step.outfitEffect } : {}), atBeat: beat }].slice(-4);
+    labels.push(step.label);
+  }
+  if (reached.length && s.goal && !s.goal.completedNotified && s.goal.ladderStepId) {
+    s.chatLog.push({ id: `tier_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F3AF} Next tier: "${s.goal.label}" (${s.goal.currentCredits.toLocaleString()}/${s.goal.targetCredits.toLocaleString()} Cr)` });
+  }
+  return labels;
+}
+
+// "Tier 2/4 · " before the goal label in the goal bar.
+function ladderTierPrefix(s: ActiveStreamSession): string {
+  const lad = s.goalLadder || [];
+  if (!lad.length || !s.goal?.ladderStepId) return "";
+  const i = lad.findIndex((x) => x.id === s.goal!.ladderStepId);
+  return i >= 0 ? `Tier ${i + 1}/${lad.length} · ` : "";
+}
+
+// The goal label to show. A tier label such as "Tier 2: Dance" loses its own "Tier 2:", because the prefix says it.
+function goalDisplayLabel(s: ActiveStreamSession): string {
+  if (!s.goal) return "";
+  const pre = ladderTierPrefix(s);
+  return pre ? pre + (s.goal.label.replace(/^tier\s*\d+\s*[:.\-\u2013]\s*/i, "") || s.goal.label) : s.goal.label;
+}
+
+// 1.18.0: The piece must come from the outfit that the streamer wears now. In a test, the AI made up a hoodie to
+// take off when the outfit was already "topless", so the rule says what to do when no such piece is left.
+function tipEffectDirective(eff: TipOutfitEffect | undefined, name: string, neverUndress: boolean): string {
+  if (!eff || eff === "none") return "";
+  if (neverUndress) return ` ${name} never undresses on stream, so ${name} keeps every piece of clothing on and teases instead.`;
+  const none = ` Take the piece only from what ${name} wears now. If ${name} wears no such piece, ${name} teases instead and the OUTFIT line stays the same.`;
+  if (eff === "remove_outer") return ` ${name} takes off one outer piece (a jacket, coat, hoodie or sweater) on camera, and the OUTFIT line drops that piece.` + none;
+  if (eff === "remove_layer") return ` ${name} takes off one piece of clothing on camera, and the OUTFIT line drops that piece.` + none;
+  return ` ${name} strips down to underwear on camera, and the OUTFIT line keeps only the underwear.` + none;
+}
+
+// The directive of a menu item that the player bought for this beat.
+function menuTriggerDirective(item: TipMenuItem, buyer: string, name: string, neverUndress: boolean): string {
+  return `[ TIP MENU TRIGGERED: "${item.label}" (${item.cost} Cr) ]\nTHIS MOMENT: "${buyer}" paid for "${item.label}" from ${name}'s tip menu. ${name} reacts to the tip and does it now, on camera.` +
+    tipEffectDirective(item.outfitEffect, name, neverUndress);
+}
+
+// The directive for tier rewards that wait (a contact's stream). The beat clears them.
+function tierRewardDirective(rewards: StreamRewardRequest[], name: string, neverUndress: boolean): string {
+  const tiers = rewards.filter((r) => r.kind === "tier");
+  if (!tiers.length) return "";
+  return tiers.map((r) => `[ GOAL TIER REACHED: "${r.label}" ]\nChat filled this tier of the tip goal. ${name} celebrates and does the reward now, on camera.` +
+    tipEffectDirective(r.outfitEffect, name, neverUndress)).join("\n");
+}
+
+// The menu for the prompt (about 15 tokens per item), so the streamer can mention it.
+function tipMenuPromptLine(s: ActiveStreamSession, spice: number): string {
+  const items = (s.tipMenu || []).filter((x) => x.spicinessMin <= spice);
+  return items.length ? `Tip menu on screen: ${items.map((x) => `${x.label} ${x.cost} Cr`).join(" · ")}.` : "";
+}
+
+// The host prompt: the menu (numbered, for MENU_TIP) and the requests that wait for the host.
+function hostTipMenuBlock(s: ActiveStreamSession, P: string, spice: number): { block: string; rule: string; format: string } {
+  const items = (s.tipMenu || []).filter((x) => x.spicinessMin <= spice);
+  const waiting = s.pendingRewards || [];
+  const lines: string[] = [];
+  if (items.length) lines.push(`Tip menu on screen: ${items.map((x, i) => `${i + 1}) ${x.label} ${x.cost} Cr`).join(" · ")}`);
+  for (const r of waiting) lines.push(r.kind === "tier"
+    ? `Waiting for ${P}: the tip goal tier "${r.label}" filled. Chat waits for ${P} to do it.`
+    : `Waiting for ${P}: ${r.by} paid ${r.cost} Cr for "${r.label}". Chat waits for ${P} to do it.`);
+  return {
+    block: lines.length ? `[ TIP MENU ]\n${lines.join("\n")}` : "",
+    rule: items.length && !isOneOnOneCategory(s.category)
+      ? `- MENU_TIP: when the moment earns it (about 1 beat in 4), one regular viewer buys an item from the tip menu, else NONE. When ${P} points chat to the tip menu, one viewer buys an item now. Chat may beg ${P} to do waiting requests, but nobody does them for ${P}.`
+      : "",
+    format: items.length && !isOneOnOneCategory(s.category) ? "MENU_TIP: <@handle> | <menu item number>, or NONE" : ""
+  };
+}
+
+function parseHostMenuTip(raw: string, s: ActiveStreamSession, spice: number): { handle: string; item: TipMenuItem } | null {
+  const items = (s.tipMenu || []).filter((x) => x.spicinessMin <= spice);
+  const m = stripReasoningBlocks(raw).match(/^[ \t]*\**MENU_TIP\**[ \t]*[:：]\**[ \t]*(.+)$/im);
+  if (!m || !items.length) return null;
+  const parts = m[1].split("|").map((x) => stripMdDecor(x).replace(/^["'\[]|["'\]]$/g, "").trim());
+  if (/^(NONE|N\/A|NO)\b/i.test(parts[0] || "") || parts.length < 2) return null;
+  const num = parseInt(parts[1].replace(/[^\d]/g, ""), 10);
+  const item = Number.isFinite(num) && num >= 1 && num <= items.length
+    ? items[num - 1]
+    : items.find((x) => parts[1].toLowerCase().includes(x.label.toLowerCase()));
+  if (!item) return null;
+  const handle = parts[0].startsWith("@") ? parts[0] : `@${parts[0]}`;
+  return { handle: handle.slice(0, 40), item };
+}
+
+// ── Generation ──
+const TIP_MENU_TEMPLATES: { label: string; cost: number; spice: number; effect: TipOutfitEffect; bump: number }[] = [
+  { label: "Say my name", cost: 50, spice: 1, effect: "none", bump: 0 },
+  { label: "Pose request", cost: 100, spice: 1, effect: "none", bump: 0 },
+  { label: "Jacket off", cost: 200, spice: 1, effect: "remove_outer", bump: 3 },
+  { label: "Close-up tease", cost: 250, spice: 2, effect: "none", bump: 5 },
+  { label: "Lose one layer", cost: 400, spice: 3, effect: "remove_layer", bump: 8 },
+  { label: "Underwear only", cost: 800, spice: 4, effect: "lingerie_only", bump: 12 }
+];
+
+// A menu and a ladder with no AI, when the AI gives nothing usable.
+function templateTipMenu(s: ActiveStreamSession, spice: number): { menu: TipMenuItem[]; ladder: GoalLadderStep[] } {
+  const menu = normalizeTipMenu(TIP_MENU_TEMPLATES.filter((t) => t.spice <= spice)
+    .map((t) => ({ label: t.label, cost: t.cost, spicinessMin: t.spice, outfitEffect: t.effect, arousalBump: t.bump })));
+  const ladder = isOneOnOneCategory(s.category) ? [] : normalizeGoalLadder([
+    { label: "Tier 1: Shout-out and a dance", targetCredits: 300 },
+    { label: "Tier 2: Jacket off", targetCredits: 600, outfitEffect: "remove_outer" },
+    ...(spice >= 3 ? [{ label: "Tier 3: Lose one layer", targetCredits: 1000, outfitEffect: "remove_layer" }] : [])
+  ]);
+  return { menu, ladder };
+}
+
+function parseTipMenuOutput(raw: string, s: ActiveStreamSession, spice: number): { menu: TipMenuItem[]; ladder: GoalLadderStep[] } {
+  const text = stripReasoningBlocks(raw || "");
+  const menu: any[] = [];
+  const ladder: any[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^[ \t\-*]*\**(MENU|TIER)\**[ \t]*[:：]\**[ \t]*(.+)$/i);
+    if (!m) continue;
+    const p = m[2].split("|").map((x) => stripMdDecor(x).replace(/^["']|["']$/g, "").trim());
+    if (m[1].toUpperCase() === "MENU" && p.length >= 2) {
+      menu.push({ label: p[0], cost: parseInt((p[1] || "").replace(/[^\d]/g, ""), 10), spicinessMin: parseInt((p[2] || "1").replace(/[^\d]/g, ""), 10), outfitEffect: p[3], arousalBump: parseInt((p[4] || "0").replace(/[^\d]/g, ""), 10) });
+    } else if (m[1].toUpperCase() === "TIER" && p.length >= 2) {
+      ladder.push({ label: p[0], targetCredits: parseInt((p[1] || "").replace(/[^\d]/g, ""), 10), outfitEffect: p[2] });
+    }
+  }
+  // Effects above the stream's spiciness go. Ladder targets must rise.
+  const okMenu = normalizeTipMenu(menu).filter((x) => x.spicinessMin <= spice);
+  let last = 0;
+  const okLadder = isOneOnOneCategory(s.category) ? [] : normalizeGoalLadder(ladder)
+    .filter((x) => TIP_EFFECT_SPICE[x.outfitEffect || "none"] <= spice)
+    .filter((x) => { const up = x.targetCredits > last; if (up) last = x.targetCredits; return up; });
+  return { menu: okMenu, ladder: okLadder };
+}
+
+// About 400 output tokens. Falls back to the template when the AI fails or gives too few lines.
+async function generateTipMenu(s: ActiveStreamSession): Promise<{ menu: TipMenuItem[]; ladder: GoalLadderStep[]; fromAi: boolean }> {
+  const name = s.isPlayerHost ? (s.vtuberName || s.streamerName) : s.streamerName;
+  const oneOnOne = isOneOnOneCategory(s.category);
+  let ideas = "";
+  try {
+    const tags = s.isPlayerHost ? null : await getStreamrTags(s.streamerId);
+    const list = tags ? tagList(streamrTagsFor(tags, s.category), "goal_ideas") : [];
+    if (list.length) ideas = `\nIdeas that fit ${name}: ${list.join(", ")}.`;
+  } catch {}
+  const roster = await fetchHostRoster();
+  const spiceInfo = ratingGuidanceForSpiciness(s.spiciness, roster.adultContentEnabled);
+  const spice = tipMenuSpice(s, roster.adultContentEnabled);
+  const user = [
+    `Make a tip menu${oneOnOne ? "" : " and a tip goal ladder"} for ${name}'s livestream "${s.title}" (${getStreamCategoryDef(s).fullLabel}).`,
+    `Content rating: ${spiceInfo.spicinessRule}`,
+    s.currentOutfit ? `${name} wears: ${s.currentOutfit}.` : "",
+    s.directorNote ? `Stream premise: ${s.directorNote}` : "",
+    ideas,
+    `Clothing effects: none, remove_outer (a jacket or sweater), remove_layer (any one piece${spice >= 3 ? "" : ", not allowed now"}), lingerie_only (down to underwear${spice >= 4 ? "" : ", not allowed now"}). Use only clothes that ${name} wears.`,
+    "Write exactly this and nothing else:",
+    `MENU: <short request, 2 to 4 words> | <cost 20 to 1500 Cr> | <lowest spice 1 to ${spice}> | <clothing effect> | <arousal bump 0 to 15>`,
+    "(4 to 6 MENU lines, cheap to expensive, mostly with effect none)",
+    ...(oneOnOne ? [] : [
+      "TIER: <Tier N: short reward> | <target Cr> | <clothing effect>",
+      "(3 or 4 TIER lines, each target higher than the last, from about 300 to 3000 Cr)"
+    ])
+  ].filter(Boolean).join("\n");
+  try {
+    const res = await extClient.rpc<{ text: string }>("budgetGenerate", {
+      messages: [{ role: "user", content: user }],
+      params: { max_tokens: 400 },
+      waitForIdle: true,
+      logSource: "Streamr-TipMenu"
+    }, 90000);
+    const raw = String(res?.text || "");
+    if (enableDebug) await openStreamrDebugModal(user, raw);
+    const out = parseTipMenuOutput(raw, s, spice);
+    if (out.menu.length >= 3 && (oneOnOne || out.ladder.length >= 2)) return { ...out, fromAi: true };
+    api.v1.log(`[Streamr] The tip menu answer had too few usable lines, so the template menu is used. Raw: ${raw.slice(0, 600)}`);
+  } catch (err) {
+    api.v1.log(`[Streamr] Tip menu generation failed: ${formatExtClientError(err)}`);
+  }
+  return { ...templateTipMenu(s, spice), fromAi: false };
+}
+
+// The start of a Lewd, Private or VIP stream: a menu and a ladder, unless the stream has one.
+async function autoTipMenuAtStart(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || (s.tipMenu || []).length || !TIP_MENU_AUTO_CATEGORIES.includes(s.category)) return;
+  const gen = await generateTipMenu(s);
+  const x = await loadStreamrState();
+  const cur = x.activeStream;
+  if (!cur || cur.startedAt !== s.startedAt || (cur.tipMenu || []).length) return;
+  cur.tipMenu = gen.menu;
+  if (!(cur.goalLadder || []).length && gen.ladder.length) {
+    cur.goalLadder = gen.ladder;
+    linkGoalToLadder(cur);
+  }
+  cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4CB} The tip menu is up (${cur.tipMenu.length} items${cur.goalLadder?.length ? `, ${cur.goalLadder.length} goal tiers` : ""}).` });
+  await saveStreamrState(x);
+  await pushStreamStateToHost(x);
+  await rerenderWatchIfOpen();
+}
+
+// ── Watch view: 📋 Menu ──
+async function openTipMenuDrawer(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s) return;
+  const freeMode = (await api.v1.config.get("free_superchats")) === true;
+  const credits = freeMode ? 0 : await getClickrCredits();
+  const items = s.tipMenu || [];
+  const spice = tipMenuSpice(s, (await fetchHostRoster()).adultContentEnabled);
+  let handle: any = null;
+  const small = { fontSize: "0.72em", opacity: "0.8", margin: "0 0 6px" };
+  handle = await extNavModalOpen({
+    title: `\u{1F4CB} Tip Menu · ${s.vtuberName || s.streamerName}`,
+    size: "small",
+    build: () => [
+      vui.part.text({ text: freeMode ? "Free tips are on." : `\u{1F48E} Balance: ${credits.toLocaleString()} Cr`, style: small }),
+      ...(s.goal && (s.goalLadder || []).length ? [vui.part.text({ text: `\u{1F3AF} ${goalDisplayLabel(s)}: ${s.goal.currentCredits}/${s.goal.targetCredits} Cr`, style: { ...small, color: "#e9d5ff" } })] : []),
+      ...(items.length ? items.map((it) => {
+        const spiceOk = it.spicinessMin <= spice;
+        const afford = freeMode || credits >= it.cost;
+        const extra = [it.outfitEffect ? TIP_EFFECT_LABEL[it.outfitEffect] : "", spiceOk ? "" : `needs \u{1F336}${it.spicinessMin}`].filter(Boolean).join(" · ");
+        return vui.part.button({
+          text: `${it.label} · ${it.cost.toLocaleString()} Cr${extra ? `  (${extra})` : ""}`,
+          disabled: !spiceOk || !afford || _streamrBusy,
+          style: { width: "100%", height: "30px", margin: "0 0 4px", fontSize: "0.76em", textAlign: "left", justifyContent: "flex-start", opacity: spiceOk && afford ? "1" : "0.45", background: "rgba(245,158,11,0.16)", border: "1px solid rgba(245,158,11,0.5)" },
+          callback: async () => {
+            if (blockedByActiveBeat()) return;
+            if (!freeMode) {
+              const pay = await adjustClickrCredits(-it.cost);
+              if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+            }
+            if (handle) await handle.close();
+            try { await extClient.rpc("playCue", { cue: "notify" }, 3000); } catch {}
+            const ok = await executeStreamBeat({ mode: "menu", menuItem: it, creditsCharged: freeMode ? 0 : it.cost, forceNewImage: true });
+            if (!ok && !freeMode) {
+              await adjustClickrCredits(it.cost);
+              api.v1.ui.toast(`Refunded ${it.cost.toLocaleString()} Cr after stream error.`, { type: "info" });
+            }
+          }
+        });
+      }) : [vui.part.text({ text: "This stream has no tip menu yet.", style: small })]),
+      vui.part.row({
+        style: { gap: "6px", justifyContent: "flex-end", margin: "4px 0 0" },
+        content: [
+          vui.part.button({
+            text: "✏️ Edit", style: { height: "28px", margin: "0", fontSize: "0.76em" },
+            callback: async () => { if (handle) await handle.close(); await openTipMenuEditor(); }
+          })
+        ]
+      })
+    ]
+  });
+}
+
+// ── Director and host dock: edit the menu and the ladder ──
+async function openTipMenuEditor(): Promise<void> {
+  const st = await loadStreamrState();
+  const s0 = st.activeStream;
+  if (!s0) return;
+  const startedAt = s0.startedAt;
+  const oneOnOne = isOneOnOneCategory(s0.category);
+  let menu: TipMenuItem[] = (s0.tipMenu || []).map((x) => ({ ...x }));
+  let ladder: GoalLadderStep[] = (s0.goalLadder || []).map((x) => ({ ...x }));
+  let busy = false;
+  let handle: any = null;
+  const inp = { height: "24px", margin: "0", fontSize: "0.74em", padding: "2px 5px" };
+  const tiny = { height: "24px", margin: "0", fontSize: "0.68em", padding: "0 5px", flexShrink: "0" };
+  const head = (t: string) => vui.part.text({ text: t, style: { fontSize: "0.72em", fontWeight: "bold", margin: "6px 0 3px", color: "#fcd34d" } });
+  const nextEffect = (e: TipOutfitEffect | undefined): TipOutfitEffect => TIP_EFFECTS[(TIP_EFFECTS.indexOf(e || "none") + 1) % TIP_EFFECTS.length];
+  handle = await extNavModalOpen({
+    title: "\u{1F4CB} Tip Menu & Goal Ladder",
+    size: "medium",
+    build: () => [
+      vui.part.text({ text: "Chat buys menu items at a fixed price. The ladder is a row of tip goals: a full tier passes its extra credits to the next one.", style: { fontSize: "0.7em", opacity: "0.8", margin: "0 0 4px" } }),
+      head("MENU"),
+      ...menu.map((it, i) => vui.part.row({
+        style: { gap: "3px", alignItems: "center", margin: "0 0 3px" },
+        content: [
+          vui.part.textInput({ fieldKey: `tm_label_${it.id}`, initialValue: it.label, style: { ...inp, flex: "1" }, onChange: (v) => { menu[i].label = v; } }),
+          vui.part.textInput({ fieldKey: `tm_cost_${it.id}`, initialValue: String(it.cost), style: { ...inp, width: "52px" }, onChange: (v) => { menu[i].cost = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } }),
+          vui.part.button({ text: `\u{1F336}${it.spicinessMin}`, style: tiny, callback: async () => { menu[i].spicinessMin = (menu[i].spicinessMin % 5) + 1; if (handle) await handle.refresh(); } }),
+          vui.part.button({ text: TIP_EFFECT_LABEL[it.outfitEffect || "none"], style: tiny, callback: async () => { menu[i].outfitEffect = nextEffect(menu[i].outfitEffect); if (handle) await handle.refresh(); } }),
+          vui.part.textInput({ fieldKey: `tm_bump_${it.id}`, initialValue: String(it.arousalBump || 0), style: { ...inp, width: "30px" }, onChange: (v) => { menu[i].arousalBump = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } }),
+          vui.part.button({ text: "\u{1F5D1}", style: tiny, callback: async () => { menu.splice(i, 1); if (handle) await handle.refresh(); } })
+        ]
+      })),
+      ...(menu.length < TIP_MENU_MAX ? [vui.part.button({
+        text: "+ Item", style: { ...tiny, margin: "0 0 4px" },
+        callback: async () => { menu.push({ id: `tm_${api.v1.uuid().slice(0, 8)}`, label: "New request", cost: 100, spicinessMin: 1 }); if (handle) await handle.refresh(); }
+      })] : []),
+      vui.part.text({ text: "Price · \u{1F336} lowest spice · clothes · arousal bump", style: { fontSize: "0.64em", opacity: "0.6", margin: "0 0 4px" } }),
+      ...(oneOnOne ? [] : [
+        head("GOAL LADDER"),
+        ...ladder.map((st2, i) => vui.part.row({
+          style: { gap: "3px", alignItems: "center", margin: "0 0 3px" },
+          content: [
+            vui.part.text({ text: st2.completed ? "✅" : `${i + 1}.`, style: { fontSize: "0.72em", margin: "0", width: "18px" } }),
+            vui.part.textInput({ fieldKey: `gl_label_${st2.id}`, initialValue: st2.label, style: { ...inp, flex: "1" }, onChange: (v) => { ladder[i].label = v; } }),
+            vui.part.textInput({ fieldKey: `gl_target_${st2.id}`, initialValue: String(st2.targetCredits), style: { ...inp, width: "56px" }, onChange: (v) => { ladder[i].targetCredits = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } }),
+            vui.part.button({ text: TIP_EFFECT_LABEL[st2.outfitEffect || "none"], style: tiny, callback: async () => { ladder[i].outfitEffect = nextEffect(ladder[i].outfitEffect); if (handle) await handle.refresh(); } }),
+            vui.part.button({ text: "\u{1F5D1}", style: tiny, callback: async () => { ladder.splice(i, 1); if (handle) await handle.refresh(); } })
+          ]
+        })),
+        ...(ladder.length < LADDER_MAX ? [vui.part.button({
+          text: "+ Tier", style: { ...tiny, margin: "0 0 4px" },
+          callback: async () => {
+            const last = ladder.length ? ladder[ladder.length - 1].targetCredits : 0;
+            ladder.push({ id: `gl_${api.v1.uuid().slice(0, 8)}`, label: `Tier ${ladder.length + 1}: `, targetCredits: last + 300, completed: false });
+            if (handle) await handle.refresh();
+          }
+        })] : [])
+      ]),
+      vui.part.row({
+        style: { gap: "6px", justifyContent: "flex-end", margin: "6px 0 0" },
+        content: [
+          vui.part.button({
+            text: busy ? "⏳ Writing..." : "✨ Generate", disabled: busy, style: { height: "28px", margin: "0", fontSize: "0.76em" },
+            callback: async () => {
+              if (busy) return;
+              busy = true;
+              if (handle) await handle.refresh();
+              const x = await loadStreamrState();
+              const gen = x.activeStream ? await generateTipMenu(x.activeStream) : null;
+              busy = false;
+              if (gen) {
+                menu = gen.menu;
+                ladder = gen.ladder;
+                if (!gen.fromAi) api.v1.ui.toast("The AI gave no usable menu, so this is the basic menu.", { type: "info" });
+              }
+              if (handle) await handle.refresh();
+            }
+          }),
+          vui.part.button({
+            text: "Save", style: { height: "28px", margin: "0", fontSize: "0.76em", fontWeight: "bold", background: "#7c3aed", color: "#fff" },
+            callback: async () => {
+              if (blockedByActiveBeat()) return;
+              const x = await loadStreamrState();
+              const cur = x.activeStream;
+              if (!cur || cur.startedAt !== startedAt) return;
+              cur.tipMenu = normalizeTipMenu(menu);
+              const lad = normalizeGoalLadder(ladder);
+              const changedLadder = JSON.stringify(lad) !== JSON.stringify(cur.goalLadder || []);
+              cur.goalLadder = lad;
+              if (changedLadder) {
+                // A goal linked to a tier that is gone (or edited) follows the ladder again.
+                const linked = cur.goal?.ladderStepId ? lad.find((t) => t.id === cur.goal!.ladderStepId) : null;
+                if (linked && !linked.completed && cur.goal) {
+                  cur.goal.label = linked.label;
+                  cur.goal.targetCredits = linked.targetCredits;
+                  cur.goal.completedNotified = false;
+                } else if (lad.some((t) => !t.completed)) {
+                  linkGoalToLadder(cur);
+                } else if (cur.goal?.ladderStepId) {
+                  delete cur.goal.ladderStepId;
+                }
+                const reached = advanceGoalLadder(cur);
+                if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+              }
+              await saveStreamrState(x);
+              await pushStreamStateToHost(x);
+              api.v1.ui.toast("Tip menu saved.", { type: "info" });
+              if (handle) await handle.close();
+              await renderStreamr();
+            }
+          })
+        ]
+      })
+    ]
+  });
+}
+
+// ── Host dock: the requests that wait for the player ──
+function hostRewardBadges(s: ActiveStreamSession): ExtUiNode[] {
+  return (s.pendingRewards || []).map((r) => vui.part.row({
+    style: { gap: "4px", alignItems: "center", width: "100%", padding: "3px 5px", background: "rgba(245,158,11,0.14)", border: "1px solid rgba(245,158,11,0.45)", borderRadius: "6px" },
+    content: [
+      vui.part.text({
+        text: r.kind === "tier" ? `\u{1F389} Tier reward: ${r.label}` : `\u{1F4CB} ${r.by}: ${r.label} · ${r.cost.toLocaleString()} Cr`,
+        style: { flex: "1", fontSize: "0.7em", margin: "0", color: "#fde68a" }
+      }),
+      dockToolButton("✓ Done", async () => { await settleHostReward(r.id, true); }),
+      dockToolButton("✕", async () => { await settleHostReward(r.id, false); })
+    ]
+  }));
+}
+
+async function settleHostReward(id: string, done: boolean): Promise<void> {
+  if (blockedByActiveBeat()) return;
+  const st = await loadStreamrState();
+  const cur = st.activeStream;
+  if (!cur) return;
+  const r = (cur.pendingRewards || []).find((x) => x.id === id);
+  if (!r) return;
+  cur.pendingRewards = (cur.pendingRewards || []).filter((x) => x.id !== id);
+  hostSystemLine(cur, done
+    ? `✅ Done: "${r.label}"${r.kind === "menu" ? ` for ${r.by}` : ""}`
+    : `\u{1F645} Skipped: "${r.label}"${r.kind === "menu" ? ` for ${r.by}` : ""}`);
+  await saveStreamrState(st);
+  await renderStreamr();
+}
+
 // ── Stream mood (1.17.0) ──
 // 1.17.0: The streamer's arousal and composure carry from beat to beat, so the AI does not reset a flustered
 // streamer to calm. Arousal counts only on an adult stream (adult content on, spiciness MOOD_SPICE_MIN or more).
@@ -10759,6 +11375,18 @@ async function syncMoodToNeedr(cur: ActiveStreamSession, res: MoodBeatResult): P
     events.push(await sendNeedrEvent(cur.streamerId, withPartner ? "release" : "solo_release", { withPartner, why: "Livestream" }));
   }
   return events;
+}
+
+// 1.18.0: A fixed arousal change (a tip menu item). Only on an adult stream, and Needr hears it when Needr backs
+// the mood. Returns the Needr events for the rewind.
+async function applyArousalBump(cur: ActiveStreamSession, bump: number, why: string): Promise<StreamNeedrEvent[]> {
+  const m = cur.moodState;
+  if (!m || !m.adult || !bump) return [];
+  const a0 = m.arousal;
+  m.arousal = clampMood(a0 + bump, a0);
+  const delta = m.arousal - a0;
+  if (!delta || cur.isPlayerHost || !m.needrSynced) return [];
+  return [await sendNeedrEvent(cur.streamerId, "arousal_delta", { delta, why })];
 }
 
 // A rewind takes back the Needr events of the undone beat, newest first. Needr restores the exact values when it
@@ -12004,7 +12632,7 @@ async function rewindLastBeat(): Promise<void> {
     if (snap.creditsSpent && snap.creditsSpent > 0) {
       const refund = await adjustClickrCredits(snap.creditsSpent);
       if (refund.ok) {
-        api.v1.ui.toast(`Refunded ${snap.creditsSpent.toLocaleString()} Cr from the rewound Superchat.`, { type: "info" });
+        api.v1.ui.toast(`Refunded ${snap.creditsSpent.toLocaleString()} Cr from the rewound tip.`, { type: "info" });
       }
     }
     // 1.9.4: The rewound beat may be the sign-off beat, so the stream is live again.
@@ -12067,6 +12695,9 @@ async function rewindLastBeat(): Promise<void> {
     // 1.17.0: The mood as before the beat, and Needr takes back what the beat sent.
     cur.moodState = normalizeStreamMood(snap.moodState);
     await revertNeedrEvents(cur.streamerId, snap.needrEvents);
+    // 1.18.0: The ladder and the waiting rewards as before the beat (cur.goal came back above).
+    if (Array.isArray(snap.goalLadder)) cur.goalLadder = normalizeGoalLadder(snap.goalLadder);
+    if (Array.isArray(snap.pendingRewards)) cur.pendingRewards = normalizeRewardRequests(snap.pendingRewards);
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -13314,7 +13945,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             style: { justifyContent: "space-between", alignItems: "center" },
             content: [
               vui.part.text({
-                text: `${reached ? "🎉" : "🎯"} ${stream.goal.label}`,
+                text: `${reached ? "🎉" : "🎯"} ${goalDisplayLabel(stream)}`,
                 style: { fontSize: "0.7em", fontWeight: "bold", color: reached ? "#6ee7b7" : "#e9d5ff", margin: "0" }
               }),
               vui.part.text({
@@ -13598,6 +14229,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           ...(!isOneOnOneCategory(stream.category) && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [
             dockToolButton(stream.poll && stream.poll.isOpen ? "📊 Poll ●" : "📊 Poll", async () => { await openLivePollModal(); })
           ] : []),
+          // 1.18.0: The tip menu (a stream with no menu offers to make one).
+          dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuDrawer(); },
+            { background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.55)" }),
           // 1.15.0: Save this moment as a running gag of the channel.
           ...(stream.beatCount > 0 && !isOneOnOneCategory(stream.category) ? [
             dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })
@@ -15280,7 +15914,7 @@ async function startPlayerHostedStream(): Promise<void> {
   } finally {
     _streamrBusy = false;
   }
-  if (ready) await executePlayerHostBeat({ mode: "start", forceNewImage: true });
+  if (ready && (await executePlayerHostBeat({ mode: "start", forceNewImage: true }))) await autoTipMenuAtStart();
   else await renderStreamr();
 }
 
@@ -15297,11 +15931,13 @@ function parseHostBeatExtras(raw: string): HostBeatExtras {
   const out: HostBeatExtras = { guestLines: [], superchat: null, contactLines: [], rest: "" };
   const keep: string[] = [];
   for (const line of stripReasoningBlocks(raw).split(/\r?\n/)) {
-    const m = line.match(/^[ \t]*\**(GUEST_ACTION|GUEST_SPEECH|SUPERCHAT|CONTACT_CHAT)\**[ \t]*[:：]\**[ \t]*(.*)$/i);
+    const m = line.match(/^[ \t]*\**(GUEST_ACTION|GUEST_SPEECH|SUPERCHAT|CONTACT_CHAT|MENU_TIP)\**[ \t]*[:：]\**[ \t]*(.*)$/i);
     if (!m) {
       keep.push(line);
       continue;
     }
+    // 1.18.0: MENU_TIP is read by parseHostMenuTip. It only leaves the chat text here.
+    if (/^MENU_TIP$/i.test(m[1])) continue;
     const label = m[1].toUpperCase();
     const parts = m[2].split("|").map((x) => stripMdDecor(x).replace(/^["'\[]|["'\]]$/g, "").trim());
     if (/^(NONE|N\/A|NO)$/i.test(parts[0] || "")) continue;
@@ -15562,12 +16198,15 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     // 1.17.0: The host's mood, set by the player. The AI only adds or clears body props.
     const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
     const moodBlock = buildMoodBlock(moodPrep, P, true);
+    // 1.18.0: The tip menu and the requests that wait for the player.
+    const menuInfo = opts.mode === "reframe" ? { block: "", rule: "", format: "" } : hostTipMenuBlock(stream, P, tipMenuSpice(stream, rosterInfo.adultContentEnabled));
     const user = [
       `[ STREAM ]\n${lines.join("\n")}`,
       recent.length ? `[ LIVESTREAM SO FAR ]\n${recent.join("\n")}` : "",
       fresh.length ? `[ IN THE ROOM SINCE THE LAST BEAT ] (already happened in person; react to it, do not repeat it)\n${fresh.map((e) => (e.kind === "blurb" ? `- *${e.text}*` : `- ${e.senderName}: "${e.text}"`)).join("\n")}` : "",
       lore.block,
       moodBlock,
+      menuInfo.block,
       `[ HOST INPUT ]\n${hostInput}`,
       encPrep.directive ? `[ IRL ENCOUNTER ]\n${encPrep.directive}` : "",
       [
@@ -15577,6 +16216,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         `- ${watcherRule}`,
         // 1.17.0: without this line, chat called a flustered host "calm" (the HARD RULE kept the AI away from it).
         ...(moodBlock && !paused && !fullVt ? [`- Chat and the people in the room notice how ${P} looks in [ CONTINUITY STATE ] and react to it (teasing, worry, hype). They guess from what they see. They never state ${P}'s feelings as fact.`] : []),
+        ...(menuInfo.rule ? [menuInfo.rule] : []),
         "- SUPERCHAT: at most one paid message from a viewer handle when the moment earns it, else NONE.",
         `- ${chatCount}`
       ].join("\n"),
@@ -15590,6 +16230,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         ...encPrep.formatLines,
         ...(opts.mode !== "reframe" ? moodFormatLines(moodPrep, P, true, stream.spiciness) : []),
         "SUPERCHAT: <@handle> | <amount 20 to 500> | <message>",
+        ...(menuInfo.format ? [menuInfo.format] : []),
         "CONTACT_CHAT: <contact name> | <their comment>",
         "CHAT:",
         "<@handle | badge | comment, one per line>",
@@ -15693,7 +16334,25 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       if (cur.goal) cur.goal.currentCredits += sc.amount;
       cur.chatLog.push({ id: `sc_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: rv ? rv.handle : (sc.handle.startsWith("@") ? sc.handle : `@${sc.handle}`), amount: sc.amount, text: sc.text });
     }
-    if (cur.goal && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
+    // 1.18.0: A viewer bought from the tip menu. The request waits in the dock until the player does or skips it.
+    const menuTip = !oneOnOne && opts.mode !== "reframe" ? parseHostMenuTip(raw, stream, tipMenuSpice(stream, rosterInfo.adultContentEnabled)) : null;
+    if (menuTip) {
+      const rv = channelProfile?.viewers.find((v) => v.handle.toLowerCase().replace(/^@/, "") === menuTip.handle.toLowerCase().replace(/^@/, ""));
+      const by = rv ? rv.handle : menuTip.handle;
+      cur.totalTips += menuTip.item.cost;
+      cur.sessionTipsEarned = (cur.sessionTipsEarned || 0) + menuTip.item.cost;
+      if (cur.goal) cur.goal.currentCredits += menuTip.item.cost;
+      cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: by, amount: menuTip.item.cost, text: `\u{1F4CB} Tip menu: ${menuTip.item.label}` });
+      cur.pendingRewards = [...(cur.pendingRewards || []), {
+        id: `rw_${api.v1.uuid().slice(0, 8)}`, kind: "menu" as const, label: menuTip.item.label, by, cost: menuTip.item.cost,
+        ...(menuTip.item.outfitEffect ? { outfitEffect: menuTip.item.outfitEffect } : {}), atBeat: cur.beatCount + 1
+      }].slice(-4);
+    }
+    // 1.18.0: A request left alone for HOST_REWARD_KEEP_BEATS beats leaves the dock.
+    if (opts.mode !== "reframe") cur.pendingRewards = (cur.pendingRewards || []).filter((r) => cur.beatCount + 1 - r.atBeat < HOST_REWARD_KEEP_BEATS);
+    // 1.18.0: A ladder tier. Its reward waits in the dock for the player.
+    noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
+    if (cur.goal && !cur.goal.ladderStepId && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
       cur.goal.completedNotified = true;
       hostSystemLine(cur, `\u{1F389} TIP GOAL REACHED (${cur.goal.targetCredits.toLocaleString()} Cr): ${cur.goal.label}!`);
     }
@@ -16069,6 +16728,8 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
     style: { width: "100%", padding: "5px 7px 6px", background: "#1a0f17", borderTop: "1px solid rgba(244,63,94,0.35)", gap: "5px", flexShrink: "0" },
     content: [
       ...awayBanner,
+      // 1.18.0: Tip menu requests and tier rewards that wait for the player.
+      ...hostRewardBadges(stream),
       vui.part.text({ text: telemetry, style: { fontSize: "0.68em", color: "#fda4af", margin: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }),
       vui.part.row({
         style: { gap: "4px", alignItems: "center", width: "100%" },
@@ -16079,6 +16740,8 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
             paused ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }),
           dockToolButton(`\u{1F465} Room (${(stream.roomMembers || []).length + (stream.remoteGuestIds || []).length})`, async () => { await openHostRoomDrawer(); }),
           ...(!oneOnOne ? [dockToolButton("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : []),
+          // 1.18.0: The tip menu and the goal ladder.
+          dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuEditor(); }),
           ...(!oneOnOne && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [dockToolButton(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
           ...(stream.beatCount > 0 && !oneOnOne ? [dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
           // 1.16.0: The stranger in or out of the camera's view.
@@ -16419,7 +17082,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.17.0 (stream mood) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.18.0 (tip menu) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
