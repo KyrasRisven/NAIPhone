@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.19.0
+version: 1.20.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2403,6 +2403,10 @@ type BeatUndoSnapshot = {
   pendingRewards?: StreamRewardRequest[];
   // 1.19.0: The camera angle before the beat, so a rewind brings back a used "Next beat" angle.
   cameraAngleOverride?: string | null;
+  // 1.20.0: The stealth meter before the beat.
+  stealthSuspicion?: number;
+  stealthLocationId?: string;
+  stealthActive?: boolean;
 };
 
 
@@ -2587,6 +2591,12 @@ type ActiveStreamSession = {
   // 1.19.0: The camera angle preset for the next image (see "Camera angles"), and whether it stays.
   cameraAngleOverride?: string | null;
   cameraAngleLock?: boolean;
+  // 1.20.0: The 🔥 Tease switch, and the stealth meter (see "Off-camera tease & stealth risk"). stealthActive is
+  // true while the last beat met the meter's rules and someone nearby could notice.
+  offCamTease?: boolean;
+  stealthSuspicion?: number;
+  stealthLocationId?: string;
+  stealthActive?: boolean;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3483,6 +3493,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       moodState: normalizeStreamMood(s.moodState),
       ...normalizeTipMenuFields(s),
       ...normalizeCameraAngleFields(s),
+      ...normalizeStealthFields(s),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -4619,18 +4630,23 @@ async function runRoomReaction(): Promise<void> {
     let delta = 0;
     let tip = 0;
     if (profile && roster.length) {
-      const roomName = (await fetchHostRoster()).currentPersonaName || "The player";
+      const rosterNow = await fetchHostRoster();
+      const roomName = rosterNow.currentPersonaName || "The player";
       const shown = s0.vtuberName || s0.streamerName;
+      // 1.20.0: An off-camera tease stays hidden from chat.
+      const teaseLine = offCamTeaseNow(s0, moodAdultAllowed(s0, rosterNow.adultContentEnabled))
+        ? `${roomName} is teasing ${s0.streamerName} off camera. Chat cannot see it and notices only the tells, such as a blush or a stammer.` : "";
       const sys = [
         `You write the live chat of ${shown}'s livestream "${s0.title}" (${getStreamCategoryDef(s0).fullLabel}, ${s0.viewers.toLocaleString()} viewers).`,
         `${roomName} is in the same room as ${s0.streamerName}, ${s0.playerInFrame === "on_camera" ? "in view of the camera" : "off camera"}.`,
+        teaseLine,
         vtMode === "full"
           ? `The stream shows only the avatar ${shown}. Chat hears the mic but never sees the room or ${roomName}.`
           : "Chat hears the mic and sees what the camera shows.",
         "Chat reacts in a few short comments to what it could hear or see of the room moment below. Chat never knows what it could not hear or see.",
         `Use only these viewer handles:\n${roster.map((rv) => `- ${rv.handle} [${rv.badge}] ${rv.personaDescription} | Typing style: ${rv.typingStyle}`).join("\n")}`,
         "Write exactly this and nothing else:\nVIEWERS_DELTA: <whole number from -20 to 60>\nCOMMUNITY_TIP: <0 to 40, usually 0>\nCHAT:\n<2 to 4 lines, each: @handle | badge | comment>"
-      ].join("\n\n");
+      ].filter(Boolean).join("\n\n");
       const recent = s0.chatLog.filter((c) => c.kind === "viewer" || c.kind === "contact" || c.kind === "superchat").slice(-5)
         .map((c) => `${c.authorName}: ${c.text}`);
       const user = [
@@ -4666,6 +4682,8 @@ async function runRoomReaction(): Promise<void> {
         cur.chatLog.push({ id: `tip_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F48E} Chat viewers chipped in +${tip} Cr toward "${cur.goal.label}"!` });
         // 1.18.0: The tip can fill a ladder tier. Its reward comes on the next beat.
         noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
+        // 1.20.0: The tip can raise the stealth meter.
+        bumpStealth(cur, [tip], "tips");
       }
       cur.chatLog = cur.chatLog.slice(-36);
     }
@@ -5651,7 +5669,10 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     moodState: s.moodState ? normalizeStreamMood(s.moodState) : null,
     goalLadder: (s.goalLadder || []).map((x) => ({ ...x })),
     pendingRewards: (s.pendingRewards || []).map((x) => ({ ...x })),
-    cameraAngleOverride: s.cameraAngleOverride || null
+    cameraAngleOverride: s.cameraAngleOverride || null,
+    stealthSuspicion: s.stealthSuspicion || 0,
+    stealthLocationId: s.stealthLocationId || "",
+    stealthActive: s.stealthActive === true
   };
 }
 
@@ -6143,6 +6164,13 @@ async function executeStreamBeat(opts: {
     if (encPrep.directive) {
       eventParts.push(`${encPrep.directive}\nDirectly below the COMMUNITY_TIP line, add these lines:\n${encPrep.formatLines.join("\n")}`);
     }
+    // 1.20.0: The off-camera tease and the stealth meter (see "Off-camera tease & stealth risk").
+    const teaseAdult = moodAdultAllowed(stream, rosterInfo.adultContentEnabled);
+    const teaseRun = opts.mode !== "reframe" && offCamTeaseNow(stream, teaseAdult);
+    if (teaseRun) eventParts.push(buildOffCamTeaseBlock(stream, roomName, stream.streamerName, teaseAdult, roomVtMode === "full"));
+    const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
+      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: stream.streamerName, hosted: false, newStranger: !!encPrep.start });
+    if (stealthPrep.directive) eventParts.push(stealthPrep.directive);
     // 1.12.5: With "Keep Kayfabe", the beat instruction names the avatar, not the human, and a reminder goes last.
     const kayfabeName = _beatKayfabe.has(stream.streamerId) && tagEnum(sTags, "vtuber")
       ? (stream.vtuberName || tagText(sTags, "vtuber_name") || "") : "";
@@ -6471,6 +6499,12 @@ async function executeStreamBeat(opts: {
         text: `💎 Chat viewers chipped in +${parsed.communityTip} Cr toward "${cur.goal.label}"!`
       });
     }
+    // 1.20.0: The tips of this beat raise the stealth meter while someone nearby can notice.
+    if (opts.mode !== "reframe") applyStealthAfterBeat(cur, stream, stealthPrep, [
+      opts.mode === "superchat" && opts.playerComment && opts.superchatTier ? Math.max(10, Math.trunc(opts.superchatAmount || 50)) : 0,
+      opts.mode === "menu" && opts.menuItem ? opts.menuItem.cost : 0,
+      !curOneOnOne && cur.goal && parsed.communityTip > 0 ? parsed.communityTip : 0
+    ]);
     // 1.18.0: A ladder tier that filled passes its extra credits to the next tier. Its reward comes on the next beat.
     const tiersNow = noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
     if (cur.goal && !cur.goal.ladderStepId && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
@@ -6597,6 +6631,8 @@ async function executeStreamBeat(opts: {
       const needrEvents = await syncMoodToNeedr(cur, moodRes);
       // 1.18.0: A menu item's arousal bump, after the AI's own change.
       if (opts.mode === "menu" && opts.menuItem?.arousalBump) needrEvents.push(...(await applyArousalBump(cur, opts.menuItem.arousalBump, `Tip menu: ${opts.menuItem.label}`)));
+      // 1.20.0: An off-camera tease costs composure and adds arousal.
+      if (teaseRun) needrEvents.push(...(await applyOffCamTeaseAfterBeat(cur)));
       if (cur.lastUndo && needrEvents.length) cur.lastUndo.needrEvents = needrEvents;
     } else {
       cur.moodState = moodPrep;
@@ -10579,6 +10615,179 @@ async function toggleEncounterCamera(): Promise<void> {
   await renderStreamr();
 }
 
+// ── Off-camera tease & stealth risk (1.20.0) ──
+// 1.20.0: Two games of composure, with no extra AI call.
+// Off-camera tease: the player is in the streamer's room, off camera, and teases the streamer (the 🔥 Tease switch
+// on the In Room pill, or a teasing Do line in the Location Chat). The beat prompt gets [ OFF-CAMERA DISTRACTION ]:
+// the streamer acts normal, and chat sees only the tells. Each tease beat costs composure and, on an adult stream,
+// adds arousal, which reaches Needr through applyArousalBump.
+// Stealth risk: an adult phone stream at a public place (isPublic from the location app) has a suspicion meter
+// (0 to 100). Tips raise it while someone nearby can notice: the stranger of the stream (a character's stream
+// knows no other people nearby), or the people in the room of the player's own stream. A beat with no tip lowers it
+// by STEALTH_DECAY. A move to another place sets it to 0. The three tiers change what the people nearby do.
+
+const STEALTH_SPICE_MIN = 3;
+const STEALTH_DECAY = 5;
+const STEALTH_TIP_MAX = 20;
+const TEASE_COMPOSURE_COST = 6;
+const TEASE_AROUSAL_GAIN = 6;
+// Teasing Do lines. The intimate words count only on an adult stream.
+const TEASE_PLAY_RE = /\b(?:tickl\w*|pokes?|poking|prod\w*|teas\w*|distract\w*|(?:pulls?|makes?|pulling|making) (?:a )?(?:funny |silly )?faces?|blows? (?:in|on|into) (?:her|his|their) ear)\b/i;
+const TEASE_ADULT_RE = /\b(?:kiss\w*|lick\w*|nibbl\w*|caress\w*|strok\w*|rubs?|rubbing|grop\w*|fondl\w*|touch\w*|squeez\w*|under the desk|between (?:her|his|their) (?:legs|thighs)|(?:her|his|their) thighs?|inner thighs?)\b/i;
+
+type StealthPrep = { active: boolean; witnessed: boolean; witness: string; directive: string };
+const STEALTH_NONE: StealthPrep = { active: false, witnessed: false, witness: "", directive: "" };
+
+function normalizeStealthFields(s: any): Partial<ActiveStreamSession> {
+  return {
+    offCamTease: s?.offCamTease === true,
+    stealthSuspicion: clampMood(s?.stealthSuspicion, 0),
+    stealthLocationId: String(s?.stealthLocationId || "").slice(0, 160),
+    stealthActive: s?.stealthActive === true
+  };
+}
+
+function stealthTier(n: number): 0 | 1 | 2 {
+  return n >= 75 ? 2 : n >= 40 ? 1 : 0;
+}
+
+// The player teases the streamer this beat: off camera in the room of a character's stream with an audience.
+function offCamTeaseNow(s: ActiveStreamSession, adult: boolean): boolean {
+  if (!s.playerInRoom || s.playerInFrame === "on_camera" || s.isPlayerHost || isOneOnOneCategory(s.category)) return false;
+  if (s.offCamTease === true) return true;
+  return (s.inRoomFeed || []).some((e) => e.consumedAtBeat === null && e.isPlayer && e.kind === "blurb" &&
+    (TEASE_PLAY_RE.test(e.text) || (adult && TEASE_ADULT_RE.test(e.text))));
+}
+
+function buildOffCamTeaseBlock(s: ActiveStreamSession, roomName: string, who: string, adult: boolean, avatarOnly: boolean): string {
+  const how = adult ? "teasing" : "playfully distracting";
+  const where = adult ? " (below the desk, out of frame)" : "";
+  const tells = adult ? "stuttering, blushing, a shaky breath, sudden pauses" : "giggles, stammering, sudden pauses, a look away from the camera";
+  return [
+    `[ OFF-CAMERA DISTRACTION ]: ${roomName} is ${how} ${who} out of camera view${where}.`,
+    `${who} must try to act normal for viewers while reacting physically (flustered, holding back).`,
+    `CHAT reacts only to the ${avatarOnly ? "audible" : "visible or audible"} tells (${tells}) and never learns what ${roomName} does off camera.`,
+    "The room lines above happened off camera: chat did not see them. COMPOSURE_DELTA is minus this beat."
+  ].join(" ");
+}
+
+// After a tease beat: the fixed cost on top of the AI's own mood lines. Returns the Needr events for the rewind.
+async function applyOffCamTeaseAfterBeat(cur: ActiveStreamSession): Promise<StreamNeedrEvent[]> {
+  const m = cur.moodState;
+  if (!m) return [];
+  m.composure = clampMood(m.composure - TEASE_COMPOSURE_COST, m.composure);
+  if (!m.flags.includes("flustered")) m.flags = [...m.flags, "flustered"];
+  return applyArousalBump(cur, TEASE_AROUSAL_GAIN, "Off-camera tease");
+}
+
+// Runs at the start of a beat, after the encounter step. Changes the prompt-time stream (the place and a reset).
+async function prepareStealthForBeat(
+  s: ActiveStreamSession,
+  adultEnabled: boolean,
+  o: { hostName: string; hosted: boolean; newStranger: boolean }
+): Promise<StealthPrep> {
+  if (!adultEnabled || s.spiciness < STEALTH_SPICE_MIN || s.cameraRig !== "phone") {
+    s.stealthActive = false;
+    return STEALTH_NONE;
+  }
+  const place = await resolveStreamPlace(s);
+  if (!place.known) {
+    s.stealthActive = false;
+    return STEALTH_NONE;
+  }
+  if (place.locationId !== (s.stealthLocationId || "")) {
+    if (s.stealthLocationId && (s.stealthSuspicion || 0) > 0) {
+      s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: "\u{1F575}\u{FE0F} New place: nobody here noticed anything." });
+    }
+    s.stealthSuspicion = 0;
+    s.stealthLocationId = place.locationId;
+  }
+  if (!place.isPublic) {
+    s.stealthActive = false;
+    return STEALTH_NONE;
+  }
+  const enc = s.activeEncounter;
+  const room = o.hosted ? (s.roomMembers || []).map((m) => m.name) : [];
+  const witness = enc ? enc.name : room.length ? room.slice(0, 2).join(" and ") : o.newStranger ? "the stranger" : "";
+  const witnessed = !!witness;
+  s.stealthActive = witnessed;
+  if (!witnessed) return { active: true, witnessed: false, witness: "", directive: "" };
+  const n = s.stealthSuspicion || 0;
+  const host = o.hostName;
+  const tier = stealthTier(n);
+  // The witness can start a sentence ("The stranger ...").
+  const Who = witness.charAt(0).toUpperCase() + witness.slice(1);
+  const head = `STEALTH RISK (${n}/100): ${host} is being lewd in secret at a public place, and ${witness} is close by.`;
+  const body = tier === 0
+    ? `${Who} does not notice anything yet.${o.hosted ? "" : ` ${host} hides every reaction from them.`}`
+    : tier === 1
+      ? `CURIOUS GLANCES: ${Who} notices that ${host} looks off, glances over, or asks a light question such as "Are you okay? You look really flushed." ${Who} does not know why.`
+      : o.hosted
+        ? `CLOSE CALL: ${Who} questions ${host} directly about what is going on. ${host}'s answer comes only from HOST INPUT. Chat goes wild about the close call.`
+        : `CLOSE CALL: ${Who} questions ${host} directly about what is going on. ${host} must cover: make an excuse, calm down, or leave for another place. Chat goes wild about the close call.`;
+  return { active: true, witnessed: true, witness, directive: `${head} ${body}` };
+}
+
+// Raises the meter for tips (and later for a toy). Counts only while someone nearby can notice.
+function bumpStealth(cur: ActiveStreamSession, amounts: number[], why: string): number {
+  if (!cur.stealthActive) return 0;
+  let add = 0;
+  for (const a of amounts) {
+    if (a > 0) add += Math.min(STEALTH_TIP_MAX, 6 + Math.round(a / 25));
+  }
+  if (!add) return 0;
+  const before = cur.stealthSuspicion || 0;
+  cur.stealthSuspicion = Math.min(100, before + add);
+  noteStealthTier(cur, before, why);
+  return add;
+}
+
+function noteStealthTier(cur: ActiveStreamSession, before: number, why: string): void {
+  const t0 = stealthTier(before);
+  const t1 = stealthTier(cur.stealthSuspicion || 0);
+  if (t1 <= t0) return;
+  const text = t1 === 2
+    ? `⚠\u{FE0F} Close call! Someone nearby is about to catch on (${why}).`
+    : `\u{1F440} Someone nearby glances over (${why}).`;
+  cur.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text });
+}
+
+// After a beat: copies the prompt-time fields, then the tips of the beat raise the meter, or a quiet beat lowers it.
+function applyStealthAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSession, prep: StealthPrep, tips: number[]): void {
+  // The "New place" notice from the beat start is in s.chatLog only.
+  const curIds = new Set(cur.chatLog.map((c) => c.id));
+  for (const c of s.chatLog) {
+    if (c.kind === "system" && !curIds.has(c.id) && c.text.startsWith("\u{1F575}")) cur.chatLog.push(c);
+  }
+  cur.stealthLocationId = s.stealthLocationId || "";
+  cur.stealthSuspicion = s.stealthSuspicion || 0;
+  cur.stealthActive = prep.witnessed;
+  if (!prep.witnessed) return;
+  if (!bumpStealth(cur, tips, "tips")) cur.stealthSuspicion = Math.max(0, (cur.stealthSuspicion || 0) - STEALTH_DECAY);
+}
+
+async function toggleOffCamTease(): Promise<void> {
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || !s.playerInRoom) return;
+  s.offCamTease = !s.offCamTease;
+  await saveStreamrState(st);
+  api.v1.ui.toast(s.offCamTease ? "Tease on: each beat, you distract the streamer off camera." : "Tease off.", { type: "info" });
+  await renderStreamr();
+}
+
+// The meter in the stream header, while it counts or still shows a value.
+function stealthBadge(s: ActiveStreamSession): ExtUiNode[] {
+  const n = s.stealthSuspicion || 0;
+  if (!s.stealthActive && !n) return [];
+  const t = stealthTier(n);
+  return [vui.part.text({
+    text: `\u{1F575}\u{FE0F} ${n}`,
+    style: { fontSize: "0.66em", margin: "0", flexShrink: "0", fontWeight: "bold", color: t === 2 ? "#f87171" : t === 1 ? "#fbbf24" : "#a3e635" }
+  })];
+}
+
 // ── Camera angles (1.19.0) ──
 // 1.19.0: One tap sets the camera angle of the next stream image. The preset only adds image tags after the AI
 // writes the IMAGE line, so it costs no text tokens. "Next beat" clears the angle after one image, and "Lock" keeps
@@ -12827,6 +13036,8 @@ async function rewindLastBeat(): Promise<void> {
     if (Array.isArray(snap.pendingRewards)) cur.pendingRewards = normalizeRewardRequests(snap.pendingRewards);
     // 1.19.0: A "Next beat" angle that the undone beat used waits again.
     if (snap.cameraAngleOverride !== undefined) cur.cameraAngleOverride = cameraAnglePreset(snap.cameraAngleOverride) ? snap.cameraAngleOverride : null;
+    // 1.20.0: The stealth meter goes back too.
+    if (typeof snap.stealthSuspicion === "number") Object.assign(cur, normalizeStealthFields({ ...snap, offCamTease: cur.offCamTease }));
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -13987,7 +14198,21 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
                     },
                     callback: async () => { await toggleStreamPlayerFrame(); }
                   })]
-                : [])
+                : []),
+              // 1.20.0: Off camera, the player can tease the streamer (see "Off-camera tease & stealth risk").
+              ...(stream.playerInRoom && !stream.isPlayerHost && stream.playerInFrame !== "on_camera" && !isOneOnOneCategory(stream.category)
+                ? [vui.part.button({
+                    text: stream.offCamTease ? "\u{1F525} Tease on" : "\u{1F525} Tease",
+                    disabled: _streamrBusy,
+                    style: {
+                      height: "18px", padding: "0 5px", margin: "0", fontSize: "0.6em", flexShrink: "0", color: "#ffe4e6", borderRadius: "9px",
+                      background: stream.offCamTease ? "rgba(225,29,72,0.45)" : "rgba(225,29,72,0.14)",
+                      border: "1px solid rgba(251,113,133,0.6)"
+                    },
+                    callback: async () => { await toggleOffCamTease(); }
+                  })]
+                : []),
+              ...stealthBadge(stream)
             ]
           })
         ]
@@ -16327,6 +16552,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const encPrep: EncounterPrep = opts.mode === "reframe"
       ? { directive: "", formatLines: [], start: null }
       : await prepareEncounterForBeat(state, stream, { mode, background: false, hostName: P, hosted: true, viewerName: "" });
+    // 1.20.0: The stealth meter (see "Off-camera tease & stealth risk").
+    const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
+      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: P, hosted: true, newStranger: !!encPrep.start });
     // 1.17.0: The host's mood, set by the player. The AI only adds or clears body props.
     const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
     const moodBlock = buildMoodBlock(moodPrep, P, true);
@@ -16341,6 +16569,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       menuInfo.block,
       `[ HOST INPUT ]\n${hostInput}`,
       encPrep.directive ? `[ IRL ENCOUNTER ]\n${encPrep.directive}` : "",
+      stealthPrep.directive ? `[ STEALTH RISK ]\n${stealthPrep.directive}` : "",
       [
         "[ RULES ]",
         `- Chat reacts only to what the stream can hear and see.${muted ? " The mic is muted: chat cannot hear any words, so it asks why the sound is gone or reacts only to what it sees." : ""}${paused ? " The camera is paused: chat sees only the BRB screen." : ""}`,
@@ -16480,6 +16709,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         ...(menuTip.item.outfitEffect ? { outfitEffect: menuTip.item.outfitEffect } : {}), atBeat: cur.beatCount + 1
       }].slice(-4);
     }
+    // 1.20.0: The tips of this beat raise the stealth meter while someone nearby can notice.
+    if (opts.mode !== "reframe") applyStealthAfterBeat(cur, stream, stealthPrep, [crowdTip, extras.superchat && !oneOnOne ? extras.superchat.amount : 0, menuTip ? menuTip.item.cost : 0]);
     // 1.18.0: A request left alone for HOST_REWARD_KEEP_BEATS beats leaves the dock.
     if (opts.mode !== "reframe") cur.pendingRewards = (cur.pendingRewards || []).filter((r) => cur.beatCount + 1 - r.atBeat < HOST_REWARD_KEEP_BEATS);
     // 1.18.0: A ladder tier. Its reward waits in the dock for the player.
@@ -17221,7 +17452,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.19.0 (camera angles) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.20.0 (off-camera tease) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
