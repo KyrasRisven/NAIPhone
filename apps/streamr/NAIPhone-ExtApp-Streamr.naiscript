@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.21.0
+version: 1.22.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -547,6 +547,9 @@ let _streamrOpenCount = 0;
 // 1.14.0: "golive" = the setup screen of the player's own stream.
 let _streamrViewMode: "lobby" | "watch" | "edit" | "golive" = "lobby";
 let _streamrBusy = false;
+// 1.22.0: What the busy work is, so the wait text fits it: a beat, a new camera frame only, or a setup step
+// (a plan, a roster, a title). Every place that sets _streamrBusy to true sets this too.
+let _streamrBusyKind: "beat" | "image" | "plan" | "" = "";
 // 1.9.1: A hexHitNow command that arrives while the app is busy waits here. It runs when the busy work ends.
 // Before 1.9.1, the app dropped such a hit with only a "wait" message.
 let _pendingHexHit: any = null;
@@ -724,6 +727,9 @@ async function extNavModalOpen(opts: {
   size?: "small" | "medium" | "large";
   build: () => ExtUiNode[];
   modalId?: string;
+  // 1.22.0: How to build this modal again. The host's "‹ <title>" back button on a modal opened from this one
+  // calls it, so the rebuilt modal has fresh contents (for the Director: its unsaved edits).
+  reopen?: () => Promise<void>;
 }): Promise<{
   refresh: (newTitle?: string) => Promise<void>;
   close: () => Promise<void>;
@@ -760,7 +766,8 @@ async function extNavModalOpen(opts: {
     size: opts.size || "small",
     content: first.nodes,
     initialDrafts: first.initialDrafts,
-    replaceExisting: true
+    replaceExisting: true,
+    ...(opts.reopen ? { reopenActionId: registerVuiCallback(opts.reopen) } : {})
   });
 
   return {
@@ -2657,6 +2664,9 @@ type StreamrSettings = {
   // 1.16.0: How often a stranger walks up to a phone stream at a public place. "normal" by default.
   irlEncounterRate: IrlEncounterRate;
   chatBoxHeight: StreamChatBoxHeight;
+  // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
+  chatOverlayMode: ChatOverlayMode;
+  chatOverlayCorner: ChatOverlayCorner;
   defaultAspect: StreamAspect;
   defaultSpiciness: number;
   // 1.9.0: When true, the option that the player votes for always gets the most votes.
@@ -3356,6 +3366,8 @@ let _chatInputDraft = "";
 let _lobbySearchDraft = "";
 let _lobbyTitleDraft = "";
 let _lobbyCategory: StreamCategoryKey = "chatting";
+// 1.22.0: The Lobby's STREAM SETUP box starts folded to one summary bar.
+let _lobbySetupOpen = false;
 let _lobbyAspect: StreamAspect = "H";
 // 1.11.3: True after the player taps an image shape in the Lobby. Until then, an "aspect" tag picks the shape.
 let _lobbyAspectPicked = false;
@@ -3415,6 +3427,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     channelLore: rawSettings.channelLore !== false,
     irlEncounterRate: (["off", "low", "normal", "high"] as string[]).includes(rawSettings.irlEncounterRate) ? rawSettings.irlEncounterRate : "normal",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
+    chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
+    chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
     rigPlayerPollVote: rawSettings.rigPlayerPollVote === true,
@@ -4646,6 +4660,7 @@ async function runRoomReaction(): Promise<void> {
   const fresh = (s0.inRoomFeed || []).filter((e) => e.consumedAtBeat === null && !e.reacted);
   if (!fresh.length) return;
   _streamrBusy = true;
+  _streamrBusyKind = "beat";
   try {
     const vtMode = await streamVtuberMode(s0.streamerId);
     // An avatar-only stream: chat hears the mic, so it reacts only to spoken lines.
@@ -5768,6 +5783,8 @@ async function executeStreamBeat(opts: {
   }
 
   _streamrBusy = true;
+  // 1.22.0: A reframe writes a short moment and chat lines too, so it counts as a beat (not "image").
+  _streamrBusyKind = "beat";
   if (_isStreamrOpen && !opts.silentBackground) {
     await renderStreamr();
   }
@@ -7040,9 +7057,17 @@ async function openSuperchatModal(): Promise<void> {
               callback: async () => {
                 if (blockedByActiveBeat()) return;
                 // 1.8.7: Never charge an amount that the button does not show.
+                // 1.22.0: A typed amount that the player did not apply counts now, if it is valid (10 Cr or more),
+                // because the player typed it. The Superchat line in chat shows the amount. An empty field goes
+                // back to the picked tier. A typed amount under 10 Cr still stops the send.
                 if (customDraftStr.trim() !== customAmountStr.trim()) {
-                  api.v1.ui.toast("The custom amount changed. Press Apply first.", { type: "warning" });
-                  return;
+                  const typed = customDraftStr.trim();
+                  const num = parseCustomAmount(typed);
+                  if (typed && (!Number.isFinite(num) || num < 10)) {
+                    api.v1.ui.toast("A custom Superchat needs at least 10 Cr.", { type: "warning" });
+                    return;
+                  }
+                  customAmountStr = typed;
                 }
                 const finalAmount = resolveAmount();
                 const tier = getSuperchatTierForAmount(finalAmount);
@@ -8004,6 +8029,7 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
   if (blockedByActiveBeat()) return;
   let profile: StreamerChannelProfile;
   _streamrBusy = true;
+  _streamrBusyKind = "plan";
   try {
     profile = await ensureStreamerChannelProfile(streamerId, streamerName, false, forceRegenerate);
   } finally {
@@ -8120,24 +8146,32 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
   });
 }
 
-async function openStreamDirectorModal(): Promise<void> {
+// 1.22.0: The Director's unsaved edits. A Director tool (Poll, Roster, Lore, Menu, Mood, Room) carries them, and its
+// "‹ Stream Director" back button (the host draws it) gives them back, so a visit to a tool no longer loses the edits.
+type StreamDirectorDrafts = {
+  title: string; rig: StreamCameraRig; carry: StreamPhoneCarryMode; camTags: string; bgTags: string; outfit: string;
+  note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
+  goalLabel: string; goalTarget: string; pinnedIds: string[];
+};
+
+async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
   const state = await loadStreamrState();
   const stream = state.activeStream;
   if (!stream) return;
 
   const rosterInfo = await fetchHostRoster();
-  let titleDraft = stream.title;
-  let rigDraft: StreamCameraRig = stream.cameraRig || "webcam";
-  let carryDraft: StreamPhoneCarryMode = stream.phoneCarryMode || "carrying";
-  let camTagsDraft = stream.cameraViewTags || buildCameraViewTags(stream.category, rigDraft, carryDraft);
-  let bgTagsDraft = stream.backgroundTags || generateInitialBackgroundTags(stream.category, "");
-  let outfitDraft = stream.currentOutfit;
-  let noteDraft = stream.directorNote;
-  let categoryDraft: StreamCategoryKey = stream.category;
-  let aspectDraft: StreamAspect = stream.aspect;
-  let spiceDraft = stream.spiciness;
+  let titleDraft = drafts ? drafts.title : stream.title;
+  let rigDraft: StreamCameraRig = drafts ? drafts.rig : (stream.cameraRig || "webcam");
+  let carryDraft: StreamPhoneCarryMode = drafts ? drafts.carry : (stream.phoneCarryMode || "carrying");
+  let camTagsDraft = drafts ? drafts.camTags : (stream.cameraViewTags || buildCameraViewTags(stream.category, rigDraft, carryDraft));
+  let bgTagsDraft = drafts ? drafts.bgTags : (stream.backgroundTags || generateInitialBackgroundTags(stream.category, ""));
+  let outfitDraft = drafts ? drafts.outfit : stream.currentOutfit;
+  let noteDraft = drafts ? drafts.note : stream.directorNote;
+  let categoryDraft: StreamCategoryKey = drafts ? drafts.category : stream.category;
+  let aspectDraft: StreamAspect = drafts ? drafts.aspect : stream.aspect;
+  let spiceDraft = drafts ? drafts.spice : stream.spiciness;
   // 1.9.6: The Director picks any number of guests, up to MAX_STREAM_GUESTS.
-  let guestIdsDraft: string[] = getStreamGuests(stream).map((g) => g.id);
+  let guestIdsDraft: string[] = drafts ? [...drafts.guestIds] : getStreamGuests(stream).map((g) => g.id);
   // 1.9.8: The streamer's tags limit the Director: styles, spiciness and tip goals.
   const dirTags = await getStreamrTags(stream.streamerId);
   // 1.11.2: The same scopes as a beat (time of day, day type, planned style), plus the stream type to check.
@@ -8158,12 +8192,23 @@ async function openStreamDirectorModal(): Promise<void> {
   };
   // 1.10.0: The avatar outfits from the streamer's tags.
   const dirAvatarOutfits = tagEnum(dirTags, "vtuber") ? tagList(dirTags, "avatar_outfits") : [];
-  let avatarOutfitDraft = stream.avatarOutfit || dirAvatarOutfits[0] || "";
-  let goalLabelDraft = stream.goal?.label || "";
-  let goalTargetDraft = stream.goal ? String(stream.goal.targetCredits) : "500";
-  let pinnedIds = [...stream.pinnedWatcherIds];
+  let avatarOutfitDraft = drafts ? drafts.avatarOutfit : (stream.avatarOutfit || dirAvatarOutfits[0] || "");
+  let goalLabelDraft = drafts ? drafts.goalLabel : (stream.goal?.label || "");
+  let goalTargetDraft = drafts ? drafts.goalTarget : (stream.goal ? String(stream.goal.targetCredits) : "500");
+  let pinnedIds = drafts ? [...drafts.pinnedIds] : [...stream.pinnedWatcherIds];
   let generatingGoal = false;
   let modalHandle: any = null;
+  const currentDrafts = (): StreamDirectorDrafts => ({
+    title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
+    note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
+    avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds]
+  });
+  // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
+  // the reopen action below, so the Director comes back with its unsaved edits.
+  const viaDirector = async (open: () => Promise<void>): Promise<void> => {
+    if (modalHandle) await modalHandle.close();
+    await open();
+  };
 
   const eligibleContacts = rosterInfo.candidates.filter(
     (c) => c.lorebookId !== stream.streamerId && c.inContacts
@@ -8293,7 +8338,9 @@ async function openStreamDirectorModal(): Promise<void> {
 
   modalHandle = await extNavModalOpen({
     title: `🎬 Stream Director · ${stream.streamerName}`,
-    size: "small",
+    // 1.22.0: medium (was small).
+    size: "medium",
+    reopen: async () => { await openStreamDirectorModal(currentDrafts()); },
     build: () => [
       vui.part.text({ text: "Stream Title", style: { fontSize: "0.75em", opacity: "0.75", margin: "0 0 2px" } }),
       vui.part.textInput({
@@ -8314,6 +8361,8 @@ async function openStreamDirectorModal(): Promise<void> {
           .filter((cat) => !isPlannedCategory(cat.key) || stream.category === cat.key)
           // 1.9.8: Hide the stream types that the streamer's tags rule out.
           .filter((cat) => cat.key === stream.category || !styleBlockedByTags(cat.key, dirScoped(cat.key)))
+          // 1.22.0: VIP is a contact's show for the player. The player's own stream has no such type.
+          .filter((cat) => !(stream.isPlayerHost && cat.key === "vip" && stream.category !== "vip"))
           .map((cat) => {
             const active = categoryDraft === cat.key;
             return vui.part.button({
@@ -8480,7 +8529,12 @@ async function openStreamDirectorModal(): Promise<void> {
       }),
 
       // Co-Stream Guest Selector
-      ...(eligibleContacts.length > 0 ? [
+      // 1.22.0: On the player's own stream, the room and call guests live in the host's Room drawer, not here.
+      ...(stream.isPlayerHost ? [vui.part.button({
+        text: "\u{1F465} Manage Room & Call Guests \u203A",
+        style: { width: "100%", height: "30px", margin: "0 0 7px", fontSize: "0.78em", background: "rgba(14,165,233,0.16)", border: "1px solid rgba(56,189,248,0.5)", color: "#e0f2fe" },
+        callback: async () => { await viaDirector(openHostRoomDrawer); }
+      })] : eligibleContacts.length > 0 ? [
         vui.part.collapsibleSection({
           title: `👥 On-Camera Guests (${guestIdsDraft.length ? `${guestIdsDraft.length}/${dirGuestCap}` : "Solo"})`,
           initialCollapsed: guestIdsDraft.length === 0,
@@ -8718,16 +8772,14 @@ async function openStreamDirectorModal(): Promise<void> {
                 text: "📊 Poll",
                 style: { padding: "6px 8px", margin: "0", background: "rgba(59,130,246,0.28)", border: "1px solid #60a5fa", color: "#dbeafe" },
                 callback: async () => {
-                  if (modalHandle) await modalHandle.close();
-                  await openLivePollModal();
+                  await viaDirector(openLivePollModal);
                 }
               }),
               vui.part.button({
                 text: "👥 Roster",
                 style: { padding: "6px 8px", margin: "0", background: "rgba(145,70,255,0.28)", border: "1px solid #a855f7", color: "#f3e8ff" },
                 callback: async () => {
-                  if (modalHandle) await modalHandle.close();
-                  await openChannelProfileModal(stream.streamerId, stream.streamerName);
+                  await viaDirector(async () => { await openChannelProfileModal(stream.streamerId, stream.streamerName); });
                 }
               }),
               // 1.15.0
@@ -8735,8 +8787,7 @@ async function openStreamDirectorModal(): Promise<void> {
                 text: "\u{1F4DC} Lore",
                 style: { padding: "6px 8px", margin: "0", background: "rgba(251,191,36,0.18)", border: "1px solid #fbbf24", color: "#fef3c7" },
                 callback: async () => {
-                  if (modalHandle) await modalHandle.close();
-                  await openChannelLoreModal(stream.streamerId, stream.vtuberName || stream.streamerName, stream.isPlayerHost === true);
+                  await viaDirector(async () => { await openChannelLoreModal(stream.streamerId, stream.vtuberName || stream.streamerName, stream.isPlayerHost === true); });
                 }
               }),
               // 1.16.0: A stranger walks up on the next beat, or the stranger leaves.
@@ -8753,8 +8804,7 @@ async function openStreamDirectorModal(): Promise<void> {
                 text: `\u{1F4CB} Menu${(stream.tipMenu || []).length ? ` (${(stream.tipMenu || []).length})` : ""}`,
                 style: { padding: "6px 8px", margin: "0", background: "rgba(245,158,11,0.16)", border: "1px solid #f59e0b", color: "#fef3c7" },
                 callback: async () => {
-                  if (modalHandle) await modalHandle.close();
-                  await openTipMenuEditor();
+                  await viaDirector(openTipMenuEditor);
                 }
               }),
               // 1.17.0: The mood, with the 🌡️ Needr mark when Needr backs the arousal.
@@ -8762,8 +8812,7 @@ async function openStreamDirectorModal(): Promise<void> {
                 text: moodButtonLabel(stream),
                 style: { padding: "6px 8px", margin: "0", background: "rgba(244,63,94,0.18)", border: "1px solid #fb7185", color: "#ffe4e6" },
                 callback: async () => {
-                  if (modalHandle) await modalHandle.close();
-                  await openStreamMoodModal();
+                  await viaDirector(openStreamMoodModal);
                 }
               })
             ]
@@ -8808,7 +8857,9 @@ async function openStreamDirectorModal(): Promise<void> {
                     await saveStreamrState(st);
                   }
                   if (modalHandle) await modalHandle.close();
-                  await executeStreamBeat({ mode: "watch", forceNewImage: true });
+                  // 1.22.0: The player's own stream runs a host beat (a watch beat is for a contact's stream).
+                  if (st.activeStream?.isPlayerHost) await executePlayerHostBeat({ mode: "run" });
+                  else await executeStreamBeat({ mode: "watch", forceNewImage: true });
                 }
               })
             ]
@@ -8834,6 +8885,8 @@ type StreamrSettingsDrafts = {
   chanLore: boolean;
   encRate: IrlEncounterRate;
   chatHeight: StreamChatBoxHeight;
+  ovMode: ChatOverlayMode;
+  ovCorner: ChatOverlayCorner;
   defAspect: StreamAspect;
   defSpice: number;
   rigPoll: boolean;
@@ -8842,7 +8895,11 @@ type StreamrSettingsDrafts = {
   loreCap: number;
 };
 
+// 1.22.0: The open group of the Settings modal (one at a time). A fresh Settings modal opens Display & Chat.
+let _cfgOpenGroup = "display";
+
 async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise<void> {
+  if (!drafts) _cfgOpenGroup = "display";
   const [state, rosterInfo] = await Promise.all([
     loadStreamrState(),
     fetchHostRoster()
@@ -8859,6 +8916,8 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let chanLore = drafts ? drafts.chanLore : state.settings.channelLore;
   let encRate: IrlEncounterRate = drafts ? drafts.encRate : state.settings.irlEncounterRate;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
+  let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
+  let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
   let rigPoll = drafts ? drafts.rigPoll : state.settings.rigPlayerPollVote;
@@ -8866,220 +8925,278 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let useTags = drafts ? drafts.useTags : state.settings.useLorebookTags;
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
   let modalHandle: any = null;
+  // 1.22.0: A group of settings that folds. Streamr keeps the open group itself, because each tap on a choice
+  // redraws the modal, and a redraw resets a host collapsible section to its first state.
+  const cfgGroup = (gid: string, title: string, content: ExtUiNode[]): ExtUiNode[] => [
+    vui.part.button({
+      text: `${_cfgOpenGroup === gid ? "\u25BE" : "\u25B8"} ${title}`,
+      style: {
+        width: "100%", height: "30px", padding: "0 8px", margin: "0 0 4px", textAlign: "left", fontSize: "0.8em", fontWeight: "bold",
+        borderRadius: "7px", color: "#fff", background: _cfgOpenGroup === gid ? "rgba(145,70,255,0.22)" : "rgba(255,255,255,0.05)",
+        border: _cfgOpenGroup === gid ? "1px solid rgba(168,85,247,0.55)" : "1px solid rgba(255,255,255,0.12)"
+      },
+      callback: async () => {
+        _cfgOpenGroup = _cfgOpenGroup === gid ? "" : gid;
+        if (modalHandle) await modalHandle.refresh();
+      }
+    }),
+    ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
+  ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, ovMode, ovCorner, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
     title: "📺 Streamr Settings",
-    size: "small",
+    // 1.22.0: medium (was small).
+    size: "medium",
     build: () => [
-      vui.part.text({ text: "Your Stream Chat Handle (blank = current persona name)", style: { fontSize: "0.78em", opacity: "0.75", margin: "0 0 2px" } }),
-      vui.part.textInput({
-        fieldKey: "streamr_cfg_handle",
-        initialValue: handleDraft,
-        placeholder: "e.g. @Kai_VIP",
-        style: { width: "100%", margin: "0 0 8px", padding: "5px 8px" },
-        onChange: (v) => { handleDraft = v; }
-      }),
-      vui.part.sliderInput({
-        fieldKey: "streamr_cfg_cameo",
-        label: `Known Contacts in Live Chat (${cameoRate}%)`,
-        initialValue: cameoRate,
-        min: 0,
-        max: 100,
-        step: 10,
-        style: { margin: "0 0 8px" },
-        onChange: (v) => { cameoRate = Math.max(0, Math.min(100, Math.round(v))); }
-      }),
-      vui.part.row({
-        style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
-        content: [
-          vui.part.text({ text: "Default Stream Frame:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
-          ...(["H", "V", "S"] as StreamAspect[]).map((asp) => {
-            const active = defAspect === asp;
-            const lbl = asp === "H" ? "▭ 16:9" : asp === "V" ? "▯ 9:16" : "◻ 1:1";
-            return vui.part.button({
-              text: lbl,
-              style: {
-                padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
-                background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
-                border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
-                borderRadius: "6px", color: "#fff"
-              },
-              callback: async () => {
-                defAspect = asp;
-                if (modalHandle) await modalHandle.refresh();
-              }
-            });
-          })
-        ]
-      }),
-      // 1.16.0
-      vui.part.row({
-        style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
-        content: [
-          vui.part.text({ text: "Strangers at public IRL streams:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
-          ...(["off", "low", "normal", "high"] as IrlEncounterRate[]).map((r) => {
-            const active = encRate === r;
-            return vui.part.button({
-              text: r === "off" ? "Off" : r === "low" ? "Low" : r === "normal" ? "Normal" : "High",
-              style: {
-                padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
-                background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
-                border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
-                borderRadius: "6px", color: "#fff"
-              },
-              callback: async () => {
-                encRate = r;
-                if (modalHandle) await modalHandle.refresh();
-              }
-            });
-          })
-        ]
-      }),
-      vui.part.row({
-        style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
-        content: [
-          vui.part.text({ text: "Chat Box Height:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
-          ...(["short", "medium", "high"] as StreamChatBoxHeight[]).map((ch) => {
-            const active = chatHeight === ch;
-            const lbl = ch === "short" ? "Short" : ch === "medium" ? "Medium" : "High";
-            return vui.part.button({
-              text: lbl,
-              style: {
-                padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
-                background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
-                border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
-                borderRadius: "6px", color: "#fff"
-              },
-              callback: async () => {
-                chatHeight = ch;
-                if (modalHandle) await modalHandle.refresh();
-              }
-            });
-          })
-        ]
-      }),
-      // 1.11.4: The lore limit. The streamer's and guests' own entries go in first, so other lore drops out first.
-      vui.part.row({
-        style: { alignItems: "center", gap: "6px", marginBottom: "2px", flexWrap: "wrap" },
-        content: [
-          vui.part.text({ text: "Lore Limit:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
-          ...STREAMR_LORE_CAP_CHOICES.map((c) => {
-            const active = loreCap === c.tokens;
-            return vui.part.button({
-              text: c.label,
-              style: {
-                padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
-                background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
-                border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
-                borderRadius: "6px", color: "#fff"
-              },
-              callback: async () => {
-                loreCap = c.tokens;
-                if (modalHandle) await modalHandle.refresh();
-              }
-            });
-          })
-        ]
-      }),
-      vui.part.text({
-        text: "The most lorebook text in each Streamr AI call. The streamer's and guests' own entries go in first. Pick the value that matches NAIPhone's Opus Mode setting, the same as Messenger uses.",
-        style: { fontSize: "0.68em", opacity: "0.55", margin: "0 0 8px", whiteSpace: "normal" }
-      }),
-      ...(rosterInfo.adultContentEnabled ? [
-        vui.part.row({
-          style: { alignItems: "center", gap: "4px", marginBottom: "8px" },
-          content: [
-            vui.part.text({ text: "Default Spiciness:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
-            ...[1, 2, 3, 4, 5].map((n) => vui.part.button({
-              text: "🌶️",
-              style: {
-                width: "22px", minWidth: "22px", height: "22px", padding: "0", margin: "0",
-                border: "none", background: "transparent", fontSize: "14px",
-                opacity: n <= defSpice ? "1" : "0.25"
-              },
-              callback: async () => {
-                defSpice = n;
-                if (modalHandle) await modalHandle.refresh();
-              }
-            }))
-          ]
-        })
-      ] : []),
-      vui.part.checkboxInput({
-        label: "Inject active livestream summary into main Story Context",
-        initialValue: injectCtx,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { injectCtx = v; }
-      }),
-      vui.part.checkboxInput({
-        label: "Allow contacts to occasionally go live in the background (from where they are; they can say no)",
-        initialValue: bgLive,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { bgLive = v; }
-      }),
-      vui.part.checkboxInput({
-        label: "Override character base clothing with current stream outfit",
-        initialValue: enforceOutfit,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { enforceOutfit = v; }
-      }),
-      // 1.12.11
-      vui.part.checkboxInput({
-        label: "Clothes on stream change the wardrobe app, and the stream end puts them back",
-        initialValue: syncCloset,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { syncCloset = v; }
-      }),
-      // 1.13.0
-      vui.part.checkboxInput({
-        label: "When you are at the streamer's place, the stream and NAIPhone's Location Chat share what happens",
-        initialValue: syncLoc,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { syncLoc = v; }
-      }),
-      vui.part.checkboxInput({
-        label: "Live chat reacts at once to the Location Chat (one small AI call each time)",
-        initialValue: autoReact,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { autoReact = v; }
-      }),
-      // 1.15.0
-      vui.part.checkboxInput({
-        label: "Channels remember running gags (Channel Lore), and a stream of 4+ beats can add one (one small AI call)",
-        initialValue: chanLore,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { chanLore = v; }
-      }),
-      vui.part.checkboxInput({
-        label: "Show button to view/edit exact image prompt on stream",
-        initialValue: showImgPromptBtn,
-        style: { margin: "0 0 4px", background: "transparent", border: "none" },
-        onChange: (v) => { showImgPromptBtn = v; }
-      }),
-      // 1.9.0: Poll option. The player's vote always ends up with the most votes.
-      vui.part.checkboxInput({
-        label: "My poll vote always wins (it gets the most votes)",
-        initialValue: rigPoll,
-        style: { margin: "0 0 8px", background: "transparent", border: "none" },
-        onChange: (v) => { rigPoll = v; }
-      }),
-      // 1.9.4: Off by default, so the streamer can end the stream near their planned stop time.
-      vui.part.checkboxInput({
-        label: "I decide when a stream ends (the streamer never signs off by themselves)",
-        initialValue: playerEnds,
-        style: { margin: "0 0 8px", background: "transparent", border: "none" },
-        onChange: (v) => { playerEnds = v; }
-      }),
-      // 1.10.0: Decision 4 of the tag list. On by default.
-      vui.part.checkboxInput({
-        label: "Use streamr: tags from lorebook entries",
-        initialValue: useTags,
-        style: { margin: "0 0 8px", background: "transparent", border: "none" },
-        onChange: (v) => { useTags = v; }
-      }),
+      // 1.22.0: Three groups, so the long list of settings is easier to scan (see cfgGroup).
+      ...cfgGroup("display", "\u{1F5A5}\u{FE0F} Display & Chat", [
+              vui.part.text({ text: "Your Stream Chat Handle (blank = current persona name)", style: { fontSize: "0.78em", opacity: "0.75", margin: "0 0 2px" } }),
+              vui.part.textInput({
+                fieldKey: "streamr_cfg_handle",
+                initialValue: handleDraft,
+                placeholder: "e.g. @Kai_VIP",
+                style: { width: "100%", margin: "0 0 8px", padding: "5px 8px" },
+                onChange: (v) => { handleDraft = v; }
+              }),
+              vui.part.sliderInput({
+                fieldKey: "streamr_cfg_cameo",
+                label: `Known Contacts in Live Chat (${cameoRate}%)`,
+                initialValue: cameoRate,
+                min: 0,
+                max: 100,
+                step: 10,
+                style: { margin: "0 0 8px" },
+                onChange: (v) => { cameoRate = Math.max(0, Math.min(100, Math.round(v))); }
+              }),
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+                content: [
+                  vui.part.text({ text: "Default Stream Frame:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["H", "V", "S"] as StreamAspect[]).map((asp) => {
+                    const active = defAspect === asp;
+                    const lbl = asp === "H" ? "▭ 16:9" : asp === "V" ? "▯ 9:16" : "◻ 1:1";
+                    return vui.part.button({
+                      text: lbl,
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        defAspect = asp;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+                content: [
+                  vui.part.text({ text: "Chat Box Height:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["short", "medium", "high"] as StreamChatBoxHeight[]).map((ch) => {
+                    const active = chatHeight === ch;
+                    const lbl = ch === "short" ? "Short" : ch === "medium" ? "Medium" : "High";
+                    return vui.part.button({
+                      text: lbl,
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        chatHeight = ch;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
+              // 1.22.0: The live chat on the stream image. The 🧰 Tools sheet switches it during a stream too.
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Chat on the image:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["off", "box", "danmaku"] as ChatOverlayMode[]).map((m) => vui.part.button({
+                    text: CHAT_OVERLAY_LABEL[m],
+                    style: {
+                      padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                      background: ovMode === m ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                      border: ovMode === m ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                      borderRadius: "6px", color: "#fff"
+                    },
+                    callback: async () => { ovMode = m; if (modalHandle) await modalHandle.refresh(); }
+                  }))
+                ]
+              }),
+              ...(ovMode === "box" ? [vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Box corner:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...([["bottom_left", "↙ Bottom left"], ["bottom_right", "↘ Bottom right"], ["top_left", "↖ Top left"]] as [ChatOverlayCorner, string][]).map(([cn, lbl]) => vui.part.button({
+                    text: lbl,
+                    style: {
+                      padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                      background: ovCorner === cn ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                      border: ovCorner === cn ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                      borderRadius: "6px", color: "#fff"
+                    },
+                    callback: async () => { ovCorner = cn; if (modalHandle) await modalHandle.refresh(); }
+                  }))
+                ]
+              })] : []),
+              ...(rosterInfo.adultContentEnabled ? [
+                vui.part.row({
+                  style: { alignItems: "center", gap: "4px", marginBottom: "8px" },
+                  content: [
+                    vui.part.text({ text: "Default Spiciness:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                    ...[1, 2, 3, 4, 5].map((n) => vui.part.button({
+                      text: "🌶️",
+                      style: {
+                        width: "22px", minWidth: "22px", height: "22px", padding: "0", margin: "0",
+                        border: "none", background: "transparent", fontSize: "14px",
+                        opacity: n <= defSpice ? "1" : "0.25"
+                      },
+                      callback: async () => {
+                        defSpice = n;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    }))
+                  ]
+                })
+              ] : []),
+              vui.part.checkboxInput({
+                label: "Show button to view/edit exact image prompt on stream",
+                initialValue: showImgPromptBtn,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { showImgPromptBtn = v; }
+              })
+      ]),
+      ...cfgGroup("rules", "\u{1F4E1} Broadcast & Community Rules", [
+              // 1.16.0
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+                content: [
+                  vui.part.text({ text: "Strangers at public IRL streams:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["off", "low", "normal", "high"] as IrlEncounterRate[]).map((r) => {
+                    const active = encRate === r;
+                    return vui.part.button({
+                      text: r === "off" ? "Off" : r === "low" ? "Low" : r === "normal" ? "Normal" : "High",
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        encRate = r;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
+              // 1.11.4: The lore limit. The streamer's and guests' own entries go in first, so other lore drops out first.
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "2px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Lore Limit:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...STREAMR_LORE_CAP_CHOICES.map((c) => {
+                    const active = loreCap === c.tokens;
+                    return vui.part.button({
+                      text: c.label,
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        loreCap = c.tokens;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
+              vui.part.text({
+                text: "The most lorebook text in each Streamr AI call. The streamer's and guests' own entries go in first. Pick the value that matches NAIPhone's Opus Mode setting, the same as Messenger uses.",
+                style: { fontSize: "0.68em", opacity: "0.55", margin: "0 0 8px", whiteSpace: "normal" }
+              }),
+              vui.part.checkboxInput({
+                label: "Allow contacts to occasionally go live in the background (from where they are; they can say no)",
+                initialValue: bgLive,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { bgLive = v; }
+              }),
+              // 1.15.0
+              vui.part.checkboxInput({
+                label: "Channels remember running gags (Channel Lore), and a stream of 4+ beats can add one (one small AI call)",
+                initialValue: chanLore,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { chanLore = v; }
+              }),
+              // 1.9.0: Poll option. The player's vote always ends up with the most votes.
+              vui.part.checkboxInput({
+                label: "My poll vote always wins (it gets the most votes)",
+                initialValue: rigPoll,
+                style: { margin: "0 0 8px", background: "transparent", border: "none" },
+                onChange: (v) => { rigPoll = v; }
+              }),
+              // 1.9.4: Off by default, so the streamer can end the stream near their planned stop time.
+              vui.part.checkboxInput({
+                label: "I decide when a stream ends (the streamer never signs off by themselves)",
+                initialValue: playerEnds,
+                style: { margin: "0 0 8px", background: "transparent", border: "none" },
+                onChange: (v) => { playerEnds = v; }
+              }),
+              // 1.10.0: Decision 4 of the tag list. On by default.
+              vui.part.checkboxInput({
+                label: "Use streamr: tags from lorebook entries",
+                initialValue: useTags,
+                style: { margin: "0 0 8px", background: "transparent", border: "none" },
+                onChange: (v) => { useTags = v; }
+              })
+      ]),
+      ...cfgGroup("sync", "\u{1F517} Cross-App Sync", [
+              vui.part.checkboxInput({
+                label: "Inject active livestream summary into main Story Context",
+                initialValue: injectCtx,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { injectCtx = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Override character base clothing with current stream outfit",
+                initialValue: enforceOutfit,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { enforceOutfit = v; }
+              }),
+              // 1.12.11
+              vui.part.checkboxInput({
+                label: "Clothes on stream change the wardrobe app, and the stream end puts them back",
+                initialValue: syncCloset,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { syncCloset = v; }
+              }),
+              // 1.13.0
+              vui.part.checkboxInput({
+                label: "When you are at the streamer's place, the stream and NAIPhone's Location Chat share what happens",
+                initialValue: syncLoc,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { syncLoc = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Live chat reacts at once to the Location Chat (one small AI call each time)",
+                initialValue: autoReact,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { autoReact = v; }
+              })
+      ]),
       vui.part.button({
         text: `📝 LLM Prompts (${Object.keys(state.settings.promptOverrides || {}).length}/${STREAMR_PROMPT_UI_META.length} custom)`,
         style: {
@@ -9140,6 +9257,8 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.channelLore = chanLore;
               st.settings.irlEncounterRate = encRate;
               st.settings.chatBoxHeight = chatHeight;
+              st.settings.chatOverlayMode = ovMode;
+              st.settings.chatOverlayCorner = ovCorner;
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
               st.settings.rigPlayerPollVote = rigPoll;
@@ -9631,6 +9750,7 @@ let _startingStreamerId = "";
 async function startNewLivestream(target: HostContactEntry): Promise<void> {
   if (_streamrBusy) return;
   _streamrBusy = true;
+  _streamrBusyKind = "plan";
   _startingStreamerId = target.lorebookId;
   let ready = false;
   try {
@@ -11640,22 +11760,36 @@ async function openTipMenuEditor(): Promise<void> {
     build: () => [
       vui.part.text({ text: "Chat buys menu items at a fixed price. The ladder is a row of tip goals: a full tier passes its extra credits to the next one.", style: { fontSize: "0.7em", opacity: "0.8", margin: "0 0 4px" } }),
       head("MENU"),
-      ...menu.map((it, i) => vui.part.row({
-        style: { gap: "3px", alignItems: "center", margin: "0 0 3px" },
+      // 1.22.0: Each item is a card of 2 rows: the request, then its labeled settings. The 6 narrow fields in one
+      // row were hard to read on a phone.
+      ...menu.map((it, i) => vui.part.column({
+        style: { gap: "3px", margin: "0 0 4px", padding: "4px 5px", borderRadius: "6px", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(245,158,11,0.25)" },
         content: [
-          vui.part.textInput({ fieldKey: `tm_label_${it.id}`, initialValue: it.label, style: { ...inp, flex: "1" }, onChange: (v) => { menu[i].label = v; } }),
-          vui.part.textInput({ fieldKey: `tm_cost_${it.id}`, initialValue: String(it.cost), style: { ...inp, width: "52px" }, onChange: (v) => { menu[i].cost = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } }),
-          vui.part.button({ text: `\u{1F336}${it.spicinessMin}`, style: tiny, callback: async () => { menu[i].spicinessMin = (menu[i].spicinessMin % 5) + 1; if (handle) await handle.refresh(); } }),
-          vui.part.button({ text: TIP_EFFECT_LABEL[it.outfitEffect || "none"], style: tiny, callback: async () => { menu[i].outfitEffect = nextEffect(menu[i].outfitEffect); if (handle) await handle.refresh(); } }),
-          vui.part.textInput({ fieldKey: `tm_bump_${it.id}`, initialValue: String(it.arousalBump || 0), style: { ...inp, width: "30px" }, onChange: (v) => { menu[i].arousalBump = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } }),
-          vui.part.button({ text: "\u{1F5D1}", style: tiny, callback: async () => { menu.splice(i, 1); if (handle) await handle.refresh(); } })
+          vui.part.row({
+            style: { gap: "3px", alignItems: "center" },
+            content: [
+              vui.part.textInput({ fieldKey: `tm_label_${it.id}`, initialValue: it.label, placeholder: "Request...", style: { ...inp, flex: "1" }, onChange: (v) => { menu[i].label = v; } }),
+              vui.part.button({ text: "\u{1F5D1}", style: tiny, callback: async () => { menu.splice(i, 1); if (handle) await handle.refresh(); } })
+            ]
+          }),
+          vui.part.row({
+            style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
+            content: [
+              vui.part.text({ text: "\u{1F48E}", style: { fontSize: "0.7em", margin: "0" } }),
+              vui.part.textInput({ fieldKey: `tm_cost_${it.id}`, initialValue: String(it.cost), style: { ...inp, width: "56px" }, onChange: (v) => { menu[i].cost = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } }),
+              vui.part.button({ text: `\u{1F336} min ${it.spicinessMin}`, style: tiny, callback: async () => { menu[i].spicinessMin = (menu[i].spicinessMin % 5) + 1; if (handle) await handle.refresh(); } }),
+              vui.part.button({ text: TIP_EFFECT_LABEL[it.outfitEffect || "none"], style: tiny, callback: async () => { menu[i].outfitEffect = nextEffect(menu[i].outfitEffect); if (handle) await handle.refresh(); } }),
+              vui.part.text({ text: "\u{1F525} +", style: { fontSize: "0.7em", margin: "0" } }),
+              vui.part.textInput({ fieldKey: `tm_bump_${it.id}`, initialValue: String(it.arousalBump || 0), style: { ...inp, width: "34px" }, onChange: (v) => { menu[i].arousalBump = parseInt(v.replace(/[^\d]/g, ""), 10) || 0; } })
+            ]
+          })
         ]
       })),
       ...(menu.length < TIP_MENU_MAX ? [vui.part.button({
         text: "+ Item", style: { ...tiny, margin: "0 0 4px" },
         callback: async () => { menu.push({ id: `tm_${api.v1.uuid().slice(0, 8)}`, label: "New request", cost: 100, spicinessMin: 1 }); if (handle) await handle.refresh(); }
       })] : []),
-      vui.part.text({ text: "Price · \u{1F336} lowest spice · clothes · arousal bump", style: { fontSize: "0.64em", opacity: "0.6", margin: "0 0 4px" } }),
+      vui.part.text({ text: "\u{1F48E} price · \u{1F336} lowest spice · clothes · \u{1F525} arousal bump", style: { fontSize: "0.64em", opacity: "0.6", margin: "0 0 4px" } }),
       ...(oneOnOne ? [] : [
         head("GOAL LADDER"),
         ...ladder.map((st2, i) => vui.part.row({
@@ -12928,6 +13062,7 @@ async function checkBackgroundAutoEnd(): Promise<boolean> {
 
   _autoEndRunning = true;
   _streamrBusy = true;
+  _streamrBusyKind = "beat";
   let ended: ActiveStreamSession | null = null;
   let recapId = "";
   try {
@@ -13256,6 +13391,7 @@ async function rewindLastBeat(): Promise<void> {
   // 1.8.6: Block other actions while the rewind refunds credits and moves the clock, so a second click
   // cannot refund twice.
   _streamrBusy = true;
+  _streamrBusyKind = "beat";
   try {
     cur.title = snap.title;
     cur.cameraRig = snap.cameraRig || "webcam";
@@ -13384,6 +13520,7 @@ async function sendPlayerLiveComment(rawComment?: string): Promise<void> {
 async function runImageOnlyAction(fn: () => Promise<void>): Promise<void> {
   if (blockedByActiveBeat()) return;
   _streamrBusy = true;
+  _streamrBusyKind = "image";
   try {
     if (_isStreamrOpen) await renderStreamr();
     await fn();
@@ -13981,7 +14118,10 @@ function buildStreamVideoStage(
   stream: ActiveStreamSession,
   frameMeta: Record<string, any> | null,
   chatBoxHeight: StreamChatBoxHeight = "high",
-  modelOverlay: VtuberModelImage | null = null
+  modelOverlay: VtuberModelImage | null = null,
+  // 1.22.0: The HUD and the overlays on the image, and the stage's size for the layout (see "Watch layout").
+  extras: ExtUiNode[] = [],
+  stageStyle: Record<string, any> = {}
 ): ExtUiNode {
   const dims = aspectDimensions(stream.aspect);
   const frameId = stream.frameId || "streamr_placeholder";
@@ -14000,6 +14140,7 @@ function buildStreamVideoStage(
         ...(expandStage
           ? { flexGrow: "1", minHeight: "0", flexShrink: "1", containerType: "size" }
           : { flexShrink: "0" }),
+        ...stageStyle,
         overflow: "hidden"
       },
       content: [
@@ -14012,7 +14153,8 @@ function buildStreamVideoStage(
             alignItems: "center",
             justifyContent: "center",
             background: "radial-gradient(circle at 50% 35%, #1e1b4b 0%, #09090f 80%)",
-            gap: "6px"
+            gap: "6px",
+            position: "relative"
           },
           content: [
             vui.part.text({
@@ -14028,7 +14170,8 @@ function buildStreamVideoStage(
                 style: { padding: "4px 10px", fontSize: "0.75em", background: "rgba(145,70,255,0.35)", border: "1px solid #a855f7", borderRadius: "999px", color: "#fff" },
                 callback: async () => { await executeStreamBeat({ mode: "reframe", forceNewImage: true }); }
               })
-            ] : [])
+            ] : []),
+            ...extras
           ]
         })
       ]
@@ -14086,6 +14229,7 @@ function buildStreamVideoStage(
       ...(expandStage
         ? { flexGrow: "1", minHeight: "0", flexShrink: "1", containerType: "size" }
         : { flexShrink: "0" }),
+      ...stageStyle,
       overflow: "hidden"
     },
     content: [
@@ -14193,7 +14337,8 @@ function buildStreamVideoStage(
               border: "none", outline: "none", boxShadow: "none", borderRadius: "0", lineHeight: "0", minHeight: "0"
             },
             content: [buildModelImageCard(modelOverlay, {}, undefined, true)]
-          })] : [])
+          })] : []),
+          ...extras
         ]
       })
     ]
@@ -14375,6 +14520,324 @@ function aspectShortLabel(aspect: StreamAspect): string {
 }
 
 // 1.8.9: One style for the tool buttons in the watch dock: an icon plus a word, 28 px tall, equal widths.
+// ── Watch layout, stage HUD & Tools sheet (1.22.0) ──
+// 1.22.0: The watch screen gives the stream image as much room as it can.
+// - The status pills (goal, hex, mood, toy, stealth, stranger, room, tease, poll, requests) float on the image as a
+//   HUD. Each pill opens or toggles its feature in one tap. Empty space between the pills passes taps to the image.
+// - One pill cycles the layout: Split (the default), Cinema (a big image, a 2-line chat ticker and a caption on the
+//   image), and Chat (a short image and a tall chat).
+// - The dock keeps only the main loop. Every other tool sits in the 🧰 Tools sheet, so each tool is 2 taps away.
+// - The live chat can also show on the image: a corner box, or danmaku lines (NicoNicoDouga style).
+// These states are runtime only. A redraw keeps the typed chat text, because nothing here resets the drafts.
+
+type WatchLayoutMode = "split" | "cinema" | "chat";
+type ChatOverlayMode = "off" | "box" | "danmaku";
+type ChatOverlayCorner = "bottom_left" | "bottom_right" | "top_left";
+
+let _watchLayoutMode: WatchLayoutMode = "split";
+let _toolsSheetOpen = false;
+// The toy remote strip shows while the player holds the remote. The 📳 pill hides it or shows it again.
+let _toyStripHidden = false;
+// The poll card shows under the image. The 📊 pill folds it away (until the next poll).
+let _pollFoldedKey = "";
+// The host's waiting tip-menu and tier requests show in the dock while this is true (the 📋 pill).
+let _hostRequestsOpen = false;
+
+const WATCH_LAYOUT_LABEL: Record<WatchLayoutMode, string> = { split: "◫ Split", cinema: "\u{1F5BC}\u{FE0F} Cinema", chat: "\u{1F4AC} Chat" };
+const CHAT_OVERLAY_LABEL: Record<ChatOverlayMode, string> = { off: "Off", box: "Box", danmaku: "Danmaku" };
+
+function pollFoldKey(s: ActiveStreamSession): string {
+  return s.poll ? `${s.poll.question}|${s.poll.openedAtBeat ?? ""}` : "";
+}
+
+// A HUD pill. With no action it is a plain label, and taps go through it to the image.
+function hudPill(text: string, color: string, fn?: () => Promise<void>, on = false): ExtUiNode {
+  const style: Record<string, any> = {
+    height: "20px", padding: "0 7px", margin: "0", fontSize: "0.62em", fontWeight: "bold", lineHeight: "20px",
+    whiteSpace: "nowrap", flexShrink: "0", borderRadius: "999px", color,
+    background: on ? "rgba(76,29,149,0.85)" : "rgba(10,10,18,0.68)",
+    border: `1px solid ${on ? "#a855f7" : "rgba(255,255,255,0.18)"}`
+  };
+  if (!fn) return vui.part.text({ text, style: { ...style, display: "inline-block", pointerEvents: "none" } });
+  return vui.part.button({ text, disabled: _streamrBusy, style: { ...style, pointerEvents: "auto" }, callback: fn });
+}
+
+// The pills on the image, and the goal line along its bottom edge.
+function buildStageHud(stream: ActiveStreamSession, ctx: { hexActive: boolean; hexLeft: number | null }): ExtUiNode[] {
+  const pills: ExtUiNode[] = [];
+  const host = stream.isPlayerHost === true;
+  let goalPct = -1;
+  if (stream.goal) {
+    goalPct = Math.min(100, Math.round((stream.goal.currentCredits / Math.max(1, stream.goal.targetCredits)) * 100));
+    pills.push(hudPill(`${goalPct >= 100 ? "\u{1F389}" : "\u{1F3AF}"} ${goalPct}%`, goalPct >= 100 ? "#6ee7b7" : "#fde047",
+      async () => { if (host) await openHostGoalModal(); else await openTipMenuDrawer(); }));
+  }
+  if (!host && ctx.hexActive) {
+    pills.push(hudPill(`\u{1F52E} Hex${ctx.hexLeft !== null ? ` (${ctx.hexLeft})` : ""}`, "#e9d5ff", async () => { await openStreamerHexEditor(stream.streamerId); }, true));
+  }
+  const m = normalizeStreamMood(stream.moodState);
+  if (m) pills.push(hudPill(`\u{1F321}\u{FE0F} ${m.adult ? `${m.arousal}/` : ""}${m.composure}`, "#fecdd3", async () => { await openStreamMoodModal(); }));
+  const t = normalizeToy(stream.activeToy);
+  if (t.active) {
+    const mine = !host && t.controller === "player";
+    pills.push(hudPill(`\u{1F4F3} ${TOY_LEVEL_NAMES[t.level]}${t.controller !== "tips" ? " \u{1F3AE}" : ""}`, t.level >= 3 ? "#f472b6" : "#f9a8d4",
+      async () => { if (mine) { _toyStripHidden = !_toyStripHidden; await renderStreamr(); } else await openToyPanel(); }, mine && !_toyStripHidden));
+  }
+  const sus = stream.stealthSuspicion || 0;
+  if (stream.stealthActive || sus) {
+    const tier = stealthTier(sus);
+    pills.push(hudPill(`\u{1F575}\u{FE0F} ${sus}`, tier === 2 ? "#f87171" : tier === 1 ? "#fbbf24" : "#a3e635"));
+  }
+  if (stream.activeEncounter) {
+    pills.push(hudPill(`\u{1F6B6} ${stream.activeEncounter.onCamera ? "On-Cam" : "Off-Cam"}`, "#a7f3d0", async () => { await toggleEncounterCamera(); }, stream.activeEncounter.onCamera));
+  }
+  if (!host && stream.playerInRoom) {
+    const onCam = stream.playerInFrame === "on_camera";
+    pills.push(hudPill(`\u{1F4CD} ${onCam ? "On-Cam" : "Off-Cam"}`, "#bae6fd", async () => { await toggleStreamPlayerFrame(); }, onCam));
+    if (!onCam && !isOneOnOneCategory(stream.category)) {
+      pills.push(hudPill(stream.offCamTease ? "\u{1F525} Tease on" : "\u{1F525} Tease", "#fecdd3", async () => { await toggleOffCamTease(); }, stream.offCamTease === true));
+    }
+  }
+  if (stream.poll && stream.poll.isOpen) {
+    const folded = _pollFoldedKey === pollFoldKey(stream);
+    pills.push(hudPill(folded ? "\u{1F4CA} Poll ▸" : "\u{1F4CA} Poll ●", "#bae6fd", async () => {
+      _pollFoldedKey = folded ? "" : pollFoldKey(stream);
+      await renderStreamr();
+    }, !folded));
+  }
+  const waiting = host ? (stream.pendingRewards || []).length : 0;
+  if (waiting) {
+    pills.push(hudPill(`\u{1F4CB} ${waiting} req`, "#fde68a", async () => { _hostRequestsOpen = !_hostRequestsOpen; await renderStreamr(); }, _hostRequestsOpen));
+  }
+  const out: ExtUiNode[] = [];
+  if (pills.length) {
+    out.push(vui.part.row({
+      style: {
+        position: "absolute", top: "6px", left: "6px", right: "6px", zIndex: "4", pointerEvents: "none",
+        flexWrap: "wrap", gap: "4px", alignItems: "center", margin: "0", padding: "0"
+      },
+      content: pills
+    }));
+  }
+  if (goalPct >= 0) {
+    out.push(vui.part.box({
+      style: { position: "absolute", bottom: "0", left: "0", right: "0", height: "3px", zIndex: "4", pointerEvents: "none", background: "rgba(255,255,255,0.15)", margin: "0", padding: "0" },
+      content: [vui.part.box({ style: { width: `${goalPct}%`, height: "100%", background: goalPct >= 100 ? "#10b981" : "linear-gradient(90deg, #8b5cf6, #f59e0b)" } })]
+    }));
+  }
+  return out;
+}
+
+// The lines that a chat overlay shows: viewers, contacts, the player and Superchats (no system lines).
+function overlayChatLines(stream: ActiveStreamSession, n: number): StreamChatLine[] {
+  return stream.chatLog.filter((l) => l.kind === "viewer" || l.kind === "contact" || l.kind === "player" || l.kind === "superchat").slice(-n);
+}
+
+function overlayLineText(l: StreamChatLine, max: number): string {
+  const body = `${l.kind === "superchat" && l.amount ? `\u{1F48E}${l.amount} ` : ""}${l.authorName}: ${l.text}`;
+  return body.length > max ? `${body.slice(0, max - 1)}…` : body;
+}
+
+function smallHash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 100003;
+  return h;
+}
+
+// The chat on the image. Nothing shows on a 1-on-1 stream (no crowd) or on the BRB screen.
+function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, corner: ChatOverlayCorner, modelOn: boolean, captionOn: boolean): ExtUiNode[] {
+  if (mode === "off" || isOneOnOneCategory(stream.category) || (stream.isPlayerHost && stream.camPaused)) return [];
+  if (mode === "box") {
+    const lines = overlayChatLines(stream, 5);
+    if (!lines.length) return [];
+    // A VTuber model sits at the bottom right, so the box moves to the bottom left.
+    const at = corner === "bottom_right" && modelOn ? "bottom_left" : corner;
+    const pos: Record<string, string> = at === "top_left"
+      ? { top: "32px", left: "8px" }
+      : at === "bottom_right" ? { bottom: captionOn ? "30px" : "10px", right: "8px" } : { bottom: captionOn ? "30px" : "10px", left: "8px" };
+    return [vui.part.column({
+      style: {
+        position: "absolute", ...pos, width: "52%", maxWidth: "210px", maxHeight: "44%", zIndex: "4", pointerEvents: "none",
+        // flex-end: when the lines do not fit, the box cuts the oldest line at the top, never the newest one.
+        background: "rgba(8,8,14,0.56)", borderRadius: "8px", padding: "5px 6px", overflow: "hidden", gap: "1px", margin: "0",
+        justifyContent: "flex-end"
+      },
+      content: lines.map((l) => vui.part.text({
+        text: overlayLineText(l, 70),
+        style: {
+          fontSize: "0.66em", lineHeight: "1.25", margin: "0", textShadow: "0 1px 2px rgba(0,0,0,0.95)", flexShrink: "0",
+          color: l.kind === "superchat" ? "#fda4af" : l.kind === "contact" ? "#7dd3fc" : l.kind === "player" ? "#86efac" : "#f4f4f5"
+        }
+      }))
+    })];
+  }
+  const lines = overlayChatLines(stream, 6);
+  if (!lines.length) return [];
+  const lanes = ["8%", "24%", "40%", "56%", "72%", "86%"];
+  const outline = "1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 0 2px 4px rgba(0,0,0,0.9)";
+  return [vui.part.box({
+    style: { position: "absolute", top: "28px", bottom: captionOn ? "30px" : "14px", left: "0", right: "0", zIndex: "4", pointerEvents: "none", overflow: "hidden", margin: "0", padding: "0" },
+    content: lines.map((l, i) => {
+      const top = lanes[i % lanes.length];
+      const low = parseInt(top, 10) >= 56;
+      // The same line keeps its place on each redraw. A lower lane stays left of the VTuber model.
+      const left = 4 + (smallHash(l.id) % 39);
+      const power = l.badge === "vip" || l.badge === "mod";
+      return vui.part.text({
+        text: overlayLineText(l, 60),
+        style: {
+          position: "absolute", top, left: `${modelOn && low ? Math.min(left, 20) : left}%`, margin: "0",
+          maxWidth: modelOn && low ? "66%" : "92%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+          fontWeight: "bold", fontSize: l.kind === "superchat" ? "0.84em" : "0.74em", textShadow: outline,
+          color: l.kind === "superchat" ? "#fb7185" : l.kind === "contact" ? "#7dd3fc" : power ? "#fde047" : "#ffffff"
+        }
+      });
+    })
+  })];
+}
+
+// Cinema mode: the streamer's line as one caption bar at the bottom of the image.
+function buildCinemaCaption(stream: ActiveStreamSession): ExtUiNode[] {
+  const speech = stream.streamerSpeech && !(isOneOnOneCategory(stream.category) && !stream.isPlayerHost) ? stream.streamerSpeech : "";
+  // On the player's own stream, the newest guest line fills in when the player said and did nothing.
+  const guest = stream.isPlayerHost ? (stream.hostGuestLines || [])[(stream.hostGuestLines || []).length - 1] : undefined;
+  const text = speech ? `\u{1F399}\u{FE0F} "${speech}"` : stream.streamerAction ? `*${stream.streamerAction}*`
+    : guest ? (guest.kind === "action" ? `${guest.name}: *${guest.text}*` : `${guest.name}: "${guest.text}"`) : "";
+  if (!text) return [];
+  return [vui.part.text({
+    text,
+    style: {
+      position: "absolute", bottom: "4px", left: "6px", right: "6px", zIndex: "4", pointerEvents: "none", margin: "0",
+      padding: "3px 8px", borderRadius: "6px", background: "rgba(0,0,0,0.58)", color: "#fff", fontSize: "0.72em",
+      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", textShadow: "0 1px 2px rgba(0,0,0,0.9)"
+    }
+  })];
+}
+
+// The style of the stage's outer box for each layout.
+function stageLayoutStyle(mode: WatchLayoutMode): Record<string, any> {
+  if (mode === "chat") return { flexGrow: "0", flexShrink: "0", height: "110px", minHeight: "110px" };
+  if (mode === "cinema") return { flexGrow: "1", flexShrink: "1", minHeight: "0" };
+  return { flexGrow: "1", flexShrink: "1", minHeight: "170px" };
+}
+
+// The thin bar between the stream and the chat, with the layout pill.
+function buildLayoutDivider(): ExtUiNode {
+  const next: Record<WatchLayoutMode, WatchLayoutMode> = { split: "cinema", cinema: "chat", chat: "split" };
+  return vui.part.row({
+    style: { width: "100%", height: "20px", padding: "0 7px", alignItems: "center", justifyContent: "flex-end", background: "#101018", flexShrink: "0", margin: "0" },
+    content: [vui.part.button({
+      text: WATCH_LAYOUT_LABEL[_watchLayoutMode],
+      style: {
+        height: "16px", padding: "0 8px", margin: "0", fontSize: "0.6em", borderRadius: "999px", color: "#ddd6fe",
+        background: "rgba(124,58,237,0.22)", border: "1px solid rgba(168,85,247,0.45)", whiteSpace: "nowrap"
+      },
+      callback: async () => { _watchLayoutMode = next[_watchLayoutMode]; await renderStreamr(); }
+    })]
+  });
+}
+
+// 🧰 Tools: a bottom sheet over the screen. The backdrop closes it.
+function buildToolsSheet(state: StreamrStorageData, stream: ActiveStreamSession, ctx: { fullVtuber: boolean; pollsAllowed: boolean; toyOn: boolean }): ExtUiNode[] {
+  if (!_toolsSheetOpen) return [];
+  const host = stream.isPlayerHost === true;
+  const oneOnOne = isOneOnOneCategory(stream.category);
+  const close = async (): Promise<void> => { _toolsSheetOpen = false; await renderStreamr(); };
+  // A tool that opens a modal or runs a beat closes the sheet first. keepOpen is for quick switches.
+  const btn = (text: string, fn: () => Promise<void>, o: { keepOpen?: boolean; on?: boolean; tint?: string } = {}): ExtUiNode => vui.part.button({
+    text,
+    disabled: _streamrBusy,
+    style: {
+      flex: "1 1 30%", minWidth: "0", height: "30px", padding: "0 4px", margin: "0", fontSize: "0.7em", borderRadius: "7px", color: "#fff",
+      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+      background: o.on ? "rgba(124,58,237,0.45)" : (o.tint || "rgba(255,255,255,0.06)"),
+      border: o.on ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.14)"
+    },
+    callback: async () => {
+      if (!o.keepOpen) await close();
+      await fn();
+    }
+  });
+  const group = (title: string, items: ExtUiNode[]): ExtUiNode[] => items.length ? [
+    vui.part.text({ text: title, style: { fontSize: "0.6em", fontWeight: "bold", letterSpacing: "0.08em", color: "#a78bfa", margin: "4px 0 0" } }),
+    vui.part.row({ style: { gap: "5px", flexWrap: "wrap", width: "100%" }, content: items })
+  ] : [];
+  const angleOn = !ctx.fullVtuber;
+  const camera: ExtUiNode[] = host ? [] : [
+    btn(stream.autoCamera ? "\u{1F4F7} Auto" : "\u{1F4F7} Hold", async () => {
+      const st = await loadStreamrState();
+      if (!st.activeStream) return;
+      st.activeStream.autoCamera = !st.activeStream.autoCamera;
+      await saveStreamrState(st);
+      await renderStreamr();
+    }, { keepOpen: true, on: stream.autoCamera === true }),
+    btn(`${aspectDimensions(stream.aspect).label} ${aspectShortLabel(stream.aspect)}`, async () => { await cycleStreamAspect(); }),
+    btn("\u{1F4F8} Snap", async () => { await executeStreamBeat({ mode: "reframe", forceNewImage: true }); }),
+    ...(state.settings.showImagePromptButton ? [btn("\u{1F5BC}\u{FE0F} Prompt", async () => { await openStreamImagePromptModal(); })] : [])
+  ];
+  const curAngle = stream.cameraAngleOverride || "default";
+  const angleChips: ExtUiNode[] = angleOn && !(host && stream.camPaused) ? [
+    btn(stream.cameraAngleLock ? "\u{1F512} Lock" : "1× Next", async () => { await setCameraAngle(undefined, !stream.cameraAngleLock); }, { keepOpen: true, on: stream.cameraAngleLock === true }),
+    ...CAMERA_ANGLE_PRESETS.map((p) => btn(p.short || p.label, async () => { await setCameraAngle(p.id === "default" ? null : p.id); }, { keepOpen: true, on: curAngle === p.id }))
+  ] : [];
+  const games: ExtUiNode[] = [
+    ...(ctx.toyOn ? [btn(normalizeToy(stream.activeToy).controller !== "tips" ? "\u{1F3AE} Toy ●" : "\u{1F3AE} Toy", async () => { await openToyPanel(); }, { tint: "rgba(236,72,153,0.18)" })] : []),
+    ...(!oneOnOne && (ctx.pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [btn(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
+    btn(moodButtonLabel(stream).replace(/ · Needr$/, ""), async () => { await openStreamMoodModal(); }),
+    ...(stream.beatCount > 0 && !oneOnOne ? [btn("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
+    ...(!oneOnOne ? [btn(stream.activeEncounter ? "\u{1F44B} Send Off" : (stream.encounterRequested ? "\u{1F3B2} Encounter ●" : "\u{1F3B2} Encounter"), async () => { await requestEncounterChange(); })] : []),
+    ...(stream.activeEncounter ? [btn(stream.activeEncounter.onCamera ? "\u{1F6B6} In Frame" : "\u{1F6B6} Out of Frame", async () => { await toggleEncounterCamera(); }, { keepOpen: true })] : [])
+  ];
+  const nextOverlay: Record<ChatOverlayMode, ChatOverlayMode> = { off: "box", box: "danmaku", danmaku: "off" };
+  const overlayMode = state.settings.chatOverlayMode;
+  const room: ExtUiNode[] = [
+    ...(!oneOnOne ? [btn(`\u{1F4AC} Overlay: ${CHAT_OVERLAY_LABEL[overlayMode]}`, async () => {
+      const st = await loadStreamrState();
+      st.settings.chatOverlayMode = nextOverlay[st.settings.chatOverlayMode];
+      await saveStreamrState(st);
+      await renderStreamr();
+    }, { keepOpen: true, on: overlayMode !== "off" })] : []),
+    ...(!host ? [btn("\u{1F52E} Hex", async () => { await openStreamerHexEditor(stream.streamerId); })] : []),
+    ...(!host && stream.playerInRoom ? [btn(stream.playerInFrame === "on_camera" ? "\u{1F4CD} On-Cam" : "\u{1F4CD} Off-Cam", async () => { await toggleStreamPlayerFrame(); }, { keepOpen: true, on: stream.playerInFrame === "on_camera" })] : []),
+    ...(!host && stream.playerInRoom && stream.playerInFrame !== "on_camera" && !oneOnOne ? [btn(stream.offCamTease ? "\u{1F525} Tease on" : "\u{1F525} Tease", async () => { await toggleOffCamTease(); }, { keepOpen: true, on: stream.offCamTease === true })] : []),
+    ...(host ? [btn(`\u{1F465} Room (${(stream.roomMembers || []).length + (stream.remoteGuestIds || []).length})`, async () => { await openHostRoomDrawer(); })] : []),
+    ...(host && !oneOnOne ? [btn("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : [])
+  ];
+  const setup: ExtUiNode[] = [
+    btn("\u{1F3AC} Director", async () => { await openStreamDirectorModal(); }),
+    btn("\u{1F4CB} Menu Editor", async () => { await openTipMenuEditor(); }),
+    btn("\u{1F4DC} Lore", async () => { await openChannelLoreModal(stream.streamerId, stream.vtuberName || stream.streamerName, host); }),
+    btn("\u{1F465} Roster", async () => { await openChannelProfileModal(stream.streamerId, stream.streamerName); }),
+    btn("⚙\u{FE0F} Settings", async () => { await openStreamrSettingsModal(); })
+  ];
+  return [
+    vui.part.button({
+      text: "",
+      style: { position: "absolute", top: "0", left: "0", right: "0", bottom: "0", width: "100%", height: "100%", margin: "0", padding: "0", border: "none", borderRadius: "0", background: "rgba(0,0,0,0.55)", zIndex: "15" },
+      callback: close
+    }),
+    vui.part.column({
+      style: {
+        position: "absolute", bottom: "0", left: "0", right: "0", maxHeight: "72%", overflowY: "auto", zIndex: "20",
+        background: "#14141f", borderTop: "1px solid rgba(168,85,247,0.5)", borderRadius: "14px 14px 0 0", padding: "10px", gap: "5px", margin: "0"
+      },
+      content: [
+        vui.part.row({
+          style: { justifyContent: "space-between", alignItems: "center", width: "100%" },
+          content: [
+            vui.part.text({ text: "\u{1F9F0} Tools", style: { fontSize: "0.84em", fontWeight: "bold", color: "#fff", margin: "0" } }),
+            vui.part.button({ text: "✕", style: { width: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.8em" }, callback: close })
+          ]
+        }),
+        ...group("CAMERA", [...camera, ...angleChips]),
+        ...group("GAMES & INTERACTIVE", games),
+        ...group("ROOM & OVERLAY", room),
+        ...group("CHANNEL & SETUP", setup)
+      ]
+    })
+  ];
+}
+
 function dockToolButton(text: string, onClick: () => Promise<void>, extraStyle?: Record<string, any>): ExtUiNode {
   return vui.part.button({
     text,
@@ -14444,6 +14907,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     },
     callback: async () => {
       _streamrViewMode = "lobby";
+      _toolsSheetOpen = false;
       markDraftsForReset();
       await renderStreamr();
     }
@@ -14505,59 +14969,12 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
                 text: `${catDef.emoji} ${stream.title}`,
                 style: { fontSize: "0.69em", color: "rgba(255,255,255,0.58)", margin: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: "1", minWidth: "0" }
               }),
-              // 1.13.0: The player is at the streamer's place. A tap moves the player into view of the camera or out of it.
-              ...(stream.playerInRoom && !stream.isPlayerHost
-                ? [vui.part.button({
-                    text: stream.playerInFrame === "on_camera" ? "\u{1F4CD} In Room (On-Cam)" : "\u{1F4CD} In Room (Off-Cam)",
-                    disabled: _streamrBusy,
-                    style: {
-                      height: "18px", padding: "0 5px", margin: "0", fontSize: "0.6em", flexShrink: "0", color: "#e0f2fe", borderRadius: "9px",
-                      background: stream.playerInFrame === "on_camera" ? "rgba(14,165,233,0.45)" : "rgba(14,165,233,0.16)",
-                      border: "1px solid rgba(56,189,248,0.6)"
-                    },
-                    callback: async () => { await toggleStreamPlayerFrame(); }
-                  })]
-                : []),
-              // 1.20.0: Off camera, the player can tease the streamer (see "Off-camera tease & stealth risk").
-              ...(stream.playerInRoom && !stream.isPlayerHost && stream.playerInFrame !== "on_camera" && !isOneOnOneCategory(stream.category)
-                ? [vui.part.button({
-                    text: stream.offCamTease ? "\u{1F525} Tease on" : "\u{1F525} Tease",
-                    disabled: _streamrBusy,
-                    style: {
-                      height: "18px", padding: "0 5px", margin: "0", fontSize: "0.6em", flexShrink: "0", color: "#ffe4e6", borderRadius: "9px",
-                      background: stream.offCamTease ? "rgba(225,29,72,0.45)" : "rgba(225,29,72,0.14)",
-                      border: "1px solid rgba(251,113,133,0.6)"
-                    },
-                    callback: async () => { await toggleOffCamTease(); }
-                  })]
-                : []),
-              ...stealthBadge(stream),
-              ...toyBadge(stream)
             ]
           })
         ]
       }),
-      // Single dedicated Hex target button in header (no duplicate status-bar button)
-      // 1.8.9: The header buttons show a word next to the icon.
-      // 1.14.0: Not on the player's own stream.
-      ...(stream.isPlayerHost ? [] : [vui.part.button({
-        text: "🔮 Hex",
-        style: {
-          height: "26px", padding: "0 6px", margin: "0", fontSize: "0.66em", flexShrink: "0", color: "#fff",
-          borderRadius: "6px",
-          background: hexSnap.active ? "rgba(147,51,234,0.42)" : "rgba(255,255,255,0.06)",
-          border: hexSnap.active ? "1px solid #c084fc" : "1px solid rgba(255,255,255,0.12)"
-        },
-        callback: async () => { await openStreamerHexEditor(stream.streamerId); }
-      })]),
-      vui.part.button({
-        text: "🎬 Director",
-        style: {
-          height: "26px", padding: "0 6px", margin: "0", fontSize: "0.66em", flexShrink: "0", color: "#fff",
-          borderRadius: "6px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)"
-        },
-        callback: async () => { await openStreamDirectorModal(); }
-      }),
+      // 1.22.0: Hex and Director moved into the 🧰 Tools sheet, and the status pills float on the image (see
+      // "Watch layout"). The header keeps the name, the title and End.
       // 1.9.1: End opens a recap sheet, so a misclick next to Director never ends the stream.
       vui.part.button({
         text: stream.isPlayerHost ? "🛑 End" : "⏹ End",
@@ -14580,89 +14997,30 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ]
   });
 
-  const hexBanner: ExtUiNode[] = hexSnap.active ? [
-    vui.part.button({
-      text: `🔮 Hex active: ${hexSnap.readout || "under a spell"}${hexSnap.left !== null ? ` (${hexSnap.left} left)` : ""}`,
-      style: {
-        width: "100%",
-        padding: "3px 8px",
-        margin: "0",
-        borderRadius: "0",
-        background: "linear-gradient(90deg, rgba(88,28,135,0.55), rgba(126,34,206,0.35))",
-        border: "none",
-        borderBottom: "1px solid rgba(192,132,252,0.35)",
-        color: "#f3e8ff",
-        fontSize: "0.7em",
-        textAlign: "left",
-        flexShrink: "0"
-      },
-      callback: async () => { await openStreamerHexEditor(stream.streamerId); }
-    })
-  ] : [];
-
-  // Crowdfunded Tip Goal Bar (renders when a goal is set or tips have been collected)
-  const goalNodes: ExtUiNode[] = stream.goal ? (() => {
-    const pct = Math.min(100, Math.round((stream.goal.currentCredits / Math.max(1, stream.goal.targetCredits)) * 100));
-    const reached = pct >= 100;
-    return [
-      vui.part.column({
-        style: {
-          width: "100%",
-          padding: "4px 8px",
-          background: reached ? "rgba(6, 78, 59, 0.45)" : "rgba(30, 27, 75, 0.55)",
-          borderBottom: "1px solid rgba(255,255,255,0.08)",
-          gap: "2px",
-          flexShrink: "0"
-        },
-        content: [
-          vui.part.row({
-            style: { justifyContent: "space-between", alignItems: "center" },
-            content: [
-              vui.part.text({
-                text: `${reached ? "🎉" : "🎯"} ${goalDisplayLabel(stream)}`,
-                style: { fontSize: "0.7em", fontWeight: "bold", color: reached ? "#6ee7b7" : "#e9d5ff", margin: "0" }
-              }),
-              vui.part.text({
-                text: `${stream.goal.currentCredits.toLocaleString()} / ${stream.goal.targetCredits.toLocaleString()} Cr (${pct}%)`,
-                style: { fontSize: "0.68em", fontWeight: "bold", color: "#fde047", margin: "0" }
-              })
-            ]
-          }),
-          vui.part.box({
-            style: {
-              width: "100%",
-              height: "4px",
-              borderRadius: "999px",
-              background: "rgba(255,255,255,0.12)",
-              overflow: "hidden"
-            },
-            content: [
-              vui.part.box({
-                style: {
-                  width: `${pct}%`,
-                  height: "100%",
-                  background: reached ? "#10b981" : "linear-gradient(90deg, #8b5cf6, #f59e0b)"
-                }
-              })
-            ]
-          })
-        ]
-      })
-    ];
-  })() : [];
-
+  // 1.22.0: The hex banner and the goal bar are HUD pills on the image now (see buildStageHud).
   const chatBoxHeight: StreamChatBoxHeight = state.settings.chatBoxHeight || "high";
   // 1.12.0: The overlay model for the current emotion (or the base avatar).
   const modelOverlay = await getStreamModelOverlay(stream.streamerId, stream.modelEmotion || "");
-  // 1.14.0: The player's paused camera shows the BRB screen.
-  const videoStage = stream.isPlayerHost && stream.camPaused ? buildBrbStage() : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay);
-
   const oneOnOneView = isOneOnOneCategory(stream.category);
+  // 1.22.0: The HUD, the chat overlay and (Cinema) the caption sit on the image (see "Watch layout").
+  const layout = _watchLayoutMode;
+  const brb = stream.isPlayerHost && stream.camPaused === true;
+  const captionOn = layout === "cinema";
+  // The Chat layout shows the whole feed, and its image is too small for a box, so the overlay stays off there.
+  const overlayNodes = layout === "chat" ? [] : buildChatOverlay(stream, state.settings.chatOverlayMode, state.settings.chatOverlayCorner, !!modelOverlay, captionOn);
+  const stageExtras = [
+    ...buildStageHud(stream, { hexActive: hexSnap.active, hexLeft: hexSnap.left }),
+    ...overlayNodes,
+    ...(captionOn ? buildCinemaCaption(stream) : [])
+  ];
+  // 1.14.0: The player's paused camera shows the BRB screen.
+  const videoStage = brb ? buildBrbStage(stageExtras, stageLayoutStyle(layout)) : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay, stageExtras, stageLayoutStyle(layout));
   // 1.11.3: The time scopes use the Lobby's cached clock when it has one, so the watch screen makes no clock call.
   const watchTags = mergeStreamrScopes(await getStreamrTags(stream.streamerId), streamrScopesFor({
     category: stream.category, baseStyle: stream.locationPlan?.baseStyle || null, clock: _lobbyDataCache?.clock || null
   }));
   const pollsAllowed = tagEnum(watchTags, "polls") !== "never";
+  // 1.22.0: The strip scrolls past 54 px, so long lines no longer push the image away.
   const subtitleStrip = vui.part.column({
     style: {
       width: "100%",
@@ -14670,7 +15028,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       background: "#13131d",
       borderBottom: "1px solid rgba(255,255,255,0.09)",
       gap: "2px",
-      flexShrink: "0"
+      flexShrink: "0",
+      maxHeight: "54px",
+      overflowY: "auto"
     },
     content: stream.isPlayerHost ? buildHostSubtitleNodes(stream) : [
       ...(stream.streamerAction ? [
@@ -14689,7 +15049,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   });
 
   // Live Interactive Poll Card (if open)
-  const pollNodes: ExtUiNode[] = (stream.poll && stream.poll.isOpen) ? (() => {
+  // 1.22.0: The 📊 pill on the image folds the card away.
+  const pollNodes: ExtUiNode[] = (stream.poll && stream.poll.isOpen && _pollFoldedKey !== pollFoldKey(stream)) ? (() => {
     const p = stream.poll!;
     const totalVotes = Math.max(1, p.options.reduce((acc, o) => acc + o.votes, 0));
     return [
@@ -14785,13 +15146,25 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
 
   // Reverse chat order (newest messages pinned at top of chat feed) so the latest reactions are
   // always immediately visible without manual scrolling!
-  const reversedChat = [...stream.chatLog].reverse();
+  // 1.22.0: A run of system or room lines (an encounter, a tier reached, a poll result) is one event, so the run
+  // keeps its own order and reads top to bottom. Only the blocks go newest first.
+  const chatBlocks: StreamChatLine[][] = [];
+  for (const line of stream.chatLog) {
+    const grouped = line.kind === "system" || line.kind === "room";
+    const last = chatBlocks[chatBlocks.length - 1];
+    if (grouped && last && (last[0].kind === "system" || last[0].kind === "room")) last.push(line);
+    else chatBlocks.push([line]);
+  }
+  const reversedChat = chatBlocks.reverse().flat();
   const chatRows: ExtUiNode[] = [];
   if (_streamrBusy) {
     chatRows.push(
       vui.part.text({
         // 1.12.9: Stream texts use the avatar name on a VTuber stream.
-        text: stream.isPlayerHost ? (oneOnOneView ? "⏳ Your viewer is responding..." : "⏳ Live chat is reacting...") : oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
+        // 1.22.0: An image-only action makes no chat, so it says so.
+        text: _streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Updating camera frame..."
+          : _streamrBusyKind === "plan" ? "\u23F3 Setting things up..."
+          : stream.isPlayerHost ? (oneOnOneView ? "⏳ Your viewer is responding..." : "⏳ Live chat is reacting...") : oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
         style: { fontSize: "0.74em", color: "#a78bfa", fontStyle: "italic", padding: "3px 4px", margin: "0 0 2px" }
       })
     );
@@ -14800,8 +15173,14 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     chatRows.push(buildChatRowNode(line));
   }
 
+  // 1.22.0: Cinema shows a 2-line ticker (or no feed while the chat shows on the image), and Chat fills the screen.
+  const overlayTakesChat = layout === "cinema" && overlayNodes.length > 0;
   const chatFeedHeightStyle: Record<string, string> =
-    chatBoxHeight === "short"
+    layout === "cinema"
+      ? { height: "58px", minHeight: "58px", maxHeight: "58px", flexGrow: "0", flexShrink: "0" }
+      : layout === "chat"
+      ? { minHeight: "120px", flexGrow: "1", flexShrink: "1" }
+      : chatBoxHeight === "short"
       ? { height: "72px", minHeight: "64px", maxHeight: "72px", flexGrow: "0", flexShrink: "0" }
       : chatBoxHeight === "medium"
       ? { height: "155px", minHeight: "135px", maxHeight: "155px", flexGrow: "0", flexShrink: "0" }
@@ -14862,7 +15241,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ]
   });
 
-  const bottomDock = stream.isPlayerHost ? buildHostDock(stream, pollsAllowed, !fullVtuber) : stream.endedByStreamer ? endedDock : vui.part.column({
+  const bottomDock = stream.isPlayerHost ? buildHostDock(stream) : stream.endedByStreamer ? endedDock : vui.part.column({
     style: {
       width: "100%",
       padding: "5px 7px 6px",
@@ -14872,90 +15251,43 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       flexShrink: "0"
     },
     content: [
-      // 1.21.0: The player's toy remote, while the player holds control.
-      ...toyControlStrip(stream),
-      // 1.8.9: Every dock button now has a word next to its icon, and the tools sit in their own row with
-      // 28 px tall buttons. Before 1.8.9, five of these buttons showed only an icon in a 25 px square.
-      vui.part.row({
-        style: { gap: "4px", alignItems: "center", width: "100%" },
-        content: [
-          dockToolButton(stream.autoCamera ? "📷 Auto" : "📷 Hold", async () => {
-            const st = await loadStreamrState();
-            if (st.activeStream) {
-              st.activeStream.autoCamera = !st.activeStream.autoCamera;
-              await saveStreamrState(st);
-              api.v1.ui.toast(
-                st.activeStream.autoCamera
-                  ? "Auto camera on: each beat makes a new image."
-                  : "Auto camera on hold: only Snap, Superchats and Hex hits make a new image.",
-                { type: "info" }
-              );
-              await renderStreamr();
-            }
-          }, stream.autoCamera ? { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" } : undefined),
-          dockToolButton(`${aspectInfo.label} ${aspectShortLabel(stream.aspect)}`, async () => { await cycleStreamAspect(); }),
-          dockToolButton("📸 Snap", async () => { await executeStreamBeat({ mode: "reframe", forceNewImage: true }); }),
-          // Optional button to view & edit the exact image prompt (controlled in Streamr Settings)
-          ...(state.settings.showImagePromptButton ? [
-            dockToolButton("🖼️ Prompt", async () => { await openStreamImagePromptModal(); },
-              { background: "rgba(145,70,255,0.22)", border: "1px solid rgba(168,85,247,0.5)" })
-          ] : []),
-          // 1.8.9: Polls had no button outside the Director. A 1-on-1 stream has no crowd to vote.
-          // 1.11.3: Hidden when the streamer's tags say "polls=never" (an open poll still shows its button).
-          ...(!isOneOnOneCategory(stream.category) && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [
-            dockToolButton(stream.poll && stream.poll.isOpen ? "📊 Poll ●" : "📊 Poll", async () => { await openLivePollModal(); })
-          ] : []),
-          // 1.18.0: The tip menu (a stream with no menu offers to make one).
-          dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuDrawer(); },
-            { background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.55)" }),
-          // 1.15.0: Save this moment as a running gag of the channel.
-          ...(stream.beatCount > 0 && !isOneOnOneCategory(stream.category) ? [
-            dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })
-          ] : []),
-          // 1.16.0: The stranger in or out of the camera's view.
-          ...(stream.activeEncounter ? [
-            dockToolButton(stream.activeEncounter.onCamera ? "\u{1F6B6} In Frame" : "\u{1F6B6} Out of Frame", async () => { await toggleEncounterCamera(); })
-          ] : []),
-          // 1-Step Beat Rewind button when undo snapshot exists
-          ...(stream.lastUndo ? [
-            dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })
-          ] : [])
-        ]
-      }),
+      // 1.21.0: The player's toy remote, while the player holds control (the 📳 pill hides it).
+      ...(_toyStripHidden ? [] : toyControlStrip(stream)),
+      // 1.22.0: One row for the main loop. Every other tool is in the 🧰 Tools sheet.
       vui.part.row({
         style: { gap: "4px", alignItems: "center", width: "100%" },
         content: [
           vui.part.button({
-            text: _streamrBusy ? "⏳ Live..." : "▶ Next Beat",
+            text: _streamrBusy ? (_streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Frame..." : "⏳ Live...") : "▶ Next",
             disabled: _streamrBusy,
             style: {
-              flex: "1.4", height: "28px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
+              flex: "1.4", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
               background: "rgba(145,70,255,0.34)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff"
             },
             callback: async () => {
               await executeStreamBeat({ mode: "watch" });
             }
           }),
-          // 1.19.0: The camera angle of the next image (not for a full VTuber).
-          ...(!fullVtuber ? [cameraAngleButton(stream)] : []),
-          // 1.21.0: The toy panel on a stream where the toy counts (see "Toy control").
-          ...(toyAllowed(stream, rosterInfo.adultContentEnabled) ? [dockToolButton("\u{1F3AE} Toy", async () => { await openToyPanel(); },
-            normalizeToy(stream.activeToy).controller === "player" ? { background: "rgba(236,72,153,0.4)", border: "1px solid #f472b6" } : undefined)] : []),
           vui.part.button({
             text: "💸 Tip",
             disabled: _streamrBusy,
             style: {
-              flex: "1", height: "28px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
+              flex: "1", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
               background: "linear-gradient(135deg, rgba(217,119,6,0.45), rgba(225,29,72,0.45))",
               border: "1px solid #f59e0b", borderRadius: "6px", color: "#fef08a"
             },
             callback: async () => {
               await openSuperchatModal();
             }
-          })
+          }),
+          // 1.18.0: The tip menu (a stream with no menu offers to make one).
+          dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuDrawer(); },
+            { height: "30px", fontSize: "0.72em", background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.55)" }),
+          ...(stream.lastUndo ? [dockToolButton("↩", async () => { await rewindLastBeat(); }, { flex: "0 0 30px", height: "30px", fontSize: "0.8em" })] : []),
+          dockToolButton("\u{1F9F0} Tools", async () => { _toolsSheetOpen = !_toolsSheetOpen; await renderStreamr(); },
+            { flex: "0.9 1 0", height: "30px", fontSize: "0.72em", ...(_toolsSheetOpen ? { background: "rgba(124,58,237,0.45)", border: "1px solid #a855f7" } : {}) })
         ]
       }),
-      ...(!fullVtuber ? cameraAngleStrip(stream) : []),
       vui.part.row({
         style: { gap: "5px", alignItems: "center", width: "100%" },
         content: [
@@ -15011,16 +15343,26 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       showLastChat: true,
       extraLeft: [lobbyStatusBtn]
     },
+    // 1.22.0: One root holds the screen, so the 🧰 Tools sheet can sit over all of it.
     roots: [
       ...(purgeNode ? [purgeNode] : []),
-      topChannelBar,
-      ...hexBanner,
-      ...goalNodes,
-      videoStage,
-      subtitleStrip,
-      ...pollNodes,
-      liveChatFeed,
-      bottomDock
+      vui.part.column({
+        style: { position: "relative", flexGrow: "1", minHeight: "0", overflow: "hidden", width: "100%", gap: "0", margin: "0", padding: "0" },
+        content: [
+          topChannelBar,
+          videoStage,
+          ...(layout === "cinema" ? [] : [subtitleStrip]),
+          buildLayoutDivider(),
+          ...pollNodes,
+          ...(overlayTakesChat ? [] : [liveChatFeed]),
+          bottomDock,
+          ...(stream.endedByStreamer ? [] : buildToolsSheet(state, stream, {
+            fullVtuber,
+            pollsAllowed,
+            toyOn: stream.isPlayerHost ? !oneOnOneView && stream.spiciness >= TOY_SPICE_MIN : toyAllowed(stream, rosterInfo.adultContentEnabled)
+          }))
+        ]
+      })
     ]
   });
 }
@@ -15461,8 +15803,9 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
   await extClient.render({
     windowTitle: "📺 Streamr",
     containerStyle: { background: "linear-gradient(180deg, #120c24 0%, #0b0b12 100%)" },
+    // 1.22.0: flex-start: a NovelAI column spreads its parts by default, and the folded setup box left gaps.
     bodyStyle: {
-      flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden",
+      flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", justifyContent: "flex-start",
       display: "flex", flexDirection: "column", padding: "10px", width: "100%", boxSizing: "border-box"
     },
     initialDrafts,
@@ -15519,16 +15862,29 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
           border: "1px solid rgba(255,255,255,0.09)", marginBottom: "10px"
         },
         content: [
-          vui.part.text({ text: "STREAM SETUP", style: { fontSize: "0.66em", fontWeight: "bold", letterSpacing: "0.08em", opacity: "0.6", margin: "0 0 5px" } }),
-          categoryChips,
-          aspectAndSpiceRow,
-          vui.part.textInput({
-            fieldKey: "streamr_lobby_title",
-            initialValue: _lobbyTitleDraft,
-            placeholder: "Optional stream title or dare premise...",
-            style: { width: "100%", height: "26px", margin: "0", padding: "3px 8px", fontSize: "0.78em" },
-            onChange: (v) => { _lobbyTitleDraft = v; }
-          })
+          // 1.22.0: Folded, the box is one bar that names the setup ("💬 Chatting · ▭ 16:9 · 🌶️ 1 · Setup ▾").
+          vui.part.button({
+            text: _lobbySetupOpen
+              ? "STREAM SETUP \u25B4"
+              : `${(() => { const c = STREAM_CATEGORIES.find((x) => x.key === _lobbyCategory); return c ? `${c.emoji} ${c.shortLabel}` : _lobbyCategory; })()} \u00b7 ${aspectDimensions(_lobbyAspect).label} ${aspectShortLabel(_lobbyAspect)} \u00b7 \u{1F336}\u{FE0F} ${_lobbySpiciness}${_lobbyTitleDraft.trim() ? " \u00b7 \u270F\u{FE0F}" : ""} \u00b7 Setup \u25BE`,
+            style: {
+              width: "100%", height: "26px", padding: "0 4px", margin: _lobbySetupOpen ? "0 0 5px" : "0", textAlign: "left", border: "none", background: "transparent",
+              color: _lobbySetupOpen ? "rgba(255,255,255,0.6)" : "#e9d5ff", fontSize: _lobbySetupOpen ? "0.66em" : "0.76em", fontWeight: "bold",
+              letterSpacing: _lobbySetupOpen ? "0.08em" : "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis"
+            },
+            callback: async () => { _lobbySetupOpen = !_lobbySetupOpen; await renderStreamr(); }
+          }),
+          ...(_lobbySetupOpen ? [
+            categoryChips,
+            aspectAndSpiceRow,
+            vui.part.textInput({
+              fieldKey: "streamr_lobby_title",
+              initialValue: _lobbyTitleDraft,
+              placeholder: "Optional stream title or dare premise...",
+              style: { width: "100%", height: "26px", margin: "0", padding: "3px 8px", fontSize: "0.78em" },
+              onChange: (v) => { _lobbyTitleDraft = v; }
+            })
+          ] : [])
         ]
       }),
       vui.part.row({
@@ -15722,7 +16078,14 @@ async function renderStreamrEditView(): Promise<void> {
   const needsBase = model.useRef && !model.base;
 
   const modelSection: ExtUiNode[] = !d.mode ? [] : [
-    vui.part.text({ text: "🎭 VTuber Model", style: { fontSize: "0.95em", fontWeight: "bold", color: "#fff", margin: "16px 0 2px" } }),
+    // 1.22.0: The switches and the images save at once. Only the prompt needs 💾 Save Prompt (a generation saves it too).
+    vui.part.row({
+      style: { alignItems: "center", justifyContent: "flex-start", gap: "6px", margin: "16px 0 2px" },
+      content: [
+        vui.part.text({ text: "🎭 VTuber Model", style: { fontSize: "0.95em", fontWeight: "bold", color: "#fff", margin: "0" } }),
+        vui.part.text({ text: "Auto-saves", style: { fontSize: "0.6em", fontWeight: "bold", color: "#86efac", margin: "0", padding: "1px 6px", borderRadius: "999px", border: "1px solid rgba(134,239,172,0.5)", background: "rgba(22,101,52,0.3)" } })
+      ]
+    }),
     vui.part.text({
       text: "The prompt fills itself from the settings above. You can change it before you generate.",
       style: { fontSize: "0.68em", opacity: "0.55", margin: "0 0 4px", color: "#fff", whiteSpace: "normal" }
@@ -15740,6 +16103,10 @@ async function renderStreamrEditView(): Promise<void> {
           _editPromptDraft = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
           markDraftsForReset();
           await rerender();
+        }, busy),
+        chip("\u{1F4BE} Save Prompt", false, async () => {
+          await updateVtuberModel(c.lorebookId, (m) => { m.prompt = String(_editPromptDraft || "").slice(0, 2000); });
+          api.v1.ui.toast("Model prompt saved.", { type: "success" });
         }, busy),
         chip(genLabel("base", !!model.base) + " avatar", false, async () => { await savePromptThenGenerate("base"); }, busy)
       ]
@@ -15795,14 +16162,30 @@ async function renderStreamrEditView(): Promise<void> {
           content: [
             vui.part.text({ text: `${emo.emoji} ${emo.label}`, style: { fontSize: "0.72em", color: "#fff", margin: "0", textAlign: "center" } }),
             img ? buildModelImageCard(img, checker) : emptySlot("Empty"),
-            vui.part.button({
-              text: genLabel(emo.key, !!img),
-              disabled: busy || needsBase,
-              style: {
-                height: "24px", padding: "0 4px", margin: "0", fontSize: "0.68em",
-                background: "rgba(145,70,255,0.3)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff"
-              },
-              callback: async () => { await savePromptThenGenerate(emo.key); }
+            vui.part.row({
+              style: { gap: "3px", width: "100%" },
+              content: [
+                vui.part.button({
+                  text: genLabel(emo.key, !!img),
+                  disabled: busy || needsBase,
+                  style: {
+                    flex: "1", minWidth: "0", height: "24px", padding: "0 4px", margin: "0", fontSize: "0.68em",
+                    background: "rgba(145,70,255,0.3)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff"
+                  },
+                  callback: async () => { await savePromptThenGenerate(emo.key); }
+                }),
+                // 1.22.0: Clears this emotion. The stream then shows the base avatar for it.
+                ...(img ? [vui.part.button({
+                  text: "\u2715",
+                  disabled: busy,
+                  style: { flex: "0 0 24px", height: "24px", padding: "0", margin: "0", fontSize: "0.68em", borderRadius: "6px", color: "#fecaca", background: "rgba(185,28,28,0.25)", border: "1px solid rgba(239,68,68,0.5)" },
+                  callback: async () => {
+                    await updateVtuberModel(c.lorebookId, (m) => { delete m.emotions[emo.key]; });
+                    await purgeOldStreamImages([img.id]);
+                    await rerender();
+                  }
+                })] : [])
+              ]
             })
           ]
         });
@@ -15843,6 +16226,15 @@ async function renderStreamrEditView(): Promise<void> {
             style: { width: "30px", height: "30px", borderRadius: "50%", objectFit: "cover", flexShrink: "0" }
           }),
           vui.part.text({ text: `✏️ ${c.displayName}`, style: { fontSize: "1em", fontWeight: "bold", color: "#fff", margin: "0", flexGrow: "1" } })
+        ]
+      }),
+      // 1.22.0: The channel's viewers and running gags, one tap from the character's page.
+      vui.part.row({
+        style: { gap: "6px", alignItems: "center", justifyContent: "flex-start", margin: "0 0 8px", flexWrap: "wrap" },
+        content: [
+          vui.part.text({ text: "Channel Community", style: { fontSize: "0.72em", opacity: "0.7", margin: "0", color: "#fff" } }),
+          chip("\u{1F465} 30-Viewer Roster", false, async () => { await openChannelProfileModal(c.lorebookId, c.displayName); }),
+          chip("\u{1F4DC} Channel Lore", false, async () => { await openChannelLoreModal(c.lorebookId, d.name.trim() || c.displayName, false); })
         ]
       }),
       ...(!_editEntryFound ? [vui.part.text({
@@ -16159,6 +16551,11 @@ let _glGoalLabel = "";
 let _glGoalAmt = "";
 let _glPollQ = "";
 let _glPollOpts = "";
+// 1.22.0: The Go Live identity fold, and the search text of each contact picker.
+let _glIdentityOpen = true;
+let _glPrivSearch = "";
+let _glKnownSearch = "";
+let _glRemoteSearch = "";
 let _glPresence: any = null;
 
 async function openGoLiveSetup(): Promise<void> {
@@ -16178,6 +16575,7 @@ async function openGoLiveSetup(): Promise<void> {
 async function suggestHostTitle(personaName: string): Promise<void> {
   if (_streamrBusy) return;
   _streamrBusy = true;
+  _streamrBusyKind = "plan";
   try {
     const cat = getCategoryDef(_glCategory);
     const res = await extClient.rpc<{ text: string }>("budgetGenerate", {
@@ -16251,6 +16649,11 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     _glGoalAmt = "";
     _glPollQ = "";
     _glPollOpts = "";
+    // 1.22.0: After the first stream, the channel and VTuber identity starts folded.
+    _glIdentityOpen = prof.streamCount === 0;
+    _glPrivSearch = "";
+    _glKnownSearch = "";
+    _glRemoteSearch = "";
     try { _glPresence = await extClient.rpc<any>("getStreamPresence", { streamerId: pid }, 6000); } catch { _glPresence = null; }
   }
   const outfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && _lobbySpiciness >= 4);
@@ -16263,6 +16666,34 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   const contacts = roster.candidates.filter((c) => c.inContacts);
   const notInRoom = contacts.filter((c) => !room.some((m) => m.id === c.lorebookId));
   const rerender = async (): Promise<void> => { await renderStreamr(); };
+  // 1.22.0: A contact picker. With more than 8 contacts it gets a name search, and it shows every match (picked
+  // contacts first). Before 1.22.0, the pickers stopped at 10 or 12 contacts.
+  const glPicker = (key: string, list: HostContactEntry[], picked: string[], query: string, setQuery: (v: string) => void, toggle: (id: string) => Promise<void>): ExtUiNode[] => {
+    const q = query.trim().toLowerCase();
+    const shown = [
+      ...list.filter((c) => picked.includes(c.lorebookId)),
+      ...list.filter((c) => !picked.includes(c.lorebookId) && (!q || String(c.displayName || "").toLowerCase().includes(q)))
+    ];
+    return [
+      ...(list.length > 8 ? [vui.part.row({
+        style: { alignItems: "center", gap: "4px", margin: "2px 0 4px" },
+        content: [
+          vui.part.textInput({
+            fieldKey: `${key}_search`, initialValue: query, placeholder: "Find a contact...",
+            style: { flexGrow: "1", height: "24px", margin: "0", padding: "2px 8px", fontSize: "0.74em" },
+            onChange: (v) => { setQuery(v); },
+            onSubmit: async (v) => { setQuery(v); await rerender(); }
+          }),
+          vui.part.button({ iconId: "search", text: "", style: { width: "24px", minWidth: "24px", height: "24px", padding: "0", margin: "0" }, callback: rerender })
+        ]
+      })] : []),
+      vui.part.row({
+        style: { gap: "4px", flexWrap: "wrap", justifyContent: "flex-start" },
+        content: shown.length ? shown.map((c) => glChip(c.displayName, picked.includes(c.lorebookId), async () => { await toggle(c.lorebookId); }))
+          : [vui.part.text({ text: q ? "No contact matches." : "No contacts to pick.", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } })]
+      })
+    ];
+  };
 
   const nodes: ExtUiNode[] = [];
   nodes.push(vui.part.row({
@@ -16277,15 +16708,47 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     style: { fontSize: "0.68em", opacity: "0.75", margin: "0 0 4px" }
   }));
 
-  nodes.push(glLabel("CHANNEL"));
+  // 1.22.0: The channel and the VTuber identity share one fold (see _glIdentityOpen).
+  const identity: ExtUiNode[] = [];
+  identity.push(glLabel("CHANNEL"));
   // 1.15.0
-  nodes.push(vui.part.button({
+  identity.push(vui.part.button({
     text: `\u{1F4DC} Channel lore (${(state.channelLore[pid] || []).length}/${LORE_MAX})`,
     style: { height: "24px", padding: "0 8px", margin: "0 0 4px", fontSize: "0.7em" },
     callback: async () => { await openChannelLoreModal(pid, prof.vtuberName && prof.vtuberMode ? prof.vtuberName : pname, true); }
   }));
-  nodes.push(glInput("gl_handle", _glHandle, "@YourChannel", (v) => { _glHandle = v; }));
-  nodes.push(glInput("gl_bio", _glBio, "Channel bio (optional)", (v) => { _glBio = v; }));
+  identity.push(glInput("gl_handle", _glHandle, "@YourChannel", (v) => { _glHandle = v; }));
+  identity.push(glInput("gl_bio", _glBio, "Channel bio (optional)", (v) => { _glBio = v; }));
+  identity.push(glLabel("VTUBER"));
+  identity.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap" },
+    content: [
+      glChip("Off", _glVtMode === "", async () => { _glVtMode = ""; await rerender(); }),
+      glChip("\u{1F3AD} Hybrid", _glVtMode === "hybrid", async () => { _glVtMode = "hybrid"; await rerender(); }),
+      glChip("\u{1F3AD} Full avatar", _glVtMode === "full", async () => { _glVtMode = "full"; await rerender(); })
+    ]
+  }));
+  if (_glVtMode) {
+    identity.push(glInput("gl_vt_name", _glVtName, "Avatar name", (v) => { _glVtName = v; }, { marginTop: "4px" }));
+    identity.push(glInput("gl_vt_tags", _glVtTags, "Avatar look tags (pink hair, cat ears, ...)", (v) => { _glVtTags = v; }));
+    identity.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", alignItems: "center" },
+      content: [glChip(_glKayfabe ? "\u{1F92B} Kayfabe: on" : "Kayfabe: off", _glKayfabe, async () => { _glKayfabe = !_glKayfabe; await rerender(); })]
+    }));
+    if (_glKayfabe) {
+      identity.push(vui.part.text({ text: "Knows it is you:", style: { fontSize: "0.66em", opacity: "0.7", margin: "3px 0 2px" } }));
+      identity.push(...glPicker("gl_known", contacts, _glKnownIds, _glKnownSearch, (v) => { _glKnownSearch = v; }, async (id) => {
+        _glKnownIds = _glKnownIds.includes(id) ? _glKnownIds.filter((x) => x !== id) : [..._glKnownIds, id];
+        await rerender();
+      }));
+    }
+  }
+  nodes.push(vui.part.button({
+    text: `${_glIdentityOpen ? "\u25BE" : "\u25B8"} Channel & VTuber Identity \u00b7 ${_glHandle || prof.channelHandle}${_glVtMode ? ` \u00b7 \u{1F3AD} ${_glVtName || "avatar"}` : ""}`,
+    style: { width: "100%", height: "28px", padding: "0 8px", margin: "6px 0 2px", fontSize: "0.74em", fontWeight: "bold", textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+    callback: async () => { _glIdentityOpen = !_glIdentityOpen; await rerender(); }
+  }));
+  if (_glIdentityOpen) nodes.push(...identity);
 
   nodes.push(glLabel("TITLE"));
   nodes.push(vui.part.row({
@@ -16316,10 +16779,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   }));
   if (_glCategory === "private") {
     nodes.push(vui.part.text({ text: "Who watches this private stream?", style: { fontSize: "0.7em", opacity: "0.7", margin: "4px 0 2px" } }));
-    nodes.push(vui.part.row({
-      style: { gap: "4px", flexWrap: "wrap" },
-      content: contacts.slice(0, 12).map((c) => glChip(c.displayName, _glPrivateId === c.lorebookId, async () => { _glPrivateId = c.lorebookId; await rerender(); }))
-    }));
+    nodes.push(...glPicker("gl_priv", contacts, _glPrivateId ? [_glPrivateId] : [], _glPrivSearch, (v) => { _glPrivSearch = v; }, async (id) => { _glPrivateId = id; await rerender(); }));
   }
   if (roster.adultContentEnabled) {
     nodes.push(glLabel("SPICINESS"));
@@ -16338,6 +16798,15 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
       glChip("\u{1F4F1} Phone set down", _glRig === "phone_set", async () => { _glRig = "phone_set"; await rerender(); })
     ]
   }));
+  // 1.22.0: The image shape of the stream.
+  nodes.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap", marginTop: "4px", justifyContent: "flex-start" },
+    content: (["H", "V", "S"] as StreamAspect[]).map((a) => glChip(`${aspectDimensions(a).label} ${aspectShortLabel(a)}`, _lobbyAspect === a, async () => {
+      _lobbyAspect = a;
+      _lobbyAspectPicked = true;
+      await rerender();
+    }))
+  }));
   nodes.push(vui.part.text({
     text: placeLabel
       ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
@@ -16351,31 +16820,6 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     style: { fontSize: "0.7em", opacity: "0.8", margin: "0" }
   }));
 
-  nodes.push(glLabel("VTUBER"));
-  nodes.push(vui.part.row({
-    style: { gap: "4px", flexWrap: "wrap" },
-    content: [
-      glChip("Off", _glVtMode === "", async () => { _glVtMode = ""; await rerender(); }),
-      glChip("\u{1F3AD} Hybrid", _glVtMode === "hybrid", async () => { _glVtMode = "hybrid"; await rerender(); }),
-      glChip("\u{1F3AD} Full avatar", _glVtMode === "full", async () => { _glVtMode = "full"; await rerender(); })
-    ]
-  }));
-  if (_glVtMode) {
-    nodes.push(glInput("gl_vt_name", _glVtName, "Avatar name", (v) => { _glVtName = v; }, { marginTop: "4px" }));
-    nodes.push(glInput("gl_vt_tags", _glVtTags, "Avatar look tags (pink hair, cat ears, ...)", (v) => { _glVtTags = v; }));
-    nodes.push(vui.part.row({
-      style: { gap: "4px", flexWrap: "wrap", alignItems: "center" },
-      content: [
-        glChip(_glKayfabe ? "\u{1F92B} Kayfabe: on" : "Kayfabe: off", _glKayfabe, async () => { _glKayfabe = !_glKayfabe; await rerender(); }),
-        ...(_glKayfabe ? [vui.part.text({ text: "Knows it is you:", style: { fontSize: "0.66em", opacity: "0.7", margin: "0 2px" } })] : []),
-        ...(_glKayfabe ? contacts.slice(0, 10).map((c) => glChip(c.displayName, _glKnownIds.includes(c.lorebookId), async () => {
-          _glKnownIds = _glKnownIds.includes(c.lorebookId) ? _glKnownIds.filter((x) => x !== c.lorebookId) : [..._glKnownIds, c.lorebookId];
-          await rerender();
-        })) : [])
-      ]
-    }));
-  }
-
   nodes.push(glLabel("ROOM GUESTS"));
   nodes.push(room.length
     ? vui.part.row({
@@ -16387,13 +16831,10 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
       })
     : vui.part.text({ text: "Nobody else is in your room.", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } }));
   nodes.push(vui.part.text({ text: "Remote collab guests (on a call, up to 2):", style: { fontSize: "0.68em", opacity: "0.7", margin: "5px 0 2px" } }));
-  nodes.push(vui.part.row({
-    style: { gap: "4px", flexWrap: "wrap" },
-    content: notInRoom.slice(0, 12).map((c) => glChip(c.displayName, _glRemoteIds.includes(c.lorebookId), async () => {
-      if (_glRemoteIds.includes(c.lorebookId)) _glRemoteIds = _glRemoteIds.filter((x) => x !== c.lorebookId);
-      else if (_glRemoteIds.length < 2) _glRemoteIds = [..._glRemoteIds, c.lorebookId];
-      await rerender();
-    }))
+  nodes.push(...glPicker("gl_remote", notInRoom, _glRemoteIds, _glRemoteSearch, (v) => { _glRemoteSearch = v; }, async (id) => {
+    if (_glRemoteIds.includes(id)) _glRemoteIds = _glRemoteIds.filter((x) => x !== id);
+    else if (_glRemoteIds.length < 2) _glRemoteIds = [..._glRemoteIds, id];
+    await rerender();
   }));
 
   if (_glCategory !== "private") {
@@ -16470,6 +16911,7 @@ async function startPlayerHostedStream(): Promise<void> {
     return;
   }
   _streamrBusy = true;
+  _streamrBusyKind = "plan";
   let ready = false;
   try {
     await renderStreamr();
@@ -16695,6 +17137,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
   const say = String(opts.say || "").replace(/\s+/g, " ").trim().slice(0, 600);
   const act = String(opts.act || "").replace(/\s+/g, " ").trim().slice(0, 600);
   _streamrBusy = true;
+  _streamrBusyKind = "beat";
   if (_isStreamrOpen) await renderStreamr();
   try {
     const rosterInfo = await fetchHostRoster();
@@ -17374,10 +17817,13 @@ async function openHostGoalModal(): Promise<void> {
   });
 }
 
-function buildBrbStage(): ExtUiNode {
+// 1.22.0: extras are the HUD pills (see buildStageHud). The chat overlay never shows on this screen.
+function buildBrbStage(extras: ExtUiNode[] = [], stageStyle: Record<string, any> = {}): ExtUiNode {
   return vui.part.box({
-    style: { width: "100%", flexGrow: "1", minHeight: "0", flexShrink: "1", display: "flex", justifyContent: "center", alignItems: "center", background: "radial-gradient(circle at 50% 40%, #3b0d1f 0%, #09090f 80%)", borderBottom: "1px solid rgba(255,255,255,0.08)" },
+    style: { width: "100%", flexGrow: "1", minHeight: "0", flexShrink: "1", display: "flex", justifyContent: "center", alignItems: "center", background: "radial-gradient(circle at 50% 40%, #3b0d1f 0%, #09090f 80%)", borderBottom: "1px solid rgba(255,255,255,0.08)", position: "relative", ...stageStyle },
     content: [
+      ...extras,
+
       vui.part.column({
         style: { alignItems: "center", gap: "4px" },
         content: [
@@ -17403,12 +17849,14 @@ function buildHostSubtitleNodes(stream: ActiveStreamSession): ExtUiNode[] {
   return out;
 }
 
-function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean, angleAllowed: boolean): ExtUiNode {
+// 1.22.0: The host dock keeps the main loop in 2 rows. The other host tools are in the 🧰 Tools sheet.
+function buildHostDock(stream: ActiveStreamSession): ExtUiNode {
   const muted = stream.micMuted === true;
   const paused = stream.camPaused === true;
   const oneOnOne = isOneOnOneCategory(stream.category);
-  const modeChip = (m: "say" | "do" | "saydo", label: string): ExtUiNode => dockToolButton(label, async () => { _hostInputMode = m; await renderStreamr(); },
-    _hostInputMode === m ? { background: "rgba(225,29,72,0.4)", border: "1px solid #f43f5e" } : undefined);
+  // One pill cycles Say, Do and Say + Do (it was 3 buttons).
+  const nextMode: Record<"say" | "do" | "saydo", "say" | "do" | "saydo"> = { say: "do", do: "saydo", saydo: "say" };
+  const modeLabel = _hostInputMode === "say" ? "\u{1F4AC}" : _hostInputMode === "do" ? "\u{1F3AC}" : "\u{1F4AC}+\u{1F3AC}";
   const placeholder = _hostInputMode === "say" ? "Say something on stream..." : _hostInputMode === "do" ? "Do something (an action)..." : "Say it, and put *actions* in asterisks...";
   const telemetry = `\u{1F441} ${oneOnOne ? 1 : stream.viewers.toLocaleString()} · ⬆ ${(stream.peakViewers || stream.viewers).toLocaleString()} · \u{1F48E} ${(stream.sessionTipsEarned || 0).toLocaleString()} Cr${stream.roomPlace ? ` · \u{1F4CD} ${stream.roomPlace}` : ""}`;
   const awayBanner: ExtUiNode[] = stream.awayFromDesk && !stream.awayBannerSeen ? [
@@ -17432,50 +17880,36 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean, angle
     content: [
       ...awayBanner,
       // 1.18.0: Tip menu requests and tier rewards that wait for the player.
-      ...hostRewardBadges(stream),
+      // 1.22.0: They show while the 📋 pill on the image is on.
+      ...(_hostRequestsOpen ? hostRewardBadges(stream) : []),
       vui.part.text({ text: telemetry, style: { fontSize: "0.68em", color: "#fda4af", margin: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }),
       vui.part.row({
         style: { gap: "4px", alignItems: "center", width: "100%" },
         content: [
           dockToolButton(muted ? "\u{1F507} Muted" : "\u{1F3A4} Live", async () => { await setHostFlag("micMuted", !muted); },
-            muted ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }),
+            { height: "30px", fontSize: "0.7em", ...(muted ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }) }),
           dockToolButton(paused ? "⏸ BRB" : "\u{1F4F7} Cam On", async () => { await setHostFlag("camPaused", !paused); },
-            paused ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }),
-          dockToolButton(`\u{1F465} Room (${(stream.roomMembers || []).length + (stream.remoteGuestIds || []).length})`, async () => { await openHostRoomDrawer(); }),
-          ...(!oneOnOne ? [dockToolButton("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : []),
-          // 1.18.0: The tip menu and the goal ladder.
-          dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuEditor(); }),
-          // 1.21.0: The VIP handoff of the toy (the panel says when adult content is off).
-          ...(!oneOnOne && stream.spiciness >= TOY_SPICE_MIN ? [dockToolButton(normalizeToy(stream.activeToy).controller === "vip" ? "\u{1F3AE} Toy ●" : "\u{1F3AE} Toy", async () => { await openToyPanel(); })] : []),
-          ...(!oneOnOne && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [dockToolButton(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
-          ...(stream.beatCount > 0 && !oneOnOne ? [dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
-          // 1.16.0: The stranger in or out of the camera's view.
-          ...(stream.activeEncounter ? [dockToolButton(stream.activeEncounter.onCamera ? "\u{1F6B6} In Frame" : "\u{1F6B6} Out of Frame", async () => { await toggleEncounterCamera(); })] : []),
-          // 1.17.0: how the host looks and sounds on stream.
-          dockToolButton("\u{1F321}\u{FE0F} Mood", async () => { await openStreamMoodModal(); }),
-          ...(stream.lastUndo ? [dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })] : [])
-        ]
-      }),
-      vui.part.row({
-        style: { gap: "4px", alignItems: "center", width: "100%" },
-        content: [
-          modeChip("say", "\u{1F4AC} Say"),
-          modeChip("do", "\u{1F3AC} Do"),
-          modeChip("saydo", "\u{1F4AC}+\u{1F3AC}"),
-          // 1.19.0: The camera angle of the next image (not for a full VTuber avatar).
-          ...(angleAllowed ? [cameraAngleButton(stream)] : []),
+            { height: "30px", fontSize: "0.7em", ...(paused ? { background: "rgba(107,114,128,0.45)", border: "1px solid #9ca3af" } : { background: "rgba(16,185,129,0.22)", border: "1px solid #10b981" }) }),
           vui.part.button({
-            text: _streamrBusy ? "⏳ Live..." : "▶ Let Chat Run",
+            text: _streamrBusy ? (_streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Frame..." : "⏳ Live...") : "▶ Chat",
             disabled: _streamrBusy,
-            style: { flex: "1.6", height: "28px", padding: "0 5px", margin: "0", fontSize: "0.72em", fontWeight: "bold", background: "rgba(145,70,255,0.34)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff" },
+            style: { flex: "1.6", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.74em", fontWeight: "bold", background: "rgba(145,70,255,0.34)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff" },
             callback: async () => { await executePlayerHostBeat({ mode: "run" }); }
-          })
+          }),
+          ...(stream.lastUndo ? [dockToolButton("↩", async () => { await rewindLastBeat(); }, { flex: "0 0 30px", height: "30px", fontSize: "0.8em" })] : []),
+          dockToolButton("\u{1F9F0} Tools", async () => { _toolsSheetOpen = !_toolsSheetOpen; await renderStreamr(); },
+            { flex: "0.9 1 0", height: "30px", fontSize: "0.7em", ...(_toolsSheetOpen ? { background: "rgba(124,58,237,0.45)", border: "1px solid #a855f7" } : {}) })
         ]
       }),
-      ...(angleAllowed ? cameraAngleStrip(stream) : []),
       vui.part.row({
         style: { gap: "5px", alignItems: "center", width: "100%" },
         content: [
+          vui.part.button({
+            text: modeLabel,
+            disabled: _streamrBusy,
+            style: { flex: "0 0 46px", height: "28px", padding: "0 2px", margin: "0", fontSize: "0.76em", borderRadius: "999px", color: "#fff", background: "rgba(225,29,72,0.4)", border: "1px solid #f43f5e", whiteSpace: "nowrap" },
+            callback: async () => { _hostInputMode = nextMode[_hostInputMode]; await renderStreamr(); }
+          }),
           vui.part.textInput({
             fieldKey: "streamr_live_chat_input",
             initialValue: _chatInputDraft,
@@ -17790,7 +18224,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.21.0 (toy control) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.22.0 (stream screen layout) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
