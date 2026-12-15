@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1799654400000
-version: 1.14.0
+updatedAt: 1797206400000
+version: 1.15.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2577,6 +2577,9 @@ type StreamrSettings = {
   // 1.13.0: After a Location Chat line, the live chat reacts at once (one small AI call) and the reaction shows in
   // the Location Chat. False by default: the next beat reacts instead.
   autoReactInLocationChat: boolean;
+  // 1.15.0: Channels remember running gags (Channel Lore): the prompt block and the gag search at the stream end.
+  // True by default.
+  channelLore: boolean;
   chatBoxHeight: StreamChatBoxHeight;
   defaultAspect: StreamAspect;
   defaultSpiciness: number;
@@ -3264,6 +3267,8 @@ type StreamrStorageData = {
   streamProfiles: Record<string, StreamerChannelProfile>;
   // 1.14.0: The player's channels by persona ID.
   playerProfiles: Record<string, PlayerStreamProfile>;
+  // 1.15.0: The running gags of each channel, by the channel owner's ID (a contact ID or a persona ID).
+  channelLore: Record<string, ChannelMeme[]>;
   settings: StreamrSettings;
   missedRecap?: MissedStreamRecap | null;
 };
@@ -3331,6 +3336,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
     syncLocationChat: rawSettings.syncLocationChat !== false,
     autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
+    channelLore: rawSettings.channelLore !== false,
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
@@ -3621,7 +3627,14 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       if (n) playerProfiles[pid] = n;
     }
   }
-  return { activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, settings, missedRecap };
+  const channelLore: Record<string, ChannelMeme[]> = {};
+  if (raw && raw.channelLore && typeof raw.channelLore === "object") {
+    for (const [oid, list] of Object.entries(raw.channelLore as Record<string, any>)) {
+      const n = normalizeChannelMemes(list);
+      if (n.length) channelLore[oid] = n;
+    }
+  }
+  return { activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, channelLore, settings, missedRecap };
 }
 
 async function saveStreamrState(state: StreamrStorageData): Promise<void> {
@@ -5337,7 +5350,10 @@ function parseStreamBeatOutput(
           msg = parts[1];
         }
       } else {
-        const colonM = line.match(/^(\[[^\]]+\]|@[^\s:]+|[^:]{2,28})\s*:\s*(.+)$/);
+        // 1.15.0: The model sometimes drops the "|" marks and writes "@handle [badge] text". Before this,
+        // a beat lost every such line.
+        const badgeM = line.match(/^(@[^\s:\[]+)\s*\[[^\]]{1,16}\]\s*:?\s*(.+)$/);
+        const colonM = badgeM || line.match(/^(\[[^\]]+\]|@[^\s:]+|[^:]{2,28})\s*:\s*(.+)$/);
         if (colonM) {
           author = colonM[1].trim();
           msg = colonM[2].trim();
@@ -5347,6 +5363,8 @@ function parseStreamBeatOutput(
       if (!author || !msg) continue;
       // 1.8.7: "**Alice:** hi" leaves "** hi" as the message, so strip leading bold marks.
       msg = msg.replace(/^\*+\s*/, "").replace(/^["']|["']$/g, "").trim();
+      // 1.15.0: "@handle | [sub] text" put the badge into the message text. The roster gives the badge.
+      msg = msg.replace(/^\[(mod|vip|sub|none)\]\s*/i, "").trim();
       if (!msg) continue;
 
       // 1.8.7: Strip bold and code marks ("**Alice**"), so known contacts and roster handles still match.
@@ -6130,6 +6148,9 @@ async function executeStreamBeat(opts: {
     if (transcriptLines.length > 0) {
       userBlocks.push(`[ LIVESTREAM SO FAR ]\n${transcriptLines.join("\n")}`);
     }
+    // 1.15.0: The channel's running gags (about 75 tokens).
+    const lore = buildChannelLoreBlock(state, stream, `${opts.playerComment || ""}\n${stream.streamerSpeech || ""}`);
+    if (lore.block) userBlocks.push(lore.block);
     userBlocks.push(beatInstruction);
 
     const messages = [
@@ -6453,6 +6474,7 @@ async function executeStreamBeat(opts: {
     for (const cl of parsed.chatLines) {
       cur.chatLog.push(cl);
     }
+    markChannelLoreUses(latestState, stream, lore.used, parsed.chatLines, opts.playerComment || "");
     // 1.9.5: The guest leaves. The answer "join" stays, but "left" keeps them off the guest seat.
     // 1.9.6: Match each name to a guest by full or first name. "YES" counts only when there is one guest.
     const curGuests = getStreamGuests(cur);
@@ -7778,6 +7800,16 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
             text: `Symbols: ${profile.symbolEmojis.join("  ")} · ${powers.length} Power / ${regulars.length} Reg`,
             style: { fontSize: "0.74em", fontWeight: "bold", color: "#c4b5fd", margin: "0" }
           }),
+          // 1.15.0
+          vui.part.button({
+            text: "\u{1F4DC} Lore",
+            style: { height: "22px", padding: "0 7px", margin: "0", fontSize: "0.7em" },
+            callback: async () => {
+              if (modalHandle) await modalHandle.close();
+              const st = await loadStreamrState();
+              await openChannelLoreModal(streamerId, streamerName, !!st.playerProfiles[streamerId]);
+            }
+          }),
           vui.part.button({
             text: confirmRegenerate ? "Replace all 30?" : "🔄 Regenerate",
             disabled: _streamrBusy,
@@ -8461,6 +8493,15 @@ async function openStreamDirectorModal(): Promise<void> {
                   if (modalHandle) await modalHandle.close();
                   await openChannelProfileModal(stream.streamerId, stream.streamerName);
                 }
+              }),
+              // 1.15.0
+              vui.part.button({
+                text: "\u{1F4DC} Lore",
+                style: { padding: "6px 8px", margin: "0", background: "rgba(251,191,36,0.18)", border: "1px solid #fbbf24", color: "#fef3c7" },
+                callback: async () => {
+                  if (modalHandle) await modalHandle.close();
+                  await openChannelLoreModal(stream.streamerId, stream.vtuberName || stream.streamerName, stream.isPlayerHost === true);
+                }
               })
             ]
           }),
@@ -8527,6 +8568,7 @@ type StreamrSettingsDrafts = {
   syncCloset: boolean;
   syncLoc: boolean;
   autoReact: boolean;
+  chanLore: boolean;
   chatHeight: StreamChatBoxHeight;
   defAspect: StreamAspect;
   defSpice: number;
@@ -8550,6 +8592,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
   let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
   let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
+  let chanLore = drafts ? drafts.chanLore : state.settings.channelLore;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
@@ -8559,7 +8602,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
   let modalHandle: any = null;
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, chatHeight, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -8715,6 +8758,13 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
         style: { margin: "0 0 4px", background: "transparent", border: "none" },
         onChange: (v) => { autoReact = v; }
       }),
+      // 1.15.0
+      vui.part.checkboxInput({
+        label: "Channels remember running gags (Channel Lore), and a stream of 4+ beats can add one (one small AI call)",
+        initialValue: chanLore,
+        style: { margin: "0 0 4px", background: "transparent", border: "none" },
+        onChange: (v) => { chanLore = v; }
+      }),
       vui.part.checkboxInput({
         label: "Show button to view/edit exact image prompt on stream",
         initialValue: showImgPromptBtn,
@@ -8799,6 +8849,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.syncClosetOutfit = syncCloset;
               st.settings.syncLocationChat = syncLoc;
               st.settings.autoReactInLocationChat = autoReact;
+              st.settings.channelLore = chanLore;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
@@ -9550,6 +9601,434 @@ function recordChannelHistory(state: StreamrStorageData, s: ActiveStreamSession)
     lastRecap: `${s.title} (${s.beatCount} beats, ended with ${s.viewers.toLocaleString()} viewers)${s.streamerSpeech ? ` — "${s.streamerSpeech.slice(0, 120)}"` : ""}`.slice(0, 260),
     updatedAt: Date.now()
   };
+  // 1.15.0: Every end of a contact's stream comes here, so the gag search starts here too.
+  queueChannelGagExtraction(state, s);
+}
+
+// ── Channel Lore: the running gags of a channel ──
+// 1.15.0: A channel keeps up to LORE_MAX running gags (inside jokes) across streams. Each beat prompt gets the
+// best few in about 75 tokens. A contact's channel keeps its gags under the contact's ID, and the player's
+// channel under the persona ID (the same keys as the viewer rosters in streamProfiles).
+type ChannelMeme = {
+  id: string;
+  // One line, at most 90 characters.
+  label: string;
+  // Optional words that make the gag fit a moment ("cooking, kitchen"). Comma-separated.
+  triggerHint: string;
+  // The stream that made the gag ("Stream #3").
+  originDate: string;
+  // A pinned gag never drops out of a full list.
+  pinned: boolean;
+  // How many beats of chat brought the gag up.
+  uses: number;
+  // The beat number of the last use, in the stream with the startedAt time lastUsedStream. A beat number
+  // from another stream is no cooldown, because beat numbers start again in each stream.
+  lastUsedBeat: number;
+  lastUsedStream: number;
+  createdAt: number;
+};
+
+const LORE_MAX = 8;
+const LORE_PICK = 4;
+// A gag that chat used skips the prompts of the next LORE_COOLDOWN_BEATS beats.
+const LORE_COOLDOWN_BEATS = 4;
+// The gag lines of the prompt block stop at this length (about 60 tokens), so the block stays near 75 tokens.
+const LORE_BLOCK_CHARS = 240;
+const LORE_STOPWORDS = new Set([
+  "that", "this", "with", "from", "they", "them", "their", "there", "when", "what", "about", "into", "over",
+  "just", "have", "were", "your", "chat", "stream", "streams", "streamer", "always", "every", "time", "again",
+  "still", "keeps", "kept", "being", "after", "before", "where", "which", "while", "will", "would", "could",
+  "never", "once", "since", "then", "than", "some", "like", "made", "make", "gets", "got"
+]);
+
+function normalizeChannelMemes(raw: any): ChannelMeme[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChannelMeme[] = [];
+  for (const m of raw) {
+    if (!m || typeof m !== "object") continue;
+    const label = String(m.label || "").replace(/\s+/g, " ").trim().slice(0, 90);
+    if (!label) continue;
+    out.push({
+      id: String(m.id || `gag_${api.v1.uuid().slice(0, 8)}`),
+      label,
+      triggerHint: String(m.triggerHint || "").replace(/\s+/g, " ").trim().slice(0, 80),
+      originDate: String(m.originDate || "").slice(0, 40),
+      pinned: m.pinned === true,
+      uses: Math.max(0, Math.trunc(Number(m.uses) || 0)),
+      lastUsedBeat: Math.trunc(Number(m.lastUsedBeat) || 0),
+      lastUsedStream: Number(m.lastUsedStream) || 0,
+      createdAt: Number(m.createdAt) || 0
+    });
+  }
+  return out.slice(0, LORE_MAX);
+}
+
+function newChannelMeme(label: string, hint: string, originDate: string, pinned: boolean): ChannelMeme {
+  return {
+    id: `gag_${api.v1.uuid().slice(0, 8)}`,
+    label: label.replace(/\s+/g, " ").trim().slice(0, 90),
+    triggerHint: hint.replace(/\s+/g, " ").trim().slice(0, 80),
+    originDate: originDate.slice(0, 40),
+    pinned,
+    uses: 0,
+    lastUsedBeat: 0,
+    lastUsedStream: 0,
+    createdAt: Date.now()
+  };
+}
+
+// Adds a gag. A full list first drops the unpinned gag with the fewest uses (the oldest of those).
+// ok is false when all the gags are pinned, and then nothing changes.
+function addChannelMeme(state: StreamrStorageData, ownerId: string, meme: ChannelMeme): { ok: boolean; dropped: ChannelMeme | null } {
+  const list = state.channelLore[ownerId] || [];
+  let dropped: ChannelMeme | null = null;
+  if (list.length >= LORE_MAX) {
+    const free = list.filter((m) => !m.pinned).sort((a, b) => a.uses - b.uses || a.createdAt - b.createdAt);
+    if (!free.length) return { ok: false, dropped: null };
+    dropped = free[0];
+    list.splice(list.indexOf(dropped), 1);
+  }
+  list.push(meme);
+  state.channelLore[ownerId] = list;
+  return { ok: true, dropped };
+}
+
+// "Stream #N" for a gag. live: the stream still runs, so its number is one more than the streams counted so far.
+function channelStreamLabel(state: StreamrStorageData, ownerId: string, isPlayer: boolean, live: boolean): string {
+  const n = isPlayer ? (state.playerProfiles[ownerId]?.streamCount || 0) : (state.channelHistory[ownerId]?.streamCount || 0);
+  return `Stream #${live ? n + 1 : Math.max(1, n)}`;
+}
+
+function loreHintTerms(hint: string): string[] {
+  return hint.toLowerCase().split(/[,;]+/).map((t) => t.trim()).filter((t) => t.length >= 3);
+}
+
+// The words of a gag that show that chat brings it up. The streamer's name does not count.
+function loreKeywords(m: ChannelMeme, streamerName: string): string[] {
+  const names = new Set(streamerName.toLowerCase().split(/\s+/));
+  const words = m.label.toLowerCase().match(/[a-z0-9']{4,}/g) || [];
+  return Array.from(new Set(words.map((w) => w.replace(/'s$/, "")))).filter((w) => w.length >= 4 && !LORE_STOPWORDS.has(w) && !names.has(w));
+}
+
+// The text that a trigger hint can match: category, title, place, background, outfit, premise, the last room
+// lines, and this beat's input.
+function loreContextFor(s: ActiveStreamSession, extra: string): string {
+  const room = (s.inRoomFeed || []).slice(-6).map((e) => e.text);
+  return [
+    s.category, getStreamCategoryDef(s).fullLabel, s.title, s.roomPlace || "",
+    s.locationPlan?.placeLabel || "", s.locationPlan?.placeTags || "",
+    s.backgroundTags, s.currentOutfit, s.directorNote || "", ...room, extra
+  ].join("\n").toLowerCase();
+}
+
+// The gags for the next beat: no gag in its cooldown, gags whose hint fits this moment first, then pinned
+// gags, then the gags with fewer uses (for variety).
+function pickChannelLore(memes: ChannelMeme[], s: ActiveStreamSession, ctx: string): ChannelMeme[] {
+  const beatNo = s.beatCount + 1;
+  const ready = memes.filter((m) => !(m.lastUsedStream === s.startedAt && beatNo - m.lastUsedBeat <= LORE_COOLDOWN_BEATS));
+  return ready
+    .map((m) => ({ m, fit: loreHintTerms(m.triggerHint).some((t) => ctx.includes(t)) ? 1 : 0 }))
+    .sort((a, b) => b.fit - a.fit || (b.m.pinned ? 1 : 0) - (a.m.pinned ? 1 : 0) || a.m.uses - b.m.uses || b.m.createdAt - a.m.createdAt)
+    .slice(0, LORE_PICK)
+    .map((x) => x.m);
+}
+
+// The prompt block and the gags in it. A long gag can push the last gags out, and those then do not count.
+function buildChannelLoreBlock(state: StreamrStorageData, s: ActiveStreamSession, extra: string): { block: string; used: ChannelMeme[] } {
+  if (state.settings.channelLore === false || isOneOnOneCategory(s.category)) return { block: "", used: [] };
+  const memes = state.channelLore[s.streamerId] || [];
+  if (!memes.length) return { block: "", used: [] };
+  const used: ChannelMeme[] = [];
+  const lines: string[] = [];
+  let len = 0;
+  for (const m of pickChannelLore(memes, s, loreContextFor(s, extra))) {
+    const ln = `- ${m.label}`;
+    if (lines.length && len + ln.length > LORE_BLOCK_CHARS) break;
+    lines.push(ln);
+    used.push(m);
+    len += ln.length + 1;
+  }
+  if (!lines.length) return { block: "", used: [] };
+  api.v1.log(`[Streamr] Channel lore for beat ${s.beatCount + 1}: ${used.map((m) => m.label.slice(0, 40)).join(" | ")}`);
+  return { block: `[ CHANNEL LORE / INSIDE JOKES ] Regulars may bring up one, only when it fits this moment:\n${lines.join("\n")}`, used };
+}
+
+// After a beat: a gag counts as used when one chat line has 2 of its key words, or 1 key word of 6+ letters
+// that this beat's input does not have. (A test showed chat often names a gag by one word: "the toaster".)
+// "input" is what the player said or did this beat, so chat that only repeats the player does not count.
+// Returns the labels of the gags used.
+function markChannelLoreUses(state: StreamrStorageData, s: ActiveStreamSession, used: ChannelMeme[], chat: StreamChatLine[], input: string): string[] {
+  const list = state.channelLore[s.streamerId];
+  if (!list || !used.length || !chat.length) return [];
+  const texts = chat.map((c) => c.text.toLowerCase());
+  const hits: string[] = [];
+  for (const u of used) {
+    const m = list.find((x) => x.id === u.id);
+    if (!m) continue;
+    const kws = loreKeywords(m, s.streamerName);
+    if (!kws.length) continue;
+    const inLow = input.toLowerCase();
+    const strong = kws.filter((k) => k.length >= 6 && !inLow.includes(k));
+    const need = Math.min(2, kws.length);
+    if (!texts.some((t) => kws.filter((k) => t.includes(k)).length >= need || strong.some((k) => t.includes(k)))) continue;
+    m.uses += 1;
+    m.lastUsedBeat = s.beatCount + 1;
+    m.lastUsedStream = s.startedAt;
+    hits.push(m.label);
+  }
+  if (hits.length) api.v1.log(`[Streamr] Chat used channel lore: ${hits.join(" | ")}`);
+  return hits;
+}
+
+// ── Channel Lore: one new gag at the end of a stream ──
+// A stream with LORE_MIN_BEATS beats or more asks the AI for at most one new gag (about 120 tokens). The call
+// runs after the stream ended, so the end does not wait for it.
+const LORE_MIN_BEATS = 4;
+type LoreExtractJob = { ownerId: string; ownerName: string; isPlayer: boolean; title: string; category: string; transcript: string };
+let _loreJobs: LoreExtractJob[] = [];
+let _loreJobsRunning = false;
+
+function queueChannelGagExtraction(state: StreamrStorageData, s: ActiveStreamSession): void {
+  if (state.settings.channelLore === false || isOneOnOneCategory(s.category)) return;
+  if ((s.beatCount || 0) < LORE_MIN_BEATS) {
+    api.v1.log(`[Streamr] Channel lore: "${s.title}" had ${s.beatCount} beat(s), fewer than ${LORE_MIN_BEATS}, so no gag extraction.`);
+    return;
+  }
+  const name = s.vtuberName || s.streamerName;
+  const lines: string[] = [];
+  if (s.streamerAction && !s.isPlayerHost) lines.push(`${name} did: ${s.streamerAction}`);
+  for (const g of (s.hostGuestLines || []).slice(-6)) lines.push(g.kind === "speech" ? `${g.name}: "${g.text}"` : `${g.name} ${g.text}`);
+  for (const c of s.chatLog.slice(-28)) {
+    if (c.kind === "system") lines.push(`[event] ${c.text}`);
+    else if (c.kind === "superchat") lines.push(`[superchat ${c.amount || 0} Cr] ${c.authorName}: ${c.text}`);
+    else if (c.kind === "streamer" || c.kind === "player") lines.push(`${c.authorName}: "${c.text}"`);
+    else lines.push(`${c.authorName}: ${c.text}`);
+  }
+  if (s.streamerSpeech) lines.push(`${name} said last: "${s.streamerSpeech.slice(0, 200)}"`);
+  _loreJobs.push({
+    ownerId: s.streamerId,
+    ownerName: name,
+    isPlayer: s.isPlayerHost === true,
+    title: s.title,
+    category: getStreamCategoryDef(s).fullLabel,
+    transcript: lines.join("\n").slice(-1800)
+  });
+  try { api.v1.timers.setTimeout(() => { void runChannelGagJobs(); }, 1500); } catch { void runChannelGagJobs(); }
+}
+
+async function runChannelGagJobs(): Promise<void> {
+  if (_loreJobsRunning) return;
+  _loreJobsRunning = true;
+  try {
+    while (_loreJobs.length) {
+      const job = _loreJobs.shift() as LoreExtractJob;
+      try { await runChannelGagJob(job); } catch (e) { api.v1.log(`[Streamr] Channel lore extraction failed: ${formatExtClientError(e)}`); }
+    }
+  } finally {
+    _loreJobsRunning = false;
+  }
+}
+
+function parseGagLine(text: string): { label: string; hint: string } | null {
+  const m = text.match(/^[ \t]*\**GAG\**[ \t]*[:：]\**[ \t]*(.+)$/im);
+  if (!m) return null;
+  const body = stripMdDecor(m[1]).trim();
+  if (!body || /^none\b/i.test(body)) return null;
+  const [lbl, hint] = body.split("|");
+  const label = String(lbl || "").trim().replace(/^["'“]+|["'”]+$/g, "").replace(/\s+/g, " ").slice(0, 90);
+  if (label.length < 8 || /^</.test(label)) return null;
+  return { label, hint: String(hint || "").replace(/[<>]/g, "").trim().slice(0, 80) };
+}
+
+async function runChannelGagJob(job: LoreExtractJob): Promise<void> {
+  const pre = await loadStreamrState();
+  const known = (pre.channelLore[job.ownerId] || []).map((m) => `- ${m.label}`);
+  const prompt = [
+    `[ STREAM THAT JUST ENDED ] ${job.ownerName}'s channel · "${job.title}" · ${job.category}`,
+    job.transcript,
+    known.length ? `[ RUNNING GAGS THE CHANNEL HAS ]\n${known.join("\n")}` : "",
+    "[ TASK ] Pick at most ONE new running gag or inside joke that this community would bring up again in later streams: " +
+    "a funny mishap, a catchphrase, a nickname or a strange moment from the stream above. It must come from the stream above and must not repeat a gag the channel has. " +
+    "If nothing stood out, answer NONE.",
+    "Answer with exactly one line:\nGAG: <the gag in one short line, at most 90 characters> | <2 or 3 trigger words, comma-separated>\nor\nGAG: NONE"
+  ].filter(Boolean).join("\n\n");
+  const res = await extClient.rpc<{ text: string }>(
+    "budgetGenerate",
+    { messages: [{ role: "user", content: prompt }], params: { max_tokens: 120 }, waitForIdle: true, logSource: "Streamr-Lore" },
+    90000
+  );
+  const raw = String(res?.text || "");
+  if (enableDebug) await openStreamrDebugModal(prompt, raw);
+  const gag = parseGagLine(stripReasoningBlocks(raw));
+  if (!gag) {
+    api.v1.log(`[Streamr] Channel lore: no new gag for ${job.ownerName}. Raw: ${raw.slice(0, 200)}`);
+    return;
+  }
+  // A beat loads the state at its start and saves at its end, so wait until no beat runs. Then load, add and
+  // save with no wait between them.
+  for (let i = 0; i < 180 && _streamrBusy; i++) await new Promise<void>((r) => { try { api.v1.timers.setTimeout(() => r(), 1000); } catch { r(); } });
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  const list = st.channelLore[job.ownerId] || [];
+  if (list.some((m) => m.label.toLowerCase() === gag.label.toLowerCase())) return;
+  const added = addChannelMeme(st, job.ownerId, newChannelMeme(gag.label, gag.hint, channelStreamLabel(st, job.ownerId, job.isPlayer, false), false));
+  if (!added.ok) {
+    api.v1.log(`[Streamr] Channel lore: all ${LORE_MAX} gags of ${job.ownerName} are pinned, so "${gag.label}" was not added.`);
+    return;
+  }
+  await saveStreamrState(st);
+  api.v1.log(`[Streamr] Channel lore: new gag for ${job.ownerName}: ${gag.label}${added.dropped ? ` (dropped: ${added.dropped.label})` : ""}`);
+  api.v1.ui.toast(`\u{1F4DC} ${job.ownerName}'s chat has a new running gag: ${gag.label}`, { type: "info" });
+}
+
+// ── Channel Lore: Pin Moment and the lore manager ──
+// 1.15.0: A one-line draft of the current moment for "📌 Pin Moment".
+function pinMomentDraft(s: ActiveStreamSession): string {
+  const name = s.vtuberName || s.streamerName;
+  const guest = (s.hostGuestLines || []).slice(-1)[0];
+  if (s.streamerSpeech) return `${name}: "${s.streamerSpeech}"`.slice(0, 90);
+  if (guest) return (guest.kind === "speech" ? `${guest.name}: "${guest.text}"` : `${guest.name} ${guest.text}`).slice(0, 90);
+  if (s.streamerAction) return `${name} ${s.streamerAction}`.slice(0, 90);
+  const last = [...s.chatLog].reverse().find((c) => c.kind !== "system");
+  return last ? `${last.authorName}: ${last.text}`.slice(0, 90) : "";
+}
+
+async function openPinMomentModal(): Promise<void> {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s) return;
+  let label = pinMomentDraft(s);
+  let hint = "";
+  let handle: any = null;
+  const shown = s.vtuberName || s.streamerName;
+  handle = await extNavModalOpen({
+    title: "\u{1F4CC} Pin Moment",
+    size: "small",
+    build: () => [
+      vui.part.text({ text: `Save this moment as a running gag of ${shown}'s channel. Later streams remember it.`, style: { fontSize: "0.72em", opacity: "0.8", margin: "0 0 6px" } }),
+      vui.part.textInput({ fieldKey: "pin_label", initialValue: label, placeholder: "The gag in one line", style: { width: "100%", height: "26px", margin: "0 0 5px", fontSize: "0.78em" }, onChange: (v) => { label = v; } }),
+      vui.part.textInput({ fieldKey: "pin_hint", initialValue: hint, placeholder: "Trigger words (optional): kitchen, cooking", style: { width: "100%", height: "26px", margin: "0 0 8px", fontSize: "0.78em" }, onChange: (v) => { hint = v; } }),
+      vui.part.row({
+        style: { gap: "6px", justifyContent: "flex-end" },
+        content: [
+          vui.part.button({
+            text: "\u{1F4CC} Pin", style: { height: "28px", margin: "0", fontSize: "0.76em", fontWeight: "bold", background: "#7c3aed", color: "#fff" },
+            callback: async () => {
+              if (blockedByActiveBeat()) return;
+              if (label.trim().length < 3) { api.v1.ui.toast("Write the gag in one line.", { type: "info" }); return; }
+              const x = await loadStreamrState();
+              const cur = x.activeStream;
+              if (!cur) return;
+              const res = addChannelMeme(x, cur.streamerId, newChannelMeme(label, hint, channelStreamLabel(x, cur.streamerId, cur.isPlayerHost === true, true), true));
+              if (!res.ok) { api.v1.ui.toast(`All ${LORE_MAX} gags are pinned. Unpin or delete one in 📜 Lore first.`, { type: "warning" }); return; }
+              await saveStreamrState(x);
+              api.v1.ui.toast(res.dropped ? `Pinned. "${res.dropped.label}" dropped out of the full list.` : "Pinned to the channel lore.", { type: "info" });
+              if (handle) await handle.close();
+            }
+          })
+        ]
+      })
+    ]
+  });
+}
+
+// The gags of one channel: add, edit, pin or unpin, and delete.
+async function openChannelLoreModal(ownerId: string, ownerName: string, isPlayer: boolean): Promise<void> {
+  let list: ChannelMeme[] = (await loadStreamrState()).channelLore[ownerId] || [];
+  let editId = "";
+  let draftLabel = "";
+  let draftHint = "";
+  let handle: any = null;
+  const reload = async () => {
+    list = (await loadStreamrState()).channelLore[ownerId] || [];
+    if (handle) await handle.refresh(`\u{1F4DC} ${ownerName}'s Channel Lore (${list.length}/${LORE_MAX})`);
+  };
+  // Loads the state, changes this channel's list, and saves. Returns false when a beat runs.
+  const change = async (fn: (st: StreamrStorageData, l: ChannelMeme[]) => boolean | void): Promise<boolean> => {
+    if (blockedByActiveBeat()) return false;
+    const st = await loadStreamrState();
+    const l = st.channelLore[ownerId] || [];
+    if (fn(st, l) === false) return false;
+    if (st.channelLore[ownerId] === undefined && l.length) st.channelLore[ownerId] = l;
+    if (st.channelLore[ownerId] && !st.channelLore[ownerId].length) delete st.channelLore[ownerId];
+    await saveStreamrState(st);
+    return true;
+  };
+  const small = { height: "22px", padding: "0 6px", margin: "0", fontSize: "0.68em" };
+  const editor = (id: string): ExtUiNode => vui.part.column({
+    style: { gap: "4px", padding: "6px", borderRadius: "6px", background: "rgba(124,58,237,0.15)", border: "1px solid rgba(168,85,247,0.4)", margin: "0 0 6px" },
+    content: [
+      vui.part.textInput({ fieldKey: `lore_lbl_${id}`, initialValue: draftLabel, placeholder: "The gag in one line (90 characters)", style: { width: "100%", height: "26px", margin: "0", fontSize: "0.76em" }, onChange: (v) => { draftLabel = v; } }),
+      vui.part.textInput({ fieldKey: `lore_hint_${id}`, initialValue: draftHint, placeholder: "Trigger words (optional): kitchen, cooking", style: { width: "100%", height: "26px", margin: "0", fontSize: "0.76em" }, onChange: (v) => { draftHint = v; } }),
+      vui.part.row({
+        style: { gap: "4px", justifyContent: "flex-end" },
+        content: [
+          vui.part.button({ text: "Cancel", style: small, callback: async () => { editId = ""; await reload(); } }),
+          vui.part.button({
+            text: "Save", style: { ...small, fontWeight: "bold", background: "#7c3aed", color: "#fff" },
+            callback: async () => {
+              if (draftLabel.trim().length < 3) { api.v1.ui.toast("Write the gag in one line.", { type: "info" }); return; }
+              let refused = false;
+              const ok = await change((st, l) => {
+                if (id === "new") {
+                  st.channelLore[ownerId] = l;
+                  const res = addChannelMeme(st, ownerId, newChannelMeme(draftLabel, draftHint, channelStreamLabel(st, ownerId, isPlayer, !!st.activeStream && st.activeStream.streamerId === ownerId), true));
+                  if (!res.ok) { refused = true; return false; }
+                  if (res.dropped) api.v1.ui.toast(`"${res.dropped.label}" dropped out of the full list.`, { type: "info" });
+                  return;
+                }
+                const m = l.find((x) => x.id === id);
+                if (!m) return false;
+                m.label = draftLabel.replace(/\s+/g, " ").trim().slice(0, 90);
+                m.triggerHint = draftHint.replace(/\s+/g, " ").trim().slice(0, 80);
+              });
+              if (refused) api.v1.ui.toast(`All ${LORE_MAX} gags are pinned. Unpin or delete one first.`, { type: "warning" });
+              if (ok) editId = "";
+              await reload();
+            }
+          })
+        ]
+      })
+    ]
+  });
+  handle = await extNavModalOpen({
+    title: `\u{1F4DC} ${ownerName}'s Channel Lore (${list.length}/${LORE_MAX})`,
+    size: "small",
+    build: () => [
+      vui.part.text({ text: `Running gags the chat remembers across streams. Each beat gets up to ${LORE_PICK}. A full list drops the unpinned gag with the fewest uses. \u{1F4CC} pinned gags stay.`, style: { fontSize: "0.7em", opacity: "0.75", margin: "0 0 6px" } }),
+      ...(list.length ? [] : [vui.part.text({ text: "No gags yet. Use \u{1F4CC} Pin on a stream, or add one here.", style: { fontSize: "0.72em", opacity: "0.6", margin: "0 0 6px" } })]),
+      ...list.map((m) => editId === m.id ? editor(m.id) : vui.part.column({
+        style: { gap: "3px", padding: "6px", borderRadius: "6px", background: "rgba(255,255,255,0.05)", border: `1px solid ${m.pinned ? "rgba(251,191,36,0.5)" : "rgba(255,255,255,0.1)"}`, margin: "0 0 6px" },
+        content: [
+          vui.part.text({ text: `${m.pinned ? "\u{1F4CC} " : ""}${m.label}`, style: { fontSize: "0.76em", color: "#e5e7eb", margin: "0" } }),
+          vui.part.text({ text: `${m.originDate || "?"} · used ${m.uses}×${m.triggerHint ? ` · \u{1F511} ${m.triggerHint}` : ""}`, style: { fontSize: "0.66em", opacity: "0.65", margin: "0" } }),
+          vui.part.row({
+            style: { gap: "4px", justifyContent: "flex-end" },
+            content: [
+              vui.part.button({
+                text: m.pinned ? "Unpin" : "\u{1F4CC} Pin", style: small,
+                callback: async () => { await change((_st, l) => { const x = l.find((y) => y.id === m.id); if (!x) return false; x.pinned = !x.pinned; }); await reload(); }
+              }),
+              vui.part.button({
+                text: "✏️ Edit", style: small,
+                callback: async () => { editId = m.id; draftLabel = m.label; draftHint = m.triggerHint; await reload(); }
+              }),
+              vui.part.button({
+                text: "\u{1F5D1}️", style: { ...small, background: "rgba(185,28,28,0.35)" },
+                callback: async () => { await change((_st, l) => { const i = l.findIndex((y) => y.id === m.id); if (i < 0) return false; l.splice(i, 1); }); await reload(); }
+              })
+            ]
+          })
+        ]
+      })),
+      editId === "new"
+        ? editor("new")
+        : vui.part.button({
+          text: "＋ Add gag", style: { height: "26px", margin: "0", fontSize: "0.74em" },
+          callback: async () => { editId = "new"; draftLabel = ""; draftHint = ""; await reload(); }
+        })
+    ]
+  });
 }
 
 async function endCurrentLivestream(): Promise<void> {
@@ -10657,6 +11136,14 @@ async function rewindLastBeat(): Promise<void> {
     snap.chatLog = [...keptSnap, ...laterRoom].slice(-36);
     cur.viewers = snap.viewers;
     cur.totalTips = snap.totalTips;
+    // 1.15.0: A gag that chat used in the undone beat loses that use and its cooldown.
+    for (const m of state.channelLore[cur.streamerId] || []) {
+      if (m.lastUsedStream === cur.startedAt && m.lastUsedBeat > snap.beatCount) {
+        m.uses = Math.max(0, m.uses - 1);
+        m.lastUsedBeat = 0;
+        m.lastUsedStream = 0;
+      }
+    }
     cur.beatCount = snap.beatCount;
     cur.streamerAction = snap.streamerAction;
     cur.streamerSpeech = snap.streamerSpeech;
@@ -12201,6 +12688,10 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           ...(!isOneOnOneCategory(stream.category) && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [
             dockToolButton(stream.poll && stream.poll.isOpen ? "📊 Poll ●" : "📊 Poll", async () => { await openLivePollModal(); })
           ] : []),
+          // 1.15.0: Save this moment as a running gag of the channel.
+          ...(stream.beatCount > 0 && !isOneOnOneCategory(stream.category) ? [
+            dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })
+          ] : []),
           // 1-Step Beat Rewind button when undo snapshot exists
           ...(stream.lastUndo ? [
             dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })
@@ -13550,6 +14041,12 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   }));
 
   nodes.push(glLabel("CHANNEL"));
+  // 1.15.0
+  nodes.push(vui.part.button({
+    text: `\u{1F4DC} Channel lore (${(state.channelLore[pid] || []).length}/${LORE_MAX})`,
+    style: { height: "24px", padding: "0 8px", margin: "0 0 4px", fontSize: "0.7em" },
+    callback: async () => { await openChannelLoreModal(pid, prof.vtuberName && prof.vtuberMode ? prof.vtuberName : pname, true); }
+  }));
   nodes.push(glInput("gl_handle", _glHandle, "@YourChannel", (v) => { _glHandle = v; }));
   nodes.push(glInput("gl_bio", _glBio, "Channel bio (optional)", (v) => { _glBio = v; }));
 
@@ -14135,10 +14632,13 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       bundle?.storyContext && stream.beatCount <= 1 ? `[ Recent Story Context ]\n${String(bundle.storyContext).trim()}` : "",
       imageRule
     ].filter(Boolean).join("\n\n");
+    // 1.15.0: The channel's running gags (about 75 tokens).
+    const lore = buildChannelLoreBlock(state, stream, `${say}\n${act}`);
     const user = [
       `[ STREAM ]\n${lines.join("\n")}`,
       recent.length ? `[ LIVESTREAM SO FAR ]\n${recent.join("\n")}` : "",
       fresh.length ? `[ IN THE ROOM SINCE THE LAST BEAT ] (already happened in person; react to it, do not repeat it)\n${fresh.map((e) => (e.kind === "blurb" ? `- *${e.text}*` : `- ${e.senderName}: "${e.text}"`)).join("\n")}` : "",
+      lore.block,
       `[ HOST INPUT ]\n${hostInput}`,
       [
         "[ RULES ]",
@@ -14232,6 +14732,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     }
     if (!parsed.chatLines.length && !oneOnOne) api.v1.log(`[Streamr] Host beat with no chat lines. Raw output: ${raw.slice(0, 1500)}`);
     for (const cl of parsed.chatLines) cur.chatLog.push(cl);
+    markChannelLoreUses(latest, stream, lore.used, parsed.chatLines, `${say}\n${act}`);
     if (watcher) {
       for (const c of extras.contactLines.slice(0, oneOnOne ? 3 : 1)) {
         cur.chatLog.push({
@@ -14377,6 +14878,8 @@ async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void
   prof.lastRecap = `"${s.title}" (${mins} min, peak ${peak.toLocaleString()} viewers, ${tips.toLocaleString()} Cr)`.slice(0, 400);
   prof.updatedAt = Date.now();
   state.playerProfiles[s.streamerId] = prof;
+  // 1.15.0: the gag search runs after the end, with the stream count of this stream.
+  queueChannelGagExtraction(state, s);
   const paid = tips > 0 ? await adjustClickrCredits(tips) : { ok: true, balance: 0 };
   await noticeStreamEndInRoom(s);
   const oldIds = [...getStreamFrameIds(s), ...(state.pendingPurgeIds || [])];
@@ -14632,6 +15135,7 @@ function buildHostDock(stream: ActiveStreamSession, pollsAllowed: boolean): ExtU
           dockToolButton(`\u{1F465} Room (${(stream.roomMembers || []).length + (stream.remoteGuestIds || []).length})`, async () => { await openHostRoomDrawer(); }),
           ...(!oneOnOne ? [dockToolButton("\u{1F3AF} Goal", async () => { await openHostGoalModal(); })] : []),
           ...(!oneOnOne && (pollsAllowed || (stream.poll && stream.poll.isOpen)) ? [dockToolButton(stream.poll && stream.poll.isOpen ? "\u{1F4CA} Poll ●" : "\u{1F4CA} Poll", async () => { await openLivePollModal(); })] : []),
+          ...(stream.beatCount > 0 && !oneOnOne ? [dockToolButton("\u{1F4CC} Pin", async () => { await openPinMomentModal(); })] : []),
           ...(stream.lastUndo ? [dockToolButton("↩ Undo", async () => { await rewindLastBeat(); })] : [])
         ]
       }),
@@ -14965,7 +15469,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.14.0 (player-hosted streams) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.15.0 (channel lore) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
