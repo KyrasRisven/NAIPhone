@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.22.5
+version: 1.22.6
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2328,6 +2328,23 @@ type StreamPollState = {
 
 // 1.9.1: A plain "Next Beat" this many beats after a poll opens announces the winner instead.
 const POLL_AUTO_CLOSE_BEATS = 4;
+
+// 1.22.6: True when the next beat is the poll's last one: a poll opened on beat N closes on beat N + 4. This matches
+// the "ends in X beat(s)" count on the poll card, which says 1 just before the last beat.
+function pollBeatIsLast(stream: ActiveStreamSession, poll: StreamPollState): boolean {
+  return stream.beatCount + 1 - (poll.openedAtBeat ?? stream.beatCount) >= POLL_AUTO_CLOSE_BEATS;
+}
+
+// 1.22.6: Close the poll on the player's own stream and post the winner in chat. The AI writes no winner beat
+// there, because the player decides what the streamer does next.
+function closeHostPoll(s: ActiveStreamSession, rigVote: boolean, verb: "ended" | "closed"): void {
+  const p = s.poll;
+  if (!p || !p.isOpen || p.options.length === 0) return;
+  rigPollForPlayer(p, rigVote);
+  const winner = [...p.options].sort((a, b) => b.votes - a.votes)[0];
+  p.isOpen = false;
+  hostSystemLine(s, `🏆 Poll ${verb}! Winner: "${winner.label}" (${winner.votes} votes)`);
+}
 
 // 1.9.9: The chance (percent) on each beat that the beat prompt offers the streamer a chance to open a poll or set
 // a tip goal. The "polls" and "goals" tags pick the row. The AI still decides whether the streamer uses the offer.
@@ -5784,7 +5801,8 @@ async function executeStreamBeat(opts: {
   if (
     opts.mode === "watch" && autoPoll && autoPoll.isOpen && autoPoll.options.length > 0 &&
     !isOneOnOneCategory(stream.category) &&
-    stream.beatCount - (autoPoll.openedAtBeat ?? stream.beatCount) >= POLL_AUTO_CLOSE_BEATS
+    // 1.22.6: Count the beat that is about to run. Before, the winner came one beat after "ends in 1 beat(s)".
+    pollBeatIsLast(stream, autoPoll)
   ) {
     rigPollForPlayer(autoPoll, state.settings.rigPlayerPollVote);
     const winner = [...autoPoll.options].sort((a, b) => b.votes - a.votes)[0];
@@ -15245,6 +15263,15 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
                   const st = await loadStreamrState();
                   const livePoll = st.activeStream?.poll;
                   if (!livePoll || !livePoll.isOpen || livePoll.options.length === 0) return;
+                  // 1.22.6: On the player's own stream, Resolve closes the poll at once with no AI beat. Before,
+                  // Resolve ran a normal host beat, and that beat left the poll open.
+                  if (st.activeStream!.isPlayerHost) {
+                    closeHostPoll(st.activeStream!, st.settings.rigPlayerPollVote, "closed");
+                    await saveStreamrState(st);
+                    await syncStreamrStoryContext(st);
+                    await renderStreamr();
+                    return;
+                  }
                   // 1.9.0: Apply the poll option on the copy that picks the winner. The beat saves the poll later.
                   rigPollForPlayer(livePoll, st.settings.rigPlayerPollVote);
                   const winner = [...livePoll.options].sort((a, b) => b.votes - a.votes)[0];
@@ -17343,8 +17370,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       cur.speechMuted = muted;
       cur.hostGuestLines = [];
       cur.viewers = oneOnOne ? 1 : Math.max(1, cur.viewers - api.v1.random.int(1, Math.max(2, Math.round(cur.viewers * 0.08))));
+      // 1.22.6: The poll closes on its last beat, also when that beat is a BRB screen.
+      const brbPollLast = !!(cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
       cur.beatCount += 1;
       hostSystemLine(cur, "⏸ BRB screen. Chat waits for the stream to come back.");
+      if (brbPollLast) closeHostPoll(cur, state.settings.rigPlayerPollVote, "ended");
       await mirrorHostBeatToLocationChat(state, cur, first ? "start" : opts.mode, say, act);
       await saveStreamrState(state);
       await syncStreamrStoryContext(state);
@@ -17429,7 +17459,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     if (stream.currentOutfit && /[<>\[\]]|clothing tags|HOST INPUT/i.test(stream.currentOutfit)) stream.currentOutfit = "";
     if (!fullVt) lines.push(stream.currentOutfit ? `${P} wears: ${stream.currentOutfit}.` : `${P}'s clothes are not set yet: pick a plain outfit that fits the stream.`);
     if (stream.goal) lines.push(`Tip goal: "${stream.goal.label}" (${stream.goal.currentCredits}/${stream.goal.targetCredits} Cr).`);
-    if (stream.poll && stream.poll.isOpen) lines.push(`Open poll: "${stream.poll.question}" (${stream.poll.options.map((o) => o.label).join(" / ")}).`);
+    if (stream.poll && stream.poll.isOpen) {
+      // 1.22.6: The poll closes at the end of its last beat, so chat makes a last push for its pick.
+      const lastPollBeat = pollBeatIsLast(stream, stream.poll) ? " It closes after this moment, so chat makes a last push for its pick." : "";
+      lines.push(`Open poll: "${stream.poll.question}" (${stream.poll.options.map((o) => o.label).join(" / ")}).${lastPollBeat}`);
+    }
     if (stream.directorNote) lines.push(`Director's note: ${stream.directorNote}`);
 
     const recent = stream.chatLog.filter((c) => c.kind !== "room").slice(-12).map((c) =>
@@ -17661,7 +17695,10 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       const lean = parsed.pollLean - 1;
       cur.poll.options.forEach((o, i) => { o.votes += lean >= 0 && lean < cur.poll!.options.length ? (i === lean ? api.v1.random.int(8, 18) : api.v1.random.int(1, 7)) : api.v1.random.int(2, 16); });
     }
+    // 1.22.6: The poll closes on its last beat (before 1.22.6, a poll on the player's own stream never closed).
+    const hostPollLast = !!(!oneOnOne && cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
     cur.beatCount += 1;
+    if (hostPollLast) closeHostPoll(cur, state.settings.rigPlayerPollVote, "ended");
     for (const e of cur.inRoomFeed || []) {
       if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
     }
@@ -18383,7 +18420,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.22.5 (chat text size) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.22.6 (polls close on their last beat) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
