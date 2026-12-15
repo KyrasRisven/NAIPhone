@@ -229,3 +229,27 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
     await open();
 }
 
+
+// 9.1.8: the top bar's scene switch. In person turns roleplay on for the chat
+// if it was off. Either way the card is set by hand (auto off), so the location
+// app does not flip it back, and a line in the chat marks the switch.
+async function setChatSceneMode(contactId: string, inPerson: boolean): Promise<void> {
+    const s = await getChatState();
+    const c = s.contacts.find(x => x.lorebookId === contactId);
+    if (!c || c.isGroup) return;
+    const tid = getThreadId(s.currentPersonaId, contactId, false);
+    if (inPerson && !roleplayOn(c)) {
+        c.allowRoleplay = true;
+        await saveChatState(s);
+    }
+    const card = await getSceneCard(tid);
+    card.together = inPerson;
+    card.auto = false;
+    await saveSceneCard(tid, card);
+    const me = await resolveDisplayName(s.currentPersonaId);
+    await insertBlurbMessage(contactId, inPerson
+        ? `${me} and ${c.displayName} are together now, in person.${card.place.trim() ? ` (${card.place.trim()})` : ""}`
+        : `${me} and ${c.displayName} go their separate ways. Back to texting.`,
+        inPerson ? "Scene" : "Texting", false);
+    api.v1.ui.toast(inPerson ? `In person with ${c.displayName}` : `Texting ${c.displayName}`, { type: "info" });
+}

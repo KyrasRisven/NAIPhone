@@ -2242,9 +2242,54 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     }
 
     // Right side: Context Menu only (CoT moved to top strip)
+    // 9.1.8: quick switches in the top bar.
+    // Scene: in person (a roleplay scene, face to face) or texting. It sets the
+    // chat's scene card by hand, so the location app cannot flip it back, and
+    // posts a line in the chat so the switch is visible (to the model too).
+    const _canScene = !contact.isGroup && !isEavesdropThread(contact) && contactId !== LOCATION_CHAT_ID;
+    let _sceneInPerson = false;
+    if (_canScene) { try { const _sc = await getSceneCard(threadId); _sceneInPerson = roleplayOn(contact) && _sc.together === true; } catch { } }
+    const _sceneBtn: UIPart[] = _canScene ? [api.v1.ui.part.button({
+        iconId: _sceneInPerson ? "users" : "message-square", text: "",
+        style: { ...gridBtnStyle, color: _sceneInPerson ? "#f59e0b" : "inherit" },
+        callback: async () => {
+            if (anyGenerationInProgress() || _chatActionPendingContactId === contactId) { api.v1.ui.toast("Wait for the current message to finish.", { type: "info" }); return; }
+            await setChatSceneMode(contactId, !_sceneInPerson);
+            await renderChatWindow(contactId, isTyping);
+        }
+    })] : [];
+    // Photos: feather = normal, camera = a photo with the next reply (this
+    // chat), camera-off = no photos in this story. As before 9.0.
+    // (_imagesBlocked and _forceImageActive are worked out further up.)
+    const _photoBtn = api.v1.ui.part.button({
+        iconId: _imagesBlocked ? "camera-off" : (_forceImageActive ? "camera" : "feather"), text: "",
+        style: { ...gridBtnStyle, opacity: _imagesBlocked ? "0.6" : "1" },
+        callback: async () => {
+            const _appC = await getAppCache();
+            if (!_appC.chat_sim_force_image) _appC.chat_sim_force_image = {};
+            const p = await getPrefs();
+            if (_imagesBlocked) {
+                await savePrefs({ ...p, enableChatImages: true });
+                _appC.chat_sim_force_image[contactId] = false;
+                api.v1.ui.toast("Photos on", { type: "info" });
+            } else if (_forceImageActive) {
+                await savePrefs({ ...p, enableChatImages: false });
+                _appC.chat_sim_force_image[contactId] = false;
+                api.v1.ui.toast("Photos off: no one sends photos in this story", { type: "info" });
+            } else {
+                _appC.chat_sim_force_image[contactId] = true;
+                api.v1.ui.toast("The next reply will include a photo", { type: "info" });
+            }
+            await saveAppCache(_appC);
+            await renderChatWindow(contactId, isTyping);
+        }
+    });
+    const _quickW = 40 + 34 * (1 + _sceneBtn.length);
     const rightGrid = api.v1.ui.part.row({
-        style: { position: "relative", alignItems: "center", flexShrink: 0, width: "40px", minWidth: "40px", margin: "0" },
+        style: { position: "relative", alignItems: "center", flexShrink: 0, width: `${_quickW}px`, minWidth: `${_quickW}px`, margin: "0", gap: "2px" },
         content: [
+                    ..._sceneBtn,
+                    _photoBtn,
                     ...(_hardcoreEnabled ? [api.v1.ui.part.row({
                         style: {
                             position: "absolute", right: "0", top: "-12px",
