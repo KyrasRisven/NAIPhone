@@ -4,7 +4,7 @@ id: naiphone-ext-needr
 name: NAIPhone ExtApp — Needr
 createdAt: 1797200000000
 updatedAt: 1797200000000
-version: 1.2.0
+version: 1.2.1
 author: Kyras
 description: Needs tracker external app for NAIPhone. Tracks hunger, social need, tiredness, intimacy and arousal for each character on the phone's clock, from Mapr presence and from story passages, and shares them with Mapr so the needs shape where characters go and which room they use.
 memoryLimit: 8
@@ -22,7 +22,7 @@ memoryLimit: 8
 // needs only bias choices in other apps and the story context.
 
 const APP_ID = "needr";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.2.1";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
@@ -112,6 +112,8 @@ const _appliedEvents = new Map();
 const MAX_APPLIED_EVENTS = 40;
 // Last Hook D location of the player's persona, for "with the player" without Mapr presence.
 let _personaHookD = null;
+// 1.2.1: presence that came before the character had a record, by contact id.
+let _earlyPresence = {};
 
 // UI state
 let _screen = "list";
@@ -658,6 +660,30 @@ function sleepShift(tags) {
     return 0;
 }
 
+// 1.2.1: a needr:partner= value can be a contact id, a full name, a first name or a name with
+// "_" for spaces ("mara_vance"). It turns into the contact id, because presence lists ids.
+function slugName(v) {
+    return String(v || "").trim().toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function resolvePartnerTokenToId(token) {
+    const t = String(token || "").trim().toLowerCase();
+    if (!t) return "";
+    const bare = t.indexOf("char_") === 0 ? t.slice(5) : t;
+    let byFirst = "", firstCount = 0;
+    for (let i = 0; i < _contactsCache.length; i++) {
+        const c = _contactsCache[i];
+        if (!c || c.isGroup || !c.lorebookId) continue;
+        if (String(c.lorebookId).toLowerCase() === t) return c.lorebookId;
+        const full = slugName(c.displayName);
+        if (full && (full === slugName(t) || full === slugName(bare))) return c.lorebookId;
+        const first = full.split("_")[0];
+        if (first && (first === slugName(t) || first === slugName(bare))) { byFirst = c.lorebookId; firstCount++; }
+    }
+    // A first name counts only when one contact has it.
+    return firstCount === 1 ? byFirst : t;
+}
+
 function partnerInfo(tags) {
     const ids = [];
     let player = false, anyone = false;
@@ -667,7 +693,7 @@ function partnerInfo(tags) {
             if (!x) return;
             if (x === "anyone") anyone = true;
             else if (x === "player") player = true;
-            else ids.push(x);
+            else ids.push(resolvePartnerTokenToId(x));
         });
     });
     return { ids: ids, player: player, anyone: anyone };
@@ -723,7 +749,7 @@ function findConflicts(cid, tags, mtags) {
     }
     const avoided = [];
     mval("avoids_person").forEach(function (v) {
-        String(v || "").split(",").forEach(function (p) { if (p.trim()) avoided.push(p.trim()); });
+        String(v || "").split(",").forEach(function (p) { if (p.trim()) avoided.push(resolvePartnerTokenToId(p.trim())); });
     });
     partnerInfo(tags).ids.forEach(function (id) {
         if (avoided.indexOf(id) !== -1) out.push("needr:partner=" + id + " conflicts with mapr:avoids_person=" + id);
@@ -791,6 +817,8 @@ function startValues(state, cid, ts) {
         needs.intimacy = 20;
         needs.arousal = 25;
     }
+    // 1.2.1: a fixed need starts at 0, as the clock keeps it.
+    Object.keys(needs).forEach(function (k) { if (isFixed(tags, k)) needs[k] = 0; });
     return { needs: needs, asleep: asleep };
 }
 
@@ -806,6 +834,7 @@ function ensureChars(state) {
             rec.needs = sv.needs;
             rec.asleep = sv.asleep;
             addLog(rec, "start", "", null, null, "Started tracking");
+            if (_earlyPresence[cid]) { rec.lastPresence = _earlyPresence[cid]; delete _earlyPresence[cid]; }
             state.chars[cid] = rec;
             changed = true;
         }
@@ -823,7 +852,9 @@ function ensureChars(state) {
         }
     });
     if (_contactsCache.length) {
-        const ids = getTrackedContacts(true).map(function (c) { return c.lorebookId; });
+        // 1.2.1: every contact that still exists keeps its record. Before, the list left out the
+        // player's persona, so a switch of point of view to a contact deleted that contact's needs.
+        const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
         Object.keys(state.chars).forEach(function (cid) {
             if (ids.indexOf(cid) === -1) {
                 delete state.chars[cid];
@@ -873,6 +904,7 @@ function contextAt(state, cid, ts, histSeg) {
         const cat = String(p.category || "");
         const wholeHome = cat === "home" && !p.subZoneId;
         ctx.source = "mapr";
+        ctx.wholeHome = wholeHome;
         ctx.estimated = false;
         ctx.locationId = String(p.locationId || "");
         ctx.withIds = Array.isArray(p.withIds) ? p.withIds.filter(function (x) { return x && x !== cid; }) : [];
@@ -981,6 +1013,8 @@ function applyRates(state, cid, ctx, t0, len) {
 
 function eatMeal(state, cid, ts, source, why) {
     const rec = state.chars[cid];
+    // 1.2.1: a fixed need (needr:fixed=) never changes.
+    if (isFixed(tagsFor(cid), "hunger")) return;
     const before = rec.needs.hunger;
     rec.needs.hunger = Math.max(0, before - 60);
     rec.noRiseUntilTs.hunger = ts + 60;
@@ -997,11 +1031,13 @@ function applyRelease(state, cid, ts, kind, withPartner, source) {
     let drop = RELIEF_LEVELS.normal.drop, pause = RELIEF_LEVELS.normal.pause;
     if (RELIEF_LEVELS[rv]) { drop = RELIEF_LEVELS[rv].drop; pause = RELIEF_LEVELS[rv].pause; }
     else if (rv && isFinite(Number(rv))) drop = clampNum(Number(rv), 0, 100, 80);
-    const a0 = rec.needs.arousal;
-    rec.needs.arousal = Math.max(0, a0 - drop);
-    rec.noRiseUntilTs.arousal = ts + pause;
-    addLog(rec, source, "arousal", a0, rec.needs.arousal, kind === "solo" ? "Private time" : "Shared release", ts);
-    if (typeof rec.needs.intimacy !== "number") return;
+    if (!isFixed(tags, "arousal")) {
+        const a0 = rec.needs.arousal;
+        rec.needs.arousal = Math.max(0, a0 - drop);
+        rec.noRiseUntilTs.arousal = ts + pause;
+        addLog(rec, source, "arousal", a0, rec.needs.arousal, kind === "solo" ? "Private time" : "Shared release", ts);
+    }
+    if (typeof rec.needs.intimacy !== "number" || isFixed(tags, "intimacy")) return;
     const i0 = rec.needs.intimacy;
     if (kind === "solo") {
         const sc = SOLO_CONTENT_LEVELS[tagFirst(tags, "solo_content")] || SOLO_CONTENT_LEVELS.some;
@@ -1021,11 +1057,16 @@ function checkMeals(state, cid, ctx, t0, len) {
     const shift = sleepShift(tags);
     const m0 = minuteOfDayAt(t0);
     // Dining visit: 20 minutes or more at a place that meets hunger, once per visit.
-    if (ctx.source === "mapr" && ctx.hungerHere && !ctx.asleep) {
+    // 1.2.1: not at a home with no rooms. There the meal times below apply, so the character eats
+    // three meals a day instead of one. A visit feeds only a hungry character who did not eat in
+    // the last 2 hours, so steps in and out of a kitchen do not feed them again and again.
+    const dining = ctx.source === "mapr" && ctx.hungerHere && !ctx.wholeHome && !ctx.asleep;
+    if (dining) {
         if (!rec.diningVisit || rec.diningVisit.locationId !== ctx.locationId) {
             rec.diningVisit = { locationId: ctx.locationId, sinceTs: t0, counted: false };
         }
-        if (!rec.diningVisit.counted && t0 + len - rec.diningVisit.sinceTs >= 20) {
+        const fedRecently = typeof rec.lastFedTs === "number" && (t0 + len) - rec.lastFedTs < 120;
+        if (!rec.diningVisit.counted && t0 + len - rec.diningVisit.sinceTs >= 20 && rec.needs.hunger >= 35 && !fedRecently) {
             rec.diningVisit.counted = true;
             eatMeal(state, cid, t0 + len, "mapr", "Meal at the current place");
         }
@@ -1044,7 +1085,7 @@ function checkMeals(state, cid, ctx, t0, len) {
         const recent = typeof rec.lastFedTs === "number" && tsCross - rec.lastFedTs >= 0 && tsCross - rec.lastFedTs <= 90;
         if (recent) continue;
         // With Mapr, a character at a place that meets hunger eats there (dining visit) instead.
-        if (ctx.source === "mapr" && ctx.hungerHere && !ctx.commitment) continue;
+        if (dining && !ctx.commitment) continue;
         eatMeal(state, cid, tsCross, "clock", ctx.commitment ? "Meal during work or school" : "Meal at " + formatMinute(mt));
     }
 }
@@ -1056,6 +1097,8 @@ function checkSolo(state, cid, ctx, t0, len) {
     if (typeof rec.lastSoloRollTs !== "number" || rec.lastSoloRollTs > t0 + len) rec.lastSoloRollTs = t0;
     while (rec.lastSoloRollTs + 60 <= t0 + len) {
         rec.lastSoloRollTs += 60;
+        // 1.2.1: a hand change holds arousal, so no roll while the hold lasts.
+        if (typeof rec.holdUntilTs.arousal === "number" && rec.lastSoloRollTs < rec.holdUntilTs.arousal) continue;
         const level = levelOf(rec.needs.arousal);
         if (LEVEL_RANK[level] < LEVEL_RANK.need || ctx.asleep || !ctx.privateAlone) continue;
         const tags = tagsFor(cid);
@@ -1172,7 +1215,7 @@ async function pushSnapshots(state, force) {
     const cids = Object.keys(state.chars);
     for (let i = 0; i < cids.length; i++) {
         const rec = state.chars[cids[i]];
-        if (isHiddenContact(cids[i])) continue;
+        if (isHiddenContact(cids[i]) || cids[i] === _persona.personaId) continue;
         const snap = buildSnapshot(state, cids[i]);
         if (!snap) continue;
         const sig = snapshotSig(snap);
@@ -1195,7 +1238,7 @@ function buildContextBody(state) {
     if (!state.settings.addContext) return "";
     const rows = [];
     Object.keys(state.chars).forEach(function (cid) {
-        if (isHiddenContact(cid)) return;
+        if (isHiddenContact(cid) || cid === _persona.personaId) return;
         const rec = state.chars[cid];
         const adult = isAdultEligible(state, cid);
         const parts = [];
@@ -1248,6 +1291,27 @@ function enqueueTick(data) {
     }).catch(function (e) { logError("clock tick failed", e); });
 }
 
+// Longest wait each kind of timestamp can have: a hand hold is 30 minutes, a meal pause 60, a
+// release pause up to 480, and a slow intimacy rise 360.
+function clampFutureTimes(state, curr) {
+    const cutMap = function (map, maxLen) {
+        Object.keys(map).forEach(function (k) { if (map[k] > curr + maxLen) map[k] = curr + maxLen; });
+    };
+    Object.keys(state.chars).forEach(function (cid) {
+        const rec = state.chars[cid];
+        cutMap(rec.holdUntilTs, 30);
+        cutMap(rec.noRiseUntilTs, 480);
+        if (typeof rec.intimacySlowUntilTs === "number" && rec.intimacySlowUntilTs > curr + 360) rec.intimacySlowUntilTs = curr + 360;
+        if (typeof rec.lastFedTs === "number" && rec.lastFedTs > curr) rec.lastFedTs = curr;
+        if (typeof rec.lastSoloRollTs === "number" && rec.lastSoloRollTs > curr) rec.lastSoloRollTs = curr;
+        if (rec.diningVisit && rec.diningVisit.sinceTs > curr) rec.diningVisit = null;
+        // The place is still the latest one known, so it stays, from the new time.
+        if (rec.lastPresence && rec.lastPresence.currTimestamp > curr) rec.lastPresence.currTimestamp = curr;
+        if (rec.hookD && rec.hookD.at > curr) rec.hookD.at = curr;
+    });
+    if (_personaHookD && _personaHookD.at > curr) _personaHookD.at = curr;
+}
+
 async function processClockTick(d) {
     const state = await loadState();
     const reason = String(d.reason || "sync");
@@ -1268,6 +1332,9 @@ async function processClockTick(d) {
     if (state.applied.length) reconcilePassages(state, await readBranchPassages());
     const prev = state.lastTimestamp;
     state.lastTimestamp = curr;
+    // 1.2.1: the clock went back (an undo, or a change by hand). Times after the new time
+    // would freeze needs or hide the place, so they are cut back.
+    if (prev !== null && curr < prev) clampFutureTimes(state, curr);
     // First tick, a sync, or the clock went back: record the time only.
     if (prev === null || reason === "sync" || curr <= prev) {
         await afterChange(state, added);
@@ -1276,13 +1343,11 @@ async function processClockTick(d) {
     const delta = Math.min(curr - prev, MAX_JUMP_MINUTES);
     const fromTs = curr - delta;
     const cids = Object.keys(state.chars);
-    for (let i = 0; i < cids.length; i++) {
-        let segs = null;
-        if (delta >= 360 && freshPresence(state.chars[cids[i]], prev)) {
-            segs = await requestHistory(cids[i], fromTs, curr);
-        }
-        simulateChar(state, cids[i], fromTs, curr, segs);
-    }
+    // 1.2.1: all history requests at once. One after the other, each could wait 1 s.
+    const segsList = await Promise.all(cids.map(function (cid) {
+        return delta >= 360 && freshPresence(state.chars[cid], prev) ? requestHistory(cid, fromTs, curr) : Promise.resolve(null);
+    }));
+    for (let i = 0; i < cids.length; i++) simulateChar(state, cids[i], fromTs, curr, segsList[i]);
     await afterChange(state, false);
 }
 
@@ -1294,10 +1359,21 @@ const EVENT_PATTERNS = [
     { event: "meal",        re: /\b(ate|eats|eating|dinner|lunch|breakfast|brunch|supper|meal|snacked|devoured)\b/i },
     { event: "slept",       re: /\b(woke|wakes|awoke|awakened|slept|napped)\b/i },
     { event: "closeness",   re: /\b(hugged|hugs|kissed|kisses|cuddled|cuddles|cuddling|embraced|embraces)\b/i },
-    { event: "arousal_cue", re: /\b(aroused|arousal|turned on)\b/i },
+    // 1.2.1: "turned on" only when no light, screen or other thing follows ("turned on the lamp").
+    { event: "arousal_cue", re: /\b(aroused|arousal)\b|\bturned (?:him|her|them|me|you|us) on\b|\bturned on\b(?!\s+(?:the|a|an|his|her|their|my|your|its|this|that|some)\b)/i },
     { event: "release",     re: /\b(climax|climaxed|climaxes|orgasm|orgasmed|orgasms)\b/i }
 ];
 const ADULT_EVENTS = ["arousal_cue", "release", "solo_release"];
+// 1.2.1: a meal or sleep that did not happen, or did not happen yet ("skipped lunch", "had not
+// slept", "before dinner"). Checked in the words just before the match.
+const NOT_DONE_RE = /\b(skip|skips|skipped|skipping|not|never|before|later|until|tomorrow|without|instead of|going to|gonna|will|would|wants? to|wanted to|plans? to|planned to|about to|tried to|try to|could ?n.t|can.t|cannot|did ?n.t|does ?n.t|had ?n.t|has ?n.t|have ?n.t|was ?n.t|won.t|would ?n.t)\b[^.!?]{0,40}$/i;
+
+function eventHappened(event, line, re) {
+    if (event !== "meal" && event !== "slept") return true;
+    const m = re.exec(line);
+    if (!m) return false;
+    return !NOT_DONE_RE.test(line.slice(Math.max(0, m.index - 48), m.index));
+}
 
 function enqueuePassage(data) {
     _passageQueue = _passageQueue.catch(function () {}).then(function () {
@@ -1310,7 +1386,8 @@ function nameTokens(cid) {
     const out = [];
     if (full.length >= 2) out.push(full);
     const first = full.split(/\s+/)[0] || "";
-    if (first.length >= 3 && out.indexOf(first) === -1) out.push(first);
+    // 1.2.1: two-letter first names ("Jo", "Al") count too.
+    if (first.length >= 2 && out.indexOf(first) === -1) out.push(first);
     return out;
 }
 
@@ -1318,7 +1395,9 @@ function lineMentions(line, cid) {
     const toks = nameTokens(cid);
     for (let i = 0; i < toks.length; i++) {
         // 1.1.1: case counts, so "Will" or "May" does not match "will" or "may".
-        if (new RegExp("\\b" + escapeRegex(toks[i]) + "\\b").test(line)) return true;
+        // 1.2.1: letters with accents count as letters, so "Zoë" and "André" match. \b sees
+        // only a-z, 0-9 and "_" as letters.
+        if (new RegExp("(^|[^A-Za-z0-9_\\u00c0-\\uffff])" + escapeRegex(toks[i]) + "(?![A-Za-z0-9_\\u00c0-\\uffff])").test(line)) return true;
     }
     return false;
 }
@@ -1370,7 +1449,7 @@ function keywordEvents(state, text, characterIds, priorText) {
             }
             for (let k = 0; k < EVENT_PATTERNS.length; k++) {
                 const ep = EVENT_PATTERNS[k];
-                if (!ep.re.test(line)) continue;
+                if (!ep.re.test(line) || !eventHappened(ep.event, line, ep.re)) continue;
                 let ev = ep.event;
                 if (ev === "release" && !others.length) ev = "solo_release";
                 if (seen[cid + ":" + ev]) continue;
@@ -1389,8 +1468,8 @@ function keywordEvents(state, text, characterIds, priorText) {
     return events;
 }
 
-async function aiEvents(state, text) {
-    const cids = Object.keys(state.chars).filter(function (cid) { return lineMentions(text, cid); });
+async function aiEvents(state, text, priorText) {
+    const cids = Object.keys(state.chars).filter(function (cid) { return lineMentions(text, cid) || lineMentions(String(priorText || "").slice(-600), cid); });
     if (!cids.length) return [];
     const anyAdult = cids.some(function (cid) { return isAdultEligible(state, cid); });
     const names = cids.map(function (cid) { return displayName(cid); });
@@ -1399,7 +1478,11 @@ async function aiEvents(state, text) {
     const system = "You read a story passage and list simple events for the listed characters. List only events that clearly happen in this passage. " +
         "Output a JSON array and nothing else. Each item: {\"name\": character name, \"event\": event id, \"with\": [names of other people involved]}. " +
         "Event ids: " + kinds + ". If nothing happened, output [].";
-    const user = "Characters: " + names.join(", ") + "\nThe player is " + (_persona.displayName || "Player") + ".\n\nPassage:\n" + String(text).slice(0, 6000);
+    // 1.2.1: the text before the passage, so "she" in the passage has a name. Events come only from the passage.
+    const prior = String(priorText || "").trim().slice(-600);
+    const user = "Characters: " + names.join(", ") + "\nThe player is " + (_persona.displayName || "Player") + "." +
+        (prior ? "\n\nText before the passage (only to know who is who; list no events from it):\n" + prior : "") +
+        "\n\nPassage:\n" + String(text).slice(0, 6000);
     try {
         const res = await rpcCall("budgetGenerate", {
             messages: [{ role: "system", content: system }, { role: "user", content: user }],
@@ -1453,6 +1536,9 @@ function applyStoryEvent(state, ev, ts) {
     if (!rec) return;
     const adult = isAdultEligible(state, ev.cid);
     if (ADULT_EVENTS.indexOf(ev.event) !== -1 && !adult) return;
+    // 1.2.1: a fixed need (needr:fixed=) never changes. Meals and releases check it themselves.
+    const fixedNeed = { slept: "tiredness", social: "social", closeness: "intimacy", arousal_cue: "arousal" }[ev.event];
+    if (fixedNeed && isFixed(tagsFor(ev.cid), fixedNeed)) return;
     const n = rec.needs;
     const withPartner = withIncludesPartner(state, ev.cid, ev.with || []);
     if (ev.event === "meal") {
@@ -1509,6 +1595,16 @@ function reconcilePassages(state, branch) {
     if (!undone.length) return false;
     for (let u = undone.length - 1; u >= 0; u--) {
         const deltas = undone[u].deltas || {};
+        // 1.2.1: the meal time and the pauses from before the passage come back too.
+        const prev = undone[u].prev || {};
+        Object.keys(prev).forEach(function (cid) {
+            const rec = state.chars[cid];
+            const pv = prev[cid];
+            if (!rec || !pv) return;
+            rec.lastFedTs = typeof pv.lastFedTs === "number" ? pv.lastFedTs : null;
+            rec.noRiseUntilTs = normalizeTsMap(pv.noRiseUntilTs);
+            rec.intimacySlowUntilTs = typeof pv.intimacySlowUntilTs === "number" ? pv.intimacySlowUntilTs : null;
+        });
         Object.keys(deltas).forEach(function (cid) {
             const rec = state.chars[cid];
             if (!rec) return;
@@ -1524,45 +1620,89 @@ function reconcilePassages(state, branch) {
     return true;
 }
 
+// 1.2.1: passages read but not put on the branch list (no change, or a phone chat batch), so the
+// same passage is not read twice. Memory only.
+const _readPassages = [];
+
+function rememberPassage(h) {
+    _readPassages.push(h);
+    while (_readPassages.length > 80) _readPassages.shift();
+}
+
+// 1.2.1: an undo, redo or retry in the story takes back the changes of the passages it removed at
+// once. Before, this waited for the next clock tick, and an undo in the same minute sent none.
+function enqueueReconcile() {
+    _passageQueue = _passageQueue.catch(function () {}).then(async function () {
+        const state = await loadState();
+        if (!state.applied.length) return;
+        if (reconcilePassages(state, await readBranchPassages())) await afterChange(state, false);
+    }).catch(function (e) { logError("undo check failed", e); });
+}
+
 async function processPassage(data) {
     const text = String((data && data.text) || "").trim();
     if (!text) return;
     const state = await loadState();
-    const h = hashText(String(data.source || "") + "|" + text);
+    const source = String(data.source || "");
+    const h = hashText(source + "|" + text);
     const branch = await readBranchPassages();
     // A passage already on this branch was read before.
     if (branch && branch.indexOf(h) !== -1) return;
+    if (_readPassages.indexOf(h) !== -1) return;
     reconcilePassages(state, branch);
-    if (branch) await writeBranchPassages(branch.concat([h]));
     await refreshContacts(false);
     await refreshTags(false);
     ensureChars(state);
     let events = null;
-    if (state.settings.readStoryAi) events = await aiEvents(state, text);
+    if (state.settings.readStoryAi) events = await aiEvents(state, text, data.priorText);
     if (!events) events = keywordEvents(state, text, data.characterIds, data.priorText);
-    if (!events.length) { await afterChange(state, false); return; }
+    if (!events.length) { rememberPassage(h); await afterChange(state, false); return; }
     const fresh = await loadState();
     const ts = _clock.currTs || 0;
-    const before = {};
+    const before = {}, prev = {}, exact = {};
     events.forEach(function (ev) {
-        if (fresh.chars[ev.cid] && !before[ev.cid]) before[ev.cid] = Object.assign({}, fresh.chars[ev.cid].needs);
+        const rec = fresh.chars[ev.cid];
+        if (!rec) return;
+        if (!before[ev.cid]) {
+            before[ev.cid] = Object.assign({}, rec.needs);
+            prev[ev.cid] = { lastFedTs: rec.lastFedTs, noRiseUntilTs: Object.assign({}, rec.noRiseUntilTs), intimacySlowUntilTs: rec.intimacySlowUntilTs };
+            exact[ev.cid] = {};
+        }
+        // 1.2.1: a release and sleep set a value (arousal down by up to 100, tiredness to 20).
+        // The ±60 limit below is for many small events added up, so it skips these needs.
+        if (ev.event === "release" || ev.event === "solo_release") { exact[ev.cid].arousal = true; exact[ev.cid].intimacy = true; }
+        if (ev.event === "slept") exact[ev.cid].tiredness = true;
     });
     events.forEach(function (ev) { applyStoryEvent(fresh, ev, ts); });
     // Changes from one passage clamp to ±60 per need. They are kept, so undo can take them back.
     const deltas = {};
     Object.keys(before).forEach(function (cid) {
-        const n = fresh.chars[cid].needs;
+        const rec = fresh.chars[cid];
+        const n = rec.needs;
         Object.keys(before[cid]).forEach(function (k) {
             if (typeof n[k] !== "number") return;
-            n[k] = clampNum(n[k], before[cid][k] - 60, before[cid][k] + 60, n[k]);
+            if (!exact[cid][k]) {
+                const v = clampNum(n[k], before[cid][k] - 60, before[cid][k] + 60, n[k]);
+                // 1.2.1: the log shows the value that is kept.
+                if (v !== n[k]) addLog(rec, "story", k, n[k], v, "Limit for one passage", ts);
+                n[k] = v;
+            }
             const d = n[k] - before[cid][k];
             if (Math.abs(d) >= 0.5) { if (!deltas[cid]) deltas[cid] = {}; deltas[cid][k] = d; }
         });
     });
-    // Only with a branch list: without one, the passage could look undone later.
-    if (branch && Object.keys(deltas).length) {
-        fresh.applied.push({ id: h, deltas: deltas });
+    // 1.2.1: only a story passage that changed a need goes on the branch list (historyStorage).
+    // Before, every passage did, so 60 passages with no change pushed the real ones off the list,
+    // and the next check took back up to 60 old changes at once. A phone chat batch is not
+    // story text, so an undo cannot take it back.
+    const keep = {};
+    Object.keys(deltas).forEach(function (cid) { keep[cid] = prev[cid]; });
+    if (branch && source === "story" && Object.keys(deltas).length) {
+        fresh.applied.push({ id: h, deltas: deltas, prev: keep });
         if (fresh.applied.length > MAX_APPLIED) fresh.applied = fresh.applied.slice(-MAX_APPLIED);
+        await writeBranchPassages(branch.concat([h]));
+    } else {
+        rememberPassage(h);
     }
     await afterChange(fresh, false);
 }
@@ -1576,8 +1716,7 @@ async function handlePresenceChanged(d) {
     if (!cid) return;
     const state = await loadState();
     const rec = state.chars[cid];
-    if (!rec) return;
-    rec.lastPresence = {
+    const presence = {
         locationId: String(d.locationId || ""),
         locationName: String(d.locationName || ""),
         category: String(d.category || ""),
@@ -1591,6 +1730,9 @@ async function handlePresenceChanged(d) {
         withPlayer: d.withPlayer === true,
         currTimestamp: typeof d.currTimestamp === "number" ? d.currTimestamp : (_clock.currTs || 0)
     };
+    // 1.2.1: Mapr can answer before Needr knows the character (at load). The place waits for the record.
+    if (!rec) { _earlyPresence[cid] = presence; return; }
+    rec.lastPresence = presence;
     await saveState(state);
     if (_isOpen && _screen === "detail" && _selectedCid === cid) await renderApp();
 }
@@ -1598,7 +1740,10 @@ async function handlePresenceChanged(d) {
 async function handleLocationInvalidated(d) {
     const cid = String(d.characterId || "");
     if (!cid || cid === "*") return;
-    const entry = { locationId: String(d.locationId || ""), locationName: String(d.locationName || ""), isHome: d.isHome === true, at: _clock.currTs || 0 };
+    // 1.2.1: a cleared place ("base", or no place at all) clears the record. Before, an empty
+    // record counted as a place that is not home, so the character stayed awake all night.
+    const cleared = d.source === "base" || (!d.locationId && !d.locationName);
+    const entry = cleared ? null : { locationId: String(d.locationId || ""), locationName: String(d.locationName || ""), isHome: d.isHome === true, at: _clock.currTs || 0 };
     if (cid === _persona.personaId || cid === "__PROTAGONIST__") {
         _personaHookD = entry;
         return;
@@ -1670,12 +1815,15 @@ function buildListScreen(state) {
     contacts.forEach(function (c) {
         const cid = c.lorebookId;
         const rec = state.chars[cid];
-        const top = topNeed(rec.needs);
         const shown = visibleNeeds(state, cid);
+        // 1.2.1: the top need comes from the shown needs only, so a hidden adult need never shows here.
+        const shownNeeds = {};
+        shown.forEach(function (k) { shownNeeds[k] = rec.needs[k]; });
+        const top = topNeed(shownNeeds);
         const marks = (_conflictsById[cid] ? " ⚠️" : "") + (rec.estimated ? " · estimated" : "") + (rec.asleep ? " · 💤" : "");
         items.push(uiCol([
             uiRow([
-                { kind: "image", src: c.avatar || "", style: { width: "34px", height: "34px", borderRadius: "17px", objectFit: "cover", flexShrink: "0" } },
+                { kind: "image", src: avatarSrc(c), style: { width: "34px", height: "34px", borderRadius: "17px", objectFit: "cover", flexShrink: "0" } },
                 uiCol([
                     uiText((isAdultContact(cid) ? "" : "🛡️ ") + c.displayName + marks, { fontWeight: "700", fontSize: "0.84em", color: "#fff1f2", margin: "0" }),
                     ...(isAdultContact(cid) ? [] : [uiText("Underage or Age Unknown", { fontSize: "0.62em", color: "#fde68a", margin: "0" })]),
@@ -1715,6 +1863,27 @@ function describeState(rec) {
     return "Estimated: plain day (no place data)" + (rec.asleep ? " · asleep" : "");
 }
 
+function needValueId(cid, k) {
+    return "need_val_" + String(cid).replace(/[^A-Za-z0-9_-]/g, "") + "_" + k;
+}
+
+function needValueText(v, k) {
+    const draft = typeof _handDrafts[k] === "number" ? " → " + _handDrafts[k] + " (not saved)" : "";
+    return Math.round(v) + " · " + levelOf(v) + draft;
+}
+
+// 1.2.1: a contact with no picture gets its first letter on a color, not an empty image.
+function avatarSrc(c) {
+    if (c && c.avatar) return c.avatar;
+    const name = String((c && c.displayName) || "?").trim();
+    const letter = (name.charAt(0) || "?").toUpperCase().replace(/[<>&"']/g, "?");
+    let hue = 0;
+    for (let i = 0; i < name.length; i++) hue = (hue * 31 + name.charCodeAt(i)) % 360;
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="hsl(' + hue + ',55%,38%)"/>' +
+        '<text x="32" y="42" font-size="30" font-family="sans-serif" fill="#fff" text-anchor="middle">' + letter + '</text></svg>';
+    return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+
 function buildDetailScreen(state) {
     const cid = _selectedCid;
     const rec = state.chars[cid];
@@ -1723,7 +1892,7 @@ function buildDetailScreen(state) {
     const items = [];
     items.push(uiRow([
         uiButton("‹ Back", "char:back", { style: { margin: "0", padding: "4px 10px", fontSize: "0.74em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff1f2" } }),
-        { kind: "image", src: c.avatar || "", style: { width: "30px", height: "30px", borderRadius: "15px", objectFit: "cover", margin: "0 0 0 8px" } },
+        { kind: "image", src: avatarSrc(getContact(cid) || { displayName: displayName(cid) }), style: { width: "30px", height: "30px", borderRadius: "15px", objectFit: "cover", margin: "0 0 0 8px" } },
         uiText((isAdultContact(cid) ? "" : "🛡️ ") + displayName(cid), { flex: "1", fontWeight: "700", fontSize: "0.9em", color: "#fff1f2", margin: "0 0 0 8px" })
     ], { width: "100%", alignItems: "center", margin: "0 0 6px" }));
     if (!isAdultContact(cid)) {
@@ -1735,17 +1904,20 @@ function buildDetailScreen(state) {
         items.push(uiText("⚠️ " + line, { fontSize: "0.7em", color: "#fde68a", margin: "0 0 3px" }));
     });
 
+    const ctags = tagsFor(cid);
     visibleNeeds(state, cid).forEach(function (k) {
         const v = rec.needs[k];
         const lv = levelOf(v);
-        const draft = typeof _handDrafts[k] === "number" ? " → " + _handDrafts[k] + " (not saved)" : "";
+        // 1.2.1: a fixed need (needr:fixed=) shows a lock and no slider, because a hand change would not stay.
+        const fixed = isFixed(ctags, k);
         items.push(uiCol([
             uiRow([
                 uiText(NEED_META[k].emoji + " " + NEED_META[k].label, { flex: "1", fontSize: "0.78em", fontWeight: "700", color: "#fff1f2", margin: "0" }),
-                uiText(Math.round(v) + " · " + lv + draft, { fontSize: "0.72em", color: levelColor(lv), margin: "0" })
+                // 1.2.1: an id, so a slider move changes only this text (app:update-parts).
+                { kind: "text", id: needValueId(cid, k), text: fixed ? "🔒 Fixed" : needValueText(v, k), style: { fontSize: "0.72em", color: fixed ? "#94a3b8" : levelColor(lv), margin: "0" } }
             ], { width: "100%" }),
             bar(v, "8px"),
-            { kind: "sliderInput", fieldKey: "hand_" + k, initialValue: typeof _handDrafts[k] === "number" ? _handDrafts[k] : Math.round(v), min: 0, max: 100, step: 1, immediate: true, changeActionId: "char:hand_draft", payload: { need: k }, style: { width: "100%", margin: "2px 0 0" } }
+            ...(fixed ? [] : [{ kind: "sliderInput", fieldKey: "hand_" + k, initialValue: typeof _handDrafts[k] === "number" ? _handDrafts[k] : Math.round(v), min: 0, max: 100, step: 1, immediate: true, changeActionId: "char:hand_draft", payload: { need: k }, style: { width: "100%", margin: "2px 0 0" } }])
         ], { width: "100%", margin: "0 0 8px", gap: "3px" }));
     });
     items.push(uiRow([
@@ -1786,7 +1958,7 @@ function buildSettingsScreen(state) {
         ], { width: "100%" });
     };
     const items = [
-        uiText("Need speed: " + s.speed.toFixed(2) + "×", { fontSize: "0.8em", fontWeight: "700", color: "#fff1f2", margin: "0 0 2px" }),
+        { kind: "text", id: "needr_speed_label", text: "Need speed: " + s.speed.toFixed(2) + "×", style: { fontSize: "0.8em", fontWeight: "700", color: "#fff1f2", margin: "0 0 2px" } },
         { kind: "sliderInput", fieldKey: "set_speed", initialValue: s.speed, min: 0.25, max: 3, step: 0.25, immediate: true, changeActionId: "set:speed", style: { width: "100%" } },
         uiText("Scales how fast every need rises.", { fontSize: "0.66em", color: "#94a3b8", margin: "0 0 10px" }),
         chk("Track adult needs", "trackAdult", "Intimacy and arousal, only for characters 18 or older with adult content on."),
@@ -1844,7 +2016,14 @@ async function handleUiEvent(data) {
     // Only remembered here. No redraw, so the slider keeps moving freely.
     if (actionId === "char:hand_draft") {
         const k = String(payload.need || "");
-        if (NEED_IDS.indexOf(k) !== -1 && typeof data.value === "number" && isFinite(data.value)) _handDrafts[k] = clampNum(Math.round(data.value), 0, 100, 0);
+        if (NEED_IDS.indexOf(k) !== -1 && typeof data.value === "number" && isFinite(data.value)) {
+            _handDrafts[k] = clampNum(Math.round(data.value), 0, 100, 0);
+            // 1.2.1: only the value text changes, so the readout follows the slider.
+            const rec = state.chars[_selectedCid];
+            if (rec && typeof rec.needs[k] === "number") {
+                await sendToHost({ type: "app:update-parts", appId: APP_ID, parts: [{ id: needValueId(_selectedCid, k), text: needValueText(rec.needs[k], k) }] }, false);
+            }
+        }
         return;
     }
 
@@ -1910,7 +2089,8 @@ async function handleUiEvent(data) {
         const v = typeof data.value === "number" ? data.value : Number(drafts.set_speed);
         state.settings.speed = clampNum(Math.round(v * 4) / 4, 0.25, 3, state.settings.speed);
         await saveState(state);
-        await renderApp();
+        // 1.2.1: only the label changes. A full redraw on every slider step made the slider jump.
+        await sendToHost({ type: "app:update-parts", appId: APP_ID, parts: [{ id: "needr_speed_label", text: "Need speed: " + state.settings.speed.toFixed(2) + "×" }] }, false);
         return;
     }
 
@@ -1957,7 +2137,7 @@ async function processApplyEvent(d) {
     }
     const need = ev === "social" ? "social" : "arousal";
     if (need === "arousal" && !isAdultEligible(state, cid)) return;
-    if (typeof rec.needs[need] !== "number") return;
+    if (typeof rec.needs[need] !== "number" || isFixed(tagsFor(cid), need)) return;
     if (typeof rec.holdUntilTs[need] === "number" && ts < rec.holdUntilTs[need]) return;
     const before = {
         cid: cid,
@@ -2094,10 +2274,15 @@ async function handleIncomingMessage(arg0, arg1) {
         if (data.context && typeof data.context.adultContentEnabled === "boolean") _adultContent = data.context.adultContentEnabled;
         const state = await loadState();
         await refreshContacts(true);
+        await refreshClock();
         await refreshTags(true);
-        if (ensureChars(state)) await saveState(state);
         if (data.params && typeof data.params.tab === "string") _screen = data.params.tab === "settings" ? "settings" : "list";
-        await renderApp();
+        // 1.2.1: an undo since the last tick is taken back, and new or changed characters are
+        // sent to Mapr and the story context too, not only saved.
+        let changed = ensureChars(state);
+        if (state.applied.length && reconcilePassages(state, await readBranchPassages())) changed = true;
+        if (changed) await afterChange(state, true);
+        else await renderApp();
         return;
     }
 
@@ -2130,6 +2315,7 @@ async function handleIncomingMessage(arg0, arg1) {
     try {
         if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
             api.v1.hooks.register("onScriptsLoaded", async function () { await discoverHost(); });
+            api.v1.hooks.register("onHistoryNavigated", async function () { enqueueReconcile(); });
         }
     } catch (e) {}
     discoverHost().catch(function (err) { logError("Initial host discovery failed", err); });

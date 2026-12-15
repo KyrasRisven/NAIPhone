@@ -22,6 +22,15 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Mapr › ✨ Layout makes a whole map from a short description, such as "a fishing town with a harbor and an old town on the hill". The AI writes the districts and places, and a preview shows the new map first. Then tap Append to add it to your map, Overwrite to replace your map, or Reject to keep your map as it is. The AI makes the map in small steps. If a step fails or the page reloads, the steps that are done stay saved, and ▶ Resume on the Map finishes the rest (Mapr 1.0.37).
 - New: Mapr › 📌 Pin: drag a pin on the map to move it. Tap 📌 Pin first, so a tap on a pin does not move it by mistake. Needs bridge 8.4.23 (Mapr 1.0.37).
 - New: OurSpace › Pics: tap 📤 Upload to add your own image to an album, or tap ✏️ on a photo and then 📤 Use My Own Image to put your image in its place. With Edit mode on in Settings, tap ✏️ on another character's OurSpace profile to change their mood, status, song, blurbs and interests by hand (OurSpace 1.10.0).
+- Fixed: Needr › a switch of point of view to a contact no longer deletes that contact's needs and change log (Needr 1.2.1).
+- Fixed: Needr › an undo in the story no longer takes back many old need changes at once, and it takes back the changes of the undone passage right away (Needr 1.2.1).
+- Fixed: Needr › a story release or sleep now lowers the need all the way, as the change log says (Needr 1.2.1).
+- Fixed: Needr › with Mapr, a character at a home with no rooms eats three meals a day, and steps in and out of a kitchen no longer feed them again and again (Needr 1.2.1).
+- Fixed: Needr › a partner tag can use a name (needr:partner=mara), not only a contact id (Needr 1.2.1).
+- Fixed: Needr › a place cleared in Mapr no longer keeps a character awake all night, and a clock that goes back no longer freezes needs (Needr 1.2.1).
+- Fixed: Needr › the story reading skips meals and sleep that did not happen ("skipped lunch") and lights that were turned on, and it knows names with accents and two-letter names (Needr 1.2.1).
+- Fixed: Needr › a fixed need (needr:fixed=) no longer changes from the story or other apps and shows 🔒 Fixed. A hand change of arousal also stops private time while it holds (Needr 1.2.1).
+- Fixed: Needr › the value next to a slider follows the slider, the speed slider no longer jumps, and contacts with no picture show their first letter (Needr 1.2.1).
 
 ## 9.1.6
 - New in Streamr 1.12.11: a 👚 From Outfit stream type, which plans the stream around what the character wears right now. Every stream now starts in the clothes from Dressr or the story. Clothes that come off or go on during a stream change the character's Dressr closet too, and the closet goes back to how it was when the stream ends (a setting turns this off). The Director can search contacts for guests and pins, and a location stream that plays a game shows the game on a VTuber overlay.
