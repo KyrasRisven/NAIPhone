@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.22.3
+version: 1.22.4
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2667,6 +2667,11 @@ type StreamrSettings = {
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
   chatOverlayCorner: ChatOverlayCorner;
+  // 1.22.4: The chat box on the image: its width and its most height (both % of the image), and what a long
+  // message does ("wrap" to more lines, or "ellipsis" to one line that ends in "...").
+  chatOverlayWidth: number;
+  chatOverlayHeight: number;
+  chatOverlayLong: ChatOverlayLong;
   // 1.22.2: The size of the streamer's action and words on the stream screen. 1.22.3: a px number.
   streamerTextSize: number;
   defaultAspect: StreamAspect;
@@ -3432,6 +3437,9 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
     streamerTextSize: normalizeStreamerTextPx(rawSettings.streamerTextSize),
+    chatOverlayWidth: normalizePercent(rawSettings.chatOverlayWidth, 20, 100, CHAT_BOX_WIDTH_DEFAULT),
+    chatOverlayHeight: normalizePercent(rawSettings.chatOverlayHeight, 10, 90, CHAT_BOX_HEIGHT_DEFAULT),
+    chatOverlayLong: rawSettings.chatOverlayLong === "ellipsis" ? "ellipsis" : "wrap",
     defaultAspect: (rawSettings.defaultAspect === "V" || rawSettings.defaultAspect === "S") ? rawSettings.defaultAspect : "H",
     defaultSpiciness: typeof rawSettings.defaultSpiciness === "number" ? Math.max(1, Math.min(5, Math.round(rawSettings.defaultSpiciness))) : 1,
     rigPlayerPollVote: rawSettings.rigPlayerPollVote === true,
@@ -8891,6 +8899,9 @@ type StreamrSettingsDrafts = {
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
   textSize: string;
+  ovWidth: string;
+  ovHeight: string;
+  ovLong: ChatOverlayLong;
   defAspect: StreamAspect;
   defSpice: number;
   rigPoll: boolean;
@@ -8923,6 +8934,9 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
   let textSize = drafts ? drafts.textSize : String(state.settings.streamerTextSize);
+  let ovWidth = drafts ? drafts.ovWidth : String(state.settings.chatOverlayWidth);
+  let ovHeight = drafts ? drafts.ovHeight : String(state.settings.chatOverlayHeight);
+  let ovLong: ChatOverlayLong = drafts ? drafts.ovLong : state.settings.chatOverlayLong;
   let defAspect: StreamAspect = drafts ? drafts.defAspect : state.settings.defaultAspect;
   let defSpice = drafts ? drafts.defSpice : state.settings.defaultSpiciness;
   let rigPoll = drafts ? drafts.rigPoll : state.settings.rigPlayerPollVote;
@@ -8948,7 +8962,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, ovMode, ovCorner, textSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9068,6 +9082,42 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                       borderRadius: "6px", color: "#fff"
                     },
                     callback: async () => { ovCorner = cn; if (modalHandle) await modalHandle.refresh(); }
+                  }))
+                ]
+              })] : []),
+              // 1.22.4: The box size in % of the image. Save turns a value out of range into the default.
+              ...(ovMode === "box" ? [vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Box size:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  vui.part.text({ text: "Width", style: { fontSize: "0.72em", opacity: "0.7", margin: "0" } }),
+                  vui.part.textInput({
+                    fieldKey: "streamr_cfg_box_w", initialValue: ovWidth, placeholder: String(CHAT_BOX_WIDTH_DEFAULT),
+                    style: { width: "48px", height: "24px", margin: "0", padding: "2px 6px", fontSize: "0.78em", textAlign: "center" },
+                    onChange: (v) => { ovWidth = v; }
+                  }),
+                  vui.part.text({ text: "% (20 to 100)", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } }),
+                  vui.part.text({ text: "Height", style: { fontSize: "0.72em", opacity: "0.7", margin: "0 0 0 6px" } }),
+                  vui.part.textInput({
+                    fieldKey: "streamr_cfg_box_h", initialValue: ovHeight, placeholder: String(CHAT_BOX_HEIGHT_DEFAULT),
+                    style: { width: "48px", height: "24px", margin: "0", padding: "2px 6px", fontSize: "0.78em", textAlign: "center" },
+                    onChange: (v) => { ovHeight = v; }
+                  }),
+                  vui.part.text({ text: "% (10 to 90)", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } })
+                ]
+              }), vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Long messages:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...([["wrap", "↵ Wrap"], ["ellipsis", "One line …"]] as [ChatOverlayLong, string][]).map(([lv, lbl]) => vui.part.button({
+                    text: lbl,
+                    style: {
+                      padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                      background: ovLong === lv ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                      border: ovLong === lv ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                      borderRadius: "6px", color: "#fff"
+                    },
+                    callback: async () => { ovLong = lv; if (modalHandle) await modalHandle.refresh(); }
                   }))
                 ]
               })] : []),
@@ -9281,6 +9331,9 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
               st.settings.streamerTextSize = normalizeStreamerTextPx(textSize);
+              st.settings.chatOverlayWidth = normalizePercent(ovWidth, 20, 100, CHAT_BOX_WIDTH_DEFAULT);
+              st.settings.chatOverlayHeight = normalizePercent(ovHeight, 10, 90, CHAT_BOX_HEIGHT_DEFAULT);
+              st.settings.chatOverlayLong = ovLong;
               st.settings.defaultAspect = defAspect;
               st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
               st.settings.rigPlayerPollVote = rigPoll;
@@ -14667,10 +14720,17 @@ function smallHash(s: string): number {
 }
 
 // The chat on the image. Nothing shows on a 1-on-1 stream (no crowd) or on the BRB screen.
-function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, corner: ChatOverlayCorner, modelOn: boolean, captionOn: boolean): ExtUiNode[] {
+function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings, modelOn: boolean, captionOn: boolean): ExtUiNode[] {
+  const mode = settings.chatOverlayMode;
+  const corner = settings.chatOverlayCorner;
   if (mode === "off" || isOneOnOneCategory(stream.category) || (stream.isPlayerHost && stream.camPaused)) return [];
   if (mode === "box") {
-    const lines = overlayChatLines(stream, 5);
+    // 1.22.4: The width, the most height and the long-message style come from Settings. A taller box gets more
+    // lines (the box cuts the oldest ones that do not fit).
+    const boxW = normalizePercent(settings.chatOverlayWidth, 20, 100, CHAT_BOX_WIDTH_DEFAULT);
+    const boxH = normalizePercent(settings.chatOverlayHeight, 10, 90, CHAT_BOX_HEIGHT_DEFAULT);
+    const oneLine = settings.chatOverlayLong === "ellipsis";
+    const lines = overlayChatLines(stream, Math.max(3, Math.round(boxH / 8)));
     if (!lines.length) return [];
     // A VTuber model sits at the bottom right, so the box moves to the bottom left.
     const at = corner === "bottom_right" && modelOn ? "bottom_left" : corner;
@@ -14681,15 +14741,16 @@ function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, co
       : at === "bottom_right" ? { bottom: "10px", right: "8px" } : { bottom: "10px", left: "8px" };
     return [vui.part.column({
       style: {
-        position: "absolute", ...pos, width: "52%", maxWidth: "210px", maxHeight: "44%", zIndex: "4", pointerEvents: "none",
+        position: "absolute", ...pos, width: `calc(${boxW}% - 16px)`, maxHeight: `${boxH}%`, zIndex: "4", pointerEvents: "none",
         // flex-end: when the lines do not fit, the box cuts the oldest line at the top, never the newest one.
         background: "rgba(8,8,14,0.56)", borderRadius: "8px", padding: "5px 6px", overflow: "hidden", gap: "1px", margin: "0",
         justifyContent: "flex-end"
       },
       content: lines.map((l) => vui.part.text({
-        text: overlayLineText(l, 70),
+        text: overlayLineText(l, oneLine ? 300 : 240),
         style: {
           fontSize: "0.66em", lineHeight: "1.25", margin: "0", textShadow: "0 1px 2px rgba(0,0,0,0.95)", flexShrink: "0",
+          ...(oneLine ? { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } : { whiteSpace: "normal", overflowWrap: "anywhere" }),
           color: l.kind === "superchat" ? "#fda4af" : l.kind === "contact" ? "#7dd3fc" : l.kind === "player" ? "#86efac" : "#f4f4f5"
         }
       }))
@@ -14754,6 +14815,14 @@ function buildCinemaCaption(stream: ActiveStreamSession, px: number): ExtUiNode[
 // and the guest lines are a little smaller (ratio). 1.22.3: a number (it was small, medium or large). A value
 // that is not a number from 8 to 40 falls back to 14.
 const STREAMER_TEXT_PX_DEFAULT = 14;
+// 1.22.4: The chat box size on the image, in % of the image. A value that is not a number in range falls back.
+type ChatOverlayLong = "wrap" | "ellipsis";
+const CHAT_BOX_WIDTH_DEFAULT = 52;
+const CHAT_BOX_HEIGHT_DEFAULT = 44;
+function normalizePercent(v: any, min: number, max: number, fallback: number): number {
+  const n = typeof v === "number" ? v : parseFloat(String(v ?? "").trim());
+  return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : fallback;
+}
 function normalizeStreamerTextPx(v: any): number {
   // Old 1.22.2 values were words.
   if (v === "small") return 12;
@@ -15060,7 +15129,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   const captionOn = layout === "cinema";
   const textSizePx = normalizeStreamerTextPx(state.settings.streamerTextSize);
   // The Chat layout shows the whole feed, and its image is too small for a box, so the overlay stays off there.
-  const overlayNodes = layout === "chat" ? [] : buildChatOverlay(stream, state.settings.chatOverlayMode, state.settings.chatOverlayCorner, !!modelOverlay, captionOn);
+  const overlayNodes = layout === "chat" ? [] : buildChatOverlay(stream, state.settings, !!modelOverlay, captionOn);
   const stageExtras = [
     ...buildStageHud(stream, { hexActive: hexSnap.active, hexLeft: hexSnap.left }),
     ...overlayNodes,
@@ -18278,7 +18347,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.22.3 (streamer text size in px) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.22.4 (chat box size and long messages) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
