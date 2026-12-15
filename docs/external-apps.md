@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.4`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.5`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.6`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -44,7 +44,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 
 Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
 
-## Cross-App Hooks (`extHooksVersion: "1.5"`)
+## Cross-App Hooks (`extHooksVersion: "1.7"`)
 
 NAIPhone exposes four additive cross-app hooks so external apps can share clothing state, world time, gallery images, and character locations with core apps and with each other. All hooks are optional; when no provider is registered, core apps behave identically to stock NAIPhone.
 
@@ -131,11 +131,34 @@ Lets external map/location apps override or patch where a character (or the glob
 
 | Message | Direction | Payload |
 | --- | --- | --- |
-| `naiphone:location:pushSnapshot` | Provider → Core | `{ providerId, characterId \| "*", mode, locationId?, locationName?, areaName?, v5Tags?, suppressTags?, proseSummary?, lightingTags?, indoorOutdoor?: "indoors" \| "outdoors" \| "", suggestedOutfitCategory?, isHome?, stickyAcrossApps?, updatedAt? }` (`isHome`: true when this place is the character's home, false when it is not; leave it out when unknown) |
+| `naiphone:location:pushSnapshot` | Provider → Core | `{ providerId, characterId \| "*", mode, locationId?, locationName?, areaName?, v5Tags?, suppressTags?, proseSummary?, lightingTags?, indoorOutdoor?: "indoors" \| "outdoors" \| "", suggestedOutfitCategory?, isHome?, placeCategory?, isPublic?, stickyAcrossApps?, updatedAt? }` (`isHome`: true when this place is the character's home, false when it is not; leave it out when unknown. `placeCategory` (since 1.7): the kind of place, such as `"home"`, `"dining"`, `"outdoors"`, `"nightlife"` or `"private"`. `isPublic` (since 1.7): true when strangers can be there, false for a home, a private place or a private room. `getEffectiveLocation` passes both on, also from a `"*"` snapshot) |
 | `naiphone:location:clear` | Provider → Core | `{ characterId \| "__all__", providerId? }` |
 | `naiphone:location:query` | Core → Provider | `{ requestId, characterId, appId, baseLocation }` (300ms timeout) |
 | `naiphone:location:result` | Provider → Core | `{ requestId, snapshot }` |
 | `naiphone:location:invalidated` | Core → Broadcast | `{ characterId, source ("provider" \| "base"), providerId, locationId, locationName, suggestedOutfitCategory, isHome?, updatedAt }` |
+
+### Live stream bus (since 9.1.7, hooks 1.6)
+
+A stream app (Streamr) tells Core about its one active stream. When the streamer is at the player's place (the same test as the Location Chat: both have a place from the location provider, and `areLocationsCoLocated` is true), Core and the app share what happens:
+
+- The Location Chat prompt (and a chat in person with the streamer or a guest) gets an `[ ACTIVE LIVESTREAM IN THIS ROOM ]` block.
+- The app writes its beats into the Location Chat with `syncStreamToLocationChat`.
+- Core sends the Location Chat's new lines to the app as `naiphone:stream:inRoomEvent`.
+- Each mirrored line carries `syncMeta: { origin, streamId, beatId }` in the thread. Core never sends such a line back to the app.
+
+The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_state`). `app:unregister` clears it.
+
+**A stream that the player hosts** (since 9.1.7, hooks 1.7): the app sends `isPlayerHost: true` with `streamerId` set to the persona. Such a stream is wherever the persona is: it counts as present whenever the persona has a place from the location provider (not a travel place), and only while that persona plays. Its context block lists who is on and off camera, the mic state (`micMuted`), a paused camera (`camPaused`) and the VTuber secret (`kayfabe`). It never offers the `⟪STREAM_END⟫` marker. The Location Chat pill reads "🔴 YOU ARE LIVE". `getStreamPresence` for the persona's own id answers before the stream starts too, so the app can offer the room as guests.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:stream:pushState` | App → Core | `{ appId, scriptId, streamId, streamerId, streamerName, vtuberName, vtuberMode ("" \| "full" \| "hybrid"), kayfabe, guestIds, guestNames, category, categoryLabel, isOneOnOne, title, viewers, spiciness, cameraRig, phoneCarryMode, backgroundTags, currentOutfit, goal?, poll?, playerInFrame ("off_camera" \| "on_camera"), unseenBackgroundStart, endedByStreamer, playerEndsStream, syncLocationChat, recentChat (up to 6), latestAction, latestSpeech, isPlayerHost?, micMuted?, camPaused?, onCameraNames?, offCameraNames?, remoteGuestNames?, encounter?, mood? }` on each start, beat, edit and end (the last six since 1.7, for a hosted stream. `encounter` (since 1.7): `{ name, vibe, onCamera }` of a stranger with a public IRL stream, or null. The Location Chat block names the stranger. `mood` (since 1.7): `{ arousal?, composure, flags }` of the streamer, 0 to 100, with `arousal` left out on a stream that is not adult, or null. The Location Chat block describes what the room can see, such as "flushed" or "flustered") |
+| `naiphone:stream:clear` | App → Core | `{ appId }` when no stream is live |
+| `naiphone:stream:presence` | Core → App | `{ appId, streamId, streamerId, present, personaId, personaName, placeName, areaName, locationId?, placeTags?, roomMembers?: [{ id, name }] }` when the player arrives or leaves. For a hosted stream (since 1.7), also when the player moves, when people come or go (`locationId`, `placeTags` and `roomMembers` are set), and when the persona changes (`personaId` differs from `streamerId`: the app should end the stream) |
+| `naiphone:stream:inRoomEvent` | Core → App | `{ appId, streamId, events: [{ eventId, threadId, senderId, senderName, isPlayer, isStreamer, kind ("speech" \| "blurb"), text, displayTime, timestamp, presentIds }] }` after a Location Chat line, only while the streamer is at the player's place |
+| `naiphone:stream:inRoomRevert` | Core → App | `{ appId, streamId, msgIds }` after a delete, rewind or retry in the Location Chat |
+| `naiphone:stream:inRoomEdit` | Core → App | `{ appId, streamId, msgId, text }` after an edit in the Location Chat |
+| `naiphone:stream:signOff` | Core → App | `{ appId, streamId, text }` when the streamer's Location Chat reply ends the stream (the `⟪STREAM_END⟫` marker, offered only when `playerEndsStream` is false) |
 
 ### Story passages
 
@@ -162,6 +185,9 @@ Lets external map/location apps override or patch where a character (or the glob
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages |
+| `syncStreamToLocationChat` | `streamId`, `beatId`, `streamerId`, `streamerName`, `vtuberName`, `kayfabe`, `systemNotice?`, `action?`, `speech?`, `guestSpeakers?: [{ id, text }]`, `blurbs?: [{ source, text }]` (since 1.6: more narration cards, such as a guest's action), `chatHighlight?`, `closingNotice?` | `{ synced, reason?, added? }`. Writes one stream beat into the Location Chat (`action` as a narration card, `speech` as the streamer's line). The same `beatId` replaces its old lines. No reply, no outfit sync, no clock move. `reason: "not_colocated"` when the streamer is not at the player's place (since 1.5) |
+| `removeSyncedThreadMessages` | `contactId` (default `location-chat`), `beatId` or `streamId` | `{ removed }`. Removes the lines that `syncStreamToLocationChat` wrote (since 1.5) |
+| `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5). For the persona's own stream also `locationId`, `placeTags` and `roomMembers` (since 1.6) |
 | `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
 | `ensureContact` | `lorebookId`, `addToContacts` | |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |

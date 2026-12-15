@@ -1268,6 +1268,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                 const thread = s.threads[tid];
                                                 const isLast = thread[thread.length - 1]?.id === msg.id;
                                                 s.threads[tid] = thread.filter(x => x.id !== msg.id);
+                                                void emitInRoomRevert(contactId, [msg.id]);
                                                 if (isLast) {
                                                     const newLast = s.threads[tid][s.threads[tid].length - 1];
                                                     await rollbackClockToMessage(newLast?.displayTime, s);
@@ -1307,6 +1308,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                                     if (thread) {
                                                                         const idx = thread.findIndex(x => x.id === msg.id);
                                                                         if (idx !== -1) {
+                                                                            void emitInRoomRevert(contactId, thread.slice(idx + 1).map(x => x.id));
                                                                             s.threads[tid] = thread.slice(0, idx + 1);
                                                                             const newLast = s.threads[tid][s.threads[tid].length - 1];
                                                                             await rollbackClockToMessage(newLast?.displayTime, s);
@@ -1347,6 +1349,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                         if (_a) _a.text = editedText.trim();
                                                     } else {
                                                         m.text = editedText.trim();
+                                                        void emitInRoomEdit(contactId, m.id, m.text);
                                                     }
                                                     await saveChatState(s);
                                                     await pruneStaleMessengerImageRequests(s);
@@ -2293,6 +2296,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             }
             await consumeRealismAttempt(s, _rtId);
             _rt.pop();
+            void emitInRoomRevert(contactId, [_last.id]);
             s.threads[_rtId] = _rt;
             await saveChatState(s, { fastPath: true });
             await pruneStaleMessengerImageRequests(s);
@@ -2668,6 +2672,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 opacity: _bits.length ? "0.95" : "0.55", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block", minHeight: "0", lineHeight: "1.5" },
             callback: async () => { await openSceneCardModal(contactId, _stid); }
         });
+    } else if (contactId === LOCATION_CHAT_ID) {
+        // 9.1.7: a live stream in the room shows as a pill that opens the stream app.
+        try { _sceneStrip = await buildLocationChatLivePill(state.currentPersonaId); } catch { }
     }
     const _cm: ComposeMode = _composeMode.get(contactId) || "say";
     if (!isEavesdropThread(contact)) footerRowContent.push(api.v1.ui.part.button({

@@ -39,6 +39,15 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         }
         return;
     }
+    // 9.1.7: the live stream bus (stream-bus.ts).
+    if (t === "naiphone:stream:pushState") {
+        await upsertActiveStreamState(fromId, data);
+        return;
+    }
+    if (t === "naiphone:stream:clear") {
+        await clearActiveStreamState(fromId, data);
+        return;
+    }
     if (t === "naiphone:outfit:pushSnapshot") {
         await upsertOutfitSnapshot(fromId, data);
         return;
@@ -153,6 +162,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         _externalApps.delete(appId);
         _externalRenderCache.delete(appId);
         _externalContextBlocks.delete(appId);
+        // 9.1.7: its live stream ends too.
+        await clearActiveStreamState(fromId, { appId });
         // 9.1.6: an app that leaves stops being a location provider, and its places go with it.
         for (const p of Array.from(locationProviders.values())) {
             if (p.providerId === appId || (fromId && p.scriptId === fromId)) {

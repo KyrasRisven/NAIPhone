@@ -273,7 +273,8 @@ Other messages:
 | `naiphone:needs:clear` | Needr → all | `{ characterId \| "__all__", providerId }` |
 | `naiphone:needs:query` | any app → Needr | `{ requestId, characterIds? }` |
 | `naiphone:needs:result` | Needr → caller | `{ requestId, snapshots: [...] }` |
-| `naiphone:needs:ready` | Needr → all | `{ providerId, apiVersion: "1.0", adultStats: boolean }` at start-up |
+| `naiphone:needs:ready` | Needr → all | `{ providerId, apiVersion: "1.1", adultStats: boolean }` at start-up |
+| `naiphone:needs:applyEvent` | any app → Needr | `{ characterId, source, event, delta?, withPartner?, why?, eventId? }` (since Needr 1.2.0, API 1.1). See 7.5 |
 
 Mapr sends `naiphone:needs:query` once at start-up and after `naiphone:needs:ready`. After that, Mapr only caches the pushes. As a result, the Mapr tick loop never waits on Needr.
 
@@ -304,6 +305,27 @@ For a jump of 6 hours or more, Needr asks Mapr for the past plan: `naiphone:pres
 ### 7.4 Staleness
 
 Mapr ignores a snapshot older than 360 in-game minutes, or one from the future (the clock went back). A stale or absent snapshot means "no needs data", and Mapr acts as it does today.
+
+### 7.5 Events from other apps (Needr 1.2.0)
+
+`naiphone:needs:applyEvent` (broadcast, no target) lets another app change a need. Streamr sends it for a contact's livestream. Needr runs each event in its tick queue, writes a log line with the `source`, and pushes a snapshot.
+
+| `event` | Effect |
+| --- | --- |
+| `arousal_delta` | Adds `delta` (−100 to 100) to `arousal`. |
+| `release` | The same as a release with a partner (`withPartner`), with the character's `needr:relief`. |
+| `solo_release` | The same as a solo release. |
+| `social` | Adds `delta` to `social` (a minus value meets the need). |
+| `revert` | Restores the needs from before the event with this `eventId`. When Needr no longer knows the event (after a reload), it takes `delta` away from `arousal` instead. |
+
+Needr ignores an event:
+
+- for an unknown character,
+- for `arousal` (and a release) when the character is not adult-eligible,
+- while a hand change holds the need (`holdUntilTs`),
+- with a plus `delta` while a release pause stops the rise (`noRiseUntilTs`).
+
+Needr keeps the values for `revert` for the last 40 events, in memory only.
 
 ## 8. Room uses (Mapr data change)
 

@@ -22,6 +22,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     isGeneratingChat = true;
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;
+    // 9.1.7: set when the reply holds the stream sign-off marker.
+    let _streamEndAsked = false;
     // Group turn-taking: decide the speaker unless someone already did.
     if (_forcedGenSenderId === null && !skipAI && !isRetry && contextOptions?.replyAsPersona !== true && _queuedGroupSpeaker[contactId]) {
         _forcedGenSenderId = _queuedGroupSpeaker[contactId];
@@ -133,6 +135,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
                 await saveChatState(saveState, { fastPath: true });
                 await recordRecentChatContact(contactId);
+                // 9.1.7: what the player says in the Location Chat reaches a live stream in the room.
+                void emitLocationChatToStreamr(contactId, [userMsgObj]);
 
                 // One-shot autoscroll request: player sent a message.
                 const _cache = await getAppCache();
@@ -488,6 +492,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     }
                 }
             } catch (e) { /* never let the card break a reply */ }
+            // 9.1.7: the streamer ends a live stream in the room (stream-bus.ts). The marker never reaches the chat.
+            if (/\u27eaSTREAM_END/.test(replyText)) {
+                replyText = replyText.replace(/[ \t]*\u27eaSTREAM_END\u27eb?[ \t]*/g, " ").replace(/[ \t]+\n/g, "\n").trim();
+                _streamEndAsked = true;
+            }
             // 9.0.1: a hex they cast on you.
             var _hexCastVar: { text: string; source: string } | null = null;
             try {
@@ -1219,6 +1228,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
 
             await saveChatState(finalState, { fastPath: true });
+            // 9.1.7: the reply (and its narration) reaches a live stream in the room.
+            void emitLocationChatToStreamr(contactId, [_blurbMsg && _replyBlurbVar && _replyBlurbVar.before ? _blurbMsg : null, aiMsgObj, _blurbMsg && _replyBlurbVar && !_replyBlurbVar.before ? _blurbMsg : null]);
+            if (_streamEndAsked) void emitStreamSignOff(finalSenderId, markedText);
 
             // 9.1.5: phone chats feed the narrative outfit sync (player line + reply,
             // batched with blurbs). Texting-only chats also count background

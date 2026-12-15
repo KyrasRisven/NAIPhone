@@ -78,6 +78,13 @@ async function syncLocationChat(): Promise<boolean> {
             for (const id of added) line(`[ ${nm(id)} is here${at} ]`);
             for (const id of removed) line(`[ ${nm(id)} left ]`);
         }
+        // 9.1.7: a streamer who is live here (stream-bus.ts) gets one line when the player meets them.
+        const _live = await getActiveStreamState();
+        if (_live && !_live.endedByStreamer && _live.syncLocationChat && here.indexOf(_live.streamerId) >= 0
+            && (added.indexOf(_live.streamerId) >= 0 || (moved && !!nextKey))) {
+            hist.push({ id: api.v1.uuid(), senderId: SYSTEM_ID, text: `[ \u{1F4FA} ${nm(_live.streamerId)} is live-streaming here${_live.title ? ` ("${_live.title}")` : ""} ]`, timestamp: Date.now(),
+                syncMeta: { origin: _live.appId, streamId: _live.streamId, beatId: `${_live.streamId}:here:${nextKey}` } });
+        }
         st.threads[tid] = hist;
         await saveChatState(st);
         if (moved) {
@@ -89,6 +96,8 @@ async function syncLocationChat(): Promise<boolean> {
     } catch { return false; } finally {
         _locChatSyncing = false;
         if (_locChatDirty) scheduleLocationChatSync();
+        // 9.1.7: tell a stream app whether the player is now with its streamer.
+        void notifyStreamPresence().catch(() => { });
     }
 }
 async function locationChatHasOthers(): Promise<boolean> {

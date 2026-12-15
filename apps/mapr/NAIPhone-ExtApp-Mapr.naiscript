@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1799481600000
-version: 1.0.35
+updatedAt: 1797206400000
+version: 1.0.36
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.35";
+const APP_VERSION = "1.0.36";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -4633,6 +4633,9 @@ function buildLocationSnapshotForCharacter(state, characterId) {
                 indoorOutdoor: "outdoors",
                 suggestedOutfitCategory: suggestOutfitCategoryForLocation(dest, hour),
                 isHome: false,
+                // 1.0.36: a trip is on the street, where strangers are.
+                placeCategory: "transit",
+                isPublic: true,
                 stickyAcrossApps: true,
                 updatedAt: Date.now()
             };
@@ -4688,9 +4691,21 @@ function buildLocationSnapshotForCharacter(state, characterId) {
         indoorOutdoor: effectiveIndoor ? "indoors" : "outdoors",
         suggestedOutfitCategory: outfitHint,
         ...(homeFlag !== undefined ? { isHome: homeFlag } : {}),
+        // 1.0.36: the kind of place, and whether strangers can be there (Streamr's public IRL encounters).
+        // A home, a private place, a private room and an off-map place are not public.
+        placeCategory: loc.category || "",
+        isPublic: isPublicMaprPlace(loc, subZone),
         stickyAcrossApps: true,
         updatedAt: Date.now()
     };
+}
+
+// 1.0.36: true when strangers can be at this place (and room).
+function isPublicMaprPlace(loc, subZone) {
+    const cat = loc.category || "";
+    if (cat === "home" || cat === "private" || cat === "off_map") return false;
+    if (subZone && subZone.isPrivate === true) return false;
+    return true;
 }
 
 // 1.0.20: ids that got a Hook D snapshot on the last push. Core keeps snapshots

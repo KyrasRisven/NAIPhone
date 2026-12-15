@@ -149,6 +149,11 @@ type ExtLocationSnapshot = {
     indoorOutdoor: ExtLocationIndoorOutdoor;
     suggestedOutfitCategory?: string;
     isHome?: boolean;
+    // 9.1.7: the provider's kind of place (Mapr: "home", "dining", "outdoors", "nightlife", "private", ...),
+    // and whether strangers can be there (false for a home, a private place or a private room).
+    // Left out when the provider does not know.
+    placeCategory?: string;
+    isPublic?: boolean;
     stickyAcrossApps: boolean;
     updatedAt: number;
 };
@@ -177,6 +182,11 @@ type ResolvedEffectiveLocation = {
     indoorOutdoor: ExtLocationIndoorOutdoor;
     suggestedOutfitCategory?: string;
     isHome?: boolean;
+    // 9.1.7: the provider's kind of place (Mapr: "home", "dining", "outdoors", "nightlife", "private", ...),
+    // and whether strangers can be there (false for a home, a private place or a private room).
+    // Left out when the provider does not know.
+    placeCategory?: string;
+    isPublic?: boolean;
     updatedAt: number;
 };
 
