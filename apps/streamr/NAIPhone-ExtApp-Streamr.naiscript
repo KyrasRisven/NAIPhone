@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.22.0
+version: 1.22.1
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -14674,9 +14674,11 @@ function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, co
   const lines = overlayChatLines(stream, 6);
   if (!lines.length) return [];
   const lanes = ["8%", "24%", "40%", "56%", "72%", "86%"];
-  const outline = "1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 0 2px 4px rgba(0,0,0,0.9)";
+  // 1.22.1: The lines are see-through (opacity and a thin, soft outline), so the stream image shows behind them.
+  const outline = "0 1px 2px rgba(0,0,0,0.75), 0 0 1px rgba(0,0,0,0.6)";
   return [vui.part.box({
-    style: { position: "absolute", top: "28px", bottom: captionOn ? "30px" : "14px", left: "0", right: "0", zIndex: "4", pointerEvents: "none", overflow: "hidden", margin: "0", padding: "0" },
+    // 1.22.1: transparent: a host box has a solid background by default, and it hid the whole stream image.
+    style: { position: "absolute", top: "28px", bottom: captionOn ? "30px" : "14px", left: "0", right: "0", zIndex: "4", pointerEvents: "none", overflow: "hidden", margin: "0", padding: "0", background: "transparent", border: "none" },
     content: lines.map((l, i) => {
       const top = lanes[i % lanes.length];
       const low = parseInt(top, 10) >= 56;
@@ -14689,6 +14691,7 @@ function buildChatOverlay(stream: ActiveStreamSession, mode: ChatOverlayMode, co
           position: "absolute", top, left: `${modelOn && low ? Math.min(left, 20) : left}%`, margin: "0",
           maxWidth: modelOn && low ? "66%" : "92%", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
           fontWeight: "bold", fontSize: l.kind === "superchat" ? "0.84em" : "0.74em", textShadow: outline,
+          background: "transparent", opacity: l.kind === "superchat" ? "0.85" : "0.68",
           color: l.kind === "superchat" ? "#fb7185" : l.kind === "contact" ? "#7dd3fc" : power ? "#fde047" : "#ffffff"
         }
       });
@@ -18224,7 +18227,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.22.0 (stream screen layout) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.22.1 (see-through danmaku) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
