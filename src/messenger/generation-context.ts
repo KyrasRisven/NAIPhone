@@ -912,7 +912,18 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (_bits.length) _wearLine = `[ Today: ${_bits.join("; ")}. ]\n\n`;
         if (_closet.length) _wearLine += `[ ${_closet.join(". ")}. They can only change into clothes they can get to. ]\n\n`;
     } catch {}
-    const _timeLead = (timeContext.trim() ? `${timeContext.trim()}\n\n` : "")
+    // 9.1.7: the story text sits at the top of the prompt, far from the reply
+    // instruction, and replies often ignored it. Repeat the last few sentences
+    // right before the instruction. (The end of the prompt changes every reply
+    // anyway, so this costs no prompt caching.)
+    let _storyRecap = "";
+    if (storyText) {
+        let _tail = storyText.slice(-700);
+        const _cut = _tail.search(/[.!?…"”]\s+[A-Z"“]/);
+        if (storyText.length > 700 && _cut >= 0 && _cut < 300) _tail = _tail.slice(_cut + 1).trim();
+        _storyRecap = `[ Latest in the story: ${_tail.replace(/\s+/g, " ").trim()} ]\n\n`;
+    }
+    const _timeLead = _storyRecap + (timeContext.trim() ? `${timeContext.trim()}\n\n` : "")
         + _wearLine
         + (contact.isGroup && _groupReplyAsTailRef.v ? `[ ${_groupReplyAsTailRef.v} ]\n\n` : "");
     if (_inPerson) {
