@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.26.0
+version: 1.27.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2609,6 +2609,12 @@ type ActiveStreamSession = {
   locationPlan?: StreamLocationPlan | null;
   // 1.23.0: Only for a "custom" stream: what the player wrote that the stream is about.
   customDescription?: string;
+  // 1.27.0: With no location app, the stream uses a stand-in place (see resolveStreamPlace). This says whether
+  // that place is public. Missing means the default from defaultStandInPublic.
+  standInPublic?: boolean;
+  // 1.27.0: The player said "I am in the room" in the Director (a watched stream with no location app). A presence
+  // message from the host never clears it.
+  manualInRoom?: boolean;
   // 1.9.1: True for a background stream that the player has not opened yet. The Lobby then shows a notice
   // with "Watch ›" and "Skip" instead of a jump into the stream.
   unseenBackgroundStart?: boolean;
@@ -3572,6 +3578,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
         .map((g: any) => ({ id: String(g.id), name: String(g.name || ""), gender: String(g.gender || "") })),
       category: STREAM_CATEGORIES.some((c) => c.key === s.category) ? s.category : "chatting",
       customDescription: String(s.customDescription || "").trim().slice(0, CUSTOM_STREAM_DESC_MAX),
+      ...(typeof s.standInPublic === "boolean" ? { standInPublic: s.standInPublic } : {}),
+      ...(s.manualInRoom === true ? { manualInRoom: true } : {}),
       title: String(s.title || "Live Stream!"),
       spiciness: Math.max(1, Math.min(5, Number(s.spiciness) || 1)),
       aspect: (s.aspect === "V" || s.aspect === "S") ? s.aspect : "H",
@@ -4380,6 +4388,12 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
 // An arrival starts off camera. A player who stays keeps the choice.
 function applyStreamPresence(stream: ActiveStreamSession, present: boolean, place: string): void {
   const was = stream.playerInRoom === true;
+  // 1.27.0: The Director's "I am in the room" keeps the player in the room. The host says "not present" with no
+  // location app, and that message must not undo the player's choice.
+  if (stream.manualInRoom === true && !present) {
+    stream.playerInRoom = true;
+    return;
+  }
   stream.playerInRoom = present;
   stream.roomPlace = present ? String(place || "").slice(0, 120) : "";
   if (!present || !was) stream.playerInFrame = "off_camera";
@@ -4491,6 +4505,32 @@ async function noticeStreamEndInRoom(s: ActiveStreamSession): Promise<void> {
   } catch {}
 }
 
+// 1.27.0: The Director's "I am in the room" switch, for a watched stream with no location app.
+async function toggleManualInRoom(): Promise<void> {
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || s.isPlayerHost) return;
+  s.manualInRoom = s.manualInRoom !== true;
+  applyStreamPresence(s, s.manualInRoom, s.manualInRoom ? "" : s.roomPlace || "");
+  if (!s.manualInRoom) {
+    s.playerInRoom = false;
+    s.roomPlace = "";
+    s.playerInFrame = "off_camera";
+    s.offCamTease = false;
+  }
+  s.chatLog.push({
+    id: `sys_${api.v1.uuid().slice(0, 8)}`,
+    kind: "system",
+    authorName: "Streamr",
+    text: s.manualInRoom ? "\u{1F4CD} You are here in the room, off camera." : "\u{1F4CD} You left the room."
+  });
+  s.chatLog = s.chatLog.slice(-36);
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await renderStreamr();
+}
+
 async function toggleStreamPlayerFrame(): Promise<void> {
   if (_streamrBusy) return;
   const st = await loadStreamrState();
@@ -4551,7 +4591,8 @@ async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, 
   const present = data?.present === true && st.settings.syncLocationChat !== false;
   const frameBefore = s.playerInFrame;
   applyStreamPresence(s, present, [data?.placeName, data?.areaName].filter(Boolean).join(" · "));
-  if (was !== present) {
+  // 1.27.0: The manual switch can keep the player in the room, so the line follows the result.
+  if (was !== (s.playerInRoom === true)) {
     const who = String(data?.personaName || "You");
     s.chatLog.push({
       id: `sys_${api.v1.uuid().slice(0, 8)}`,
@@ -4562,7 +4603,7 @@ async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, 
     s.chatLog = s.chatLog.slice(-36);
   }
   await saveStreamrState(st);
-  if (was !== present || frameBefore !== s.playerInFrame) await pushStreamStateToHost(st);
+  if (was !== (s.playerInRoom === true) || frameBefore !== s.playerInFrame) await pushStreamStateToHost(st);
   await rerenderWatchIfOpen();
 }
 
@@ -8239,7 +8280,7 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
 type StreamDirectorDrafts = {
   title: string; rig: StreamCameraRig; carry: StreamPhoneCarryMode; camTags: string; bgTags: string; outfit: string;
   note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
-  goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string;
+  goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8257,6 +8298,10 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let noteDraft = drafts ? drafts.note : stream.directorNote;
   let categoryDraft: StreamCategoryKey = drafts ? drafts.category : stream.category;
   let customDescDraft = drafts ? drafts.customDesc : (stream.customDescription || "");
+  // 1.27.0: With no place from the location app, the Director shows the Public place toggle and the
+  // "I am in the room" button. Asked each time the Director opens, so nothing extra is saved.
+  const dirPlaceFromApp = (await resolveAppStreamPlace(stream)).known;
+  let standInPublicDraft = drafts ? drafts.standInPublic : (typeof stream.standInPublic === "boolean" ? stream.standInPublic : defaultStandInPublic(stream));
   let aspectDraft: StreamAspect = drafts ? drafts.aspect : stream.aspect;
   let spiceDraft = drafts ? drafts.spice : stream.spiciness;
   // 1.9.6: The Director picks any number of guests, up to MAX_STREAM_GUESTS.
@@ -8291,7 +8336,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
     avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
-    customDesc: customDescDraft
+    customDesc: customDescDraft, standInPublic: standInPublicDraft
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8394,6 +8439,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     cur.phoneCarryMode = carryDraft;
     cur.cameraViewTags = camTagsDraft.trim() || buildCameraViewTags(categoryDraft, rigDraft, carryDraft);
     cur.backgroundTags = bgTagsDraft.trim() || generateInitialBackgroundTags(categoryDraft, "");
+    // 1.27.0: Saved only when the toggle showed, so a later stream move to a map place keeps the default.
+    if (!dirPlaceFromApp) cur.standInPublic = standInPublicDraft;
     cur.currentOutfit = outfitDraft.trim();
     if (dirAvatarOutfits.length) cur.avatarOutfit = avatarOutfitDraft;
     for (const ot of outfitDraft.split(",").map((x) => x.trim()).filter(Boolean)) {
@@ -8784,6 +8831,30 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
             style: { width: "100%", height: "25px", margin: "0 0 5px", padding: "2px 7px", fontSize: "0.75em" },
             onChange: (v) => { bgTagsDraft = v; }
           }),
+          // 1.27.0: The only place control with no location app. The Background text says what the place is.
+          ...(!dirPlaceFromApp && !isOneOnOneCategory(categoryDraft) ? [
+            vui.part.row({
+              style: { alignItems: "center", gap: "6px", margin: "0 0 5px", justifyContent: "flex-start" },
+              content: [
+                vui.part.button({
+                  text: standInPublicDraft ? "\u{1F30D} Public place: On" : "\u{1F3E0} Public place: Off",
+                  style: {
+                    padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.72em", color: "#fff", borderRadius: "6px",
+                    background: standInPublicDraft ? "rgba(16,185,129,0.32)" : "rgba(255,255,255,0.06)",
+                    border: standInPublicDraft ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.16)"
+                  },
+                  callback: async () => {
+                    standInPublicDraft = !standInPublicDraft;
+                    if (modalHandle) await modalHandle.refresh();
+                  }
+                }),
+                vui.part.text({
+                  text: standInPublicDraft ? "Strangers and events can show up here. Describe the place in Background." : "A private place: only someone at the door.",
+                  style: { fontSize: "0.66em", opacity: "0.65", margin: "0" }
+                })
+              ]
+            })
+          ] : []),
           vui.part.text({ text: "Current Outfit Tags", style: { fontSize: "0.71em", opacity: "0.72", margin: "0 0 2px" } }),
           vui.part.textInput({
             fieldKey: "streamr_dir_outfit",
@@ -8896,6 +8967,15 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                 callback: async () => {
                   if (modalHandle) await modalHandle.close();
                   await requestEncounterChange();
+                }
+              })] : []),
+              // 1.27.0: With no location app, the player says when they are in the room with the streamer.
+              ...(!stream.isPlayerHost && (!dirPlaceFromApp || stream.manualInRoom === true) ? [vui.part.button({
+                text: stream.manualInRoom ? "\u{1F4CD} Leave the room" : "\u{1F4CD} I am in the room",
+                style: { padding: "6px 8px", margin: "0", background: "rgba(56,189,248,0.18)", border: "1px solid #38bdf8", color: "#e0f2fe" },
+                callback: async () => {
+                  if (modalHandle) await modalHandle.close();
+                  await toggleManualInRoom();
                 }
               })] : []),
               // 1.18.0: The tip menu and the goal ladder.
@@ -10841,7 +10921,8 @@ function pickEncounterSize(place: StreamPlaceInfo, setting: IrlEncounterGroups, 
   if (api.v1.random.int(1, 100) <= (ENCOUNTER_EVENT_PCT[events] ?? ENCOUNTER_EVENT_PCT.mixed)) return "event";
   const pct = ENCOUNTER_GROUP_PCT[setting] || ENCOUNTER_GROUP_PCT.mixed;
   const r = api.v1.random.int(1, 100);
-  if (CROWD_PLACE_CATEGORIES.includes(place.category) && r <= pct.crowd) return "crowd";
+  // 1.27.0: A stand-in place has no kind, so a crowd can gather there too.
+  if ((!place.category || CROWD_PLACE_CATEGORIES.includes(place.category)) && r <= pct.crowd) return "crowd";
   if (r <= pct.crowd + pct.group) return "group";
   return "single";
 }
@@ -10893,8 +10974,29 @@ function normalizeEncounterFields(s: any): Partial<ActiveStreamSession> {
 
 type StreamPlaceInfo = { known: boolean; isPublic: boolean; locationId: string; name: string; category: string };
 
-// The host's place: the persona's for a hosted stream, the streamer's otherwise.
+// 1.27.0: An IRL stream, or a From Location stream on a phone, is out in public unless the player says otherwise.
+function defaultStandInPublic(s: { category: StreamCategoryKey; cameraRig?: StreamCameraRig }): boolean {
+  return s.category === "irl" || (s.category === "location" && s.cameraRig === "phone");
+}
+
+// 1.27.0: The place from the location app, else a stand-in place. The stand-in has no kind of place (category ""),
+// and its name is the text that the player already controls: the planned place, else the Background tags. A new
+// text counts as a move, so a stranger stays behind and the stealth count resets.
 async function resolveStreamPlace(s: ActiveStreamSession): Promise<StreamPlaceInfo> {
+  const app = await resolveAppStreamPlace(s);
+  if (app.known) return app;
+  const name = String(s.locationPlan?.placeLabel || s.backgroundTags || "").trim().slice(0, 80);
+  return {
+    known: true,
+    isPublic: typeof s.standInPublic === "boolean" ? s.standInPublic : defaultStandInPublic(s),
+    locationId: `standin:${name.toLowerCase().slice(0, 40)}`,
+    name,
+    category: ""
+  };
+}
+
+// The host's place: the persona's for a hosted stream, the streamer's otherwise.
+async function resolveAppStreamPlace(s: ActiveStreamSession): Promise<StreamPlaceInfo> {
   let loc: any = null;
   try {
     loc = await extClient.rpc<any>("getEffectiveLocation", { characterId: s.streamerId, appId: "streamr", allowLiveQuery: true }, 6000);
@@ -11016,12 +11118,14 @@ function buildNewEventPrep(place: StreamPlaceInfo, archetype: EncounterArchetype
   const where = place.name ? ` at ${place.name}` : "";
   const directive = [
     `NEW NEARBY EVENT (THIS MOMENT): Something happens near ${host}${where}: ${hint}.`,
+    // 1.27.0: A stand-in place has no kind, so the roll can pick an event that does not fit (rain indoors).
+    place.category ? "" : "If this event cannot happen at this place, use a similar small event that can.",
     "It is a small, real-life event, not a person who joins the stream. A bystander can call out a short line.",
     "Keep it grounded and small-scale: nobody is badly hurt on camera, and an emergency gets help.",
     o.hosted ? `${host}'s words and actions come only from HOST INPUT.` : `${host} reacts to it in a natural way.`,
     "Chat reacts to it too.",
     "When the camera shows it, IMAGE draws it near the streamer or in the background."
-  ].join(" ");
+  ].filter(Boolean).join(" ");
   return {
     directive,
     formatLines: [
@@ -11214,7 +11318,9 @@ async function requestEncounterChange(): Promise<void> {
     api.v1.ui.toast(`${s.activeEncounter.name} leaves on the next moment.`, { type: "info" });
   } else {
     s.encounterRequested = true;
-    api.v1.ui.toast("A stranger walks up, or something happens nearby, on the next moment.", { type: "info" });
+    // 1.27.0: At a private place, only someone at the door comes.
+    const place = await resolveStreamPlace(s);
+    api.v1.ui.toast(place.isPublic ? "A stranger walks up, or something happens nearby, on the next moment." : "Someone comes to the door on the next moment.", { type: "info" });
   }
   await saveStreamrState(st);
 }
@@ -18785,7 +18891,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.26.0 (nearby events) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.27.0 (places without a map app) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
