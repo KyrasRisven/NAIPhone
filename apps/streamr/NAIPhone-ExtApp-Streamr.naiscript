@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797206400000
-version: 1.25.0
+version: 1.26.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2719,6 +2719,8 @@ type StreamrSettings = {
   irlEncounterRate: IrlEncounterRate;
   // 1.24.0: How often a stranger encounter is a group or a crowd. "mixed" by default.
   irlEncounterGroups: IrlEncounterGroups;
+  // 1.26.0: How often an encounter is a nearby event. "mixed" by default.
+  irlEncounterEvents: IrlEncounterEvents;
   chatBoxHeight: StreamChatBoxHeight;
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
@@ -3495,6 +3497,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     channelLore: rawSettings.channelLore !== false,
     irlEncounterRate: (["off", "low", "normal", "high"] as string[]).includes(rawSettings.irlEncounterRate) ? rawSettings.irlEncounterRate : "normal",
     irlEncounterGroups: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterGroups) ? rawSettings.irlEncounterGroups : "mixed",
+    irlEncounterEvents: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterEvents) ? rawSettings.irlEncounterEvents : "mixed",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
@@ -4365,7 +4368,7 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
     // 1.24.0: The host line says "A stranger", so the vibe names a group or a crowd.
     encounter: s.activeEncounter ? {
       name: s.activeEncounter.name,
-      vibe: `${(s.activeEncounter.size || "single") === "single" ? "" : `a ${encounterNoun(s.activeEncounter)} of several people: `}${s.activeEncounter.vibe}`.slice(0, 160),
+      vibe: `${s.activeEncounter.size === "event" ? "not a person, something that happens nearby: " : (s.activeEncounter.size || "single") === "single" ? "" : `a ${encounterNoun(s.activeEncounter)} of several people: `}${s.activeEncounter.vibe}`.slice(0, 160),
       onCamera: s.activeEncounter.onCamera
     } : null,
     // 1.17.0: the streamer's mood, so the people in the room notice it.
@@ -6301,7 +6304,7 @@ async function executeStreamBeat(opts: {
     const teaseRun = opts.mode !== "reframe" && offCamTeaseNow(stream, teaseAdult);
     if (teaseRun) eventParts.push(buildOffCamTeaseBlock(stream, roomName, stream.streamerName, teaseAdult, roomVtMode === "full"));
     const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
-      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: stream.streamerName, hosted: false, newStranger: !!encPrep.start });
+      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: stream.streamerName, hosted: false, newStranger: !!encPrep.start && encPrep.start.size !== "event" });
     if (stealthPrep.directive) eventParts.push(stealthPrep.directive);
     // 1.12.5: With "Keep Kayfabe", the beat instruction names the avatar, not the human, and a reminder goes last.
     const kayfabeName = _beatKayfabe.has(stream.streamerId) && tagEnum(sTags, "vtuber")
@@ -8981,6 +8984,7 @@ type StreamrSettingsDrafts = {
   chanLore: boolean;
   encRate: IrlEncounterRate;
   encGroups: IrlEncounterGroups;
+  encEvents: IrlEncounterEvents;
   chatHeight: StreamChatBoxHeight;
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
@@ -9018,6 +9022,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let chanLore = drafts ? drafts.chanLore : state.settings.channelLore;
   let encRate: IrlEncounterRate = drafts ? drafts.encRate : state.settings.irlEncounterRate;
   let encGroups: IrlEncounterGroups = drafts ? drafts.encGroups : state.settings.irlEncounterGroups;
+  let encEvents: IrlEncounterEvents = drafts ? drafts.encEvents : state.settings.irlEncounterEvents;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
@@ -9051,7 +9056,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9299,6 +9304,29 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                   })
                 ]
               }),
+              // 1.26.0: Small events nearby (animals, a fender bender, someone who needs help).
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+                content: [
+                  vui.part.text({ text: "Nearby events:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["off", "mixed", "often"] as IrlEncounterEvents[]).map((ev) => {
+                    const active = encEvents === ev;
+                    return vui.part.button({
+                      text: ev === "off" ? "Off" : ev === "mixed" ? "Sometimes" : "Often",
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        encEvents = ev;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
               // 1.11.4: The lore limit. The streamer's and guests' own entries go in first, so other lore drops out first.
               vui.part.row({
                 style: { alignItems: "center", gap: "6px", marginBottom: "2px", flexWrap: "wrap" },
@@ -9455,6 +9483,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.channelLore = chanLore;
               st.settings.irlEncounterRate = encRate;
               st.settings.irlEncounterGroups = encGroups;
+              st.settings.irlEncounterEvents = encEvents;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
@@ -10699,7 +10728,10 @@ async function openChannelLoreModal(ownerId: string, ownerName: string, isPlayer
 type EncounterArchetype = "fan" | "passerby" | "staff" | "quirky_local" | "heckler" | "photobomber";
 // 1.24.0: An encounter can be one stranger, a small group (2 to 5 people) or a crowd. A group or a crowd has one
 // name for all of them ("Skater Crew"), and one of them speaks at a time.
-type EncounterSize = "single" | "group" | "crowd";
+// 1.26.0: "event" is a small thing that happens nearby (an animal, a fender bender, someone who needs help), not a
+// person who joins the stream. It reuses the encounter fields: name is a short label, appearanceTags what the camera
+// sees of it, and vibe what is going on.
+type EncounterSize = "single" | "group" | "crowd" | "event";
 type PublicStreamEncounter = {
   id: string;
   archetype: EncounterArchetype;
@@ -10726,6 +10758,56 @@ type IrlEncounterGroups = "off" | "mixed" | "often";
 const ENCOUNTER_GROUP_PCT: Record<IrlEncounterGroups, { group: number; crowd: number }> = {
   off: { group: 0, crowd: 0 }, mixed: { group: 25, crowd: 10 }, often: { group: 40, crowd: 20 }
 };
+// 1.26.0: How often an encounter is a nearby event instead of people.
+type IrlEncounterEvents = "off" | "mixed" | "often";
+const ENCOUNTER_EVENT_PCT: Record<IrlEncounterEvents, number> = { off: 0, mixed: 20, often: 35 };
+// 1.26.0: An event lasts at most this many beats.
+const ENCOUNTER_EVENT_MAX_TURNS = 3;
+type NearbyEventKind = "animal" | "traffic" | "medical" | "weather" | "commotion" | "performer" | "mishap";
+const NEARBY_EVENT_HINTS: Record<NearbyEventKind, string[]> = {
+  animal: [
+    "a stray dog wanders up and sniffs around the streamer",
+    "a bird lands right next to the phone and will not leave",
+    "a cat strolls through the shot as if it owns the place",
+    "a bold pigeon or squirrel comes close, looking for food"
+  ],
+  traffic: [
+    "a small car crash (a fender bender) happens nearby, with honking and two drivers who get out to argue",
+    "a siren wails past as an ambulance or a fire truck rushes by"
+  ],
+  medical: ["someone nearby faints or falls, and people rush to help until help arrives"],
+  weather: ["sudden rain or a strong gust of wind hits, and people scramble for cover"],
+  commotion: [
+    "a loud argument breaks out between two strangers nearby",
+    "a car alarm or a fire alarm goes off nearby and will not stop"
+  ],
+  performer: ["a street musician or performer starts a show nearby and draws a small audience"],
+  mishap: [
+    "someone nearby drops a tray of drinks with a loud crash",
+    "a delivery bike tips over and scatters its load across the ground"
+  ]
+};
+// 1.26.0: The place decides which events fit. Indoor places get no weather.
+function pickNearbyEventHint(place: StreamPlaceInfo): string {
+  const c = place.category;
+  const w: Record<NearbyEventKind, number> = { animal: 2, traffic: 2, medical: 1, weather: 1, commotion: 1, performer: 1, mishap: 2 };
+  if (c === "outdoors" || c === "recreation") { w.animal = 4; w.weather = 3; w.performer = 2; w.mishap = 1; }
+  else if (c === "transit") { w.traffic = 4; w.commotion = 2; w.medical = 2; w.animal = 1; }
+  else if (c === "dining" || c === "nightlife" || c === "shopping" || c === "work_school") { w.mishap = 4; w.commotion = 2; w.weather = 0; w.performer = 0; w.traffic = 1; }
+  const keys = Object.keys(w) as NearbyEventKind[];
+  const total = keys.reduce((n, k) => n + w[k], 0);
+  let r = (api.v1.random.int(0, 9999) / 10000) * total;
+  let kind: NearbyEventKind = "mishap";
+  for (const k of keys) {
+    r -= w[k];
+    if (r < 0) { kind = k; break; }
+  }
+  const list = NEARBY_EVENT_HINTS[kind];
+  return list[api.v1.random.int(0, list.length - 1)];
+}
+function encounterMaxTurns(e: { size?: EncounterSize }): number {
+  return e.size === "event" ? ENCOUNTER_EVENT_MAX_TURNS : ENCOUNTER_MAX_TURNS;
+}
 // 1.24.0: A crowd gathers only at busy kinds of places. A group can walk up at any public place.
 const CROWD_PLACE_CATEGORIES = ["outdoors", "recreation", "nightlife", "transit", "shopping"];
 // 1.24.0: The hint for a group or a crowd of each kind. Staff never come as a crowd.
@@ -10750,11 +10832,13 @@ function encounterHint(a: EncounterArchetype, size: EncounterSize): string {
 }
 // 1.24.0: The noun for chat lines and prompts.
 function encounterNoun(e: { size?: EncounterSize }): string {
-  return e.size === "crowd" ? "crowd" : e.size === "group" ? "group" : "stranger";
+  return e.size === "event" ? "event" : e.size === "crowd" ? "crowd" : e.size === "group" ? "group" : "stranger";
 }
 // 1.24.0: Rolls the size of a new encounter. A private place (the Director's button) always gets one person.
-function pickEncounterSize(place: StreamPlaceInfo, setting: IrlEncounterGroups): EncounterSize {
+function pickEncounterSize(place: StreamPlaceInfo, setting: IrlEncounterGroups, events: IrlEncounterEvents): EncounterSize {
   if (!place.isPublic) return "single";
+  // 1.26.0: A nearby event first, then the people.
+  if (api.v1.random.int(1, 100) <= (ENCOUNTER_EVENT_PCT[events] ?? ENCOUNTER_EVENT_PCT.mixed)) return "event";
   const pct = ENCOUNTER_GROUP_PCT[setting] || ENCOUNTER_GROUP_PCT.mixed;
   const r = api.v1.random.int(1, 100);
   if (CROWD_PLACE_CATEGORIES.includes(place.category) && r <= pct.crowd) return "crowd";
@@ -10784,7 +10868,7 @@ function normalizeEncounter(raw: any): PublicStreamEncounter | null {
   return {
     id: String(raw.id || "").slice(0, 40) || `enc_${api.v1.uuid().slice(0, 8)}`,
     archetype: (Object.keys(ENCOUNTER_HINTS).includes(a) ? a : "passerby") as EncounterArchetype,
-    size: raw.size === "group" || raw.size === "crowd" ? raw.size : "single",
+    size: raw.size === "group" || raw.size === "crowd" || raw.size === "event" ? raw.size : "single",
     name: String(raw.name).trim().slice(0, 60),
     appearanceTags: String(raw.appearanceTags || "").slice(0, 240),
     vibe: String(raw.vibe || "").slice(0, 160),
@@ -10869,7 +10953,7 @@ async function prepareEncounterForBeat(
     // The stream moved on: the stranger stays at the old place.
     const place = enc.locationId ? await resolveStreamPlace(s) : null;
     if (place && place.known && place.locationId !== enc.locationId) {
-      s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F44B} ${enc.name} stayed behind at the old place.` });
+      s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: enc.size === "event" ? `\u{1F44B} The stream left ${enc.name} behind.` : `\u{1F44B} ${enc.name} stayed behind at the old place.` });
       s.activeEncounter = null;
       s.lastEncounterBeat = s.beatCount;
       return none;
@@ -10890,7 +10974,8 @@ async function prepareEncounterForBeat(
   const audience = s.isPlayerHost ? (state.playerProfiles[s.streamerId]?.followers || 0) : s.viewers;
   const archetype = place.isPublic ? pickEncounterArchetype(place, audience, (await readStreamClockInfo()).hour) : "passerby";
   // 1.24.0: The setting can turn the encounter into a group or a crowd.
-  const size = pickEncounterSize(place, state.settings.irlEncounterGroups);
+  const size = pickEncounterSize(place, state.settings.irlEncounterGroups, state.settings.irlEncounterEvents);
+  if (size === "event") return buildNewEventPrep(place, archetype, o);
   // The Director's button also works at a private place: then someone comes to the door.
   const hint = place.isPublic ? encounterHint(archetype, size) : "someone who comes to the door or into the room, such as a neighbor or a delivery driver";
   const host = o.hostName;
@@ -10924,7 +11009,59 @@ async function prepareEncounterForBeat(
   };
 }
 
+// 1.26.0: A new nearby event. Nobody from it joins the stream: the streamer and chat react, and a bystander can call out.
+function buildNewEventPrep(place: StreamPlaceInfo, archetype: EncounterArchetype, o: { hostName: string; hosted: boolean }): EncounterPrep {
+  const host = o.hostName;
+  const hint = pickNearbyEventHint(place);
+  const where = place.name ? ` at ${place.name}` : "";
+  const directive = [
+    `NEW NEARBY EVENT (THIS MOMENT): Something happens near ${host}${where}: ${hint}.`,
+    "It is a small, real-life event, not a person who joins the stream. A bystander can call out a short line.",
+    "Keep it grounded and small-scale: nobody is badly hurt on camera, and an emergency gets help.",
+    o.hosted ? `${host}'s words and actions come only from HOST INPUT.` : `${host} reacts to it in a natural way.`,
+    "Chat reacts to it too.",
+    "When the camera shows it, IMAGE draws it near the streamer or in the background."
+  ].join(" ");
+  return {
+    directive,
+    formatLines: [
+      `ENCOUNTER_NAME: <a short label for the event, such as "Stray Dog" or "Fender Bender">`,
+      "ENCOUNTER_TAGS: <comma-separated image tags for what the camera can see of it, such as dog, stray dog, sniffing ground>",
+      "ENCOUNTER_VIBE: <one short line: what is going on>",
+      "ENCOUNTER_ACTION: <what happens this moment>",
+      "ENCOUNTER_SPEECH: <a short line from a bystander, or NONE>",
+      "ENCOUNTER_ONCAM: <YES when the camera shows it, NO when not>"
+    ],
+    start: { archetype, size: "event", hint, locationId: place.locationId }
+  };
+}
+
+// 1.26.0: A nearby event that is still going on.
+function buildOngoingEventPrep(enc: PublicStreamEncounter, o: { hostName: string; hosted: boolean }): EncounterPrep {
+  const host = o.hostName;
+  const last = enc.wrapUp === true || enc.turnsActive + 1 >= ENCOUNTER_EVENT_MAX_TURNS;
+  const directive = [
+    `NEARBY EVENT (STILL GOING): ${enc.name}${enc.vibe ? ` (${enc.vibe})` : ""} is still going on near the stream. This is moment ${enc.turnsActive + 1} of the event.`,
+    enc.onCamera ? `The camera shows it: ${enc.appearanceTags || "an event nearby"}.` : "It is off camera: viewers can only hear it, and IMAGE never shows it.",
+    o.hosted ? `${host}'s words and actions come only from HOST INPUT.` : `${host} reacts to how it goes on.`,
+    last
+      ? "This is the last moment: it ends, calms down, or moves away now. Write the ENCOUNTER_END line."
+      : "Most events last 1 to 3 moments. When this one ends in a natural way, write the ENCOUNTER_END line."
+  ].join(" ");
+  return {
+    directive,
+    formatLines: [
+      "ENCOUNTER_ACTION: <what happens this moment>",
+      "ENCOUNTER_SPEECH: <a short line from a bystander, or NONE>",
+      "ENCOUNTER_ONCAM: <YES when the camera shows it, NO when not>",
+      last ? "ENCOUNTER_END: <how it ends>" : "ENCOUNTER_END: <how it ends> (only when it ends now)"
+    ],
+    start: null
+  };
+}
+
 function buildOngoingEncounterPrep(enc: PublicStreamEncounter, o: { hostName: string; hosted: boolean; viewerName: string }): EncounterPrep {
+  if (enc.size === "event") return buildOngoingEventPrep(enc, o);
   const host = o.hostName;
   const last = enc.wrapUp === true || enc.turnsActive + 1 >= ENCOUNTER_MAX_TURNS;
   // 1.24.0: A group or a crowd is several people under one name.
@@ -11002,13 +11139,13 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
   if (prep.start) {
     cur.encounterRequested = false;
     const size = prep.start.size;
-    const name = out.name || (size === "crowd" ? "Crowd" : size === "group" ? `${ENCOUNTER_LABELS[prep.start.archetype]} group` : ENCOUNTER_LABELS[prep.start.archetype]);
+    const name = out.name || (size === "event" ? "Something nearby" : size === "crowd" ? "Crowd" : size === "group" ? `${ENCOUNTER_LABELS[prep.start.archetype]} group` : ENCOUNTER_LABELS[prep.start.archetype]);
     cur.activeEncounter = {
       id: `enc_${api.v1.uuid().slice(0, 8)}`,
       archetype: prep.start.archetype,
       size,
       name,
-      appearanceTags: out.tags || (size === "crowd" ? "crowd, many people, onlookers" : size === "group" ? "multiple others, group of strangers, casual clothes" : "1other, stranger, casual clothes"),
+      appearanceTags: out.tags || (size === "event" ? "something happening in the background" : size === "crowd" ? "crowd, many people, onlookers" : size === "group" ? "multiple others, group of strangers, casual clothes" : "1other, stranger, casual clothes"),
       vibe: out.vibe || prep.start.hint,
       onCamera: out.onCam !== false,
       startedAtBeat: beatNo,
@@ -11016,7 +11153,7 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
       locationId: prep.start.locationId,
       lastLine: ""
     };
-    const arrive = size === "crowd" ? "\u{1F465} A crowd gathers" : size === "group" ? "\u{1F465} A group walks up" : "\u{1F6B6} A stranger walks up";
+    const arrive = size === "event" ? "\u26A1 Something happens nearby" : size === "crowd" ? "\u{1F465} A crowd gathers" : size === "group" ? "\u{1F465} A group walks up" : "\u{1F6B6} A stranger walks up";
     encounterSystemLine(cur, `${arrive}: ${name}${out.vibe ? ` (${out.vibe})` : ""}`);
   }
   const enc = cur.activeEncounter;
@@ -11024,16 +11161,19 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
   enc.turnsActive += 1;
   if (!prep.start && out.onCam !== null && !enc.camByPlayer) enc.onCamera = out.onCam;
   const blurbs: { source: string; text: string }[] = [];
-  const icon = (enc.size || "single") === "single" ? "\u{1F6B6}" : "\u{1F465}";
+  const icon = enc.size === "event" ? "\u26A1" : (enc.size || "single") === "single" ? "\u{1F6B6}" : "\u{1F465}";
   const src = `${enc.name} · ${encounterNoun(enc)}`;
-  if (out.action) encounterSystemLine(cur, `${icon} ${enc.name} ${out.action}`);
-  if (out.speech) encounterSystemLine(cur, `${icon} ${enc.name}: "${out.speech}"`);
+  // 1.26.0: An event's action is a whole sentence ("The dog barks"), so it goes after a colon.
+  if (out.action) encounterSystemLine(cur, enc.size === "event" ? `${icon} ${enc.name}: ${out.action}` : `${icon} ${enc.name} ${out.action}`);
+  if (out.speech) encounterSystemLine(cur, enc.size === "event" ? `${icon} A bystander: "${out.speech}"` : `${icon} ${enc.name}: "${out.speech}"`);
   if (out.action || out.speech) {
     enc.lastLine = (out.speech ? `${enc.name}: "${out.speech}"` : `${enc.name} ${out.action}`).slice(0, 300);
     blurbs.push({ source: src, text: [out.action, out.speech ? `"${out.speech}"` : ""].filter(Boolean).join(" ") });
   }
-  if (out.end || enc.turnsActive >= ENCOUNTER_MAX_TURNS) {
-    encounterSystemLine(cur, `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
+  if (out.end || enc.turnsActive >= encounterMaxTurns(enc)) {
+    encounterSystemLine(cur, enc.size === "event"
+      ? `\u26A1 ${enc.name} is over${out.end ? `: ${out.end}` : "."}`
+      : `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
     if (out.end) blurbs.push({ source: src, text: out.end });
     cur.activeEncounter = null;
     cur.lastEncounterBeat = beatNo;
@@ -11059,7 +11199,7 @@ function applyEncounterToImagePrompt(prompt: string, enc: PublicStreamEncounter 
   // The base block's "solo" no longer fits.
   out = out.replace(/^(⦗[^⦘]*?)\bsolo\b,?\s*/, "$1");
   // 1.24.0: A group stands with the streamer, and a crowd fills the space around them.
-  const where = enc.size === "crowd" ? "crowd gathered around the streamer" : enc.size === "group" ? "group standing next to the streamer" : "stranger next to the streamer";
+  const where = enc.size === "event" ? "happening near the streamer, in the background" : enc.size === "crowd" ? "crowd gathered around the streamer" : enc.size === "group" ? "group standing next to the streamer" : "stranger next to the streamer";
   return `${out}\n${IMG_CHAR_OPEN}${enc.appearanceTags || "1other, stranger"}, ${where}${IMG_CHAR_CLOSE}`;
 }
 
@@ -11074,7 +11214,7 @@ async function requestEncounterChange(): Promise<void> {
     api.v1.ui.toast(`${s.activeEncounter.name} leaves on the next moment.`, { type: "info" });
   } else {
     s.encounterRequested = true;
-    api.v1.ui.toast("A stranger (or a group) walks up on the next moment.", { type: "info" });
+    api.v1.ui.toast("A stranger walks up, or something happens nearby, on the next moment.", { type: "info" });
   }
   await saveStreamrState(st);
 }
@@ -11457,7 +11597,8 @@ async function prepareStealthForBeat(
   }
   const enc = s.activeEncounter;
   const room = o.hosted ? (s.roomMembers || []).map((m) => m.name) : [];
-  const witness = enc ? enc.name : room.length ? room.slice(0, 2).join(" and ") : o.newStranger ? "the stranger" : "";
+  // 1.26.0: A nearby event is no witness.
+  const witness = enc && enc.size !== "event" ? enc.name : room.length ? room.slice(0, 2).join(" and ") : o.newStranger ? "the stranger" : "";
   const witnessed = !!witness;
   s.stealthActive = witnessed;
   if (!witnessed) return { active: true, witnessed: false, witness: "", directive: "" };
@@ -17739,7 +17880,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       : await prepareEncounterForBeat(state, stream, { mode, background: false, hostName: P, hosted: true, viewerName: "" });
     // 1.20.0: The stealth meter (see "Off-camera tease & stealth risk").
     const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
-      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: P, hosted: true, newStranger: !!encPrep.start });
+      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: P, hosted: true, newStranger: !!encPrep.start && encPrep.start.size !== "event" });
     // 1.21.0: The toy (see "Toy control").
     const toyOn = toyAllowed(stream, rosterInfo.adultContentEnabled);
     const toyPrep = opts.mode === "reframe" ? TOY_NONE : prepareToyForBeat(stream, toyOn, { hosted: true, name: P, nowTip: 0 });
@@ -18644,7 +18785,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.25.0 (1-on-1 custom streams) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.26.0 (nearby events) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
