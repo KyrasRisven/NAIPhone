@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797292800000
-version: 1.0.37
+version: 1.0.38
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.37";
+const APP_VERSION = "1.0.38";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -775,6 +775,16 @@ let _modalResidentsLocId = "";
 let _modalResidentsSelectedIds = [];
 let _modalGenDistrictId = "";
 let _modalGenCategory = "dining";
+// 1.0.38: Generate Place with the Home category. The player picks who lives there (search and pages) and can
+// add bedrooms, each with the residents who sleep there. Each bedroom is { residentIds: [] }. The theme text is
+// kept here too, because the window opens again on each click.
+let _modalGenTheme = "";
+let _modalGenResidentIds = [];
+let _modalGenResidentSearch = "";
+let _modalGenResidentPage = 0;
+let _modalGenBedrooms = [];
+const GEN_RESIDENT_PAGE_SIZE = 8;
+const GEN_MAX_BEDROOMS = 6;
 // 1.0.37: Generate Layout. _layoutDraft is the finished layout job as a draft,
 // until the player appends it, overwrites the map with it, or rejects it. The
 // job itself is in story storage (see LAYOUT_JOB_KEY).
@@ -7994,7 +8004,8 @@ async function pullBatchLocationsFromLorebook(entryIds, targetDistrictId, extraN
     }
 }
 
-async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
+// 1.0.38: residence = { residentIds, bedrooms } from the Home category of Generate Place, or null.
+async function generateNewLocationWithLlm(districtId, categoryId, themeNotes, residence) {
     if (_isBusy) {
         toast("Mapr is busy right now.", "info");
         return null;
@@ -8015,11 +8026,15 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             THEME_NOTES: themeNotes || "A memorable, grounded local spot that fits the neighborhood.",
             EXISTING_NAMES: existingNames || "None"
         });
+        const resIds = residence && cat.id === "home" ? residence.residentIds.filter(function (id) { return !!id; }) : [];
+        const beds = residence && cat.id === "home" ? residence.bedrooms : [];
+        const resPrompt = await buildGenResidencePrompt(resIds, beds);
 
         const rawOut = await runLlmPrompt(
             "You create grounded locations with anti-bleed NovelAI V5 scenery tags. Output valid JSON only.",
-            promptText,
-            1200,
+            promptText + resPrompt,
+            // 1.0.38: more rooms need more room in the answer (2048 is the most a script can ask for).
+            beds.length > 0 ? Math.min(2048, 1300 + beds.length * 120) : 1200,
             "Mapr Gen Place"
         );
         const parsed = extractJsonObject(rawOut);
@@ -8035,10 +8050,13 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             for (let i = 0; i < parsed.subZones.length; i++) {
                 const sz = parsed.subZones[i];
                 if (!sz || !String(sz.name || "").trim()) continue;
+                // 1.0.38: a bedroom from the Bedrooms list is a private room (only residents go in on their own).
+                const isBed = beds.length > 0 && (Number(sz.bedroom) > 0 || /\bbed ?room\b/i.test(String(sz.name)));
                 subZones.push({
                     id: slugify(sz.name, "sub"),
                     name: String(sz.name).trim(),
                     isIndoor: sz.isIndoor !== false,
+                    ...(isBed ? { isPrivate: true } : {}),
                     v5Tags: String(sz.v5Tags || "").trim(),
                     proseSummary: String(sz.proseSummary || sz.name).trim()
                 });
@@ -8073,8 +8091,10 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             servesAlcohol: typeof parsed.servesAlcohol === "boolean" ? parsed.servesAlcohol : undefined,
             x: clampNum(parsed.x, 8, 92, defaultX),
             y: clampNum(parsed.y, 10, 90, defaultY),
-            openHour: clampNum(parsed.openHour, 0, 23, 8),
-            closeHour: clampNum(parsed.closeHour, 1, 24, 22),
+            // 1.0.38: a home is always open. The prompt asks every place for hours, and the AI gave homes
+            // hours such as 8a-10p, so the story text called the home "closed to the public" at night.
+            openHour: genRole === "home" ? 0 : clampNum(parsed.openHour, 0, 23, 8),
+            closeHour: genRole === "home" ? 24 : clampNum(parsed.closeHour, 1, 24, 22),
             subZones: dedupeSubZoneIds(subZones),
             residentIds: [],
             v5BaseTags: String(parsed.v5BaseTags || "").trim(),
@@ -8097,11 +8117,13 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
         };
 
         state.locations[lid] = newLoc;
+        // 1.0.38: the new place is the residents' home (locked, as in Assign Residents).
+        for (let i = 0; i < resIds.length; i++) assignCharacterHome(state, resIds[i], lid, true);
         _selectedPinId = lid;
         _inspectedLocationId = lid;
         await saveState(state);
         await syncHostContextAndHooks(state);
-        toast("Created " + newLoc.name + "!", "success");
+        toast("Created " + newLoc.name + "!" + (resIds.length ? " It is now the home of " + resIds.map(getContactDisplayName).join(", ") + "." : ""), "success");
         return newLoc;
     } catch (e) {
         logError("generateNewLocationWithLlm failed", e);
@@ -13405,6 +13427,11 @@ async function openGenerateLocationModal(preserveDrafts) {
         _modalGenDistrictId = dKeys[0] || "";
         _modalGenCategory = "dining";
         _modalDistrictPage = 0;
+        _modalGenTheme = "";
+        _modalGenResidentIds = [];
+        _modalGenResidentSearch = "";
+        _modalGenResidentPage = 0;
+        _modalGenBedrooms = [];
     }
 
     const genDistRow = buildPaginatedDistrictRow(state, {
@@ -13433,13 +13460,14 @@ async function openGenerateLocationModal(preserveDrafts) {
         title: "✨ Generate New Place",
         size: "small",
         replaceExisting: true,
-        initialDrafts: preserveDrafts ? undefined : { gen_loc_theme: "" },
+        initialDrafts: { gen_loc_theme: _modalGenTheme, gen_res_search: _modalGenResidentSearch },
         content: [
             uiText("Choose a district and category, plus optional theme notes:", { fontSize: "0.76em", color: "#cbd5e1", margin: "0 0 6px" }),
             uiText("District", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             genDistRow,
             uiText("Category", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             uiRow(catBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
+            ...(_modalGenCategory === "home" ? buildGenResidenceSection() : []),
             uiText("Theme / Vibe Notes (optional)", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             {
                 kind: "multilineTextInput",
@@ -13456,6 +13484,119 @@ async function openGenerateLocationModal(preserveDrafts) {
             ], { gap: "6px", width: "100%" })
         ]
     }, false);
+}
+
+// 1.0.38: the Residents picker and the Bedrooms list in Generate Place (Home category only).
+function buildGenResidenceSection() {
+    const label = function (t) { return uiText(t, { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }); };
+    const small = { padding: "4px", margin: "0", fontSize: "0.7em" };
+    const contacts = getPersonalContacts();
+    // A contact that is gone drops out of the picks.
+    _modalGenResidentIds = _modalGenResidentIds.filter(function (id) { return contacts.some(function (c) { return c.lorebookId === id; }); });
+    const q = String(_modalGenResidentSearch || "").trim().toLowerCase();
+    const filtered = contacts.filter(function (c) {
+        if (!q) return true;
+        return (String(c.displayName || "") + " " + String(c.fullName || "")).toLowerCase().indexOf(q) !== -1;
+    });
+    const totalPages = Math.max(1, Math.ceil(filtered.length / GEN_RESIDENT_PAGE_SIZE));
+    if (_modalGenResidentPage >= totalPages) _modalGenResidentPage = totalPages - 1;
+    if (_modalGenResidentPage < 0) _modalGenResidentPage = 0;
+    const pageItems = filtered.slice(_modalGenResidentPage * GEN_RESIDENT_PAGE_SIZE, (_modalGenResidentPage + 1) * GEN_RESIDENT_PAGE_SIZE);
+    const pills = pageItems.map(function (c) {
+        const picked = _modalGenResidentIds.indexOf(c.lorebookId) !== -1;
+        return uiButton((picked ? "✓ 🏠 " : "") + c.displayName, "modal:gen_res_toggle", {
+            payload: { characterId: c.lorebookId },
+            style: pillStyle(picked, "#10b981")
+        });
+    });
+    const out = [
+        label("🏠 Residents (optional): this place becomes their home"),
+        uiRow([
+            { kind: "textInput", fieldKey: "gen_res_search", placeholder: "Search contacts by name...", style: { flex: "1", margin: "0" } },
+            uiButton("🔍", "modal:gen_res_search", {
+                style: { width: "32px", minWidth: "32px", height: "28px", padding: "0", margin: "0", fontSize: "0.78em", background: "rgba(14,165,233,0.22)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
+            })
+        ], { gap: "4px", alignItems: "center", width: "100%", margin: "0 0 4px" }),
+        uiText(filtered.length + " contacts (Page " + (_modalGenResidentPage + 1) + "/" + totalPages + ") · " + _modalGenResidentIds.length + " picked" +
+            (_modalGenResidentIds.length ? ": " + _modalGenResidentIds.map(getContactDisplayName).join(", ") : ""), {
+            fontSize: "0.68em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
+        }),
+        pills.length > 0
+            ? uiRow(pills, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 4px" })
+            : uiText(contacts.length ? "No contacts match the search." : "No contacts available yet.", { fontSize: "0.72em", color: "#64748b", margin: "0 0 4px" })
+    ];
+    if (totalPages > 1) {
+        out.push(uiRow([
+            uiButton("◀ Prev", "modal:gen_res_page", { payload: { delta: -1 }, disabled: _modalGenResidentPage <= 0, style: Object.assign({ flex: "1" }, small) }),
+            uiButton("Next ▶", "modal:gen_res_page", { payload: { delta: 1 }, disabled: _modalGenResidentPage >= totalPages - 1, style: Object.assign({ flex: "1" }, small) })
+        ], { gap: "6px", width: "100%", margin: "0 0 6px" }));
+    }
+    out.push(label("🛏️ Bedrooms (optional): the AI writes each bedroom for the people who sleep there"));
+    for (let i = 0; i < _modalGenBedrooms.length; i++) {
+        const bed = _modalGenBedrooms[i];
+        const who = _modalGenResidentIds.map(function (cid) {
+            const inBed = bed.residentIds.indexOf(cid) !== -1;
+            return uiButton((inBed ? "✓ " : "") + getContactDisplayName(cid), "modal:gen_bed_toggle", {
+                payload: { index: i, characterId: cid },
+                style: pillStyle(inBed, "#a855f7")
+            });
+        });
+        out.push(uiRow([
+            uiText("Bedroom " + (i + 1) + (bed.residentIds.length ? "" : " (spare)"), { fontSize: "0.7em", color: "#e2e8f0", margin: "0", fontWeight: "700" })
+        ].concat(who).concat([
+            uiButton("✖", "modal:gen_bed_remove", {
+                payload: { index: i },
+                style: { height: "20px", padding: "0 6px", margin: "0", fontSize: "0.68em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", color: "#cbd5e1" }
+            })
+        ]), { gap: "4px", flexWrap: "wrap", alignItems: "center", width: "100%", margin: "0 0 4px" }));
+    }
+    if (_modalGenBedrooms.length > 0 && _modalGenResidentIds.length === 0) {
+        out.push(uiText("Pick residents above to put them in a bedroom.", { fontSize: "0.68em", color: "#64748b", margin: "0 0 4px" }));
+    }
+    out.push(uiButton("➕ Add Bedroom", "modal:gen_bed_add", {
+        disabled: _modalGenBedrooms.length >= GEN_MAX_BEDROOMS,
+        style: { width: "100%", padding: "4px", margin: "0 0 6px", fontSize: "0.72em", background: "rgba(168,85,247,0.16)", border: "1px solid rgba(192,132,252,0.45)", color: "#f3e8ff" }
+    }));
+    return out;
+}
+
+// 1.0.38: the prompt lines for a home with residents and bedrooms. Added after the template, so a custom
+// location_gen prompt (Opts) gets them too.
+async function buildGenResidencePrompt(residentIds, bedrooms) {
+    if (residentIds.length === 0 && bedrooms.length === 0) return "";
+    const lines = [""];
+    if (residentIds.length > 0) {
+        lines.push("RESIDENTS: this place is the home of the people below. The description, the prose summary, the tags and the shared rooms must fit them (their ages, tastes, jobs and household).");
+        for (let i = 0; i < residentIds.length; i++) {
+            const c = _contactsCache.find(function (x) { return x && x.lorebookId === residentIds[i]; }) || {};
+            const bits = [getContactDisplayName(residentIds[i])];
+            if (c.fullName && c.fullName !== bits[0]) bits.push("full name " + String(c.fullName).trim());
+            if (c.gender) bits.push(String(c.gender).trim());
+            const bio = String(c.bio || "").trim().slice(0, 200);
+            lines.push("- " + bits.join(", ") + (bio ? ": " + bio : ""));
+        }
+        try {
+            const bundle = await rpcCall("getRoleplayContextBundle", {
+                participantIds: residentIds.slice(0, 8),
+                includeLore: true, includeEnvironment: false, includePersonaPrompt: false, includeBloomr: false,
+                includeRelationships: false, includeStory: false, includeHex: false, includeLocations: false,
+                appId: APP_ID
+            }, 20000);
+            const lore = bundle && bundle.loreContext ? String(bundle.loreContext).trim().slice(0, 1800) : "";
+            if (lore) lines.push("", "RESIDENT LORE (for details only; do not copy it):", lore);
+        } catch (e) {}
+    }
+    if (bedrooms.length > 0) {
+        lines.push("");
+        lines.push("BEDROOMS: include exactly " + bedrooms.length + " bedroom subZone" + (bedrooms.length > 1 ? "s" : "") +
+            ", plus 1 to 3 shared rooms (such as Kitchen or Living Room). Add \"bedroom\": <number> to each bedroom subZone, and no other bedrooms.");
+        lines.push("Name each bedroom after the people who sleep there (such as \"Mara's Room\"), and write its v5Tags and proseSummary for them:");
+        for (let i = 0; i < bedrooms.length; i++) {
+            const names = bedrooms[i].residentIds.map(getContactDisplayName);
+            lines.push("- Bedroom " + (i + 1) + ": " + (names.length ? names.join(" and ") : "nobody (a spare or guest room)"));
+        }
+    }
+    return lines.join("\n");
 }
 
 // 1.0.37: a line on the Map for a layout job that waits for the player: one
@@ -15733,6 +15874,7 @@ async function handleUiEvent(data) {
             _modalDistrictPage = Math.max(0, _modalDistrictPage + delta);
             await openAddEditLocationModal(_modalEditingLocationId, true);
         } else if (scope === "modal_gen_loc") {
+            if (typeof drafts.gen_loc_theme === "string") _modalGenTheme = drafts.gen_loc_theme;
             _modalDistrictPage = Math.max(0, _modalDistrictPage + delta);
             await openGenerateLocationModal(true);
         } else if (scope === "modal_pull_lore") {
@@ -16683,6 +16825,69 @@ async function handleUiEvent(data) {
         return;
     }
 
+    // 1.0.38: every Generate Place button opens the window again, so keep what the player typed.
+    if (actionId.indexOf("modal:gen_") === 0 && actionId.indexOf("modal:gen_layout") !== 0) {
+        if (typeof drafts.gen_loc_theme === "string") _modalGenTheme = drafts.gen_loc_theme;
+    }
+
+    if (actionId === "modal:gen_res_search") {
+        _modalGenResidentSearch = String(drafts.gen_res_search || "").trim();
+        _modalGenResidentPage = 0;
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_res_page") {
+        _modalGenResidentPage = Math.max(0, _modalGenResidentPage + (Number(payload.delta) || 0));
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_res_toggle") {
+        const cid = String(payload.characterId || "");
+        const idx = _modalGenResidentIds.indexOf(cid);
+        if (idx >= 0) {
+            _modalGenResidentIds.splice(idx, 1);
+            // Not a resident: out of every bedroom too.
+            for (let i = 0; i < _modalGenBedrooms.length; i++) {
+                _modalGenBedrooms[i].residentIds = _modalGenBedrooms[i].residentIds.filter(function (x) { return x !== cid; });
+            }
+        } else if (cid) {
+            _modalGenResidentIds.push(cid);
+        }
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_bed_add") {
+        if (_modalGenBedrooms.length < GEN_MAX_BEDROOMS) _modalGenBedrooms.push({ residentIds: [] });
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_bed_remove") {
+        const i = Number(payload.index);
+        if (i >= 0 && i < _modalGenBedrooms.length) _modalGenBedrooms.splice(i, 1);
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_bed_toggle") {
+        const i = Number(payload.index);
+        const cid = String(payload.characterId || "");
+        const bed = _modalGenBedrooms[i];
+        if (bed && cid) {
+            const inBed = bed.residentIds.indexOf(cid) !== -1;
+            // A resident sleeps in one bedroom: a pick moves them out of any other.
+            for (let j = 0; j < _modalGenBedrooms.length; j++) {
+                _modalGenBedrooms[j].residentIds = _modalGenBedrooms[j].residentIds.filter(function (x) { return x !== cid; });
+            }
+            if (!inBed) bed.residentIds.push(cid);
+        }
+        await openGenerateLocationModal(true);
+        return;
+    }
+
     if (actionId === "modal:gen_pick_district") {
         _modalGenDistrictId = String(payload.districtId || _modalGenDistrictId);
         await openGenerateLocationModal(true);
@@ -16746,7 +16951,10 @@ async function handleUiEvent(data) {
 
     if (actionId === "modal:gen_submit") {
         const theme = String(drafts.gen_loc_theme || "").trim();
-        await generateNewLocationWithLlm(_modalGenDistrictId, _modalGenCategory, theme);
+        const residence = _modalGenCategory === "home"
+            ? { residentIds: _modalGenResidentIds.slice(), bedrooms: _modalGenBedrooms.map(function (b) { return { residentIds: b.residentIds.slice() }; }) }
+            : null;
+        await generateNewLocationWithLlm(_modalGenDistrictId, _modalGenCategory, theme, residence);
         return;
     }
 
