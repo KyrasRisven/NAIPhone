@@ -2,6 +2,9 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## Bridge 8.4.26
+- Changed: The Story Painter is built into the bridge. A fresh install is now the script plus one userscript. If you still have the separate "NAIPhone — Story Painter & Sounds" in Tampermonkey, remove it; while both are installed only one runs, so nothing is painted twice.
+
 ## 9.1.9
 - Streamr › Steady camera: stream images now keep the same room, camera spot and layout from beat to beat. 🔄 Reroll still gives a new look, and the next images keep that look. Three switches in Streamr Settings › Display & Chat turn each part off: the same image seed, camera and place tags from Streamr instead of the AI, and one fixed camera spot and shot size for new streams. Mid stream, the 🎬 Director changes the Camera View Tags, the Background Tags and the new Image Seed field. 🎲 picks a new seed, and an empty field gives a new seed on the next image (Streamr 1.32.0).
 - Fixed: Messenger › with Mapr turned off for Messenger under Settings › Apps › Location providers, the 📍 Location Chat button now hides. Before, it showed an empty chat.
