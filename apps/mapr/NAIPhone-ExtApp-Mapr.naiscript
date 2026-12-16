@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797292800000
-version: 1.0.41
+version: 1.0.42
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.41";
+const APP_VERSION = "1.0.42";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -4638,11 +4638,42 @@ function rpcCall(method, params, timeoutMs) {
     });
 }
 
+// 1.0.42: debug text for NAIPhone's Settings › Debug info (NAIPhone 9.1.9, host API 1.8).
+// One line per stored field: a list gives its length, an object its key count,
+// and a short value itself. Long text gives only its length.
+function debugSummaryLines(obj, skip) {
+    const out = [];
+    if (!obj || typeof obj !== "object") return ["(no data)"];
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (skip && skip.indexOf(k) >= 0) continue;
+        const v = obj[k];
+        if (Array.isArray(v)) out.push(k + ": " + v.length + " items");
+        else if (v && typeof v === "object") out.push(k + ": " + Object.keys(v).length + " keys");
+        else if (typeof v === "string") out.push(k + ": " + (v.length > 60 ? v.length + " chars" : JSON.stringify(v)));
+        else out.push(k + ": " + String(v));
+    }
+    return out;
+}
+
+async function buildMaprDebugText() {
+    const st = await loadState();
+    const lines = ["Hook D provider registered: " + (_hookDRegistered ? "yes" : "no"), "Stored data:"];
+    debugSummaryLines(st, ["settings"]).forEach(function (l) { lines.push("  " + l); });
+    if (st && st.settings) {
+        lines.push("Settings:");
+        debugSummaryLines(st.settings, []).forEach(function (l) { lines.push("  " + l); });
+    }
+    return lines.join("\n");
+}
+
 async function registerAppWithHost() {
     await sendToHost({
         type: "app:register",
         manifest: {
             appId: APP_ID,
+            version: APP_VERSION,
             label: "Mapr",
             emoji: "🗺️",
             iconBg: "linear-gradient(135deg, #0ea5e9, #10b981, #14b8a6)",
@@ -18178,6 +18209,12 @@ async function handleIncomingMessage(arg0, arg1) {
     }
 
     // ── App Lifecycle Events ────────────────────────────────────────────────
+    if (msgType === "app:debug-info" && data.appId === APP_ID) {
+        let text = "";
+        try { text = await buildMaprDebugText(); } catch (e) { text = "debug info failed: " + String((e && e.message) || e); }
+        await sendToHost({ type: "app:debug-info-result", appId: APP_ID, requestId: String(data.requestId || ""), version: APP_VERSION, text: text }, true);
+        return;
+    }
     if (msgType === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
         _hostConnected = true;

@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797390000000
-version: 1.29.1
+version: 1.30.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -98,6 +98,8 @@ type ExtAppManifestInput = {
   hasBackgroundActivity?: boolean;
   backgroundWeight?: number;
   skipCachedLaunchRender?: boolean;
+  // 1.30.0: the app's version, for NAIPhone's Settings › Debug info.
+  version?: string;
   supportsHexHitNow?: boolean;
 };
 
@@ -209,6 +211,12 @@ class NAIPhoneExternalAppClient {
 
   onBackgroundTick(fn: (probFactor: number, hostCtx: any) => Promise<void>): void {
     this.bgTickHandler = fn;
+  }
+
+  // 1.30.0: the text for NAIPhone's Settings › Debug info.
+  private debugHandler: (() => Promise<string>) | null = null;
+  onDebugInfo(fn: () => Promise<string>): void {
+    this.debugHandler = fn;
   }
 
   onAction(actionId: string, fn: (ctx: ExtActionContext) => Promise<void>): void {
@@ -475,6 +483,12 @@ class NAIPhoneExternalAppClient {
       return;
     }
 
+    if (t === "app:debug-info") {
+      let text = "";
+      try { text = this.debugHandler ? String(await this.debugHandler()) : ""; } catch (e: any) { text = "debug info failed: " + String((e && e.message) || e); }
+      await this.sendToHost({ type: "app:debug-info-result", appId: this.manifest.appId, requestId: String(data.requestId || ""), version: String(this.manifest.version || ""), text });
+      return;
+    }
     if (t === "app:open" && this.openHandler) {
       await this.openHandler(String(data.reason || "launch"), data.context || {}, data.params);
       return;
@@ -520,6 +534,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
+  version: "1.30.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -18946,6 +18961,31 @@ async function runHexHitNow(params: any): Promise<void> {
 // 1.9.0: True while a background tick waits for the location planner, so a second tick does not plan too.
 let _bgPlanRunning = false;
 
+// 1.30.0: debug text for NAIPhone's Settings › Debug info (NAIPhone 9.1.9, host API 1.8).
+// One line per stored field: a list gives its length, an object its key count,
+// and a short value itself. Long text gives only its length.
+function debugSummaryLines(obj: any, skip?: string[]): string[] {
+  const out: string[] = [];
+  if (!obj || typeof obj !== "object") return ["(no data)"];
+  for (const k of Object.keys(obj)) {
+    if (skip && skip.indexOf(k) >= 0) continue;
+    const v = obj[k];
+    if (Array.isArray(v)) out.push(k + ": " + v.length + " items");
+    else if (v && typeof v === "object") out.push(k + ": " + Object.keys(v).length + " keys");
+    else if (typeof v === "string") out.push(k + ": " + (v.length > 60 ? v.length + " chars" : JSON.stringify(v)));
+    else out.push(k + ": " + String(v));
+  }
+  return out;
+}
+extClient.onDebugInfo(async () => {
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  const lines: string[] = [];
+  lines.push(s ? ("Live: " + (s.streamerName || s.streamerId) + ", " + s.category + ", beat " + s.beatCount + ", " + s.viewers + " viewers" + ((s as any).isPlayerHost ? ", hosted by the player" : "")) : "Live: no stream");
+  lines.push("Stored data:");
+  return lines.concat(debugSummaryLines(st, ["activeStream", "settings"]).map(l => "  " + l), ["Settings:"], debugSummaryLines(st.settings).map(l => "  " + l)).join("\n");
+});
+
 extClient.onBackgroundTick(async (probFactor) => {
   if (_streamrBusy || _bgPlanRunning) return;
   // 1.9.2: First end an unseen background stream whose time is over. This also runs while Streamr is open.
@@ -19115,7 +19155,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.29.1 (symbol buttons centered) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.30.0 (debug info for Settings) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

@@ -35,6 +35,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Needr › the story reading skips meals and sleep that did not happen ("skipped lunch") and lights that were turned on, and it knows names with accents and two-letter names (Needr 1.2.1).
 - Fixed: Needr › a fixed need (needr:fixed=) no longer changes from the story or other apps and shows 🔒 Fixed. A hand change of arousal also stops private time while it holds (Needr 1.2.1).
 - Fixed: Needr › the value next to a slider follows the slider, the speed slider no longer jumps, and contacts with no picture show their first letter (Needr 1.2.1).
+- New: Settings › 🐞 Debug info shows one text box to copy into a bug report: the NAIPhone version, the version of each external app, the number of contacts, and debug data from each app (Discard 1.1.0, Dressr 1.3.0, Mapr 1.0.42, Needr 1.3.0, OurSpace 1.11.0, Streamr 1.30.0).
 
 ## 9.1.8
 - New: Switch between texting and an in-person scene from the chat's top bar. The 💬 / 👥 button flips it: in person turns roleplay on for that chat if it was off, and a line in the chat marks the change ("…are together now, in person." / "…Back to texting."). The location app does not flip it back.

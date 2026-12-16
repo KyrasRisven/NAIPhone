@@ -120,8 +120,42 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
         _settingsRowButton("\u{1F4F1}", "Apps", join(["Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
         _settingsRowButton("\u{1F514}", "Sounds and alerts", "background activity per app", () => go(() => openSettingsSection("alerts", refresh))),
         _settingsRowButton("\u{1F4BE}", "Data", "backups, restore, clean up, delete", () => go(() => openSettingsData(refresh))),
+        _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and app data to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
     );
     handle = await navModalOpen({ title: "\u2699\uFE0F Settings", size: "small", content: rows }, () => openSettingsHome(refresh));
+}
+// 9.1.9: Settings › Debug info. One text box to copy into a bug report: the
+// NAIPhone version, each external app's version, the contact counts, and then
+// each app's own debug text (app:debug-info, see collectExternalAppDebugInfo).
+async function buildDebugInfoText(): Promise<string> {
+    const st = await getChatState();
+    const lines: string[] = [];
+    lines.push(`NAIPhone ${SCRIPT_VERSION} (external app API ${NAIPHONE_EXT_API_VERSION}, hooks ${EXT_HOOKS_VERSION})`);
+    const people = st.contacts.filter(c => c && !c.isGroup && c.lorebookId !== PROTAGONIST_ID);
+    const hidden = people.filter(c => c.inContacts === false || c.contactVisible === false).length;
+    const groups = st.contacts.filter(c => c && c.isGroup).length;
+    lines.push(`Contacts: ${people.length}${hidden ? ` (${hidden} hidden)` : ""}, group chats: ${groups}`);
+    const infos = await collectExternalAppDebugInfo();
+    lines.push("", `External apps: ${infos.length || "none"}`);
+    for (const a of infos) lines.push(`- ${a.label} (${a.appId}) ${a.version || "version unknown"}`);
+    for (const a of infos) {
+        lines.push("", `== ${a.label} ==`);
+        lines.push(a.text === null ? "(no answer: the app may be older than NAIPhone 9.1.9)" : (a.text.trim() || "(no debug data)"));
+    }
+    return lines.join("\n");
+}
+async function openDebugInfoPage(refresh: () => void): Promise<void> {
+    api.v1.ui.toast("Collecting debug info\u2026", { type: "info" });
+    const text = await buildDebugInfoText();
+    let handle: any = null;
+    handle = await navModalOpen({ title: "\u{1F41E} Debug info", size: "medium", content: [
+        api.v1.ui.part.text({ text: "Select all the text and copy it into a bug report.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 6px 0" } }),
+        api.v1.ui.part.multilineTextInput({ initialValue: text, onChange: () => {}, style: { width: "100%", minHeight: "320px", fontFamily: "monospace", fontSize: "11px" } }),
+        api.v1.ui.part.button({ text: "\u{1F504} Refresh", style: { width: "100%", marginTop: "6px" }, callback: async () => {
+            try { await handle?.close(); } catch {}
+            await openDebugInfoPage(refresh);
+        } })
+    ] }, () => openDebugInfoPage(refresh));
 }
 async function openSettingsApps(refresh: () => void): Promise<void> {
     const p: any = await getPrefs();

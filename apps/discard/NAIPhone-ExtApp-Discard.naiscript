@@ -4,7 +4,7 @@ id: naiphone-ext-discard
 name: NAIPhone External App - Discard (Card Games)
 createdAt: 1796950000000
 updatedAt: 1796950000000
-version: 1.0.0
+version: 1.1.0
 author: Shizuku / External Port
 description: Standalone Discard card games app for NAIPhone v9.2.0+ (naiphone-ext v1.1). Includes Texas Hold'em, Blackjack, Durak, and Strip Poker with full character dialogue, dynamic wardrobe generation, companion bridge portrait & card animations, Clickr credit wagers, and Instructions Manager integration.
 memoryLimit: 12
@@ -82,6 +82,8 @@ type ExtAppManifestInput = {
   hasBackgroundActivity?: boolean;
   backgroundWeight?: number;
   skipCachedLaunchRender?: boolean;
+  // 1.1.0: the app's version, for NAIPhone's Settings › Debug info.
+  version?: string;
 };
 
 type ExtActionContext = {
@@ -142,6 +144,12 @@ class NAIPhoneExternalAppClient {
 
   onBackgroundTick(fn: (probFactor: number, hostCtx: any) => Promise<void>): void {
     this.bgTickHandler = fn;
+  }
+
+  // 1.1.0: the text for NAIPhone's Settings › Debug info.
+  private debugHandler: (() => Promise<string>) | null = null;
+  onDebugInfo(fn: () => Promise<string>): void {
+    this.debugHandler = fn;
   }
 
   onAction(actionId: string, fn: (ctx: ExtActionContext) => Promise<void>): void {
@@ -360,6 +368,12 @@ class NAIPhoneExternalAppClient {
     }
     if (data.appId && data.appId !== this.manifest.appId) return;
 
+    if (t === "app:debug-info") {
+      let text = "";
+      try { text = this.debugHandler ? String(await this.debugHandler()) : ""; } catch (e: any) { text = "debug info failed: " + String((e && e.message) || e); }
+      await this.sendToHost({ type: "app:debug-info-result", appId: this.manifest.appId, requestId: String(data.requestId || ""), version: String(this.manifest.version || ""), text });
+      return;
+    }
     if (t === "app:open" && this.openHandler) {
       await this.openHandler(String(data.reason || "launch"), data.context || {});
       return;
@@ -401,6 +415,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "discard",
+  version: "1.1.0",
   label: "Discard",
   emoji: "♦️",
   homePartId: "chat-sim-home-app-icon-discard",
@@ -411,6 +426,28 @@ const extClient = new NAIPhoneExternalAppClient({
   settingsSummary: "language and card game rules",
   hasBackgroundActivity: false,
   skipCachedLaunchRender: true
+});
+
+// 1.1.0: debug text for NAIPhone's Settings › Debug info (NAIPhone 9.1.9, host API 1.8).
+// One line per stored field: a list gives its length, an object its key count,
+// and a short value itself. Long text gives only its length.
+function debugSummaryLines(obj: any, skip?: string[]): string[] {
+  const out: string[] = [];
+  if (!obj || typeof obj !== "object") return ["(no data)"];
+  for (const k of Object.keys(obj)) {
+    if (skip && skip.indexOf(k) >= 0) continue;
+    const v = obj[k];
+    if (Array.isArray(v)) out.push(k + ": " + v.length + " items");
+    else if (v && typeof v === "object") out.push(k + ": " + Object.keys(v).length + " keys");
+    else if (typeof v === "string") out.push(k + ": " + (v.length > 60 ? v.length + " chars" : JSON.stringify(v)));
+    else out.push(k + ": " + String(v));
+  }
+  return out;
+}
+extClient.onDebugInfo(async () => {
+  let raw: any = await api.v1.storyStorage.get(STORAGE_KEY_DISCARD);
+  if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch { raw = null; } }
+  return ["Stored data (" + STORAGE_KEY_DISCARD + "):"].concat(debugSummaryLines(raw)).join("\n");
 });
 
 let _isDiscardActiveScreen = false;

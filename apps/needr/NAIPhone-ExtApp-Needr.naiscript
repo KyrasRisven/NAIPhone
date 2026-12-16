@@ -4,7 +4,7 @@ id: naiphone-ext-needr
 name: NAIPhone ExtApp — Needr
 createdAt: 1797200000000
 updatedAt: 1797200000000
-version: 1.2.1
+version: 1.3.0
 author: Kyras
 description: Needs tracker external app for NAIPhone. Tracks hunger, social need, tiredness, intimacy and arousal for each character on the phone's clock, from Mapr presence and from story passages, and shares them with Mapr so the needs shape where characters go and which room they use.
 memoryLimit: 8
@@ -22,7 +22,7 @@ memoryLimit: 8
 // needs only bias choices in other apps and the story context.
 
 const APP_ID = "needr";
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.3.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
@@ -473,11 +473,42 @@ function rpcCall(method, params, timeoutMs) {
     });
 }
 
+// 1.3.0: debug text for NAIPhone's Settings › Debug info (NAIPhone 9.1.9, host API 1.8).
+// One line per stored field: a list gives its length, an object its key count,
+// and a short value itself. Long text gives only its length.
+function debugSummaryLines(obj, skip) {
+    const out = [];
+    if (!obj || typeof obj !== "object") return ["(no data)"];
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (skip && skip.indexOf(k) >= 0) continue;
+        const v = obj[k];
+        if (Array.isArray(v)) out.push(k + ": " + v.length + " items");
+        else if (v && typeof v === "object") out.push(k + ": " + Object.keys(v).length + " keys");
+        else if (typeof v === "string") out.push(k + ": " + (v.length > 60 ? v.length + " chars" : JSON.stringify(v)));
+        else out.push(k + ": " + String(v));
+    }
+    return out;
+}
+
+async function buildNeedrDebugText() {
+    const st = await loadState();
+    const lines = ["Characters with needs: " + Object.keys((st && st.chars) || {}).length, "Stored data:"];
+    debugSummaryLines(st, ["settings"]).forEach(function (l) { lines.push("  " + l); });
+    if (st && st.settings) {
+        lines.push("Settings:");
+        debugSummaryLines(st.settings, []).forEach(function (l) { lines.push("  " + l); });
+    }
+    return lines.join("\n");
+}
+
 async function registerAppWithHost() {
     await sendToHost({
         type: "app:register",
         manifest: {
             appId: APP_ID,
+            version: APP_VERSION,
             label: "Needr",
             emoji: "🌡️",
             iconBg: "linear-gradient(135deg, #f43f5e, #f97316, #eab308)",
@@ -2267,6 +2298,12 @@ async function handleIncomingMessage(arg0, arg1) {
         return;
     }
 
+    if (t === "app:debug-info" && data.appId === APP_ID) {
+        let text = "";
+        try { text = await buildNeedrDebugText(); } catch (e) { text = "debug info failed: " + String((e && e.message) || e); }
+        await sendToHost({ type: "app:debug-info-result", appId: APP_ID, requestId: String(data.requestId || ""), version: APP_VERSION, text: text }, true);
+        return;
+    }
     if (t === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
         _handDrafts = {};
