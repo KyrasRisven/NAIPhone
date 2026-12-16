@@ -20,7 +20,7 @@ function npdSpec(def: string): NpdField[] {
     }
     return out;
 }
-const NPD_CONTACT = npdSpec("s:name=displayName,activation_tags=fullName,gender,avatarPrompt,avatarColor,avatarDecryption,imageNegativeTags,styleOverride,forceTags,banTags,banWords,replyLanguage,localContext,emojiType;n:emojiFrequency,replyVerbosity,textingStyle;b:inContacts,contactVisible,contextVisible,isOffline,allowRoleplay,narrateActions,enableVoice,soloPhotos,appendLoreTraits,strengthenLocalContext,scrollrActivity,lustronActivity,messengerInboxActivity;l:lorebookAwareness,chatsAwareness;j:textRules");
+const NPD_CONTACT = npdSpec("s:name=displayName,activation_tags=fullName,gender,avatarPrompt,avatarColor,avatarDecryption,imageNegativeTags,styleOverride,forceTags,banTags,banWords,replyLanguage,localContext,emojiType,ttsVoice;n:emojiFrequency,replyVerbosity,textingStyle,ttsRate,ttsPitch;b:inContacts,contactVisible,contextVisible,isOffline,allowRoleplay,narrateActions,enableVoice,soloPhotos,appendLoreTraits,strengthenLocalContext,scrollrActivity,lustronActivity,messengerInboxActivity;l:lorebookAwareness,chatsAwareness;j:textRules");
 const NPD_BLOOMR = npdSpec("s:name,sex,location,bio,image;n:popularity,spiciness;l:interests");
 const NPD_LUSTRON = npdSpec("s:name,description,direction;n:spiciness,income;b:active,freeAccess;l:fetishes,fetish,peers,tiers,collab,trivia");
 const NPD_BLOCK_RX = /<<<NAIPHONE_DATA>>>([\s\S]*?)(?:<<<END_NAIPHONE_DATA>>>|$)/gi;

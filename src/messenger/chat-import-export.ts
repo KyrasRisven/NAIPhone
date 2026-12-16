@@ -41,7 +41,10 @@ async function exportChat(contactId: string) {
                 enableVoice:      !!c.enableVoice,
                 // legacy alias for compatibility with old importers
                 voiceMessagesOnly: !!c.enableVoice,
-                replyLanguage:    c.replyLanguage || "",
+                ttsVoice: c.ttsVoice || "",
+                ttsRate: c.ttsRate,
+                ttsPitch: c.ttsPitch,
+                replyLanguage: c.replyLanguage || "",
                 // legacy alias for compatibility with old importers
                 preferableLanguage: c.replyLanguage || "",
                 gender:           c.gender === "male" || c.gender === "female" ? c.gender : "",

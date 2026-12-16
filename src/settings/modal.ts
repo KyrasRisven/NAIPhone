@@ -26,8 +26,10 @@ async function openSettingsModal(
     let tempAutoView           = (cur as any).autoViewImage ?? false;
     let tempKeepPng            = (cur as any).keepPngImages === true;
     let tempTtsBrowser         = (cur as any).ttsBrowser === true;
-    let tempTtsVoice           = String((cur as any).ttsBrowserVoice || "");
-    let tempMultiline         = cur.useMultilineInput;
+    let tempTtsVoice = String((cur as any).ttsBrowserVoice || "");
+    let tempTtsRate = clampTtsNum((cur as any).ttsRate ?? 1);
+    let tempTtsPitch = clampTtsNum((cur as any).ttsPitch ?? 1);
+    let tempMultiline = cur.useMultilineInput;
     let tempAllowEdit         = cur.enableEdit === true;
     allowContactMessageEdit = tempAllowEdit;
     let tempEnableSwipe       = (cur as any).enableSwipe !== false; // default true
@@ -1387,8 +1389,10 @@ async function openSettingsModal(
                                     autoViewImage:     tempAutoView,
                                     keepPngImages:     tempKeepPng,
                                     ttsBrowser:        tempTtsBrowser,
-                                    ttsBrowserVoice:   tempTtsVoice.trim(),
-                                    useMultilineInput: tempMultiline,
+                                    ttsBrowserVoice: tempTtsVoice.trim(),
+                            ttsRate: tempTtsRate,
+                            ttsPitch: tempTtsPitch,
+                            useMultilineInput: tempMultiline,
                                     colorTheme:        theme,
                                     customBackground:  "",
                                     customBackgroundVerified: false,
@@ -3244,10 +3248,12 @@ async function openSettingsModal(
                             autoDownloadImage:  tempAutoDownload,
                             autoViewImage:      tempAutoView,
                             keepPngImages:      tempKeepPng,
-                            ttsBrowser:         tempTtsBrowser,
-                            ttsBrowserVoice:    tempTtsVoice.trim(),
-                            useMultilineInput:  tempMultiline,
-                            colorTheme:         tempTheme,
+                            ttsBrowser: tempTtsBrowser,
+            ttsBrowserVoice: tempTtsVoice.trim(),
+            ttsRate: tempTtsRate,
+            ttsPitch: tempTtsPitch,
+            useMultilineInput: tempMultiline,
+            colorTheme: tempTheme,
                             imageStylePresets:  tempStylePresets,
                             imageQualityPresets: tempQualityPresets,
                             imageNegativePresets: tempNegativePresets,
@@ -3305,20 +3311,33 @@ async function openSettingsModal(
                     style: { border: "none", outline: "none", boxShadow: "none", background: "transparent", marginTop: "8px" },
                     onChange: (val) => { tempTtsBrowser = val; }
                 }),
-                api.v1.ui.part.row({
-                    style: { alignItems: "center", gap: "6px", margin: "2px 0 0" },
-                    content: [
-                        api.v1.ui.part.text({ text: "Browser voice", style: { whiteSpace: "nowrap", fontSize: "0.9em" } }),
-                        api.v1.ui.part.textInput({
-                            initialValue: tempTtsVoice,
-                            placeholder: "fr-FR, Google, Samsung...",
-                            style: { flexGrow: "1", margin: "0" },
-                            onChange: (val) => { tempTtsVoice = val; }
-                        })
-                    ]
+                await ttsLanguageDropdown({
+                    idBase: "nai-tts-global-lang",
+                    label: "Voice language",
+                    current: tempTtsVoice,
+                    forCharacter: false,
+                    onPick: async (v) => {
+                        tempTtsVoice = v;
+                        await savePrefs({ ...(await getPrefs()), ttsBrowserVoice: v } as any);
+                    }
+                }),
+                ...ttsRatePitchParts({
+                    rate: tempTtsRate,
+                    pitch: tempTtsPitch,
+                    onRate: async (v) => { tempTtsRate = v; await savePrefs({ ...(await getPrefs()), ttsRate: v } as any); },
+                    onPitch: async (v) => { tempTtsPitch = v; await savePrefs({ ...(await getPrefs()), ttsPitch: v } as any); }
+                }),
+                ttsTestRow("nai-tts-global", async (phrase) => {
+                    const text = prepareTtsText(phrase);
+                    if (!text)
+                        return;
+                    if (tempTtsBrowser)
+                        await sendBrowserTtsCue(tempTtsVoice, text, tempTtsRate, tempTtsPitch);
+                    else
+                        await (api.v1 as any).tts.speak(text);
                 }),
                 api.v1.ui.part.text({
-                    text: "Off: NovelAI's voice reads voice messages. On: your browser or device reads them, in any language it has a voice for. Needs bridge 8.4.22. Browser voice: a language code or part of a voice name. Leave it empty for the default voice.",
+                    text: "Off: NovelAI's voice reads voice messages. On: your browser or device reads them, in any language it has a voice for. Needs the TTS version of bridge 8.4.22. Voice language: pick the language your device should speak in. The list shows the languages installed on this device (or common languages if the bridge hasn't sent them yet). Speed and pitch work for device voices only; NovelAI's voice uses NovelAI's own TTS settings. Each character can have their own language, speed and pitch too (character settings, under Voice Messages Only).",
                     style: { fontSize: "0.72em", opacity: "0.6", margin: "4px 0 0", lineHeight: "1.4" }
                 }),
                 api.v1.ui.part.text({ text: "Phone sounds are switched on and off in NovelAI's own script settings for this script.", style: { fontSize: "0.72em", opacity: "0.6", margin: "6px 0 0", lineHeight: "1.4" } })];

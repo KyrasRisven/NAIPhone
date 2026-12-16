@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797292800000
-version: 1.0.40
+version: 1.0.41
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.40";
+const APP_VERSION = "1.0.41";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -11484,7 +11484,7 @@ function buildMapScreen(state) {
     for (let i = 0; i < pinNodes.length; i++) {
         canvasChildren.push(pinNodes[i]);
     }
-    // 1.0.37: pin drag (bridge 8.4.23+). The bridge drags a pin only while this
+    // 1.0.37: pin drag (bridge 8.4.24+, 1.0.41: was 8.4.23, a number that the merged remote bridge uses for device voices). The bridge drags a pin only while this
     // hidden input exists, so drag works only in 📌 Pin mode. On drop, the
     // bridge types {"locationId","x","y","n"} into the input (x and y in % of
     // mapr-canvas-box, n a nonce). The ID must not start with "mapr-pin-",
@@ -11715,7 +11715,7 @@ function buildMapScreen(state) {
                 { fontSize: "0.7em", color: "#fcd34d", fontWeight: "600", margin: "1px 0 1px" }
             ));
             drawerRows.push(uiText(
-                "Drag any pin on the map to move it (bridge 8.4.23 or newer), or use the buttons.",
+                "Drag any pin on the map to move it (bridge 8.4.24 or newer), or use the buttons.",
                 { fontSize: "0.64em", color: "#94a3b8", margin: "0 0 3px" }
             ));
             drawerRows.push(uiRow([

@@ -22,14 +22,24 @@ interface StoryArc {
     advance: "ask" | "auto" | "off";   // what a positive beat check does
     checkEvery: number;                // replies (or story generations) between checks
     sinceCheck: number;
+    // 9.1.7: pace. How many replies (or story generations) each beat takes at
+    // least. Until then the beat is only built toward, and never checked.
+    pace: ArcPace;
+    sinceBeat: number;                 // replies since the last beat was done (or the arc was set)
     pendingBeatId?: string;            // the check thinks this beat happened; waiting for the player
 }
 
 const STORAGE_KEY_STORY_ARC = "naiphone_story_arc";
+type ArcPace = "slow" | "steady" | "quick";
+const ARC_PACE: Record<ArcPace, { label: string; minReplies: number }> = {
+    slow: { label: "slow burn", minReplies: 30 },
+    steady: { label: "steady", minReplies: 12 },
+    quick: { label: "quick", minReplies: 4 }
+};
 type ArcScope = "story" | string;      // "story" or a chat's contact id
 
 function emptyStoryArc(): StoryArc {
-    return { enabled: true, ending: "", endingMode: "lean", beats: [], inChats: true, inStory: false, advance: "ask", checkEvery: 6, sinceCheck: 0 };
+    return { enabled: true, ending: "", endingMode: "lean", beats: [], inChats: true, inStory: false, advance: "ask", checkEvery: 6, sinceCheck: 0, pace: "slow", sinceBeat: 0 };
 }
 
 function normalizeStoryArc(raw: any): StoryArc | null {
@@ -46,6 +56,9 @@ function normalizeStoryArc(raw: any): StoryArc | null {
     a.advance = raw.advance === "auto" || raw.advance === "off" ? raw.advance : "ask";
     a.checkEvery = Math.max(2, Math.min(30, Number(raw.checkEvery) || 6));
     a.sinceCheck = Math.max(0, Number(raw.sinceCheck) || 0);
+    // Arcs saved before pacing existed keep the old behaviour (steady, and ready).
+    a.pace = raw.pace === "slow" || raw.pace === "quick" || raw.pace === "steady" ? raw.pace : "steady";
+    a.sinceBeat = Number.isFinite(Number(raw.sinceBeat)) ? Math.max(0, Number(raw.sinceBeat)) : ARC_PACE[a.pace].minReplies;
     if (raw.pendingBeatId && a.beats.some(b => b.id === raw.pendingBeatId && !b.done)) a.pendingBeatId = String(raw.pendingBeatId);
     return a;
 }
@@ -78,18 +91,37 @@ function arcIsActive(arc: StoryArc | null): arc is StoryArc {
 }
 
 // The block the model sees. "where" is "chat" or "story".
+// How far along the current beat is: 0 at the start, 1 when it may happen.
+function arcBeatProgress(arc: StoryArc): number {
+    const min = ARC_PACE[arc.pace].minReplies;
+    return min <= 0 ? 1 : Math.min(1, arc.sinceBeat / min);
+}
+
 function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "story"): string {
     const cur = arcCurrentBeat(arc);
     const lines: string[] = [];
+    const unit = where === "chat" ? "messages" : "passages";
     if (cur) {
-        lines.push(`The next beat to work toward: ${cur.text}`);
-        lines.push(where === "chat"
-            ? "Steer toward it over the next messages when the moment allows. Do not force it into a single message, and do not skip past it to anything later."
-            : "Let the story move toward it naturally over the coming passages. Do not force it, and do not skip past it to anything later.");
+        const prog = arcBeatProgress(arc);
+        if (prog < 0.5) {
+            // Early: the beat is a distant destination. Nothing decisive.
+            lines.push(`Far ahead, the story is heading toward: ${cur.text}`);
+            lines.push(`That is NOT for now. It is a slow burn: in these ${unit}, only small, ordinary moments that drift a little closer (a look, a hesitation, a passing thought, a detail that sticks). Nothing decisive happens, nothing is confessed or resolved, and no one names it. Let the present moment play out on its own terms.`);
+        } else if (prog < 1) {
+            // Middle: tension builds, still no payoff.
+            lines.push(`The story is getting closer to: ${cur.text}`);
+            lines.push(`Let the tension and the signs build, but do NOT let it happen yet. Hold back the payoff; the ${unit} can circle it, almost get there, and pull away.`);
+        } else {
+            // Ready: it may happen when it feels natural.
+            lines.push(`The story is now ready for: ${cur.text}`);
+            lines.push(where === "chat"
+                ? "Let it happen when the moment feels natural. It does not have to be this message, and it should not feel forced. Nothing beyond it happens yet."
+                : "Let it happen when the moment feels natural. It does not have to be this passage. Nothing beyond it happens yet.");
+        }
     }
     if (arc.ending.trim()) {
         lines.push(arc.endingMode === "fixed"
-            ? `Where the story must eventually end: ${arc.ending.trim()} Do not get there yet unless every beat is done.`
+            ? `Where the story must eventually end: ${arc.ending.trim()} That is far off; do not move toward it yet unless every beat is done.`
             : `Where the story is heading in the long run: ${arc.ending.trim()} This is a direction, not the next step.`);
     }
     return `[ ${label} (the author's outline; never mention it, never treat it as dialogue):\n${lines.join("\n")} ]`;
@@ -136,11 +168,15 @@ async function askModelBeatHappened(beat: string, transcript: string): Promise<b
 }
 
 // One check of one arc, if it is due. transcript() is only called when needed.
+// One reply (or story generation) passed for this arc. Counts toward the
+// beat's pace, and checks the beat only once the pace allows it to happen.
 async function maybeCheckArc(scope: ArcScope, transcript: () => Promise<string>): Promise<void> {
     const arc = await getArc(scope);
-    if (!arcIsActive(arc) || arc.advance === "off" || arc.pendingBeatId) return;
+    if (!arcIsActive(arc)) return;
     const cur = arcCurrentBeat(arc);
     if (!cur) return;
+    arc.sinceBeat++;
+    if (arc.advance === "off" || arc.pendingBeatId || arcBeatProgress(arc) < 1) { await saveArc(scope, arc); return; }
     arc.sinceCheck++;
     if (arc.sinceCheck < arc.checkEvery) { await saveArc(scope, arc); return; }
     arc.sinceCheck = 0;
@@ -154,6 +190,7 @@ async function maybeCheckArc(scope: ArcScope, transcript: () => Promise<string>)
     if (!b || b.done) return;
     if (fresh.advance === "auto") {
         b.done = true;
+        fresh.sinceBeat = 0;
         await saveArc(scope, fresh);
         const next = arcCurrentBeat(fresh);
         api.v1.ui.toast(`🫧 Beat reached: ${cur.text}${next ? `\nNext: ${next.text}` : "\nThat was the last beat."}`, { type: "info" });
@@ -217,7 +254,7 @@ async function confirmPendingBeat(scope: ArcScope, happened: boolean): Promise<v
     const arc = await getArc(scope);
     if (!arc || !arc.pendingBeatId) return;
     const b = arc.beats.find(x => x.id === arc.pendingBeatId);
-    if (b && happened) b.done = true;
+    if (b && happened) { b.done = true; arc.sinceBeat = 0; }
     delete arc.pendingBeatId;
     await saveArc(scope, arc);
 }
@@ -261,6 +298,7 @@ async function draftArcWithModel(scope: ArcScope, idea: string): Promise<StoryAr
     arc.enabled = true;
     delete arc.pendingBeatId;
     arc.sinceCheck = 0;
+    arc.sinceBeat = 0;
     return arc;
 }
 
@@ -284,7 +322,7 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
     const content: any[] = [];
 
     content.push(note(isStory
-        ? "An ending and the beats on the way. The AI only sees the next beat and the ending, so it leans toward them without rushing."
+        ? "List every beat you want, in order, and an ending. The AI only sees the next beat, and on slow burn it spends many replies building toward each one before it may happen."
         : `An arc for ${chatName} only. It works on top of the story arc.`));
 
     if (arc.pendingBeatId) {
@@ -302,9 +340,23 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
     content.push(head("BEATS"));
     if (done.length) content.push(note(`Done: ${done.map(b => `✓ ${b.text}`).join("  ·  ")}`));
     content.push(note(cur ? `Now working toward: ${cur.text}` : "One beat per line, in order. The first line is the one the AI works toward."));
+    if (cur) {
+        const _min = ARC_PACE[arc.pace].minReplies;
+        const _p = arcBeatProgress(arc);
+        content.push(note(_p >= 1
+            ? `Ready: it can happen whenever it feels natural (${Math.min(arc.sinceBeat, _min)} of ${_min} ${isStory && arc.inStory && !arc.inChats ? "story generations" : "replies"}).`
+            : `${_p < 0.5 ? "Building up" : "Getting close"}: ${arc.sinceBeat} of ${_min} ${isStory && arc.inStory && !arc.inChats ? "story generations" : "replies"} before it can happen.`));
+        if (_p < 1) content.push(btn("Let it happen now", async () => {
+            const a = (await getArc(scope)) || emptyStoryArc(); a.sinceBeat = ARC_PACE[a.pace].minReplies; await saveArc(scope, a); await reopen();
+        }));
+    }
+    content.push(btn(`Pace: ${ARC_PACE[arc.pace].label} (each beat takes at least ${ARC_PACE[arc.pace].minReplies} replies)  · tap to change`, async () => {
+        const order: ArcPace[] = ["slow", "steady", "quick"];
+        await toggle({ pace: order[(order.indexOf(arc.pace) + 1) % order.length] });
+    }));
     content.push(api.v1.ui.part.multilineTextInput({
         initialValue: beatsDraft,
-        placeholder: "Vic admits she lied about the job\nthey fight and stop talking for a few days\nshe shows up at the door",
+        placeholder: "e.g. (one beat per line)\nthey admit they lied about the job\nthey fight and stop talking for a few days\nthey show up at the door",
         onChange: (v: string) => { beatsDraft = v; },
         style: { width: "100%", minHeight: "90px", resize: "none" }
     }));
@@ -324,6 +376,9 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
         const openOld = a.beats.filter(b => !b.done);
         a.beats = [...keepDone, ...open.map((t, i) => ({ id: openOld[i] && openOld[i].text === t ? openOld[i].id : arcBeatId(), text: t }))];
         a.ending = endingDraft.trim();
+        // A different beat to work toward starts its build-up from the beginning.
+        const _newCur = arcCurrentBeat(a);
+        if (!_newCur || !openOld[0] || _newCur.id !== openOld[0].id) a.sinceBeat = 0;
         if (a.pendingBeatId && !a.beats.some(b => b.id === a.pendingBeatId)) delete a.pendingBeatId;
         await saveArc(scope, a);
         api.v1.ui.toast("Arc saved", { type: "info" });
@@ -332,7 +387,7 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
     if (cur) {
         content.push(btn("✓ Mark the current beat done", async () => {
             const a = (await getArc(scope)) || emptyStoryArc();
-            const c2 = arcCurrentBeat(a); if (c2) c2.done = true;
+            const c2 = arcCurrentBeat(a); if (c2) { c2.done = true; a.sinceBeat = 0; }
             delete a.pendingBeatId;
             await saveArc(scope, a); await reopen();
         }));

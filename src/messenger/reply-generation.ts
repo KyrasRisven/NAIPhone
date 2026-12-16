@@ -348,6 +348,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
         } catch (e) { /* direction is optional, never a blocker */ }
 
+        // Xialong leash: who it is and what matters, as the very last thing it reads.
+        try {
+            if (!contact.isGroup && !replyAsPersona && isXialongModelCode(String(chatParams?.model || ""))) {
+                const _anchor = await xialongAnchor(contact, contactName, currentPersonaName);
+                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_anchor}` : _anchor;
+            }
+        } catch (e) { /* the anchor is optional */ }
+
         if (_trimmedTransientInstruction && messages.length > 0) {
             const _lastIdx = messages.length - 1;
             const _last = messages[_lastIdx];
@@ -697,6 +705,26 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 // A reply that is only a thought or a header usually ran out of
                 // room before the message itself. Give the second try more.
                 if (attempt === 1) chatParams.max_tokens = Math.round(Number(chatParams.max_tokens || 200) * 1.6);
+            }
+
+            // Xialong leash: a broken first try is retried once with a note
+            // saying what went wrong; a broken second try is cleaned instead.
+            if (isXialongModelCode(_chatModelCode) && replyText.trim() && !contact.isGroup) {
+                const _others = [replyAsPersona ? contactName : currentPersonaName, replyAsPersona ? currentPersonaName : contactName].filter(Boolean);
+                const _problems = xialongReplyProblems(replyText, _others);
+                if (_problems.length && attempt === 1) {
+                    api.v1.log(`Chat Sim: Xialong reply broke the format (${_problems.join("; ")}), retrying. Reply was:\n${replyText.slice(0, 400)}`);
+                    const _li = messages.length - 1;
+                    const _lm: any = messages[_li];
+                    if (_lm && _lm.role === "assistant") messages.pop();
+                    const _li2 = messages.length - 1;
+                    messages[_li2] = { ...messages[_li2], content: `${messages[_li2].content || ""}\n\n[ Your last try was thrown away because ${_problems.join(", and ")}. Write only ${replyAsPersona ? currentPersonaName : contactName}'s text message, in character. ]` };
+                    continue;
+                }
+                if (_problems.length) {
+                    const _clean = scrubXialongReply(replyText, _others);
+                    if (_clean.trim()) replyText = _clean;
+                }
             }
 
             if (replyText.trim()) {
