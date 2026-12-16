@@ -387,6 +387,8 @@ async function openHookDLocationSettingsModal(refresh: () => void): Promise<void
             style: { background: "transparent", border: "none", margin: "2px 0" },
             onChange: async (val) => {
                 await setHookDLocationDisabledForApp(item.id, !val);
+                // 9.1.9: the Location Chat button follows the Messenger switch.
+                if (item.id === "messenger" && _currentScreen === "contacts") await renderChatWindow(null, false);
             }
         })),
         // 9.1.6: the Location Chat button in Messenger. Its trash button hides it; this shows it again.

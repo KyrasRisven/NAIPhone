@@ -416,7 +416,8 @@ async function emitStreamSignOff(senderId: string, text: string): Promise<void> 
 // RPC syncStreamToLocationChat: writes one stream beat into the Location Chat. It never starts a
 // reply, never queues the outfit sync and never moves the clock: the stream app does those itself.
 async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{ synced: boolean; reason?: string; added?: number }> {
-    if (!hasLocationProvider()) return { synced: false, reason: "no_location_app" };
+    // 9.1.9: also with Hook D off for Messenger, where the Location Chat is hidden.
+    if (!(await locationChatAvailable())) return { synced: false, reason: "no_location_app" };
     const streamerId = _streamStr(p.streamerId, 120);
     const beatId = _streamStr(p.beatId, 80);
     if (!streamerId || !beatId) return { synced: false, reason: "bad_params" };
