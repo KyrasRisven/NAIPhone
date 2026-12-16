@@ -35,7 +35,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Needr › the story reading skips meals and sleep that did not happen ("skipped lunch") and lights that were turned on, and it knows names with accents and two-letter names (Needr 1.2.1).
 - Fixed: Needr › a fixed need (needr:fixed=) no longer changes from the story or other apps and shows 🔒 Fixed. A hand change of arousal also stops private time while it holds (Needr 1.2.1).
 - Fixed: Needr › the value next to a slider follows the slider, the speed slider no longer jumps, and contacts with no picture show their first letter (Needr 1.2.1).
-- New: Settings › 🐞 Debug info shows one text box to copy into a bug report: the NAIPhone and bridge versions, the version of each external app, whether adult content is on, the number of contacts, and the apps that supply clothing and places. The bridge version needs bridge 8.4.25. An app shows its version from Discard 1.1.0, Dressr 1.3.0, Mapr 1.0.42, Needr 1.3.0, OurSpace 1.11.0 and Streamr 1.30.0.
+- New: Settings › 🐞 Debug info shows one text box to copy into a bug report: the NAIPhone and bridge versions, the version of each external app, whether adult content is on, the number of contacts, and each phone hook with the apps behind it and their priorities. The bridge version needs bridge 8.4.25. An app shows its version from Discard 1.1.0, Dressr 1.3.0, Mapr 1.0.42, Needr 1.3.0, OurSpace 1.11.0 and Streamr 1.30.0.
 - New: Streamr › a 🎮 Toy switch in the Lobby and the Stream Director turns the remote toy on or off for one stream. Older streams keep the toy on (Streamr 1.31.0, by LazinessInPerson).
 
 ## 9.1.8

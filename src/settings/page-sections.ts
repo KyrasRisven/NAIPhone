@@ -120,14 +120,16 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
         _settingsRowButton("\u{1F4F1}", "Apps", join(["Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
         _settingsRowButton("\u{1F514}", "Sounds and alerts", "background activity per app", () => go(() => openSettingsSection("alerts", refresh))),
         _settingsRowButton("\u{1F4BE}", "Data", "backups, restore, clean up, delete", () => go(() => openSettingsData(refresh))),
-        _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and hook providers to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
+        _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and hooks to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
     );
     handle = await navModalOpen({ title: "\u2699\uFE0F Settings", size: "small", content: rows }, () => openSettingsHome(refresh));
 }
 // 9.1.9: Settings › Debug info. One text box to copy into a bug report, with only
 // the facts a bug report needs most. The bridge (8.4.25+) finds the text box
 // by its part id and writes its own version over the "Bridge:" line, because the
-// script cannot see the bridge. Hook B (clock) and Hook C (gallery) have no providers.
+// script cannot see the bridge. Only Hook A and Hook D have providers with priorities.
+// NAIPhone itself sends Hook B (clock) and the story passages to all apps. Hook C
+// lists the apps that put images in the gallery, and the live stream bus the app live now.
 const DEBUG_BRIDGE_LINE = "Bridge: not found (not installed, or older than 8.4.25)";
 async function buildDebugInfoText(): Promise<string> {
     const st = await getChatState();
@@ -145,14 +147,24 @@ async function buildDebugInfoText(): Promise<string> {
     const apps = Array.from(_externalApps.values());
     lines.push("", `External apps: ${apps.length || "none"}`);
     for (const m of apps) lines.push(`- ${m.label} (${m.appId}) ${m.version || "version unknown"}`);
-    const providers = (name: string, recs: { providerId: string; scriptId: string; priority: number }[]) => {
+    const providers = (name: string, recs: { providerId: string; scriptId: string; priority: number; apiVersion: string }[], flag: (r: any) => string) => {
         const list = recs.slice().sort((x, y) => y.priority - x.priority)
-            .map(r => `${resolveHookProviderAppLabel(r.providerId, r.scriptId)} (priority ${r.priority})`);
-        lines.push(`- ${name}: ${list.length ? list.join(", ") : "none"}`);
+            .map(r => `${resolveHookProviderAppLabel(r.providerId, r.scriptId)} (priority ${r.priority}${flag(r)}${r.apiVersion ? `, API ${r.apiVersion}` : ""})`);
+        lines.push(`- ${name}: ${list.length ? list.join(", ") : "no provider"}`);
     };
-    lines.push("", "Hook providers:");
-    providers("Hook A, clothing", Array.from(outfitProviders.values()).filter(p => p.capability === "outfit_provider" && !!p.scriptId));
-    providers("Hook D, location", Array.from(locationProviders.values()).filter(p => p.capability === "location_provider" && !!p.scriptId));
+    lines.push("", `Hooks (${EXT_HOOKS_VERSION}):`);
+    providers("Hook A, clothing", Array.from(outfitProviders.values()).filter(p => p.capability === "outfit_provider" && !!p.scriptId),
+        r => r.handlesItems ? ", closet items" : "");
+    lines.push("- Hook B, clock: NAIPhone sends it to all apps (no priority)");
+    const bySource = new Map<string, number>();
+    for (const e of await getExternalGalleryEntries()) bySource.set(e.sourceApp || "?", (bySource.get(e.sourceApp || "?") || 0) + 1);
+    const sources = Array.from(bySource.entries()).map(([s, n]) => `${resolveHookProviderAppLabel(s)} ${n}`);
+    lines.push(`- Hook C, gallery: NAIPhone keeps the list (no priority). Images from apps: ${sources.length ? sources.join(", ") : "none"}`);
+    providers("Hook D, location", Array.from(locationProviders.values()).filter(p => p.capability === "location_provider" && !!p.scriptId),
+        r => r.perCharacter ? ", per character" : "");
+    const stream = await getActiveStreamState();
+    lines.push(`- Live stream: ${stream ? `${resolveHookProviderAppLabel(stream.appId, stream.scriptId)} is live (one app at a time, no priority)` : "no live stream"}`);
+    lines.push("- Story passages: NAIPhone sends them to all apps (no priority)");
     return lines.join("\n");
 }
 async function openDebugInfoPage(refresh: () => void): Promise<void> {
