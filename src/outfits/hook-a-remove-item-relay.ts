@@ -40,6 +40,8 @@ type OutfitRemovalResult = {
     requestId: string;
     characterId: string;
     removed: any[];
+    // 9.1.10: pieces the provider kept on because they are locked (Dressr 1.5.0+).
+    keptLocked?: any[];
     snapshot?: any;
     error?: string;
     fallback?: boolean;
@@ -273,9 +275,14 @@ async function _reconcileNarrativeAfterRemoval(characterId: string, payload: any
     // layer put those back on, so instead take this piece off the layer too.
     const layer = await _getNarrativeLayer(characterId);
     if (!layer) return;
+    // 9.1.10: a locked piece stays on. The asked-for names may name it, so use
+    // only what the provider says came off, and nothing when that is empty.
+    const keptLocked = !!(ack && Array.isArray(ack.keptLocked) && ack.keptLocked.length);
+    const removedNames = ack && Array.isArray(ack.removed) ? ack.removed.map((r: any) => String((r && r.name) || "").trim()) : [];
+    if (keptLocked && !removedNames.some(Boolean)) return;
     const names = [
-        ...(ack && Array.isArray(ack.removed) ? ack.removed.map((r: any) => String((r && r.name) || "").trim()) : []),
-        ..._removalPieces(payload)
+        ...removedNames,
+        ...(keptLocked ? [] : _removalPieces(payload))
     ].filter(Boolean).join(", ");
     const sup = _joinTagLists(layer.suppressTags, names);
     const keptTags = removeSuppressedOutfitTags(layer.v5Tags, names);
@@ -391,6 +398,7 @@ async function handleOutfitRemoveAck(fromScriptId: string, data: any): Promise<v
             requestId,
             characterId,
             removed: Array.isArray(data.removed) ? data.removed : [],
+            ...(Array.isArray(data.keptLocked) && data.keptLocked.length ? { keptLocked: data.keptLocked } : {}),
             ...(data.snapshot ? { snapshot: data.snapshot } : {}),
             providerId: pending.providerId
         };

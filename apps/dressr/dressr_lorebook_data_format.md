@@ -116,6 +116,7 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 ## 5. Valid Enumerations
 
 * **Slots:** `full_body`, `overwear`, `top`, `bottom`, `socks`, `footwear`, `accessory`, `intimate_top`, `intimate_bottom`, `lingerie`, `room_prop`
+* **Several accessories:** since Dressr 1.4.0, a character can wear up to 6 `accessory` pieces at once. Give each accessory its own line in `[BASE_OUTFIT]` or `[OUTFIT]` (`accessory: Glasses | round glasses`, then `accessory: Necklace | silver necklace`), or its own `[BASE_ITEM: accessory]` or `[OUTFIT_ITEM: accessory]` block. Every other slot still holds one piece.
 * **Tiers:** `everyday`, `dressy`, `cosplay`, `intimate`
 * **Outfit Categories:** `casual`, `loungewear`, `office`, `formal`, `activewear`, `pool`, `sleepwear`, `seasonal`, `cosplay`, `uniform`, `intimate`
 
@@ -329,7 +330,6 @@ Any other `dressr:` word also goes to the model as a hard rule in plain words, w
 
 Do not use a rule for an item that a character always has, such as glasses, a choker, a scarf or a hair clip. Put the item in the character's appearance tags instead. Reasons:
 
-* The `accessory` slot holds one piece. A rule that fills it with the signature item leaves no room for the outfit's own accessory.
 * Appearance tags reach every image, even when the character wears an outfit made before the rule.
 * Appearance tags stay when an outfit changes, so the item never comes off by mistake.
 
