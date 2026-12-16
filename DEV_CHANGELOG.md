@@ -12,6 +12,14 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `tools/check.mjs` step 7: each `apps.json` entry must name a file that exists, and its version must match the file's header `version:` and the version the app reports (`APP_VERSION`, `DRESSR_VERSION` or the manifest's `version: "…"`). **When you bump an app, bump `apps.json` too.**
 - `apps.json` entries can set `adultOnly: true`. The store also treats an installed app whose manifest has `adultOnly: true` as adult-only.
 
+### Smaller release files
+- `tools/minify.js` (esbuild) makes the release files now, in place of `tools/slim.js`. It strips types and comments, shares repeated style objects (Kyras's 9.1.9 code, moved from `slim.js` to `tools/share-styles.js` so both builds use it), sets `$_p`, `$_u` and `$_v` once for `api.v1.ui.part`, `api.v1.ui` and `api.v1` (about 3,000 uses), and shortens names inside functions. Top-level names and the header stay as they are, so an error from a player's copy still names its function.
+- Full script: 1.894 MB to 1.352 MB. Lite: 1.608 MB to 1.152 MB.
+- `tools/check.mjs` no longer compares the release file token by token with the source (it can't, now that names change). It checks that the header and every top-level name are still there, then runs the type, regex, transpile and size checks as before. The whole check takes seconds instead of about 14 minutes.
+- Debugging: load `dist/NAIPhone.full.naiscript`, or `npm run build:readable` for the old comment-free file (`tools/slim.js`, still checked token by token with `tools/verify.js` if you run it).
+- `esbuild` is a new dev dependency.
+- Help screen: one `helpRow` helper for its 17 icon rows.
+
 ### NAIPhone Lite
 - `node tools/join.js --lite` builds Lite. It leaves out `src/lustron/`, `src/scrollr/`, `src/clickr/` and `src/bloomr/` except their storage and types (`LITE_KEEPS` in `tools/join.js`), adds `src/lite/` (stand-ins for the screens and helpers the rest of the script still names), sets `NAIPHONE_LITE` to true, and adds " Lite" to the header name. The script id stays `chat-simulator-v3`, so Lite is a drop-in swap with the same storage.
 - `src/lite/` is left out of the full build. **Adding a call from core into one of the four apps?** Either guard it with `NAIPHONE_LITE` or add a stand-in to `src/lite/stubs.ts`; `npm run check` type-checks both builds and fails on a missing name.

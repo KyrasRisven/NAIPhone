@@ -351,90 +351,28 @@ async function openHelpModal(): Promise<void> {
     let helpHandle: any = null;
     const _miniBtnStyle = { width: "18px", minWidth: "18px", height: "18px", padding: "0", background: "transparent", border: "none", color: "#fff", marginTop: "0", marginBottom: "0" };
     const _labelStyle = { flexGrow: "1", marginTop: "0", marginBottom: "0" };
+    // One help line: the icons it explains, then what they do.
+    const helpRow = (icons: string[], label: string): UIPart => api.v1.ui.part.row({
+        style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
+        content: [
+            ...icons.map(iconId => api.v1.ui.part.button({ iconId: iconId as IconId, text: "", style: _miniBtnStyle, callback: async () => {} })),
+            api.v1.ui.part.text({ text: label, style: _labelStyle })
+        ]
+    });
     helpHandle = await navModalOpen({
         title: "Help",
         size: "small",
         content: [
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "cloud", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "cloud-off", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Weather options and global context", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "unlock", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "lock", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Ban specific words and image generation tags", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "wifi", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "wifi-off", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Toggle Scrollr posts visibility in context", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "film", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Director: whisper, secret agenda, something happens, listen in, play as", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "feather", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "camera", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "camera-off", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Images: normal / force a photo / off (no images in this story)", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "zap", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "zap-off", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Toggle reasoning (↑coherency↑, ↓randomness↓)", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "maximize-2", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "minimize-2", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Toggle compact mode for chat bubbles", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "terminal", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "code", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Toggle swipe controls for alternate replies", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "volume-x", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "volume-2", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Toggle voice mail mode (NovelAI TTS)", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "eye", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.button({ iconId: "eye-off", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Toggle chat log visibility in context", style: _labelStyle })
-                ]
-            }),
+            helpRow(["cloud", "cloud-off"], "Weather options and global context"),
+            helpRow(["unlock", "lock"], "Ban specific words and image generation tags"),
+            helpRow(["wifi", "wifi-off"], "Toggle Scrollr posts visibility in context"),
+            helpRow(["film"], "Director: whisper, secret agenda, something happens, listen in, play as"),
+            helpRow(["feather", "camera", "camera-off"], "Images: normal / force a photo / off (no images in this story)"),
+            helpRow(["zap", "zap-off"], "Toggle reasoning (↑coherency↑, ↓randomness↓)"),
+            helpRow(["maximize-2", "minimize-2"], "Toggle compact mode for chat bubbles"),
+            helpRow(["terminal", "code"], "Toggle swipe controls for alternate replies"),
+            helpRow(["volume-x", "volume-2"], "Toggle voice mail mode (NovelAI TTS)"),
+            helpRow(["eye", "eye-off"], "Toggle chat log visibility in context"),
             api.v1.ui.part.row({
                 style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
                 content: [
@@ -443,55 +381,13 @@ async function openHelpModal(): Promise<void> {
                     api.v1.ui.part.text({ text: "Toggle auto-reply by character or group", style: _labelStyle })
                 ]
             }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "message-circle", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Restore the last opened conversation", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "bar-chart", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Script-specific model options", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "mail", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Open a personal chat with character", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "play-circle", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Generate response from selected character", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "external-link", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Insert chat log into main story as plain text", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "bookmark", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Manage memory, context and conditions", style: _labelStyle })
-                ]
-            }),
-            api.v1.ui.part.row({
-                style: { alignItems: "center", gap: "8px", marginTop: "0", marginBottom: "6px" },
-                content: [
-                    api.v1.ui.part.button({ iconId: "cpu", text: "", style: _miniBtnStyle, callback: async () => {} }),
-                    api.v1.ui.part.text({ text: "Simulate current persona chat message", style: _labelStyle })
-                ]
-            }),
+            helpRow(["message-circle"], "Restore the last opened conversation"),
+            helpRow(["bar-chart"], "Script-specific model options"),
+            helpRow(["mail"], "Open a personal chat with character"),
+            helpRow(["play-circle"], "Generate response from selected character"),
+            helpRow(["external-link"], "Insert chat log into main story as plain text"),
+            helpRow(["bookmark"], "Manage memory, context and conditions"),
+            helpRow(["cpu"], "Simulate current persona chat message"),
             api.v1.ui.part.text({
                 text: "Send 'me:' in chat to simulate a message as yourself\nSend 're:' in chat to reroll most recent simulated message\nEnclose the message in [] or {} to send it as a system block\nAdd '\\n' in your message if you want to type from a new line",
                 style: { display: "block", marginTop: "0", marginBottom: "0", fontSize: "0.9em", opacity: "0.9", whiteSpace: "pre-wrap", lineHeight: "1.45" }
