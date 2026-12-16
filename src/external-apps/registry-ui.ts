@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.7";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.8: 1.7 adds socialEditMode to the host snapshot
+const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.8: 1.7 adds socialEditMode to the host snapshot. 9.1.9: 1.8 adds the category fields to getLorebookEntries
 
 type ExternalAppManifest = {
     appId: string;

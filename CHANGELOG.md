@@ -2,6 +2,9 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.9
+- New: Mapr › 📥 From Lore lists every entry of a lorebook category that is marked as places. Put type:place in the category name, such as Places [type:place], or in the category's entry header. A type: line in an entry itself still wins. The search also finds entries by their category name (Mapr 1.0.39).
+
 ## 9.1.8
 - Streamr › Custom streams: pick ✍️ Custom as the stream type and write what the stream is about. The AI follows your idea for the whole stream, on your own stream too. Turn on 1-on-1 to make it a private stream for one viewer.
 - Streamr › Strangers: a stranger can also come as a small group or a crowd. Small things can also happen nearby, such as a stray dog, a fender bender or someone who needs help. Settings set how often each of these happens. With no map app, strangers come to IRL streams too: the Director has a Public place switch, and the Background text says where the stream is.

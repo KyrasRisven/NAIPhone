@@ -629,11 +629,18 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         }
         if (method === "getLorebookEntries") {
             const rawEntries = params.useCharacterSheets !== false ? await loreEntriesForContext() : await api.v1.lorebook.entries();
+            // 9.1.9: each entry also carries its lorebook category (id, name and entry
+            // header), so an app such as Mapr can treat a whole category as places.
+            const catById: Record<string, any> = {};
+            try { for (const c of (await api.v1.lorebook.categories()) || []) if (c && c.id) catById[String(c.id)] = c; } catch { }
             const entries = (rawEntries || []).map((e: any) => ({
                 id: String(e?.id || ""),
                 displayName: String(e?.displayName || ""),
                 text: String(e?.text || ""),
                 keys: Array.isArray(e?.keys) ? [...e.keys] : [],
+                category: String(e?.category || ""),
+                categoryName: String(catById[String(e?.category || "")]?.name || ""),
+                categoryHeader: String(catById[String(e?.category || "")]?.settings?.entryHeader || ""),
                 enabled: e?.enabled !== false,
                 alwaysOn: e?.alwaysOn === true || e?.forceActivation === true || e?.insertionSettings?.alwaysOn === true
             }));

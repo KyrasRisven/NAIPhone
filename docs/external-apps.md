@@ -191,7 +191,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
 | `ensureContact` | `lorebookId`, `addToContacts` | |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |
-| `getLorebookEntries` | `useCharacterSheets` | lorebook entries |
+| `getLorebookEntries` | `useCharacterSheets` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category |
 | `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr). Since 1.4 profiles store no `age`: `getBloomrState` fills it, and `saveBloomrData` drops it. |
 | `triggerBackgroundActivity` | `probabilityFactor` | runs NAIPhone's background activity |
 | `registerOutfitProvider`, `pushOutfitSnapshot`, `clearOutfitSnapshot` | Hook A provider/snapshot fields | Hook A registration / snapshot / clear result |

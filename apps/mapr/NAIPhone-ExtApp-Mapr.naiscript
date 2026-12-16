@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797292800000
-version: 1.0.38
+version: 1.0.39
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.38";
+const APP_VERSION = "1.0.39";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -8919,6 +8919,15 @@ function classifyLorebookLocationEntry(entry) {
         return null;
     }
 
+    // 1.0.39: a location marker on the entry's lorebook category, in the category
+    // name ("Places [type:place]") or in its entry header, counts for every entry
+    // in it. The entry's own type marker (steps 1 and 2) still wins. The host sends
+    // categoryName and categoryHeader since NAIPhone 9.1.9 (host API 1.8).
+    const catText = String(entry.categoryName || "") + "\n" + String(entry.categoryHeader || "");
+    if (catText.trim() && LORE_EXPLICIT_LOCATION_TYPE_RX.test(catText)) {
+        return { isLocation: true, tag: "category" };
+    }
+
     // 3. Check tags/category lines or locational keywords in title, keys, or header lines
     const tagLineMatch = head.match(/(?:^|[\n\r])(?:tags?|type|category|venue|setting|building)\s*[:=]\s*([^\n\r]{2,120})/i);
     if (tagLineMatch && tagLineMatch[1]) {
@@ -14730,7 +14739,7 @@ async function openPullLoreLocationModal(refreshFromHost, preserveDrafts) {
     const filtered = locationTagged.filter(function (item) {
         const e = item.entry;
         if (q) {
-            const hay = (String(e.displayName || "") + " " + item.tag + " " + (Array.isArray(e.keys) ? e.keys.join(" ") : "") + " " + String(e.text || "").slice(0, 400)).toLowerCase();
+            const hay = (String(e.displayName || "") + " " + item.tag + " " + String(e.categoryName || "") + " " + (Array.isArray(e.keys) ? e.keys.join(" ") : "") + " " + String(e.text || "").slice(0, 400)).toLowerCase();
             if (hay.indexOf(q) === -1) return false;
         }
         return true;

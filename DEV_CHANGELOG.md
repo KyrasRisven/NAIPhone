@@ -2,6 +2,14 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.9
+
+### API
+- External app API 1.8: each `getLorebookEntries` entry also has `category` (the id), `categoryName` and `categoryHeader` (the category's `settings.entryHeader`), from `api.v1.lorebook.categories()`. Empty strings for an entry with no category.
+
+### Apps
+- Mapr 1.0.39: `classifyLorebookLocationEntry` checks `categoryName` and `categoryHeader` against `LORE_EXPLICIT_LOCATION_TYPE_RX` after the entry's own type markers (steps 1 and 2) and before the keyword steps. A match gives the tag `category`. The From Lore search also matches `categoryName`.
+
 ## 9.1.8
 
 ### Apps
