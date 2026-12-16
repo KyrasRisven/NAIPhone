@@ -1,5 +1,6 @@
 // Release gate: build dist/, then check it. Run with `npm run check`.
-import fs from "fs"; import { execFileSync } from "child_process"; import path from "path"; import { fileURLToPath } from "url";
+import fs from "fs"; import { execFileSync } from "child_process"; import path from "path"; import { fileURLToPath } from "url"; import { createRequire } from "module";
+const require = createRequire(import.meta.url);
 // 9.1.6: fileURLToPath, so the root is right on Windows too (a URL pathname starts with "/C:").
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // The source is the parts in src/, joined in the order of src/order.txt.
@@ -18,11 +19,29 @@ function checkBuild(label, lite) {
     // 0. Every part is listed once in src/order.txt, and the parts join.
     try { process.stdout.write(run("node", ["tools/join.js", src, ...(lite ? ["--lite"] : [])], { quiet: true })); }
     catch (e) { process.stdout.write(String(e.stderr || e.stdout || "")); console.log("FAIL: parts do not join\n\nCHECKS FAILED"); process.exit(1); }
-    run("node", ["tools/slim.js", src, dist], { quiet: true });
+    process.stdout.write(run("node", ["tools/minify.js", src, dist], { quiet: true }));
 
-    // 1. The built file must be the same program as the source.
-    const v = run("node", ["tools/verify.js", src, dist], { quiet: true }); process.stdout.write(v);
-    if (!/token streams identical\s*:\s*true/.test(v)) fail("build is not the same program as the source");
+    // 1. The release file keeps the header as it is and every top-level name
+    //    (tools/minify.js shortens only the names inside functions).
+    {
+        const full = fs.readFileSync(src, "utf8"), min = fs.readFileSync(dist, "utf8");
+        const cut = (t) => t.indexOf("---*/") + 5;
+        if (full.slice(0, cut(full)) !== min.slice(0, cut(min))) fail("the release file's header differs from the source");
+        const ts = require("typescript");
+        const topNames = (code, kind) => {
+            const sf = ts.createSourceFile("x." + kind, code, ts.ScriptTarget.ES2022, false, kind === "ts" ? ts.ScriptKind.TS : ts.ScriptKind.JS);
+            const names = new Set();
+            for (const st of sf.statements) {
+                if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) names.add(st.name.text);
+                else if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) names.add(d.name.text);
+            }
+            return names;
+        };
+        const want = topNames(full.slice(cut(full)), "ts"), have = topNames(min.slice(cut(min)), "js");
+        const missing = [...want].filter(n => !have.has(n));
+        console.log(`top-level names: ${want.size} in the source, ${missing.length} missing from the release file`);
+        if (missing.length) { fail("top-level names missing after minify: " + missing.slice(0, 10).join(", ")); }
+    }
 
     // 2. Header YAML: the parts NovelAI reads.
     const s = fs.readFileSync(src, "utf8"); const hdr = s.slice(5, s.indexOf("---*/"));
