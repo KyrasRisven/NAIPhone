@@ -55,6 +55,15 @@ for (const p of order) {
     if (t && !t.endsWith("\n")) t += "\n";
     out += t;
 }
+// The App Store list: apps/apps.json goes where src/external-apps/app-store.ts
+// has the marker, so the phone knows the add-ons and their newest versions.
+const CATALOG_MARKER = "/*@apps.json*/{}";
+if (out.split(CATALOG_MARKER).length !== 2) {
+    console.error("join: expected the App Store marker " + CATALOG_MARKER + " exactly once");
+    process.exit(1);
+}
+const catalog = JSON.parse(fs.readFileSync(path.join(root, "apps", "apps.json"), "utf8"));
+out = out.replace(CATALOG_MARKER, () => JSON.stringify({ apps: catalog.apps || [] }));
 if (/\r/.test(out)) {
     console.error("join: a part has CR line endings; the script uses LF only");
     process.exit(1);

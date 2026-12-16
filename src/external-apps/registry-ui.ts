@@ -193,7 +193,7 @@ function resolveHomeAppSettingsLabel(appName: string): string {
         const m = _externalApps.get(id);
         return m ? `${m.emoji} ${m.label} (ext)` : `${id} (unloaded ext)`;
     }
-    return appName;
+    return appName === "AppStore" ? "App Store" : appName;
 }
 
 function getExternalAppForScreen(screenId: string): ExternalAppManifest | null {

@@ -55,6 +55,7 @@ clock/hook-b-tick-bus.ts
 clock/time-management.ts
 gallery/hook-c-index-purge-queue.ts
 external-apps/registry-ui.ts
+external-apps/app-store.ts
 external-apps/rpc-requests.ts
 external-apps/incoming-messages.ts
 images/sizes-brackets-import-meta.ts

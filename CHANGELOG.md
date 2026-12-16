@@ -2,6 +2,11 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.10
+- New: 🛍️ App Store. A home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link. NovelAI doesn't let a script add another script, so you still import the file yourself.
+- Changed: Settings › Sound effects now says it needs the bridge, not the old Story Painter userscript.
+- Fixed: Streamr reported itself to the phone as 1.31.0 while the file was 1.32.0.
+
 ## Bridge 8.4.26
 - Changed: The Story Painter is built into the bridge. A fresh install is now the script plus one userscript. If you still have the separate "NAIPhone — Story Painter & Sounds" in Tampermonkey, remove it; while both are installed only one runs, so nothing is painted twice.
 
