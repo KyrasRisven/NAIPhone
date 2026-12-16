@@ -13,6 +13,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Mapr › 📥 From Lore lists every entry of a lorebook category that is marked as places. Put type:place in the category name, such as Places [type:place], or in the category's entry header. A type: line in an entry itself still wins. The search also finds entries by their category name (Mapr 1.0.39).
 - Fixed: Mapr › buttons that show only an emoji or a symbol, such as ✏️, 🙈, ★ or ◀, now show it in the center of the button (Mapr 1.0.40).
 - Fixed: Streamr › buttons that show only an emoji or a symbol, such as ✕, 🌶️ or ✏️, now show it in the center of the button (Streamr 1.29.1).
+- New: Dressr › 🩱 Coverage & Exposure. Dressr now knows what each part of the body shows in the clothes a character wears, such as the chest, the back, the thighs or the feet. In the item editor, fix a piece that Dressr reads wrong: pick Not Exposing, Upper Only, Lower Only, Both or Custom, tap a body zone to set it by hand, and add or remove traits. The Closet's Active Snapshot Tags & Coverage section lists the zones, an exposure score and the traits, with a ✏️ Fix button next to each piece that shows the underwear. Other apps can follow these changes with no extra generation (Dressr 1.2.0).
 
 ## 9.1.8
 - Streamr › Custom streams: pick ✍️ Custom as the stream type and write what the stream is about. The AI follows your idea for the whole stream, on your own stream too. Turn on 1-on-1 to make it a private stream for one viewer.

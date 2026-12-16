@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.1.8
+version: 1.2.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.1.5)
+// NAIPhone External App: Dressr (v1.2.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -78,6 +78,8 @@ interface DressrItem {
     temporary?: boolean;
     /** 1.1.4: built on the fly as locked default underwear while adult content is off; never stored */
     lockedDefault?: boolean;
+    /** 1.2.0: the player's fixes to what this piece covers; missing means Auto */
+    coverageConfig?: ItemCoverageConfig;
     createdAt: number;
     /** 1.1.0: always "owned" now that wishlists and gifts are gone */
     status: "owned";
@@ -241,6 +243,78 @@ interface ExternalUiNode {
     payload?: any;
     style?: Record<string, any>;
     content?: ExternalUiNode[];
+}
+
+// 1.2.0: zone coverage. What each body zone shows, built from the worn
+// pieces with no LLM call, and sent to other apps as coverage diffs.
+type BodyZone =
+    | "head_face" | "eyes" | "mouth" | "neck" | "shoulders"
+    | "chest" | "nipples" | "back" | "midriff" | "arms" | "wrists_hands"
+    | "hips_pelvis" | "groin" | "butt" | "thighs" | "lower_legs" | "feet";
+
+type ZoneVisibility = "unknown" | "covered" | "partial" | "sheer" | "intimate_only" | "exposed";
+
+type ExposureOverrideMode = "auto" | "not_exposing" | "exposes_upper" | "exposes_lower" | "exposes_both" | "custom";
+
+interface ItemCoverageConfig {
+    exposureMode?: ExposureOverrideMode;
+    zoneOverrides?: Partial<Record<BodyZone, ZoneVisibility>>;
+    leavesExposed?: BodyZone[];
+    /** "easy_lift" adds a trait, "-sheer" removes one */
+    traitOverrides?: string[];
+}
+
+type UnderlayerState = "worn" | "missing" | "exempt" | "locked" | "unknown";
+
+interface ZoneCoverageEntry {
+    visibility: ZoneVisibility;
+    topSlot: DressrSlot | null;
+    topItemId?: string;
+    topItemName?: string;
+    fabricFlags?: string[];
+}
+
+interface CharacterCoverageSnapshot {
+    characterId: string;
+    updatedAt: number;
+    known: boolean;
+    confidence: "full" | "partial_story_only" | "overridden" | "none";
+    intimateAllowed: boolean;
+    zones: Record<BodyZone, ZoneCoverageEntry>;
+    garmentTraits: string[];
+    underlayers: { top: UnderlayerState; bottom: UnderlayerState; topVisible: boolean; bottomVisible: boolean };
+    exposureScore: number;
+    flags: {
+        isNude: boolean; isTopless: boolean; isBottomless: boolean; isBarefoot: boolean;
+        isBraless: boolean; isCommando: boolean; isBlindfolded: boolean; isGagged: boolean;
+        hasSheerOuter: boolean; hasOpenOuter: boolean; externalOverrideActive: boolean;
+    };
+    /** worn piece per slot (no locked underwear), for slot diffs */
+    slots: Partial<Record<DressrSlot, { id: string; name: string }>>;
+    /** worn outer pieces that leave a zone they cover open, for the Closet's Fix list */
+    exposingItems: { itemId: string; name: string; slot: DressrSlot; zones: Partial<Record<BodyZone, ZoneVisibility>>; revealsUnderwear?: ("upper" | "lower")[] }[];
+}
+
+interface CoverageZoneChange {
+    zone: BodyZone;
+    from: ZoneVisibility;
+    to: ZoneVisibility;
+    causedBySlot: DressrSlot | null;
+    causedByItemName?: string;
+}
+
+interface CoverageDiff {
+    hasDiff: boolean;
+    isBaseline: boolean;
+    reason: string;
+    sourceApp?: string;
+    newlyExposed: CoverageZoneChange[];
+    newlyCovered: CoverageZoneChange[];
+    traitsAdded: string[];
+    traitsRemoved: string[];
+    underlayerChanges: { part: "top" | "bottom"; from: UnderlayerState; to: UnderlayerState; itemId?: string; itemName?: string }[];
+    slotChanges: { slot: DressrSlot; change: "equipped" | "removed" | "replaced"; prevItemId?: string; prevItemName?: string; nextItemId?: string; nextItemName?: string }[];
+    exposureDelta: number;
 }
 
 // =============================================================================
@@ -545,19 +619,31 @@ let _bridgeCardMetaCache: Record<string, BridgeImageCardMeta> = {};
 let _slotValidationCache: Record<string, OutfitSlotValidationResult> = {};
 let _externalOverrideByChar: Record<string, ExternalOutfitOverrideInfo> = {};
 let _characterLocationCache: Record<string, CharacterLocationStatus> = {};
+// 1.2.0: the last coverage sent per character, to build diffs. Runtime only:
+// after a reload the first snapshot is a baseline again.
+let _lastCoverageByChar: Record<string, CharacterCoverageSnapshot> = {};
 
 // Add Clothing Modal Draft State
-let _customDraft = {
-    // 1.1.2: set when the modal edits an owned item in place of adding one.
-    editItemId: "" as string,
-    name: "",
-    description: "",
-    slot: "full_body" as DressrSlot,
-    tier: "everyday" as DressrTier,
-    v5Tags: "",
-    suppressTags: "",
-    proseSummary: ""
-};
+function emptyCustomDraft() {
+    return {
+        // 1.1.2: set when the modal edits an owned item in place of adding one.
+        editItemId: "" as string,
+        name: "",
+        description: "",
+        slot: "full_body" as DressrSlot,
+        tier: "everyday" as DressrTier,
+        v5Tags: "",
+        suppressTags: "",
+        proseSummary: "",
+        // 1.2.0: the Coverage & Exposure section of the item modal.
+        exposureMode: "auto" as ExposureOverrideMode,
+        zoneOverrides: {} as Partial<Record<BodyZone, ZoneVisibility>>,
+        leavesExposed: [] as BodyZone[],
+        traitText: "",
+        coverageOpen: false
+    };
+}
+let _customDraft = emptyCustomDraft();
 
 // Outfits Tab & Modal Runtime State
 let _selectedOutfitCategoryFilter: "all" | OutfitCategory = "all";
@@ -806,7 +892,7 @@ function onAdultFlagMaybeChanged(before: boolean): void {
     _adultFlagSeen = true;
     if (first || before === _allowAdult) return;
     loadState().then(async st => {
-        await pushAllActiveOutfitSnapshots(st);
+        await pushAllActiveOutfitSnapshots(st, "sync", "adult_toggle");
         await syncDressrStoryContext(st);
         if (_isOpen) await renderCurrentScreen(false);
     }).catch(() => { });
@@ -903,6 +989,7 @@ function normalizeState(raw: any): DressrState {
                     isCustom: it.isCustom === true,
                     isBaseItem: it.isBaseItem === true,
                     ...(it.temporary === true ? { temporary: true } : {}),
+                    ...withCoverageConfig(it.coverageConfig),
                     createdAt: Number(it.createdAt) || nowMs(),
                     status: "owned"
                 };
@@ -982,6 +1069,7 @@ function normalizeState(raw: any): DressrState {
                                 proseSummary: String(snapIt.proseSummary || snapIt.name || ""),
                                 isCustom: snapIt.isCustom === true,
                                 isBaseItem: snapIt.isBaseItem === true,
+                                ...withCoverageConfig(snapIt.coverageConfig),
                                 createdAt: Number(snapIt.createdAt) || nowMs(),
                                 status: "owned"
                             };
@@ -1217,6 +1305,9 @@ async function registerWithHost(): Promise<void> {
         priority: DRESSR_PROVIDER_PRIORITY,
         // 1.1.0: tells Core this provider takes removeItem/addItem/discardItem.
         handlesItems: true,
+        // 1.2.0: broadcasts naiphone:outfit:coverageUpdated and answers
+        // naiphone:outfit:queryCoverage.
+        supportsCoverageDiff: true,
         label: "Dressr Wardrobe"
     });
 
@@ -1887,55 +1978,1068 @@ const FULL_BODY_LOWER_REVEAL_RE = /\b(?:see[\s-]?through|sheer|transparent|trans
 const COVER_ALL_RE = /\b(?:modest|conservative|full[\s-]?coverage|full[\s-]?body)\b/i;
 const MAXI_RE = /\bmaxi\b/i;
 
+// ── Zone coverage & visibility diffs (1.2.0) ─────────────────────────────────
+// Each worn piece gives a footprint: the zones it covers and how well. The
+// zone value is the most covered value of all pieces on that zone, so a
+// layer can only cover more, never strip a layer under it. A player's zone
+// fix on a piece changes only that piece's footprint: "exposed" on a shirt
+// over a bra still shows the bra (intimate_only), not bare skin.
+
+const BODY_ZONES: BodyZone[] = [
+    "head_face", "eyes", "mouth", "neck", "shoulders", "chest", "nipples", "back", "midriff",
+    "arms", "wrists_hands", "hips_pelvis", "groin", "butt", "thighs", "lower_legs", "feet"
+];
+
+const ZONE_RANK: Record<ZoneVisibility, number> = {
+    unknown: -1, covered: 0, partial: 1, sheer: 2, intimate_only: 3, exposed: 4
+};
+
+const ZONE_LABELS: Record<BodyZone, string> = {
+    head_face: "Head/Face", eyes: "Eyes", mouth: "Mouth", neck: "Neck", shoulders: "Shoulders",
+    chest: "Chest", nipples: "Nipples", back: "Back", midriff: "Midriff", arms: "Arms",
+    wrists_hands: "Wrists/Hands", hips_pelvis: "Hips", groin: "Groin", butt: "Butt",
+    thighs: "Thighs", lower_legs: "Lower Legs", feet: "Feet"
+};
+
+// UI groups for the zone chips in the item modal.
+const ZONE_GROUPS: { label: string; zones: BodyZone[] }[] = [
+    { label: "Upper / Head", zones: ["head_face", "eyes", "mouth", "neck", "shoulders", "arms", "wrists_hands"] },
+    { label: "Torso", zones: ["chest", "nipples", "back", "midriff"] },
+    { label: "Lower", zones: ["hips_pelvis", "groin", "butt", "thighs", "lower_legs", "feet"] }
+];
+
+// Weights for exposureScore. Eyes, mouth and head are 0, so a blindfold or a
+// gag does not change how undressed someone counts.
+const ZONE_WEIGHTS: Record<BodyZone, number> = {
+    head_face: 0, eyes: 0, mouth: 0, neck: 1, shoulders: 3, chest: 12, nipples: 20, back: 4,
+    midriff: 5, arms: 2, wrists_hands: 1, hips_pelvis: 6, groin: 20, butt: 14, thighs: 6,
+    lower_legs: 3, feet: 2
+};
+const VISIBILITY_EXPOSURE: Record<ZoneVisibility, number> = {
+    unknown: 0, covered: 0, partial: 0.35, sheer: 0.6, intimate_only: 0.7, exposed: 1
+};
+
+const EXPOSURE_MODES: { id: ExposureOverrideMode; label: string; hint: string }[] = [
+    { id: "auto", label: "Auto", hint: "Dressr reads the name and tags." },
+    { id: "not_exposing", label: "Not Exposing", hint: "Covers all its zones fully. No sheer, cut or open words count." },
+    { id: "exposes_upper", label: "Upper Only", hint: "Shows the bra area (or its absence), never the panty area." },
+    { id: "exposes_lower", label: "Lower Only", hint: "Shows the panty area (or its absence), never the bra area." },
+    { id: "exposes_both", label: "Both", hint: "Shows both underwear areas." },
+    { id: "custom", label: "Custom", hint: "Ignores the words. Only the zone chips below count." }
+];
+
+// The zone chip cycle in the item modal. "" is Auto, "not_covered" means the
+// piece does not cover the zone at all (leavesExposed).
+const ZONE_CHIP_CYCLE: string[] = ["", "covered", "partial", "sheer", "exposed", "not_covered"];
+
+const UPPER_HALF_ZONES: BodyZone[] = ["chest", "nipples"];
+const FIX_LIST_ZONES: BodyZone[] = ["chest", "nipples", "groin", "butt"];
+const LOWER_HALF_ZONES: BodyZone[] = ["groin", "butt"];
+
+// Traits that must not leave Dressr while intimate items are off for the character.
+const ADULT_ONLY_TRAITS = ["crotchless", "open_cup", "assless", "gagged", "blindfolded"];
+
+function isExposureMode(raw: string): raw is ExposureOverrideMode {
+    return EXPOSURE_MODES.some(m => m.id === raw);
+}
+
+function sanitizeZoneVisibility(raw: any): ZoneVisibility | null {
+    const s = String(raw || "").trim().toLowerCase().replace(/[\s\-]+/g, "_");
+    if (!s) return null;
+    if (s in ZONE_RANK) return s as ZoneVisibility;
+    if (s === "intimate" || s === "underwear" || s === "underwear_only") return "intimate_only";
+    if (s === "bare" || s === "nude" || s === "open" || s === "visible") return "exposed";
+    if (s === "hidden" || s === "opaque" || s === "closed") return "covered";
+    if (s === "see_through" || s === "seethrough" || s === "translucent") return "sheer";
+    if (s === "peek" || s === "peeking" || s === "framed") return "partial";
+    return null;
+}
+
+function sanitizeBodyZone(raw: any): BodyZone | null {
+    const s = String(raw || "").trim().toLowerCase().replace(/[\s\-\/]+/g, "_");
+    if ((BODY_ZONES as string[]).includes(s)) return s as BodyZone;
+    const alias: Record<string, BodyZone> = {
+        head: "head_face", face: "head_face", eye: "eyes", lips: "mouth", throat: "neck",
+        shoulder: "shoulders", breasts: "chest", breast: "chest", bust: "chest", cleavage: "chest",
+        nipple: "nipples", stomach: "midriff", belly: "midriff", waist: "midriff", tummy: "midriff",
+        arm: "arms", hands: "wrists_hands", hand: "wrists_hands", wrists: "wrists_hands", wrist: "wrists_hands",
+        hips: "hips_pelvis", hip: "hips_pelvis", pelvis: "hips_pelvis", crotch: "groin",
+        ass: "butt", buttocks: "butt", bottom: "butt", rear: "butt", thigh: "thighs",
+        legs: "lower_legs", calves: "lower_legs", shins: "lower_legs", knees: "lower_legs", foot: "feet"
+    };
+    return alias[s] || null;
+}
+
+function cleanTraitToken(raw: any): string {
+    const s = String(raw || "").trim().toLowerCase();
+    const neg = s.charAt(0) === "-";
+    const body = (neg ? s.slice(1) : s).trim().replace(/[\s\-]+/g, "_").replace(/[^a-z0-9_]/g, "");
+    return body ? (neg ? "-" : "") + body : "";
+}
+
+function parseTraitsLine(raw: string): string[] {
+    const out: string[] = [];
+    for (const part of String(raw || "").split(/[,;\n]+/)) {
+        const t = cleanTraitToken(part);
+        if (t && !out.includes(t)) out.push(t);
+    }
+    return out;
+}
+
+// Reads "chest=partial, nipples=covered, back=not_covered". A zone with
+// "not_covered" (or "none", "skip") goes to leavesExposed.
+function parseCoverageZonesLine(raw: string): { zoneOverrides: Partial<Record<BodyZone, ZoneVisibility>>; leavesExposed: BodyZone[] } {
+    const zoneOverrides: Partial<Record<BodyZone, ZoneVisibility>> = {};
+    const leavesExposed: BodyZone[] = [];
+    for (const part of String(raw || "").split(/[,;\n]+/)) {
+        const m = part.split(/[=:]/);
+        if (m.length < 2) continue;
+        const z = sanitizeBodyZone(m[0]);
+        if (!z) continue;
+        const vRaw = String(m[1] || "").trim().toLowerCase().replace(/[\s\-]+/g, "_");
+        if (vRaw === "not_covered" || vRaw === "none" || vRaw === "skip" || vRaw === "uncovered") {
+            if (!leavesExposed.includes(z)) leavesExposed.push(z);
+            continue;
+        }
+        const v = sanitizeZoneVisibility(vRaw);
+        if (v && v !== "unknown") zoneOverrides[z] = v;
+    }
+    return { zoneOverrides, leavesExposed };
+}
+
+function sanitizeCoverageConfig(raw: any): ItemCoverageConfig | undefined {
+    if (!raw || typeof raw !== "object") return undefined;
+    const out: ItemCoverageConfig = {};
+    const mode = String(raw.exposureMode || "").trim().toLowerCase();
+    if (isExposureMode(mode) && mode !== "auto") out.exposureMode = mode;
+    if (raw.zoneOverrides && typeof raw.zoneOverrides === "object") {
+        const zo: Partial<Record<BodyZone, ZoneVisibility>> = {};
+        for (const [k, v] of Object.entries(raw.zoneOverrides)) {
+            const z = sanitizeBodyZone(k);
+            const vis = sanitizeZoneVisibility(v);
+            if (z && vis && vis !== "unknown") zo[z] = vis;
+        }
+        if (Object.keys(zo).length) out.zoneOverrides = zo;
+    }
+    if (Array.isArray(raw.leavesExposed)) {
+        const le: BodyZone[] = [];
+        for (const v of raw.leavesExposed) {
+            const z = sanitizeBodyZone(v);
+            if (z && !le.includes(z) && !(out.zoneOverrides && out.zoneOverrides[z])) le.push(z);
+        }
+        if (le.length) out.leavesExposed = le;
+    }
+    if (Array.isArray(raw.traitOverrides)) {
+        const tr = parseTraitsLine(raw.traitOverrides.join(","));
+        if (tr.length) out.traitOverrides = tr;
+    }
+    return Object.keys(out).length ? out : undefined;
+}
+
+// For object spreads: { ...withCoverageConfig(raw) } adds the key only when set.
+function withCoverageConfig(raw: any): { coverageConfig?: ItemCoverageConfig } {
+    const cfg = sanitizeCoverageConfig(raw);
+    return cfg ? { coverageConfig: cfg } : {};
+}
+
+// Sets or clears an item's config (clears it when the value is Auto).
+function setItemCoverageConfig(it: DressrItem, raw: any): void {
+    const cfg = sanitizeCoverageConfig(raw);
+    if (cfg) it.coverageConfig = cfg;
+    else delete it.coverageConfig;
+}
+
+function hasCoverageOverride(it: DressrItem | null | undefined): boolean {
+    return !!(it && it.coverageConfig && sanitizeCoverageConfig(it.coverageConfig));
+}
+
+// The <<<DRESSR_DATA>>> lines for one item's config. Empty when Auto.
+function formatCoverageConfigLines(cfg: ItemCoverageConfig | undefined): string[] {
+    const c = sanitizeCoverageConfig(cfg);
+    if (!c) return [];
+    const lines: string[] = [];
+    if (c.exposureMode) lines.push(`exposure: ${c.exposureMode}`);
+    const zoneParts: string[] = [];
+    for (const z of BODY_ZONES) {
+        if (c.zoneOverrides && c.zoneOverrides[z]) zoneParts.push(`${z}=${c.zoneOverrides[z]}`);
+        else if (c.leavesExposed && c.leavesExposed.includes(z)) zoneParts.push(`${z}=not_covered`);
+    }
+    if (zoneParts.length) lines.push(`coverage: ${zoneParts.join(", ")}`);
+    if (c.traitOverrides && c.traitOverrides.length) lines.push(`traits: ${c.traitOverrides.join(", ")}`);
+    return lines;
+}
+
+// ── Word lists for the footprint (no u flag, no \p{}) ──
+
+// Lace trim, lace-up and "wet look" do not make a piece see-through.
+const COV_BENIGN_RE = /\blace[\s-]?(?:trim(?:med)?|up|collar(?:ed)?|cuffs?|edg(?:e|ed|ing)|details?|accents?|hem)\b|\btrimmed\s+with\s+lace\b|\bwet[\s-]?look\b|\bnot\s+(?:see[\s-]?through|sheer|transparent)\b/gi;
+const COV_OPAQUE_RE = /\bopaque\b/i;
+const COV_SHEER_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent|mesh|fishnets?|gauze|gauzy|lace|wet|soaked|drenched)\b/i;
+// 1.2.0: plain lace does not make underwear "sheer": a lace bra is still a bra.
+const COV_SHEER_INTIMATE_RE = /\b(?:see[\s-]?through|sheer|transparent|translucent|mesh|fishnet|wet|soaked)\b/i;
+const COV_WET_RE = /\b(?:wet|soaked|drenched|dripping)\b/i;
+const COV_TIGHT_RE = /\b(?:tight|skin[\s-]?tight|form[\s-]?fitting|clingy|bodycon|spandex|figure[\s-]?hugging)\b/i;
+const COV_TORN_RE = /\b(?:torn|ripped|tattered|shredded|distressed)\b/i;
+const COV_LIFTED_RE = /\b(?:lifted|skirt\s+lift|dress\s+lift|shirt\s+lift|flipped|wind\s+lift|pulled\s+(?:up|down|aside))\b/i;
+
+const COV_TURTLENECK_RE = /\b(?:turtle[\s-]?neck|high[\s-]?(?:collar|neck(?:ed|line)?)|mock[\s-]?neck|polo[\s-]?neck|cowl[\s-]?neck)\b/i;
+const COV_BARE_SHOULDER_RE = /\b(?:off[\s-]?(?:the[\s-]?)?shoulders?|one[\s-]?shoulder|strapless|tube\s+tops?|bandeau|halter(?:neck)?|cold[\s-]?shoulder)\b/i;
+const COV_STRAPPY_RE = /\b(?:tank(?:\s+tops?)?|camisoles?|cami|spaghetti\s+straps?|thin\s+straps?|sleeveless)\b/i;
+const COV_BACKLESS_RE = /\b(?:backless|open[\s-]?back|bare\s+back|low[\s-]?back)\b/i;
+const COV_CROP_TOP_RE = /\b(?:crop(?:ped)?(?:\s+(?:top|shirt|tee|hoodie|sweater|tank))?|midriff|belly\s+shirt|tied[\s-]?up\s+shirt|navel\s+(?:cutout|showing))\b/i;
+const COV_CROP_FULL_RE = /\b(?:crop\s+top|midriff|navel\s+cutout|two[\s-]?piece)\b/i;
+const COV_UNDERBUST_RE = /\bunder[\s-]?bust\b/i;
+const COV_CLEAVAGE_RE = /\b(?:cleavage|deep[\s-]?v|plunging|low[\s-]?cut|boob\s+window|keyhole|under[\s-]?boob|side[\s-]?boob|chest\s+cutout)\b/i;
+const COV_NIPPLE_OPEN_RE = /\b(?:nipple\s+cutouts?|nipples?\s+(?:exposed|visible|showing|out)|open[\s-]?cup|cupless|exposed\s+(?:breasts|nipples)|breasts\s+out)\b/i;
+const COV_LONG_SLEEVE_RE = /\b(?:long[\s-]?sleeved?|long\s+sleeves|sweaters?|hoodie|turtle[\s-]?neck|cardigan|pullover|sweatshirt|jumper)\b/i;
+const COV_SLEEVELESS_RE = /\b(?:sleeveless|tank(?:\s+tops?)?|camisoles?|cami|spaghetti\s+straps?|strapless|tube\s+tops?|halter(?:neck)?|bandeau)\b/i;
+const COV_OPEN_FRONT_RE = /\b(?:open[\s-]?front|unbuttoned|unzipped|worn\s+open|open\s+(?:shirt|blouse|jacket|coat|cardigan|robe|hoodie|vest))\b/i;
+
+const COV_SKIRT_RE = /\b(?:skirts?|kilt|sarong|tutu|dress|gown|sundress|nightgown|nightie|chemise|slip\s+dress|kimono|yukata|robe)\b/i;
+const COV_LONG_LEG_FULL_RE = /\b(?:jumpsuit|catsuit|unitard|coveralls?|overalls|onesie|pajamas|pyjamas|boiler\s+suit|zentai|gimp\s*suit|tracksuit|spacesuit|hazmat)\b/i;
+const COV_SWIM_LEO_RE = /\b(?:swimsuit|sukumizu|monokini|leotard|bunny\s+suit|bodysuit|teddy|one[\s-]?piece)\b/i;
+const COV_SHORTS_RE = /\b(?:shorts|bloomers|buruma|bike\s+shorts|culottes)\b/i;
+const COV_SHORT_SHORTS_RE = /\b(?:short\s+shorts|hot\s*pants|booty\s+shorts|daisy\s+dukes|micro\s+shorts?|dolphin\s+shorts?)\b/i;
+const COV_MINI_RE = /\b(?:mini[\s-]?skirts?|miniskirts?|mini[\s-]?dress|short\s+(?:skirt|dress)|very\s+short|skater\s+skirt)\b/i;
+const COV_MICRO_RE = /\b(?:micro[\s-]?(?:skirt|dress)|microskirt|high\s+slit|thigh\s+slit|side\s+slit)\b/i;
+const COV_ASSLESS_RE = /\b(?:assless|ass\s+cutout|butt\s+cutout|open[\s-]?seat)\b/i;
+const COV_PELVIC_RE = /\b(?:pelvic\s+curtain|loincloth|open\s+fly|crotch\s+cutout)\b/i;
+const COV_CROTCHLESS_RE = /\b(?:crotchless|open[\s-]?crotch|pearl\s+(?:thong|string|panties))\b/i;
+const COV_KNEE_RE = /\b(?:knee[\s-]?length|midi|bermuda|capri|cropped\s+(?:pants|trousers|jeans))\b/i;
+const COV_FLOOR_RE = /\b(?:maxi|floor[\s-]?length|ankle[\s-]?length|long\s+(?:skirt|dress)|ball\s+gown|gown)\b/i;
+const COV_LOWRISE_RE = /\b(?:low[\s-]?rise|low[\s-]?waist(?:ed)?|hip[\s-]?huggers?|hip\s+cutouts?|lowleg)\b/i;
+const COV_HIGHLEG_RE = /\b(?:high[\s-]?(?:cut|leg)|highleg)\b/i;
+const COV_HIGH_WAIST_RE = /\bhigh[\s-]?waist(?:ed)?\b/i;
+
+const COV_PASTIES_RE = /\b(?:pasties|nipple\s+(?:covers?|tape|stickers?)|nipple\s+pasties)\b/i;
+const COV_THONG_RE = /\b(?:thong|g[\s-]?string|t[\s-]?back|tanga)\b/i;
+const COV_CHEEKY_RE = /\b(?:cheeky|brazilian)\b/i;
+
+const COV_PANTYHOSE_RE = /\b(?:pantyhose|tights|leggings|nylons)\b/i;
+const COV_THIGHHIGH_RE = /\b(?:thigh[\s-]?highs?|stockings|over[\s-]?the[\s-]?knee\s+socks|overknees?)\b/i;
+const COV_KNEEHIGH_RE = /\b(?:knee[\s-]?highs?|knee\s+socks|tube\s+socks|leg\s+warmers)\b/i;
+const COV_BOOTS_RE = /\b(?:boots?|booties|wellingtons|galoshes)\b/i;
+const COV_TALL_BOOTS_RE = /\b(?:thigh[\s-]?high\s+boots|over[\s-]?the[\s-]?knee\s+boots|otk\s+boots|knee[\s-]?high\s+boots|riding\s+boots|ballet\s+boots)\b/i;
+const COV_OPEN_SHOE_RE = /\b(?:sandals?|flip[\s-]?flops?|slides|open[\s-]?toe(?:d)?|peep[\s-]?toe|thongs\s+sandals|geta)\b/i;
+const COV_HEELS_RE = /\b(?:heels|high[\s-]?heel(?:ed|s)?|stilettos?|pumps|platform\s+(?:heels|shoes|sandals)|ballet\s+(?:boots|heels)|wedges)\b/i;
+
+const COV_OVER_OPEN_RE = /\b(?:open|unbuttoned|unzipped|worn\s+open|open[\s-]?front|draped\s+over\s+shoulders)\b/i;
+const COV_OVER_LONG_RE = /\b(?:long\s+coat|trench(?:\s*coat)?|overcoat|duster|greatcoat|parka|bath\s*robe|robe|raincoat|maxi|floor[\s-]?length|ankle[\s-]?length|knee[\s-]?length|lab\s+coat|fur\s+coat)\b/i;
+const COV_OVER_SHORT_RE = /\b(?:shrug|bolero|cropped\s+(?:jacket|cardigan)|capelet|shawl|stole)\b/i;
+const COV_CAPE_RE = /\b(?:cape|cloak|mantle|poncho)\b/i;
+const COV_HOOD_UP_RE = /\b(?:hood\s+up|hood\s+raised|hooded\s+up|wearing\s+(?:the\s+|a\s+|its\s+)?hood|hood\s+pulled\s+up)\b/i;
+
+// Head, neck and hand gear. Checked on accessories, on full-body enclosure
+// suits, and (for a hood) on overwear. One accessory item can list several
+// pieces ("leather collar, lace blindfold, wrist cuffs"): each test runs.
+const COV_ENCLOSURE_RE = /\b(?:zentai|hooded\s+catsuit|gimp\s*suit|full[\s-]?enclosure|full[\s-]?body\s+(?:latex\s+)?suit\s+with\s+hood)\b/i;
+const COV_LACE_EYE_RE = /\b(?:lace\s+(?:eye\s*)?mask|masquerade\s+mask|domino\s+mask|(?:sheer|lace|mesh)\s+blindfold)\b/i;
+const COV_BLINDFOLD_RE = /\b(?:blindfold(?:ed)?|sleep(?:ing)?\s+mask|eye\s*mask|opaque\s+visor|eye\s+covering)\b/i;
+const COV_TINTED_RE = /\b(?:sunglasses|tinted\s+(?:glasses|visor)|shades)\b/i;
+const COV_RING_GAG_RE = /\b(?:ring\s+gag|o[\s-]?ring\s+gag|bit\s+gag|spider\s+gag|dental\s+gag)\b/i;
+const COV_GAG_RE = /\b(?:ball[\s-]?gag|tape\s+gag|tape\s+over\s+(?:the\s+|her\s+|his\s+)?mouth|cloth\s+gag|cleave\s+gag|panel\s+gag|muzzle|gagged|gag)\b/i;
+const COV_FACE_MASK_RE = /\b(?:face\s+mask|surgical\s+mask|medical\s+mask|mouth\s+mask|niqab)\b/i;
+const COV_HOOD_GEAR_RE = /\b(?:latex\s+hood|bondage\s+hood|gimp\s+(?:hood|mask)|pup\s+(?:hood|mask)|zentai|full[\s-]?face\s+mask|balaclava|ski\s+mask|leather\s+hood|rubber\s+hood)\b/i;
+const COV_VEIL_RE = /\b(?:veil|bridal\s+veil|face\s+veil)\b/i;
+const COV_HEADSCARF_RE = /\b(?:hijabs?|headscarf|headscarves|head\s*scarf|head\s*wraps?|khimar|niqab|dupatta)\b/i;
+const COV_MASK_RE = /\bmask\b/i;
+const COV_SCARF_RE = /\b(?:scarf|scarves|neck\s+gaiter|snood|cravat|ascot)\b/i;
+const COV_COLLAR_ANY_RE = /\b(?:collar|choker)\b/i;
+const COV_COLLAR_GEAR_RE = /\b(?:(?:leather|pet|slave|bdsm|o[\s-]?ring|spiked|studded|locking|day|cat|dog|bell|posture)\s+collar|collar\s+(?:and|with)\s+(?:a\s+)?(?:leash|tag|bell|ring|lock)|choker|leash)\b/i;
+const COV_MITTENS_RE = /\b(?:bondage\s+mittens|paw\s+mittens|mittens|boxing\s+gloves|fist\s+mitts)\b/i;
+const COV_FINGERLESS_RE = /\bfingerless\s+gloves?\b/i;
+const COV_GLOVES_RE = /\b(?:gloves?|gauntlets)\b/i;
+const COV_LONG_GLOVES_RE = /\b(?:opera\s+gloves?|elbow[\s-]?(?:length\s+)?gloves?|evening\s+gloves?|long\s+gloves?|latex\s+gloves?|arm\s+warmers|arm\s+sleeves)\b/i;
+const COV_CUFFS_RE = /\b(?:wrist\s+cuffs?|shackles?|manacles?|handcuffs?|leather\s+cuffs?|bondage\s+cuffs?|cuffs)\b/i;
+
+// Snapshot-level garment traits. "exposure" traits are skipped for a piece set
+// to Not Exposing, and every word trait is skipped for a Custom piece.
+const COV_TRAIT_RES: { trait: string; kind: "exposure" | "other"; re: RegExp }[] = [
+    { trait: "cleavage", kind: "exposure", re: /\b(?:cleavage|deep[\s-]?v|plunging|low[\s-]?cut)\b/i },
+    { trait: "underboob", kind: "exposure", re: /\bunder[\s-]?boob\b/i },
+    { trait: "sideboob", kind: "exposure", re: /\bside[\s-]?boob\b/i },
+    { trait: "keyhole", kind: "exposure", re: /\b(?:keyhole|boob\s+window|cleavage\s+cutout|chest\s+cutout)\b/i },
+    { trait: "high_leg", kind: "exposure", re: COV_HIGHLEG_RE },
+    { trait: "whale_tail", kind: "exposure", re: /\bwhale\s+tail\b/i },
+    { trait: "open_cup", kind: "exposure", re: /\b(?:open[\s-]?cup|cupless|shelf\s+bra|quarter[\s-]?cup)\b/i },
+    { trait: "crotchless", kind: "exposure", re: COV_CROTCHLESS_RE },
+    { trait: "assless", kind: "exposure", re: COV_ASSLESS_RE },
+    { trait: "open_front", kind: "exposure", re: COV_OPEN_FRONT_RE },
+    { trait: "easy_lift", kind: "exposure", re: /\b(?:easy[\s-]?lift|(?:flared|flowy|pleated|skater|circle|tennis|ruffled?)\s+(?:mini[\s-]?)?skirts?|miniskirts?|microskirts?)\b/i },
+    { trait: "tearaway", kind: "exposure", re: /\b(?:tear[\s-]?away|breakaway|rip[\s-]?away)\b/i },
+    { trait: "sheer", kind: "exposure", re: /\b(?:see[\s-]?through|sheer|transparent|translucent|semi[\s-]?transparent)\b/i },
+    { trait: "wet", kind: "exposure", re: COV_WET_RE },
+    { trait: "mesh", kind: "exposure", re: /\b(?:mesh|fishnets?)\b/i },
+    { trait: "zippered_crotch", kind: "other", re: /\b(?:zip(?:per(?:ed)?)?[\s-]?crotch|crotch\s+zip(?:per)?)\b/i },
+    { trait: "snap_crotch", kind: "other", re: /\b(?:snap[\s-]?crotch|crotch\s+snaps?)\b/i },
+    { trait: "tie_side", kind: "other", re: /\b(?:tie[\s-]?side|side[\s-]?tie|string\s+bikini)\b/i },
+    { trait: "front_clasp", kind: "other", re: /\bfront[\s-]?(?:clasp|closure|hook)\b/i },
+    { trait: "latex", kind: "other", re: /\b(?:latex|rubber)\b/i },
+    { trait: "leather", kind: "other", re: /\b(?:leather|pleather)\b/i },
+    { trait: "vinyl", kind: "other", re: /\b(?:vinyl|pvc|patent|wet[\s-]?look)\b/i },
+    { trait: "lace", kind: "other", re: /\blace\b/i },
+    { trait: "velvet", kind: "other", re: /\b(?:velvet|velour)\b/i },
+    { trait: "denim", kind: "other", re: /\b(?:denim|jeans)\b/i },
+    { trait: "corseted", kind: "other", re: /\b(?:corset(?:ed)?|waist\s+(?:cincher|trainer)|bustier)\b/i },
+    { trait: "heeled", kind: "other", re: COV_HEELS_RE },
+    { trait: "hobbled", kind: "other", re: /\b(?:hobble(?:d|\s+skirt)?|ankle\s+(?:cuffs?|shackles?|chains?)|spreader\s+bar|leg\s+irons)\b/i }
+];
+
+type FootprintEntry = { v: ZoneVisibility; flags: string[]; flagOnly?: boolean };
+type ItemFootprint = {
+    zones: Partial<Record<BodyZone, FootprintEntry>>;
+    traits: string[];
+    userZones: BodyZone[];
+};
+
+const DEFAULT_SLOT_FOOTPRINT: Partial<Record<DressrSlot, Partial<Record<BodyZone, ZoneVisibility>>>> = {
+    full_body: { shoulders: "covered", chest: "covered", nipples: "covered", back: "covered", midriff: "covered", arms: "partial", hips_pelvis: "covered", groin: "covered", butt: "covered", thighs: "covered" },
+    overwear: { shoulders: "covered", back: "covered", arms: "covered", chest: "covered", nipples: "covered", midriff: "covered" },
+    top: { shoulders: "covered", chest: "covered", nipples: "covered", back: "covered", midriff: "covered", arms: "partial" },
+    bottom: { hips_pelvis: "covered", groin: "covered", butt: "covered", thighs: "covered", lower_legs: "covered" },
+    socks: { feet: "covered" },
+    footwear: { feet: "covered" },
+    accessory: {},
+    intimate_top: { chest: "intimate_only", nipples: "intimate_only" },
+    intimate_bottom: { groin: "intimate_only", butt: "intimate_only", hips_pelvis: "partial" },
+    lingerie: { chest: "intimate_only", nipples: "intimate_only", midriff: "intimate_only", back: "intimate_only", hips_pelvis: "intimate_only", groin: "intimate_only", butt: "intimate_only" }
+};
+
+function itemCoverageText(it: DressrItem): string {
+    return `${it.name}, ${it.v5Tags || ""}`;
+}
+
+// The zones one piece covers, and its traits. With opts.ignoreUserZones the
+// player's zone fixes are left out (the modal shows that as the Auto value).
+function buildItemFootprint(it: DressrItem, opts?: { ignoreUserZones?: boolean }): ItemFootprint {
+    const cfg: ItemCoverageConfig = it.coverageConfig || {};
+    const mode: ExposureOverrideMode = cfg.exposureMode || "auto";
+    const slot = it.slot;
+    const raw = itemCoverageText(it);
+    const clean = raw.replace(COV_BENIGN_RE, " ");
+    const fp: ItemFootprint = { zones: {}, traits: [], userZones: [] };
+    const traitOverrides = cfg.traitOverrides || [];
+    // 1.2.0: "-sheer" (or "-wet") in the trait fixes also stops the sheer zone change.
+    const sheerBlocked = traitOverrides.includes("-sheer") || traitOverrides.includes("-wet") || COV_OPAQUE_RE.test(clean);
+    const wordsOn = mode !== "custom";
+    const revealOn = mode !== "custom" && mode !== "not_exposing";
+
+    const put = (z: BodyZone, v: ZoneVisibility, flag?: string): void => {
+        const prev = fp.zones[z];
+        fp.zones[z] = { v, flags: prev ? prev.flags.slice() : [] };
+        if (flag && !fp.zones[z]!.flags.includes(flag)) fp.zones[z]!.flags.push(flag);
+    };
+    // Cover more (lower rank) only.
+    const cover = (z: BodyZone, v: ZoneVisibility, flag?: string): void => {
+        const prev = fp.zones[z];
+        if (!prev || prev.flagOnly || ZONE_RANK[v] < ZONE_RANK[prev.v]) put(z, v, flag);
+        else if (flag && !prev.flags.includes(flag)) prev.flags.push(flag);
+    };
+    // Show more (higher rank), but only on zones this piece covers.
+    const open = (z: BodyZone, v: ZoneVisibility, flag?: string): void => {
+        const prev = fp.zones[z];
+        if (!prev || prev.flagOnly) return;
+        if (ZONE_RANK[v] > ZONE_RANK[prev.v]) prev.v = v;
+        if (flag && !prev.flags.includes(flag)) prev.flags.push(flag);
+    };
+    const flagZone = (z: BodyZone, flag: string): void => {
+        const prev = fp.zones[z];
+        if (prev) { if (!prev.flags.includes(flag)) prev.flags.push(flag); return; }
+        fp.zones[z] = { v: "exposed", flags: [flag], flagOnly: true };
+    };
+    const addTrait = (t: string): void => { if (!fp.traits.includes(t)) fp.traits.push(t); };
+
+    // 1. Default footprint of the slot.
+    const def = DEFAULT_SLOT_FOOTPRINT[slot] || {};
+    for (const z of Object.keys(def) as BodyZone[]) {
+        const v = def[z]!;
+        put(z, mode === "not_exposing" && ZONE_RANK[v] < ZONE_RANK.intimate_only ? "covered" : v);
+    }
+
+    if (wordsOn) {
+        const intimate = slot === "intimate_top" || slot === "intimate_bottom" || slot === "lingerie";
+        // 2. Underwear cuts.
+        if (intimate && revealOn) {
+            const hasUpper = slot === "intimate_top" || slot === "lingerie";
+            const hasLower = slot === "intimate_bottom" || slot === "lingerie";
+            if (!sheerBlocked && COV_SHEER_INTIMATE_RE.test(clean)) {
+                for (const z of Object.keys(fp.zones) as BodyZone[]) {
+                    if (fp.zones[z]!.v === "intimate_only") { fp.zones[z]!.v = "sheer"; fp.zones[z]!.flags.push("sheer"); }
+                }
+            }
+            if (hasUpper && COV_PASTIES_RE.test(clean)) {
+                put("chest", "exposed");
+                put("nipples", "intimate_only");
+            } else if (hasUpper && /\b(?:open[\s-]?cup|cupless|shelf\s+bra|quarter[\s-]?cup)\b/i.test(clean)) {
+                put("chest", "partial", "open");
+                put("nipples", "exposed", "open");
+                addTrait("open_cup");
+            } else if (slot === "lingerie" && COV_UNDERBUST_RE.test(clean)) {
+                delete fp.zones.chest;
+                delete fp.zones.nipples;
+            }
+            if (hasLower && COV_CROTCHLESS_RE.test(clean)) {
+                put("groin", "exposed", "open");
+                addTrait("crotchless");
+            }
+            if (hasLower && COV_THONG_RE.test(clean)) put("butt", "exposed");
+            else if (hasLower && COV_CHEEKY_RE.test(clean)) put("butt", "partial");
+            if (slot === "intimate_bottom" && COV_HIGH_WAIST_RE.test(clean)) put("hips_pelvis", "intimate_only");
+        }
+
+        // 3. Outer pieces.
+        if (slot === "top" || slot === "full_body") {
+            if (COV_TURTLENECK_RE.test(clean)) cover("neck", "covered");
+            const sleeveless = COV_SLEEVELESS_RE.test(clean);
+            if (sleeveless && revealOn) open("arms", "exposed");
+            else if (COV_LONG_SLEEVE_RE.test(clean) && !sleeveless) cover("arms", "covered");
+            if (revealOn) {
+                if (COV_BARE_SHOULDER_RE.test(clean)) open("shoulders", "exposed");
+                else if (COV_STRAPPY_RE.test(clean)) open("shoulders", "partial");
+                if (COV_BACKLESS_RE.test(clean)) open("back", "exposed");
+                if (slot === "top" ? COV_CROP_TOP_RE.test(clean) : COV_CROP_FULL_RE.test(clean)) open("midriff", "exposed");
+                if (COV_UNDERBUST_RE.test(clean)) { delete fp.zones.chest; delete fp.zones.nipples; }
+                if (COV_CLEAVAGE_RE.test(clean)) open("chest", "partial");
+                if (COV_NIPPLE_OPEN_RE.test(clean)) {
+                    open("chest", "partial");
+                    open("nipples", "exposed");
+                    if (/\b(?:open[\s-]?cup|cupless)\b/i.test(clean)) addTrait("open_cup");
+                }
+                if (slot === "top" && COV_OPEN_FRONT_RE.test(clean)) {
+                    open("chest", "partial", "open");
+                    open("midriff", "partial", "open");
+                }
+            }
+        }
+        if (slot === "bottom" || slot === "full_body") {
+            const isSkirtish = COV_SKIRT_RE.test(clean);
+            if (slot === "full_body") {
+                if (COV_LONG_LEG_FULL_RE.test(clean)) cover("lower_legs", "covered");
+                else if (COV_SWIM_LEO_RE.test(clean) && revealOn) {
+                    open("thighs", "exposed");
+                    if (!COV_LONG_SLEEVE_RE.test(clean)) open("arms", "exposed");
+                    open("hips_pelvis", "partial");
+                }
+            } else if (revealOn && (isSkirtish || COV_SHORTS_RE.test(clean))) {
+                open("lower_legs", "exposed");
+                if (COV_SHORTS_RE.test(clean) && !isSkirtish) open("thighs", "partial");
+            }
+            if (revealOn) {
+                if (COV_SHORT_SHORTS_RE.test(clean) || COV_MINI_RE.test(clean)) {
+                    open("thighs", "exposed");
+                    open("lower_legs", "exposed");
+                }
+                if (COV_MICRO_RE.test(clean)) {
+                    open("butt", "partial");
+                    open("thighs", "exposed");
+                    open("lower_legs", "exposed");
+                }
+                if (COV_ASSLESS_RE.test(clean)) { open("butt", "exposed", "open"); addTrait("assless"); }
+                if (COV_PELVIC_RE.test(clean)) open("groin", "partial");
+                if (COV_CROTCHLESS_RE.test(clean)) { open("groin", "exposed", "open"); addTrait("crotchless"); }
+                if (COV_LOWRISE_RE.test(clean)) open("hips_pelvis", "partial");
+                if (COV_HIGHLEG_RE.test(clean)) { open("hips_pelvis", "exposed"); open("thighs", "exposed"); }
+                if (/\bwhale\s+tail\b/i.test(clean)) open("hips_pelvis", "partial");
+                if (COV_LIFTED_RE.test(clean)) { open("butt", "partial", "lifted"); open("groin", "partial", "lifted"); }
+                if (COV_TORN_RE.test(clean)) open("thighs", "partial", "torn");
+                if (slot === "full_body" && isSkirtish && !COV_FLOOR_RE.test(clean) && !COV_LONG_LEG_FULL_RE.test(clean)) {
+                    // A dress shows the lower legs unless it is long.
+                    if (!fp.zones.lower_legs) put("lower_legs", "exposed");
+                }
+            }
+            // Safety locks: these words always cover.
+            if (COV_KNEE_RE.test(clean)) { cover("thighs", "covered"); }
+            if (COV_FLOOR_RE.test(clean) || MAXI_RE.test(clean)) {
+                for (const z of ["groin", "butt", "thighs", "lower_legs"] as BodyZone[]) cover(z, "covered");
+            }
+        }
+        if (slot === "top" || slot === "bottom" || slot === "full_body") {
+            if (COVER_ALL_RE.test(clean)) {
+                for (const z of Object.keys(fp.zones) as BodyZone[]) {
+                    if (z === "arms" || z === "lower_legs" || z === "shoulders" || z === "neck") continue;
+                    fp.zones[z]!.v = "covered";
+                }
+            }
+        }
+        if (slot === "overwear") {
+            if (COV_CAPE_RE.test(clean)) {
+                for (const z of ["chest", "nipples", "midriff"] as BodyZone[]) delete fp.zones[z];
+                put("arms", "partial");
+            } else if (COV_OVER_SHORT_RE.test(clean)) {
+                for (const z of ["chest", "nipples", "midriff"] as BodyZone[]) delete fp.zones[z];
+                put("back", "partial");
+            } else if (COV_OVER_OPEN_RE.test(clean) && revealOn) {
+                for (const z of ["chest", "nipples", "midriff"] as BodyZone[]) delete fp.zones[z];
+                for (const z of ["shoulders", "back", "arms"] as BodyZone[]) { if (fp.zones[z]) fp.zones[z]!.flags.push("open"); }
+            } else if (COV_OVER_LONG_RE.test(clean)) {
+                for (const z of ["hips_pelvis", "groin", "butt", "thighs"] as BodyZone[]) cover(z, "covered");
+            }
+            if (COV_HOOD_UP_RE.test(clean)) cover("head_face", "partial");
+        }
+        if (slot === "socks") {
+            const sheerLeg = !sheerBlocked && /\b(?:sheer|fishnets?|mesh|pantyhose|nylons|see[\s-]?through)\b/i.test(clean) && !COV_OPAQUE_RE.test(clean);
+            const legV: ZoneVisibility = sheerLeg ? "sheer" : "covered";
+            if (COV_PANTYHOSE_RE.test(clean)) {
+                for (const z of ["thighs", "lower_legs", "feet"] as BodyZone[]) put(z, legV, sheerLeg ? "sheer" : undefined);
+                put("hips_pelvis", legV);
+                if (/\bleggings\b/i.test(clean)) put("feet", "exposed");
+            } else if (COV_THIGHHIGH_RE.test(clean)) {
+                put("thighs", "partial");
+                put("lower_legs", legV);
+                put("feet", legV);
+            } else if (COV_KNEEHIGH_RE.test(clean)) {
+                put("lower_legs", legV);
+                if (/\bleg\s+warmers\b/i.test(clean)) put("feet", "exposed");
+            }
+        }
+        if (slot === "footwear") {
+            if (COV_TALL_BOOTS_RE.test(clean)) {
+                put("lower_legs", "covered");
+                if (/\b(?:thigh[\s-]?high|over[\s-]?the[\s-]?knee|otk)\b/i.test(clean)) put("thighs", "partial");
+            } else if (COV_BOOTS_RE.test(clean)) {
+                put("lower_legs", /\b(?:ankle\s+boots?|booties|chelsea\s+boots?)\b/i.test(clean) ? "partial" : "covered");
+            }
+            if (COV_OPEN_SHOE_RE.test(clean) || (COV_HEELS_RE.test(clean) && !COV_BOOTS_RE.test(clean))) {
+                put("feet", "partial");
+            }
+        }
+
+        // 4. Head, neck and hand gear.
+        const gear = slot === "accessory" || (slot === "full_body" && COV_ENCLOSURE_RE.test(clean));
+        if (gear) {
+            if (COV_ENCLOSURE_RE.test(clean)) {
+                cover("head_face", "covered");
+                cover("eyes", "sheer");
+                cover("mouth", "covered");
+                cover("wrists_hands", "covered");
+                cover("feet", "covered");
+                cover("neck", "covered");
+                cover("arms", "covered");
+                cover("lower_legs", "covered");
+                addTrait("hooded");
+            }
+            if (COV_LACE_EYE_RE.test(clean)) {
+                cover("eyes", "sheer");
+                if (/\bblindfold/i.test(clean)) addTrait("blindfolded");
+            }
+            else if (COV_BLINDFOLD_RE.test(clean)) { cover("eyes", "covered"); addTrait("blindfolded"); }
+            else if (COV_TINTED_RE.test(clean)) cover("eyes", "partial");
+            if (COV_RING_GAG_RE.test(clean)) { cover("mouth", "partial"); addTrait("gagged"); }
+            else if (COV_GAG_RE.test(clean)) { cover("mouth", "covered"); addTrait("gagged"); }
+            else if (COV_FACE_MASK_RE.test(clean)) cover("mouth", "covered");
+            if (COV_HOOD_GEAR_RE.test(clean)) { cover("head_face", "covered"); addTrait("hooded"); }
+            else if (COV_VEIL_RE.test(clean)) cover("head_face", "sheer");
+            else if (COV_HEADSCARF_RE.test(clean)) { cover("head_face", "partial"); cover("neck", "covered"); }
+            else if (COV_MASK_RE.test(clean) && !COV_BLINDFOLD_RE.test(clean) && !COV_FACE_MASK_RE.test(clean) && !COV_LACE_EYE_RE.test(clean)) cover("head_face", "partial");
+            if (COV_SCARF_RE.test(clean)) cover("neck", "covered");
+            const collarRe = slot === "accessory" ? COV_COLLAR_ANY_RE : COV_COLLAR_GEAR_RE;
+            if (collarRe.test(clean) && !/\bcollared\s+(?:shirt|blouse)\b/i.test(clean)) { flagZone("neck", "collared"); addTrait("collared"); }
+            if (COV_MITTENS_RE.test(clean)) { cover("wrists_hands", "covered"); addTrait("mittened"); }
+            else if (COV_FINGERLESS_RE.test(clean)) cover("wrists_hands", "partial");
+            else if (COV_GLOVES_RE.test(clean)) cover("wrists_hands", "covered");
+            if (COV_LONG_GLOVES_RE.test(clean)) cover("arms", "partial");
+            if (COV_CUFFS_RE.test(clean)) { cover("wrists_hands", "partial"); addTrait("cuffed"); }
+        } else {
+            // A collar named on another piece (a top "with leather collar").
+            if (COV_COLLAR_GEAR_RE.test(clean)) { flagZone("neck", "collared"); addTrait("collared"); }
+        }
+
+        // 5. Material and fabric words.
+        if (!intimate && revealOn && !sheerBlocked && !COVER_ALL_RE.test(clean) && COV_SHEER_RE.test(clean)) {
+            for (const z of Object.keys(fp.zones) as BodyZone[]) {
+                const e = fp.zones[z]!;
+                if (!e.flagOnly && e.v === "covered" && z !== "eyes" && z !== "mouth" && z !== "head_face") { e.v = "sheer"; e.flags.push("sheer"); }
+            }
+        }
+        if (revealOn && COV_WET_RE.test(clean)) for (const e of Object.values(fp.zones)) if (e && !e.flagOnly && !e.flags.includes("wet")) e.flags.push("wet");
+        if (COV_TIGHT_RE.test(clean)) for (const e of Object.values(fp.zones)) if (e && !e.flagOnly && !e.flags.includes("tight")) e.flags.push("tight");
+        if (COVER_ALL_RE.test(clean)) for (const e of Object.values(fp.zones)) if (e && !e.flagOnly && !e.flags.includes("modest")) e.flags.push("modest");
+
+        for (const tr of COV_TRAIT_RES) {
+            if (tr.kind === "exposure" && !revealOn) continue;
+            if (tr.trait === "sheer" && sheerBlocked) continue;
+            if (tr.re.test(tr.trait === "lace" || tr.trait === "sheer" ? clean : raw)) addTrait(tr.trait);
+        }
+    }
+
+    // 6. The player's fixes.
+    if (!opts?.ignoreUserZones) {
+        for (const z of cfg.leavesExposed || []) {
+            delete fp.zones[z];
+            if (!fp.userZones.includes(z)) fp.userZones.push(z);
+        }
+        const zo = cfg.zoneOverrides || {};
+        for (const z of Object.keys(zo) as BodyZone[]) {
+            const v = zo[z];
+            if (!v || v === "unknown") continue;
+            put(z, v, "user_override");
+            fp.zones[z]!.flagOnly = false;
+            if (!fp.userZones.includes(z)) fp.userZones.push(z);
+        }
+    }
+    const lift = (zones: BodyZone[]): void => {
+        for (const z of zones) {
+            if (cfg.zoneOverrides && cfg.zoneOverrides[z]) continue;
+            const e = fp.zones[z];
+            if (e && !e.flagOnly && ZONE_RANK[e.v] < ZONE_RANK.partial) { e.v = "partial"; if (!e.flags.includes("user_override")) e.flags.push("user_override"); }
+        }
+    };
+    if (mode === "exposes_upper" || mode === "exposes_both") lift(UPPER_HALF_ZONES);
+    if (mode === "exposes_lower" || mode === "exposes_both") lift(LOWER_HALF_ZONES);
+
+    for (const t of traitOverrides) {
+        if (t.charAt(0) === "-") {
+            const name = t.slice(1);
+            fp.traits = fp.traits.filter(x => x !== name);
+        } else if (!fp.traits.includes(t)) {
+            fp.traits.push(t);
+        }
+    }
+    return fp;
+}
+
+// True / false when the player's zone fixes on this piece decide whether the
+// half shows; null when they say nothing about it.
+function zoneFixRevealsHalf(cfg: ItemCoverageConfig, half: "upper" | "lower"): boolean | null {
+    const zones = half === "upper" ? UPPER_HALF_ZONES : LOWER_HALF_ZONES;
+    let seen = false;
+    let reveals = false;
+    for (const z of zones) {
+        if (cfg.leavesExposed && cfg.leavesExposed.includes(z)) { seen = true; reveals = true; continue; }
+        const v = cfg.zoneOverrides ? cfg.zoneOverrides[z] : undefined;
+        if (v) { seen = true; if (ZONE_RANK[v] >= ZONE_RANK.partial) reveals = true; }
+    }
+    return seen ? reveals : null;
+}
+
+// Does this piece let the underwear of one half show (or its absence)?
+// Auto falls back to the 1.1.5 word test the caller passes in.
+function itemRevealsHalf(it: DressrItem, half: "upper" | "lower", autoTest: () => boolean): boolean {
+    const cfg: ItemCoverageConfig = it.coverageConfig || {};
+    const mode: ExposureOverrideMode = cfg.exposureMode || "auto";
+    if (mode === "exposes_both") return true;
+    if (mode === "exposes_upper") return half === "upper";
+    if (mode === "exposes_lower") return half === "lower";
+    const fix = zoneFixRevealsHalf(cfg, half);
+    if (fix !== null) return fix;
+    if (mode === "not_exposing" || mode === "custom") return false;
+    return autoTest();
+}
+
+// 1.2.0: the one place that decides whether the bra area and the panty area
+// show. Auto gives the same answers as the 1.1.5 evaluateIntimateExposure,
+// so existing outfits keep their tags. The player's fixes on a piece change it.
+function computeUnderlayerVisibility(
+    bySlot: Partial<Record<DressrSlot, DressrItem>>,
+    activeSet: Set<DressrItem>
+): { upperExposed: boolean; lowerExposed: boolean; upperBy?: DressrItem; lowerBy?: DressrItem } {
+    const pick = (sl: DressrSlot): DressrItem | null => (bySlot[sl] && activeSet.has(bySlot[sl]!)) ? bySlot[sl]! : null;
+    const fullBodyItem = pick("full_body");
+    const topItem = pick("top");
+    const bottomItem = pick("bottom");
+    const overwearItem = pick("overwear");
+    const lingerieItem = pick("lingerie");
+
+    if (lingerieItem) return { upperExposed: false, lowerExposed: false };
+    if (fullBodyItem && ONE_PIECE_NO_UNDERWEAR_RE.test(`${fullBodyItem.name} ${fullBodyItem.v5Tags}`)) {
+        return { upperExposed: false, lowerExposed: false };
+    }
+    const words = (it: DressrItem | null): string => it ? `${it.name}, ${it.v5Tags || ""}` : "";
+    // upperBy / lowerBy: the piece that lets that half show (for the Fix list).
+    // None when nothing covers the half at all.
+    if (fullBodyItem) {
+        const fb = words(fullBodyItem);
+        const up = itemRevealsHalf(fullBodyItem, "upper", () => !COVER_ALL_RE.test(fb) && FULL_BODY_UPPER_REVEAL_RE.test(fb));
+        const low = itemRevealsHalf(fullBodyItem, "lower", () => !COVER_ALL_RE.test(fb) && !MAXI_RE.test(fb) && FULL_BODY_LOWER_REVEAL_RE.test(fb));
+        return {
+            upperExposed: up,
+            lowerExposed: low,
+            ...(up ? { upperBy: fullBodyItem } : {}),
+            ...(low ? { lowerBy: fullBodyItem } : {})
+        };
+    }
+
+    let upperExposed = true;
+    let upperBy: DressrItem | undefined;
+    if (topItem) {
+        upperExposed = itemRevealsHalf(topItem, "upper", () => !COVER_ALL_RE.test(words(topItem)) && UPPER_EXPOSING_TAG_RE.test(topItem.v5Tags || ""));
+        if (upperExposed) upperBy = topItem;
+    } else if (overwearItem) {
+        upperExposed = itemRevealsHalf(overwearItem, "upper", () => UPPER_EXPOSING_TAG_RE.test(overwearItem.v5Tags || ""));
+        if (upperExposed) upperBy = overwearItem;
+    }
+
+    let lowerExposed = true;
+    let lowerBy: DressrItem | undefined;
+    if (bottomItem) {
+        const bw = words(bottomItem);
+        lowerExposed = itemRevealsHalf(bottomItem, "lower", () => !COVER_ALL_RE.test(bw) && !MAXI_RE.test(bw) && LOWER_EXPOSING_TAG_RE.test(bottomItem.v5Tags || ""));
+        if (lowerExposed) lowerBy = bottomItem;
+    } else if (overwearItem) {
+        lowerExposed = itemRevealsHalf(overwearItem, "lower", () => LOWER_EXPOSING_TAG_RE.test(overwearItem.v5Tags || ""));
+        if (lowerExposed) lowerBy = overwearItem;
+    }
+    return { upperExposed, lowerExposed, ...(upperBy ? { upperBy } : {}), ...(lowerBy ? { lowerBy } : {}) };
+}
+
+// Kept for older callers: now a thin wrapper over computeUnderlayerVisibility.
 function evaluateIntimateExposure(
     bySlot: Partial<Record<DressrSlot, DressrItem>>,
     activeSet: Set<DressrItem>
 ): { upperExposed: boolean; lowerExposed: boolean } {
-    const fullBodyItem = (bySlot.full_body && activeSet.has(bySlot.full_body)) ? bySlot.full_body : null;
-    const topItem = (bySlot.top && activeSet.has(bySlot.top)) ? bySlot.top : null;
-    const bottomItem = (bySlot.bottom && activeSet.has(bySlot.bottom)) ? bySlot.bottom : null;
-    const overwearItem = (bySlot.overwear && activeSet.has(bySlot.overwear)) ? bySlot.overwear : null;
-    const lingerieItem = (bySlot.lingerie && activeSet.has(bySlot.lingerie)) ? bySlot.lingerie : null;
+    const v = computeUnderlayerVisibility(bySlot, activeSet);
+    return { upperExposed: v.upperExposed, lowerExposed: v.lowerExposed };
+}
 
-    if (lingerieItem) {
-        return { upperExposed: false, lowerExposed: false };
-    }
-    if (fullBodyItem && ONE_PIECE_NO_UNDERWEAR_RE.test(`${fullBodyItem.name} ${fullBodyItem.v5Tags}`)) {
-        return { upperExposed: false, lowerExposed: false };
+function emptyCoverageZones(v: ZoneVisibility): Record<BodyZone, ZoneCoverageEntry> {
+    const out = {} as Record<BodyZone, ZoneCoverageEntry>;
+    for (const z of BODY_ZONES) out[z] = { visibility: v, topSlot: null };
+    return out;
+}
+
+// Layer order: inner pieces first, so an outer piece wins a tie for topSlot.
+const COVERAGE_LAYER_ORDER: DressrSlot[] = [
+    "intimate_top", "intimate_bottom", "lingerie", "socks", "footwear", "full_body", "top", "bottom", "overwear", "accessory"
+];
+
+// 1.2.0: the zone coverage snapshot of one character, from the pieces that
+// assembleOutfitSnapshot also uses (bySlot and filteredWearable include the
+// locked underwear while intimate items are off).
+function evaluateZoneCoverage(
+    state: DressrState,
+    characterId: string,
+    bySlot: Partial<Record<DressrSlot, DressrItem>>,
+    filteredWearable: DressrItem[],
+    opts: { allowIntimate: boolean }
+): CharacterCoverageSnapshot {
+    const w = state.wardrobes[characterId];
+    const allowInt = opts.allowIntimate;
+    const realCount = filteredWearable.filter(it => !it.lockedDefault).length;
+    const ext = _externalOverrideByChar[characterId];
+    const extOverride = !!(ext && ext.mode === "override");
+    const snap: CharacterCoverageSnapshot = {
+        characterId,
+        updatedAt: nowMs(),
+        known: false,
+        confidence: "none",
+        intimateAllowed: allowInt,
+        zones: emptyCoverageZones("unknown"),
+        garmentTraits: [],
+        underlayers: { top: "unknown", bottom: "unknown", topVisible: false, bottomVisible: false },
+        exposureScore: 0,
+        flags: {
+            isNude: false, isTopless: false, isBottomless: false, isBarefoot: false,
+            isBraless: false, isCommando: false, isBlindfolded: false, isGagged: false,
+            hasSheerOuter: false, hasOpenOuter: false, externalOverrideActive: extOverride
+        },
+        slots: {},
+        exposingItems: []
+    };
+    const wornEmptyNude = !!(w && w.wornEmpty && realCount === 0 && allowInt);
+    if (!wornEmptyNude && (!w || realCount === 0)) {
+        if (extOverride) snap.confidence = "overridden";
+        return snap;
     }
 
-    if (fullBodyItem) {
-        const fb = `${fullBodyItem.name}, ${fullBodyItem.v5Tags || ""}`;
-        if (COVER_ALL_RE.test(fb)) return { upperExposed: false, lowerExposed: false };
-        return {
-            upperExposed: FULL_BODY_UPPER_REVEAL_RE.test(fb),
-            lowerExposed: !MAXI_RE.test(fb) && FULL_BODY_LOWER_REVEAL_RE.test(fb)
-        };
-    }
-    const words = (it: DressrItem | null): string => it ? `${it.name}, ${it.v5Tags || ""}` : "";
+    const storyOnly = !!(w && w.storyOnly);
+    snap.known = true;
+    snap.confidence = storyOnly ? "partial_story_only" : "full";
+    snap.zones = emptyCoverageZones(storyOnly ? "unknown" : "exposed");
 
-    let upperExposed = false;
-    if (topItem || fullBodyItem) {
-        const upperTags = [topItem?.v5Tags, fullBodyItem?.v5Tags].filter(Boolean).join(", ");
-        upperExposed = !COVER_ALL_RE.test(words(topItem)) && UPPER_EXPOSING_TAG_RE.test(upperTags);
-    } else if (overwearItem) {
-        upperExposed = UPPER_EXPOSING_TAG_RE.test(overwearItem.v5Tags || "");
+    const activeSet = new Set(filteredWearable);
+    const has = (sl: DressrSlot): DressrItem | null => (bySlot[sl] && activeSet.has(bySlot[sl]!)) ? bySlot[sl]! : null;
+    const flagSets: Partial<Record<BodyZone, string[]>> = {};
+    const traits: string[] = [];
+    let hasOpenOuter = false;
+
+    for (const slot of COVERAGE_LAYER_ORDER) {
+        const it = has(slot);
+        if (!it) continue;
+        if (!it.lockedDefault) snap.slots[slot] = { id: it.id, name: it.name };
+        const fp = buildItemFootprint(it);
+        for (const t of fp.traits) if (!traits.includes(t)) traits.push(t);
+        const outer = !isIntimateSlot(slot);
+        const exposingZones: Partial<Record<BodyZone, ZoneVisibility>> = {};
+        const def = DEFAULT_SLOT_FOOTPRINT[slot] || {};
+        for (const z of Object.keys(fp.zones) as BodyZone[]) {
+            const e = fp.zones[z]!;
+            if (e.flags.length) {
+                const fs = flagSets[z] || (flagSets[z] = []);
+                for (const f of e.flags) if (!fs.includes(f)) fs.push(f);
+            }
+            if (outer && e.flags.includes("open")) hasOpenOuter = true;
+            if (e.flagOnly) continue;
+            const cur = snap.zones[z];
+            if (cur.visibility === "unknown" || ZONE_RANK[e.v] <= ZONE_RANK[cur.visibility]) {
+                snap.zones[z] = {
+                    visibility: e.v,
+                    topSlot: slot,
+                    ...(it.lockedDefault ? {} : { topItemId: it.id, topItemName: it.name })
+                };
+            }
+            // The Fix list: a chest, nipple, groin or butt zone that the slot
+            // covers by default but this piece leaves open, or any sheer zone.
+            // A crop top or an open jacket alone is not "exposing".
+            if (outer && def[z] && FIX_LIST_ZONES.includes(z) && ZONE_RANK[e.v] > ZONE_RANK[def[z]!] && ZONE_RANK[e.v] >= ZONE_RANK.partial) exposingZones[z] = e.v;
+            else if (outer && e.v === "sheer") exposingZones[z] = e.v;
+        }
+        if (slot !== "overwear") {
+            for (const z of Object.keys(def) as BodyZone[]) {
+                if (outer && !fp.zones[z] && FIX_LIST_ZONES.includes(z)) exposingZones[z] = "exposed";
+            }
+        }
+        if (outer && !it.lockedDefault && Object.keys(exposingZones).length) {
+            snap.exposingItems.push({ itemId: it.id, name: it.name, slot, zones: exposingZones });
+        }
+    }
+
+    for (const z of BODY_ZONES) {
+        const e = snap.zones[z];
+        if (e.visibility === "exposed" || e.visibility === "unknown") {
+            snap.zones[z] = { visibility: e.visibility, topSlot: null };
+        }
+        const fs = flagSets[z];
+        if (fs && fs.length) snap.zones[z].fabricFlags = fs.slice();
+    }
+
+    // Underwear state of each half.
+    const vis = computeUnderlayerVisibility(bySlot, activeSet);
+    snap.underlayers.topVisible = vis.upperExposed;
+    snap.underlayers.bottomVisible = vis.lowerExposed;
+    // A piece whose words let the underwear show joins the Fix list too, so
+    // a misread ("fitted sweater" read as showing the bra) can be fixed.
+    const noteReveal = (by: DressrItem | undefined, half: "upper" | "lower"): void => {
+        if (!by || by.lockedDefault) return;
+        let entry = snap.exposingItems.find(x => x.itemId === by.id);
+        if (!entry) {
+            entry = { itemId: by.id, name: by.name, slot: by.slot, zones: {} };
+            snap.exposingItems.push(entry);
+        }
+        if (!entry.revealsUnderwear) entry.revealsUnderwear = [];
+        if (!entry.revealsUnderwear.includes(half)) entry.revealsUnderwear.push(half);
+    };
+    noteReveal(vis.upperBy, "upper");
+    noteReveal(vis.lowerBy, "lower");
+    const fb = has("full_body");
+    const onePiece = !!(fb && ONE_PIECE_NO_UNDERWEAR_RE.test(`${fb.name} ${fb.v5Tags}`));
+    const btm = has("bottom");
+    const mensSwim = !!(btm && MENS_SWIMWEAR_RE.test(`${btm.name} ${btm.v5Tags}`));
+    const topApplies = doesEmptyIntimateTopApply(w, getCharacterGender(characterId));
+    if (!allowInt) {
+        snap.underlayers.top = "locked";
+        snap.underlayers.bottom = "locked";
     } else {
-        upperExposed = true;
+        snap.underlayers.top = (has("intimate_top") || has("lingerie")) ? "worn"
+            : (onePiece || !topApplies) ? "exempt"
+                : storyOnly ? "unknown" : "missing";
+        snap.underlayers.bottom = (has("intimate_bottom") || has("lingerie")) ? "worn"
+            : (onePiece || mensSwim) ? "exempt"
+                : storyOnly ? "unknown" : "missing";
     }
 
-    let lowerExposed = false;
-    if (bottomItem || fullBodyItem) {
-        const lowerTags = [bottomItem?.v5Tags, fullBodyItem?.v5Tags].filter(Boolean).join(", ");
-        const bw = words(bottomItem);
-        lowerExposed = !COVER_ALL_RE.test(bw) && !MAXI_RE.test(bw) && LOWER_EXPOSING_TAG_RE.test(lowerTags);
-    } else if (overwearItem) {
-        lowerExposed = LOWER_EXPOSING_TAG_RE.test(overwearItem.v5Tags || "");
+    // Safety: with intimate items off, adult-only traits never leave Dressr.
+    snap.garmentTraits = allowInt ? traits : traits.filter(t => !ADULT_ONLY_TRAITS.includes(t));
+
+    // Score and flags.
+    let num = 0;
+    let den = 0;
+    for (const z of BODY_ZONES) {
+        const v = snap.zones[z].visibility;
+        if (v === "unknown" || !ZONE_WEIGHTS[z]) continue;
+        num += ZONE_WEIGHTS[z] * VISIBILITY_EXPOSURE[v];
+        den += ZONE_WEIGHTS[z];
+    }
+    snap.exposureScore = den > 0 ? Math.round((100 * num) / den) : 0;
+    const zv = (z: BodyZone): ZoneVisibility => snap.zones[z].visibility;
+    snap.flags.isTopless = zv("nipples") === "exposed";
+    snap.flags.isBottomless = zv("groin") === "exposed" && zv("butt") === "exposed";
+    snap.flags.isNude = snap.flags.isTopless && snap.flags.isBottomless;
+    snap.flags.isBarefoot = zv("feet") === "exposed";
+    snap.flags.isBraless = allowInt && snap.underlayers.top === "missing";
+    snap.flags.isCommando = allowInt && snap.underlayers.bottom === "missing";
+    snap.flags.isBlindfolded = snap.garmentTraits.includes("blindfolded");
+    snap.flags.isGagged = snap.garmentTraits.includes("gagged");
+    snap.flags.hasSheerOuter = BODY_ZONES.some(z => snap.zones[z].visibility === "sheer" && !!snap.zones[z].topSlot && !isIntimateSlot(snap.zones[z].topSlot!));
+    snap.flags.hasOpenOuter = hasOpenOuter || snap.garmentTraits.includes("open_front");
+
+    // 1.2.0: another app's override outfit is what the character wears now,
+    // so Dressr's closet says nothing reliable about the zones.
+    if (extOverride) {
+        snap.confidence = "overridden";
+        snap.zones = emptyCoverageZones("unknown");
+        snap.garmentTraits = [];
+        snap.underlayers = { top: "unknown", bottom: "unknown", topVisible: false, bottomVisible: false };
+        snap.exposureScore = 0;
+        for (const k of Object.keys(snap.flags) as (keyof CharacterCoverageSnapshot["flags"])[]) snap.flags[k] = false;
+        snap.flags.externalOverrideActive = true;
+        snap.exposingItems = [];
+    }
+    return snap;
+}
+
+// The worn pieces as assembleOutfitSnapshot sees them: intimate pieces
+// removed while not allowed, and the locked underwear added.
+function resolveSnapshotWearables(state: DressrState, characterId: string, allowInt: boolean): {
+    realWearable: DressrItem[];
+    bySlot: Partial<Record<DressrSlot, DressrItem>>;
+    filteredWearable: DressrItem[];
+} {
+    const { wearable, bySlot: rawBySlot } = getEquippedItemsForCharacter(state, characterId);
+    const realWearable = wearable.filter(it => allowInt || !isIntimateItem(it));
+    // 1.1.4: with intimate items off, locked plain underwear fills the two
+    // underwear slots (and replaces any hidden intimate piece in them).
+    const locked = getLockedUnderwear(state, characterId, allowInt);
+    const lockedItems = Object.values(locked) as DressrItem[];
+    const bySlot: Partial<Record<DressrSlot, DressrItem>> = { ...rawBySlot, ...locked };
+    if (!allowInt && bySlot.lingerie && isIntimateItem(bySlot.lingerie)) delete bySlot.lingerie;
+    return { realWearable, bySlot, filteredWearable: realWearable.concat(lockedItems) };
+}
+
+function computeCoverageForCharacter(state: DressrState, characterId: string, opts?: { allowIntimate?: boolean }): CharacterCoverageSnapshot {
+    const allowInt = opts?.allowIntimate !== undefined ? opts.allowIntimate : isIntimateAllowed(state, characterId);
+    const r = resolveSnapshotWearables(state, characterId, allowInt);
+    return evaluateZoneCoverage(state, characterId, r.bySlot, r.filteredWearable, { allowIntimate: allowInt });
+}
+
+function computeCoverageDiff(
+    prev: CharacterCoverageSnapshot | undefined,
+    next: CharacterCoverageSnapshot,
+    reason: string,
+    sourceApp?: string
+): CoverageDiff {
+    const diff: CoverageDiff = {
+        hasDiff: false,
+        isBaseline: false,
+        reason,
+        ...(sourceApp ? { sourceApp } : {}),
+        newlyExposed: [],
+        newlyCovered: [],
+        traitsAdded: [],
+        traitsRemoved: [],
+        underlayerChanges: [],
+        slotChanges: [],
+        exposureDelta: 0
+    };
+    const unknownish = (s: CharacterCoverageSnapshot): boolean => s.confidence === "none" || s.confidence === "overridden";
+    if (!prev) {
+        // First look after a reload: a baseline, no alerts.
+        diff.isBaseline = true;
+        diff.hasDiff = next.known || next.confidence === "overridden";
+        return diff;
+    }
+    diff.isBaseline = unknownish(prev) || unknownish(next);
+
+    for (const z of BODY_ZONES) {
+        const from = prev.zones[z].visibility;
+        const to = next.zones[z].visibility;
+        if (from === to) continue;
+        diff.hasDiff = true;
+        if (diff.isBaseline || from === "unknown" || to === "unknown") continue;
+        if (ZONE_RANK[to] > ZONE_RANK[from]) {
+            const p = prev.zones[z];
+            diff.newlyExposed.push({ zone: z, from, to, causedBySlot: p.topSlot, ...(p.topItemName ? { causedByItemName: p.topItemName } : {}) });
+        } else {
+            const n = next.zones[z];
+            diff.newlyCovered.push({ zone: z, from, to, causedBySlot: n.topSlot, ...(n.topItemName ? { causedByItemName: n.topItemName } : {}) });
+        }
+    }
+    // On a baseline (to or from unknown), traits and underwear states change
+    // with no real change in clothes, so they count as a change but not as alerts.
+    const traitsMoved = next.garmentTraits.some(t => !prev.garmentTraits.includes(t)) || prev.garmentTraits.some(t => !next.garmentTraits.includes(t));
+    if (diff.isBaseline) {
+        if (traitsMoved) diff.hasDiff = true;
     } else {
-        lowerExposed = true;
+        for (const t of next.garmentTraits) if (!prev.garmentTraits.includes(t)) diff.traitsAdded.push(t);
+        for (const t of prev.garmentTraits) if (!next.garmentTraits.includes(t)) diff.traitsRemoved.push(t);
     }
+    for (const part of ["top", "bottom"] as const) {
+        const from = prev.underlayers[part];
+        const to = next.underlayers[part];
+        if (from === to) continue;
+        if (diff.isBaseline && (from === "unknown" || to === "unknown")) { diff.hasDiff = true; continue; }
+        const sl: DressrSlot = part === "top" ? "intimate_top" : "intimate_bottom";
+        const ref = next.slots[sl] || prev.slots[sl];
+        diff.underlayerChanges.push({ part, from, to, ...(ref ? { itemId: ref.id, itemName: ref.name } : {}) });
+    }
+    if (prev.underlayers.topVisible !== next.underlayers.topVisible || prev.underlayers.bottomVisible !== next.underlayers.bottomVisible) diff.hasDiff = true;
+    for (const sl of SLOT_ORDER) {
+        if (sl === "room_prop") continue;
+        const a = prev.slots[sl];
+        const b = next.slots[sl];
+        if (!a && !b) continue;
+        if (a && b && a.id === b.id) continue;
+        diff.slotChanges.push({
+            slot: sl,
+            change: !a ? "equipped" : (!b ? "removed" : "replaced"),
+            ...(a ? { prevItemId: a.id, prevItemName: a.name } : {}),
+            ...(b ? { nextItemId: b.id, nextItemName: b.name } : {})
+        });
+    }
+    if (diff.traitsAdded.length || diff.traitsRemoved.length || diff.underlayerChanges.length || diff.slotChanges.length) diff.hasDiff = true;
+    diff.exposureDelta = next.exposureScore - prev.exposureScore;
+    return diff;
+}
 
-    return { upperExposed, lowerExposed };
+// Sends to every script, with no target, so any app can listen.
+async function broadcastToApps(payload: Record<string, any>): Promise<void> {
+    try {
+        const msgApi = (api.v1 as any).messaging;
+        if (!msgApi || typeof msgApi.broadcast !== "function") return;
+        await msgApi.broadcast({
+            protocol: NAIPHONE_EXT_PROTOCOL,
+            apiVersion: NAIPHONE_EXT_API_VERSION,
+            appId: DRESSR_APP_ID,
+            providerId: DRESSR_PROVIDER_ID,
+            senderScriptId: getSelfScriptId(),
+            ...payload
+        });
+    } catch (e) {
+        api.v1.error(`[Dressr] broadcast(${String(payload.type || "?")}) failed: ${formatErr(e)}`);
+    }
+}
+
+// Computes the character's coverage, diffs it against the last one sent, and
+// broadcasts naiphone:outfit:coverageUpdated when something changed. "force"
+// sends it even with no change (an adult content change or a resync).
+async function publishCoverageForCharacter(
+    state: DressrState,
+    characterId: string,
+    reason: string,
+    opts?: { sourceApp?: string; force?: boolean; next?: CharacterCoverageSnapshot }
+): Promise<void> {
+    const next = opts?.next || computeCoverageForCharacter(state, characterId);
+    const prev = _lastCoverageByChar[characterId];
+    const diff = computeCoverageDiff(prev, next, reason, opts?.sourceApp);
+    _lastCoverageByChar[characterId] = next;
+    if (!diff.hasDiff && !(opts?.force && (next.known || !!prev))) return;
+    await broadcastToApps({
+        type: "naiphone:outfit:coverageUpdated",
+        characterId,
+        reason,
+        snapshot: next,
+        diff,
+        updatedAt: nowMs()
+    });
+}
+
+// Compact form for the Hook A push (Core ignores keys it does not know).
+function buildCoverageSummary(cov: CharacterCoverageSnapshot): Record<string, any> {
+    const zoneMap: Partial<Record<BodyZone, ZoneVisibility>> = {};
+    for (const z of BODY_ZONES) zoneMap[z] = cov.zones[z].visibility;
+    return {
+        confidence: cov.confidence,
+        exposureScore: cov.exposureScore,
+        flags: cov.flags,
+        garmentTraits: cov.garmentTraits,
+        zoneMap
+    };
+}
+
+function formatZoneList(zones: Partial<Record<BodyZone, ZoneVisibility>>): string {
+    return (Object.keys(zones) as BodyZone[])
+        .sort((a, b) => BODY_ZONES.indexOf(a) - BODY_ZONES.indexOf(b))
+        .map(z => `${z}: ${zones[z]}`)
+        .join(", ");
 }
 
 interface EmptySlotStateResult {
@@ -2116,10 +3220,9 @@ function assembleOutfitSnapshot(
 } {
     const w = state.wardrobes[characterId];
     const allowInt = opts?.allowIntimate !== undefined ? opts.allowIntimate : isIntimateAllowed(state, characterId);
-    const { wearable, bySlot: rawBySlot } = getEquippedItemsForCharacter(state, characterId);
-
-    // Filter out intimate items if intimate tier is disallowed for this query
-    const realWearable = wearable.filter(it => allowInt || !isIntimateItem(it));
+    // 1.2.0: the same pieces as the zone coverage (resolveSnapshotWearables):
+    // intimate pieces left out when not allowed, locked underwear added.
+    const { realWearable, bySlot, filteredWearable } = resolveSnapshotWearables(state, characterId, allowInt);
 
     // 1.1.7: an empty outfit worn on purpose means nude (adult content only).
     if (w && w.wornEmpty && realWearable.length === 0 && allowInt) {
@@ -2160,14 +3263,6 @@ function assembleOutfitSnapshot(
             updatedAt: nowMs()
         };
     }
-
-    // 1.1.4: with intimate items off, locked plain underwear fills the two
-    // underwear slots (and replaces any hidden intimate piece in them).
-    const locked = getLockedUnderwear(state, characterId, allowInt);
-    const lockedItems = Object.values(locked) as DressrItem[];
-    const bySlot: Partial<Record<DressrSlot, DressrItem>> = { ...rawBySlot, ...locked };
-    if (!allowInt && bySlot.lingerie && isIntimateItem(bySlot.lingerie)) delete bySlot.lingerie;
-    const filteredWearable = realWearable.concat(lockedItems);
 
     const hasBaseItems = Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0;
     const gender = getCharacterGender(characterId);
@@ -2316,9 +3411,12 @@ function assembleOutfitSnapshot(
 
 function buildCorePushSnapshotPayload(
     snap: ReturnType<typeof assembleOutfitSnapshot>,
-    reason: string = "sync"
+    reason: string = "sync",
+    // 1.2.0: optional zone coverage, sent as a compact coverageSummary.
+    coverage?: CharacterCoverageSnapshot
 ): Record<string, any> {
     return {
+        ...(coverage ? { coverageSummary: buildCoverageSummary(coverage) } : {}),
         providerId: snap.providerId,
         characterId: snap.characterId,
         priority: DRESSR_PROVIDER_PRIORITY,
@@ -2428,7 +3526,9 @@ async function pushOutfitSnapshotForCharacter(
     // (the wardrobe push can wait seconds for a location lookup). Hook
     // handlers send their ack here, because Core waits only ~450 ms and
     // otherwise applies the change a second time on its own.
-    afterSnapshot?: () => Promise<void>
+    afterSnapshot?: () => Promise<void>,
+    // 1.2.0: the app whose command caused the change, for the coverage diff.
+    sourceApp?: string
 ): Promise<void> {
     pruneTemporaryItems(state, characterId);
     if (reason === "user_action") {
@@ -2438,29 +3538,42 @@ async function pushOutfitSnapshotForCharacter(
         if (pw && pw.storyOnly) delete pw.storyOnly;
     }
     const snap = assembleOutfitSnapshot(state, characterId);
+    // 1.2.0: computing the coverage is quick and needs no host call. Its
+    // broadcast waits until after the hook ack, so Core's ~450 ms ack wait
+    // never includes it.
+    const coverage = computeCoverageForCharacter(state, characterId);
     await sendToHost({
         type: "naiphone:outfit:pushSnapshot",
-        ...buildCorePushSnapshotPayload(snap, reason)
+        ...buildCorePushSnapshotPayload(snap, reason, coverage)
     });
     if (afterSnapshot) {
         try { await afterSnapshot(); } catch (e) { api.v1.error(`[Dressr] Hook ack failed: ${formatErr(e)}`); }
     }
+    await publishCoverageForCharacter(state, characterId, reason, { next: coverage, ...(sourceApp ? { sourceApp } : {}) });
     await pushWardrobeForCharacter(state, characterId);
     await syncDressrStoryContext(state);
 }
 
 async function pushAllActiveOutfitSnapshots(
     state: DressrState,
-    reason: string = "sync"
+    reason: string = "sync",
+    // 1.2.0: the coverage reason, when it differs from the Core reason
+    // ("adult_toggle" goes to other apps, Core still gets "sync").
+    coverageReason?: string
 ): Promise<void> {
     for (const cid of Object.keys(state.wardrobes)) {
         const snap = assembleOutfitSnapshot(state, cid);
+        const coverage = computeCoverageForCharacter(state, cid);
         if (snap.mode !== "default") {
             await sendToHost({
                 type: "naiphone:outfit:pushSnapshot",
-                ...buildCorePushSnapshotPayload(snap, reason)
+                ...buildCorePushSnapshotPayload(snap, reason, coverage)
             });
         }
+        await publishCoverageForCharacter(state, cid, coverageReason || reason, {
+            next: coverage,
+            force: coverageReason === "adult_toggle"
+        });
         await pushWardrobeForCharacter(state, cid);
     }
     await syncDressrStoryContext(state);
@@ -2619,6 +3732,12 @@ function bestPieceMatch<T extends DressrItem>(items: T[], query: string, min = 0
         if (s > bestScore) { best = it; bestScore = s; }
     }
     return best;
+}
+
+// 1.2.0: the app behind a hook command, for coverage diffs. Core relays
+// commands with its own appId, so an explicit sourceApp wins.
+function hookSourceApp(data: any): string {
+    return String(data?.sourceApp || data?.appId || "").trim();
 }
 
 async function sendHookReply(targetScriptId: string, payload: Record<string, any>): Promise<void> {
@@ -2783,7 +3902,7 @@ async function handleHookRemoveClothingCommand(fromScriptId: string, data: any):
     await saveState(state);
 
     const reason = String(data.reason || (data.clearExternalOverride === true ? "user_action" : "hook_command")).trim() || "hook_command";
-    await pushOutfitSnapshotForCharacter(state, cid, reason, () => sendAck(true, removed));
+    await pushOutfitSnapshotForCharacter(state, cid, reason, () => sendAck(true, removed), hookSourceApp(data));
 
     if (_isOpen && _selectedCharacterId === cid && (_activeScreen === "closet" || _activeScreen === "outfits")) {
         await renderCurrentScreen(false);
@@ -2878,7 +3997,7 @@ async function handleHookAddItemCommand(fromScriptId: string, data: any): Promis
     delete _slotValidationCache[cid];
     await saveState(state);
     await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"),
-        () => ack(true, [{ itemId: item.id, name: item.name, slot: item.slot, worn: action !== "keep", kept: !item.temporary }]));
+        () => ack(true, [{ itemId: item.id, name: item.name, slot: item.slot, worn: action !== "keep", kept: !item.temporary }]), hookSourceApp(data));
     if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
 }
 
@@ -3042,7 +4161,7 @@ async function handleHookWearOutfitCommand(fromScriptId: string, data: any): Pro
     delete _slotValidationCache[cid];
     await saveState(state);
     await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"),
-        () => ack(true, { items, outfitId: outfit!.id, outfitName: outfit!.name, created }));
+        () => ack(true, { items, outfitId: outfit!.id, outfitName: outfit!.name, created }), hookSourceApp(data));
     if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
 }
 
@@ -3144,7 +4263,7 @@ async function handleHookReleaseOutfitCommand(fromScriptId: string, data: any): 
     const restored = endUniformInWardrobe(state, cid);
     delete _slotValidationCache[cid];
     await saveState(state);
-    if (restored) await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"), () => ack(true, true));
+    if (restored) await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"), () => ack(true, true), hookSourceApp(data));
     else await ack(true, false);
     if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
 }
@@ -3191,7 +4310,7 @@ async function handleHookDiscardItemCommand(fromScriptId: string, data: any): Pr
     delete _slotValidationCache[cid];
     await saveState(state);
     await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"),
-        () => ack(true, [{ itemId: hit!.id, name: hit!.name, slot: hit!.slot, why }]));
+        () => ack(true, [{ itemId: hit!.id, name: hit!.name, slot: hit!.slot, why }]), hookSourceApp(data));
     if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
 }
 
@@ -3266,6 +4385,8 @@ interface ParsedDressrItemDef {
     v5Tags: string;
     suppressTags: string;
     proseSummary: string;
+    /** 1.2.0: from exposure:, coverage: and traits: lines */
+    coverageConfig?: ItemCoverageConfig;
 }
 
 interface ParsedDressrOutfitDef {
@@ -3629,6 +4750,24 @@ function parseDressrDataBlocksFromText(rawText: string, sourceEntryId: string): 
                 else if (key === "v5_tags" || key === "v5" || key === "tags") d.v5Tags = val;
                 else if (key === "suppress" || key === "suppress_tags") d.suppressTags = val;
                 else if (key === "prose" || key === "prose_summary") d.proseSummary = val;
+                // 1.2.0: coverage fixes for the piece.
+                else if (key === "exposure" || key === "exposure_mode") {
+                    const m = val.trim().toLowerCase().replace(/[\s\-]+/g, "_");
+                    d.coverageConfig = { ...(d.coverageConfig || {}), exposureMode: isExposureMode(m) ? m : "auto" };
+                } else if (key === "coverage" || key === "zones" || key === "zone_coverage" || key === "leaves_exposed") {
+                    const parsed = key === "leaves_exposed"
+                        ? { zoneOverrides: {}, leavesExposed: val.split(/[,;]+/).map(z => sanitizeBodyZone(z)).filter((z): z is BodyZone => !!z) }
+                        : parseCoverageZonesLine(val);
+                    const prev = d.coverageConfig || {};
+                    d.coverageConfig = {
+                        ...prev,
+                        zoneOverrides: { ...(prev.zoneOverrides || {}), ...parsed.zoneOverrides },
+                        leavesExposed: Array.from(new Set([...(prev.leavesExposed || []), ...parsed.leavesExposed]))
+                    };
+                } else if (key === "traits" || key === "trait_overrides") {
+                    const prev = d.coverageConfig || {};
+                    d.coverageConfig = { ...prev, traitOverrides: Array.from(new Set([...(prev.traitOverrides || []), ...parseTraitsLine(val)])) };
+                }
             }
         }
     }
@@ -3842,6 +4981,7 @@ function applyParsedDressrCharacterToState(
                     existing.suppressTags = suppressTags;
                     existing.proseSummary = proseSummary;
                     existing.tier = isIntimateSlot(slot) ? "intimate" : sanitizeTier(bi.tier, slot);
+                    setItemCoverageConfig(existing, bi.coverageConfig);
                     baseUpdated++;
                 }
                 if (!w.ownedItemIds.includes(existing.id)) w.ownedItemIds.push(existing.id);
@@ -3862,6 +5002,7 @@ function applyParsedDressrCharacterToState(
                     proseSummary,
                     isCustom: false,
                     isBaseItem: true,
+                    ...withCoverageConfig(bi.coverageConfig),
                     createdAt: nowMs(),
                     status: "owned"
                 };
@@ -3937,6 +5078,7 @@ function applyParsedDressrCharacterToState(
                     prevItem.suppressTags = suppressTags;
                     prevItem.proseSummary = proseSummary;
                     prevItem.tier = tier;
+                    setItemCoverageConfig(prevItem, piece.coverageConfig);
                     itemId = prevItem.id;
                 } else {
                     itemId = makeId("wboit");
@@ -3952,6 +5094,7 @@ function applyParsedDressrCharacterToState(
                         proseSummary,
                         isCustom: false,
                         isBaseItem: false,
+                        ...withCoverageConfig(piece.coverageConfig),
                         createdAt: nowMs(),
                         status: "owned"
                     };
@@ -4176,6 +5319,7 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
             if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
             if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
             if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+            lines.push(...formatCoverageConfigLines(it.coverageConfig));
             lines.push("");
         }
 
@@ -4212,6 +5356,7 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
                 if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
                 if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
                 if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+                lines.push(...formatCoverageConfigLines(it.coverageConfig));
                 lines.push("");
             }
         }
@@ -6519,6 +7664,63 @@ function buildStatusBanners(): ExternalUiNode[] {
 // Screen 4: Character Closet & Outfit Provider Controls
 // =============================================================================
 
+// 1.2.0: zone coverage in the Closet's snapshot section, with a ✏️ Fix button
+// for each worn piece that leaves a zone open or lets the underwear show.
+function buildCoverageDiagnostics(cov: CharacterCoverageSnapshot): ExternalUiNode[] {
+    const head: ExternalUiNode = { kind: "text", text: "🩱 ZONE COVERAGE", style: { ...UI_STYLES.sectionLabel, marginTop: "6px" } };
+    if (cov.confidence === "overridden") {
+        return [head, { kind: "text", text: "Another app's outfit is on now, so Dressr does not know the zones.", style: UI_STYLES.mutedText }];
+    }
+    if (!cov.known) {
+        return [head, { kind: "text", text: "Nothing worn in Dressr: the lore outfit counts, and the zones are unknown.", style: UI_STYLES.mutedText }];
+    }
+    const nodes: ExternalUiNode[] = [head];
+    const confLabel = cov.confidence === "partial_story_only" ? "story pieces only" : "full closet";
+    nodes.push({ kind: "text", text: `Exposure: ${cov.exposureScore}/100 • ${confLabel}`, style: { fontSize: "11px", fontWeight: "700", color: "#f9a8d4" } });
+    const groups: [ZoneVisibility, string][] = [["exposed", "Exposed"], ["intimate_only", "Underwear only"], ["sheer", "Sheer"], ["partial", "Partial"], ["unknown", "Unknown"]];
+    for (const [v, label] of groups) {
+        // Bare head, eyes and mouth are normal, so they are not listed.
+        const zones = BODY_ZONES.filter(z => cov.zones[z].visibility === v && !(v === "exposed" && ZONE_WEIGHTS[z] === 0));
+        if (zones.length) nodes.push({ kind: "text", text: `${label}: ${zones.map(z => ZONE_LABELS[z]).join(", ")}`, style: { fontSize: "11px", color: "#e5e7eb" } });
+    }
+    nodes.push({ kind: "text", text: `Traits: ${cov.garmentTraits.length ? cov.garmentTraits.join(", ") : "(none)"}`, style: { fontSize: "11px", color: "#c4b5fd" } });
+    const ul = cov.underlayers;
+    nodes.push({
+        kind: "text",
+        text: `Underwear: top ${ul.top}${ul.topVisible ? " (shows)" : ""} • bottom ${ul.bottom}${ul.bottomVisible ? " (shows)" : ""}`,
+        style: { fontSize: "11px", color: "#e5e7eb" }
+    });
+    const flagNames: [keyof CharacterCoverageSnapshot["flags"], string][] = [
+        ["isNude", "Nude"], ["isTopless", "Topless"], ["isBottomless", "Bottomless"], ["isBraless", "Braless"],
+        ["isCommando", "Commando"], ["isBarefoot", "Barefoot"], ["isBlindfolded", "Blindfolded"], ["isGagged", "Gagged"],
+        ["hasSheerOuter", "Sheer outer"], ["hasOpenOuter", "Open outer"]
+    ];
+    const onFlags = flagNames.filter(([k]) => cov.flags[k]).map(([, l]) => l);
+    if (onFlags.length) nodes.push({ kind: "text", text: `Flags: ${onFlags.join(", ")}`, style: { fontSize: "11px", color: "#fcd34d" } });
+    for (const ex of cov.exposingItems) {
+        const parts: string[] = [];
+        const zl = formatZoneList(ex.zones);
+        if (zl) parts.push(zl);
+        for (const half of ex.revealsUnderwear || []) parts.push(half === "upper" ? "upper underwear shows" : "lower underwear shows");
+        nodes.push({
+            kind: "row",
+            style: { flex: "0 0 auto", alignItems: "center", justifyContent: "space-between", gap: "6px", padding: "4px 6px", borderRadius: "8px", background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.35)" },
+            content: [
+                { kind: "text", text: `⚠️ Exposing: ${ex.name} [${parts.join(", ")}]`, style: { fontSize: "11px", color: "#fde68a", flex: "1" } },
+                {
+                    kind: "button",
+                    text: "✏️ Fix",
+                    actionId: "cov_fix_item",
+                    payload: { itemId: ex.itemId },
+                    disabled: !!_busyMessage,
+                    style: UI_STYLES.secondaryBtn
+                }
+            ]
+        });
+    }
+    return nodes;
+}
+
 function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     const nodes: ExternalUiNode[] = [buildCharacterSelectorBar(state)];
     if (!_selectedCharacterId) return nodes;
@@ -6805,13 +8007,14 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
 
     summaryChildren.push({
         kind: "collapsibleSection",
-        title: "Active Snapshot Tags (Hook A)",
+        title: "Active Snapshot Tags & Coverage (Hook A)",
         initialCollapsed: true,
         style: { width: "100%" },
         content: [
             { kind: "text", text: `v5Tags: ${snap.v5Tags || "(default)"}`, style: { fontSize: "11px", color: "#93c5fd" } },
             { kind: "text", text: `suppressTags: ${snap.suppressTags || "(none)"}`, style: { fontSize: "11px", color: "#fda4af" } },
-            { kind: "text", text: `Cached Base Outfit: ${w.baseOutfitTags || "(not synced yet)"}`, style: UI_STYLES.mutedText }
+            { kind: "text", text: `Cached Base Outfit: ${w.baseOutfitTags || "(not synced yet)"}`, style: UI_STYLES.mutedText },
+            ...buildCoverageDiagnostics(computeCoverageForCharacter(state, _selectedCharacterId))
         ]
     });
 
@@ -7684,8 +8887,143 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
 // Add Clothing Modal, Export & Purge
 // =============================================================================
 
+// 1.2.0: the item modal draft as an ItemCoverageConfig (undefined when Auto).
+function draftCoverageConfig(): ItemCoverageConfig | undefined {
+    return sanitizeCoverageConfig({
+        exposureMode: _customDraft.exposureMode,
+        zoneOverrides: _customDraft.zoneOverrides,
+        leavesExposed: _customDraft.leavesExposed,
+        traitOverrides: parseTraitsLine(_customDraft.traitText)
+    });
+}
+
+// 1.2.0: the modal draft for editing an owned item.
+function customDraftFromItem(it: DressrItem, coverageOpen: boolean): ReturnType<typeof emptyCustomDraft> {
+    const cfg = sanitizeCoverageConfig(it.coverageConfig) || {};
+    return {
+        ...emptyCustomDraft(),
+        editItemId: it.id,
+        name: it.name,
+        description: it.description || "",
+        slot: it.slot,
+        tier: it.tier,
+        v5Tags: it.v5Tags || "",
+        suppressTags: it.suppressTags || "",
+        proseSummary: it.proseSummary || "",
+        exposureMode: cfg.exposureMode || "auto",
+        zoneOverrides: { ...(cfg.zoneOverrides || {}) },
+        leavesExposed: (cfg.leavesExposed || []).slice(),
+        traitText: (cfg.traitOverrides || []).join(", "),
+        coverageOpen
+    };
+}
+
+// 1.2.0: the "Coverage & Exposure" section of the item modal. Collapsed
+// unless the piece has a fix or the player just used one of its controls.
+function buildCoverageEditorSection(): ExternalUiNode {
+    const cfg = draftCoverageConfig();
+    const draftItem: DressrItem = {
+        id: "draft",
+        characterId: _selectedCharacterId,
+        name: _customDraft.name.trim() || SLOT_META[_customDraft.slot].label,
+        description: "",
+        slot: _customDraft.slot,
+        tier: _customDraft.tier,
+        v5Tags: _customDraft.v5Tags,
+        suppressTags: "",
+        proseSummary: "",
+        isCustom: true,
+        createdAt: 0,
+        status: "owned",
+        ...(cfg ? { coverageConfig: cfg } : {})
+    };
+    const autoFp = buildItemFootprint(draftItem, { ignoreUserZones: true });
+    const finalFp = buildItemFootprint(draftItem);
+    const modeMeta = EXPOSURE_MODES.find(m => m.id === _customDraft.exposureMode) || EXPOSURE_MODES[0];
+    const hasFix = !!cfg;
+
+    const chip = (z: BodyZone): ExternalUiNode => {
+        const ov = _customDraft.zoneOverrides[z];
+        const notCovered = _customDraft.leavesExposed.includes(z);
+        const autoEntry = autoFp.zones[z];
+        const autoV = autoEntry && !autoEntry.flagOnly ? autoEntry.v.replace("_", " ") : "—";
+        const text = notCovered
+            ? `${ZONE_LABELS[z]}: not covered`
+            : (ov ? `${ZONE_LABELS[z]}: ${ov.replace("_", " ")}` : `${ZONE_LABELS[z]}: auto (${autoV})`);
+        return {
+            kind: "button",
+            text,
+            actionId: "cg_cycle_zone",
+            payload: { zone: z },
+            style: UI_STYLES.pillBtn(!!ov || notCovered, "rgba(14,165,233,0.35)")
+        };
+    };
+
+    const resultZones: Partial<Record<BodyZone, ZoneVisibility>> = {};
+    for (const z of BODY_ZONES) {
+        const e = finalFp.zones[z];
+        if (e && !e.flagOnly) resultZones[z] = e.v;
+    }
+    const resultText = Object.keys(resultZones).length ? formatZoneList(resultZones) : "(covers no zone)";
+
+    const content: ExternalUiNode[] = [
+        { kind: "text", text: "Fix how Dressr reads this piece when its words fool the check, such as a fitted sweater read as showing the bra.", style: UI_STYLES.mutedText },
+        { kind: "text", text: "Exposure:", style: { fontSize: "11px", fontWeight: "700" } },
+        {
+            kind: "row",
+            style: { flexWrap: "wrap", gap: "4px" },
+            content: EXPOSURE_MODES.map(m => ({
+                kind: "button",
+                text: m.label,
+                actionId: "cg_set_exposure",
+                payload: { mode: m.id },
+                style: UI_STYLES.pillBtn(_customDraft.exposureMode === m.id, "rgba(14,165,233,0.35)")
+            }))
+        },
+        { kind: "text", text: modeMeta.hint, style: { fontSize: "10px", color: "rgba(255,255,255,0.55)" } },
+        { kind: "text", text: "Zones (tap to change: auto → covered → partial → sheer → exposed → not covered):", style: { fontSize: "11px", fontWeight: "700" } }
+    ];
+    for (const g of ZONE_GROUPS) {
+        content.push({ kind: "text", text: g.label, style: { fontSize: "10px", color: "rgba(244,114,182,0.9)", fontWeight: "700" } });
+        content.push({ kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: g.zones.map(chip) });
+    }
+    content.push(
+        { kind: "text", text: "Trait changes (comma-separated, \"-\" removes):", style: { fontSize: "11px", fontWeight: "700" } },
+        {
+            kind: "textInput",
+            fieldKey: "cg_traits",
+            initialValue: _customDraft.traitText,
+            placeholder: "e.g., easy_lift, -sheer",
+            style: { width: "100%" }
+        },
+        { kind: "text", text: `This piece: ${resultText}`, style: { fontSize: "10px", color: "#93c5fd" } },
+        { kind: "text", text: `Traits: ${finalFp.traits.length ? finalFp.traits.join(", ") : "(none)"}`, style: { fontSize: "10px", color: "#c4b5fd" } },
+        {
+            kind: "row",
+            style: { justifyContent: "flex-end" },
+            content: [{
+                kind: "button",
+                text: "↺ Reset to Auto",
+                actionId: "cg_reset_coverage",
+                disabled: !hasFix && !_customDraft.traitText.trim(),
+                style: UI_STYLES.secondaryBtn
+            }]
+        }
+    );
+    return {
+        kind: "collapsibleSection",
+        title: `🩱 Coverage & Exposure${hasFix ? " • Edited" : ""}`,
+        initialCollapsed: !(_customDraft.coverageOpen || hasFix),
+        style: { width: "100%" },
+        content
+    };
+}
+
 // 1.1.0: was "Custom Gift" (added to the wishlist); now adds a piece straight to the closet.
-async function openAddClothingModal(state: DressrState): Promise<void> {
+// 1.2.0: inPlace redraws the open modal with app:update-modal. A new open-modal call
+// (replaceExisting) builds a new pop-up, which scrolls back to the top. That made the
+// zone chips at the bottom of the modal hard to use.
+async function openAddClothingModal(state: DressrState, inPlace = false): Promise<void> {
     const allowInt = isIntimateAllowed(state);
     const charName = getContactName(_selectedCharacterId);
     const slots = getAddItemVisibleSlots(state);
@@ -7769,6 +9107,7 @@ async function openAddClothingModal(state: DressrState): Promise<void> {
                     placeholder: "Short prose summary (e.g., a cozy pastel cardigan)",
                     style: { width: "100%" }
                 },
+                buildCoverageEditorSection(),
                 {
                     kind: "row",
                     style: { gap: "8px", justifyContent: "flex-end", marginTop: "4px" },
@@ -7792,10 +9131,15 @@ async function openAddClothingModal(state: DressrState): Promise<void> {
         }
     ];
 
+    const title = _customDraft.editItemId ? "✏️ Edit Clothing" : "➕ Add Clothing";
+    if (inPlace) {
+        await sendToHost({ type: "app:update-modal", modalId: "custom_gift", title, content: modalContent });
+        return;
+    }
     await sendToHost({
         type: "app:open-modal",
         modalId: "custom_gift",
-        title: _customDraft.editItemId ? "✏️ Edit Clothing" : "➕ Add Clothing",
+        title,
         size: "medium",
         replaceExisting: true,
         content: modalContent
@@ -7954,6 +9298,12 @@ async function purgeAllDressrData(state: DressrState): Promise<void> {
     state.savedOutfits = {};
     state.lastDressrDataHash = "";
 
+    // 1.2.0: tell other apps that the coverage is gone, then forget it.
+    for (const cid of wardrobeCharIds) {
+        if (_lastCoverageByChar[cid]) await publishCoverageForCharacter(state, cid, "clear");
+    }
+    _lastCoverageByChar = {};
+
     // 4. Reset ephemeral UI caches
     _selectedOutfitCategoryFilter = "all";
     _slotValidationCache = {};
@@ -8087,36 +9437,61 @@ async function handleUiEvent(data: any): Promise<void> {
 
     // Add Clothing Modal Actions (action ids keep their old "custom_gift" / "cg_" names)
     if (actionId === "open_custom_gift_modal") {
-        _customDraft = {
-            editItemId: "",
-            name: "",
-            description: "",
-            slot: "full_body",
-            tier: "everyday",
-            v5Tags: "",
-            suppressTags: "",
-            proseSummary: ""
-        };
+        _customDraft = emptyCustomDraft();
         await openAddClothingModal(state);
         return;
     }
 
-    if (actionId === "cg_set_slot" || actionId === "cg_set_tier" || actionId === "cg_autofill_tags" || actionId === "cg_save_item") {
+    if (actionId === "cg_set_slot" || actionId === "cg_set_tier" || actionId === "cg_autofill_tags" || actionId === "cg_save_item"
+        || actionId === "cg_set_exposure" || actionId === "cg_cycle_zone" || actionId === "cg_reset_coverage") {
         if (typeof drafts.cg_name === "string") _customDraft.name = drafts.cg_name;
         if (typeof drafts.cg_desc === "string") _customDraft.description = drafts.cg_desc;
         if (typeof drafts.cg_v5Tags === "string") _customDraft.v5Tags = drafts.cg_v5Tags;
         if (typeof drafts.cg_suppressTags === "string") _customDraft.suppressTags = drafts.cg_suppressTags;
         if (typeof drafts.cg_prose === "string") _customDraft.proseSummary = drafts.cg_prose;
+        if (typeof drafts.cg_traits === "string") _customDraft.traitText = drafts.cg_traits;
+
+        // 1.2.0: Coverage & Exposure controls.
+        if (actionId === "cg_set_exposure") {
+            const m = String(payload.mode || "");
+            _customDraft.exposureMode = isExposureMode(m) ? m : "auto";
+            _customDraft.coverageOpen = true;
+            await openAddClothingModal(state, true);
+            return;
+        }
+        if (actionId === "cg_cycle_zone") {
+            const z = sanitizeBodyZone(payload.zone);
+            if (z) {
+                const cur = _customDraft.leavesExposed.includes(z) ? "not_covered" : (_customDraft.zoneOverrides[z] || "");
+                const next = ZONE_CHIP_CYCLE[(ZONE_CHIP_CYCLE.indexOf(cur) + 1) % ZONE_CHIP_CYCLE.length];
+                delete _customDraft.zoneOverrides[z];
+                _customDraft.leavesExposed = _customDraft.leavesExposed.filter(x => x !== z);
+                if (next === "not_covered") _customDraft.leavesExposed.push(z);
+                else if (next) _customDraft.zoneOverrides[z] = next as ZoneVisibility;
+            }
+            _customDraft.coverageOpen = true;
+            await openAddClothingModal(state, true);
+            return;
+        }
+        if (actionId === "cg_reset_coverage") {
+            _customDraft.exposureMode = "auto";
+            _customDraft.zoneOverrides = {};
+            _customDraft.leavesExposed = [];
+            _customDraft.traitText = "";
+            _customDraft.coverageOpen = true;
+            await openAddClothingModal(state, true);
+            return;
+        }
 
         if (actionId === "cg_set_slot") {
             _customDraft.slot = sanitizeSlot(payload.slot);
             if (isIntimateSlot(_customDraft.slot)) _customDraft.tier = "intimate";
-            await openAddClothingModal(state);
+            await openAddClothingModal(state, true);
             return;
         }
         if (actionId === "cg_set_tier") {
             _customDraft.tier = sanitizeTier(payload.tier, _customDraft.slot);
-            await openAddClothingModal(state);
+            await openAddClothingModal(state, true);
             return;
         }
         if (actionId === "cg_autofill_tags") {
@@ -8151,6 +9526,9 @@ async function handleUiEvent(data: any): Promise<void> {
                 editing.v5Tags = cleanTagList(_customDraft.v5Tags || editing.name).join(", ");
                 editing.suppressTags = cleanTagList(_customDraft.suppressTags || inferDefaultSuppressTags(newSlot)).join(", ");
                 editing.proseSummary = _customDraft.proseSummary.trim() || editing.name;
+                // 1.2.0: the Coverage & Exposure fixes. The saved-outfit copies
+                // below take them too, and the push re-sends the coverage.
+                setItemCoverageConfig(editing, draftCoverageConfig());
                 const w = ensureWardrobe(state, cid);
                 const wasWorn = w.equippedBySlot[oldSlot] === editId;
                 if (oldSlot !== newSlot) {
@@ -8193,6 +9571,7 @@ async function handleUiEvent(data: any): Promise<void> {
                 suppressTags: cleanTagList(_customDraft.suppressTags || inferDefaultSuppressTags(_customDraft.slot)).join(", "),
                 proseSummary: _customDraft.proseSummary.trim() || _customDraft.name.trim(),
                 isCustom: true,
+                ...withCoverageConfig(draftCoverageConfig()),
                 createdAt: nowMs(),
                 status: "owned"
             };
@@ -8719,19 +10098,12 @@ async function handleUiEvent(data: any): Promise<void> {
         }
     }
 
-    if (actionId === "edit_owned_item") {
+    // 1.2.0: "cov_fix_item" (✏️ Fix in the Closet's coverage list) opens the
+    // same modal with the Coverage & Exposure section open.
+    if (actionId === "edit_owned_item" || actionId === "cov_fix_item") {
         const it = state.itemsById[String(payload.itemId || "")];
         if (!it || _busyMessage) return;
-        _customDraft = {
-            editItemId: it.id,
-            name: it.name,
-            description: it.description || "",
-            slot: it.slot,
-            tier: it.tier,
-            v5Tags: it.v5Tags || "",
-            suppressTags: it.suppressTags || "",
-            proseSummary: it.proseSummary || ""
-        };
+        _customDraft = customDraftFromItem(it, actionId === "cov_fix_item");
         await openAddClothingModal(state);
         return;
     }
@@ -9081,8 +10453,36 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         await sendToHost({
             type: "naiphone:outfit:result",
             requestId: reqId,
-            snapshot: buildCorePushSnapshotPayload(snap, "sync")
+            snapshot: buildCorePushSnapshotPayload(snap, "sync", computeCoverageForCharacter(state, cid, {
+                allowIntimate: data.allowIntimate !== false && isIntimateAllowed(state, cid)
+            }))
         });
+        return;
+    }
+
+    // 1.2.0: zone coverage pull query, for any app on startup or screen open.
+    // allowIntimate: false asks for the locked-underwear view.
+    if (msgType === "naiphone:outfit:queryCoverage") {
+        const reqId = String(data.requestId || "");
+        const cid = String(data.characterId || "").trim();
+        if (!cid) return;
+        const state = await loadState();
+        const allowFor = (id: string): boolean => data.allowIntimate !== false && isIntimateAllowed(state, id);
+        if (cid === "*") {
+            const snapshotsByChar: Record<string, CharacterCoverageSnapshot> = {};
+            for (const id of Object.keys(state.wardrobes)) {
+                const cov = computeCoverageForCharacter(state, id, { allowIntimate: allowFor(id) });
+                if (cov.known || cov.confidence === "overridden") snapshotsByChar[id] = cov;
+            }
+            await sendHookReply(fromScriptId, { type: "naiphone:outfit:coverageResult", requestId: reqId, characterId: "*", snapshotsByChar });
+        } else {
+            await sendHookReply(fromScriptId, {
+                type: "naiphone:outfit:coverageResult",
+                requestId: reqId,
+                characterId: cid,
+                snapshot: computeCoverageForCharacter(state, cid, { allowIntimate: allowFor(cid) })
+            });
+        }
         return;
     }
 
@@ -9095,6 +10495,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         const effProse = String(data.effectiveProse || "").trim();
         const effV5 = String(data.effectiveV5Tags || "").trim();
         const applied = Array.isArray(data.appliedProviders) ? data.appliedProviders : [];
+        const hadOverride = _externalOverrideByChar[cid]?.mode === "override";
         if (effPid && effPid !== DRESSR_PROVIDER_ID && effMode !== "default" && (effProse || effV5)) {
             _externalOverrideByChar[cid] = {
                 providerId: effPid,
@@ -9107,6 +10508,11 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
             delete _externalOverrideByChar[cid];
         }
         const state = await loadState();
+        // 1.2.0: another app's override outfit started or ended: the coverage
+        // goes to unknown or back to the closet.
+        if (hadOverride !== (_externalOverrideByChar[cid]?.mode === "override") && state.wardrobes[cid]) {
+            await publishCoverageForCharacter(state, cid, "sync", effPid && effPid !== DRESSR_PROVIDER_ID ? { sourceApp: effPid } : undefined);
+        }
         await syncDressrStoryContext(state);
         if (_isOpen && _activeScreen === "closet" && _selectedCharacterId === cid) {
             await renderCurrentScreen(false);
