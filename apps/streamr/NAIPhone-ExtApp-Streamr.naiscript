@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797390000000
-version: 1.31.0
+updatedAt: 1797400000000
+version: 1.32.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -1587,11 +1587,48 @@ function determineInitialCameraRig(category: StreamCategoryKey): {
   };
 }
 
+// 1.32.0: the "Steady camera: fixed camera spot" switch (StreamrSettings.definiteCameraTags), set on each load.
+let _definiteCameraTags = true;
+
+// 1.32.0: The camera tags with one spot for the camera and one shot size. The old tags offered a choice, such as
+// "table or stand", and the image model read the choice in a new way for each image. No place word ("bedroom")
+// either: the place tags give the room.
+function buildDefiniteCameraViewTags(
+  category: StreamCategoryKey,
+  rig: StreamCameraRig,
+  carryMode: StreamPhoneCarryMode
+): string {
+  if (rig === "webcam") {
+    if (category === "gaming") return "webcam view, eye-level shot, upper body, looking at viewer, gaming desk setup, ring light catchlights, headset on, monitor glow";
+    if (category === "asmr") return "close-up webcam view, eye-level shot, close-up, intimate framing, studio microphone in foreground, soft warm lighting";
+    if (category === "cosplay") return "webcam view, eye-level shot, upper body, ring light catchlights, facing camera, clear outfit view";
+    if (category === "lewd") return "webcam view, eye-level shot, cowboy shot, looking at viewer, intimate cam angle, warm ring light catchlights, teasing framing";
+    if (isPrivateLike(category)) return "webcam view, eye-level shot, upper body, direct eye contact, personal 1-on-1 video call framing, soft indoor lighting";
+    if (category === "vip") return "webcam view, eye-level shot, upper body, direct eye contact, exclusive VIP private cam framing, warm flattering ring light catchlights";
+    return "webcam view, eye-level shot, upper body, looking at viewer, desk camera, ring light catchlights, desk microphone";
+  }
+  if (carryMode === "carrying") {
+    if (category === "fitness") return "handheld smartphone view, selfie camera angle, holding phone while moving, dynamic candid framing";
+    if (category === "lewd") return "handheld smartphone view, close-up selfie camera angle, holding phone, intimate teasing framing";
+    if (isPrivateLike(category)) return "handheld smartphone view, close-up selfie video call angle, holding phone, relaxed personal 1-on-1 framing";
+    if (category === "vip") return "handheld smartphone view, close-up selfie camera angle, holding phone, attentive exclusive VIP 1-on-1 framing";
+    return "handheld smartphone view, selfie camera angle, holding phone, one hand on phone, casual handheld framing";
+  }
+  if (category === "irl") return "phone set down on counter, stationary phone camera, eye-level shot, medium shot, candid framing, hands-free view";
+  if (category === "fitness") return "phone propped up on the floor, stationary camera view, low angle, full body, wide shot, workout framing, hands-free";
+  if (category === "cosplay") return "phone on a stand, stationary camera view, eye-level shot, full body, outfit showcase framing, hands-free";
+  if (category === "lewd") return "phone on a tripod, stationary camera view, eye-level shot, cowboy shot, intimate cam framing, hands-free view";
+  if (isPrivateLike(category)) return "phone propped up on a desk, stationary 1-on-1 video call view, eye-level shot, upper body, hands-free personal framing";
+  if (category === "vip") return "phone on a tripod, stationary camera view, eye-level shot, upper body, exclusive VIP private cam framing, hands-free view";
+  return "phone on a stand, stationary phone camera, eye-level shot, medium shot, casual livestream framing, hands-free";
+}
+
 function buildCameraViewTags(
   category: StreamCategoryKey,
   rig: StreamCameraRig,
   carryMode: StreamPhoneCarryMode
 ): string {
+  if (_definiteCameraTags) return buildDefiniteCameraViewTags(category, rig, carryMode);
   if (rig === "webcam") {
     if (category === "gaming") {
       return "webcam view, looking at viewer, gaming desk setup, ring light catchlights, headset on, monitor glow";
@@ -1666,7 +1703,22 @@ function adaptCameraTagsForPhoneCarry(
     .split(",")
     .map((t) => t.trim())
     .filter(Boolean)
-    .filter((t) => !/^(handheld|selfie|holding phone|one hand on phone|phone set down|phone propped|stationary)/i.test(t));
+    // 1.32.0: also "phone on a stand" and "phone on a tripod" from the fixed camera tags.
+    .filter((t) => !/^(handheld|selfie|holding phone|one hand on phone|phone set down|phone propped|phone on |stationary)/i.test(t));
+
+  // 1.32.0: With fixed camera tags, the new carry mode gets its full set of tags. The shot, angle, framing and
+  // hands-free tags of the old mode go, so a phone in hand never keeps "hands-free" or the stand's shot size.
+  // Other tags, such as the ones that the player typed, stay after the set.
+  if (_definiteCameraTags) {
+    const oldModeTag = /^(hands-free( view)?|eye-level shot|medium shot|wide shot|full body|upper body|cowboy shot|close-up|low angle|.*\bframing|.*\b(view|camera angle|video call angle))$/i;
+    const out: string[] = [];
+    const seenTags = new Set<string>();
+    for (const t of [...base.split(","), ...cleaned.filter((x) => !oldModeTag.test(x))]) {
+      const tag = t.trim();
+      if (tag && !seenTags.has(tag.toLowerCase())) { seenTags.add(tag.toLowerCase()); out.push(tag); }
+    }
+    return out.join(", ");
+  }
 
   const prefix = carryMode === "carrying"
     ? "handheld smartphone view, selfie camera angle, holding phone"
@@ -2725,6 +2777,9 @@ type ActiveStreamSession = {
   // 1.19.0: The camera angle preset for the next image (see "Camera angles"), and whether it stays.
   cameraAngleOverride?: string | null;
   cameraAngleLock?: boolean;
+  // 1.32.0: One image seed for each camera setup (see "Steady camera"). The key holds the rig, the carry mode, the
+  // camera tags, the place tags and the angle preset. The newest key is last, and only 12 keys stay.
+  streamSeeds?: Record<string, number>;
   // 1.20.0: The 🔥 Tease switch, and the stealth meter (see "Off-camera tease & stealth risk"). stealthActive is
   // true while the last beat met the meter's rules and someone nearby could notice.
   offCamTease?: boolean;
@@ -2755,6 +2810,11 @@ type StreamrSettings = {
   allowBackgroundLive: boolean;
   showImagePromptButton: boolean;
   enforceStreamOutfit: boolean;
+  // 1.32.0: the 3 "Steady camera" switches (see "Steady camera"). All on by default. With all 3 off, the images
+  // work as before 1.32.0.
+  steadySeed: boolean;
+  lockPlaceTags: boolean;
+  definiteCameraTags: boolean;
   // 1.12.11: Clothes that come off or go on during a stream change the wardrobe app too (Dressr), and the stream
   // end puts the closet back the way it was. True by default.
   syncClosetOutfit: boolean;
@@ -3556,6 +3616,9 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     allowBackgroundLive: rawSettings.allowBackgroundLive !== false,
     showImagePromptButton: rawSettings.showImagePromptButton === true,
     enforceStreamOutfit: rawSettings.enforceStreamOutfit !== false,
+    steadySeed: rawSettings.steadySeed !== false,
+    lockPlaceTags: rawSettings.lockPlaceTags !== false,
+    definiteCameraTags: rawSettings.definiteCameraTags !== false,
     syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
     syncLocationChat: rawSettings.syncLocationChat !== false,
     autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
@@ -3581,6 +3644,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       : STREAMR_LORE_CAP_DEFAULT,
     promptOverrides
   };
+  // 1.32.0: buildCameraViewTags reads this switch, and it has no state of its own.
+  _definiteCameraTags = settings.definiteCameraTags;
 
   let activeStream: ActiveStreamSession | null = null;
   if (raw && raw.activeStream && typeof raw.activeStream === "object" && raw.activeStream.streamerId) {
@@ -3677,6 +3742,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       moodState: normalizeStreamMood(s.moodState),
       ...normalizeTipMenuFields(s),
       ...normalizeCameraAngleFields(s),
+      ...normalizeStreamSeeds(s),
       ...normalizeStealthFields(s),
       ...normalizeToyFields(s),
       // 1.31.0: Kept only as false, so older saves keep the toy on.
@@ -4123,6 +4189,8 @@ async function replaceStreamFrameImage(opts: {
   enforceOutfit?: boolean;
   // 1.14.0: A full VTuber host: the frame shows only the avatar, never the persona's real look.
   avatarOnly?: boolean;
+  // 1.32.0: The image seed (see "Steady camera"). It goes as a "seed: N" line, which wins over forceNewSeed.
+  seed?: number;
 }): Promise<Record<string, any>> {
   // 1.8.6: Never purge the frame that the rewind snapshot points to. The reroll, the aspect change and the
   // image prompt editor all pass the current frame as old, and after a beat without a new image, that frame is
@@ -4173,7 +4241,7 @@ async function replaceStreamFrameImage(opts: {
     "upsertImageRequest",
     {
       msgId: opts.newFrameId,
-      prompt: framePrompt,
+      prompt: opts.seed ? `seed: ${Math.trunc(opts.seed)}\n${framePrompt}` : framePrompt,
       aspect: opts.aspect,
       forceNewSeed: opts.forceNewSeed !== false,
       senderContactId: senderId,
@@ -6151,7 +6219,7 @@ async function executeStreamBeat(opts: {
       COHOST_IMAGE_RULE: cohostImageRule + playerImageRule
     }) + (stream.playerInRoom && !playerOnCam
       ? `\n- ${roomName} is in the room but OFF CAMERA: never draw ${roomName} and never write a character block for ${roomName}.`
-      : "") + `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${activeCamTags}) and background tags (${activeBgTags}) naturally into the scene/framing blocks.` + buildImageTagRules(sTags);
+      : "") + steadyCameraPromptRule(state.settings.lockPlaceTags !== false && !streamerFullVt, activeCamTags, activeBgTags, isStillStreamCamera(stream)) + buildImageTagRules(sTags);
 
     const rosterLinesForPrompt = activeBeatRoster.map((rv) =>
       rv.tier === "power"
@@ -6977,6 +7045,11 @@ async function executeStreamBeat(opts: {
     finalImgPrompt = applyEncounterToImagePrompt(finalImgPrompt, cur.activeEncounter);
     // 1.17.0: The mood's blush and sweat tags, and the body props (not on a VTuber avatar).
     finalImgPrompt = applyMoodToImagePrompt(finalImgPrompt, cur.moodState, [cur.streamerName, cur.vtuberName || ""], !_beatHidesRealOutfit);
+    // 1.32.0: Streamr writes the camera and place tags (see "Steady camera"). Not on an avatar frame.
+    if (latestState.settings.lockPlaceTags !== false && !streamerFullVt && !_beatModelOverlay) {
+      finalImgPrompt = applySteadyCameraToImagePrompt(finalImgPrompt,
+        cur.cameraViewTags || buildCameraViewTags(cur.category, cur.cameraRig, cur.phoneCarryMode), cur.backgroundTags, isStillStreamCamera(cur));
+    }
     // 1.19.0: The camera angle preset (image tags only, no text tokens). A full VTuber shows an avatar, so it has none.
     if (!streamerFullVt) finalImgPrompt = applyCameraAngleToImagePrompt(finalImgPrompt, cur.cameraAngleOverride);
     // 1.12.2: With an overlay model, Streamr writes the stream image itself: no character, no place, no outfit.
@@ -6996,6 +7069,8 @@ async function executeStreamBeat(opts: {
         streamerName: cur.streamerName,
         guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
         forceNewSeed: true,
+        // 1.32.0: "reframe" asks for a new look, so it renews the seed of the setup.
+        ...(latestState.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
         oldFrameIds: oldFrameId ? [oldFrameId] : [],
         currentOutfit: cur.currentOutfit,
         wardrobeHistory: cur.wardrobeHistory,
@@ -8329,6 +8404,7 @@ type StreamDirectorDrafts = {
   title: string; rig: StreamCameraRig; carry: StreamPhoneCarryMode; camTags: string; bgTags: string; outfit: string;
   note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
   goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean; toy: boolean;
+  seed: string;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8342,6 +8418,9 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let carryDraft: StreamPhoneCarryMode = drafts ? drafts.carry : (stream.phoneCarryMode || "carrying");
   let camTagsDraft = drafts ? drafts.camTags : (stream.cameraViewTags || buildCameraViewTags(stream.category, rigDraft, carryDraft));
   let bgTagsDraft = drafts ? drafts.bgTags : (stream.backgroundTags || generateInitialBackgroundTags(stream.category, ""));
+  // 1.32.0: The image seed of the current camera setup (see "Steady camera"). Empty: the next image picks a seed.
+  const seedShown = String(stream.streamSeeds?.[streamLayoutKey(stream)] || "");
+  let seedDraft = drafts ? drafts.seed : seedShown;
   let outfitDraft = drafts ? drafts.outfit : stream.currentOutfit;
   let noteDraft = drafts ? drafts.note : stream.directorNote;
   let categoryDraft: StreamCategoryKey = drafts ? drafts.category : stream.category;
@@ -8389,7 +8468,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
     avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
-    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft
+    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8495,6 +8574,9 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     cur.phoneCarryMode = carryDraft;
     cur.cameraViewTags = camTagsDraft.trim() || buildCameraViewTags(categoryDraft, rigDraft, carryDraft);
     cur.backgroundTags = bgTagsDraft.trim() || generateInitialBackgroundTags(categoryDraft, "");
+    // 1.32.0: A seed that the player changed goes to the camera setup after these edits. An empty box drops the
+    // seed, so the next image picks a new one. An unchanged box leaves the seeds alone.
+    if (seedDraft.trim() !== seedShown) setStreamSeed(cur, parseInt(seedDraft.replace(/[^\d]/g, ""), 10) || 0);
     // 1.27.0: Saved only when the toggle showed, so a later stream move to a map place keeps the default.
     if (!dirPlaceFromApp) cur.standInPublic = standInPublicDraft;
     cur.currentOutfit = outfitDraft.trim();
@@ -8893,6 +8975,30 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
             style: { width: "100%", height: "25px", margin: "0 0 5px", padding: "2px 7px", fontSize: "0.75em" },
             onChange: (v) => { bgTagsDraft = v; }
           }),
+          // 1.32.0: Only while the "same image seed" setting is on. With it off, each image gets a new seed.
+          ...(state.settings.steadySeed !== false ? [
+            vui.part.text({ text: "Image Seed (empty: a new seed on the next image)", style: { fontSize: "0.71em", opacity: "0.72", margin: "0 0 2px" } }),
+            vui.part.row({
+              style: { gap: "4px", margin: "0 0 5px", alignItems: "center" },
+              content: [
+                vui.part.textInput({
+                  fieldKey: "streamr_dir_seed",
+                  initialValue: seedDraft,
+                  placeholder: "random",
+                  style: { flex: "1", height: "25px", margin: "0", padding: "2px 7px", fontSize: "0.75em" },
+                  onChange: (v) => { seedDraft = v; }
+                }),
+                vui.part.button({
+                  text: "\u{1F3B2}",
+                  style: { width: "32px", height: "25px", margin: "0", fontSize: "0.8em" },
+                  callback: async () => {
+                    seedDraft = String(randomStreamSeed());
+                    if (modalHandle) await modalHandle.refresh();
+                  }
+                })
+              ]
+            })
+          ] : []),
           // 1.27.0: The only place control with no location app. The Background text says what the place is.
           ...(!dirPlaceFromApp && !isOneOnOneCategory(categoryDraft) ? [
             vui.part.row({
@@ -9120,6 +9226,9 @@ type StreamrSettingsDrafts = {
   bgLive: boolean;
   showImgPromptBtn: boolean;
   enforceOutfit: boolean;
+  steadySeed: boolean;
+  lockPlace: boolean;
+  definiteCam: boolean;
   syncCloset: boolean;
   syncLoc: boolean;
   autoReact: boolean;
@@ -9158,6 +9267,9 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let bgLive = drafts ? drafts.bgLive : state.settings.allowBackgroundLive;
   let showImgPromptBtn = drafts ? drafts.showImgPromptBtn : state.settings.showImagePromptButton;
   let enforceOutfit = drafts ? drafts.enforceOutfit : state.settings.enforceStreamOutfit;
+  let steadySeed = drafts ? drafts.steadySeed : state.settings.steadySeed;
+  let lockPlace = drafts ? drafts.lockPlace : state.settings.lockPlaceTags;
+  let definiteCam = drafts ? drafts.definiteCam : state.settings.definiteCameraTags;
   let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
   let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
   let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
@@ -9198,7 +9310,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9397,7 +9509,26 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                 initialValue: showImgPromptBtn,
                 style: { margin: "0 0 4px", background: "transparent", border: "none" },
                 onChange: (v) => { showImgPromptBtn = v; }
-              })
+              }),
+              // 1.32.0: the "Steady camera" switches. All off gives the images from before 1.32.0.
+              vui.part.checkboxInput({
+                label: "Steady camera: keep the same image seed while the camera and the place stay the same",
+                initialValue: steadySeed,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { steadySeed = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Steady camera: Streamr writes the camera and place tags into each image, not the AI",
+                initialValue: lockPlace,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { lockPlace = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Steady camera: new streams get one fixed camera spot and shot size",
+                initialValue: definiteCam,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { definiteCam = v; }
+              }),
       ]),
       ...cfgGroup("rules", "\u{1F4E1} Broadcast & Community Rules", [
               // 1.16.0
@@ -9619,6 +9750,9 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.allowBackgroundLive = bgLive;
               st.settings.showImagePromptButton = showImgPromptBtn;
               st.settings.enforceStreamOutfit = enforceOutfit;
+              st.settings.steadySeed = steadySeed;
+              st.settings.lockPlaceTags = lockPlace;
+              st.settings.definiteCameraTags = definiteCam;
               st.settings.syncClosetOutfit = syncCloset;
               st.settings.syncLocationChat = syncLoc;
               st.settings.autoReactInLocationChat = autoReact;
@@ -10094,6 +10228,8 @@ async function openStreamImagePromptModal(): Promise<void> {
                       streamerName: cur.streamerName,
                       guestIds: getStreamGuests(cur).map((g) => g.id),
                       forceNewSeed: true,
+                      // 1.32.0: the same seed, so an edit changes only what the player edited.
+                      ...(st.settings.steadySeed !== false ? { seed: streamSeedFor(cur) } : {}),
                       oldFrameIds: oldId ? [oldId] : [],
                       enforceOutfit: false
                     });
@@ -11898,7 +12034,9 @@ const CAMERA_ANGLE_PRESETS: CameraAnglePreset[] = [
 ];
 
 // Angle and gaze tags that the AI often writes. A preset removes them, so two angles never fight in one image.
-const CAMERA_ANGLE_CONFLICT_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|pov|over[- ]the[- ]shoulder( angle)?|looking (back |down |up )?at viewer|mirror reflection|cropped framing|upper body|cowboy shot|full body|portrait)$/i;
+// 1.32.0: also "eye-level shot", "medium shot" and "wide shot", which the fixed camera tags (see "Steady camera")
+// add. Before, a "Low" preset sat next to "eye-level shot" in the same prompt.
+const CAMERA_ANGLE_CONFLICT_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|eye-level shot|pov|over[- ]the[- ]shoulder( angle)?|looking (back |down |up )?at viewer|mirror reflection|cropped framing|upper body|cowboy shot|full body|(medium|wide) shot|portrait)$/i;
 
 // The angle chip strip under the dock, open or closed. Only the screen state, not stored.
 let _angleStripOpen = false;
@@ -11930,6 +12068,105 @@ function applyCameraAngleToImagePrompt(prompt: string, presetId: string | null |
   });
   if (!placed) out = `${p.tags.join(", ")}, ${out}`;
   return out;
+}
+
+// ── Steady camera (1.32.0) ──
+// 1.32.0: Stream images changed the room, the angle and the layout from beat to beat, for 3 reasons: a new seed
+// for each image, an AI that wrote the camera and place tags again in its own words, and camera tags with a choice
+// in them ("table or stand"). Each reason has its own switch in Settings, all on by default:
+// - steadySeed: one seed for each camera setup (streamSeedFor). A move back to a room, or back to Auto after an
+//   angle preset, gives the old seed again. 🔄 Reroll picks a new seed for the setup and keeps it.
+// - lockPlaceTags: Streamr writes the camera and place tags into the scene block (applySteadyCameraToImagePrompt).
+// - definiteCameraTags: one camera spot and one shot size (buildDefiniteCameraViewTags).
+// The seed goes to the host as a "seed: N" line at the top of the prompt. The host reads that line and removes it.
+const STREAM_SEED_MAX_KEYS = 12;
+
+function normalizeStreamSeeds(s: any): Partial<ActiveStreamSession> {
+  const raw = s && s.streamSeeds && typeof s.streamSeeds === "object" ? s.streamSeeds : null;
+  if (!raw) return {};
+  const out: Record<string, number> = {};
+  for (const k of Object.keys(raw).slice(-STREAM_SEED_MAX_KEYS)) {
+    const n = Math.trunc(Number(raw[k]) || 0);
+    if (n > 0) out[k] = n;
+  }
+  return { streamSeeds: out };
+}
+
+function streamLayoutKey(s: ActiveStreamSession): string {
+  const n = (t: string) => String(t || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean).join(",");
+  return [s.cameraRig, s.phoneCarryMode, n(s.cameraViewTags), n(s.backgroundTags), s.cameraAngleOverride || ""].join("|").slice(0, 600);
+}
+
+function randomStreamSeed(): number {
+  return Math.floor(Math.random() * 4294967294) + 1;
+}
+
+// Sets the seed of the current camera setup, as the newest key. 0 drops the seed of the setup.
+function setStreamSeed(s: ActiveStreamSession, seed: number): void {
+  const key = streamLayoutKey(s);
+  const map: Record<string, number> = { ...(s.streamSeeds || {}) };
+  delete map[key];
+  const n = Math.min(4294967295, Math.max(0, Math.trunc(seed) || 0));
+  if (n > 0) map[key] = n;
+  const keys = Object.keys(map);
+  for (let i = 0; i < keys.length - STREAM_SEED_MAX_KEYS; i++) delete map[keys[i]];
+  s.streamSeeds = map;
+}
+
+// The seed of the current camera setup. renew: pick a new seed (a reroll) and keep it for the setup.
+// Call it before consumeCameraAngle, so the key still has a "Next beat" angle.
+function streamSeedFor(s: ActiveStreamSession, renew = false): number {
+  const seed = (!renew && Math.trunc(Number(s.streamSeeds?.[streamLayoutKey(s)]) || 0)) || randomStreamSeed();
+  setStreamSeed(s, seed);
+  return seed;
+}
+
+// A webcam or a phone that is set down does not move, so its shot stays the same.
+function isStillStreamCamera(s: ActiveStreamSession): boolean {
+  return s.cameraRig !== "phone" || s.phoneCarryMode === "set_down";
+}
+
+// Place tags that the AI writes in the scene block. They fight the stream's own place tags.
+const AI_PLACE_TAG_RE = /^(indoors|outdoors|.*\bbackground|(?:[a-z'-]+ ){0,3}(bedroom|living room|kitchen|bathroom|studio|office|gym|park|street|cafe|restaurant|bar|classroom|library|garden|beach|pool|room|apartment|house|hallway|stage|forest|city|alley|shop|store|mall|backstage))$/i;
+// Camera tags that the AI writes. The stream's camera tags replace them.
+const AI_CAMERA_TAG_RE = /\b(webcam|camera|view|framing|ring light|tripod|selfie|smartphone|catchlights)\b/i;
+// Shot and angle tags of the AI. They go only for a camera that does not move.
+const AI_SHOT_TAG_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|pov|over[- ]the[- ]shoulder( angle)?|cowboy shot|full body|upper body|portrait|wide shot|medium shot)$/i;
+
+// Puts the camera tags and the place tags into the scene block ⦗...⦘, in one fixed order after the lead tags
+// (rating, NSFW weight, "1girl", "solo"), and removes the camera and place tags of the AI. The AI's action and
+// scene tags stay after them. Run it before applyCameraAngleToImagePrompt, so an angle preset still wins.
+function applySteadyCameraToImagePrompt(prompt: string, camTags: string, bgTags: string, stillCamera: boolean): string {
+  const text = String(prompt || "");
+  const fixed: string[] = [];
+  const seen = new Set<string>();
+  for (const t of `${camTags || ""},${bgTags || ""}`.split(",")) {
+    const tag = t.trim();
+    if (tag && !seen.has(tag.toLowerCase())) { seen.add(tag.toLowerCase()); fixed.push(tag); }
+  }
+  if (!text.trim() || !fixed.length) return text;
+  const drop = (t: string): boolean => seen.has(t.toLowerCase()) || AI_PLACE_TAG_RE.test(t) || AI_CAMERA_TAG_RE.test(t) || (stillCamera && AI_SHOT_TAG_RE.test(t));
+  let placed = false;
+  const out = text.replace(/\u2997([\s\S]*?)\u2998/, (_m, inner) => {
+    placed = true;
+    const tags = String(inner || "").split(",").map((t) => t.trim()).filter(Boolean);
+    let at = 0;
+    while (at < tags.length && at < 10 && IMG_LEAD_TAG_RE.test(tags[at])) at++;
+    const rest = tags.slice(at).filter((t) => !drop(t));
+    return `\u2997${[...tags.slice(0, at), ...fixed, ...rest].join(", ")}\u2998`;
+  });
+  // A camera that does not move: the AI's shot tags in the character blocks go too.
+  const withChars = stillCamera
+    ? out.replace(/\u27ec([\s\S]*?)\u27ed/g, (_m, inner) => `\u27ec${String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !AI_SHOT_TAG_RE.test(t)).join(", ")}\u27ed`)
+    : out;
+  return placed ? withChars : `\u2997${fixed.join(", ")}\u2998\n${withChars}`;
+}
+
+// The image rule for the beat prompt: who writes the camera and place tags.
+function steadyCameraPromptRule(lockPlace: boolean, camTags: string, bgTags: string, stillCamera: boolean): string {
+  if (!lockPlace) return `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${camTags}) and background tags (${bgTags}) naturally into the scene/framing blocks.`;
+  return `\n- CAMERA & PLACE: Streamr adds the camera tags (${camTags}) and the place tags (${bgTags}) to the scene block itself. Do not write camera, angle or place tags. Write only what happens in this frame: the pose, the expression and the action.` +
+    (stillCamera ? " The camera does not move, so the shot stays the same." : "");
 }
 
 // After an image: a "Next beat" angle is used up. Returns true when the angle cleared.
@@ -14219,6 +14456,7 @@ async function regenerateStreamFrameAt(nextAspect: StreamAspect): Promise<void> 
         streamerName: stream.streamerName,
         guestIds: getStreamGuests(stream).map((g) => g.id),
         forceNewSeed: true,
+        ...(state.settings.steadySeed !== false ? { seed: streamSeedFor(stream) } : {}),
         oldFrameIds: oldId ? [oldId] : [],
         currentOutfit: stream.currentOutfit,
         wardrobeHistory: stream.wardrobeHistory,
@@ -14270,6 +14508,9 @@ async function rerollCurrentStreamFrameNow(sameFrameIdForBridge: boolean): Promi
       guestIds: getStreamGuests(stream).map((g) => g.id),
       forceNewSeed: true,
       oldFrameIds: (!sameFrameIdForBridge && oldId) ? [oldId] : [],
+      // 1.32.0: always a new seed. The host keeps the "seed:" line of a request, so a reroll on the same frame id
+      // would get the old seed back. The new seed becomes the seed of the setup (see "Steady camera").
+      seed: streamSeedFor(stream, true),
       currentOutfit: stream.currentOutfit,
       wardrobeHistory: stream.wardrobeHistory,
       enforceOutfit: state.settings.enforceStreamOutfit !== false
@@ -18117,7 +18358,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
           ? `\n- ${shown} is a VTuber avatar: draw ${shown} as an anime avatar with this look: ${prof.vtuberVisualTags || "a cute anime avatar"}. Never draw ${P}'s real look, the real room or the people in it.`
           : `\n- Draw ${P} only doing what HOST INPUT says, or sitting at the stream if HOST INPUT has no action.`) +
         (offCam.length && !fullVt ? `\n- OFF CAMERA (never draw them): ${offCam.map((m) => m.name).join(", ")}.` : "") +
-        `\n- REQUIRED CAMERA & BACKGROUND TAGS: camera (${camTags}), background (${fullVt ? "a simple stream backdrop" : bgTags}).`;
+        (fullVt || state.settings.lockPlaceTags === false
+          ? `\n- REQUIRED CAMERA & BACKGROUND TAGS: camera (${camTags}), background (${fullVt ? "a simple stream backdrop" : bgTags}).`
+          : steadyCameraPromptRule(true, camTags, bgTags, isStillStreamCamera(stream)));
 
     const guestNamesAll = guestPeople.map((g) => g.name);
     const rosterLines = roster.map((rv) => `- ${rv.handle} [${rv.badge}] ${rv.personaDescription} | Typing style: ${rv.typingStyle}`).join("\n");
@@ -18399,6 +18642,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       prompt = applyEncounterToImagePrompt(prompt, cur.activeEncounter);
       // 1.17.0: The host's mood tags, and the body props (not on a VTuber avatar).
       prompt = applyMoodToImagePrompt(prompt, cur.moodState, [drawHost ? P : shown], !fullVt);
+      // 1.32.0: Streamr writes the camera and place tags (see "Steady camera").
+      if (!fullVt && latest.settings.lockPlaceTags !== false) {
+        prompt = applySteadyCameraToImagePrompt(prompt,
+          cur.cameraViewTags || buildCameraViewTags(cur.category, cur.cameraRig, cur.phoneCarryMode), cur.backgroundTags, isStillStreamCamera(cur));
+      }
       // 1.19.0: The camera angle preset. A full VTuber shows an avatar, so it has no angle.
       if (!fullVt) prompt = applyCameraAngleToImagePrompt(prompt, cur.cameraAngleOverride);
       const oldFrameId = cur.frameId;
@@ -18414,6 +18662,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         streamerName: drawHost ? P : shown,
         guestIds: imgGuests.map((g) => g.id),
         forceNewSeed: true,
+        ...(latest.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
         oldFrameIds: oldFrameId ? [oldFrameId] : [],
         currentOutfit: fullVt ? "" : cur.currentOutfit,
         wardrobeHistory: cur.wardrobeHistory,
@@ -19145,7 +19394,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.31.0 (per-stream toy switch) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.32.0 (steady stream images) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
