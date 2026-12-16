@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.7`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.8`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -146,6 +146,8 @@ A stream app (Streamr) tells Core about its one active stream. When the streamer
 - Core sends the Location Chat's new lines to the app as `naiphone:stream:inRoomEvent`.
 - Each mirrored line carries `syncMeta: { origin, streamId, beatId }` in the thread. Core never sends such a line back to the app.
 
+Since 9.1.9, none of this happens while the player has Hook D turned off for the stream app: the stream never counts as at the player's place, `naiphone:stream:presence` and `getStreamPresence` say `present: false`, and `syncStreamToLocationChat` answers `not_colocated`. Core sends a fresh presence message when a location provider registers and when that switch changes.
+
 The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_state`). `app:unregister` clears it.
 
 **A stream that the player hosts** (since 9.1.7, hooks 1.7): the app sends `isPlayerHost: true` with `streamerId` set to the persona. Such a stream is wherever the persona is: it counts as present whenever the persona has a place from the location provider (not a travel place), and only while that persona plays. Its context block lists who is on and off camera, the mic state (`micMuted`), a paused camera (`camPaused`) and the VTuber secret (`kayfabe`). It never offers the `⟪STREAM_END⟫` marker. The Location Chat pill reads "🔴 YOU ARE LIVE". `getStreamPresence` for the persona's own id answers before the stream starts too, so the app can offer the room as guests.
@@ -168,7 +170,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 
 | Method | Params | Returns |
 | --- | --- | --- |
-| `getHostInfo` | | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, `socialEditMode` (the Settings edit mode, since 1.7), persona, clock, theme |
+| `getHostInfo` | `appId` (only when the calling script has no registered app) | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, `socialEditMode` (the Settings edit mode, since 1.7), persona, clock, theme. Since 1.8 also `locationProvider: { running, enabledForApp }`: `running` is true while a location provider (Hook D) is registered, and `enabledForApp` is false when the player turned Hook D off for the calling app. The `"location_provider"` entry in `capabilities` says only that the host supports Hook D. With both true, a `source: "base"` answer from `getEffectiveLocation` means that the provider has no place for that character. Ask again before each check, because a provider can register or leave at any time. The `host:ready` snapshot has `running` but no `enabledForApp`, and it can come before the provider registers |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
 | `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4). Also `socialEditMode` (since 1.7) |
 | `isAdult` | `contactId`, or `contactIds` (up to 200) | `{ contactId, isAdult }`, or `{ results: { id: boolean } }`. `true` only for a known age of 18 or more (character sheet or lorebook entry) and no source under 18. An unknown age gives `false`. Ignores the adult content setting (since 1.4) |

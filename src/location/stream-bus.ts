@@ -199,7 +199,10 @@ async function _isHostedStreamId(streamerId: string, personaId: string): Promise
 
 // 9.1.7: true when the stream is at the player's place. A hosted stream is wherever the persona is
 // (any place from the location app), and only while that persona plays.
-async function isStreamHereFor(streamerId: string, personaId: string): Promise<boolean> {
+// 9.1.9: never true when the player turned Hook D off for the stream app. The co-location test reads
+// places as "messenger", so without this check the stream app still followed the location app.
+async function isStreamHereFor(streamerId: string, personaId: string, appId: string): Promise<boolean> {
+    if (await isHookDLocationDisabledForApp(appId)) return false;
     if (await _isHostedStreamId(streamerId, personaId)) return !!streamerId && streamerId === personaId && !!(await locationChatPlace()).id;
     return isStreamerCoLocated(streamerId, personaId);
 }
@@ -208,16 +211,16 @@ async function getCoLocatedActiveStream(personaId?: string): Promise<ActiveStrea
     const s = await getActiveStreamState();
     if (!s || s.endedByStreamer || !s.syncLocationChat) return null;
     const me = personaId || (await getChatState()).currentPersonaId;
-    return (await isStreamHereFor(s.streamerId, me)) ? s : null;
+    return (await isStreamHereFor(s.streamerId, me, s.appId)) ? s : null;
 }
 
 // The presence that the RPC getStreamPresence and the "naiphone:stream:presence" message send.
 // 9.1.7: a hosted stream also gets the place id, its image tags and the people in the room, so the
 // stream app can follow a move and offer the room as guests.
-async function streamPresenceFor(streamerId: string): Promise<Record<string, any>> {
+async function streamPresenceFor(streamerId: string, appId: string): Promise<Record<string, any>> {
     const st = await getChatState();
     const me = st.currentPersonaId;
-    const present = await isStreamHereFor(streamerId, me);
+    const present = await isStreamHereFor(streamerId, me, appId);
     const place = present ? await locationChatPlace() : null;
     const out: Record<string, any> = { present, personaId: me, personaName: await resolveDisplayName(me), placeName: place?.name || "", areaName: place?.area || "" };
     if (present && place && await _isHostedStreamId(streamerId, me)) {
@@ -233,7 +236,7 @@ async function streamPresenceFor(streamerId: string): Promise<Record<string, any
 async function notifyStreamPresence(force = false): Promise<void> {
     const s = await getActiveStreamState();
     if (!s || !s.scriptId) return;
-    const p = s.endedByStreamer ? { present: false } as Record<string, any> : await streamPresenceFor(s.streamerId);
+    const p = s.endedByStreamer ? { present: false } as Record<string, any> : await streamPresenceFor(s.streamerId, s.appId);
     // A hosted stream also learns when people come or go.
     const placeKey = p.present ? `${p.placeName}|${p.areaName}|${p.locationId || ""}|${(p.roomMembers || []).map((m: any) => m.id).join(",")}` : `|${p.personaId || ""}`;
     if (!force && _streamPresenceSent && _streamPresenceSent.streamId === s.streamId
@@ -417,15 +420,16 @@ async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{
     const streamerId = _streamStr(p.streamerId, 120);
     const beatId = _streamStr(p.beatId, 80);
     if (!streamerId || !beatId) return { synced: false, reason: "bad_params" };
+    // 9.1.9: the calling app, for its Hook D switch.
+    const callerAppId = extAppIdForScript(fromScriptId);
     await syncLocationChat();
     const st0 = await getChatState();
-    if (!(await isStreamHereFor(streamerId, st0.currentPersonaId))) return { synced: false, reason: "not_colocated" };
+    if (!(await isStreamHereFor(streamerId, st0.currentPersonaId, callerAppId || sanitizeExtAppId(p.appId) || "streamr"))) return { synced: false, reason: "not_colocated" };
     const st = await getChatState();
     if (!st.contacts.some(c => c.lorebookId === LOCATION_CHAT_ID)) return { synced: false, reason: "no_location_chat" };
     const tid = getThreadId(st.currentPersonaId, LOCATION_CHAT_ID, true);
     const hist = st.threads[tid] || [];
-    let appId = "";
-    for (const m of _externalApps.values()) { if (m.ownerScriptId === fromScriptId) { appId = m.appId; break; } }
+    const appId = callerAppId;
     const meta = { origin: appId || sanitizeExtAppId(p.appId) || "streamr", streamId: Number(p.streamId) || 0, beatId };
     const displayTime = st.virtualClock.enabled ? formatClockTime(st.virtualClock) : undefined;
     const out: ChatMessage[] = [];

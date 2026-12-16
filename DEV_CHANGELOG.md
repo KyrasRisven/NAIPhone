@@ -5,9 +5,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ## 9.1.9
 
 ### API
+- External app API 1.8: the `getHostInfo` reply has `locationProvider: { running, enabledForApp? }`. `running` is `hasLocationProvider()`. `enabledForApp` is the inverse of `isHookDLocationDisabledForApp` for the calling app (found by `extAppIdForScript`, else `params.appId`), and only a `getHostInfo` reply has it, because a broadcast snapshot has no calling app.
+- Stream bus: `isStreamHereFor` takes the stream app's id and returns false when Hook D is off for that app. `streamPresenceFor`, `getCoLocatedActiveStream`, `getStreamPresence` and `syncStreamToLocationChat` pass it. Before, the co-location test read places as `messenger`, so a stream app with Hook D off still got presence, the Location Chat block and in-room events.
+- `registerLocationProvider` and `setHookDLocationDisabledForApp` call `notifyStreamPresence(true)`, so the stream app learns the new state at once.
 - External app API 1.8: each `getLorebookEntries` entry also has `category` (the id), `categoryName` and `categoryHeader` (the category's `settings.entryHeader`), from `api.v1.lorebook.categories()`. Empty strings for an entry with no category.
 
 ### Apps
+- Streamr 1.28.0: `readLocationAppStatus` reads the new field, and keeps the last answer when a call fails (null on an older host). `resolveStreamPlace` returns no place (`known: false`) when a location app runs but has no place, instead of a stand-in place, so a short gap is no move. The stand-in `locationId` comes from `backgroundTags` first, so a Director edit moves a From Location stream. The Director decides `dirPlaceFromApp` from the status (the 1.27.0 test on an older host). `onStreamPresence` clears `manualInRoom` once the status is on. On a hosted stream, `clearHostRoomWithoutLocationApp` empties `roomMembers` and `onCameraGuestIds` and resets `hereLocationId` when the host says "not present" and the status is off (a plain "not present" still keeps the room, for a player on the way).
+- Streamr 1.28.0: with the status not on, the Lobby setup and Go Live show a place field and a three-state Public place switch (`_lobbyPlaceDraft`/`_lobbyPlacePublic`, `_glPlace`/`_glPlacePublic`). The place becomes `backgroundTags` (From Location: a `placeHint` for `planLocationStream`, also for `planClothingStream`), and an explicit switch sets `standInPublic`, so the first beat already has the stand-in place. `getLobbyData` caches the status as `locStatus`.
+- Streamr 1.28.0: `fetchHostRoster` no longer adds enabled lorebook entries that are not contacts (`isLorebookOnly` is gone), so places stop showing as channels and each roster call skips one `getLorebookEntries` RPC. The Lobby list also drops hidden contacts (`inContacts === false`), like the guest and viewer pickers.
 - Mapr 1.0.39: `classifyLorebookLocationEntry` checks `categoryName` and `categoryHeader` against `LORE_EXPLICIT_LOCATION_TYPE_RX` after the entry's own type markers (steps 1 and 2) and before the keyword steps. A match gives the tag `category`. The From Lore search also matches `categoryName`.
 
 ## 9.1.8

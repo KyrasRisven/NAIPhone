@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797206400000
-version: 1.27.0
+updatedAt: 1797381022296
+version: 1.28.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -3448,6 +3448,17 @@ let _lobbyAspect: StreamAspect = "H";
 // 1.11.3: True after the player taps an image shape in the Lobby. Until then, an "aspect" tag picks the shape.
 let _lobbyAspectPicked = false;
 let _lobbySpiciness = 1;
+// 1.28.0: The place that the player sets in the Lobby when no location app serves Streamr. The text becomes the
+// Background tags, so the stand-in place is there from the first beat. null = the type's default Public place.
+let _lobbyPlaceDraft = "";
+let _lobbyPlacePublic: boolean | null = null;
+// 1.28.0: The Public place switch at stream start cycles Auto, On, Off.
+function nextPlacePublic(v: boolean | null): boolean | null {
+  return v === null ? true : v === true ? false : null;
+}
+function placePublicLabel(v: boolean | null): string {
+  return v === null ? "\u{1F30D} Public place: Auto" : v ? "\u{1F30D} Public place: On" : "\u{1F3E0} Public place: Off";
+}
 
 function tryParseStorageObj(raw: any): any {
   if (!raw || raw === "[object Object]") return null;
@@ -3841,7 +3852,6 @@ type HostContactEntry = {
   inContacts: boolean;
   avatar: string;
   avatarColor: string;
-  isLorebookOnly?: boolean;
 };
 
 type HostHexSnapshot = {
@@ -3903,36 +3913,13 @@ async function fetchHostRoster(): Promise<{
         isGroup: false,
         inContacts: c.inContacts !== false,
         avatar: String(c.avatar || ""),
-        avatarColor: String(c.avatarColor || "#7c3aed"),
-        isLorebookOnly: false
+        avatarColor: String(c.avatarColor || "#7c3aed")
       });
     }
   } catch {}
 
-  try {
-    const lRes = await extClient.rpc<{ entries: any[] }>("getLorebookEntries", { useCharacterSheets: true }, 8000);
-    const entries = Array.isArray(lRes?.entries) ? lRes.entries : [];
-    for (const e of entries) {
-      const id = String(e?.id || "").trim();
-      if (!id || id === PROTAGONIST_ID || id === SYSTEM_ID || id === currentPersonaId) continue;
-      if (e.enabled === false) continue;
-      if (byId.has(id)) continue;
-      if (e.alwaysOn === true) continue;
-      const disp = String(e.displayName || id).trim();
-      if (!disp) continue;
-      byId.set(id, {
-        lorebookId: id,
-        displayName: disp,
-        fullName: "",
-        gender: "",
-        isGroup: false,
-        inContacts: false,
-        avatar: makeFallbackAvatarSvg(disp, 56),
-        avatarColor: "#6d28d9",
-        isLorebookOnly: true
-      });
-    }
-  } catch {}
+  // 1.28.0: Only the host's contacts. Before 1.28.0, every enabled lorebook entry that was not a contact joined
+  // the list too, so places and other non-character entries showed up as channels.
 
   const candidates = Array.from(byId.values()).sort((a, b) => {
     if (a.inContacts !== b.inContacts) return a.inContacts ? -1 : 1;
@@ -4587,6 +4574,9 @@ async function rerenderWatchIfOpen(): Promise<void> {
 
 async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, data: any): Promise<void> {
   if (s.isPlayerHost) return onHostStreamPresence(st, s, data);
+  // 1.28.0: Once a location app runs for Streamr, it decides presence, so the manual switch from before ends.
+  // The host sends a presence message when a location app registers and when the Hook D switch changes.
+  if (s.manualInRoom === true && (await readLocationAppStatus())?.on) s.manualInRoom = false;
   const was = s.playerInRoom === true;
   const present = data?.present === true && st.settings.syncLocationChat !== false;
   const frameBefore = s.playerInFrame;
@@ -7628,6 +7618,8 @@ async function planClothingStream(opts: {
   spiciness: number;
   adultEnabled: boolean;
   outfit: HostEffectiveOutfit | null;
+  // 1.28.0: the place that the player set in the Lobby. Used only when no location app has a place.
+  placeHint?: string;
 }): Promise<LocationStreamDecision | null> {
   let loc: any = null;
   try {
@@ -7646,6 +7638,8 @@ async function planClothingStream(opts: {
     : `Unknown. No wardrobe app tracks ${opts.streamerName}'s clothes right now. Infer what they most plausibly wear from their lore, the time of day, and the recent story.`;
   const locationInfo = knownPlace
     ? [locName || "an unnamed place", loc.isHome === true ? "[this is their home]" : "", locTags ? `Place tags: ${locTags}` : ""].filter(Boolean).join(" ")
+    : opts.placeHint
+    ? `${opts.placeHint} (the player picked this place, so use it)`
     : "Unknown. Use their home or wherever the recent story puts them.";
 
   let bundle: any = {};
@@ -7730,7 +7724,7 @@ async function planClothingStream(opts: {
   const cameraRaw = getLine("CAMERA").toLowerCase();
   const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && !atHome ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
-  const placeLabel = (locName || (atHome ? "home" : "their room")).slice(0, 80);
+  const placeLabel = (locName || (!knownPlace && opts.placeHint) || (atHome ? "home" : "their room")).slice(0, 80);
   const bgFromModel = getLine("BACKGROUND").slice(0, 300);
   const durDigits = getLine("DURATION").match(/\d+/);
   const durRaw = durDigits ? parseInt(durDigits[0], 10) : NaN;
@@ -7780,6 +7774,8 @@ async function planLocationStream(opts: {
   outfitSummary?: string;
   // 1.17.0: one line from Needr's needs (a background stream only), for example a restless streamer.
   moodHint?: string;
+  // 1.28.0: the place that the player set in the Lobby. Used only when no location app has a place.
+  placeHint?: string;
 }): Promise<LocationStreamDecision | null> {
   let loc: any = null;
   try {
@@ -7833,6 +7829,8 @@ async function planLocationStream(opts: {
         locOutfitCat ? `[people here usually wear: ${locOutfitCat}]` : "",
         locTags ? `Place tags: ${locTags}` : ""
       ].filter(Boolean).join(" ")
+    : opts.placeHint
+    ? `${opts.placeHint} (the player picked this place, so use it)`
     : `Unknown. No location app tracks ${opts.streamerName} right now. Infer the most plausible place from their lore, the time of day, and the recent story.`;
 
   let bundle: any = {};
@@ -7935,7 +7933,7 @@ async function planLocationStream(opts: {
   const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && loc.isHome !== true ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
   // 1.12.10: With a tracked place, its name and tags win over the AI's PLACE and BACKGROUND lines.
-  const placeLabel = ((knownPlace && locName) || getLine("PLACE") || locName || "their current spot").slice(0, 80);
+  const placeLabel = ((knownPlace && locName) || (!knownPlace && opts.placeHint) || getLine("PLACE") || locName || "their current spot").slice(0, 80);
   const bgFromModel = getLine("BACKGROUND").slice(0, 300);
   // 1.9.2: A missing or odd duration becomes a random normal length.
   const durDigits = getLine("DURATION").match(/\d+/);
@@ -8300,7 +8298,10 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let customDescDraft = drafts ? drafts.customDesc : (stream.customDescription || "");
   // 1.27.0: With no place from the location app, the Director shows the Public place toggle and the
   // "I am in the room" button. Asked each time the Director opens, so nothing extra is saved.
-  const dirPlaceFromApp = (await resolveAppStreamPlace(stream)).known;
+  // 1.28.0: The host's Hook D status decides, so a location app with no place for the streamer now still hides
+  // them. An older host gives no status, so the 1.27.0 test (a place for the streamer now) decides.
+  const dirLocStatus = await readLocationAppStatus();
+  const dirPlaceFromApp = dirLocStatus ? dirLocStatus.on : (await resolveAppStreamPlace(stream)).known;
   let standInPublicDraft = drafts ? drafts.standInPublic : (typeof stream.standInPublic === "boolean" ? stream.standInPublic : defaultStandInPublic(stream));
   let aspectDraft: StreamAspect = drafts ? drafts.aspect : stream.aspect;
   let spiceDraft = drafts ? drafts.spice : stream.spiciness;
@@ -10179,6 +10180,11 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     api.v1.ui.toast(`${target.displayName}'s lorebook tags set the spiciness to ${effSpice}.`, { type: "info" });
   }
 
+  // 1.28.0: The Lobby place counts only with no location app for Streamr. A location app's place always wins.
+  const startLocOn = !!(await readLocationAppStatus())?.on;
+  const lobbyPlace = startLocOn ? "" : _lobbyPlaceDraft.trim().slice(0, 300);
+  const lobbyPublic = startLocOn ? null : _lobbyPlacePublic;
+
   // 1.9.0: A location stream first asks the planner what stream fits the character's current place. This runs
   // before the old stream ends, so a failed plan leaves the old stream as it was. The player chose to start this
   // stream, so the character cannot decline here (only background streams can).
@@ -10195,7 +10201,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         streamerName: target.displayName,
         spiciness: effSpice,
         adultEnabled: rosterInfo.adultContentEnabled,
-        outfit: startOutfit
+        outfit: startOutfit,
+        placeHint: lobbyPlace
       });
     } catch (e) {
       api.v1.error(`[Streamr] outfit plan failed: ${formatExtClientError(e)}`);
@@ -10216,7 +10223,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         adultEnabled: rosterInfo.adultContentEnabled,
         allowDecline: false,
         silent: false,
-        outfitSummary: startOutfit ? (startOutfit.proseSummary || startOutfit.v5Tags) : ""
+        outfitSummary: startOutfit ? (startOutfit.proseSummary || startOutfit.v5Tags) : "",
+        placeHint: lobbyPlace
       });
     } catch (e) {
       api.v1.error(`[Streamr] location plan failed: ${formatExtClientError(e)}`);
@@ -10263,7 +10271,10 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   const camStyle: StreamCategoryKey = locationPlan ? locationPlan.baseStyle : _lobbyCategory;
   const initCamTags = buildCameraViewTags(camStyle, rigInit.rig, rigInit.carryMode);
   // 1.9.8: A stream that is not a location stream runs from home, so the "room" tag gives its background.
-  const initBgTags = locDecision ? locDecision.backgroundTags : (tagText(startTags, "room") || generateInitialBackgroundTags(_lobbyCategory, initialTitle));
+  // 1.28.0: A Lobby place is the Background of every type but From Location, whose planner builds tags for it.
+  const initBgTags = lobbyPlace && _lobbyCategory !== "location"
+    ? lobbyPlace
+    : locDecision ? locDecision.backgroundTags : (tagText(startTags, "room") || generateInitialBackgroundTags(_lobbyCategory, initialTitle));
   // 1.9.8: "aspect" counts only when the player did not pick an image shape in the Lobby.
   // 1.11.3: The Lobby remembers a tap, so a tap on the default shape also wins over the tag.
   const tagAspect = aspectFromTag(startTags);
@@ -10285,6 +10296,7 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     category: _lobbyCategory,
     locationPlan,
     customDescription,
+    ...(typeof lobbyPublic === "boolean" ? { standInPublic: lobbyPublic } : {}),
     // 1.9.3: The planner's length for a location stream, else a random normal length.
     plannedStop: locDecision
       ? { plannedMinutes: locDecision.durationMinutes, nextPlan: locDecision.nextPlan }
@@ -10339,6 +10351,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   seedStreamOutfit(state.activeStream, startOutfit);
 
   _lobbyTitleDraft = "";
+  _lobbyPlaceDraft = "";
+  _lobbyPlacePublic = null;
   _chatInputDraft = "";
   _streamrViewMode = "watch";
   markDraftsForReset();
@@ -10979,17 +10993,36 @@ function defaultStandInPublic(s: { category: StreamCategoryKey; cameraRig?: Stre
   return s.category === "irl" || (s.category === "location" && s.cameraRig === "phone");
 }
 
+// 1.28.0: The Hook D status from the host (host API 1.8, NAIPhone 9.1.9). "on" is true when a location app runs
+// and the player did not turn Hook D off for Streamr. null on an older host, which does not say. A failed call
+// gives the last answer, so one slow call does not switch the stream to the stand-in place.
+let _locAppStatus: { on: boolean } | null = null;
+async function readLocationAppStatus(): Promise<{ on: boolean } | null> {
+  try {
+    const info = await extClient.rpc<any>("getHostInfo", { appId: "streamr" }, 4000);
+    const lp = info?.locationProvider;
+    _locAppStatus = lp && typeof lp.running === "boolean" ? { on: lp.running && lp.enabledForApp !== false } : null;
+  } catch {}
+  return _locAppStatus;
+}
+
 // 1.27.0: The place from the location app, else a stand-in place. The stand-in has no kind of place (category ""),
 // and its name is the text that the player already controls: the planned place, else the Background tags. A new
 // text counts as a move, so a stranger stays behind and the stealth count resets.
+// 1.28.0: The stand-in id comes from the Background tags first, so a Director edit of the Background moves a
+// From Location stream too (its planned place never changes). With a location app that runs but has no place
+// now (a failed call, or a place deleted in the app), the stream has no place at all: no move, so the stranger stays
+// and the stealth meter keeps its value. An older host gives no status and keeps the 1.27.0 stand-in.
 async function resolveStreamPlace(s: ActiveStreamSession): Promise<StreamPlaceInfo> {
   const app = await resolveAppStreamPlace(s);
   if (app.known) return app;
+  if ((await readLocationAppStatus())?.on) return { known: false, isPublic: false, locationId: "", name: "", category: "" };
   const name = String(s.locationPlan?.placeLabel || s.backgroundTags || "").trim().slice(0, 80);
+  const idText = String(s.backgroundTags || s.locationPlan?.placeLabel || "").trim();
   return {
     known: true,
     isPublic: typeof s.standInPublic === "boolean" ? s.standInPublic : defaultStandInPublic(s),
-    locationId: `standin:${name.toLowerCase().slice(0, 40)}`,
+    locationId: `standin:${idText.toLowerCase().slice(0, 40)}`,
     name,
     category: ""
   };
@@ -16017,17 +16050,19 @@ let _lobbyDataCache: {
   credits: number;
   phoneMinutes: number | null;
   clock: StreamClockInfo;
+  locStatus: { on: boolean } | null;
 } | null = null;
 
 async function getLobbyData(): Promise<NonNullable<typeof _lobbyDataCache>> {
   if (_lobbyDataCache && Date.now() - _lobbyDataCache.at < LOBBY_CACHE_MS) return _lobbyDataCache;
-  const [rosterInfo, credits, phoneMinutes, clock] = await Promise.all([
+  const [rosterInfo, credits, phoneMinutes, clock, locStatus] = await Promise.all([
     fetchHostRoster(),
     getClickrCredits(),
     readPhoneClockMinutes(),
-    readStreamClockInfo()
+    readStreamClockInfo(),
+    readLocationAppStatus()
   ]);
-  _lobbyDataCache = { at: Date.now(), rosterInfo, credits, phoneMinutes, clock };
+  _lobbyDataCache = { at: Date.now(), rosterInfo, credits, phoneMinutes, clock, locStatus };
   return _lobbyDataCache;
 }
 
@@ -16041,9 +16076,12 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
 
   const purgeNode = buildPurgeHiddenNode();
   const query = _lobbySearchDraft.trim().toLowerCase();
+  // 1.28.0: The channel list shows only the contacts in Messenger, like the guest and viewer pickers. A hidden
+  // contact (removed from the Messenger list) no longer shows.
+  const channelPool = rosterInfo.candidates.filter((c) => c.inContacts);
   const filtered = query
-    ? rosterInfo.candidates.filter((c) => c.displayName.toLowerCase().includes(query))
-    : rosterInfo.candidates;
+    ? channelPool.filter((c) => c.displayName.toLowerCase().includes(query))
+    : channelPool;
 
   // Refresh Hex status badges at most every 4 seconds instead of on every chip tap
   const now = Date.now();
@@ -16314,7 +16352,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
       ? `🔮 Hex: ${hexInfo}`
       : chHist && chHist.streamCount > 0
       ? `${handle} · ${chHist.streamCount} stream${chHist.streamCount === 1 ? "" : "s"}${chHist.lifetimePlayerTips > 0 ? ` · 💎 ${chHist.lifetimePlayerTips.toLocaleString()}` : ""}`
-      : (c.isLorebookOnly ? "Lorebook character (auto-adds for Hex)" : handle);
+      : handle;
 
     return vui.part.row({
       style: {
@@ -16499,7 +16537,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
           vui.part.button({
             text: _lobbySetupOpen
               ? "STREAM SETUP \u25B4"
-              : `${(() => { const c = STREAM_CATEGORIES.find((x) => x.key === _lobbyCategory); return c ? `${c.emoji} ${c.shortLabel}` : _lobbyCategory; })()} \u00b7 ${aspectDimensions(_lobbyAspect).label} ${aspectShortLabel(_lobbyAspect)} \u00b7 \u{1F336}\u{FE0F} ${_lobbySpiciness}${_lobbyTitleDraft.trim() ? " \u00b7 \u270F\u{FE0F}" : ""} \u00b7 Setup \u25BE`,
+              : `${(() => { const c = STREAM_CATEGORIES.find((x) => x.key === _lobbyCategory); return c ? `${c.emoji} ${c.shortLabel}` : _lobbyCategory; })()} \u00b7 ${aspectDimensions(_lobbyAspect).label} ${aspectShortLabel(_lobbyAspect)} \u00b7 \u{1F336}\u{FE0F} ${_lobbySpiciness}${_lobbyTitleDraft.trim() ? " \u00b7 \u270F\u{FE0F}" : ""}${_lobbyPlaceDraft.trim() && !lobbyData.locStatus?.on ? " \u00b7 \u{1F4CD}" : ""} \u00b7 Setup \u25BE`,
             style: {
               width: "100%", height: "26px", padding: "0 4px", margin: _lobbySetupOpen ? "0 0 5px" : "0", textAlign: "left", border: "none", background: "transparent",
               color: _lobbySetupOpen ? "rgba(255,255,255,0.6)" : "#e9d5ff", fontSize: _lobbySetupOpen ? "0.66em" : "0.76em", fontWeight: "bold",
@@ -16515,6 +16553,34 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
               await renderStreamr();
             }) : []),
             aspectAndSpiceRow,
+            // 1.28.0: With no location app for Streamr, the player sets the place before the first beat.
+            ...(lobbyData.locStatus?.on ? [] : [
+              vui.part.textInput({
+                fieldKey: "streamr_lobby_place",
+                initialValue: _lobbyPlaceDraft,
+                placeholder: "\u{1F4CD} Place, e.g. corner cafe, window seat (blank = automatic)",
+                style: { width: "100%", height: "26px", margin: "0 0 4px", padding: "3px 8px", fontSize: "0.78em" },
+                onChange: (v) => { _lobbyPlaceDraft = v; }
+              }),
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "6px" },
+                content: [
+                  vui.part.button({
+                    text: placePublicLabel(_lobbyPlacePublic),
+                    style: {
+                      height: "22px", padding: "0 8px", margin: "0", fontSize: "0.72em", borderRadius: "5px", color: "#fff", whiteSpace: "nowrap",
+                      background: _lobbyPlacePublic === true ? "rgba(16,185,129,0.32)" : "rgba(255,255,255,0.05)",
+                      border: _lobbyPlacePublic === true ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.14)"
+                    },
+                    callback: async () => { _lobbyPlacePublic = nextPlacePublic(_lobbyPlacePublic); await renderStreamr(); }
+                  }),
+                  vui.part.text({
+                    text: _lobbyPlacePublic === null ? "IRL and phone streams from a place are public." : _lobbyPlacePublic ? "Strangers can show up." : "Only someone at the door.",
+                    style: { fontSize: "0.66em", opacity: "0.6", margin: "0" }
+                  })
+                ]
+              })
+            ]),
             vui.part.textInput({
               fieldKey: "streamr_lobby_title",
               initialValue: _lobbyTitleDraft,
@@ -16566,11 +16632,11 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
               ...characterRows,
               // 1.11.3: Say when the list is cut, and how to find the others.
               ...(filtered.length > LOBBY_MAX_ROWS ? [vui.part.text({
-                text: `Showing ${LOBBY_MAX_ROWS} of ${filtered.length} characters. Type a name in the filter to find the others.`,
+                text: `Showing ${LOBBY_MAX_ROWS} of ${filtered.length} contacts. Type a name in the filter to find the others.`,
                 style: { fontSize: "0.72em", opacity: "0.6", textAlign: "center", margin: "6px 0 0" }
               })] : [])
             ]
-          : [vui.part.text({ text: "No characters found. Add characters to your Lorebook or Messenger Contacts.", style: { fontSize: "0.8em", opacity: "0.65", textAlign: "center", margin: "16px 0" } })]
+          : [vui.part.text({ text: "No contacts found. Add characters to your Messenger Contacts.", style: { fontSize: "0.8em", opacity: "0.65", textAlign: "center", margin: "16px 0" } })]
       })
     ]
   });
@@ -17145,10 +17211,25 @@ async function onHostStreamPresence(st: StreamrStorageData, s: ActiveStreamSessi
   }
   if (st.settings.syncLocationChat === false) return;
   const notices = applyHostPresence(s, data);
+  await clearHostRoomWithoutLocationApp(s, data);
   await saveStreamrState(st);
   await pushStreamStateToHost(st);
   await sendHostRoomNotices(s, notices);
   await rerenderWatchIfOpen();
+}
+
+// 1.28.0: "Not present" keeps the room as it is (applyHostPresence), because the player can be on the way
+// somewhere. However, when no location app runs for Streamr (the Hook D switch is off, or the app left), nobody
+// reports the room any more, so the people in it leave the list. An older host gives no status: no change.
+async function clearHostRoomWithoutLocationApp(s: ActiveStreamSession, data: any): Promise<void> {
+  if (data?.present === true || !(s.roomMembers || []).length) return;
+  const status = await readLocationAppStatus();
+  if (!status || status.on) return;
+  hostSystemLine(s, "\u{1F4CD} No map app for Streamr now, so the room list is empty.");
+  s.roomMembers = [];
+  s.onCameraGuestIds = [];
+  // The next place counts as an arrival, so the people there come in again with their lines.
+  s.hereLocationId = "";
 }
 
 // Asks the host for the player's place now, and saves it. Returns false when the persona changed (the stream
@@ -17166,6 +17247,7 @@ async function refreshHostPresenceSaved(): Promise<boolean> {
   }
   if (st.settings.syncLocationChat === false) return true;
   const notices = applyHostPresence(s, r);
+  await clearHostRoomWithoutLocationApp(s, r);
   await saveStreamrState(st);
   await sendHostRoomNotices(s, notices);
   return true;
@@ -17197,6 +17279,10 @@ let _glIdentityOpen = true;
 let _glPrivSearch = "";
 let _glKnownSearch = "";
 let _glRemoteSearch = "";
+// 1.28.0: The Go Live place and Public place switch, used with no location app for Streamr.
+let _glPlace = "";
+let _glPlacePublic: boolean | null = null;
+let _glLocOn = false;
 let _glPresence: any = null;
 
 async function openGoLiveSetup(): Promise<void> {
@@ -17296,6 +17382,9 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     _glPrivSearch = "";
     _glKnownSearch = "";
     _glRemoteSearch = "";
+    _glPlace = "";
+    _glPlacePublic = null;
+    _glLocOn = !!(await readLocationAppStatus())?.on;
     try { _glPresence = await extClient.rpc<any>("getStreamPresence", { streamerId: pid }, 6000); } catch { _glPresence = null; }
   }
   const outfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && _lobbySpiciness >= 4);
@@ -17457,12 +17546,28 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
       await rerender();
     }))
   }));
-  nodes.push(vui.part.text({
-    text: placeLabel
-      ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
-      : "\u{1F4CD} No place from the location app, so the stream uses a home background.",
-    style: { fontSize: "0.66em", opacity: "0.65", margin: "3px 0 0" }
-  }));
+  if (placeLabel || _glLocOn) {
+    nodes.push(vui.part.text({
+      text: placeLabel
+        ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
+        : "\u{1F4CD} No place from the location app, so the stream uses a home background.",
+      style: { fontSize: "0.66em", opacity: "0.65", margin: "3px 0 0" }
+    }));
+  } else {
+    // 1.28.0: With no location app for Streamr, the player sets the place before the first beat.
+    nodes.push(glLabel("PLACE"));
+    nodes.push(glInput("gl_place", _glPlace, "e.g. my bedroom, a park bench (blank = home background)", (v) => { _glPlace = v; }));
+    nodes.push(vui.part.row({
+      style: { gap: "6px", alignItems: "center", flexWrap: "wrap" },
+      content: [
+        glChip(placePublicLabel(_glPlacePublic), _glPlacePublic === true, async () => { _glPlacePublic = nextPlacePublic(_glPlacePublic); await rerender(); }),
+        vui.part.text({
+          text: _glPlacePublic === null ? "IRL and phone streams from a place are public." : _glPlacePublic ? "Strangers can show up." : "Only someone at the door.",
+          style: { fontSize: "0.66em", opacity: "0.6", margin: "0" }
+        })
+      ]
+    }));
+  }
 
   nodes.push(glLabel("OUTFIT"));
   nodes.push(vui.part.text({
@@ -17598,6 +17703,9 @@ async function startPlayerHostedStream(): Promise<void> {
 
     const pres = _glPresence?.present ? _glPresence : null;
     const room: HostRoomMember[] = pres && Array.isArray(pres.roomMembers) ? pres.roomMembers : [];
+    // 1.28.0: The Go Live place counts only with no location app for Streamr.
+    const glLocOn = !!(await readLocationAppStatus())?.on;
+    const glPlace = glLocOn ? "" : _glPlace.trim().slice(0, 300);
     const rig: StreamCameraRig = _glRig === "webcam" ? "webcam" : "phone";
     const carry: StreamPhoneCarryMode = _glRig === "phone_carry" ? "carrying" : "set_down";
     const glCustomDesc = isCustomCategory(cat) ? _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX) : "";
@@ -17621,6 +17729,7 @@ async function startPlayerHostedStream(): Promise<void> {
       guests: [],
       category: cat,
       customDescription: glCustomDesc,
+      ...(!glLocOn && typeof _glPlacePublic === "boolean" ? { standInPublic: _glPlacePublic } : {}),
       locationPlan: null,
       plannedStop: null,
       liveMinutes: 0,
@@ -17631,7 +17740,7 @@ async function startPlayerHostedStream(): Promise<void> {
       cameraRig: rig,
       phoneCarryMode: rig === "webcam" ? "set_down" : carry,
       cameraViewTags: buildCameraViewTags(cat, rig, rig === "webcam" ? "set_down" : carry),
-      backgroundTags: hostSpotTags(pres) || prof.defaultBackgroundTags || generateInitialBackgroundTags(cat, _glTitle),
+      backgroundTags: hostSpotTags(pres) || glPlace || prof.defaultBackgroundTags || generateInitialBackgroundTags(cat, _glTitle),
       viewers: startViewers,
       totalTips: 0,
       beatCount: 0,
@@ -18891,7 +19000,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.27.0 (places without a map app) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.28.0 (Hook D status from the host) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

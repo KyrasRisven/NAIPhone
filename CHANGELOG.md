@@ -3,6 +3,12 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.9
+- Streamr › Location providers: with Mapr turned off for Streamr under Settings › Apps › Location providers, Streamr now ignores Mapr fully. The stream no longer shows in the Location Chat, and you join the streamer with 📍 I am in the room in the Director. On your own stream, the room list empties (Streamr 1.28.0).
+- Streamr › Place at stream start: with no map app, the Stream Setup in the Lobby and the Go Live screen have a 📍 Place field and a Public place switch. The stream starts at that place, so strangers and the room follow it from the first moment (Streamr 1.28.0).
+- Fixed: Streamr › with Mapr, a stranger no longer leaves and the 🕵️ meter no longer resets when Mapr has no place for the streamer for a moment, such as after a failed check or a deleted place (Streamr 1.28.0).
+- Fixed: Streamr › the Lobby channel list shows only your Messenger contacts. Places and other lorebook entries no longer show up as channels (Streamr 1.28.0).
+- Fixed: Streamr › with Mapr, the Director no longer shows the Public place switch and 📍 I am in the room when Mapr has no place for the streamer. An 📍 I am in the room from before Mapr started ends when Mapr starts (Streamr 1.28.0).
+- Fixed: Streamr › with no map app, a new Background in the Director now moves a From Location stream too, so a stranger stays behind (Streamr 1.28.0).
 - New: Mapr › 📥 From Lore lists every entry of a lorebook category that is marked as places. Put type:place in the category name, such as Places [type:place], or in the category's entry header. A type: line in an entry itself still wins. The search also finds entries by their category name (Mapr 1.0.39).
 
 ## 9.1.8

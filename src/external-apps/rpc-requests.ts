@@ -14,7 +14,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
     };
     try {
         if (method === "getHostInfo") {
-            await reply(true, await buildExternalHostSnapshot());
+            await reply(true, await buildExternalHostSnapshot(extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId) || ""));
             return;
         }
         if (method === "getPersona") {
@@ -427,7 +427,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             return;
         }
         if (method === "getStreamPresence") {
-            await reply(true, await streamPresenceFor(String(params.streamerId || "").trim()));
+            await reply(true, await streamPresenceFor(String(params.streamerId || "").trim(), extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId) || "streamr"));
             return;
         }
         if (method === "appendThreadMessages") {

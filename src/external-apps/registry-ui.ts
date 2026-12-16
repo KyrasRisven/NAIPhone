@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.8: 1.7 adds socialEditMode to the host snapshot. 9.1.9: 1.8 adds the category fields to getLorebookEntries
+const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.8: 1.7 adds socialEditMode to the host snapshot. 9.1.9: 1.8 adds locationProvider to getHostInfo and the category fields to getLorebookEntries
 
 type ExternalAppManifest = {
     appId: string;
@@ -352,7 +352,14 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
     }
 }
 
-async function buildExternalHostSnapshot(): Promise<Record<string, any>> {
+// 9.1.9: the app id of a script, or "" when the script has no registered app.
+function extAppIdForScript(scriptId: string): string {
+    for (const m of _externalApps.values()) if (m.ownerScriptId === scriptId) return m.appId;
+    return "";
+}
+
+// 9.1.9: callerAppId is set only for a getHostInfo reply. A broadcast snapshot has no calling app.
+async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<string, any>> {
     const state = await getChatState();
     const prefs = await getPrefs();
     const adult = (await getConfigValue("enable_adult_content")) === true;
@@ -362,6 +369,14 @@ async function buildExternalHostSnapshot(): Promise<Record<string, any>> {
         apiVersion: NAIPHONE_EXT_API_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
         capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"],
+        // 9.1.9 (API 1.8): the Hook D status. "capabilities" says only that the host supports Hook D.
+        // running: a location app (such as Mapr) is registered now. enabledForApp: the player did not
+        // turn Hook D off for the calling app. With both true, a "base" answer from getEffectiveLocation
+        // means "no place for this character", not "no location app".
+        locationProvider: {
+            running: hasLocationProvider(),
+            ...(callerAppId ? { enabledForApp: !(await isHookDLocationDisabledForApp(callerAppId)) } : {})
+        },
         currentScreen: _currentScreen,
         adultContentEnabled: adult,
         storyInjectionAuto: prefs.autoStoryInjection !== false,
