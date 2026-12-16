@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797390000000
-version: 1.30.0
+version: 1.31.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -534,7 +534,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
-  version: "1.30.0",
+  version: "1.31.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -2745,6 +2745,8 @@ type ActiveStreamSession = {
   stealthActive?: boolean;
   // 1.21.0: The remote toy (see "Toy control").
   activeToy?: InteractiveToyState;
+  // 1.31.0: The player's per-stream switch for the remote toy. Off (false) hides it and keeps it off. A stream without the field keeps the toy on.
+  toyEnabled?: boolean;
   directorNote: string;
   pinnedWatcherIds: string[];
   streamerAction: string;
@@ -3515,6 +3517,8 @@ function nextPlacePublic(v: boolean | null): boolean | null {
 function placePublicLabel(v: boolean | null): string {
   return v === null ? "\u{1F30D} Public place: Auto" : v ? "\u{1F30D} Public place: On" : "\u{1F3E0} Public place: Off";
 }
+// 1.31.0: The Lobby's switch for the remote toy. It goes to the stream that starts.
+let _lobbyToy = true;
 
 function tryParseStorageObj(raw: any): any {
   if (!raw || raw === "[object Object]") return null;
@@ -3687,6 +3691,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       ...normalizeCameraAngleFields(s),
       ...normalizeStealthFields(s),
       ...normalizeToyFields(s),
+      // 1.31.0: Kept only as false, so older saves keep the toy on.
+      ...(s.toyEnabled === false ? { toyEnabled: false } : {}),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
       plannedStop: (s.plannedStop && typeof s.plannedStop === "object" && Number(s.plannedStop.plannedMinutes) > 0)
@@ -8334,7 +8340,7 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
 type StreamDirectorDrafts = {
   title: string; rig: StreamCameraRig; carry: StreamPhoneCarryMode; camTags: string; bgTags: string; outfit: string;
   note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
-  goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean;
+  goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean; toy: boolean;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8361,6 +8367,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let standInPublicDraft = drafts ? drafts.standInPublic : (typeof stream.standInPublic === "boolean" ? stream.standInPublic : defaultStandInPublic(stream));
   let aspectDraft: StreamAspect = drafts ? drafts.aspect : stream.aspect;
   let spiceDraft = drafts ? drafts.spice : stream.spiciness;
+  // 1.31.0: The per-stream switch for the remote toy.
+  let toyDraft = drafts ? drafts.toy : stream.toyEnabled !== false;
   // 1.9.6: The Director picks any number of guests, up to MAX_STREAM_GUESTS.
   let guestIdsDraft: string[] = drafts ? [...drafts.guestIds] : getStreamGuests(stream).map((g) => g.id);
   // 1.9.8: The streamer's tags limit the Director: styles, spiciness and tip goals.
@@ -8393,7 +8401,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
     avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
-    customDesc: customDescDraft, standInPublic: standInPublicDraft
+    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8468,6 +8476,9 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     if (applyAspect) cur.aspect = aspectDraft;
     const wantedSpice = rosterInfo.adultContentEnabled ? spiceDraft : 1;
     cur.spiciness = clampSpiceByTags(wantedSpice, categoryDraft, dirScoped(categoryDraft), rosterInfo.adultContentEnabled);
+    // 1.31.0: Turning the toy off stops it now, and the stream keeps it off until the player turns it on again.
+    if (toyDraft) delete cur.toyEnabled;
+    else { cur.toyEnabled = false; cur.activeToy = { ...TOY_OFF }; }
     // 1.11.3: Say when the tags change the spiciness that the player picked.
     if (cur.spiciness !== wantedSpice) {
       const min = minSpiceForCategory(categoryDraft);
@@ -8660,6 +8671,12 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
               }
             }))
           ]
+        }),
+        vui.part.checkboxInput({
+          label: `\u{1F3AE} Remote toy (spiciness ${TOY_SPICE_MIN}+)`,
+          initialValue: toyDraft,
+          style: { margin: "0 0 7px", background: "transparent", border: "none", fontSize: "0.78em" },
+          onChange: (v) => { toyDraft = v === true; }
         })
       ] : []),
 
@@ -10360,6 +10377,7 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     liveMinutes: 0,
     title: initialTitle,
     spiciness: effSpice,
+    ...(_lobbyToy ? {} : { toyEnabled: false }),
     aspect: startAspect,
     autoCamera: autoCamDefault,
     cameraRig: rigInit.rig,
@@ -11457,7 +11475,8 @@ const TOY_OFF: InteractiveToyState = { active: false, level: 0, pattern: "steady
 const TOY_NONE: ToyPrep = { running: false, level: 0, pattern: "steady", who: "", directive: "", note: "" };
 
 function toyAllowed(s: ActiveStreamSession, adultEnabled: boolean): boolean {
-  return adultEnabled && s.spiciness >= TOY_SPICE_MIN;
+  // 1.31.0: The player can turn the toy off for a stream (Director or Lobby).
+  return adultEnabled && s.spiciness >= TOY_SPICE_MIN && s.toyEnabled !== false;
 }
 
 // Under 50 Cr is Low, 50 to 149 Medium, 150 to 299 High, 300 or more Ultra.
@@ -11641,7 +11660,7 @@ async function openToyPanel(): Promise<void> {
     body.push(vui.part.text({ text: `\u{1F4F3} ${state}`, style: small }));
     body.push(vui.part.text({ text: "Tips set the level: under 50 Cr Low, 50+ Medium, 150+ High, 300+ Ultra.", style: small }));
   } else {
-    body.push(vui.part.text({ text: `The toy needs adult content and spiciness ${TOY_SPICE_MIN} or more.`, style: small }));
+    body.push(vui.part.text({ text: s.toyEnabled === false ? "The toy is off for this stream. Turn it on in the Stream Director." : `The toy needs adult content and spiciness ${TOY_SPICE_MIN} or more.`, style: small }));
   }
   if (toyOn && !s.isPlayerHost) {
     body.push(vui.part.button({
@@ -16079,7 +16098,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           ...(stream.endedByStreamer ? [] : buildToolsSheet(state, stream, {
             fullVtuber,
             pollsAllowed,
-            toyOn: stream.isPlayerHost ? !oneOnOneView && stream.spiciness >= TOY_SPICE_MIN : toyAllowed(stream, rosterInfo.adultContentEnabled)
+            toyOn: stream.isPlayerHost ? !oneOnOneView && stream.spiciness >= TOY_SPICE_MIN && stream.toyEnabled !== false : toyAllowed(stream, rosterInfo.adultContentEnabled)
           }))
         ]
       })
@@ -16379,7 +16398,14 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
               await renderStreamr();
             }
           }))
-        })
+        }),
+        // 1.31.0: The remote toy switch for the stream that starts. The Director changes it later.
+        ...(_lobbySpiciness >= TOY_SPICE_MIN ? [vui.part.checkboxInput({
+          label: "\u{1F3AE} Toy",
+          initialValue: _lobbyToy,
+          style: { margin: "0", background: "transparent", border: "none", fontSize: "0.78em" },
+          onChange: (v) => { _lobbyToy = v === true; }
+        })] : [])
       ] : [])
     ]
   });
@@ -17822,6 +17848,7 @@ async function startPlayerHostedStream(): Promise<void> {
       liveMinutes: 0,
       title: _glTitle.trim().slice(0, 80) || `${shown} — ${catDef.fullLabel}!`,
       spiciness: spice,
+      ...(_lobbyToy ? {} : { toyEnabled: false }),
       aspect: _lobbyAspect,
       autoCamera: (await api.v1.config.get("default_auto_camera")) !== false,
       cameraRig: rig,
@@ -19155,7 +19182,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.30.0 (debug info for Settings) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.31.0 (per-stream toy switch) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
