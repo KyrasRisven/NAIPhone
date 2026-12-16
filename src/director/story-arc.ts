@@ -356,7 +356,7 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
     }));
     content.push(api.v1.ui.part.multilineTextInput({
         initialValue: beatsDraft,
-        placeholder: "Vic admits she lied about the job\nthey fight and stop talking for a few days\nshe shows up at the door",
+        placeholder: "e.g. (one beat per line)\nthey admit they lied about the job\nthey fight and stop talking for a few days\nthey show up at the door",
         onChange: (v: string) => { beatsDraft = v; },
         style: { width: "100%", minHeight: "90px", resize: "none" }
     }));
