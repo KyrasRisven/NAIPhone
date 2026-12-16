@@ -522,7 +522,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
-  version: "1.31.0",
+  version: "1.32.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",

@@ -79,6 +79,11 @@ function buildHomeAppDefs(weatherType?: string, adultContentEnabled = true): Rec
             partId: "chat-sim-home-app-icon-plix", emoji: "\u{1FAE7}", label: "Plix",
             iconBg: "radial-gradient(circle at 35% 30%, #ffd1f3, #a259ff 60%, #6b2bd9)", iconShadow: "0 4px 12px rgba(162,89,255,0.55)",
             launch: async () => { await openPlix(null); }
+        },
+        AppStore: {
+            partId: "chat-sim-home-app-icon-appstore", emoji: "\u{1F6CD}\uFE0F", label: "App Store",
+            iconBg: "linear-gradient(135deg, #0b3d91, #1e88e5, #4fc3f7)", iconShadow: "0 4px 12px rgba(30,136,229,0.5)",
+            launch: async () => { await openAppStore(); }
         }
     };
 }
@@ -249,6 +254,8 @@ async function renderPhoneHome(): Promise<void> {
     };
     const _homeAppOrder = mergeRegisteredExtAppOrder(_homePrefs.app_order || DEFAULT_HOME_APP_ORDER);
     const _homeAppHide = new Set(_homePrefs.app_hide || []);
+    if (shouldHideAdultApps(_homePrefs, _lustronAdultEnabled))
+        for (const n of Object.keys(_homeAppDefs)) if (isAdultOnlyHomeApp(n)) _homeAppHide.add(n);
     const _homeColumns = _homePrefs.app_columns === 4 ? 4 : 3;
     const _homeColSize = _homeColumns === 4 ? 64 : 72;
     const _homeIconSize = _homeColSize - 2;

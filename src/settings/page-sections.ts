@@ -185,6 +185,7 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
     const go = async (fn: () => Promise<void>) => { try { await handle?.close(); } catch {} await fn(); };
     const app = (icon: string, view: SettingsView, line: string) => _settingsRowButton(icon, SETTINGS_VIEW_TITLE[view], line, () => go(() => openSettingsSection(view, refresh)));
     handle = await navModalOpen({ title: "\u{1F4F1} Apps", size: "small", content: [
+        _settingsRowButton("\u{1F6CD}\uFE0F", "App Store", "add-on apps: what's in this story, updates, where to get the rest", () => go(() => openAppStore())),
         app("\u{1F4F0}", "app_scrollr", "inbox, server, activity, filters, language"),
         app("\u{1F497}", "app_bloomr", "language"),
         app("\u{1F525}", "app_lustron", "language and accounts"),

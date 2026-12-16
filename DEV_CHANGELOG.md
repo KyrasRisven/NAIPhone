@@ -2,9 +2,22 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.10
+
+### App Store
+- `apps/apps.json` is the add-on list: `id` (the `appId` the app registers with), `name`, `emoji`, `version`, `file`, `about`, and `kind: "helper"` for the Generation Helper (found through the helper registry, not `_externalApps`).
+- `tools/join.js` puts the list where `src/external-apps/app-store.ts` has the marker `/*@apps.json*/{}`. In the source the marker is an empty object, so the parts still type-check alone.
+- `src/external-apps/app-store.ts`: `appCatalog`, `compareAppVersions`, `appStoreStatus` (installed version from the registered manifest's `version`, API 1.8), `openAppStore`, `openAppStoreGetModal`. "Get" copies the latest-release link; a script cannot add a script to a story.
+- New home app key `AppStore` in `HOME_APP_NAMES` (added to the end of existing layouts by `normalizeHomeAppPrefs`), and a row at the top of Settings › Apps.
+- `tools/check.mjs` step 7: each `apps.json` entry must name a file that exists, and its version must match the file's header `version:` and the version the app reports (`APP_VERSION`, `DRESSR_VERSION` or the manifest's `version: "…"`). **When you bump an app, bump `apps.json` too.**
+- `apps.json` entries can set `adultOnly: true`. The store also treats an installed app whose manifest has `adultOnly: true` as adult-only.
+
+### Hide adult-only apps
+- `UserPrefs.hideAdultApps` (undefined counts as on). `shouldHideAdultApps(prefs, adult)` is true when adult content is off and the switch is on; `isAdultOnlyHomeApp(name)` is Lustron or an `ext:` app with `adultOnly`. The home screen adds those to its hidden set for that render only, so `app_hide` is not changed. The App Store filters the same way. The home-screen backup and restore carry the switch.
+- Streamr's manifest said `version: "1.31.0"` while its header said 1.32.0. Set to 1.32.0.
+
 ## Bridge 8.4.26
 - The Story Painter (1.6.1) is appended to the end of `bridge/NAIPhone-bridge.user.js` unchanged, after the bridge's own IIFE, with a header comment. `bridge/NAIPhone-story-painter.user.js` is removed. The painter's `window.__naiCamPainterLoaded` guard means an old standalone copy and the bridge copy never both run (both are `@grant none`, so they share `window`).
-- Still to do with the next script version: the `sound_effects` setting's description in `src/core/header.ts` still names the separate painter userscript.
 
 ## 9.1.9
 

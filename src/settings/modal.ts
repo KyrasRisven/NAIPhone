@@ -343,6 +343,15 @@ async function openSettingsModal(
                 });
             });
             return [
+                api.v1.ui.part.checkboxInput({
+                    label: "Hide adult-only apps while adult content is off",
+                    initialValue: cur.hideAdultApps !== false,
+                    style: { margin: "0 0 8px 0", fontSize: "0.85em" },
+                    onChange: async (val: boolean) => {
+                        await _hsSave({ hideAdultApps: val === true });
+                        await _reopenHomeSettings();
+                    }
+                }),
                 api.v1.ui.part.row({
                     style: { gap: "6px", margin: "0 0 8px 0", width: "100%" },
                     content: [
@@ -2672,6 +2681,7 @@ async function openSettingsModal(
                     app_order: prefs.app_order,
                     app_hide: prefs.app_hide,
                     app_columns: prefs.app_columns,
+                    hideAdultApps: prefs.hideAdultApps !== false,
                     home_wallpaper: wallpaper || null
                 }
             };
@@ -2694,6 +2704,7 @@ async function openSettingsModal(
             if (Array.isArray(src.app_order)) patch.app_order = src.app_order.map(String);
             if (Array.isArray(src.app_hide)) patch.app_hide = src.app_hide.map(String);
             if (src.app_columns === 3 || src.app_columns === 4) patch.app_columns = src.app_columns;
+            if (typeof src.hideAdultApps === "boolean") patch.hideAdultApps = src.hideAdultApps;
             await savePrefs(normalizeHomeAppPrefs({ ...(await getPrefs()), ...patch }));
             if (typeof src.home_wallpaper === "string" && src.home_wallpaper) {
                 await guardedStorageSet("home_wallpaper", src.home_wallpaper);

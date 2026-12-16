@@ -44,5 +44,22 @@ const size = fs.statSync(dist).size, LIMIT = 2 * 1024 * 1024;
 console.log(`size ${(size / 1048576).toFixed(3)} MB of 2 MB (${LIMIT - size} bytes left)`);
 if (size > LIMIT) fail("over the 2 MB limit"); else if (size > LIMIT * 0.95) console.log("WARNING: within 5% of the limit");
 
+// 7. The App Store list (apps/apps.json) names real files at their real versions.
+//    Each app's header version must match, and so must the version it reports
+//    to the phone (its manifest), or the App Store would offer a false update.
+try {
+    const cat = JSON.parse(fs.readFileSync(path.join(root, "apps/apps.json"), "utf8"));
+    for (const a of cat.apps || []) {
+        const f = path.join(root, a.file || "");
+        if (!a.file || !fs.existsSync(f)) { fail(`apps.json: ${a.id} names a missing file ${a.file}`); continue; }
+        const t = fs.readFileSync(f, "utf8");
+        const hv = (t.slice(0, 4000).match(/^version:\s*(\S+)/m) || [])[1];
+        if (hv !== a.version) fail(`apps.json: ${a.id} is ${a.version} but ${a.file} says version ${hv}`);
+        const mv = (t.match(/\b(?:APP|DRESSR)_VERSION\s*=\s*"([^"]+)"/) || t.match(/^\s*version:\s*"([^"]+)",\s*$/m) || [])[1];
+        if (mv && mv !== a.version) fail(`apps.json: ${a.id} is ${a.version} but its manifest reports ${mv}`);
+    }
+    console.log(`app list: ${(cat.apps || []).length} apps`);
+} catch (e) { fail("apps/apps.json: " + e.message); }
+
 console.log(failed ? "\nCHECKS FAILED" : "\nall checks passed");
 process.exit(failed ? 1 : 0);
