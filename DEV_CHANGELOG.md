@@ -12,6 +12,14 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `tools/check.mjs` step 7: each `apps.json` entry must name a file that exists, and its version must match the file's header `version:` and the version the app reports (`APP_VERSION`, `DRESSR_VERSION` or the manifest's `version: "…"`). **When you bump an app, bump `apps.json` too.**
 - `apps.json` entries can set `adultOnly: true`. The store also treats an installed app whose manifest has `adultOnly: true` as adult-only.
 
+### NAIPhone Lite
+- `node tools/join.js --lite` builds Lite. It leaves out `src/lustron/`, `src/scrollr/`, `src/clickr/` and `src/bloomr/` except their storage and types (`LITE_KEEPS` in `tools/join.js`), adds `src/lite/` (stand-ins for the screens and helpers the rest of the script still names), sets `NAIPHONE_LITE` to true, and adds " Lite" to the header name. The script id stays `chat-simulator-v3`, so Lite is a drop-in swap with the same storage.
+- `src/lite/` is left out of the full build. **Adding a call from core into one of the four apps?** Either guard it with `NAIPHONE_LITE` or add a stand-in to `src/lite/stubs.ts`; `npm run check` type-checks both builds and fails on a missing name.
+- Guards: the home screen and the layout list skip the four apps (`isLiteMissingHomeApp`; the saved order is not changed, and moving an app steps over them), Settings › Apps and Chat screen hide their rows, background Scrollr and Lustron activity is off, the Scrollr and Bloomr context blocks return "", the character page hides the social app buttons and the gallery hides Share to Scrollr.
+- Shared helpers moved out of the app folders so Lite keeps them: `src/shared/reply-clean-up.ts` (was `scrollr/reply-clean-up.ts`; `cleanScrollrText`, used by the Camera), `src/shared/emoji-picker.ts` (`openScrollrEmojiModal` and `COMMON_EMOJIS` from `scrollr/modals.ts`; used by Messenger), `src/shared/lore-keys.ts` (`buildLoreKeysByIdFromEntries` from `lustron/post-generation.ts`; used by images, the Camera and Messenger). Same code, same place in the build order.
+- `npm run build` makes `dist/NAIPhone-Lite.naiscript` too, `tools/check.mjs` runs steps 0 to 6 for both builds, and the Actions artifact has both.
+- Add-ons that use Clickr credits (Discard) still work in Lite: the credits are kept and chats still earn them; only the Clickr screen is gone.
+
 ### Hide adult-only apps
 - `UserPrefs.hideAdultApps` (undefined counts as on). `shouldHideAdultApps(prefs, adult)` is true when adult content is off and the switch is on; `isAdultOnlyHomeApp(name)` is Lustron or an `ext:` app with `adultOnly`. The home screen adds those to its hidden set for that render only, so `app_hide` is not changed. The App Store filters the same way. The home-screen backup and restore carry the switch.
 - Streamr's manifest said `version: "1.31.0"` while its header said 1.32.0. Set to 1.32.0.

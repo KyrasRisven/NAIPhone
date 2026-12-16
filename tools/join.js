@@ -2,7 +2,12 @@
 // src/order.txt gives. The joined file is the whole script with its comments,
 // so it can go into a story as it is, or into tools/slim.js for a release.
 //
-// Usage: node tools/join.js [outFile]   (default dist/NAIPhone.full.naiscript)
+// Usage: node tools/join.js [outFile] [--lite]
+//   outFile defaults to dist/NAIPhone.full.naiscript (dist/NAIPhone-Lite.full.naiscript with --lite).
+//
+// --lite builds NAIPhone Lite: the same script without the apps in LITE_LEAVES_OUT.
+// The parts in src/lite/ go into Lite only; they stand in for what the rest of
+// the script calls in the apps left out. NAIPHONE_LITE is true in Lite.
 //
 // It stops with an error when order.txt names a file that does not exist,
 // names a file twice, or leaves out a .ts file that is in src/.
@@ -11,7 +16,16 @@ const path = require("path");
 
 const root = path.join(__dirname, "..");
 const srcDir = path.join(root, "src");
-const outFile = process.argv[2] || path.join(root, "dist", "NAIPhone.full.naiscript");
+const args = process.argv.slice(2);
+const LITE = args.includes("--lite");
+const outFile = args.find(a => !a.startsWith("--")) || path.join(root, "dist", LITE ? "NAIPhone-Lite.full.naiscript" : "NAIPhone.full.naiscript");
+// The app folders NAIPhone Lite leaves out.
+const LITE_LEAVES_OUT = ["lustron/", "scrollr/", "clickr/", "bloomr/"];
+// Their storage and types stay in Lite, so the rest of the script still reads
+// and tidies their data (deleting a contact, backups), and nothing is lost when
+// a player moves between the full script and Lite.
+const LITE_KEEPS = ["lustron/types-state-storage.ts", "lustron/feed-prices-mix.ts", "scrollr/storage.ts", "scrollr/types-drafts.ts", "bloomr/storage.ts", "clickr/points-storage.ts"];
+const inBuild = (p) => LITE ? (LITE_KEEPS.includes(p) || !LITE_LEAVES_OUT.some(d => p.startsWith(d))) : !p.startsWith("lite/");
 
 // The order file: one path a line, relative to src/. Blank lines and lines
 // that start with "#" are skipped.
@@ -49,7 +63,7 @@ if (errs.length) {
     process.exit(1);
 }
 let out = "";
-for (const p of order) {
+for (const p of order.filter(inBuild)) {
     let t = fs.readFileSync(path.join(srcDir, p), "utf8");
     // A part must end at a line end, so the next part starts on its own line.
     if (t && !t.endsWith("\n")) t += "\n";
@@ -64,10 +78,20 @@ if (out.split(CATALOG_MARKER).length !== 2) {
 }
 const catalog = JSON.parse(fs.readFileSync(path.join(root, "apps", "apps.json"), "utf8"));
 out = out.replace(CATALOG_MARKER, () => JSON.stringify({ apps: catalog.apps || [] }));
+const LITE_MARKER = "/*@NAIPHONE_LITE*/false";
+if (out.split(LITE_MARKER).length !== 2) {
+    console.error("join: expected the marker " + LITE_MARKER + " exactly once");
+    process.exit(1);
+}
+if (LITE) {
+    out = out.replace(LITE_MARKER, "true");
+    out = out.replace(/^name: (.*)$/m, (_, n) => "name: " + n + " Lite");
+    out = out.replace(/^description: /m, "description: NAIPhone Lite: the full phone without Lustron, Scrollr, Clickr and Bloomr. ");
+}
 if (/\r/.test(out)) {
     console.error("join: a part has CR line endings; the script uses LF only");
     process.exit(1);
 }
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, out);
-console.log(`joined ${order.length} parts into ${path.relative(root, outFile)}`);
+console.log(`joined ${order.filter(inBuild).length} parts${LITE ? " (Lite)" : ""} into ${path.relative(root, outFile)}`);

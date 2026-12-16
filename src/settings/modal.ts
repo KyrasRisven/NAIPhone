@@ -294,11 +294,21 @@ async function openSettingsModal(
                 background: active ? "rgba(34,197,94,0.35)" : "rgba(255,255,255,0.08)",
                 color: active ? "#dcfce7" : "inherit"
             });
-            const appRows: UIPart[] = tempAppOrder.map((appName, idx) => {
+            // Lite: apps it leaves out are not listed, and moving an app steps over them.
+            const _shownAppOrder = tempAppOrder.filter(n => !isLiteMissingHomeApp(n));
+            const _moveShown = (appName: string, dir: "up" | "down") => {
+                for (let guard = 0; guard < tempAppOrder.length; guard++) {
+                    const before = tempAppOrder.indexOf(appName);
+                    tempAppOrder = moveHomeAppInOrder(tempAppOrder, appName, dir);
+                    const passed = tempAppOrder[before];
+                    if (before === tempAppOrder.indexOf(appName) || !isLiteMissingHomeApp(passed)) break;
+                }
+            };
+            const appRows: UIPart[] = _shownAppOrder.map((appName, idx) => {
                 const isMessenger = appName === "Messenger";
                 const isVisible = isMessenger || !tempAppHide.includes(appName);
                 const canUp = idx > 0;
-                const canDown = idx < tempAppOrder.length - 1;
+                const canDown = idx < _shownAppOrder.length - 1;
                 return api.v1.ui.part.row({
                     style: { alignItems: "center", gap: "6px", margin: "0", padding: "2px 0", width: "100%" },
                     content: [
@@ -323,7 +333,7 @@ async function openSettingsModal(
                             style: { ..._homeScreenArrowBtnStyle, opacity: canUp ? "1" : "0.25" },
                             callback: async () => {
                                 if (!canUp) return;
-                                tempAppOrder = moveHomeAppInOrder(tempAppOrder, appName, "up");
+                                _moveShown(appName, "up");
                                 await _hsSave({ app_order: [...tempAppOrder] });
                                 await _reopenHomeSettings();
                             }
@@ -334,7 +344,7 @@ async function openSettingsModal(
                             style: { ..._homeScreenArrowBtnStyle, opacity: canDown ? "1" : "0.25" },
                             callback: async () => {
                                 if (!canDown) return;
-                                tempAppOrder = moveHomeAppInOrder(tempAppOrder, appName, "down");
+                                _moveShown(appName, "down");
                                 await _hsSave({ app_order: [...tempAppOrder] });
                                 await _reopenHomeSettings();
                             }

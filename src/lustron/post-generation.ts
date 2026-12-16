@@ -54,19 +54,6 @@ function parseLustronProfileResponse(text: string): { name: string; description:
     };
 }
 
-function buildLoreKeysByIdFromEntries(entries: { id?: string; keys?: string[] }[]): Map<string, string[]> {
-    const map = new Map<string, string[]>();
-    for (const entry of entries) {
-        const eid = (entry.id || "").toLowerCase();
-        if (!eid) continue;
-        const keys = (Array.isArray(entry.keys) ? entry.keys : [])
-            .map(k => (k || "").replace(/^\/+|\/+$/g, "").trim().toLowerCase())
-            .filter(Boolean);
-        map.set(eid, keys);
-    }
-    return map;
-}
-
 function lustronExtractBracketName(label: string): { bracketName: string; labelWithoutBrackets: string } {
     const m = (label || "").match(/\[([^\]]+)\]/);
     if (!m) return { bracketName: "", labelWithoutBrackets: (label || "").trim() };

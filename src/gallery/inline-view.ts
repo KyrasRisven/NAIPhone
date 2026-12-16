@@ -228,7 +228,8 @@ async function getGalleryView(): Promise<UIPart[]> {
                                 }),
                                 api.v1.ui.part.button({
                                     iconId: "share-2", text: "",
-                                    style: { position: "absolute", bottom: "2px", left: "2px", width: "14px", minWidth: "14px", height: "14px", padding: "0", margin: "0", background: "transparent", border: "none", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", opacity: "0.7" },
+                                    // Shares to Scrollr, which Lite does not have.
+                                    style: { position: "absolute", bottom: "2px", left: "2px", width: "14px", minWidth: "14px", height: "14px", padding: "0", margin: "0", background: "transparent", border: "none", display: NAIPHONE_LITE ? "none" : "flex", alignItems: "center", justifyContent: "center", color: "#fff", opacity: "0.7" },
                                     callback: async () => {
                                         const sharedImage = await buildScrollrSharedGalleryImage(item);
                                         if (!sharedImage) {

@@ -4,7 +4,7 @@
   "description": "NAIPhone: a phone simulator naiscript for NovelAI, its bridge userscript, and external apps.",
   "scripts": {
     "join": "node tools/join.js",
-    "build": "node tools/join.js && node tools/slim.js dist/NAIPhone.full.naiscript dist/NAIPhone.naiscript",
+    "build": "node tools/join.js && node tools/slim.js dist/NAIPhone.full.naiscript dist/NAIPhone.naiscript && node tools/join.js --lite && node tools/slim.js dist/NAIPhone-Lite.full.naiscript dist/NAIPhone-Lite.naiscript",
     "check": "node tools/check.mjs"
   },
   "devDependencies": {

@@ -259,6 +259,13 @@ function isAdultOnlyHomeApp(name: string): boolean {
 
 // While adult content is off, adult-only apps are hidden unless the player
 // turned "Hide adult-only apps" off (then they show greyed out with 🔞).
+// NAIPhone Lite leaves these apps out. Their place in a saved home layout is
+// kept, so they come back where they were with the full script.
+const LITE_MISSING_HOME_APPS = ["Scrollr", "Clickr", "Bloomr", "Lustron"];
+function isLiteMissingHomeApp(name: string): boolean {
+    return NAIPHONE_LITE && LITE_MISSING_HOME_APPS.includes(name);
+}
+
 function shouldHideAdultApps(prefs: UserPrefs, adultContentEnabled: boolean): boolean {
     return !adultContentEnabled && prefs.hideAdultApps !== false;
 }

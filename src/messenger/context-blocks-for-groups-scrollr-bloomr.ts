@@ -144,6 +144,7 @@ async function buildScrollrContextBlockForChat(
     showTimeInContext: boolean,
     excludedPostId?: string
 ): Promise<string> {
+    if (NAIPHONE_LITE) return ""; // Lite has no Scrollr or Bloomr
     const prefs = await getPrefs();
     if (prefs.scrollrVisibility === false) return "";
     if (tokenLimit <= 0) return "";
@@ -213,6 +214,7 @@ async function buildScrollrKeywordScanText(
     contact: ChatContact,
     excludedPostId?: string
 ): Promise<string> {
+    if (NAIPHONE_LITE) return ""; // Lite has no Scrollr or Bloomr
     const prefs = await getPrefs();
     if (prefs.scrollrVisibility === false) return "";
 
@@ -253,6 +255,7 @@ async function buildScrollrKeywordScanText(
 }
 
 async function buildBloomrProfileContextBlock(contact: ChatContact): Promise<string> {
+    if (NAIPHONE_LITE) return ""; // Lite has no Scrollr or Bloomr
     if (contact.isGroup) return "";
 
     const bloomrData = await getBloomrData();
