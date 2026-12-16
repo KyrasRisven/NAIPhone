@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.25
+// @version      8.4.26
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -189,6 +189,14 @@
         @keyframes nai-lustron-generate-pulse {
             0%, 100% { box-shadow: 0 0 0 1px rgba(220,80,100,0.55), 0 0 10px rgba(255,140,155,0.35); }
             50%      { box-shadow: 0 0 0 1px rgba(255,120,140,0.75), 0 0 16px rgba(255,160,175,0.5); }
+        }
+        /* 8.4.26: a pace bar for external apps. A script cannot define keyframes, but an
+           inline style can name these. The knob is position:absolute, 30% of its track's
+           height, and moves from the top to the bottom and back in one cycle:
+           animation: nai-pace-bar <cycle>s ease-in-out infinite. */
+        @keyframes nai-pace-bar {
+            0%, 100% { top: 0%; }
+            50%      { top: 70%; }
         }
         [data-partid^="lustron-post-"] [data-partid^="nai-card-"].nai-generating {
             animation: none !important;
@@ -1095,7 +1103,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.25';
+    const BRIDGE_VERSION = '8.4.26';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }

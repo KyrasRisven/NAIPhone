@@ -4,6 +4,9 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
+### Bridge
+- Bridge 8.4.26: keyframes `nai-pace-bar` in `nai-bridge-styles`, for an external app's pace bar (see docs/external-apps.md, Notes). The knob's `top` moves 0% → 70% → 0% in one cycle. `REQUIRED_BRIDGE_VERSION` stays 8.4.17.
+
 ### Apps
 - Streamr 1.33.0, hide the camera (section "Hide the camera"). Setting `hideCameraGear`, on by default. `replaceStreamFrameImage` runs `hideCameraGearInImagePrompt` on every frame prompt just before `upsertImageRequest`. Tags with a phone, webcam or camera word become view tags ("front view", "selfie, reaching towards viewer") or go, and a look at the camera becomes a look at the viewer. The scene block gets negative weights (`-1::cellphone::` and others), not a `negative:` line, because that line replaces the player's negative tags. A prompt with a mirror shot stays as it is. The stored `framePrompt` keeps the AI's tags, and the image prompt editor shows a note while the setting is on.
 - Dressr 1.4.0: up to 6 worn accessories. Slot maps (`equippedBySlot`, saved-outfit `slotItemIds` and `slotItemSnapshots`, uniform `previousEquipped` and `touchedSlots`) are keyed by `WearKey`: the first accessory stays under `accessory`, the others go under `accessory_2` to `accessory_6`, and an item's own `slot` stays `accessory`. Loops over these maps use `WEAR_KEYS` (all keys in slot order) instead of `SLOT_ORDER`. Helpers: `putInWearMap` (first free accessory key, or replaces the last when all 6 are taken), `compactAccessoryKeys`, `accessoryIdsOf`, `wornKeyOfItem`, `wearKeySlot`, `wearKeyLabel`, `sanitizeWearKey`. No migration: 1.3.0 data has only `accessory`, and `normalizeState` now keeps the extra keys and closes gaps. Older Dressr versions drop the extra keys on load.

@@ -224,5 +224,6 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
   - `keepAlpha: true` keeps the preview as a PNG, so a transparent background stays transparent. Without it, the preview is a JPEG.
   - `referenceImageIds: [msgId, …]` uses earlier generated images (up to 4) from the bridge's cache as character references in place of the contact references. Send `noReferences: false` with it. An image that is not in the cache on this device is skipped.
 - The bridge never evicts a cached image whose `msgId` starts with `pin-`. Use the prefix only for images that the app shows again and again, and delete them with `deleteImageRequests` and `deleteFromBridge: true` when the app no longer needs them.
+- Since bridge 8.4.26, an inline style can use the keyframes `nai-pace-bar` for a moving knob in a bar: `animation: nai-pace-bar <cycle>s ease-in-out infinite`. The knob needs `position: absolute` and 30% of its track's height. It moves from the top to the bottom and back in one cycle. Without the bridge, the knob stays still.
 - An app keeps its own data in its own storage keys.
 - Keep apps under 2 MB too; each is its own script.
