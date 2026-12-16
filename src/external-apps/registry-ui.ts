@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.8: 1.7 adds socialEditMode to the host snapshot. 9.1.9: 1.8 adds locationProvider to getHostInfo and the category fields to getLorebookEntries
+const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo and the category fields to getLorebookEntries
 
 type ExternalAppManifest = {
     appId: string;
@@ -380,7 +380,7 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
         currentScreen: _currentScreen,
         adultContentEnabled: adult,
         storyInjectionAuto: prefs.autoStoryInjection !== false,
-        // 9.1.8: the Settings edit mode, so apps such as OurSpace can allow hand edits of any profile.
+        // 9.1.9: the Settings edit mode, so apps such as OurSpace can allow hand edits of any profile.
         socialEditMode: (prefs as any).socialEditMode === true,
         persona: {
             personaId: state.currentPersonaId,

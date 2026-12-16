@@ -17,8 +17,6 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Dressr › your coverage fixes now change the image tags. A trait you add puts its tag in the picture (wet adds wet clothes, torn adds torn clothes). A trait you remove takes its words out of the piece's tags (-sheer turns sheer white blouse into white blouse). A body zone set to exposed adds a tag such as bare shoulders or midriff, as long as no other piece covers it. The item editor shows the tag changes under Coverage & Exposure. Tags for suggestive looks need Adult Content and an adult character (Dressr 1.2.1).
 - New: Dressr › trait buttons under Coverage & Exposure. Tap a trait to add it (+), tap again to remove it (−), and a third time to turn it off. The buttons and the text box show the same list, and Enter in the text box applies the traits you type. A trait that Dressr finds in the words shows (auto). Traits for suggestive looks show only with Adult Content and an adult character (Dressr 1.2.2).
 - New: Messenger › New Messages at Top, under Settings › Chats. A chat shows the newest message first, so a new message is in view without a scroll. Load Older Messages moves to the bottom. With the bridge, it needs bridge 8.4.24, so the bridge scrolls to the top and not to the bottom.
-
-## 9.1.8
 - Streamr › Custom streams: pick ✍️ Custom as the stream type and write what the stream is about. The AI follows your idea for the whole stream, on your own stream too. Turn on 1-on-1 to make it a private stream for one viewer.
 - Streamr › Strangers: a stranger can also come as a small group or a crowd. Small things can also happen nearby, such as a stray dog, a fender bender or someone who needs help. Settings set how often each of these happens. With no map app, strangers come to IRL streams too: the Director has a Public place switch, and the Background text says where the stream is.
 - Streamr › Location Chat: with no map app, tap 📍 I am in the room in the Director to join the streamer.
@@ -36,6 +34,8 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Needr › the story reading skips meals and sleep that did not happen ("skipped lunch") and lights that were turned on, and it knows names with accents and two-letter names (Needr 1.2.1).
 - Fixed: Needr › a fixed need (needr:fixed=) no longer changes from the story or other apps and shows 🔒 Fixed. A hand change of arousal also stops private time while it holds (Needr 1.2.1).
 - Fixed: Needr › the value next to a slider follows the slider, the speed slider no longer jumps, and contacts with no picture show their first letter (Needr 1.2.1).
+
+## 9.1.8
 - New: Switch between texting and an in-person scene from the chat's top bar. The 💬 / 👥 button flips it: in person turns roleplay on for that chat if it was off, and a line in the chat marks the change ("…are together now, in person." / "…Back to texting."). The location app does not flip it back.
 - New: The quill is back in the chat's top bar for photos: feather = normal, camera = a photo with the next reply, camera with a line = no photos in this story. Tap to cycle.
 - Changed: The Story Arc's example text no longer uses a character name.
