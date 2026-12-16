@@ -60,6 +60,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - The manifest has a new `version` field (API 1.8), sent by Discard 1.1.0, Dressr 1.3.0 (`DRESSR_VERSION`), Mapr 1.0.42, Needr 1.3.0, OurSpace 1.11.0 and Streamr 1.30.0.
 - The first version of this box asked each app for debug text with `app:debug-info`. That call is gone and was never released.
 
+### Build size
+- `tools/slim.js` step 4 shares repeated `style: {...}` literals (from the build-optimize branch, commit 5a971e5). A whole object that holds only fixed values and repeats becomes `style:$a`. A run of side-by-side fixed-value properties that repeats becomes `...$b` in the same place, so key order stays the same. The shared objects go in one `const` line at the top of the body. Names are `$` + 1 or 2 characters, and the build stops if the source already uses one. Style objects kept in variables never change, because code writes into some of them. No code writes into a part's `style` after the part is made (the two places that change one copy it first).
+- `tools/verify.js` drops that `const` line and expands each name back to its object or properties, so the token check still compares the full program.
+- `updateNote` keeps only 9.1.7 to 9.1.9 and points to CHANGELOG.md for older changes (18.5 KB smaller).
+
 ## 9.1.8
 - Chat top bar (`conversation-view.ts`, `rightGrid`): a scene switch (one-to-one chats, not listen-in or the Location Chat) calling `setChatSceneMode` (`roleplay/scene-card.ts`), which sets the scene card `together` with `auto: false`, sets `allowRoleplay` when going in person, and posts a blurb (source "Scene" / "Texting"). The photo button is restored as in 8.55: `chat_sim_force_image[contactId]` and `enableChatImages`.
 - Device voices (Cable): `src/sound-voices.ts` (voice list, cue, drop-down, sliders, test row); `speakVoiceText(text, speaker)`; prefs `ttsRate`/`ttsPitch`; contact `ttsVoice`/`ttsRate`/`ttsPitch` (in the lorebook data block and exports). The cue gains `;r=`/`;p=` inside the id field, which older bridges ignore. Bridge 8.4.23 (Cable's 8.4.22 changes with the version bumped so Tampermonkey updates): applies rate and pitch, and feeds the voice list into the hidden `nai-tts-voices` input. `REQUIRED_BRIDGE_VERSION` unchanged. Ported from his 9.1.7 build onto the split source.
