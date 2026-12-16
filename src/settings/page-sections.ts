@@ -113,7 +113,7 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
     else if (extHere && extHere.hasSettings) rows.push(_settingsRowButton(extHere.emoji || "\u{1F4CD}", `This app: ${extHere.label}`, extHere.settingsSummary || "the settings for the app you are in", () => go(() => requestExternalAppSettings(extHere.appId, "status_bar"))));
     rows.push(
         _settingsRowButton("\u{1F464}", "You", join([meName, st.currentPersonaId !== PROTAGONIST_ID ? "playing as a character" : ""]), () => go(() => openPlayerPage())),
-        _settingsRowButton("\u{1F4AC}", "Chats", join([`${p.chatFontSize || 14}px text`, `${p.uiMessageLimit || 24} messages shown`, String(p.messengerLanguage || "").trim() || "no default language"]), () => go(() => openSettingsSection("chats", refresh))),
+        _settingsRowButton("\u{1F4AC}", "Chats", join([`${p.chatFontSize || 14}px text`, `${p.uiMessageLimit || 24} messages shown`, (p as any).chatNewestAtTop === true ? "newest at top" : "", String(p.messengerLanguage || "").trim() || "no default language"]), () => go(() => openSettingsSection("chats", refresh))),
         _settingsRowButton("\u{1F9E0}", "Memory and model", join([`context: ${cs.label}`, mb.label]), () => go(() => openSettingsSection("memory", refresh))),
         _settingsRowButton("\u{1F5BC}\uFE0F", "Pictures", join([`${(p.imageProps || []).length} props`, p.autoViewImage === true ? "photos open by themselves" : "tap to view photos"]), () => go(() => openSettingsSection("pictures", refresh))),
         _settingsRowButton("\u{1F3A8}", "Look", join([`${p.app_columns === 4 ? 4 : 3} columns`, wallpaper ? "your wallpaper" : "default wallpaper"]), () => go(() => openSettingsSection("look", refresh))),

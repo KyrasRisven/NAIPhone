@@ -271,6 +271,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         : (_threadRealismEntry || {});
 
     const _uiPrefs = await getPrefs();
+    // 9.1.9: New Messages at Top. The chat shows the newest message first, and
+    // Load Older sits at the bottom. The order flips after the parts are built.
+    const _newTop = (_uiPrefs as any).chatNewestAtTop === true;
     let uiLimit = typeof (_uiPrefs as any).uiMessageLimit === "number" ? (_uiPrefs as any).uiMessageLimit : 24;
     if (!uiLimit || uiLimit <= 0) uiLimit = 24;
 
@@ -323,7 +326,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     if (hasMoreHistory) {
         messageParts.push(api.v1.ui.part.row({ style: { gap: "6px", width: "100%", alignItems: "flex-start" }, content: [_startBtn, api.v1.ui.part.button({
             id: "nai-btn-load-older",
-            text: "⬆ Load Older Messages", style: { marginBottom: "10px", flex: "1", opacity: 0.7, fontSize: "0.9em" },
+            text: _newTop ? "⬇ Load Older Messages" : "⬆ Load Older Messages", style: { marginBottom: "10px", flex: "1", opacity: 0.7, fontSize: "0.9em" },
             callback: () => {
                 // 8.43.0: remembered so a render that fails can step back to this.
                 if (_pagingThreads.has(threadId)) {
@@ -355,10 +358,15 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         if (!_colorMemo.has(k)) _colorMemo.set(k, await resolveAvatarColor(c));
         return _colorMemo.get(k);
     };
+    // 9.1.9: where each message's parts start, so New Messages at Top can flip
+    // whole messages and keep the parts of one message in their order.
+    const _headerEnd = messageParts.length;
+    const _msgStarts: number[] = [];
     for (const _rawMsg of visibleLogs) {
       // 8.43.0: one broken old message used to take the whole Messenger down
       // when it scrolled into view. Now it shows as a placeholder you can delete.
       const _partsBefore = messageParts.length;
+      _msgStarts.push(_partsBefore);
       try {
         const msg: ChatMessage = typeof _rawMsg?.text === "string" ? _rawMsg : { ...(_rawMsg as any), text: String((_rawMsg as any)?.text ?? "") };
         if (msg.senderId === SYSTEM_ID) {
@@ -1868,6 +1876,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
       }
     }
 
+    const _msgEnd = messageParts.length;
     const _isEmptyThread = visibleLogs.length === 0 && !hasMoreHistory && !isTyping;
     if (_hiddenNewer > 0) {
         messageParts.push(api.v1.ui.part.row({
@@ -1875,7 +1884,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             style: { gap: "6px", width: "100%", margin: "6px 0 10px" },
             content: [
                 api.v1.ui.part.button({
-                    text: `\u2B07 Newer (${_hiddenNewer})`,
+                    text: `${_newTop ? "\u2B06" : "\u2B07"} Newer (${_hiddenNewer})`,
                     style: { flex: "1", opacity: 0.8, fontSize: "0.9em" },
                     callback: () => {
                         const ne = _end + uiLimit;
@@ -1886,7 +1895,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     }
                 }),
                 api.v1.ui.part.button({
-                    text: "\u23EC Latest",
+                    text: _newTop ? "\u23EB Latest" : "\u23EC Latest",
                     style: { flex: "1", opacity: 0.8, fontSize: "0.9em" },
                     callback: () => { delete viewEnds[threadId]; viewLimits[threadId] = uiLimit; _pagingThreads.delete(threadId); renderChatWindow(contactId, false); }
                 })
@@ -1910,6 +1919,17 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 marginRight: _typingAsPersona ? "10px" : "0"
             }
         }));
+    }
+    if (_newTop) {
+        // The typing dots and the Newer row go first, then the messages from
+        // newest to oldest, then Start, search and Load Older.
+        const _head = messageParts.slice(0, _headerEnd);
+        const _tail = messageParts.slice(_msgEnd).reverse();
+        const _groups = _msgStarts.map((s, i) => messageParts.slice(s, i + 1 < _msgStarts.length ? _msgStarts[i + 1] : _msgEnd)).reverse();
+        messageParts.length = 0;
+        messageParts.push(..._tail);
+        for (const g of _groups) messageParts.push(...g);
+        messageParts.push(..._head);
     }
 
     // ── Header ──────────────────────────────────────────────────────────────
@@ -2899,6 +2919,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                             })
                         ];
                         const _scrollContentParts = [...messageParts];
+                        // 9.1.9: tells the bridge to scroll to the top, where the newest message is.
+                        if (_newTop) _scrollContentParts.unshift(api.v1.ui.part.box({ id: "chat-newest-at-top-flag", style: { fontSize: "0px", lineHeight: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", border: "none" }, content: [api.v1.ui.part.text({ text: "1", style: { fontSize: "0px" } })] }));
                         if (_forceBottomScrollRequested) {
                             _scrollContentParts.unshift(api.v1.ui.part.box({
                                 id: "chat-force-scroll-bottom-flag",

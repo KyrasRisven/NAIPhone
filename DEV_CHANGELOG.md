@@ -25,6 +25,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Dressr 1.2.1: image tags from coverage fixes. `assembleOutfitSnapshot` runs `pieceFixImageTags` on each worn piece with a fix (`hasPieceFixTags`): added traits map through `TRAIT_IMAGE_TAGS`, removed traits strip their words (`TRAIT_STRIP_RES`) from the piece's tags and go to `suppressTags`, and zone fixes map through `zoneFixImageTags`. A zone tag needs the layered result (`evaluateZoneCoverage`, built only when a piece has a fix) to show that zone at least as much. `adult` tags need `isIntimateAllowed`. Pieces in Auto give the 1.2.0 snapshot. The modal shows the change (`imageTagPreviewText`).
 - Dressr 1.2.2: trait buttons (`TRAIT_BUTTON_GROUPS`, `buildTraitButtons`, action `cg_cycle_trait`) cycle a trait off → add → remove in `traitText` (`cycleTraitInText`). `TRAIT_BUTTONS_ADULT_ONLY` hides some while `isIntimateAllowed` is false. The trait box has `submitActionId: cg_traits_submit` (Enter cleans and applies the text) and an `id` that changes with `_traitInputRev`, because NovelAI can keep a text box's old value on `app:update-modal`.
 
+### Messenger and bridge 8.4.24
+- New pref `chatNewestAtTop` (default false). `renderChatWindow` notes `_headerEnd`, each message's first part (`_msgStarts`) and `_msgEnd`, then flips whole messages: typing dots and the Newer row first, the messages from newest to oldest, then Start, search and Load Older. The zero-height part `chat-newest-at-top-flag` tells the bridge.
+- Bridge 8.4.24: `isChatNewestAtTop()`. With the flag, `scrollChatToBottom(Settled)` scrolls to the top, the newest message is the first bubble, and the near-bottom tests measure from the top.
+
 ## 9.1.8
 
 ### Apps

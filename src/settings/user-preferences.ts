@@ -77,6 +77,7 @@ type UserPrefs = {
     customBackground?:       string;  // Custom chat background SVG source (data URI, CSS snippet, or .svg URL)
     customBackgroundVerified?: boolean; // Apply custom chat background only after successful verification
     chatJustifyText?:        boolean; // Justify messenger message text
+    chatNewestAtTop?:        boolean; // 9.1.9: Messenger shows the newest message first (Load Older at the bottom)
     scrollrJustifyText?:     boolean; // Justify Scrollr posts/comments text
     uiMessageLimit?:         number;  // Number of messages to show in chat log (12–128)
     chatFontSize?:           number;  // Messenger message font size (8–20)
@@ -305,6 +306,7 @@ const DEFAULT_PREFS: UserPrefs = {
     timeIntervals:             [0, 0, 0, 1, 1, 1, 2, 3],
     customBackgroundVerified:  false,
     chatJustifyText:           false,
+    chatNewestAtTop:           false,
     scrollrJustifyText:        true,
     uiMessageLimit:            24,
     chatFontSize:              14,

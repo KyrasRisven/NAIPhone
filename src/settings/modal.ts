@@ -41,6 +41,7 @@ async function openSettingsModal(
     let tempCustomBgVerified  = _customBgVerifiedOverride !== undefined ? _customBgVerifiedOverride : (cur.customBackgroundVerified === true);
     let tempCustomBgError     = (_customBgError || "").trim();
     let tempChatJustifyText   = cur.chatJustifyText === true;
+    let tempChatNewestAtTop   = (cur as any).chatNewestAtTop === true;
     const clampChatFontSize = (value: number) => Math.max(8, Math.min(20, Math.trunc(value)));
     let tempChatFontSize     = clampChatFontSize(typeof (cur as any).chatFontSize === "number" ? (cur as any).chatFontSize : 14);
     let tempUiMessageLimit    = clampUiMessageLimit(typeof (cur as any).uiMessageLimit === "number" ? (cur as any).uiMessageLimit : 24);
@@ -1421,6 +1422,13 @@ async function openSettingsModal(
                     initialValue: tempMultiline,
                     style: { border: "none", background: "transparent" },
                     onChange: (val) => { tempMultiline = val; }
+                }),
+                // 9.1.9: newest message first, so a new message shows without a scroll.
+                api.v1.ui.part.checkboxInput({
+                    label: "New Messages at Top",
+                    initialValue: tempChatNewestAtTop,
+                    style: { border: "none", background: "transparent" },
+                    onChange: (val) => { tempChatNewestAtTop = val; }
                 }),
                 api.v1.ui.part.row({
                     style: { alignItems: "center", gap: "6px", margin: "0", padding: "0", flexWrap: "nowrap" },
@@ -3251,6 +3259,7 @@ async function openSettingsModal(
                             enableChatImages:   tempEnableChatImages,
                             filterSameEmos:     tempFilterSameEmos,
                             chatJustifyText:    tempChatJustifyText,
+                            chatNewestAtTop:    tempChatNewestAtTop,
                             chatFontSize:       tempChatFontSize,
                             uiMessageLimit:     tempUiMessageLimit,
                             customBackground:   tempCustomBg,

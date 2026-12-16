@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.23
+// @version      8.4.24
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1095,7 +1095,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.23';
+    const BRIDGE_VERSION = '8.4.24';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8848,17 +8848,23 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         return Date.now() < _suppressBottomScrollUntil;
     }
 
+    // 8.4.24: with New Messages at Top (NAIPhone 9.1.9) the newest message is
+    // the first one, so "scroll to the newest" means scroll to the top.
+    function isChatNewestAtTop() {
+        return !!document.querySelector('[data-partid="chat-newest-at-top-flag"]');
+    }
+
     function scrollChatToBottom() {
         const area = findChatScrollArea();
         if (!area) return;
-        area.scrollTop = area.scrollHeight;
+        area.scrollTop = isChatNewestAtTop() ? 0 : area.scrollHeight;
     }
 
     // Image cards resize asynchronously after scan — re-snap so the last bubble is fully visible.
     function scrollChatToBottomSettled() {
         const area = findChatScrollArea();
         if (!area) return;
-        const snap = () => { area.scrollTop = area.scrollHeight; };
+        const snap = () => { area.scrollTop = isChatNewestAtTop() ? 0 : area.scrollHeight; };
         snap();
         requestAnimationFrame(snap);
         setTimeout(snap, 50);
@@ -8872,7 +8878,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if (!area) return null;
         const bubbles = area.querySelectorAll('[data-partid^="msg-"]');
         if (!bubbles.length) return null;
-        const last = bubbles[bubbles.length - 1];
+        const last = isChatNewestAtTop() ? bubbles[0] : bubbles[bubbles.length - 1];
         const pid = last.getAttribute('data-partid') || '';
         return pid.startsWith('msg-') ? pid.slice(4) : null;
     }
@@ -8884,6 +8890,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     function isChatNearBottom(threshold = 56) {
         const area = findChatScrollArea();
         if (!area) return true;
+        if (isChatNewestAtTop()) return area.scrollTop <= threshold;
         const distance = area.scrollHeight - area.scrollTop - area.clientHeight;
         return distance <= threshold;
     }
@@ -8901,6 +8908,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if (!node) return true;
         const children = Array.from(area.children);
         const idx = children.indexOf(node);
+        if (isChatNewestAtTop()) return idx === -1 || idx < n + 2;
         return idx === -1 || idx >= children.length - n;
     }
 
