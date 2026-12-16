@@ -104,6 +104,8 @@ async function registerLocationProvider(fromScriptId: string, payload: any): Pro
             ...(payload && payload.perCharacter === true ? { perCharacter: true } : {})
         };
         locationProviders.set(providerId, record);
+        // 9.1.9: a stream app learns at once that a location app now decides presence.
+        void notifyStreamPresence(true).catch(() => { });
         await _sendDirectHookMessage(scriptId, {
             type: "naiphone:provider:ack",
             ok: true,
@@ -414,6 +416,8 @@ async function setHookDLocationDisabledForApp(appId: string, disabled: boolean):
     if (disabled) nextMap[key] = true;
     else delete nextMap[key];
     await savePrefs({ ...prefs, hookDDisabledApps: nextMap });
+    // 9.1.9: the stream presence follows the switch (see isStreamHereFor).
+    void notifyStreamPresence(true).catch(() => { });
 }
 
 // 9.1.6: resolveEffectiveLocation falls back to the "*" snapshot, which Mapr fills with the

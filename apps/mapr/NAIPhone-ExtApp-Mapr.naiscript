@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797206400000
-version: 1.0.36
+updatedAt: 1797292800000
+version: 1.0.42
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.36";
+const APP_VERSION = "1.0.42";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -121,6 +121,16 @@ const PROMPT_META = [
         key: "location_gen",
         label: "Generate New Place",
         vars: "{{WORLD_NAME}}, {{DISTRICT_NAME}}, {{CATEGORY_LABEL}}, {{THEME_NOTES}}, {{EXISTING_NAMES}}"
+    },
+    {
+        key: "layout_plan",
+        label: "Generate Map Layout: Plan (Step 1)",
+        vars: "{{USER_PROMPT}}, {{WORLD_NAME}}, {{EXISTING_MAP}}, {{ALLOW_PRIVATE}}"
+    },
+    {
+        key: "layout_places",
+        label: "Generate Map Layout: Place Details (Later Steps)",
+        vars: "{{USER_PROMPT}}, {{WORLD_NAME}}, {{DISTRICTS}}, {{PLACES}}, {{ALLOW_PRIVATE}}"
     },
     {
         key: "location_tags",
@@ -311,6 +321,97 @@ const DEFAULT_PROMPTS = {
         "    { \"name\": \"Sub-zone 2\", \"isIndoor\": true, \"v5Tags\": \"specific spot scenery tags\", \"proseSummary\": \"short spot summary\" }",
         "  ]",
         "}"
+    ].join("\n"),
+
+    // 1.0.37: Generate Layout runs in steps, because a script can ask NovelAI
+    // for at most 2048 tokens at a time. Step 1 plans the districts and a short
+    // entry for each place. Each later step writes the details of a few places.
+    // Both answers are <<<MAPR_DATA>>> blocks, so the Map Data parser reads them.
+    layout_plan: [
+        "You are a cartographer. Plan a town map for a story, from the user's request.",
+        "",
+        "USER REQUEST:",
+        "{{USER_PROMPT}}",
+        "",
+        "Current setting name: {{WORLD_NAME}}",
+        "{{EXISTING_MAP}}",
+        "",
+        "This is step 1. Write the districts and a short entry for each place. A later step writes the details of the places.",
+        "Write ONLY one block in the format below. No markdown fences and no commentary.",
+        "Unless the request says otherwise, make 3 to 5 districts and 8 to 14 places. Never make more than 20 places.",
+        "",
+        "Format:",
+        "<<<MAPR_DATA>>>",
+        "[WORLD]",
+        "name: <setting name>",
+        "",
+        "[DISTRICT: <district_id>]",
+        "name: <district name>",
+        "description: <one short sentence>",
+        "color: <hex color, such as #0ea5e9>",
+        "bounds: <x>, <y>, <w>, <h>",
+        "",
+        "[LOCATION: <place_id>]",
+        "name: <place name>",
+        "district: <district_id>",
+        "category: <category>",
+        "role: <general | home | school | workplace>",
+        "coords: <x>, <y>",
+        "<<<END_MAPR_DATA>>>",
+        "",
+        "Rules:",
+        "- IDs are lowercase snake_case and unique.",
+        "- Map numbers are percents of the map. District bounds: x and y from 0 to 90, w and h from 12 to 60. Districts can touch but should not overlap much.",
+        "- Place coords: x from 6 to 94, y from 8 to 92. Put each place inside the bounds of its district, at least 10 units from every other place, because each pin has a name label.",
+        "- Allowed categories: home, work_school, dining, shopping, outdoors, recreation, nightlife, transit, off_map, private.",
+        "- Private adult venues allowed: {{ALLOW_PRIVATE}}. When the answer is no, do not use the category private.",
+        "- Use role school for schools, role home for homes, role workplace for places where people mainly work.",
+        "- Use real-sounding names that fit the request. Include at least one home.",
+        "- Write only the lines in the format. Do not write [SUBZONE], [CHARACTER], [UNIFORM], [WEEKDAY] or [WEEKEND] sections."
+    ].join("\n"),
+
+    layout_places: [
+        "You are a cartographer. Write the details of some places on a town map.",
+        "",
+        "Setting: {{WORLD_NAME}}",
+        "The user's request for the whole map: {{USER_PROMPT}}",
+        "",
+        "Districts:",
+        "{{DISTRICTS}}",
+        "",
+        "Write a full [LOCATION] section for each place below, and only for these places.",
+        "Keep the ID, name, district, category, role and coords of each place exactly as given.",
+        "{{PLACES}}",
+        "",
+        "Write ONLY one block in the format below. No markdown fences and no commentary.",
+        "",
+        "Format:",
+        "<<<MAPR_DATA>>>",
+        "[LOCATION: <place_id>]",
+        "name: <as given>",
+        "district: <as given>",
+        "category: <as given>",
+        "role: <as given>",
+        "coords: <as given>",
+        "indoor: <true | false>",
+        "size: <small | medium | large | huge>",
+        "hours: <open-close in 24h, such as 7-21 or 0-24>",
+        "description: <1 or 2 grounded sentences>",
+        "prose: <short phrase, such as 'the corner cafe in Old Town'>",
+        "v5_base: <attribute-bound NovelAI Diffusion V5 scenery phrases>",
+        "",
+        "[SUBZONE: <subzone_id>]",
+        "name: <spot name>",
+        "indoor: <true | false>",
+        "prose: <short spot phrase>",
+        "<<<END_MAPR_DATA>>>",
+        "",
+        "Rules:",
+        "- Put 1 to 3 [SUBZONE] sections right after each [LOCATION]. Sub-zone IDs are lowercase snake_case.",
+        "- Add the line 'alcohol: true' to a place that serves alcohol.",
+        "- Private adult venues allowed: {{ALLOW_PRIVATE}}.",
+        "- Do not write [CHARACTER], [UNIFORM], [WEEKDAY] or [WEEKEND] sections, and no residents, workers or students lines.",
+        "- V5 tags must be concrete environment phrases. Never write a bare color word, and never write people."
     ].join("\n"),
 
     location_tags: [
@@ -584,6 +685,9 @@ let _activeScreen = "map"; // "map" | "places" | "radar" | "here" | "options"
 let _selectedPinId = "";
 let _inspectedLocationId = "";
 let _movePinMode = false;
+// 1.0.37: the last drop from the bridge's pin drag. The bridge fires both
+// "input" and "change" on the hidden input, so one drop can arrive twice.
+let _lastPinDropNonce = "";
 let _moveDistrictMode = false;
 let _selectedDistrictId = "";
 let _mapDistrictPage = 0;
@@ -671,6 +775,25 @@ let _modalResidentsLocId = "";
 let _modalResidentsSelectedIds = [];
 let _modalGenDistrictId = "";
 let _modalGenCategory = "dining";
+// 1.0.38: Generate Place with the Home category. The player picks who lives there (search and pages) and can
+// add bedrooms, each with the residents who sleep there. Each bedroom is { residentIds: [] }. The theme text is
+// kept here too, because the window opens again on each click.
+let _modalGenTheme = "";
+let _modalGenResidentIds = [];
+let _modalGenResidentSearch = "";
+let _modalGenResidentPage = 0;
+let _modalGenBedrooms = [];
+const GEN_RESIDENT_PAGE_SIZE = 8;
+const GEN_MAX_BEDROOMS = 6;
+// 1.0.37: Generate Layout. _layoutDraft is the finished layout job as a draft,
+// until the player appends it, overwrites the map with it, or rejects it. The
+// job itself is in story storage (see LAYOUT_JOB_KEY).
+let _modalLayoutPrompt = "";
+let _modalLayoutFit = true;
+let _layoutDraft = null;
+// undefined: not read from story storage yet. null: no job.
+let _layoutJob = undefined;
+let _layoutJobRunning = false;
 let _modalInviteLocationId = "";
 let _modalInviteSubZoneId = "";
 let _modalInviteSelectedIds = [];
@@ -3231,12 +3354,19 @@ function mapDataNamesStarterMap(collection) {
 // player's place, presence, and schedule homes, work, school and slots.
 async function clearStarterMap(state) {
     const starter = createStarterState();
+    await removePlacesFromState(state, Object.keys(starter.locations), Object.keys(starter.districts));
+    state.starterCleared = true;
+}
+
+// 1.0.37: the body of clearStarterMap, for any set of places and districts.
+// Generate Layout's Overwrite uses it too. A removed place keeps no postcard:
+// the caller deletes the images first.
+async function removePlacesFromState(state, locationIds, districtIds) {
     const gone = new Set();
-    Object.keys(starter.locations).forEach(function (id) {
+    (locationIds || []).forEach(function (id) {
         if (state.locations[id]) { delete state.locations[id]; gone.add(id); }
     });
-    Object.keys(starter.districts).forEach(function (id) { delete state.districts[id]; });
-    state.starterCleared = true;
+    (districtIds || []).forEach(function (id) { delete state.districts[id]; });
     if (gone.has(state.protagonistLocationId)) {
         state.protagonistLocationId = "";
         state.protagonistSubZoneId = null;
@@ -4513,6 +4643,7 @@ async function registerAppWithHost() {
         type: "app:register",
         manifest: {
             appId: APP_ID,
+            version: APP_VERSION,
             label: "Mapr",
             emoji: "🗺️",
             iconBg: "linear-gradient(135deg, #0ea5e9, #10b981, #14b8a6)",
@@ -7094,7 +7225,9 @@ async function handleGalleryPurgedEvent(data) {
 // LLM Pipelines & Bridge Image Generation (Hook A + Hook C)
 // ============================================================================
 
-async function runLlmPrompt(systemPrompt, userPrompt, maxTokens, logSource) {
+// 1.0.37: timeoutMs is optional. A long wait for NovelAI's allowance can pass
+// the default 150 s, and the generation then still runs with no one to read it.
+async function runLlmPrompt(systemPrompt, userPrompt, maxTokens, logSource, timeoutMs) {
     const messages = [];
     if (systemPrompt && systemPrompt.trim()) {
         messages.push({ role: "system", content: systemPrompt.trim() });
@@ -7107,7 +7240,7 @@ async function runLlmPrompt(systemPrompt, userPrompt, maxTokens, logSource) {
         params: { max_tokens: maxTokens || 1400 },
         waitForIdle: true,
         logSource: logSource || "Mapr"
-    }, 150000);
+    }, timeoutMs || 150000);
     if (!res || typeof res.text !== "string") {
         throw new Error("Empty model response");
     }
@@ -7872,7 +8005,8 @@ async function pullBatchLocationsFromLorebook(entryIds, targetDistrictId, extraN
     }
 }
 
-async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
+// 1.0.38: residence = { residentIds, bedrooms } from the Home category of Generate Place, or null.
+async function generateNewLocationWithLlm(districtId, categoryId, themeNotes, residence) {
     if (_isBusy) {
         toast("Mapr is busy right now.", "info");
         return null;
@@ -7893,11 +8027,15 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             THEME_NOTES: themeNotes || "A memorable, grounded local spot that fits the neighborhood.",
             EXISTING_NAMES: existingNames || "None"
         });
+        const resIds = residence && cat.id === "home" ? residence.residentIds.filter(function (id) { return !!id; }) : [];
+        const beds = residence && cat.id === "home" ? residence.bedrooms : [];
+        const resPrompt = await buildGenResidencePrompt(resIds, beds);
 
         const rawOut = await runLlmPrompt(
             "You create grounded locations with anti-bleed NovelAI V5 scenery tags. Output valid JSON only.",
-            promptText,
-            1200,
+            promptText + resPrompt,
+            // 1.0.38: more rooms need more room in the answer (2048 is the most a script can ask for).
+            beds.length > 0 ? Math.min(2048, 1300 + beds.length * 120) : 1200,
             "Mapr Gen Place"
         );
         const parsed = extractJsonObject(rawOut);
@@ -7913,10 +8051,13 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             for (let i = 0; i < parsed.subZones.length; i++) {
                 const sz = parsed.subZones[i];
                 if (!sz || !String(sz.name || "").trim()) continue;
+                // 1.0.38: a bedroom from the Bedrooms list is a private room (only residents go in on their own).
+                const isBed = beds.length > 0 && (Number(sz.bedroom) > 0 || /\bbed ?room\b/i.test(String(sz.name)));
                 subZones.push({
                     id: slugify(sz.name, "sub"),
                     name: String(sz.name).trim(),
                     isIndoor: sz.isIndoor !== false,
+                    ...(isBed ? { isPrivate: true } : {}),
                     v5Tags: String(sz.v5Tags || "").trim(),
                     proseSummary: String(sz.proseSummary || sz.name).trim()
                 });
@@ -7951,8 +8092,10 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
             servesAlcohol: typeof parsed.servesAlcohol === "boolean" ? parsed.servesAlcohol : undefined,
             x: clampNum(parsed.x, 8, 92, defaultX),
             y: clampNum(parsed.y, 10, 90, defaultY),
-            openHour: clampNum(parsed.openHour, 0, 23, 8),
-            closeHour: clampNum(parsed.closeHour, 1, 24, 22),
+            // 1.0.38: a home is always open. The prompt asks every place for hours, and the AI gave homes
+            // hours such as 8a-10p, so the story text called the home "closed to the public" at night.
+            openHour: genRole === "home" ? 0 : clampNum(parsed.openHour, 0, 23, 8),
+            closeHour: genRole === "home" ? 24 : clampNum(parsed.closeHour, 1, 24, 22),
             subZones: dedupeSubZoneIds(subZones),
             residentIds: [],
             v5BaseTags: String(parsed.v5BaseTags || "").trim(),
@@ -7975,16 +8118,525 @@ async function generateNewLocationWithLlm(districtId, categoryId, themeNotes) {
         };
 
         state.locations[lid] = newLoc;
+        // 1.0.38: the new place is the residents' home (locked, as in Assign Residents).
+        for (let i = 0; i < resIds.length; i++) assignCharacterHome(state, resIds[i], lid, true);
         _selectedPinId = lid;
         _inspectedLocationId = lid;
         await saveState(state);
         await syncHostContextAndHooks(state);
-        toast("Created " + newLoc.name + "!", "success");
+        toast("Created " + newLoc.name + "!" + (resIds.length ? " It is now the home of " + resIds.map(getContactDisplayName).join(", ") + "." : ""), "success");
         return newLoc;
     } catch (e) {
         logError("generateNewLocationWithLlm failed", e);
         toast("Place generation failed.", "error");
         return null;
+    } finally {
+        _isBusy = false;
+        _busyMessage = "";
+        if (_isOpen) await renderApp();
+    }
+}
+
+// ── Generate Layout (1.0.37) ────────────────────────────────────────────────
+// The player describes a map, the AI writes <<<MAPR_DATA>>> blocks in steps,
+// and the blocks become a draft. Nothing changes until the player picks Append
+// or Overwrite in the preview window.
+
+// The current map in short lines, so the AI can put new districts in free space.
+function buildLayoutExistingMapText(state) {
+    const dIds = Object.keys(state.districts || {});
+    const locs = getVisibleLocations(state).filter(function (l) { return !isOffMapLocation(l); });
+    if (dIds.length === 0 && locs.length === 0) return "";
+    const lines = [
+        "",
+        "The map already has the districts and places below. Do not repeat them, and put new districts in free space.",
+        "A new place can use an existing district ID as its district."
+    ];
+    for (let i = 0; i < dIds.length; i++) {
+        const d = state.districts[dIds[i]];
+        const b = d.bounds || {};
+        lines.push("- district " + d.id + " (" + d.name + "): bounds " +
+            [b.x, b.y, b.w, b.h].map(function (n) { return Math.round(Number(n) || 0); }).join(", "));
+    }
+    for (let i = 0; i < locs.length && i < 60; i++) {
+        const l = locs[i];
+        lines.push("- place " + l.id + " (" + l.name + ") in " + (l.districtId || "no district") +
+            ": coords " + Math.round(Number(l.x) || 50) + ", " + Math.round(Number(l.y) || 50));
+    }
+    return lines.join("\n");
+}
+
+// Read the AI answer with the Map Data parser. Returns null when it holds no
+// district and no place.
+function parseLayoutDraft(rawOut, allowPrivate) {
+    let text = String(rawOut || "");
+    if (!hasMaprDataBlock(text)) text = MAPR_DATA_START + "\n" + text + "\n" + MAPR_DATA_END;
+    const col = collectMaprDataFromEntries([{ id: "mapr_layout_draft", text: text }]);
+    const districts = col.districts.filter(function (d) {
+        return d && String(d.name || d.id || "").trim();
+    });
+    const locations = col.locations.filter(function (l) {
+        if (!l || !String(l.name || l.id || "").trim()) return false;
+        if ((l.adultOnly === true || l.category === "private") && !allowPrivate) return false;
+        return true;
+    });
+    if (districts.length === 0 && locations.length === 0) return null;
+    return {
+        worldName: String(col.worldName || "").trim(),
+        districts: districts,
+        locations: locations,
+        createdAt: Date.now()
+    };
+}
+
+// 1.0.37: the layout job. NovelAI lets a script generate 2048 output tokens in
+// any 4 minutes, and it refuses a request for more than what is left. So each
+// AI step asks for less than 2048 tokens, and runLayoutStepLlm fits a step to
+// what is left or waits for used tokens to expire. The job is saved in story
+// storage after each step, so a page refresh loses at most the step that was
+// running. Resume runs only the steps that have no answer yet.
+const LAYOUT_JOB_KEY = "mapr_layout_job_v1";
+const LAYOUT_PLAN_TOKENS = 1600;
+const LAYOUT_PLACE_TOKENS = 1100;
+const LAYOUT_PLACES_PER_STEP = 3;
+// Below this, a step waits for the allowance instead of asking for less.
+const LAYOUT_MIN_PLAN_TOKENS = 1100;
+const LAYOUT_MIN_PLACE_TOKENS = 700;
+const LAYOUT_BUDGET_POLL_MS = 20000;
+const LAYOUT_BUDGET_WAIT_MS = 300000;
+const LAYOUT_STEP_TIMEOUT_MS = 600000;
+
+async function ensureLayoutJobLoaded() {
+    if (_layoutJob !== undefined) return _layoutJob;
+    let raw = null;
+    try {
+        raw = await api.v1.storyStorage.get(LAYOUT_JOB_KEY);
+        if (typeof raw === "string") raw = JSON.parse(raw);
+    } catch (e) {
+        logError("Layout job load failed", e);
+        raw = null;
+    }
+    if (_layoutJob !== undefined) return _layoutJob;
+    _layoutJob = (raw && typeof raw === "object" && typeof raw.prompt === "string") ? raw : null;
+    if (_layoutJob) {
+        if (!Array.isArray(_layoutJob.batches)) _layoutJob.batches = [];
+        if (!Array.isArray(_layoutJob.batchTexts)) _layoutJob.batchTexts = [];
+        // A job saved as "running" stopped with the last page load.
+        if (_layoutJob.status === "running") _layoutJob.status = "paused";
+        if (_layoutJob.status === "ready") _layoutDraft = buildLayoutDraftFromJob(_layoutJob);
+    }
+    return _layoutJob;
+}
+
+async function saveLayoutJob(job) {
+    _layoutJob = job;
+    job.updatedAt = Date.now();
+    try {
+        await api.v1.storyStorage.set(LAYOUT_JOB_KEY, JSON.stringify(job));
+    } catch (e) {
+        logError("Layout job save failed", e);
+    }
+}
+
+async function clearLayoutJob() {
+    _layoutJob = null;
+    _layoutDraft = null;
+    try {
+        await api.v1.storyStorage.remove(LAYOUT_JOB_KEY);
+    } catch (e) {
+        logError("Layout job remove failed", e);
+    }
+}
+
+// Steps done and steps in all. Before step 1 is done, the number of place
+// steps is not known yet.
+function layoutJobProgress(job) {
+    const total = 1 + (job.planText ? job.batches.length : 0);
+    let done = job.planText ? 1 : 0;
+    for (let i = 0; i < job.batches.length; i++) {
+        if (typeof job.batchTexts[i] === "string") done++;
+    }
+    return { done: done, total: total, planned: !!job.planText };
+}
+
+// The plan gives the districts, and the ID, name, district, category, role and
+// coords of each place. A step answer gives the rest of a place. The plan wins
+// where both give a value, so the map stays as planned.
+function mergeLayoutPlace(stub, detail) {
+    if (!detail) return stub;
+    const out = Object.assign({}, detail);
+    out.id = stub.id;
+    out.name = stub.name || detail.name;
+    if (stub.districtRef) out.districtRef = stub.districtRef;
+    if (stub.category) out.category = stub.category;
+    if (stub.venueRole) out.venueRole = stub.venueRole;
+    if (stub.x !== null && stub.x !== undefined) out.x = stub.x;
+    if (stub.y !== null && stub.y !== undefined) out.y = stub.y;
+    return out;
+}
+
+function buildLayoutDraftFromJob(job) {
+    if (!job || !job.planText) return null;
+    const draft = parseLayoutDraft(job.planText, job.allowPrivate === true);
+    if (!draft) return null;
+    const byId = {};
+    const byName = {};
+    for (let i = 0; i < job.batchTexts.length; i++) {
+        if (typeof job.batchTexts[i] !== "string") continue;
+        const part = parseLayoutDraft(job.batchTexts[i], job.allowPrivate === true);
+        if (!part) continue;
+        for (let j = 0; j < part.locations.length; j++) {
+            const l = part.locations[j];
+            if (l.id) byId[l.id] = l;
+            byName[String(l.name || "").trim().toLowerCase()] = l;
+        }
+    }
+    draft.locations = draft.locations.map(function (stub) {
+        return mergeLayoutPlace(stub, byId[stub.id] || byName[String(stub.name || "").trim().toLowerCase()] || null);
+    });
+    draft.prompt = job.prompt;
+    draft.fit = job.fit === true;
+    return draft;
+}
+
+function waitLayoutMs(ms) {
+    return new Promise(function (resolve) { setScriptTimer(resolve, ms); });
+}
+
+// One AI step. NovelAI answers a request above the allowance with "Insufficient
+// output token budget. Requested: N, Available: M". With M at or above
+// minTokens, the step asks again for M. Below that, it waits and asks again,
+// for at most LAYOUT_BUDGET_WAIT_MS, while used tokens expire.
+async function runLayoutStepLlm(systemPrompt, userPrompt, maxTokens, minTokens, busyLabel) {
+    let want = maxTokens;
+    const started = Date.now();
+    for (;;) {
+        try {
+            return await runLlmPrompt(systemPrompt, userPrompt, want, "Mapr Layout", LAYOUT_STEP_TIMEOUT_MS);
+        } catch (e) {
+            const msg = String(e && e.message || e);
+            const m = msg.match(/output token budget[\s\S]*?Available:\s*(\d+)/i);
+            if (!m) throw e;
+            const left = Number(m[1]);
+            if (left >= minTokens && left - 16 < want) {
+                want = left - 16;
+                continue;
+            }
+            if (Date.now() - started >= LAYOUT_BUDGET_WAIT_MS) throw e;
+            want = maxTokens;
+            _busyMessage = busyLabel + " Waiting for NovelAI's token allowance...";
+            if (_isOpen) await renderApp();
+            await waitLayoutMs(LAYOUT_BUDGET_POLL_MS);
+            _busyMessage = busyLabel;
+            if (_isOpen) await renderApp();
+        }
+    }
+}
+
+async function startLayoutJob(userPrompt, fit) {
+    if (_isBusy) {
+        toast("Mapr is busy right now.", "info");
+        return;
+    }
+    const request = String(userPrompt || "").trim();
+    if (!request) {
+        toast("Describe the map you want first.", "info");
+        return;
+    }
+    const state = await loadState();
+    const job = {
+        prompt: request,
+        fit: fit === true,
+        allowPrivate: adultVenuesAllowed(),
+        // "" when the map still has the default name "Local Map". The plan
+        // prompt then asks for a new name, because the AI kept "Local Map".
+        worldName: (state.worldName && state.worldName !== "Local Map") ? state.worldName : "",
+        existingMap: fit === true ? buildLayoutExistingMapText(state) : "",
+        planText: "",
+        batches: [],
+        batchTexts: [],
+        status: "running",
+        error: "",
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    };
+    _layoutDraft = null;
+    await saveLayoutJob(job);
+    await runLayoutJob();
+}
+
+async function runLayoutJob() {
+    const job = await ensureLayoutJobLoaded();
+    if (!job) return;
+    if (_isBusy) {
+        toast("Mapr is busy right now.", "info");
+        return;
+    }
+    _isBusy = true;
+    _layoutJobRunning = true;
+    job.status = "running";
+    job.error = "";
+    await saveLayoutJob(job);
+
+    let ready = false;
+    try {
+        const state = await loadState();
+        const allowText = job.allowPrivate === true ? "yes" : "no";
+
+        if (!job.planText) {
+            _busyMessage = "Planning the map layout (step 1)...";
+            if (_isOpen) await renderApp();
+            const raw = await runLayoutStepLlm(
+                "You plan town map layouts in the Mapr Map Data text format. Output only the Map Data block.",
+                renderTemplate(getPromptTemplate(state, "layout_plan"), {
+                    USER_PROMPT: job.prompt,
+                    WORLD_NAME: job.worldName || "none yet (make up a name that fits the request)",
+                    EXISTING_MAP: job.existingMap || "",
+                    ALLOW_PRIVATE: allowText
+                }),
+                LAYOUT_PLAN_TOKENS,
+                LAYOUT_MIN_PLAN_TOKENS,
+                _busyMessage
+            );
+            const plan = parseLayoutDraft(raw, job.allowPrivate === true);
+            if (!plan) {
+                logError("Layout plan raw output:", String(raw || "").slice(0, 800));
+                throw new Error("the plan had no districts or places");
+            }
+            job.planText = raw;
+            job.batches = [];
+            job.batchTexts = [];
+            for (let i = 0; i < plan.locations.length; i += LAYOUT_PLACES_PER_STEP) {
+                job.batches.push(plan.locations.slice(i, i + LAYOUT_PLACES_PER_STEP).map(function (l) { return l.id; }));
+            }
+            await saveLayoutJob(job);
+        }
+
+        const plan = parseLayoutDraft(job.planText, job.allowPrivate === true);
+        const districtLines = plan.districts.map(function (d) {
+            return "- " + slugify(d.id || d.name, "dist") + " (" + (d.name || d.id) + ")" + (d.description ? (": " + d.description) : "");
+        }).join("\n") || "- none";
+        const total = 1 + job.batches.length;
+
+        for (let b = 0; b < job.batches.length; b++) {
+            if (typeof job.batchTexts[b] === "string") continue;
+            const stubs = job.batches[b].map(function (id) {
+                return plan.locations.find(function (l) { return l.id === id; });
+            }).filter(Boolean);
+            if (stubs.length === 0) {
+                job.batchTexts[b] = "";
+                continue;
+            }
+            _busyMessage = "Writing the places, step " + (b + 2) + " of " + total + "...";
+            if (_isOpen) await renderApp();
+            const placeLines = stubs.map(function (l) {
+                return "[LOCATION: " + l.id + "] name: " + (l.name || l.id) +
+                    " | district: " + (l.districtRef || "none") +
+                    " | category: " + (l.category || "dining") +
+                    " | role: " + (l.venueRole || "general") +
+                    (l.x !== null && l.x !== undefined ? (" | coords: " + Math.round(l.x) + ", " + Math.round(l.y)) : "");
+            }).join("\n");
+            const raw = await runLayoutStepLlm(
+                "You write place details in the Mapr Map Data text format. Output only the Map Data block.",
+                renderTemplate(getPromptTemplate(state, "layout_places"), {
+                    USER_PROMPT: job.prompt,
+                    WORLD_NAME: (plan.worldName || job.worldName || "a town"),
+                    DISTRICTS: districtLines,
+                    PLACES: placeLines,
+                    ALLOW_PRIVATE: allowText
+                }),
+                LAYOUT_PLACE_TOKENS,
+                LAYOUT_MIN_PLACE_TOKENS,
+                _busyMessage
+            );
+            const part = parseLayoutDraft(raw, job.allowPrivate === true);
+            if (!part || part.locations.length === 0) {
+                logError("Layout step " + (b + 2) + " raw output:", String(raw || "").slice(0, 800));
+                throw new Error("step " + (b + 2) + " had no places");
+            }
+            job.batchTexts[b] = raw;
+            await saveLayoutJob(job);
+        }
+
+        _layoutDraft = buildLayoutDraftFromJob(job);
+        if (!_layoutDraft) throw new Error("the answers had no districts or places");
+        job.status = "ready";
+        await saveLayoutJob(job);
+        ready = true;
+    } catch (e) {
+        logError("runLayoutJob failed", e);
+        job.status = "paused";
+        job.error = String(e && e.message || e).slice(0, 140);
+        await saveLayoutJob(job);
+        toast("Layout generation stopped: " + job.error + ". Tap ▶ Resume on the Map to go on.", "error");
+    } finally {
+        _isBusy = false;
+        _layoutJobRunning = false;
+        _busyMessage = "";
+        if (_isOpen) await renderApp();
+    }
+    if (ready) await openLayoutPreviewModal();
+}
+
+// A free ID in a table. The base is cut to 32 characters, because slugify
+// cuts IDs at 36 and would cut the number off again. An ID in "reserved" also
+// counts as taken.
+function uniqueLayoutId(table, rawId, prefix, reserved) {
+    const base = slugify(rawId, prefix).slice(0, 32);
+    let id = base;
+    let n = 2;
+    while (table[id] || (reserved && reserved.has(id))) {
+        id = base + "_" + n;
+        n++;
+    }
+    return id;
+}
+
+// mode: "append" adds the draft to the map. "overwrite" removes every district
+// and place first, with their postcards and the AI map picture.
+async function applyLayoutDraft(mode) {
+    const draft = _layoutDraft;
+    if (!draft) {
+        toast("There is no generated layout to use.", "info");
+        return;
+    }
+    if (_isBusy) {
+        toast("Mapr is busy right now.", "info");
+        return;
+    }
+    const overwrite = mode === "overwrite";
+    _isBusy = true;
+    _busyMessage = overwrite ? "Replacing the map..." : "Adding the new layout...";
+    if (_isOpen) await renderApp();
+
+    try {
+        const state = await loadState();
+
+        if (overwrite) {
+            const imgIds = [];
+            const oldLocIds = Object.keys(state.locations || {});
+            for (let i = 0; i < oldLocIds.length; i++) {
+                const loc = state.locations[oldLocIds[i]];
+                if (loc && loc.postcardImageId) imgIds.push(loc.postcardImageId);
+            }
+            if (state.mapBackdropImageId) imgIds.push(state.mapBackdropImageId);
+            if (imgIds.length > 0) {
+                try {
+                    await rpcCall("unregisterGalleryEntries", {
+                        imageIds: imgIds,
+                        sourceApp: APP_ID,
+                        deleteFromBridge: true
+                    }, 20000);
+                } catch (e) {
+                    logError("applyLayoutDraft unregisterGalleryEntries failed", e);
+                }
+                for (let i = 0; i < imgIds.length; i++) delete _imageReqCache[imgIds[i]];
+            }
+            state.mapBackdropImageId = null;
+            state.mapBackdropPrompt = null;
+            await removePlacesFromState(state, oldLocIds, Object.keys(state.districts || {}));
+            state.starterCleared = true;
+            _selectedDistrictId = "";
+            _mapDistrictPage = 0;
+            if (draft.worldName) state.worldName = draft.worldName;
+        } else if (draft.worldName && (!state.worldName || state.worldName === "Local Map")) {
+            state.worldName = draft.worldName;
+        }
+
+        // While the starter map can still go away (clearStarterMap on the first
+        // Map Data load), a new place or district must not take a starter ID,
+        // or that load removes it too.
+        const reserved = new Set();
+        if (state.starterCleared !== true) {
+            const starter = createStarterState();
+            Object.keys(starter.districts).concat(Object.keys(starter.locations)).forEach(function (id) { reserved.add(id); });
+        }
+
+        // A generated district with the name of a district on the map is that
+        // district. A generated ID that is already in use gets a number.
+        const distIdMap = {};
+        let addedDistricts = 0;
+        for (let i = 0; i < draft.districts.length; i++) {
+            const pd = draft.districts[i];
+            const genId = slugify(pd.id || pd.name, "dist");
+            const lowerName = String(pd.name || pd.id || "").trim().toLowerCase();
+            const sameName = Object.keys(state.districts).find(function (id) {
+                return String(state.districts[id].name || "").trim().toLowerCase() === lowerName;
+            });
+            if (sameName) {
+                distIdMap[genId] = sameName;
+                continue;
+            }
+            const newId = uniqueLayoutId(state.districts, genId, "dist", reserved);
+            const res = applyParsedDistrictToState(state, Object.assign({}, pd, { id: newId }), i, true);
+            if (res.district) {
+                distIdMap[genId] = res.district.id;
+                addedDistricts++;
+            }
+        }
+
+        // A generated place with the name of a place on the map is skipped.
+        // Generated places link to no lorebook entry and no character.
+        let addedLocations = 0;
+        let skippedLocations = 0;
+        for (let i = 0; i < draft.locations.length; i++) {
+            const pl = draft.locations[i];
+            const name = String(pl.name || pl.id || "").trim();
+            const lowerName = name.toLowerCase();
+            const dupe = Object.keys(state.locations).some(function (id) {
+                return String(state.locations[id].name || "").trim().toLowerCase() === lowerName;
+            });
+            if (dupe) {
+                skippedLocations++;
+                continue;
+            }
+            const rawDist = String(pl.districtRef || "").trim();
+            const mappedDist = rawDist ? (distIdMap[slugify(rawDist, "dist")] || rawDist) : "";
+            const copy = Object.assign({}, pl, {
+                id: uniqueLayoutId(state.locations, pl.id || name, "loc", reserved),
+                name: name,
+                districtRef: mappedDist,
+                lorebookEntryRef: "",
+                resolvedLorebookEntryId: "",
+                residentNames: [],
+                workerNames: [],
+                studentNames: [],
+                uniformSlots: {},
+                uniformOverrides: []
+            });
+            const res = await applyParsedLocationToState(state, copy, null, [], {});
+            if (res.location) {
+                // These places come from the player's request, not the lorebook,
+                // so a later Map Data parse treats them as the player's own.
+                res.location.isCustom = true;
+                res.location.isFromLore = false;
+                res.location.isFromMapData = false;
+                addedLocations++;
+            } else {
+                skippedLocations++;
+            }
+        }
+
+        if (!state.locations[state.protagonistLocationId]) {
+            const lids = Object.keys(state.locations);
+            const homeId = lids.find(function (id) { return state.locations[id].category === "home"; });
+            state.protagonistLocationId = homeId || lids[0] || "";
+            state.protagonistSubZoneId = null;
+        }
+        ensurePresenceForContacts(state);
+        repairSubZoneRefs(state);
+        await saveState(state);
+        await syncHostContextAndHooks(state);
+        await clearLayoutJob();
+        _activeScreen = "map";
+        toast(
+            (overwrite ? "♻️ Map replaced: " : "➕ Layout added: ") + addedDistricts + " district(s), " +
+            addedLocations + " place(s)" + (skippedLocations > 0 ? (", " + skippedLocations + " skipped") : "") + ".",
+            "success"
+        );
+    } catch (e) {
+        logError("applyLayoutDraft failed", e);
+        toast("Could not use the layout: " + String(e && e.message || e).slice(0, 100), "error");
     } finally {
         _isBusy = false;
         _busyMessage = "";
@@ -8266,6 +8918,15 @@ function classifyLorebookLocationEntry(entry) {
     // 2. Explicit non-location type marker excludes entry
     if (LORE_NON_LOCATION_TYPE_RX.test(head) || LORE_NON_LOCATION_TYPE_RX.test(keyLine)) {
         return null;
+    }
+
+    // 1.0.39: a location marker on the entry's lorebook category, in the category
+    // name ("Places [type:place]") or in its entry header, counts for every entry
+    // in it. The entry's own type marker (steps 1 and 2) still wins. The host sends
+    // categoryName and categoryHeader since NAIPhone 9.1.9 (host API 1.8).
+    const catText = String(entry.categoryName || "") + "\n" + String(entry.categoryHeader || "");
+    if (catText.trim() && LORE_EXPLICIT_LOCATION_TYPE_RX.test(catText)) {
+        return { isLocation: true, tag: "category" };
     }
 
     // 3. Check tags/category lines or locational keywords in title, keys, or header lines
@@ -10321,6 +10982,45 @@ function formatOccupantsByRoom(state, loc, occupants, playerHere) {
     return order.map(function (k) { return (k ? (k + ": ") : "") + groups[k].join(", "); }).join(" · ");
 }
 
+// 1.0.40: true when every code point of the text is an emoji, symbol, punctuation
+// or space. The test lists the symbol ranges and does not list letters, because QuickJS
+// has no \p{...}. Thus a letter or digit of any script (Latin, Cyrillic, Hanzi, Kana,
+// Arabic, ...) makes the text count as words. Ranges: ASCII punctuation, © ® · × ÷,
+// U+2000-2BFF (punctuation, arrows, shapes, dingbats), the CJK emoji 〰 〽 ㊗ ㊙,
+// variation selectors, U+1F000-1FAFF (emoji) and emoji tag characters.
+function isSymbolOnlyText(t) {
+    let seen = false;
+    for (const ch of t) {
+        const c = ch.codePointAt(0);
+        const ok = c <= 0x20 || (c < 0x7F && !/[A-Za-z0-9]/.test(ch)) ||
+            c === 0xA0 || c === 0xA9 || c === 0xAE || c === 0xB7 || c === 0xD7 || c === 0xF7 ||
+            (c >= 0x2000 && c <= 0x2BFF) || c === 0x3000 || c === 0x3030 || c === 0x303D ||
+            c === 0x3297 || c === 0x3299 || (c >= 0xFE00 && c <= 0xFE0F) ||
+            (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0xE0020 && c <= 0xE007F);
+        if (!ok) return false;
+        if (c > 0x20 && c !== 0xA0 && c !== 0x3000) seen = true;
+    }
+    return seen;
+}
+
+// 1.0.40: a button whose text is only emoji or symbols gets its content centered,
+// because NovelAI places that glyph off center in a narrow button. Buttons with
+// letters or digits in any script keep their style as is. A display that the caller set
+// stays, because the image bridge hides and shows some of these buttons by display.
+function centerSymbolButtonStyle(text, style) {
+    if (!isSymbolOnlyText(String(text == null ? "" : text))) return style;
+    const s = Object.assign({}, style || {});
+    if (s.display === undefined) s.display = "flex";
+    s.alignItems = "center";
+    s.justifyContent = "center";
+    s.textAlign = "center";
+    if (s.width !== undefined) {
+        s.paddingLeft = "0";
+        s.paddingRight = "0";
+    }
+    return s;
+}
+
 function uiButton(text, actionId, opts) {
     const o = opts || {};
     return {
@@ -10332,7 +11032,7 @@ function uiButton(text, actionId, opts) {
         actionId: actionId,
         closeModalId: o.closeModalId,
         payload: o.payload,
-        style: o.style
+        style: o.iconId ? o.style : centerSymbolButtonStyle(text, o.style)
     };
 }
 
@@ -10785,6 +11485,25 @@ function buildMapScreen(state) {
     for (let i = 0; i < pinNodes.length; i++) {
         canvasChildren.push(pinNodes[i]);
     }
+    // 1.0.37: pin drag (bridge 8.4.24+, 1.0.41: was 8.4.23, a number that the merged remote bridge uses for device voices). The bridge drags a pin only while this
+    // hidden input exists, so drag works only in 📌 Pin mode. On drop, the
+    // bridge types {"locationId","x","y","n"} into the input (x and y in % of
+    // mapr-canvas-box, n a nonce). The ID must not start with "mapr-pin-",
+    // because the bridge reads that prefix as a pin.
+    if (_movePinMode) {
+        canvasChildren.push({
+            kind: "textInput",
+            id: "mapr-drop-pin",
+            initialValue: "",
+            immediate: true,
+            changeActionId: "map:drop_pin",
+            style: {
+                position: "absolute", left: "0", top: "0", width: "0", height: "0",
+                padding: "0", margin: "0", border: "none", opacity: "0",
+                fontSize: "0px", pointerEvents: "none", overflow: "hidden"
+            }
+        });
+    }
 
     const mapCanvas = uiBox(canvasChildren, {
         position: "relative",
@@ -10822,6 +11541,16 @@ function buildMapScreen(state) {
                 color: _moveDistrictMode ? "#a7f3d0" : "#e2e8f0"
             }
         }),
+        uiButton("✨ Layout", "modal:open_gen_layout", {
+            disabled: _isBusy,
+            style: {
+                fontSize: "0.66em", padding: "2px 6px", height: "23px", margin: "0",
+                borderRadius: "6px",
+                background: "rgba(168,85,247,0.2)",
+                border: "1px solid rgba(192,132,252,0.45)",
+                color: "#f3e8ff"
+            }
+        }),
         uiButton(state.mapBackdropImageId ? "🖼️ Re-Roll" : "🖼️ AI Map", "map:gen_backdrop", {
             disabled: _isBusy,
             style: {
@@ -10854,7 +11583,10 @@ function buildMapScreen(state) {
         manageLabel: "🏘️ Manage"
     });
 
-    const out = [mapToolbar, districtBar, mapCanvas];
+    const out = [mapToolbar];
+    const layoutBanner = buildLayoutJobBanner();
+    if (layoutBanner) out.push(layoutBanner);
+    out.push(districtBar, mapCanvas);
 
     if (protagLoc && isOffMapLocation(protagLoc)) {
         out.push(uiText(
@@ -10981,7 +11713,11 @@ function buildMapScreen(state) {
             };
             drawerRows.push(uiText(
                 "Pin Coordinates: X " + Math.round(selectedLoc.x) + "%, Y " + Math.round(selectedLoc.y) + "%",
-                { fontSize: "0.7em", color: "#fcd34d", fontWeight: "600", margin: "1px 0 3px" }
+                { fontSize: "0.7em", color: "#fcd34d", fontWeight: "600", margin: "1px 0 1px" }
+            ));
+            drawerRows.push(uiText(
+                "Drag any pin on the map to move it (bridge 8.4.24 or newer), or use the buttons.",
+                { fontSize: "0.64em", color: "#94a3b8", margin: "0 0 3px" }
             ));
             drawerRows.push(uiRow([
                 uiButton("⬅ -6", "map:nudge_pin", { payload: { locationId: selectedLoc.id, dx: -6, dy: 0 }, style: nudgeStyle }),
@@ -11260,6 +11996,13 @@ function buildPlacesScreen(state) {
             style: {
                 flex: "1", padding: "4px 6px", margin: "0", fontSize: "0.68em", fontWeight: "600",
                 background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", color: "#cbd5e1"
+            }
+        }),
+        uiButton("🗺️ Gen Layout", "modal:open_gen_layout", {
+            disabled: _isBusy,
+            style: {
+                flex: "1", padding: "4px 6px", margin: "0", fontSize: "0.68em", fontWeight: "600",
+                background: "rgba(168,85,247,0.18)", border: "1px solid rgba(192,132,252,0.45)", color: "#f3e8ff"
             }
         })
     ], { gap: "5px", width: "100%", margin: "0" });
@@ -12733,6 +13476,11 @@ async function openGenerateLocationModal(preserveDrafts) {
         _modalGenDistrictId = dKeys[0] || "";
         _modalGenCategory = "dining";
         _modalDistrictPage = 0;
+        _modalGenTheme = "";
+        _modalGenResidentIds = [];
+        _modalGenResidentSearch = "";
+        _modalGenResidentPage = 0;
+        _modalGenBedrooms = [];
     }
 
     const genDistRow = buildPaginatedDistrictRow(state, {
@@ -12761,13 +13509,14 @@ async function openGenerateLocationModal(preserveDrafts) {
         title: "✨ Generate New Place",
         size: "small",
         replaceExisting: true,
-        initialDrafts: preserveDrafts ? undefined : { gen_loc_theme: "" },
+        initialDrafts: { gen_loc_theme: _modalGenTheme, gen_res_search: _modalGenResidentSearch },
         content: [
             uiText("Choose a district and category, plus optional theme notes:", { fontSize: "0.76em", color: "#cbd5e1", margin: "0 0 6px" }),
             uiText("District", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             genDistRow,
             uiText("Category", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             uiRow(catBtns, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
+            ...(_modalGenCategory === "home" ? buildGenResidenceSection() : []),
             uiText("Theme / Vibe Notes (optional)", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }),
             {
                 kind: "multilineTextInput",
@@ -12782,6 +13531,377 @@ async function openGenerateLocationModal(preserveDrafts) {
                     style: { flex: "2", padding: "6px", margin: "0", fontWeight: "700", background: "rgba(168,85,247,0.28)", border: "1px solid #c084fc", color: "#f3e8ff" }
                 })
             ], { gap: "6px", width: "100%" })
+        ]
+    }, false);
+}
+
+// 1.0.38: the Residents picker and the Bedrooms list in Generate Place (Home category only).
+function buildGenResidenceSection() {
+    const label = function (t) { return uiText(t, { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0" }); };
+    const small = { padding: "4px", margin: "0", fontSize: "0.7em" };
+    const contacts = getPersonalContacts();
+    // A contact that is gone drops out of the picks.
+    _modalGenResidentIds = _modalGenResidentIds.filter(function (id) { return contacts.some(function (c) { return c.lorebookId === id; }); });
+    const q = String(_modalGenResidentSearch || "").trim().toLowerCase();
+    const filtered = contacts.filter(function (c) {
+        if (!q) return true;
+        return (String(c.displayName || "") + " " + String(c.fullName || "")).toLowerCase().indexOf(q) !== -1;
+    });
+    const totalPages = Math.max(1, Math.ceil(filtered.length / GEN_RESIDENT_PAGE_SIZE));
+    if (_modalGenResidentPage >= totalPages) _modalGenResidentPage = totalPages - 1;
+    if (_modalGenResidentPage < 0) _modalGenResidentPage = 0;
+    const pageItems = filtered.slice(_modalGenResidentPage * GEN_RESIDENT_PAGE_SIZE, (_modalGenResidentPage + 1) * GEN_RESIDENT_PAGE_SIZE);
+    const pills = pageItems.map(function (c) {
+        const picked = _modalGenResidentIds.indexOf(c.lorebookId) !== -1;
+        return uiButton((picked ? "✓ 🏠 " : "") + c.displayName, "modal:gen_res_toggle", {
+            payload: { characterId: c.lorebookId },
+            style: pillStyle(picked, "#10b981")
+        });
+    });
+    const out = [
+        label("🏠 Residents (optional): this place becomes their home"),
+        uiRow([
+            { kind: "textInput", fieldKey: "gen_res_search", placeholder: "Search contacts by name...", style: { flex: "1", margin: "0" } },
+            uiButton("🔍", "modal:gen_res_search", {
+                style: { width: "32px", minWidth: "32px", height: "28px", padding: "0", margin: "0", fontSize: "0.78em", background: "rgba(14,165,233,0.22)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
+            })
+        ], { gap: "4px", alignItems: "center", width: "100%", margin: "0 0 4px" }),
+        uiText(filtered.length + " contacts (Page " + (_modalGenResidentPage + 1) + "/" + totalPages + ") · " + _modalGenResidentIds.length + " picked" +
+            (_modalGenResidentIds.length ? ": " + _modalGenResidentIds.map(getContactDisplayName).join(", ") : ""), {
+            fontSize: "0.68em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
+        }),
+        pills.length > 0
+            ? uiRow(pills, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 4px" })
+            : uiText(contacts.length ? "No contacts match the search." : "No contacts available yet.", { fontSize: "0.72em", color: "#64748b", margin: "0 0 4px" })
+    ];
+    if (totalPages > 1) {
+        out.push(uiRow([
+            uiButton("◀ Prev", "modal:gen_res_page", { payload: { delta: -1 }, disabled: _modalGenResidentPage <= 0, style: Object.assign({ flex: "1" }, small) }),
+            uiButton("Next ▶", "modal:gen_res_page", { payload: { delta: 1 }, disabled: _modalGenResidentPage >= totalPages - 1, style: Object.assign({ flex: "1" }, small) })
+        ], { gap: "6px", width: "100%", margin: "0 0 6px" }));
+    }
+    out.push(label("🛏️ Bedrooms (optional): the AI writes each bedroom for the people who sleep there"));
+    for (let i = 0; i < _modalGenBedrooms.length; i++) {
+        const bed = _modalGenBedrooms[i];
+        const who = _modalGenResidentIds.map(function (cid) {
+            const inBed = bed.residentIds.indexOf(cid) !== -1;
+            return uiButton((inBed ? "✓ " : "") + getContactDisplayName(cid), "modal:gen_bed_toggle", {
+                payload: { index: i, characterId: cid },
+                style: pillStyle(inBed, "#a855f7")
+            });
+        });
+        out.push(uiRow([
+            uiText("Bedroom " + (i + 1) + (bed.residentIds.length ? "" : " (spare)"), { fontSize: "0.7em", color: "#e2e8f0", margin: "0", fontWeight: "700" })
+        ].concat(who).concat([
+            uiButton("✖", "modal:gen_bed_remove", {
+                payload: { index: i },
+                style: { height: "20px", padding: "0 6px", margin: "0", fontSize: "0.68em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", color: "#cbd5e1" }
+            })
+        ]), { gap: "4px", flexWrap: "wrap", alignItems: "center", width: "100%", margin: "0 0 4px" }));
+    }
+    if (_modalGenBedrooms.length > 0 && _modalGenResidentIds.length === 0) {
+        out.push(uiText("Pick residents above to put them in a bedroom.", { fontSize: "0.68em", color: "#64748b", margin: "0 0 4px" }));
+    }
+    out.push(uiButton("➕ Add Bedroom", "modal:gen_bed_add", {
+        disabled: _modalGenBedrooms.length >= GEN_MAX_BEDROOMS,
+        style: { width: "100%", padding: "4px", margin: "0 0 6px", fontSize: "0.72em", background: "rgba(168,85,247,0.16)", border: "1px solid rgba(192,132,252,0.45)", color: "#f3e8ff" }
+    }));
+    return out;
+}
+
+// 1.0.38: the prompt lines for a home with residents and bedrooms. Added after the template, so a custom
+// location_gen prompt (Opts) gets them too.
+async function buildGenResidencePrompt(residentIds, bedrooms) {
+    if (residentIds.length === 0 && bedrooms.length === 0) return "";
+    const lines = [""];
+    if (residentIds.length > 0) {
+        lines.push("RESIDENTS: this place is the home of the people below. The description, the prose summary, the tags and the shared rooms must fit them (their ages, tastes, jobs and household).");
+        for (let i = 0; i < residentIds.length; i++) {
+            const c = _contactsCache.find(function (x) { return x && x.lorebookId === residentIds[i]; }) || {};
+            const bits = [getContactDisplayName(residentIds[i])];
+            if (c.fullName && c.fullName !== bits[0]) bits.push("full name " + String(c.fullName).trim());
+            if (c.gender) bits.push(String(c.gender).trim());
+            const bio = String(c.bio || "").trim().slice(0, 200);
+            lines.push("- " + bits.join(", ") + (bio ? ": " + bio : ""));
+        }
+        try {
+            const bundle = await rpcCall("getRoleplayContextBundle", {
+                participantIds: residentIds.slice(0, 8),
+                includeLore: true, includeEnvironment: false, includePersonaPrompt: false, includeBloomr: false,
+                includeRelationships: false, includeStory: false, includeHex: false, includeLocations: false,
+                appId: APP_ID
+            }, 20000);
+            const lore = bundle && bundle.loreContext ? String(bundle.loreContext).trim().slice(0, 1800) : "";
+            if (lore) lines.push("", "RESIDENT LORE (for details only; do not copy it):", lore);
+        } catch (e) {}
+    }
+    if (bedrooms.length > 0) {
+        lines.push("");
+        lines.push("BEDROOMS: include exactly " + bedrooms.length + " bedroom subZone" + (bedrooms.length > 1 ? "s" : "") +
+            ", plus 1 to 3 shared rooms (such as Kitchen or Living Room). Add \"bedroom\": <number> to each bedroom subZone, and no other bedrooms.");
+        lines.push("Name each bedroom after the people who sleep there (such as \"Mara's Room\"), and write its v5Tags and proseSummary for them:");
+        for (let i = 0; i < bedrooms.length; i++) {
+            const names = bedrooms[i].residentIds.map(getContactDisplayName);
+            lines.push("- Bedroom " + (i + 1) + ": " + (names.length ? names.join(" and ") : "nobody (a spare or guest room)"));
+        }
+    }
+    return lines.join("\n");
+}
+
+// 1.0.37: a line on the Map for a layout job that waits for the player: one
+// that stopped (an error, a timeout, or a page refresh), or one that is done.
+function buildLayoutJobBanner() {
+    const job = _layoutJob;
+    if (!job || _layoutJobRunning) return null;
+    const small = function (bg, border, color) {
+        return { fontSize: "0.66em", padding: "2px 7px", height: "23px", margin: "0", borderRadius: "6px", background: bg, border: "1px solid " + border, color: color };
+    };
+    let label = "";
+    const btns = [];
+    if (job.status === "ready") {
+        if (!_layoutDraft) return null;
+        label = "🗺️ A generated layout waits for your choice.";
+        btns.push(uiButton("👁️ Show", "layout:show_preview", { style: small("rgba(168,85,247,0.22)", "rgba(192,132,252,0.5)", "#f3e8ff") }));
+    } else {
+        const pr = layoutJobProgress(job);
+        label = "🗺️ Layout generation stopped: " + pr.done + " of " + pr.total + (pr.planned ? "" : "+") + " steps done." +
+            (job.error ? (" (" + job.error + ")") : "");
+        btns.push(uiButton("▶ Resume", "layout:resume", { disabled: _isBusy, style: small("rgba(14,165,233,0.22)", "rgba(56,189,248,0.5)", "#e0f2fe") }));
+    }
+    btns.push(uiButton("✖", "layout:reject", { style: small("rgba(255,255,255,0.06)", "rgba(255,255,255,0.16)", "#cbd5e1") }));
+    return uiRow([
+        uiText(label, { fontSize: "0.68em", color: "#e2e8f0", margin: "0", flex: "1", lineHeight: "1.3" })
+    ].concat(btns), {
+        alignItems: "center", gap: "4px", width: "100%", margin: "0", padding: "4px 6px", flexShrink: "0",
+        borderRadius: "8px", background: "rgba(15,23,42,0.7)", border: "1px solid rgba(168,85,247,0.35)", boxSizing: "border-box"
+    });
+}
+
+// 1.0.37: Generate Layout, step 1. The player describes the map.
+async function openGenerateLayoutModal(preserveDrafts) {
+    const state = await loadState();
+    const hasMap = Object.keys(state.districts || {}).length > 0 || Object.keys(state.locations || {}).length > 0;
+    if (!preserveDrafts) _modalLayoutFit = hasMap;
+
+    const content = [
+        uiText(
+            "Describe the map you want. The AI writes districts and places, and you see the map before anything on your map changes.",
+            { fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 6px", lineHeight: "1.35" }
+        ),
+        {
+            kind: "multilineTextInput",
+            fieldKey: "gen_layout_prompt",
+            placeholder: "e.g. a small coastal fishing town with a harbor, an old town on the hill, a beach strip with bars, and a quiet university district",
+            style: { width: "100%", minHeight: "84px", margin: "0 0 6px" }
+        }
+    ];
+    if (hasMap) {
+        content.push(uiButton(_modalLayoutFit ? "✓ Leave room for my current map" : "Leave room for my current map", "modal:gen_layout_toggle_fit", {
+            style: pillStyle(_modalLayoutFit, "#14b8a6")
+        }));
+        content.push(uiText(
+            "On: the AI sees your map and puts the new layout in free space. This is best for Append.",
+            { fontSize: "0.66em", color: "#94a3b8", margin: "2px 0 8px", lineHeight: "1.35" }
+        ));
+    }
+    const stoppedJob = _layoutJob && _layoutJob.status !== "ready" && !_layoutJobRunning ? _layoutJob : null;
+    if (stoppedJob) {
+        const pr = layoutJobProgress(stoppedJob);
+        content.push(uiButton("▶ Resume the stopped layout (" + pr.done + " of " + pr.total + (pr.planned ? "" : "+") + " steps done)", "layout:resume", {
+            closeModalId: "gen_layout",
+            style: { width: "100%", padding: "5px", margin: "0 0 6px", fontSize: "0.72em", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
+        }));
+        content.push(uiText(
+            "A new layout replaces the stopped one.",
+            { fontSize: "0.66em", color: "#94a3b8", margin: "0 0 6px" }
+        ));
+    }
+    if (_layoutDraft) {
+        content.push(uiButton("👁️ Show the last generated layout", "layout:show_preview", {
+            closeModalId: "gen_layout",
+            style: { width: "100%", padding: "5px", margin: "0 0 6px", fontSize: "0.72em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", color: "#e2e8f0" }
+        }));
+    }
+    content.push(uiRow([
+        uiButton("Cancel", "noop", { closeModalId: "gen_layout", style: { flex: "1", padding: "6px", margin: "0" } }),
+        uiButton("✨ Generate Layout", "modal:gen_layout_submit", {
+            closeModalId: "gen_layout",
+            style: { flex: "2", padding: "6px", margin: "0", fontWeight: "700", background: "rgba(168,85,247,0.28)", border: "1px solid #c084fc", color: "#f3e8ff" }
+        })
+    ], { gap: "6px", width: "100%" }));
+
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "gen_layout",
+        title: "🗺️ Generate Map Layout",
+        size: "small",
+        replaceExisting: true,
+        initialDrafts: { gen_layout_prompt: _modalLayoutPrompt },
+        content: content
+    }, false);
+}
+
+// 1.0.37: the draft as a small map. New districts and places have their
+// colors. With "Leave room" on, the current map shows in gray below them.
+function buildLayoutPreviewCanvas(state, draft) {
+    const prev = { districts: {}, locations: {} };
+    const gray = "#64748b";
+    const centerOf = function (b) {
+        return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : { x: 50, y: 50 };
+    };
+    const oldPins = [];
+    if (draft.fit) {
+        Object.keys(state.districts || {}).forEach(function (id) {
+            const d = state.districts[id];
+            prev.districts["old:" + id] = { id: "old:" + id, name: d.name, color: gray, bounds: d.bounds };
+        });
+        getVisibleLocations(state).forEach(function (l) {
+            if (l.hiddenOnMap || isOffMapLocation(l)) return;
+            oldPins.push(l);
+        });
+    }
+    const genBounds = {};
+    for (let i = 0; i < draft.districts.length; i++) {
+        const pd = draft.districts[i];
+        const id = slugify(pd.id || pd.name, "dist");
+        const color = pd.color && /^#[0-9a-fA-F]{3,8}$/.test(String(pd.color).trim())
+            ? String(pd.color).trim()
+            : DISTRICT_COLORS[i % DISTRICT_COLORS.length];
+        const bounds = pd.bounds || { x: 8 + (i % 2) * 44, y: 10 + (Math.floor(i / 2) % 2) * 42, w: 40, h: 38 };
+        prev.districts["new:" + id] = { id: "new:" + id, name: String(pd.name || pd.id), color: color, bounds: bounds };
+        genBounds[id] = bounds;
+        genBounds[String(pd.name || "").trim().toLowerCase()] = bounds;
+    }
+    const newPins = [];
+    for (let i = 0; i < draft.locations.length; i++) {
+        const pl = draft.locations[i];
+        if (pl.hiddenOnMap === true || pl.isOffMap === true || pl.category === "off_map") continue;
+        const ref = String(pl.districtRef || "").trim();
+        const oldDist = state.districts[ref];
+        const b = genBounds[slugify(ref, "dist")] || genBounds[ref.toLowerCase()] || (oldDist ? oldDist.bounds : null);
+        const c = centerOf(b);
+        const pin = {
+            id: "new:" + i,
+            name: String(pl.name || pl.id),
+            category: CATEGORY_MAP[pl.category] ? pl.category : "dining",
+            x: pl.x !== null && pl.x !== undefined ? pl.x : c.x,
+            y: pl.y !== null && pl.y !== undefined ? pl.y : c.y
+        };
+        prev.locations[pin.id] = pin;
+        newPins.push(pin);
+    }
+
+    const children = [{
+        kind: "image",
+        src: buildProceduralMapSvg(prev),
+        style: { position: "absolute", top: "0", left: "0", width: "100%", height: "100%", objectFit: "fill", pointerEvents: "none", zIndex: "1" }
+    }];
+    const pinStyle = function (p, isNew) {
+        const cat = categoryInfo(p.category);
+        return {
+            position: "absolute",
+            left: clampNum(p.x, 8, 92, 50) + "%",
+            top: clampNum(p.y, 10, 90, 50) + "%",
+            transform: "translate(-50%, -50%)",
+            zIndex: isNew ? "4" : "3",
+            padding: "1px 5px",
+            margin: "0",
+            fontSize: "0.6em",
+            fontWeight: "600",
+            lineHeight: "1.4",
+            borderRadius: "999px",
+            whiteSpace: "nowrap",
+            pointerEvents: "none",
+            color: isNew ? "#f8fafc" : "#94a3b8",
+            background: isNew ? "rgba(15,23,42,0.88)" : "rgba(15,23,42,0.6)",
+            border: "1px solid " + (isNew ? (cat.color || "#38bdf8") : "rgba(100,116,139,0.6)"),
+            opacity: isNew ? "1" : "0.75"
+        };
+    };
+    const shortName = function (n) { return n.length > 10 ? (n.slice(0, 9) + "…") : n; };
+    for (let i = 0; i < oldPins.length; i++) {
+        children.push(uiText(shortName(oldPins[i].name), pinStyle(oldPins[i], false)));
+    }
+    for (let i = 0; i < newPins.length; i++) {
+        children.push(uiText(categoryInfo(newPins[i].category).emoji + " " + shortName(newPins[i].name), pinStyle(newPins[i], true)));
+    }
+    return uiBox(children, {
+        position: "relative", width: "100%", height: "230px", borderRadius: "10px", overflow: "hidden",
+        margin: "0 0 6px", padding: "0", border: "1px solid rgba(56,189,248,0.3)", background: "#0b1724", flexShrink: "0"
+    });
+}
+
+// 1.0.37: Generate Layout, step 2. The player appends, overwrites, or rejects.
+async function openLayoutPreviewModal() {
+    const draft = _layoutDraft;
+    if (!draft) return;
+    const state = await loadState();
+    const curDist = Object.keys(state.districts || {}).length;
+    const curLoc = Object.keys(state.locations || {}).length;
+
+    // One line for each district, with the names of its places.
+    const listLines = [];
+    const placed = new Set();
+    for (let i = 0; i < draft.districts.length && listLines.length < 8; i++) {
+        const pd = draft.districts[i];
+        const did = slugify(pd.id || pd.name, "dist");
+        const lowerName = String(pd.name || "").trim().toLowerCase();
+        const names = [];
+        for (let j = 0; j < draft.locations.length; j++) {
+            const ref = String(draft.locations[j].districtRef || "").trim();
+            if (slugify(ref, "dist") === did || ref.toLowerCase() === lowerName) {
+                names.push(draft.locations[j].name || draft.locations[j].id);
+                placed.add(j);
+            }
+        }
+        listLines.push("■ " + (pd.name || pd.id) + (names.length ? (": " + names.join(", ")) : ""));
+    }
+    const others = draft.locations.filter(function (l, j) { return !placed.has(j); })
+        .map(function (l) { return l.name || l.id; });
+    if (others.length > 0) listLines.push("■ Other: " + others.join(", "));
+
+    const btn = function (label, actionId, bg, border, color, flex) {
+        return uiButton(label, actionId, {
+            closeModalId: "layout_preview",
+            style: { flex: flex || "1", padding: "6px", margin: "0", fontSize: "0.74em", fontWeight: "700", background: bg, border: "1px solid " + border, color: color }
+        });
+    };
+
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "layout_preview",
+        title: "🗺️ " + (draft.worldName || "Generated Layout"),
+        size: "small",
+        replaceExisting: true,
+        content: [
+            buildLayoutPreviewCanvas(state, draft),
+            uiText(
+                draft.districts.length + " district(s) and " + draft.locations.length + " place(s)" +
+                (draft.fit && (curDist + curLoc) > 0 ? ". Gray shows your current map." : "."),
+                { fontSize: "0.74em", fontWeight: "700", color: "#e2e8f0", margin: "0 0 4px" }
+            ),
+            uiText(listLines.join("\n"), {
+                fontSize: "0.68em", color: "#cbd5e1", margin: "0 0 8px", lineHeight: "1.4", whiteSpace: "pre-wrap"
+            }),
+            uiRow([
+                btn("➕ Append", "layout:append", "rgba(16,185,129,0.25)", "rgba(16,185,129,0.6)", "#d1fae5"),
+                btn("♻️ Overwrite", "layout:overwrite", "rgba(245,158,11,0.25)", "rgba(251,191,36,0.6)", "#fef3c7")
+            ], { gap: "6px", width: "100%", margin: "0 0 6px" }),
+            uiRow([
+                btn("🔁 Try Again", "layout:retry", "rgba(168,85,247,0.2)", "rgba(192,132,252,0.5)", "#f3e8ff"),
+                btn("✖ Reject", "layout:reject", "rgba(220,38,38,0.25)", "rgba(239,68,68,0.6)", "#fee2e2")
+            ], { gap: "6px", width: "100%", margin: "0 0 8px" }),
+            uiText(
+                "Append adds the new districts and places to your map. A new place with the name of a place on your map is skipped.",
+                { fontSize: "0.66em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.35" }
+            ),
+            uiText(
+                "Overwrite first removes your " + curDist + " district(s) and " + curLoc +
+                " place(s), with their postcards and the AI map picture. Schedules lose their slots at the removed places. This cannot be undone.",
+                { fontSize: "0.66em", color: "#fca5a5", margin: "0", lineHeight: "1.35" }
+            )
         ]
     }, false);
 }
@@ -13659,7 +14779,7 @@ async function openPullLoreLocationModal(refreshFromHost, preserveDrafts) {
     const filtered = locationTagged.filter(function (item) {
         const e = item.entry;
         if (q) {
-            const hay = (String(e.displayName || "") + " " + item.tag + " " + (Array.isArray(e.keys) ? e.keys.join(" ") : "") + " " + String(e.text || "").slice(0, 400)).toLowerCase();
+            const hay = (String(e.displayName || "") + " " + item.tag + " " + String(e.categoryName || "") + " " + (Array.isArray(e.keys) ? e.keys.join(" ") : "") + " " + String(e.text || "").slice(0, 400)).toLowerCase();
             if (hay.indexOf(q) === -1) return false;
         }
         return true;
@@ -14573,6 +15693,8 @@ async function openExportMapDataModal() {
 
 async function renderApp() {
     const state = await loadState();
+    // 1.0.37: the Map shows a stopped or finished layout job, also after a refresh.
+    await ensureLayoutJobLoaded();
 
     const imgIdsToHydrate = [];
     if (_activeScreen === "map" && state.mapBackdropImageId) {
@@ -14801,6 +15923,7 @@ async function handleUiEvent(data) {
             _modalDistrictPage = Math.max(0, _modalDistrictPage + delta);
             await openAddEditLocationModal(_modalEditingLocationId, true);
         } else if (scope === "modal_gen_loc") {
+            if (typeof drafts.gen_loc_theme === "string") _modalGenTheme = drafts.gen_loc_theme;
             _modalDistrictPage = Math.max(0, _modalDistrictPage + delta);
             await openGenerateLocationModal(true);
         } else if (scope === "modal_pull_lore") {
@@ -14823,6 +15946,28 @@ async function handleUiEvent(data) {
             await saveState(state);
             await renderApp();
         }
+        return;
+    }
+
+    // 1.0.37: a drop from the bridge's pin drag (see "mapr-drop-pin").
+    if (actionId === "map:drop_pin") {
+        let drop = null;
+        try { drop = JSON.parse(String(value || "")); } catch (e) { drop = null; }
+        if (!drop || typeof drop !== "object") return;
+        const nonce = String(drop.n || "");
+        if (nonce && nonce === _lastPinDropNonce) return;
+        _lastPinDropNonce = nonce;
+        const loc = state.locations[String(drop.locationId || "")];
+        const nx = Number(drop.x);
+        const ny = Number(drop.y);
+        if (!loc || !isFinite(nx) || !isFinite(ny)) return;
+        loc.x = Math.round(clampNum(nx, 6, 94, loc.x));
+        loc.y = Math.round(clampNum(ny, 8, 92, loc.y));
+        loc.isCustom = true;
+        loc.updatedAt = Date.now();
+        _selectedPinId = loc.id;
+        await saveState(state);
+        await renderApp();
         return;
     }
 
@@ -15729,6 +16874,69 @@ async function handleUiEvent(data) {
         return;
     }
 
+    // 1.0.38: every Generate Place button opens the window again, so keep what the player typed.
+    if (actionId.indexOf("modal:gen_") === 0 && actionId.indexOf("modal:gen_layout") !== 0) {
+        if (typeof drafts.gen_loc_theme === "string") _modalGenTheme = drafts.gen_loc_theme;
+    }
+
+    if (actionId === "modal:gen_res_search") {
+        _modalGenResidentSearch = String(drafts.gen_res_search || "").trim();
+        _modalGenResidentPage = 0;
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_res_page") {
+        _modalGenResidentPage = Math.max(0, _modalGenResidentPage + (Number(payload.delta) || 0));
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_res_toggle") {
+        const cid = String(payload.characterId || "");
+        const idx = _modalGenResidentIds.indexOf(cid);
+        if (idx >= 0) {
+            _modalGenResidentIds.splice(idx, 1);
+            // Not a resident: out of every bedroom too.
+            for (let i = 0; i < _modalGenBedrooms.length; i++) {
+                _modalGenBedrooms[i].residentIds = _modalGenBedrooms[i].residentIds.filter(function (x) { return x !== cid; });
+            }
+        } else if (cid) {
+            _modalGenResidentIds.push(cid);
+        }
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_bed_add") {
+        if (_modalGenBedrooms.length < GEN_MAX_BEDROOMS) _modalGenBedrooms.push({ residentIds: [] });
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_bed_remove") {
+        const i = Number(payload.index);
+        if (i >= 0 && i < _modalGenBedrooms.length) _modalGenBedrooms.splice(i, 1);
+        await openGenerateLocationModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_bed_toggle") {
+        const i = Number(payload.index);
+        const cid = String(payload.characterId || "");
+        const bed = _modalGenBedrooms[i];
+        if (bed && cid) {
+            const inBed = bed.residentIds.indexOf(cid) !== -1;
+            // A resident sleeps in one bedroom: a pick moves them out of any other.
+            for (let j = 0; j < _modalGenBedrooms.length; j++) {
+                _modalGenBedrooms[j].residentIds = _modalGenBedrooms[j].residentIds.filter(function (x) { return x !== cid; });
+            }
+            if (!inBed) bed.residentIds.push(cid);
+        }
+        await openGenerateLocationModal(true);
+        return;
+    }
+
     if (actionId === "modal:gen_pick_district") {
         _modalGenDistrictId = String(payload.districtId || _modalGenDistrictId);
         await openGenerateLocationModal(true);
@@ -15741,9 +16949,61 @@ async function handleUiEvent(data) {
         return;
     }
 
+    // ── Generate Layout (1.0.37) ────────────────────────────────────────────
+    if (actionId === "modal:open_gen_layout") {
+        await openGenerateLayoutModal(false);
+        return;
+    }
+
+    if (actionId === "modal:gen_layout_toggle_fit") {
+        // The window opens again, so keep what the player typed.
+        if (typeof drafts.gen_layout_prompt === "string") _modalLayoutPrompt = drafts.gen_layout_prompt;
+        _modalLayoutFit = !_modalLayoutFit;
+        await openGenerateLayoutModal(true);
+        return;
+    }
+
+    if (actionId === "modal:gen_layout_submit") {
+        _modalLayoutPrompt = String(drafts.gen_layout_prompt || "");
+        const hasMap = Object.keys(state.districts || {}).length > 0 || Object.keys(state.locations || {}).length > 0;
+        await startLayoutJob(_modalLayoutPrompt, _modalLayoutFit && hasMap);
+        return;
+    }
+
+    if (actionId === "layout:show_preview") {
+        await openLayoutPreviewModal();
+        return;
+    }
+
+    if (actionId === "layout:append" || actionId === "layout:overwrite") {
+        await applyLayoutDraft(actionId === "layout:overwrite" ? "overwrite" : "append");
+        return;
+    }
+
+    if (actionId === "layout:retry") {
+        if (_layoutDraft) await startLayoutJob(_layoutDraft.prompt, _layoutDraft.fit);
+        return;
+    }
+
+    if (actionId === "layout:resume") {
+        await runLayoutJob();
+        return;
+    }
+
+    if (actionId === "layout:reject") {
+        if (_layoutJobRunning) return;
+        await clearLayoutJob();
+        toast("Layout rejected. Your map did not change.", "info");
+        await renderApp();
+        return;
+    }
+
     if (actionId === "modal:gen_submit") {
         const theme = String(drafts.gen_loc_theme || "").trim();
-        await generateNewLocationWithLlm(_modalGenDistrictId, _modalGenCategory, theme);
+        const residence = _modalGenCategory === "home"
+            ? { residentIds: _modalGenResidentIds.slice(), bedrooms: _modalGenBedrooms.map(function (b) { return { residentIds: b.residentIds.slice() }; }) }
+            : null;
+        await generateNewLocationWithLlm(_modalGenDistrictId, _modalGenCategory, theme, residence);
         return;
     }
 

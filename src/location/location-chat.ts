@@ -10,12 +10,17 @@ async function locationChatPlace(): Promise<{ id: string; name: string; area: st
     if (me.source !== "provider" || !me.locationId || me.locationId.indexOf("travel:") === 0) return { id: "", name: "", area: "", loc: null };
     return { id: me.locationId, name: String(me.locationName || "").trim(), area: String(me.areaName || "").trim(), loc: me };
 }
+// 9.1.9: the Location Chat works only while a location app runs and Hook D is on for Messenger.
+// With Hook D off for Messenger, the chat got no place and so no members, but its button still showed.
+async function locationChatAvailable(): Promise<boolean> {
+    return hasLocationProvider() && !(await isHookDLocationDisabledForApp("messenger"));
+}
 let _locChatSyncing = false;
 // 9.1.6: set when new places arrive or a sync was asked for while one ran. The running sync then
 // runs once more at its end. Before, those changes were lost until the next push.
 let _locChatDirty = false;
 async function syncLocationChat(): Promise<boolean> {
-    if (!hasLocationProvider()) return false;
+    if (!(await locationChatAvailable())) return false;
     if (_locChatSyncing) { _locChatDirty = true; return false; }
     _locChatSyncing = true;
     _locChatDirty = false;

@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797206400000
-version: 1.22.5
+updatedAt: 1797400000000
+version: 1.32.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -98,6 +98,8 @@ type ExtAppManifestInput = {
   hasBackgroundActivity?: boolean;
   backgroundWeight?: number;
   skipCachedLaunchRender?: boolean;
+  // 1.30.0: the app's version, for NAIPhone's Settings › Debug info.
+  version?: string;
   supportsHexHitNow?: boolean;
 };
 
@@ -520,6 +522,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
+  version: "1.31.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -594,6 +597,43 @@ function collectNodeActionIds(nodes: ExtUiNode[] | undefined, out: Set<string>):
   }
 }
 
+// 1.29.1: The same test as Mapr 1.0.40. True when every code point of the text is an emoji, symbol,
+// punctuation or space. The test lists the symbol ranges and does not list letters, because QuickJS has no
+// \p{...}. Thus a letter or digit of any script makes the text count as words. Ranges: ASCII punctuation,
+// © ® · × ÷, U+2000-2BFF (punctuation, arrows, shapes, dingbats), the CJK emoji 〰 〽 ㊗ ㊙, variation
+// selectors, U+1F000-1FAFF (emoji) and emoji tag characters.
+function isSymbolOnlyText(t: string): boolean {
+  let seen = false;
+  for (const ch of t) {
+    const c = ch.codePointAt(0) || 0;
+    const ok = c <= 0x20 || (c < 0x7F && !/[A-Za-z0-9]/.test(ch)) ||
+      c === 0xA0 || c === 0xA9 || c === 0xAE || c === 0xB7 || c === 0xD7 || c === 0xF7 ||
+      (c >= 0x2000 && c <= 0x2BFF) || c === 0x3000 || c === 0x3030 || c === 0x303D ||
+      c === 0x3297 || c === 0x3299 || (c >= 0xFE00 && c <= 0xFE0F) ||
+      (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0xE0020 && c <= 0xE007F);
+    if (!ok) return false;
+    if (c > 0x20 && c !== 0xA0 && c !== 0x3000) seen = true;
+  }
+  return seen;
+}
+
+// 1.29.1: The same style as Mapr 1.0.40. A button whose text is only emoji or symbols gets its content
+// centered, because NovelAI places that glyph off center in a narrow button. Buttons with letters or digits
+// keep their style. A display that the caller set stays. A button with a set width loses its side padding.
+function centerSymbolButtonStyle(text: string, style?: Record<string, any>): Record<string, any> | undefined {
+  if (!isSymbolOnlyText(text)) return style;
+  const s: Record<string, any> = { ...(style || {}) };
+  if (s.display === undefined) s.display = "flex";
+  s.alignItems = "center";
+  s.justifyContent = "center";
+  s.textAlign = "center";
+  if (s.width !== undefined) {
+    s.paddingLeft = "0";
+    s.paddingRight = "0";
+  }
+  return s;
+}
+
 const vui = {
   part: {
     column(opts: { id?: string; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
@@ -629,13 +669,16 @@ const vui = {
     },
     button(opts: { id?: string; text?: string; iconId?: string; disabled?: boolean; style?: Record<string, any>; callback?: () => any }): ExtUiNode {
       const actionId = registerVuiCallback(opts.callback);
+      const text = String(opts.text ?? "");
+      // 1.29.1: A button with only emoji or symbols has its content centered. An icon button keeps its style.
+      const style = opts.iconId ? opts.style : centerSymbolButtonStyle(text, opts.style);
       return {
         kind: "button",
         ...(opts.id ? { id: opts.id } : {}),
-        text: String(opts.text ?? ""),
+        text,
         ...(opts.iconId ? { iconId: opts.iconId } : {}),
         ...(opts.disabled ? { disabled: true } : {}),
-        ...(opts.style ? { style: opts.style } : {}),
+        ...(style ? { style } : {}),
         actionId
       };
     },
@@ -1376,7 +1419,7 @@ async function getStreamrInstruction(key: string, vars?: Record<string, string>)
 // PART 4: Data Types, Categories, Superchat Tiers & Persistent Storage
 // ============================================================================
 
-type StreamCategoryKey = "chatting" | "gaming" | "irl" | "asmr" | "cosplay" | "fitness" | "story" | "location" | "clothing" | "lewd" | "private" | "vip";
+type StreamCategoryKey = "chatting" | "gaming" | "irl" | "asmr" | "cosplay" | "fitness" | "story" | "location" | "clothing" | "custom" | "custom_private" | "lewd" | "private" | "vip";
 type StreamAspect = "H" | "V" | "S";
 type StreamChatBoxHeight = "short" | "medium" | "high";
 
@@ -1392,7 +1435,15 @@ type StreamCategoryDef = {
 };
 
 function isOneOnOneCategory(category: StreamCategoryKey): boolean {
-  return category === "private" || category === "vip";
+  return category === "private" || category === "vip" || category === "custom_private";
+}
+// 1.25.0: "custom_private" is the 1-on-1 form of a custom stream (the 1-on-1 toggle). It has no chip of its own.
+function isCustomCategory(category: StreamCategoryKey): boolean {
+  return category === "custom" || category === "custom_private";
+}
+// 1.25.0: The types that act as a private 1-on-1 stream for the player (camera, start line, badge, viewer pick).
+function isPrivateLike(category: StreamCategoryKey): boolean {
+  return category === "private" || category === "custom_private";
 }
 
 const STREAM_CATEGORIES: StreamCategoryDef[] = [
@@ -1464,6 +1515,24 @@ const STREAM_CATEGORIES: StreamCategoryDef[] = [
     fullLabel: "Live In Current Outfit",
     sceneHint: "a stream that fits what the character is wearing right now"
   },
+  // 1.23.0: The player writes what the stream is about (customDescription on the stream). getStreamCategoryDef puts
+  // that text in every stream prompt in place of this scene hint. The planners never pick this type by themselves.
+  {
+    key: "custom",
+    emoji: "✍️",
+    shortLabel: "Custom",
+    fullLabel: "Custom Stream",
+    sceneHint: "a stream that follows the streamer's own idea"
+  },
+  // 1.25.0: The custom stream with the 1-on-1 toggle on. The chip lists hide it, and the Custom chip stands for both.
+  {
+    key: "custom_private",
+    emoji: "✍️",
+    shortLabel: "Custom 1:1",
+    fullLabel: "Custom 1-on-1 Stream",
+    sceneHint: "a private 1-on-1 stream that follows the streamer's own idea",
+    isOneOnOne: true
+  },
   {
     key: "lewd",
     emoji: "🔥",
@@ -1503,7 +1572,7 @@ function determineInitialCameraRig(category: StreamCategoryKey): {
         : (api.v1.random.int(1, 100) <= 35 ? "carrying" : "set_down");
     return { rig: "phone", carryMode };
   }
-  if (category === "cosplay" || category === "lewd" || category === "private" || category === "vip") {
+  if (category === "cosplay" || category === "lewd" || isPrivateLike(category) || category === "vip") {
     const usePhone = api.v1.random.int(1, 100) <= (category === "cosplay" ? 50 : 30);
     return {
       rig: usePhone ? "phone" : "webcam",
@@ -1518,11 +1587,48 @@ function determineInitialCameraRig(category: StreamCategoryKey): {
   };
 }
 
+// 1.32.0: the "Steady camera: fixed camera spot" switch (StreamrSettings.definiteCameraTags), set on each load.
+let _definiteCameraTags = true;
+
+// 1.32.0: The camera tags with one spot for the camera and one shot size. The old tags offered a choice, such as
+// "table or stand", and the image model read the choice in a new way for each image. No place word ("bedroom")
+// either: the place tags give the room.
+function buildDefiniteCameraViewTags(
+  category: StreamCategoryKey,
+  rig: StreamCameraRig,
+  carryMode: StreamPhoneCarryMode
+): string {
+  if (rig === "webcam") {
+    if (category === "gaming") return "webcam view, eye-level shot, upper body, looking at viewer, gaming desk setup, ring light catchlights, headset on, monitor glow";
+    if (category === "asmr") return "close-up webcam view, eye-level shot, close-up, intimate framing, studio microphone in foreground, soft warm lighting";
+    if (category === "cosplay") return "webcam view, eye-level shot, upper body, ring light catchlights, facing camera, clear outfit view";
+    if (category === "lewd") return "webcam view, eye-level shot, cowboy shot, looking at viewer, intimate cam angle, warm ring light catchlights, teasing framing";
+    if (isPrivateLike(category)) return "webcam view, eye-level shot, upper body, direct eye contact, personal 1-on-1 video call framing, soft indoor lighting";
+    if (category === "vip") return "webcam view, eye-level shot, upper body, direct eye contact, exclusive VIP private cam framing, warm flattering ring light catchlights";
+    return "webcam view, eye-level shot, upper body, looking at viewer, desk camera, ring light catchlights, desk microphone";
+  }
+  if (carryMode === "carrying") {
+    if (category === "fitness") return "handheld smartphone view, selfie camera angle, holding phone while moving, dynamic candid framing";
+    if (category === "lewd") return "handheld smartphone view, close-up selfie camera angle, holding phone, intimate teasing framing";
+    if (isPrivateLike(category)) return "handheld smartphone view, close-up selfie video call angle, holding phone, relaxed personal 1-on-1 framing";
+    if (category === "vip") return "handheld smartphone view, close-up selfie camera angle, holding phone, attentive exclusive VIP 1-on-1 framing";
+    return "handheld smartphone view, selfie camera angle, holding phone, one hand on phone, casual handheld framing";
+  }
+  if (category === "irl") return "phone set down on counter, stationary phone camera, eye-level shot, medium shot, candid framing, hands-free view";
+  if (category === "fitness") return "phone propped up on the floor, stationary camera view, low angle, full body, wide shot, workout framing, hands-free";
+  if (category === "cosplay") return "phone on a stand, stationary camera view, eye-level shot, full body, outfit showcase framing, hands-free";
+  if (category === "lewd") return "phone on a tripod, stationary camera view, eye-level shot, cowboy shot, intimate cam framing, hands-free view";
+  if (isPrivateLike(category)) return "phone propped up on a desk, stationary 1-on-1 video call view, eye-level shot, upper body, hands-free personal framing";
+  if (category === "vip") return "phone on a tripod, stationary camera view, eye-level shot, upper body, exclusive VIP private cam framing, hands-free view";
+  return "phone on a stand, stationary phone camera, eye-level shot, medium shot, casual livestream framing, hands-free";
+}
+
 function buildCameraViewTags(
   category: StreamCategoryKey,
   rig: StreamCameraRig,
   carryMode: StreamPhoneCarryMode
 ): string {
+  if (_definiteCameraTags) return buildDefiniteCameraViewTags(category, rig, carryMode);
   if (rig === "webcam") {
     if (category === "gaming") {
       return "webcam view, looking at viewer, gaming desk setup, ring light catchlights, headset on, monitor glow";
@@ -1536,7 +1642,7 @@ function buildCameraViewTags(
     if (category === "lewd") {
       return "webcam view, looking at viewer, intimate bedroom cam angle, warm ring light catchlights, teasing framing";
     }
-    if (category === "private") {
+    if (isPrivateLike(category)) {
       return "webcam view, direct eye contact, personal 1-on-1 video call framing, soft indoor lighting";
     }
     if (category === "vip") {
@@ -1553,7 +1659,7 @@ function buildCameraViewTags(
     if (category === "lewd") {
       return "handheld smartphone view, close-up selfie camera angle, holding phone, intimate bedroom teasing framing";
     }
-    if (category === "private") {
+    if (isPrivateLike(category)) {
       return "handheld smartphone view, close-up selfie video call angle, holding phone, relaxed personal 1-on-1 framing";
     }
     if (category === "vip") {
@@ -1575,7 +1681,7 @@ function buildCameraViewTags(
   if (category === "lewd") {
     return "phone set down on tripod or bedside stand, intimate bedroom cam framing, hands-free view";
   }
-  if (category === "private") {
+  if (isPrivateLike(category)) {
     return "phone propped up on desk or nightstand, stationary 1-on-1 video call view, hands-free personal framing";
   }
   if (category === "vip") {
@@ -1597,7 +1703,22 @@ function adaptCameraTagsForPhoneCarry(
     .split(",")
     .map((t) => t.trim())
     .filter(Boolean)
-    .filter((t) => !/^(handheld|selfie|holding phone|one hand on phone|phone set down|phone propped|stationary)/i.test(t));
+    // 1.32.0: also "phone on a stand" and "phone on a tripod" from the fixed camera tags.
+    .filter((t) => !/^(handheld|selfie|holding phone|one hand on phone|phone set down|phone propped|phone on |stationary)/i.test(t));
+
+  // 1.32.0: With fixed camera tags, the new carry mode gets its full set of tags. The shot, angle, framing and
+  // hands-free tags of the old mode go, so a phone in hand never keeps "hands-free" or the stand's shot size.
+  // Other tags, such as the ones that the player typed, stay after the set.
+  if (_definiteCameraTags) {
+    const oldModeTag = /^(hands-free( view)?|eye-level shot|medium shot|wide shot|full body|upper body|cowboy shot|close-up|low angle|.*\bframing|.*\b(view|camera angle|video call angle))$/i;
+    const out: string[] = [];
+    const seenTags = new Set<string>();
+    for (const t of [...base.split(","), ...cleaned.filter((x) => !oldModeTag.test(x))]) {
+      const tag = t.trim();
+      if (tag && !seenTags.has(tag.toLowerCase())) { seenTags.add(tag.toLowerCase()); out.push(tag); }
+    }
+    return out.join(", ");
+  }
 
   const prefix = carryMode === "carrying"
     ? "handheld smartphone view, selfie camera angle, holding phone"
@@ -1665,6 +1786,7 @@ function generateInitialBackgroundTags(
     case "lewd":
       return "dimly lit private bedroom background, bed with rumpled sheets, warm neon or ring light glow, intimate cam-room atmosphere";
     case "private":
+    case "custom_private":
       return "cozy private bedroom or personal desk background, soft ambient lamp light, quiet personal space";
     case "vip":
       return "warmly lit private bedroom or studio background, soft accent glow, inviting VIP lounge atmosphere";
@@ -2200,8 +2322,14 @@ function isPlannedCategory(category: StreamCategoryKey): boolean {
   return category === "location" || category === "clothing";
 }
 
-function getStreamCategoryDef(stream: { category: StreamCategoryKey; locationPlan?: StreamLocationPlan | null }): StreamCategoryDef {
+// 1.23.0: The longest custom stream description, in characters.
+const CUSTOM_STREAM_DESC_MAX = 400;
+
+function getStreamCategoryDef(stream: { category: StreamCategoryKey; locationPlan?: StreamLocationPlan | null; customDescription?: string }): StreamCategoryDef {
   const base = getCategoryDef(stream.category);
+  // 1.23.0: A custom stream uses the player's description as its scene. With no description, the default hint stays.
+  const desc = String(stream.customDescription || "").trim();
+  if (isCustomCategory(stream.category)) return desc ? { ...base, sceneHint: desc } : base;
   const plan = stream.locationPlan;
   if (!isPlannedCategory(stream.category) || !plan) return base;
   return {
@@ -2328,6 +2456,23 @@ type StreamPollState = {
 
 // 1.9.1: A plain "Next Beat" this many beats after a poll opens announces the winner instead.
 const POLL_AUTO_CLOSE_BEATS = 4;
+
+// 1.22.6: True when the next beat is the poll's last one: a poll opened on beat N closes on beat N + 4. This matches
+// the "ends in X beat(s)" count on the poll card, which says 1 just before the last beat.
+function pollBeatIsLast(stream: ActiveStreamSession, poll: StreamPollState): boolean {
+  return stream.beatCount + 1 - (poll.openedAtBeat ?? stream.beatCount) >= POLL_AUTO_CLOSE_BEATS;
+}
+
+// 1.22.6: Close the poll on the player's own stream and post the winner in chat. The AI writes no winner beat
+// there, because the player decides what the streamer does next.
+function closeHostPoll(s: ActiveStreamSession, rigVote: boolean, verb: "ended" | "closed"): void {
+  const p = s.poll;
+  if (!p || !p.isOpen || p.options.length === 0) return;
+  rigPollForPlayer(p, rigVote);
+  const winner = [...p.options].sort((a, b) => b.votes - a.votes)[0];
+  p.isOpen = false;
+  hostSystemLine(s, `🏆 Poll ${verb}! Winner: "${winner.label}" (${winner.votes} votes)`);
+}
 
 // 1.9.9: The chance (percent) on each beat that the beat prompt offers the streamer a chance to open a poll or set
 // a tip goal. The "polls" and "goals" tags pick the row. The AI still decides whether the streamer uses the offer.
@@ -2485,6 +2630,8 @@ type PlayerStreamProfile = {
   displayName: string;
   bio: string;
   defaultCategory: StreamCategoryKey;
+  // 1.23.0: The text of the last custom stream, for the next Go Live.
+  defaultCustomDescription?: string;
   defaultCameraRig: StreamCameraRig;
   defaultBackgroundTags: string;
   vtuberMode: "" | "full" | "hybrid";
@@ -2503,7 +2650,8 @@ type PlayerStreamProfile = {
   updatedAt: number;
 };
 // 1.14.0: A person in the player's room (the host's Location Chat), and a guest's line on a hosted beat.
-type HostRoomMember = { id: string; name: string };
+// 1.29.0: "manual" marks a person that the player put in the room by hand, with no location app for Streamr.
+type HostRoomMember = { id: string; name: string; manual?: boolean };
 type HostGuestLine = { name: string; kind: "action" | "speech"; text: string; remote: boolean };
 
 type ActiveStreamSession = {
@@ -2555,6 +2703,14 @@ type ActiveStreamSession = {
   lastSyncedBeatId?: string;
   // 1.9.0: Only for a "location" stream: the place and the activity that the planner chose.
   locationPlan?: StreamLocationPlan | null;
+  // 1.23.0: Only for a "custom" stream: what the player wrote that the stream is about.
+  customDescription?: string;
+  // 1.27.0: With no location app, the stream uses a stand-in place (see resolveStreamPlace). This says whether
+  // that place is public. Missing means the default from defaultStandInPublic.
+  standInPublic?: boolean;
+  // 1.27.0: The player said "I am in the room" in the Director (a watched stream with no location app). A presence
+  // message from the host never clears it.
+  manualInRoom?: boolean;
   // 1.9.1: True for a background stream that the player has not opened yet. The Lobby then shows a notice
   // with "Watch ›" and "Skip" instead of a jump into the stream.
   unseenBackgroundStart?: boolean;
@@ -2621,6 +2777,9 @@ type ActiveStreamSession = {
   // 1.19.0: The camera angle preset for the next image (see "Camera angles"), and whether it stays.
   cameraAngleOverride?: string | null;
   cameraAngleLock?: boolean;
+  // 1.32.0: One image seed for each camera setup (see "Steady camera"). The key holds the rig, the carry mode, the
+  // camera tags, the place tags and the angle preset. The newest key is last, and only 12 keys stay.
+  streamSeeds?: Record<string, number>;
   // 1.20.0: The 🔥 Tease switch, and the stealth meter (see "Off-camera tease & stealth risk"). stealthActive is
   // true while the last beat met the meter's rules and someone nearby could notice.
   offCamTease?: boolean;
@@ -2629,7 +2788,7 @@ type ActiveStreamSession = {
   stealthActive?: boolean;
   // 1.21.0: The remote toy (see "Toy control").
   activeToy?: InteractiveToyState;
-  // 1.22.6: The player's per-stream switch for the remote toy. Off (false) hides it and keeps it off. A stream without the field keeps the toy on.
+  // 1.31.0: The player's per-stream switch for the remote toy. Off (false) hides it and keeps it off. A stream without the field keeps the toy on.
   toyEnabled?: boolean;
   directorNote: string;
   pinnedWatcherIds: string[];
@@ -2651,6 +2810,11 @@ type StreamrSettings = {
   allowBackgroundLive: boolean;
   showImagePromptButton: boolean;
   enforceStreamOutfit: boolean;
+  // 1.32.0: the 3 "Steady camera" switches (see "Steady camera"). All on by default. With all 3 off, the images
+  // work as before 1.32.0.
+  steadySeed: boolean;
+  lockPlaceTags: boolean;
+  definiteCameraTags: boolean;
   // 1.12.11: Clothes that come off or go on during a stream change the wardrobe app too (Dressr), and the stream
   // end puts the closet back the way it was. True by default.
   syncClosetOutfit: boolean;
@@ -2665,6 +2829,10 @@ type StreamrSettings = {
   channelLore: boolean;
   // 1.16.0: How often a stranger walks up to a phone stream at a public place. "normal" by default.
   irlEncounterRate: IrlEncounterRate;
+  // 1.24.0: How often a stranger encounter is a group or a crowd. "mixed" by default.
+  irlEncounterGroups: IrlEncounterGroups;
+  // 1.26.0: How often an encounter is a nearby event. "mixed" by default.
+  irlEncounterEvents: IrlEncounterEvents;
   chatBoxHeight: StreamChatBoxHeight;
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
@@ -3074,7 +3242,8 @@ function clampSpiceByTags(spice: number, category: StreamCategoryKey, t: Streamr
 function styleBlockedByTags(style: StreamCategoryKey, t: StreamrTags): string {
   const styles = tagEnumList(t, "styles");
   if (tagEnumList(t, "never_styles").includes(style)) return "never does";
-  if (styles.length && !isPlannedCategory(style) && !styles.includes(style)) return "does not do";
+  // 1.23.0: A custom stream is the player's own idea, so the "styles" list does not rule it out ("never_styles" can).
+  if (styles.length && !isPlannedCategory(style) && !isCustomCategory(style) && !styles.includes(style)) return "does not do";
   if (style === "lewd" && (tagFlag(t, "never_lewd") || tagFlag(t, "lewd_private_only"))) return "never does public";
   // 1.11.3: A "max_spiciness" below the type's minimum (Lewd: 4) also rules the type out.
   if (clampSpiceByTags(5, style, t, true) < minSpiceForCategory(style)) return "keeps the spiciness too low for";
@@ -3377,13 +3546,26 @@ let _chatInputDraft = "";
 let _lobbySearchDraft = "";
 let _lobbyTitleDraft = "";
 let _lobbyCategory: StreamCategoryKey = "chatting";
+// 1.23.0: The Lobby's text for a custom stream.
+let _lobbyCustomDesc = "";
 // 1.22.0: The Lobby's STREAM SETUP box starts folded to one summary bar.
 let _lobbySetupOpen = false;
 let _lobbyAspect: StreamAspect = "H";
 // 1.11.3: True after the player taps an image shape in the Lobby. Until then, an "aspect" tag picks the shape.
 let _lobbyAspectPicked = false;
 let _lobbySpiciness = 1;
-// 1.22.6: The Lobby's switch for the remote toy. It goes to the stream that starts.
+// 1.28.0: The place that the player sets in the Lobby when no location app serves Streamr. The text becomes the
+// Background tags, so the stand-in place is there from the first beat. null = the type's default Public place.
+let _lobbyPlaceDraft = "";
+let _lobbyPlacePublic: boolean | null = null;
+// 1.28.0: The Public place switch at stream start cycles Auto, On, Off.
+function nextPlacePublic(v: boolean | null): boolean | null {
+  return v === null ? true : v === true ? false : null;
+}
+function placePublicLabel(v: boolean | null): string {
+  return v === null ? "\u{1F30D} Public place: Auto" : v ? "\u{1F30D} Public place: On" : "\u{1F3E0} Public place: Off";
+}
+// 1.31.0: The Lobby's switch for the remote toy. It goes to the stream that starts.
 let _lobbyToy = true;
 
 function tryParseStorageObj(raw: any): any {
@@ -3434,11 +3616,16 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     allowBackgroundLive: rawSettings.allowBackgroundLive !== false,
     showImagePromptButton: rawSettings.showImagePromptButton === true,
     enforceStreamOutfit: rawSettings.enforceStreamOutfit !== false,
+    steadySeed: rawSettings.steadySeed !== false,
+    lockPlaceTags: rawSettings.lockPlaceTags !== false,
+    definiteCameraTags: rawSettings.definiteCameraTags !== false,
     syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
     syncLocationChat: rawSettings.syncLocationChat !== false,
     autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
     channelLore: rawSettings.channelLore !== false,
     irlEncounterRate: (["off", "low", "normal", "high"] as string[]).includes(rawSettings.irlEncounterRate) ? rawSettings.irlEncounterRate : "normal",
+    irlEncounterGroups: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterGroups) ? rawSettings.irlEncounterGroups : "mixed",
+    irlEncounterEvents: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterEvents) ? rawSettings.irlEncounterEvents : "mixed",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
@@ -3457,6 +3644,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       : STREAMR_LORE_CAP_DEFAULT,
     promptOverrides
   };
+  // 1.32.0: buildCameraViewTags reads this switch, and it has no state of its own.
+  _definiteCameraTags = settings.definiteCameraTags;
 
   let activeStream: ActiveStreamSession | null = null;
   if (raw && raw.activeStream && typeof raw.activeStream === "object" && raw.activeStream.streamerId) {
@@ -3512,6 +3701,9 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
         .slice(0, MAX_STREAM_GUESTS)
         .map((g: any) => ({ id: String(g.id), name: String(g.name || ""), gender: String(g.gender || "") })),
       category: STREAM_CATEGORIES.some((c) => c.key === s.category) ? s.category : "chatting",
+      customDescription: String(s.customDescription || "").trim().slice(0, CUSTOM_STREAM_DESC_MAX),
+      ...(typeof s.standInPublic === "boolean" ? { standInPublic: s.standInPublic } : {}),
+      ...(s.manualInRoom === true ? { manualInRoom: true } : {}),
       title: String(s.title || "Live Stream!"),
       spiciness: Math.max(1, Math.min(5, Number(s.spiciness) || 1)),
       aspect: (s.aspect === "V" || s.aspect === "S") ? s.aspect : "H",
@@ -3550,9 +3742,10 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       moodState: normalizeStreamMood(s.moodState),
       ...normalizeTipMenuFields(s),
       ...normalizeCameraAngleFields(s),
+      ...normalizeStreamSeeds(s),
       ...normalizeStealthFields(s),
       ...normalizeToyFields(s),
-      // 1.22.6: Kept only as false, so older saves keep the toy on.
+      // 1.31.0: Kept only as false, so older saves keep the toy on.
       ...(s.toyEnabled === false ? { toyEnabled: false } : {}),
       unseenBackgroundStart: s.unseenBackgroundStart === true,
       // 1.9.3: A stream from an older save gets a planned stop from now on.
@@ -3775,7 +3968,6 @@ type HostContactEntry = {
   inContacts: boolean;
   avatar: string;
   avatarColor: string;
-  isLorebookOnly?: boolean;
 };
 
 type HostHexSnapshot = {
@@ -3837,36 +4029,13 @@ async function fetchHostRoster(): Promise<{
         isGroup: false,
         inContacts: c.inContacts !== false,
         avatar: String(c.avatar || ""),
-        avatarColor: String(c.avatarColor || "#7c3aed"),
-        isLorebookOnly: false
+        avatarColor: String(c.avatarColor || "#7c3aed")
       });
     }
   } catch {}
 
-  try {
-    const lRes = await extClient.rpc<{ entries: any[] }>("getLorebookEntries", { useCharacterSheets: true }, 8000);
-    const entries = Array.isArray(lRes?.entries) ? lRes.entries : [];
-    for (const e of entries) {
-      const id = String(e?.id || "").trim();
-      if (!id || id === PROTAGONIST_ID || id === SYSTEM_ID || id === currentPersonaId) continue;
-      if (e.enabled === false) continue;
-      if (byId.has(id)) continue;
-      if (e.alwaysOn === true) continue;
-      const disp = String(e.displayName || id).trim();
-      if (!disp) continue;
-      byId.set(id, {
-        lorebookId: id,
-        displayName: disp,
-        fullName: "",
-        gender: "",
-        isGroup: false,
-        inContacts: false,
-        avatar: makeFallbackAvatarSvg(disp, 56),
-        avatarColor: "#6d28d9",
-        isLorebookOnly: true
-      });
-    }
-  } catch {}
+  // 1.28.0: Only the host's contacts. Before 1.28.0, every enabled lorebook entry that was not a contact joined
+  // the list too, so places and other non-character entries showed up as channels.
 
   const candidates = Array.from(byId.values()).sort((a, b) => {
     if (a.inContacts !== b.inContacts) return a.inContacts ? -1 : 1;
@@ -4020,6 +4189,8 @@ async function replaceStreamFrameImage(opts: {
   enforceOutfit?: boolean;
   // 1.14.0: A full VTuber host: the frame shows only the avatar, never the persona's real look.
   avatarOnly?: boolean;
+  // 1.32.0: The image seed (see "Steady camera"). It goes as a "seed: N" line, which wins over forceNewSeed.
+  seed?: number;
 }): Promise<Record<string, any>> {
   // 1.8.6: Never purge the frame that the rewind snapshot points to. The reroll, the aspect change and the
   // image prompt editor all pass the current frame as old, and after a beat without a new image, that frame is
@@ -4070,7 +4241,7 @@ async function replaceStreamFrameImage(opts: {
     "upsertImageRequest",
     {
       msgId: opts.newFrameId,
-      prompt: framePrompt,
+      prompt: opts.seed ? `seed: ${Math.trunc(opts.seed)}\n${framePrompt}` : framePrompt,
       aspect: opts.aspect,
       forceNewSeed: opts.forceNewSeed !== false,
       senderContactId: senderId,
@@ -4167,10 +4338,12 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
     return;
   }
   const cat = getStreamCategoryDef(s);
+  // 1.23.0: The story context names the idea of a custom stream, so the story and the Location Chat know it.
+  const catLabel = isCustomCategory(s.category) && s.customDescription ? `${cat.fullLabel}: ${s.customDescription.slice(0, 160)}` : cat.fullLabel;
   // 1.14.0: The player's own stream.
   if (s.isPlayerHost) {
     const hl: string[] = [
-      `${s.streamerName} (the player's character) is hosting a live stream as ${s.handle}${s.vtuberName ? ` with the VTuber avatar ${s.vtuberName}` : ""}: "${s.title}" [${cat.fullLabel}, ${isOneOnOneCategory(s.category) ? `a private stream for ${s.privateViewerName || "one viewer"}` : `${s.viewers.toLocaleString()} viewers`}].`,
+      `${s.streamerName} (the player's character) is hosting a live stream as ${s.handle}${s.vtuberName ? ` with the VTuber avatar ${s.vtuberName}` : ""}: "${s.title}" [${catLabel}, ${isOneOnOneCategory(s.category) ? `a private stream for ${s.privateViewerName || "one viewer"}` : `${s.viewers.toLocaleString()} viewers`}].`,
       `Mic: ${s.micMuted ? "muted" : "live"}. Camera: ${s.camPaused ? "paused (BRB screen)" : "on"}.`
     ];
     if (s.goal) hl.push(`Stream Tip Goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
@@ -4185,7 +4358,7 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
     ? "1-on-1 private audience — only the player is watching"
     : `${s.viewers.toLocaleString()} viewers`;
   const lines: string[] = [
-    `${s.streamerName} (${s.handle}) is currently broadcasting a live stream${cohostTag} titled "${s.title}" [${cat.fullLabel}, ${audienceDesc}].`
+    `${s.streamerName} (${s.handle}) is currently broadcasting a live stream${cohostTag} titled "${s.title}" [${catLabel}, ${audienceDesc}].`
   ];
   if (s.goal) {
     lines.push(`Stream Tip Goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
@@ -4305,7 +4478,12 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
     latestAction: s.streamerAction,
     latestSpeech: s.streamerSpeech,
     // 1.16.0: the stranger, so the people in the room see them too.
-    encounter: s.activeEncounter ? { name: s.activeEncounter.name, vibe: s.activeEncounter.vibe, onCamera: s.activeEncounter.onCamera } : null,
+    // 1.24.0: The host line says "A stranger", so the vibe names a group or a crowd.
+    encounter: s.activeEncounter ? {
+      name: s.activeEncounter.name,
+      vibe: `${s.activeEncounter.size === "event" ? "not a person, something that happens nearby: " : (s.activeEncounter.size || "single") === "single" ? "" : `a ${encounterNoun(s.activeEncounter)} of several people: `}${s.activeEncounter.vibe}`.slice(0, 160),
+      onCamera: s.activeEncounter.onCamera
+    } : null,
     // 1.17.0: the streamer's mood, so the people in the room notice it.
     ...moodPushFields(s),
     ...(s.isPlayerHost ? hostPushFields(s) : {})
@@ -4315,6 +4493,12 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
 // An arrival starts off camera. A player who stays keeps the choice.
 function applyStreamPresence(stream: ActiveStreamSession, present: boolean, place: string): void {
   const was = stream.playerInRoom === true;
+  // 1.27.0: The Director's "I am in the room" keeps the player in the room. The host says "not present" with no
+  // location app, and that message must not undo the player's choice.
+  if (stream.manualInRoom === true && !present) {
+    stream.playerInRoom = true;
+    return;
+  }
   stream.playerInRoom = present;
   stream.roomPlace = present ? String(place || "").slice(0, 120) : "";
   if (!present || !was) stream.playerInFrame = "off_camera";
@@ -4426,6 +4610,32 @@ async function noticeStreamEndInRoom(s: ActiveStreamSession): Promise<void> {
   } catch {}
 }
 
+// 1.27.0: The Director's "I am in the room" switch, for a watched stream with no location app.
+async function toggleManualInRoom(): Promise<void> {
+  if (_streamrBusy) return;
+  const st = await loadStreamrState();
+  const s = st.activeStream;
+  if (!s || s.isPlayerHost) return;
+  s.manualInRoom = s.manualInRoom !== true;
+  applyStreamPresence(s, s.manualInRoom, s.manualInRoom ? "" : s.roomPlace || "");
+  if (!s.manualInRoom) {
+    s.playerInRoom = false;
+    s.roomPlace = "";
+    s.playerInFrame = "off_camera";
+    s.offCamTease = false;
+  }
+  s.chatLog.push({
+    id: `sys_${api.v1.uuid().slice(0, 8)}`,
+    kind: "system",
+    authorName: "Streamr",
+    text: s.manualInRoom ? "\u{1F4CD} You are here in the room, off camera." : "\u{1F4CD} You left the room."
+  });
+  s.chatLog = s.chatLog.slice(-36);
+  await saveStreamrState(st);
+  await pushStreamStateToHost(st);
+  await renderStreamr();
+}
+
 async function toggleStreamPlayerFrame(): Promise<void> {
   if (_streamrBusy) return;
   const st = await loadStreamrState();
@@ -4482,11 +4692,15 @@ async function rerenderWatchIfOpen(): Promise<void> {
 
 async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, data: any): Promise<void> {
   if (s.isPlayerHost) return onHostStreamPresence(st, s, data);
+  // 1.28.0: Once a location app runs for Streamr, it decides presence, so the manual switch from before ends.
+  // The host sends a presence message when a location app registers and when the Hook D switch changes.
+  if (s.manualInRoom === true && (await readLocationAppStatus())?.on) s.manualInRoom = false;
   const was = s.playerInRoom === true;
   const present = data?.present === true && st.settings.syncLocationChat !== false;
   const frameBefore = s.playerInFrame;
   applyStreamPresence(s, present, [data?.placeName, data?.areaName].filter(Boolean).join(" · "));
-  if (was !== present) {
+  // 1.27.0: The manual switch can keep the player in the room, so the line follows the result.
+  if (was !== (s.playerInRoom === true)) {
     const who = String(data?.personaName || "You");
     s.chatLog.push({
       id: `sys_${api.v1.uuid().slice(0, 8)}`,
@@ -4497,7 +4711,7 @@ async function onStreamPresence(st: StreamrStorageData, s: ActiveStreamSession, 
     s.chatLog = s.chatLog.slice(-36);
   }
   await saveStreamrState(st);
-  if (was !== present || frameBefore !== s.playerInFrame) await pushStreamStateToHost(st);
+  if (was !== (s.playerInRoom === true) || frameBefore !== s.playerInFrame) await pushStreamStateToHost(st);
   await rerenderWatchIfOpen();
 }
 
@@ -5790,7 +6004,8 @@ async function executeStreamBeat(opts: {
   if (
     opts.mode === "watch" && autoPoll && autoPoll.isOpen && autoPoll.options.length > 0 &&
     !isOneOnOneCategory(stream.category) &&
-    stream.beatCount - (autoPoll.openedAtBeat ?? stream.beatCount) >= POLL_AUTO_CLOSE_BEATS
+    // 1.22.6: Count the beat that is about to run. Before, the winner came one beat after "ends in 1 beat(s)".
+    pollBeatIsLast(stream, autoPoll)
   ) {
     rigPollForPlayer(autoPoll, state.settings.rigPlayerPollVote);
     const winner = [...autoPoll.options].sort((a, b) => b.votes - a.votes)[0];
@@ -6004,7 +6219,7 @@ async function executeStreamBeat(opts: {
       COHOST_IMAGE_RULE: cohostImageRule + playerImageRule
     }) + (stream.playerInRoom && !playerOnCam
       ? `\n- ${roomName} is in the room but OFF CAMERA: never draw ${roomName} and never write a character block for ${roomName}.`
-      : "") + `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${activeCamTags}) and background tags (${activeBgTags}) naturally into the scene/framing blocks.` + buildImageTagRules(sTags);
+      : "") + steadyCameraPromptRule(state.settings.lockPlaceTags !== false && !streamerFullVt, activeCamTags, activeBgTags, isStillStreamCamera(stream)) + buildImageTagRules(sTags);
 
     const rosterLinesForPrompt = activeBeatRoster.map((rv) =>
       rv.tier === "power"
@@ -6178,7 +6393,7 @@ async function executeStreamBeat(opts: {
     if (opts.mode === "start") {
       if (stream.category === "vip") {
         eventParts.push(`THIS MOMENT: ${stream.streamerName} has just started this exclusive 1-on-1 VIP stream for "${playerName}"! Show their warm, appreciative opening greeting thanking "${playerName}" for booking/earning this special VIP session and asking what they'd like to see or do.`);
-      } else if (stream.category === "private") {
+      } else if (isPrivateLike(stream.category)) {
         eventParts.push(`THIS MOMENT: ${stream.streamerName} has just opened a private 1-on-1 stream with "${playerName}"! Show their natural opening camera check and greeting directly to "${playerName}" at their normal baseline personality.`);
       } else {
         eventParts.push(`THIS MOMENT: ${stream.streamerName} has just gone LIVE! Show their opening camera check/greeting, what they are doing on stream, and the initial wave of chatters arriving.`);
@@ -6238,7 +6453,7 @@ async function executeStreamBeat(opts: {
     const teaseRun = opts.mode !== "reframe" && offCamTeaseNow(stream, teaseAdult);
     if (teaseRun) eventParts.push(buildOffCamTeaseBlock(stream, roomName, stream.streamerName, teaseAdult, roomVtMode === "full"));
     const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
-      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: stream.streamerName, hosted: false, newStranger: !!encPrep.start });
+      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: stream.streamerName, hosted: false, newStranger: !!encPrep.start && encPrep.start.size !== "event" });
     if (stealthPrep.directive) eventParts.push(stealthPrep.directive);
     // 1.12.5: With "Keep Kayfabe", the beat instruction names the avatar, not the human, and a reminder goes last.
     const kayfabeName = _beatKayfabe.has(stream.streamerId) && tagEnum(sTags, "vtuber")
@@ -6830,6 +7045,11 @@ async function executeStreamBeat(opts: {
     finalImgPrompt = applyEncounterToImagePrompt(finalImgPrompt, cur.activeEncounter);
     // 1.17.0: The mood's blush and sweat tags, and the body props (not on a VTuber avatar).
     finalImgPrompt = applyMoodToImagePrompt(finalImgPrompt, cur.moodState, [cur.streamerName, cur.vtuberName || ""], !_beatHidesRealOutfit);
+    // 1.32.0: Streamr writes the camera and place tags (see "Steady camera"). Not on an avatar frame.
+    if (latestState.settings.lockPlaceTags !== false && !streamerFullVt && !_beatModelOverlay) {
+      finalImgPrompt = applySteadyCameraToImagePrompt(finalImgPrompt,
+        cur.cameraViewTags || buildCameraViewTags(cur.category, cur.cameraRig, cur.phoneCarryMode), cur.backgroundTags, isStillStreamCamera(cur));
+    }
     // 1.19.0: The camera angle preset (image tags only, no text tokens). A full VTuber shows an avatar, so it has none.
     if (!streamerFullVt) finalImgPrompt = applyCameraAngleToImagePrompt(finalImgPrompt, cur.cameraAngleOverride);
     // 1.12.2: With an overlay model, Streamr writes the stream image itself: no character, no place, no outfit.
@@ -6849,6 +7069,8 @@ async function executeStreamBeat(opts: {
         streamerName: cur.streamerName,
         guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
         forceNewSeed: true,
+        // 1.32.0: "reframe" asks for a new look, so it renews the seed of the setup.
+        ...(latestState.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
         oldFrameIds: oldFrameId ? [oldFrameId] : [],
         currentOutfit: cur.currentOutfit,
         wardrobeHistory: cur.wardrobeHistory,
@@ -7521,6 +7743,8 @@ async function planClothingStream(opts: {
   spiciness: number;
   adultEnabled: boolean;
   outfit: HostEffectiveOutfit | null;
+  // 1.28.0: the place that the player set in the Lobby. Used only when no location app has a place.
+  placeHint?: string;
 }): Promise<LocationStreamDecision | null> {
   let loc: any = null;
   try {
@@ -7539,6 +7763,8 @@ async function planClothingStream(opts: {
     : `Unknown. No wardrobe app tracks ${opts.streamerName}'s clothes right now. Infer what they most plausibly wear from their lore, the time of day, and the recent story.`;
   const locationInfo = knownPlace
     ? [locName || "an unnamed place", loc.isHome === true ? "[this is their home]" : "", locTags ? `Place tags: ${locTags}` : ""].filter(Boolean).join(" ")
+    : opts.placeHint
+    ? `${opts.placeHint} (the player picked this place, so use it)`
     : "Unknown. Use their home or wherever the recent story puts them.";
 
   let bundle: any = {};
@@ -7567,7 +7793,8 @@ async function planClothingStream(opts: {
   }
   const spiceInfo = ratingGuidanceForSpiciness(spice, opts.adultEnabled);
   let styleChoices = STREAM_CATEGORIES
-    .filter((c) => !c.isOneOnOne && !isPlannedCategory(c.key) && c.key !== "story")
+    // 1.23.0: "custom" needs the player's text, so a planner never picks it.
+    .filter((c) => !c.isOneOnOne && !isPlannedCategory(c.key) && c.key !== "story" && c.key !== "custom")
     .filter((c) => !c.adultOnly || opts.adultEnabled)
     .filter((c) => typeof c.minSpiciness !== "number" || spice >= c.minSpiciness)
     .filter((c) => !styleBlockedByTags(c.key, t))
@@ -7622,7 +7849,7 @@ async function planClothingStream(opts: {
   const cameraRaw = getLine("CAMERA").toLowerCase();
   const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && !atHome ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
-  const placeLabel = (locName || (atHome ? "home" : "their room")).slice(0, 80);
+  const placeLabel = (locName || (!knownPlace && opts.placeHint) || (atHome ? "home" : "their room")).slice(0, 80);
   const bgFromModel = getLine("BACKGROUND").slice(0, 300);
   const durDigits = getLine("DURATION").match(/\d+/);
   const durRaw = durDigits ? parseInt(durDigits[0], 10) : NaN;
@@ -7672,6 +7899,8 @@ async function planLocationStream(opts: {
   outfitSummary?: string;
   // 1.17.0: one line from Needr's needs (a background stream only), for example a restless streamer.
   moodHint?: string;
+  // 1.28.0: the place that the player set in the Lobby. Used only when no location app has a place.
+  placeHint?: string;
 }): Promise<LocationStreamDecision | null> {
   let loc: any = null;
   try {
@@ -7725,6 +7954,8 @@ async function planLocationStream(opts: {
         locOutfitCat ? `[people here usually wear: ${locOutfitCat}]` : "",
         locTags ? `Place tags: ${locTags}` : ""
       ].filter(Boolean).join(" ")
+    : opts.placeHint
+    ? `${opts.placeHint} (the player picked this place, so use it)`
     : `Unknown. No location app tracks ${opts.streamerName} right now. Infer the most plausible place from their lore, the time of day, and the recent story.`;
 
   let bundle: any = {};
@@ -7756,7 +7987,8 @@ async function planLocationStream(opts: {
   }
   const spiceInfo = ratingGuidanceForSpiciness(spice, opts.adultEnabled);
   let styleChoices = STREAM_CATEGORIES
-    .filter((c) => !c.isOneOnOne && !isPlannedCategory(c.key) && c.key !== "story")
+    // 1.23.0: "custom" needs the player's text, so a planner never picks it.
+    .filter((c) => !c.isOneOnOne && !isPlannedCategory(c.key) && c.key !== "story" && c.key !== "custom")
     .filter((c) => !c.adultOnly || opts.adultEnabled)
     .filter((c) => typeof c.minSpiciness !== "number" || spice >= c.minSpiciness)
     // 1.9.8: "styles", "never_styles", "never_lewd" and "lewd_private_only".
@@ -7826,7 +8058,7 @@ async function planLocationStream(opts: {
   const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && loc.isHome !== true ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
   // 1.12.10: With a tracked place, its name and tags win over the AI's PLACE and BACKGROUND lines.
-  const placeLabel = ((knownPlace && locName) || getLine("PLACE") || locName || "their current spot").slice(0, 80);
+  const placeLabel = ((knownPlace && locName) || (!knownPlace && opts.placeHint) || getLine("PLACE") || locName || "their current spot").slice(0, 80);
   const bgFromModel = getLine("BACKGROUND").slice(0, 300);
   // 1.9.2: A missing or odd duration becomes a random normal length.
   const durDigits = getLine("DURATION").match(/\d+/);
@@ -8171,7 +8403,8 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
 type StreamDirectorDrafts = {
   title: string; rig: StreamCameraRig; carry: StreamPhoneCarryMode; camTags: string; bgTags: string; outfit: string;
   note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
-  goalLabel: string; goalTarget: string; pinnedIds: string[]; toy: boolean;
+  goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean; toy: boolean;
+  seed: string;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8185,12 +8418,23 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let carryDraft: StreamPhoneCarryMode = drafts ? drafts.carry : (stream.phoneCarryMode || "carrying");
   let camTagsDraft = drafts ? drafts.camTags : (stream.cameraViewTags || buildCameraViewTags(stream.category, rigDraft, carryDraft));
   let bgTagsDraft = drafts ? drafts.bgTags : (stream.backgroundTags || generateInitialBackgroundTags(stream.category, ""));
+  // 1.32.0: The image seed of the current camera setup (see "Steady camera"). Empty: the next image picks a seed.
+  const seedShown = String(stream.streamSeeds?.[streamLayoutKey(stream)] || "");
+  let seedDraft = drafts ? drafts.seed : seedShown;
   let outfitDraft = drafts ? drafts.outfit : stream.currentOutfit;
   let noteDraft = drafts ? drafts.note : stream.directorNote;
   let categoryDraft: StreamCategoryKey = drafts ? drafts.category : stream.category;
+  let customDescDraft = drafts ? drafts.customDesc : (stream.customDescription || "");
+  // 1.27.0: With no place from the location app, the Director shows the Public place toggle and the
+  // "I am in the room" button. Asked each time the Director opens, so nothing extra is saved.
+  // 1.28.0: The host's Hook D status decides, so a location app with no place for the streamer now still hides
+  // them. An older host gives no status, so the 1.27.0 test (a place for the streamer now) decides.
+  const dirLocStatus = await readLocationAppStatus();
+  const dirPlaceFromApp = dirLocStatus ? dirLocStatus.on : (await resolveAppStreamPlace(stream)).known;
+  let standInPublicDraft = drafts ? drafts.standInPublic : (typeof stream.standInPublic === "boolean" ? stream.standInPublic : defaultStandInPublic(stream));
   let aspectDraft: StreamAspect = drafts ? drafts.aspect : stream.aspect;
   let spiceDraft = drafts ? drafts.spice : stream.spiciness;
-  // 1.22.6: The per-stream switch for the remote toy.
+  // 1.31.0: The per-stream switch for the remote toy.
   let toyDraft = drafts ? drafts.toy : stream.toyEnabled !== false;
   // 1.9.6: The Director picks any number of guests, up to MAX_STREAM_GUESTS.
   let guestIdsDraft: string[] = drafts ? [...drafts.guestIds] : getStreamGuests(stream).map((g) => g.id);
@@ -8223,7 +8467,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   const currentDrafts = (): StreamDirectorDrafts => ({
     title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
-    avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds], toy: toyDraft
+    avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
+    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8285,6 +8530,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   const applyDirectorDrafts = (cur: ActiveStreamSession, applyAspect: boolean): void => {
     cur.title = titleDraft.trim() || cur.title;
     cur.category = categoryDraft;
+    // 1.23.0: An empty box keeps the old description. A custom stream with no text at all uses the default hint.
+    if (isCustomCategory(categoryDraft)) cur.customDescription = customDescDraft.trim().slice(0, CUSTOM_STREAM_DESC_MAX) || cur.customDescription || "";
     if (isOneOnOneCategory(categoryDraft)) {
       cur.viewers = 1;
       // 1.8.7: A 1-on-1 stream has no crowd, so a poll and pinned contacts in chat make no sense there.
@@ -8296,7 +8543,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     if (applyAspect) cur.aspect = aspectDraft;
     const wantedSpice = rosterInfo.adultContentEnabled ? spiceDraft : 1;
     cur.spiciness = clampSpiceByTags(wantedSpice, categoryDraft, dirScoped(categoryDraft), rosterInfo.adultContentEnabled);
-    // 1.22.6: Turning the toy off stops it now, and the stream keeps it off until the player turns it on again.
+    // 1.31.0: Turning the toy off stops it now, and the stream keeps it off until the player turns it on again.
     if (toyDraft) delete cur.toyEnabled;
     else { cur.toyEnabled = false; cur.activeToy = { ...TOY_OFF }; }
     // 1.11.3: Say when the tags change the spiciness that the player picked.
@@ -8327,6 +8574,11 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     cur.phoneCarryMode = carryDraft;
     cur.cameraViewTags = camTagsDraft.trim() || buildCameraViewTags(categoryDraft, rigDraft, carryDraft);
     cur.backgroundTags = bgTagsDraft.trim() || generateInitialBackgroundTags(categoryDraft, "");
+    // 1.32.0: A seed that the player changed goes to the camera setup after these edits. An empty box drops the
+    // seed, so the next image picks a new one. An unchanged box leaves the seeds alone.
+    if (seedDraft.trim() !== seedShown) setStreamSeed(cur, parseInt(seedDraft.replace(/[^\d]/g, ""), 10) || 0);
+    // 1.27.0: Saved only when the toggle showed, so a later stream move to a map place keeps the default.
+    if (!dirPlaceFromApp) cur.standInPublic = standInPublicDraft;
     cur.currentOutfit = outfitDraft.trim();
     if (dirAvatarOutfits.length) cur.avatarOutfit = avatarOutfitDraft;
     for (const ot of outfitDraft.split(",").map((x) => x.trim()).filter(Boolean)) {
@@ -8388,8 +8640,10 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
           .filter((cat) => cat.key === stream.category || !styleBlockedByTags(cat.key, dirScoped(cat.key)))
           // 1.22.0: VIP is a contact's show for the player. The player's own stream has no such type.
           .filter((cat) => !(stream.isPlayerHost && cat.key === "vip" && stream.category !== "vip"))
+          // 1.25.0: The Custom chip stands for both custom types, and the toggle under it picks 1-on-1.
+          .filter((cat) => cat.key !== "custom_private")
           .map((cat) => {
-            const active = categoryDraft === cat.key;
+            const active = categoryDraft === cat.key || (cat.key === "custom" && isCustomCategory(categoryDraft));
             return vui.part.button({
               text: `${cat.emoji} ${cat.shortLabel}`,
               style: {
@@ -8432,6 +8686,11 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
             });
           })
       }),
+      ...(isCustomCategory(categoryDraft) ? customStreamControls("streamr_dir_custom", customDescDraft, (v) => { customDescDraft = v; }, categoryDraft === "custom_private", async () => {
+        categoryDraft = categoryDraft === "custom_private" ? "custom" : "custom_private";
+        camTagsDraft = buildCameraViewTags(categoryDraft, rigDraft, carryDraft);
+        if (modalHandle) await modalHandle.refresh();
+      }) : []),
 
       vui.part.row({
         style: { gap: "4px", alignItems: "center", marginBottom: "7px" },
@@ -8716,6 +8975,54 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
             style: { width: "100%", height: "25px", margin: "0 0 5px", padding: "2px 7px", fontSize: "0.75em" },
             onChange: (v) => { bgTagsDraft = v; }
           }),
+          // 1.32.0: Only while the "same image seed" setting is on. With it off, each image gets a new seed.
+          ...(state.settings.steadySeed !== false ? [
+            vui.part.text({ text: "Image Seed (empty: a new seed on the next image)", style: { fontSize: "0.71em", opacity: "0.72", margin: "0 0 2px" } }),
+            vui.part.row({
+              style: { gap: "4px", margin: "0 0 5px", alignItems: "center" },
+              content: [
+                vui.part.textInput({
+                  fieldKey: "streamr_dir_seed",
+                  initialValue: seedDraft,
+                  placeholder: "random",
+                  style: { flex: "1", height: "25px", margin: "0", padding: "2px 7px", fontSize: "0.75em" },
+                  onChange: (v) => { seedDraft = v; }
+                }),
+                vui.part.button({
+                  text: "\u{1F3B2}",
+                  style: { width: "32px", height: "25px", margin: "0", fontSize: "0.8em" },
+                  callback: async () => {
+                    seedDraft = String(randomStreamSeed());
+                    if (modalHandle) await modalHandle.refresh();
+                  }
+                })
+              ]
+            })
+          ] : []),
+          // 1.27.0: The only place control with no location app. The Background text says what the place is.
+          ...(!dirPlaceFromApp && !isOneOnOneCategory(categoryDraft) ? [
+            vui.part.row({
+              style: { alignItems: "center", gap: "6px", margin: "0 0 5px", justifyContent: "flex-start" },
+              content: [
+                vui.part.button({
+                  text: standInPublicDraft ? "\u{1F30D} Public place: On" : "\u{1F3E0} Public place: Off",
+                  style: {
+                    padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.72em", color: "#fff", borderRadius: "6px",
+                    background: standInPublicDraft ? "rgba(16,185,129,0.32)" : "rgba(255,255,255,0.06)",
+                    border: standInPublicDraft ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.16)"
+                  },
+                  callback: async () => {
+                    standInPublicDraft = !standInPublicDraft;
+                    if (modalHandle) await modalHandle.refresh();
+                  }
+                }),
+                vui.part.text({
+                  text: standInPublicDraft ? "Strangers and events can show up here. Describe the place in Background." : "A private place: only someone at the door.",
+                  style: { fontSize: "0.66em", opacity: "0.65", margin: "0" }
+                })
+              ]
+            })
+          ] : []),
           vui.part.text({ text: "Current Outfit Tags", style: { fontSize: "0.71em", opacity: "0.72", margin: "0 0 2px" } }),
           vui.part.textInput({
             fieldKey: "streamr_dir_outfit",
@@ -8830,6 +9137,15 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                   await requestEncounterChange();
                 }
               })] : []),
+              // 1.27.0: With no location app, the player says when they are in the room with the streamer.
+              ...(!stream.isPlayerHost && (!dirPlaceFromApp || stream.manualInRoom === true) ? [vui.part.button({
+                text: stream.manualInRoom ? "\u{1F4CD} Leave the room" : "\u{1F4CD} I am in the room",
+                style: { padding: "6px 8px", margin: "0", background: "rgba(56,189,248,0.18)", border: "1px solid #38bdf8", color: "#e0f2fe" },
+                callback: async () => {
+                  if (modalHandle) await modalHandle.close();
+                  await toggleManualInRoom();
+                }
+              })] : []),
               // 1.18.0: The tip menu and the goal ladder.
               vui.part.button({
                 text: `\u{1F4CB} Menu${(stream.tipMenu || []).length ? ` (${(stream.tipMenu || []).length})` : ""}`,
@@ -8910,11 +9226,16 @@ type StreamrSettingsDrafts = {
   bgLive: boolean;
   showImgPromptBtn: boolean;
   enforceOutfit: boolean;
+  steadySeed: boolean;
+  lockPlace: boolean;
+  definiteCam: boolean;
   syncCloset: boolean;
   syncLoc: boolean;
   autoReact: boolean;
   chanLore: boolean;
   encRate: IrlEncounterRate;
+  encGroups: IrlEncounterGroups;
+  encEvents: IrlEncounterEvents;
   chatHeight: StreamChatBoxHeight;
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
@@ -8946,11 +9267,16 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let bgLive = drafts ? drafts.bgLive : state.settings.allowBackgroundLive;
   let showImgPromptBtn = drafts ? drafts.showImgPromptBtn : state.settings.showImagePromptButton;
   let enforceOutfit = drafts ? drafts.enforceOutfit : state.settings.enforceStreamOutfit;
+  let steadySeed = drafts ? drafts.steadySeed : state.settings.steadySeed;
+  let lockPlace = drafts ? drafts.lockPlace : state.settings.lockPlaceTags;
+  let definiteCam = drafts ? drafts.definiteCam : state.settings.definiteCameraTags;
   let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
   let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
   let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
   let chanLore = drafts ? drafts.chanLore : state.settings.channelLore;
   let encRate: IrlEncounterRate = drafts ? drafts.encRate : state.settings.irlEncounterRate;
+  let encGroups: IrlEncounterGroups = drafts ? drafts.encGroups : state.settings.irlEncounterGroups;
+  let encEvents: IrlEncounterEvents = drafts ? drafts.encEvents : state.settings.irlEncounterEvents;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
@@ -8984,7 +9310,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, syncCloset, syncLoc, autoReact, chanLore, encRate, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9183,7 +9509,26 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                 initialValue: showImgPromptBtn,
                 style: { margin: "0 0 4px", background: "transparent", border: "none" },
                 onChange: (v) => { showImgPromptBtn = v; }
-              })
+              }),
+              // 1.32.0: the "Steady camera" switches. All off gives the images from before 1.32.0.
+              vui.part.checkboxInput({
+                label: "Steady camera: keep the same image seed while the camera and the place stay the same",
+                initialValue: steadySeed,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { steadySeed = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Steady camera: Streamr writes the camera and place tags into each image, not the AI",
+                initialValue: lockPlace,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { lockPlace = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Steady camera: new streams get one fixed camera spot and shot size",
+                initialValue: definiteCam,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { definiteCam = v; }
+              }),
       ]),
       ...cfgGroup("rules", "\u{1F4E1} Broadcast & Community Rules", [
               // 1.16.0
@@ -9203,6 +9548,52 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                       },
                       callback: async () => {
                         encRate = r;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
+              // 1.24.0: Groups and crowds instead of one stranger.
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+                content: [
+                  vui.part.text({ text: "Groups and crowds:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["off", "mixed", "often"] as IrlEncounterGroups[]).map((g) => {
+                    const active = encGroups === g;
+                    return vui.part.button({
+                      text: g === "off" ? "One person" : g === "mixed" ? "Sometimes" : "Often",
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        encGroups = g;
+                        if (modalHandle) await modalHandle.refresh();
+                      }
+                    });
+                  })
+                ]
+              }),
+              // 1.26.0: Small events nearby (animals, a fender bender, someone who needs help).
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px" },
+                content: [
+                  vui.part.text({ text: "Nearby events:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...(["off", "mixed", "often"] as IrlEncounterEvents[]).map((ev) => {
+                    const active = encEvents === ev;
+                    return vui.part.button({
+                      text: ev === "off" ? "Off" : ev === "mixed" ? "Sometimes" : "Often",
+                      style: {
+                        padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                        background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                        border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: "6px", color: "#fff"
+                      },
+                      callback: async () => {
+                        encEvents = ev;
                         if (modalHandle) await modalHandle.refresh();
                       }
                     });
@@ -9359,11 +9750,16 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.allowBackgroundLive = bgLive;
               st.settings.showImagePromptButton = showImgPromptBtn;
               st.settings.enforceStreamOutfit = enforceOutfit;
+              st.settings.steadySeed = steadySeed;
+              st.settings.lockPlaceTags = lockPlace;
+              st.settings.definiteCameraTags = definiteCam;
               st.settings.syncClosetOutfit = syncCloset;
               st.settings.syncLocationChat = syncLoc;
               st.settings.autoReactInLocationChat = autoReact;
               st.settings.channelLore = chanLore;
               st.settings.irlEncounterRate = encRate;
+              st.settings.irlEncounterGroups = encGroups;
+              st.settings.irlEncounterEvents = encEvents;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
@@ -9832,6 +10228,8 @@ async function openStreamImagePromptModal(): Promise<void> {
                       streamerName: cur.streamerName,
                       guestIds: getStreamGuests(cur).map((g) => g.id),
                       forceNewSeed: true,
+                      // 1.32.0: the same seed, so an edit changes only what the player edited.
+                      ...(st.settings.steadySeed !== false ? { seed: streamSeedFor(cur) } : {}),
                       oldFrameIds: oldId ? [oldId] : [],
                       enforceOutfit: false
                     });
@@ -9881,6 +10279,42 @@ async function startNewLivestream(target: HostContactEntry): Promise<void> {
   }
 }
 
+// 1.25.0: The custom stream's 1-on-1 toggle, then its text box.
+function customStreamControls(fieldKey: string, value: string, onChange: (v: string) => void, oneOnOne: boolean, onToggle: () => Promise<void>): ExtUiNode[] {
+  return [
+    vui.part.row({
+      style: { alignItems: "center", gap: "6px", margin: "0 0 4px", justifyContent: "flex-start" },
+      content: [
+        vui.part.button({
+          text: oneOnOne ? "\u{1F512} 1-on-1: On" : "\u{1F465} 1-on-1: Off",
+          style: {
+            padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.72em", color: "#fff", borderRadius: "6px",
+            background: oneOnOne ? "rgba(14,165,233,0.42)" : "rgba(255,255,255,0.06)",
+            border: oneOnOne ? "1px solid #38bdf8" : "1px solid rgba(255,255,255,0.16)"
+          },
+          callback: onToggle
+        }),
+        vui.part.text({
+          text: oneOnOne ? "A private stream: only one viewer watches." : "A public stream with a live chat.",
+          style: { fontSize: "0.68em", opacity: "0.65", margin: "0" }
+        })
+      ]
+    }),
+    customStreamDescInput(fieldKey, value, onChange)
+  ];
+}
+
+// 1.23.0: The text box for a custom stream's description (Lobby, Go Live and the Director).
+function customStreamDescInput(fieldKey: string, value: string, onChange: (v: string) => void): ExtUiNode {
+  return vui.part.multilineTextInput({
+    fieldKey,
+    initialValue: value,
+    placeholder: "What is this stream about? E.g. \"a late-night tarot reading for chat, candles and a cat on the desk\"",
+    style: { width: "100%", minHeight: "54px", margin: "0 0 6px", padding: "4px 8px", fontSize: "0.76em" },
+    onChange: (v) => { onChange(String(v || "").slice(0, CUSTOM_STREAM_DESC_MAX)); }
+  });
+}
+
 // 1.11.3: The start steps before the first beat. The caller holds the busy flag. Returns true when the stream is
 // ready for its first beat.
 async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> {
@@ -9900,6 +10334,10 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   const startSettings = (await loadStreamrState()).settings;
   if (tagFlag(startTags, "never_streams") && !startSettings.playerEndsStream) {
     api.v1.ui.toast(`${target.displayName} never starts a stream on their own. To start one, turn on "I decide when a stream ends" in ⚙️ Settings.`, { type: "info" });
+    return false;
+  }
+  if (isCustomCategory(_lobbyCategory) && !_lobbyCustomDesc.trim()) {
+    api.v1.ui.toast("Write what the custom stream is about first.", { type: "info" });
     return false;
   }
   const styleWhy = styleBlockedByTags(_lobbyCategory, startTags);
@@ -9939,6 +10377,11 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     api.v1.ui.toast(`${target.displayName}'s lorebook tags set the spiciness to ${effSpice}.`, { type: "info" });
   }
 
+  // 1.28.0: The Lobby place counts only with no location app for Streamr. A location app's place always wins.
+  const startLocOn = !!(await readLocationAppStatus())?.on;
+  const lobbyPlace = startLocOn ? "" : _lobbyPlaceDraft.trim().slice(0, 300);
+  const lobbyPublic = startLocOn ? null : _lobbyPlacePublic;
+
   // 1.9.0: A location stream first asks the planner what stream fits the character's current place. This runs
   // before the old stream ends, so a failed plan leaves the old stream as it was. The player chose to start this
   // stream, so the character cannot decline here (only background streams can).
@@ -9955,7 +10398,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         streamerName: target.displayName,
         spiciness: effSpice,
         adultEnabled: rosterInfo.adultContentEnabled,
-        outfit: startOutfit
+        outfit: startOutfit,
+        placeHint: lobbyPlace
       });
     } catch (e) {
       api.v1.error(`[Streamr] outfit plan failed: ${formatExtClientError(e)}`);
@@ -9976,7 +10420,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         adultEnabled: rosterInfo.adultContentEnabled,
         allowDecline: false,
         silent: false,
-        outfitSummary: startOutfit ? (startOutfit.proseSummary || startOutfit.v5Tags) : ""
+        outfitSummary: startOutfit ? (startOutfit.proseSummary || startOutfit.v5Tags) : "",
+        placeHint: lobbyPlace
       });
     } catch (e) {
       api.v1.error(`[Streamr] location plan failed: ${formatExtClientError(e)}`);
@@ -10004,7 +10449,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
 
   const autoCamDefault = (await api.v1.config.get("default_auto_camera")) !== false;
   const locationPlan = locDecision ? locDecision.plan : null;
-  const catDef = getStreamCategoryDef({ category: _lobbyCategory, locationPlan });
+  const customDescription = isCustomCategory(_lobbyCategory) ? _lobbyCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX) : "";
+  const catDef = getStreamCategoryDef({ category: _lobbyCategory, locationPlan, customDescription });
   // 1.10.0: A VTuber's default title uses the avatar name.
   const initialTitle = _lobbyTitleDraft.trim() || locDecision?.title || `${vtuberNameFromTags(startTags) || target.displayName} — ${catDef.fullLabel}!`;
   const rigInit = locDecision
@@ -10022,7 +10468,10 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   const camStyle: StreamCategoryKey = locationPlan ? locationPlan.baseStyle : _lobbyCategory;
   const initCamTags = buildCameraViewTags(camStyle, rigInit.rig, rigInit.carryMode);
   // 1.9.8: A stream that is not a location stream runs from home, so the "room" tag gives its background.
-  const initBgTags = locDecision ? locDecision.backgroundTags : (tagText(startTags, "room") || generateInitialBackgroundTags(_lobbyCategory, initialTitle));
+  // 1.28.0: A Lobby place is the Background of every type but From Location, whose planner builds tags for it.
+  const initBgTags = lobbyPlace && _lobbyCategory !== "location"
+    ? lobbyPlace
+    : locDecision ? locDecision.backgroundTags : (tagText(startTags, "room") || generateInitialBackgroundTags(_lobbyCategory, initialTitle));
   // 1.9.8: "aspect" counts only when the player did not pick an image shape in the Lobby.
   // 1.11.3: The Lobby remembers a tap, so a tap on the default shape also wins over the tag.
   const tagAspect = aspectFromTag(startTags);
@@ -10043,6 +10492,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     guests: [],
     category: _lobbyCategory,
     locationPlan,
+    customDescription,
+    ...(typeof lobbyPublic === "boolean" ? { standInPublic: lobbyPublic } : {}),
     // 1.9.3: The planner's length for a location stream, else a random normal length.
     plannedStop: locDecision
       ? { plannedMinutes: locDecision.durationMinutes, nextPlan: locDecision.nextPlan }
@@ -10082,7 +10533,7 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         // 1.12.8: A VTuber stream names the avatar, and it never names the real place.
         text: _lobbyCategory === "vip"
           ? `👑 Exclusive VIP 1-on-1 stream started with ${vtuberNameFromTags(startTags) || target.displayName}`
-          : _lobbyCategory === "private"
+          : isPrivateLike(_lobbyCategory)
           ? `🔒 Private 1-on-1 stream started with ${vtuberNameFromTags(startTags) || target.displayName} (only you are watching)`
           : vtuberNameFromTags(startTags)
           ? `🎭 ${vtuberNameFromTags(startTags)} started a VTuber stream in ${catDef.fullLabel}`
@@ -10098,6 +10549,8 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   seedStreamOutfit(state.activeStream, startOutfit);
 
   _lobbyTitleDraft = "";
+  _lobbyPlaceDraft = "";
+  _lobbyPlacePublic = null;
   _chatInputDraft = "";
   _streamrViewMode = "watch";
   markDraftsForReset();
@@ -10565,9 +11018,17 @@ async function openChannelLoreModal(ownerId: string, ownerName: string, isPlayer
 // never a lorebook entry. The beat prompt asks for the stranger's lines (the ENCOUNTER_* labels), and the code
 // adds or removes the stranger's image block, so the image follows onCamera whatever the AI writes.
 type EncounterArchetype = "fan" | "passerby" | "staff" | "quirky_local" | "heckler" | "photobomber";
+// 1.24.0: An encounter can be one stranger, a small group (2 to 5 people) or a crowd. A group or a crowd has one
+// name for all of them ("Skater Crew"), and one of them speaks at a time.
+// 1.26.0: "event" is a small thing that happens nearby (an animal, a fender bender, someone who needs help), not a
+// person who joins the stream. It reuses the encounter fields: name is a short label, appearanceTags what the camera
+// sees of it, and vibe what is going on.
+type EncounterSize = "single" | "group" | "crowd" | "event";
 type PublicStreamEncounter = {
   id: string;
   archetype: EncounterArchetype;
+  // 1.24.0: "single" when missing (an encounter from before 1.24.0).
+  size?: EncounterSize;
   name: string;
   appearanceTags: string;
   vibe: string;
@@ -10584,6 +11045,99 @@ type PublicStreamEncounter = {
   wrapUp?: boolean;
 };
 type IrlEncounterRate = "off" | "low" | "normal" | "high";
+// 1.24.0: How often a stranger encounter is a group or a crowd instead of one person.
+type IrlEncounterGroups = "off" | "mixed" | "often";
+const ENCOUNTER_GROUP_PCT: Record<IrlEncounterGroups, { group: number; crowd: number }> = {
+  off: { group: 0, crowd: 0 }, mixed: { group: 25, crowd: 10 }, often: { group: 40, crowd: 20 }
+};
+// 1.26.0: How often an encounter is a nearby event instead of people.
+type IrlEncounterEvents = "off" | "mixed" | "often";
+const ENCOUNTER_EVENT_PCT: Record<IrlEncounterEvents, number> = { off: 0, mixed: 20, often: 35 };
+// 1.26.0: An event lasts at most this many beats.
+const ENCOUNTER_EVENT_MAX_TURNS = 3;
+type NearbyEventKind = "animal" | "traffic" | "medical" | "weather" | "commotion" | "performer" | "mishap";
+const NEARBY_EVENT_HINTS: Record<NearbyEventKind, string[]> = {
+  animal: [
+    "a stray dog wanders up and sniffs around the streamer",
+    "a bird lands right next to the phone and will not leave",
+    "a cat strolls through the shot as if it owns the place",
+    "a bold pigeon or squirrel comes close, looking for food"
+  ],
+  traffic: [
+    "a small car crash (a fender bender) happens nearby, with honking and two drivers who get out to argue",
+    "a siren wails past as an ambulance or a fire truck rushes by"
+  ],
+  medical: ["someone nearby faints or falls, and people rush to help until help arrives"],
+  weather: ["sudden rain or a strong gust of wind hits, and people scramble for cover"],
+  commotion: [
+    "a loud argument breaks out between two strangers nearby",
+    "a car alarm or a fire alarm goes off nearby and will not stop"
+  ],
+  performer: ["a street musician or performer starts a show nearby and draws a small audience"],
+  mishap: [
+    "someone nearby drops a tray of drinks with a loud crash",
+    "a delivery bike tips over and scatters its load across the ground"
+  ]
+};
+// 1.26.0: The place decides which events fit. Indoor places get no weather.
+function pickNearbyEventHint(place: StreamPlaceInfo): string {
+  const c = place.category;
+  const w: Record<NearbyEventKind, number> = { animal: 2, traffic: 2, medical: 1, weather: 1, commotion: 1, performer: 1, mishap: 2 };
+  if (c === "outdoors" || c === "recreation") { w.animal = 4; w.weather = 3; w.performer = 2; w.mishap = 1; }
+  else if (c === "transit") { w.traffic = 4; w.commotion = 2; w.medical = 2; w.animal = 1; }
+  else if (c === "dining" || c === "nightlife" || c === "shopping" || c === "work_school") { w.mishap = 4; w.commotion = 2; w.weather = 0; w.performer = 0; w.traffic = 1; }
+  const keys = Object.keys(w) as NearbyEventKind[];
+  const total = keys.reduce((n, k) => n + w[k], 0);
+  let r = (api.v1.random.int(0, 9999) / 10000) * total;
+  let kind: NearbyEventKind = "mishap";
+  for (const k of keys) {
+    r -= w[k];
+    if (r < 0) { kind = k; break; }
+  }
+  const list = NEARBY_EVENT_HINTS[kind];
+  return list[api.v1.random.int(0, list.length - 1)];
+}
+function encounterMaxTurns(e: { size?: EncounterSize }): number {
+  return e.size === "event" ? ENCOUNTER_EVENT_MAX_TURNS : ENCOUNTER_MAX_TURNS;
+}
+// 1.24.0: A crowd gathers only at busy kinds of places. A group can walk up at any public place.
+const CROWD_PLACE_CATEGORIES = ["outdoors", "recreation", "nightlife", "transit", "shopping"];
+// 1.24.0: The hint for a group or a crowd of each kind. Staff never come as a crowd.
+const ENCOUNTER_GROUP_HINTS: Record<EncounterArchetype, string> = {
+  fan: "a small group of fans who know the channel and are excited to meet the streamer in person",
+  passerby: "a group of friends walking past who notice the phone and the stream",
+  staff: "two or three people who work here and have to deal with the stream together",
+  quirky_local: "a small group of odd locals with a strange question or request",
+  heckler: "a rowdy group that teases and mocks the stream",
+  photobomber: "a group that crowds into the frame for attention"
+};
+const ENCOUNTER_CROWD_HINTS: Record<EncounterArchetype, string> = {
+  fan: "a crowd of fans who recognize the streamer and gather around",
+  passerby: "a crowd of curious onlookers who gather to watch the stream",
+  staff: "a crowd of curious onlookers who gather to watch the stream",
+  quirky_local: "a crowd that gathers around something odd going on nearby",
+  heckler: "a loud crowd that heckles and chants at the stream",
+  photobomber: "a crowd that pushes into the frame, waving at the camera"
+};
+function encounterHint(a: EncounterArchetype, size: EncounterSize): string {
+  return size === "crowd" ? ENCOUNTER_CROWD_HINTS[a] : size === "group" ? ENCOUNTER_GROUP_HINTS[a] : ENCOUNTER_HINTS[a];
+}
+// 1.24.0: The noun for chat lines and prompts.
+function encounterNoun(e: { size?: EncounterSize }): string {
+  return e.size === "event" ? "event" : e.size === "crowd" ? "crowd" : e.size === "group" ? "group" : "stranger";
+}
+// 1.24.0: Rolls the size of a new encounter. A private place (the Director's button) always gets one person.
+function pickEncounterSize(place: StreamPlaceInfo, setting: IrlEncounterGroups, events: IrlEncounterEvents): EncounterSize {
+  if (!place.isPublic) return "single";
+  // 1.26.0: A nearby event first, then the people.
+  if (api.v1.random.int(1, 100) <= (ENCOUNTER_EVENT_PCT[events] ?? ENCOUNTER_EVENT_PCT.mixed)) return "event";
+  const pct = ENCOUNTER_GROUP_PCT[setting] || ENCOUNTER_GROUP_PCT.mixed;
+  const r = api.v1.random.int(1, 100);
+  // 1.27.0: A stand-in place has no kind, so a crowd can gather there too.
+  if ((!place.category || CROWD_PLACE_CATEGORIES.includes(place.category)) && r <= pct.crowd) return "crowd";
+  if (r <= pct.crowd + pct.group) return "group";
+  return "single";
+}
 const ENCOUNTER_RATE_PCT: Record<IrlEncounterRate, number> = { off: 0, low: 10, normal: 20, high: 32 };
 // An encounter can start again only after this many beats.
 const ENCOUNTER_COOLDOWN_BEATS = 4;
@@ -10607,6 +11161,7 @@ function normalizeEncounter(raw: any): PublicStreamEncounter | null {
   return {
     id: String(raw.id || "").slice(0, 40) || `enc_${api.v1.uuid().slice(0, 8)}`,
     archetype: (Object.keys(ENCOUNTER_HINTS).includes(a) ? a : "passerby") as EncounterArchetype,
+    size: raw.size === "group" || raw.size === "crowd" || raw.size === "event" ? raw.size : "single",
     name: String(raw.name).trim().slice(0, 60),
     appearanceTags: String(raw.appearanceTags || "").slice(0, 240),
     vibe: String(raw.vibe || "").slice(0, 160),
@@ -10631,8 +11186,48 @@ function normalizeEncounterFields(s: any): Partial<ActiveStreamSession> {
 
 type StreamPlaceInfo = { known: boolean; isPublic: boolean; locationId: string; name: string; category: string };
 
-// The host's place: the persona's for a hosted stream, the streamer's otherwise.
+// 1.27.0: An IRL stream, or a From Location stream on a phone, is out in public unless the player says otherwise.
+function defaultStandInPublic(s: { category: StreamCategoryKey; cameraRig?: StreamCameraRig }): boolean {
+  return s.category === "irl" || (s.category === "location" && s.cameraRig === "phone");
+}
+
+// 1.28.0: The Hook D status from the host (host API 1.8, NAIPhone 9.1.9). "on" is true when a location app runs
+// and the player did not turn Hook D off for Streamr. null on an older host, which does not say. A failed call
+// gives the last answer, so one slow call does not switch the stream to the stand-in place.
+let _locAppStatus: { on: boolean } | null = null;
+async function readLocationAppStatus(): Promise<{ on: boolean } | null> {
+  try {
+    const info = await extClient.rpc<any>("getHostInfo", { appId: "streamr" }, 4000);
+    const lp = info?.locationProvider;
+    _locAppStatus = lp && typeof lp.running === "boolean" ? { on: lp.running && lp.enabledForApp !== false } : null;
+  } catch {}
+  return _locAppStatus;
+}
+
+// 1.27.0: The place from the location app, else a stand-in place. The stand-in has no kind of place (category ""),
+// and its name is the text that the player already controls: the planned place, else the Background tags. A new
+// text counts as a move, so a stranger stays behind and the stealth count resets.
+// 1.28.0: The stand-in id comes from the Background tags first, so a Director edit of the Background moves a
+// From Location stream too (its planned place never changes). With a location app that runs but has no place
+// now (a failed call, or a place deleted in the app), the stream has no place at all: no move, so the stranger stays
+// and the stealth meter keeps its value. An older host gives no status and keeps the 1.27.0 stand-in.
 async function resolveStreamPlace(s: ActiveStreamSession): Promise<StreamPlaceInfo> {
+  const app = await resolveAppStreamPlace(s);
+  if (app.known) return app;
+  if ((await readLocationAppStatus())?.on) return { known: false, isPublic: false, locationId: "", name: "", category: "" };
+  const name = String(s.locationPlan?.placeLabel || s.backgroundTags || "").trim().slice(0, 80);
+  const idText = String(s.backgroundTags || s.locationPlan?.placeLabel || "").trim();
+  return {
+    known: true,
+    isPublic: typeof s.standInPublic === "boolean" ? s.standInPublic : defaultStandInPublic(s),
+    locationId: `standin:${idText.toLowerCase().slice(0, 40)}`,
+    name,
+    category: ""
+  };
+}
+
+// The host's place: the persona's for a hosted stream, the streamer's otherwise.
+async function resolveAppStreamPlace(s: ActiveStreamSession): Promise<StreamPlaceInfo> {
   let loc: any = null;
   try {
     loc = await extClient.rpc<any>("getEffectiveLocation", { characterId: s.streamerId, appId: "streamr", allowLiveQuery: true }, 6000);
@@ -10673,7 +11268,7 @@ type EncounterPrep = {
   // The ENCOUNTER_* lines that the output gets.
   formatLines: string[];
   // A new stranger starts on this beat.
-  start: { archetype: EncounterArchetype; hint: string; locationId: string } | null;
+  start: { archetype: EncounterArchetype; size: EncounterSize; hint: string; locationId: string } | null;
 };
 
 // Runs at the start of a beat. Changes the prompt-time stream: a stranger who stayed at the old place ends here.
@@ -10691,7 +11286,7 @@ async function prepareEncounterForBeat(
     // The stream moved on: the stranger stays at the old place.
     const place = enc.locationId ? await resolveStreamPlace(s) : null;
     if (place && place.known && place.locationId !== enc.locationId) {
-      s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F44B} ${enc.name} stayed behind at the old place.` });
+      s.chatLog.push({ id: `sys_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: enc.size === "event" ? `\u{1F44B} The stream left ${enc.name} behind.` : `\u{1F44B} ${enc.name} stayed behind at the old place.` });
       s.activeEncounter = null;
       s.lastEncounterBeat = s.beatCount;
       return none;
@@ -10711,37 +11306,105 @@ async function prepareEncounterForBeat(
   if (!manual && !place.isPublic) return none;
   const audience = s.isPlayerHost ? (state.playerProfiles[s.streamerId]?.followers || 0) : s.viewers;
   const archetype = place.isPublic ? pickEncounterArchetype(place, audience, (await readStreamClockInfo()).hour) : "passerby";
+  // 1.24.0: The setting can turn the encounter into a group or a crowd.
+  const size = pickEncounterSize(place, state.settings.irlEncounterGroups, state.settings.irlEncounterEvents);
+  if (size === "event") return buildNewEventPrep(place, archetype, o);
   // The Director's button also works at a private place: then someone comes to the door.
-  const hint = place.isPublic ? ENCOUNTER_HINTS[archetype] : "someone who comes to the door or into the room, such as a neighbor or a delivery driver";
+  const hint = place.isPublic ? encounterHint(archetype, size) : "someone who comes to the door or into the room, such as a neighbor or a delivery driver";
   const host = o.hostName;
   const where = place.name ? ` at ${place.name}` : "";
+  const who = size === "crowd" ? "A crowd gathers around" : size === "group" ? "A small group of strangers (2 to 5 people) walks up to" : "A stranger walks up to";
+  const them = size === "single" ? "The stranger" : size === "crowd" ? "The crowd" : "The group";
   const directive = [
-    `NEW IRL ENCOUNTER (THIS MOMENT): A stranger walks up to ${host}${where}: ${hint}. The stranger is not a contact and not in the live chat.`,
+    `NEW IRL ENCOUNTER (THIS MOMENT): ${who} ${host}${where}: ${hint}. ${them} ${size === "single" ? "is" : "are"} not contacts and not in the live chat.`,
+    size === "group" ? "Give the group one short name. One or two of them speak or act at a time, and the others react." : "",
+    size === "crowd" ? "Give the crowd one short name. The crowd acts as a whole: it cheers, laughs, films, or calls out, and one voice from it can speak at a time." : "",
     o.hosted
-      ? `The stranger reacts to what ${host} says and does in HOST INPUT, and never speaks or acts for ${host}.`
-      : `${host} reacts to the stranger directly.`,
-    "Chat reacts to the stranger too.",
-    "When the camera shows the stranger, IMAGE draws them next to the streamer."
+      ? `${them} react${size === "single" ? "s" : ""} to what ${host} says and does in HOST INPUT, and never speak${size === "single" ? "s" : ""} or act${size === "single" ? "s" : ""} for ${host}.`
+      : `${host} reacts to the ${encounterNoun({ size })} directly.`,
+    `Chat reacts to the ${encounterNoun({ size })} too.`,
+    `When the camera shows the ${encounterNoun({ size })}, IMAGE draws them next to the streamer.`
+  ].filter(Boolean).join(" ");
+  const nameEx = size === "crowd" ? `"Lunch Crowd" or "Tourist Crowd"` : size === "group" ? `"Skater Crew" or "Bachelorette Party"` : `"Barista" or "Skater Kid"`;
+  const tagsEx = size === "crowd" ? "crowd, many people, onlookers, phones out, mixed casual clothes"
+    : size === "group" ? "3boys, group of friends, hoodies, skateboards" : "1boy, teenage boy, beanie, skateboard";
+  return {
+    directive,
+    formatLines: [
+      `ENCOUNTER_NAME: <a short name or role, such as ${nameEx}>`,
+      `ENCOUNTER_TAGS: <comma-separated image tags for their looks and clothes, such as ${tagsEx}>`,
+      "ENCOUNTER_VIBE: <one short line: who they are and what they want>",
+      `ENCOUNTER_ACTION: <what the ${encounterNoun({ size })} does this moment>`,
+      `ENCOUNTER_SPEECH: <what ${size === "single" ? "the stranger" : `one of the ${encounterNoun({ size })}`} says out loud, or NONE>`,
+      "ENCOUNTER_ONCAM: <YES when the camera shows them, NO when not>"
+    ],
+    start: { archetype, size, hint, locationId: place.locationId }
+  };
+}
+
+// 1.26.0: A new nearby event. Nobody from it joins the stream: the streamer and chat react, and a bystander can call out.
+function buildNewEventPrep(place: StreamPlaceInfo, archetype: EncounterArchetype, o: { hostName: string; hosted: boolean }): EncounterPrep {
+  const host = o.hostName;
+  const hint = pickNearbyEventHint(place);
+  const where = place.name ? ` at ${place.name}` : "";
+  const directive = [
+    `NEW NEARBY EVENT (THIS MOMENT): Something happens near ${host}${where}: ${hint}.`,
+    // 1.27.0: A stand-in place has no kind, so the roll can pick an event that does not fit (rain indoors).
+    place.category ? "" : "If this event cannot happen at this place, use a similar small event that can.",
+    "It is a small, real-life event, not a person who joins the stream. A bystander can call out a short line.",
+    "Keep it grounded and small-scale: nobody is badly hurt on camera, and an emergency gets help.",
+    o.hosted ? `${host}'s words and actions come only from HOST INPUT.` : `${host} reacts to it in a natural way.`,
+    "Chat reacts to it too.",
+    "When the camera shows it, IMAGE draws it near the streamer or in the background."
+  ].filter(Boolean).join(" ");
+  return {
+    directive,
+    formatLines: [
+      `ENCOUNTER_NAME: <a short label for the event, such as "Stray Dog" or "Fender Bender">`,
+      "ENCOUNTER_TAGS: <comma-separated image tags for what the camera can see of it, such as dog, stray dog, sniffing ground>",
+      "ENCOUNTER_VIBE: <one short line: what is going on>",
+      "ENCOUNTER_ACTION: <what happens this moment>",
+      "ENCOUNTER_SPEECH: <a short line from a bystander, or NONE>",
+      "ENCOUNTER_ONCAM: <YES when the camera shows it, NO when not>"
+    ],
+    start: { archetype, size: "event", hint, locationId: place.locationId }
+  };
+}
+
+// 1.26.0: A nearby event that is still going on.
+function buildOngoingEventPrep(enc: PublicStreamEncounter, o: { hostName: string; hosted: boolean }): EncounterPrep {
+  const host = o.hostName;
+  const last = enc.wrapUp === true || enc.turnsActive + 1 >= ENCOUNTER_EVENT_MAX_TURNS;
+  const directive = [
+    `NEARBY EVENT (STILL GOING): ${enc.name}${enc.vibe ? ` (${enc.vibe})` : ""} is still going on near the stream. This is moment ${enc.turnsActive + 1} of the event.`,
+    enc.onCamera ? `The camera shows it: ${enc.appearanceTags || "an event nearby"}.` : "It is off camera: viewers can only hear it, and IMAGE never shows it.",
+    o.hosted ? `${host}'s words and actions come only from HOST INPUT.` : `${host} reacts to how it goes on.`,
+    last
+      ? "This is the last moment: it ends, calms down, or moves away now. Write the ENCOUNTER_END line."
+      : "Most events last 1 to 3 moments. When this one ends in a natural way, write the ENCOUNTER_END line."
   ].join(" ");
   return {
     directive,
     formatLines: [
-      `ENCOUNTER_NAME: <a short name or role, such as "Barista" or "Skater Kid">`,
-      "ENCOUNTER_TAGS: <comma-separated image tags for their looks and clothes, such as 1boy, teenage boy, beanie, skateboard>",
-      "ENCOUNTER_VIBE: <one short line: who they are and what they want>",
-      "ENCOUNTER_ACTION: <what the stranger does this moment>",
-      "ENCOUNTER_SPEECH: <what the stranger says out loud, or NONE>",
-      "ENCOUNTER_ONCAM: <YES when the camera shows them, NO when not>"
+      "ENCOUNTER_ACTION: <what happens this moment>",
+      "ENCOUNTER_SPEECH: <a short line from a bystander, or NONE>",
+      "ENCOUNTER_ONCAM: <YES when the camera shows it, NO when not>",
+      last ? "ENCOUNTER_END: <how it ends>" : "ENCOUNTER_END: <how it ends> (only when it ends now)"
     ],
-    start: { archetype, hint, locationId: place.locationId }
+    start: null
   };
 }
 
 function buildOngoingEncounterPrep(enc: PublicStreamEncounter, o: { hostName: string; hosted: boolean; viewerName: string }): EncounterPrep {
+  if (enc.size === "event") return buildOngoingEventPrep(enc, o);
   const host = o.hostName;
   const last = enc.wrapUp === true || enc.turnsActive + 1 >= ENCOUNTER_MAX_TURNS;
+  // 1.24.0: A group or a crowd is several people under one name.
+  const noun = encounterNoun(enc);
   const directive = [
-    `IRL ENCOUNTER (STILL HERE): ${enc.name}, a stranger${enc.vibe ? ` (${enc.vibe})` : ""}, is still with the stream. This is moment ${enc.turnsActive + 1} of the encounter.`,
+    `IRL ENCOUNTER (STILL HERE): ${enc.name}, ${noun === "stranger" ? "a stranger" : noun === "group" ? "a small group of strangers" : "a crowd of strangers"}${enc.vibe ? ` (${enc.vibe})` : ""}, ${noun === "stranger" ? "is" : "are"} still with the stream. This is moment ${enc.turnsActive + 1} of the encounter.`,
+    noun === "group" ? "One or two of the group speak or act at a time, and the others react." : "",
+    noun === "crowd" ? "The crowd acts as a whole, and one voice from it can speak at a time." : "",
     enc.onCamera
       ? `${enc.name} is in view of the camera. Looks: ${enc.appearanceTags || "a stranger"}.`
       : `${enc.name} is off camera: viewers can hear ${enc.name} but not see them, and IMAGE never shows ${enc.name}.`,
@@ -10751,14 +11414,14 @@ function buildOngoingEncounterPrep(enc: PublicStreamEncounter, o: { hostName: st
     last
       ? `This is the last moment: ${enc.name} leaves now. Write the ENCOUNTER_END line.`
       : "Most encounters last 2 to 5 moments. When this one ends in a natural way, write the ENCOUNTER_END line."
-  ].join(" ");
+  ].filter(Boolean).join(" ");
   return {
     directive,
     formatLines: [
-      "ENCOUNTER_ACTION: <what the stranger does this moment>",
-      "ENCOUNTER_SPEECH: <what the stranger says out loud, or NONE>",
+      `ENCOUNTER_ACTION: <what the ${noun} does this moment>`,
+      `ENCOUNTER_SPEECH: <what ${noun === "stranger" ? "the stranger" : `one of the ${noun}`} says out loud, or NONE>`,
       "ENCOUNTER_ONCAM: <YES when the camera shows them, NO when not>",
-      last ? "ENCOUNTER_END: <how the stranger leaves>" : "ENCOUNTER_END: <how the stranger leaves> (only when they leave now)"
+      last ? `ENCOUNTER_END: <how the ${noun} leaves>` : `ENCOUNTER_END: <how the ${noun} leaves> (only when they leave now)`
     ],
     start: null
   };
@@ -10810,12 +11473,14 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
   }
   if (prep.start) {
     cur.encounterRequested = false;
-    const name = out.name || ENCOUNTER_LABELS[prep.start.archetype];
+    const size = prep.start.size;
+    const name = out.name || (size === "event" ? "Something nearby" : size === "crowd" ? "Crowd" : size === "group" ? `${ENCOUNTER_LABELS[prep.start.archetype]} group` : ENCOUNTER_LABELS[prep.start.archetype]);
     cur.activeEncounter = {
       id: `enc_${api.v1.uuid().slice(0, 8)}`,
       archetype: prep.start.archetype,
+      size,
       name,
-      appearanceTags: out.tags || "1other, stranger, casual clothes",
+      appearanceTags: out.tags || (size === "event" ? "something happening in the background" : size === "crowd" ? "crowd, many people, onlookers" : size === "group" ? "multiple others, group of strangers, casual clothes" : "1other, stranger, casual clothes"),
       vibe: out.vibe || prep.start.hint,
       onCamera: out.onCam !== false,
       startedAtBeat: beatNo,
@@ -10823,22 +11488,28 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
       locationId: prep.start.locationId,
       lastLine: ""
     };
-    encounterSystemLine(cur, `\u{1F6B6} A stranger walks up: ${name}${out.vibe ? ` (${out.vibe})` : ""}`);
+    const arrive = size === "event" ? "\u26A1 Something happens nearby" : size === "crowd" ? "\u{1F465} A crowd gathers" : size === "group" ? "\u{1F465} A group walks up" : "\u{1F6B6} A stranger walks up";
+    encounterSystemLine(cur, `${arrive}: ${name}${out.vibe ? ` (${out.vibe})` : ""}`);
   }
   const enc = cur.activeEncounter;
   if (!enc) return [];
   enc.turnsActive += 1;
   if (!prep.start && out.onCam !== null && !enc.camByPlayer) enc.onCamera = out.onCam;
   const blurbs: { source: string; text: string }[] = [];
-  if (out.action) encounterSystemLine(cur, `\u{1F6B6} ${enc.name} ${out.action}`);
-  if (out.speech) encounterSystemLine(cur, `\u{1F6B6} ${enc.name}: "${out.speech}"`);
+  const icon = enc.size === "event" ? "\u26A1" : (enc.size || "single") === "single" ? "\u{1F6B6}" : "\u{1F465}";
+  const src = `${enc.name} · ${encounterNoun(enc)}`;
+  // 1.26.0: An event's action is a whole sentence ("The dog barks"), so it goes after a colon.
+  if (out.action) encounterSystemLine(cur, enc.size === "event" ? `${icon} ${enc.name}: ${out.action}` : `${icon} ${enc.name} ${out.action}`);
+  if (out.speech) encounterSystemLine(cur, enc.size === "event" ? `${icon} A bystander: "${out.speech}"` : `${icon} ${enc.name}: "${out.speech}"`);
   if (out.action || out.speech) {
     enc.lastLine = (out.speech ? `${enc.name}: "${out.speech}"` : `${enc.name} ${out.action}`).slice(0, 300);
-    blurbs.push({ source: `${enc.name} · stranger`, text: [out.action, out.speech ? `"${out.speech}"` : ""].filter(Boolean).join(" ") });
+    blurbs.push({ source: src, text: [out.action, out.speech ? `"${out.speech}"` : ""].filter(Boolean).join(" ") });
   }
-  if (out.end || enc.turnsActive >= ENCOUNTER_MAX_TURNS) {
-    encounterSystemLine(cur, `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
-    if (out.end) blurbs.push({ source: `${enc.name} · stranger`, text: out.end });
+  if (out.end || enc.turnsActive >= encounterMaxTurns(enc)) {
+    encounterSystemLine(cur, enc.size === "event"
+      ? `\u26A1 ${enc.name} is over${out.end ? `: ${out.end}` : "."}`
+      : `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
+    if (out.end) blurbs.push({ source: src, text: out.end });
     cur.activeEncounter = null;
     cur.lastEncounterBeat = beatNo;
   }
@@ -10862,7 +11533,9 @@ function applyEncounterToImagePrompt(prompt: string, enc: PublicStreamEncounter 
   if (!enc.onCamera) return out;
   // The base block's "solo" no longer fits.
   out = out.replace(/^(⦗[^⦘]*?)\bsolo\b,?\s*/, "$1");
-  return `${out}\n${IMG_CHAR_OPEN}${enc.appearanceTags || "1other, stranger"}, stranger next to the streamer${IMG_CHAR_CLOSE}`;
+  // 1.24.0: A group stands with the streamer, and a crowd fills the space around them.
+  const where = enc.size === "event" ? "happening near the streamer, in the background" : enc.size === "crowd" ? "crowd gathered around the streamer" : enc.size === "group" ? "group standing next to the streamer" : "stranger next to the streamer";
+  return `${out}\n${IMG_CHAR_OPEN}${enc.appearanceTags || "1other, stranger"}, ${where}${IMG_CHAR_CLOSE}`;
 }
 
 // The Director's button: a stranger on the next beat, or the current stranger's exit.
@@ -10876,7 +11549,9 @@ async function requestEncounterChange(): Promise<void> {
     api.v1.ui.toast(`${s.activeEncounter.name} leaves on the next moment.`, { type: "info" });
   } else {
     s.encounterRequested = true;
-    api.v1.ui.toast("A stranger walks up on the next moment.", { type: "info" });
+    // 1.27.0: At a private place, only someone at the door comes.
+    const place = await resolveStreamPlace(s);
+    api.v1.ui.toast(place.isPublic ? "A stranger walks up, or something happens nearby, on the next moment." : "Someone comes to the door on the next moment.", { type: "info" });
   }
   await saveStreamrState(st);
 }
@@ -10924,7 +11599,7 @@ const TOY_OFF: InteractiveToyState = { active: false, level: 0, pattern: "steady
 const TOY_NONE: ToyPrep = { running: false, level: 0, pattern: "steady", who: "", directive: "", note: "" };
 
 function toyAllowed(s: ActiveStreamSession, adultEnabled: boolean): boolean {
-  // 1.22.6: The player can turn the toy off for a stream (Director or Lobby).
+  // 1.31.0: The player can turn the toy off for a stream (Director or Lobby).
   return adultEnabled && s.spiciness >= TOY_SPICE_MIN && s.toyEnabled !== false;
 }
 
@@ -11260,7 +11935,8 @@ async function prepareStealthForBeat(
   }
   const enc = s.activeEncounter;
   const room = o.hosted ? (s.roomMembers || []).map((m) => m.name) : [];
-  const witness = enc ? enc.name : room.length ? room.slice(0, 2).join(" and ") : o.newStranger ? "the stranger" : "";
+  // 1.26.0: A nearby event is no witness.
+  const witness = enc && enc.size !== "event" ? enc.name : room.length ? room.slice(0, 2).join(" and ") : o.newStranger ? "the stranger" : "";
   const witnessed = !!witness;
   s.stealthActive = witnessed;
   if (!witnessed) return { active: true, witnessed: false, witness: "", directive: "" };
@@ -11358,7 +12034,9 @@ const CAMERA_ANGLE_PRESETS: CameraAnglePreset[] = [
 ];
 
 // Angle and gaze tags that the AI often writes. A preset removes them, so two angles never fight in one image.
-const CAMERA_ANGLE_CONFLICT_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|pov|over[- ]the[- ]shoulder( angle)?|looking (back |down |up )?at viewer|mirror reflection|cropped framing|upper body|cowboy shot|full body|portrait)$/i;
+// 1.32.0: also "eye-level shot", "medium shot" and "wide shot", which the fixed camera tags (see "Steady camera")
+// add. Before, a "Low" preset sat next to "eye-level shot" in the same prompt.
+const CAMERA_ANGLE_CONFLICT_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|eye-level shot|pov|over[- ]the[- ]shoulder( angle)?|looking (back |down |up )?at viewer|mirror reflection|cropped framing|upper body|cowboy shot|full body|(medium|wide) shot|portrait)$/i;
 
 // The angle chip strip under the dock, open or closed. Only the screen state, not stored.
 let _angleStripOpen = false;
@@ -11390,6 +12068,105 @@ function applyCameraAngleToImagePrompt(prompt: string, presetId: string | null |
   });
   if (!placed) out = `${p.tags.join(", ")}, ${out}`;
   return out;
+}
+
+// ── Steady camera (1.32.0) ──
+// 1.32.0: Stream images changed the room, the angle and the layout from beat to beat, for 3 reasons: a new seed
+// for each image, an AI that wrote the camera and place tags again in its own words, and camera tags with a choice
+// in them ("table or stand"). Each reason has its own switch in Settings, all on by default:
+// - steadySeed: one seed for each camera setup (streamSeedFor). A move back to a room, or back to Auto after an
+//   angle preset, gives the old seed again. 🔄 Reroll picks a new seed for the setup and keeps it.
+// - lockPlaceTags: Streamr writes the camera and place tags into the scene block (applySteadyCameraToImagePrompt).
+// - definiteCameraTags: one camera spot and one shot size (buildDefiniteCameraViewTags).
+// The seed goes to the host as a "seed: N" line at the top of the prompt. The host reads that line and removes it.
+const STREAM_SEED_MAX_KEYS = 12;
+
+function normalizeStreamSeeds(s: any): Partial<ActiveStreamSession> {
+  const raw = s && s.streamSeeds && typeof s.streamSeeds === "object" ? s.streamSeeds : null;
+  if (!raw) return {};
+  const out: Record<string, number> = {};
+  for (const k of Object.keys(raw).slice(-STREAM_SEED_MAX_KEYS)) {
+    const n = Math.trunc(Number(raw[k]) || 0);
+    if (n > 0) out[k] = n;
+  }
+  return { streamSeeds: out };
+}
+
+function streamLayoutKey(s: ActiveStreamSession): string {
+  const n = (t: string) => String(t || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean).join(",");
+  return [s.cameraRig, s.phoneCarryMode, n(s.cameraViewTags), n(s.backgroundTags), s.cameraAngleOverride || ""].join("|").slice(0, 600);
+}
+
+function randomStreamSeed(): number {
+  return Math.floor(Math.random() * 4294967294) + 1;
+}
+
+// Sets the seed of the current camera setup, as the newest key. 0 drops the seed of the setup.
+function setStreamSeed(s: ActiveStreamSession, seed: number): void {
+  const key = streamLayoutKey(s);
+  const map: Record<string, number> = { ...(s.streamSeeds || {}) };
+  delete map[key];
+  const n = Math.min(4294967295, Math.max(0, Math.trunc(seed) || 0));
+  if (n > 0) map[key] = n;
+  const keys = Object.keys(map);
+  for (let i = 0; i < keys.length - STREAM_SEED_MAX_KEYS; i++) delete map[keys[i]];
+  s.streamSeeds = map;
+}
+
+// The seed of the current camera setup. renew: pick a new seed (a reroll) and keep it for the setup.
+// Call it before consumeCameraAngle, so the key still has a "Next beat" angle.
+function streamSeedFor(s: ActiveStreamSession, renew = false): number {
+  const seed = (!renew && Math.trunc(Number(s.streamSeeds?.[streamLayoutKey(s)]) || 0)) || randomStreamSeed();
+  setStreamSeed(s, seed);
+  return seed;
+}
+
+// A webcam or a phone that is set down does not move, so its shot stays the same.
+function isStillStreamCamera(s: ActiveStreamSession): boolean {
+  return s.cameraRig !== "phone" || s.phoneCarryMode === "set_down";
+}
+
+// Place tags that the AI writes in the scene block. They fight the stream's own place tags.
+const AI_PLACE_TAG_RE = /^(indoors|outdoors|.*\bbackground|(?:[a-z'-]+ ){0,3}(bedroom|living room|kitchen|bathroom|studio|office|gym|park|street|cafe|restaurant|bar|classroom|library|garden|beach|pool|room|apartment|house|hallway|stage|forest|city|alley|shop|store|mall|backstage))$/i;
+// Camera tags that the AI writes. The stream's camera tags replace them.
+const AI_CAMERA_TAG_RE = /\b(webcam|camera|view|framing|ring light|tripod|selfie|smartphone|catchlights)\b/i;
+// Shot and angle tags of the AI. They go only for a camera that does not move.
+const AI_SHOT_TAG_RE = /^(close-?up|extreme close-?up|from (behind|above|below|side)|(low|high|dutch) angle|pov|over[- ]the[- ]shoulder( angle)?|cowboy shot|full body|upper body|portrait|wide shot|medium shot)$/i;
+
+// Puts the camera tags and the place tags into the scene block ⦗...⦘, in one fixed order after the lead tags
+// (rating, NSFW weight, "1girl", "solo"), and removes the camera and place tags of the AI. The AI's action and
+// scene tags stay after them. Run it before applyCameraAngleToImagePrompt, so an angle preset still wins.
+function applySteadyCameraToImagePrompt(prompt: string, camTags: string, bgTags: string, stillCamera: boolean): string {
+  const text = String(prompt || "");
+  const fixed: string[] = [];
+  const seen = new Set<string>();
+  for (const t of `${camTags || ""},${bgTags || ""}`.split(",")) {
+    const tag = t.trim();
+    if (tag && !seen.has(tag.toLowerCase())) { seen.add(tag.toLowerCase()); fixed.push(tag); }
+  }
+  if (!text.trim() || !fixed.length) return text;
+  const drop = (t: string): boolean => seen.has(t.toLowerCase()) || AI_PLACE_TAG_RE.test(t) || AI_CAMERA_TAG_RE.test(t) || (stillCamera && AI_SHOT_TAG_RE.test(t));
+  let placed = false;
+  const out = text.replace(/\u2997([\s\S]*?)\u2998/, (_m, inner) => {
+    placed = true;
+    const tags = String(inner || "").split(",").map((t) => t.trim()).filter(Boolean);
+    let at = 0;
+    while (at < tags.length && at < 10 && IMG_LEAD_TAG_RE.test(tags[at])) at++;
+    const rest = tags.slice(at).filter((t) => !drop(t));
+    return `\u2997${[...tags.slice(0, at), ...fixed, ...rest].join(", ")}\u2998`;
+  });
+  // A camera that does not move: the AI's shot tags in the character blocks go too.
+  const withChars = stillCamera
+    ? out.replace(/\u27ec([\s\S]*?)\u27ed/g, (_m, inner) => `\u27ec${String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !AI_SHOT_TAG_RE.test(t)).join(", ")}\u27ed`)
+    : out;
+  return placed ? withChars : `\u2997${fixed.join(", ")}\u2998\n${withChars}`;
+}
+
+// The image rule for the beat prompt: who writes the camera and place tags.
+function steadyCameraPromptRule(lockPlace: boolean, camTags: string, bgTags: string, stillCamera: boolean): string {
+  if (!lockPlace) return `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${camTags}) and background tags (${bgTags}) naturally into the scene/framing blocks.`;
+  return `\n- CAMERA & PLACE: Streamr adds the camera tags (${camTags}) and the place tags (${bgTags}) to the scene block itself. Do not write camera, angle or place tags. Write only what happens in this frame: the pose, the expression and the action.` +
+    (stillCamera ? " The camera does not move, so the shot stays the same." : "");
 }
 
 // After an image: a "Next beat" angle is used up. Returns true when the angle cleared.
@@ -11493,7 +12270,7 @@ const TIP_EFFECT_LABEL: Record<TipOutfitEffect, string> = { none: "no clothes", 
 const TIP_MENU_MAX = 6;
 const LADDER_MAX = 4;
 // The categories that get a menu at the start.
-const TIP_MENU_AUTO_CATEGORIES = ["lewd", "private", "vip"];
+const TIP_MENU_AUTO_CATEGORIES = ["lewd", "private", "vip", "custom_private"];
 // A host request leaves the dock after this many beats.
 const HOST_REWARD_KEEP_BEATS = 4;
 
@@ -13679,6 +14456,7 @@ async function regenerateStreamFrameAt(nextAspect: StreamAspect): Promise<void> 
         streamerName: stream.streamerName,
         guestIds: getStreamGuests(stream).map((g) => g.id),
         forceNewSeed: true,
+        ...(state.settings.steadySeed !== false ? { seed: streamSeedFor(stream) } : {}),
         oldFrameIds: oldId ? [oldId] : [],
         currentOutfit: stream.currentOutfit,
         wardrobeHistory: stream.wardrobeHistory,
@@ -13730,6 +14508,9 @@ async function rerollCurrentStreamFrameNow(sameFrameIdForBridge: boolean): Promi
       guestIds: getStreamGuests(stream).map((g) => g.id),
       forceNewSeed: true,
       oldFrameIds: (!sameFrameIdForBridge && oldId) ? [oldId] : [],
+      // 1.32.0: always a new seed. The host keeps the "seed:" line of a request, so a reroll on the same frame id
+      // would get the old seed back. The new seed becomes the seed of the setup (see "Steady camera").
+      seed: streamSeedFor(stream, true),
       currentOutfit: stream.currentOutfit,
       wardrobeHistory: stream.wardrobeHistory,
       enforceOutfit: state.settings.enforceStreamOutfit !== false
@@ -15118,14 +15899,14 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
               }),
               vui.part.box({
                 style: {
-                  background: stream.category === "vip" ? "#d97706" : stream.category === "private" ? "#0284c7" : "#dc2626",
+                  background: stream.category === "vip" ? "#d97706" : isPrivateLike(stream.category) ? "#0284c7" : "#dc2626",
                   borderRadius: "4px",
                   padding: "1px 4px",
                   flexShrink: "0"
                 },
                 content: [
                   vui.part.text({
-                    text: stream.category === "vip" ? "👑 VIP" : stream.category === "private" ? "🔒 1:1" : "LIVE",
+                    text: stream.category === "vip" ? "👑 VIP" : isPrivateLike(stream.category) ? "🔒 1:1" : "LIVE",
                     style: { fontSize: "0.56em", fontWeight: "bold", color: "#fff", letterSpacing: "0.05em", margin: "0" }
                   })
                 ]
@@ -15264,6 +16045,15 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
                   const st = await loadStreamrState();
                   const livePoll = st.activeStream?.poll;
                   if (!livePoll || !livePoll.isOpen || livePoll.options.length === 0) return;
+                  // 1.22.6: On the player's own stream, Resolve closes the poll at once with no AI beat. Before,
+                  // Resolve ran a normal host beat, and that beat left the poll open.
+                  if (st.activeStream!.isPlayerHost) {
+                    closeHostPoll(st.activeStream!, st.settings.rigPlayerPollVote, "closed");
+                    await saveStreamrState(st);
+                    await syncStreamrStoryContext(st);
+                    await renderStreamr();
+                    return;
+                  }
                   // 1.9.0: Apply the poll option on the copy that picks the winner. The beat saves the poll later.
                   rigPollForPlayer(livePoll, st.settings.rigPlayerPollVote);
                   const winner = [...livePoll.options].sort((a, b) => b.votes - a.votes)[0];
@@ -15564,17 +16354,19 @@ let _lobbyDataCache: {
   credits: number;
   phoneMinutes: number | null;
   clock: StreamClockInfo;
+  locStatus: { on: boolean } | null;
 } | null = null;
 
 async function getLobbyData(): Promise<NonNullable<typeof _lobbyDataCache>> {
   if (_lobbyDataCache && Date.now() - _lobbyDataCache.at < LOBBY_CACHE_MS) return _lobbyDataCache;
-  const [rosterInfo, credits, phoneMinutes, clock] = await Promise.all([
+  const [rosterInfo, credits, phoneMinutes, clock, locStatus] = await Promise.all([
     fetchHostRoster(),
     getClickrCredits(),
     readPhoneClockMinutes(),
-    readStreamClockInfo()
+    readStreamClockInfo(),
+    readLocationAppStatus()
   ]);
-  _lobbyDataCache = { at: Date.now(), rosterInfo, credits, phoneMinutes, clock };
+  _lobbyDataCache = { at: Date.now(), rosterInfo, credits, phoneMinutes, clock, locStatus };
   return _lobbyDataCache;
 }
 
@@ -15588,9 +16380,12 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
 
   const purgeNode = buildPurgeHiddenNode();
   const query = _lobbySearchDraft.trim().toLowerCase();
+  // 1.28.0: The channel list shows only the contacts in Messenger, like the guest and viewer pickers. A hidden
+  // contact (removed from the Messenger list) no longer shows.
+  const channelPool = rosterInfo.candidates.filter((c) => c.inContacts);
   const filtered = query
-    ? rosterInfo.candidates.filter((c) => c.displayName.toLowerCase().includes(query))
-    : rosterInfo.candidates;
+    ? channelPool.filter((c) => c.displayName.toLowerCase().includes(query))
+    : channelPool;
 
   // Refresh Hex status badges at most every 4 seconds instead of on every chip tap
   const now = Date.now();
@@ -15749,8 +16544,10 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
     style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" },
     content: STREAM_CATEGORIES
       .filter((cat) => !cat.adultOnly || rosterInfo.adultContentEnabled)
+      // 1.25.0: The Custom chip stands for both custom types.
+      .filter((cat) => cat.key !== "custom_private")
       .map((cat) => {
-        const sel = _lobbyCategory === cat.key;
+        const sel = _lobbyCategory === cat.key || (cat.key === "custom" && isCustomCategory(_lobbyCategory));
         return vui.part.button({
           text: `${cat.emoji} ${cat.shortLabel}`,
           style: {
@@ -15831,7 +16628,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
             }
           }))
         }),
-        // 1.22.6: The remote toy switch for the stream that starts. The Director changes it later.
+        // 1.31.0: The remote toy switch for the stream that starts. The Director changes it later.
         ...(_lobbySpiciness >= TOY_SPICE_MIN ? [vui.part.checkboxInput({
           label: "\u{1F3AE} Toy",
           initialValue: _lobbyToy,
@@ -15866,7 +16663,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
       ? `🔮 Hex: ${hexInfo}`
       : chHist && chHist.streamCount > 0
       ? `${handle} · ${chHist.streamCount} stream${chHist.streamCount === 1 ? "" : "s"}${chHist.lifetimePlayerTips > 0 ? ` · 💎 ${chHist.lifetimePlayerTips.toLocaleString()}` : ""}`
-      : (c.isLorebookOnly ? "Lorebook character (auto-adds for Hex)" : handle);
+      : handle;
 
     return vui.part.row({
       style: {
@@ -16051,7 +16848,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
           vui.part.button({
             text: _lobbySetupOpen
               ? "STREAM SETUP \u25B4"
-              : `${(() => { const c = STREAM_CATEGORIES.find((x) => x.key === _lobbyCategory); return c ? `${c.emoji} ${c.shortLabel}` : _lobbyCategory; })()} \u00b7 ${aspectDimensions(_lobbyAspect).label} ${aspectShortLabel(_lobbyAspect)} \u00b7 \u{1F336}\u{FE0F} ${_lobbySpiciness}${_lobbyTitleDraft.trim() ? " \u00b7 \u270F\u{FE0F}" : ""} \u00b7 Setup \u25BE`,
+              : `${(() => { const c = STREAM_CATEGORIES.find((x) => x.key === _lobbyCategory); return c ? `${c.emoji} ${c.shortLabel}` : _lobbyCategory; })()} \u00b7 ${aspectDimensions(_lobbyAspect).label} ${aspectShortLabel(_lobbyAspect)} \u00b7 \u{1F336}\u{FE0F} ${_lobbySpiciness}${_lobbyTitleDraft.trim() ? " \u00b7 \u270F\u{FE0F}" : ""}${_lobbyPlaceDraft.trim() && !lobbyData.locStatus?.on ? " \u00b7 \u{1F4CD}" : ""} \u00b7 Setup \u25BE`,
             style: {
               width: "100%", height: "26px", padding: "0 4px", margin: _lobbySetupOpen ? "0 0 5px" : "0", textAlign: "left", border: "none", background: "transparent",
               color: _lobbySetupOpen ? "rgba(255,255,255,0.6)" : "#e9d5ff", fontSize: _lobbySetupOpen ? "0.66em" : "0.76em", fontWeight: "bold",
@@ -16061,7 +16858,40 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
           }),
           ...(_lobbySetupOpen ? [
             categoryChips,
+            // 1.23.0: A custom stream needs the player's description.
+            ...(isCustomCategory(_lobbyCategory) ? customStreamControls("streamr_lobby_custom", _lobbyCustomDesc, (v) => { _lobbyCustomDesc = v; }, _lobbyCategory === "custom_private", async () => {
+              _lobbyCategory = _lobbyCategory === "custom_private" ? "custom" : "custom_private";
+              await renderStreamr();
+            }) : []),
             aspectAndSpiceRow,
+            // 1.28.0: With no location app for Streamr, the player sets the place before the first beat.
+            ...(lobbyData.locStatus?.on ? [] : [
+              vui.part.textInput({
+                fieldKey: "streamr_lobby_place",
+                initialValue: _lobbyPlaceDraft,
+                placeholder: "\u{1F4CD} Place, e.g. corner cafe, window seat (blank = automatic)",
+                style: { width: "100%", height: "26px", margin: "0 0 4px", padding: "3px 8px", fontSize: "0.78em" },
+                onChange: (v) => { _lobbyPlaceDraft = v; }
+              }),
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "6px" },
+                content: [
+                  vui.part.button({
+                    text: placePublicLabel(_lobbyPlacePublic),
+                    style: {
+                      height: "22px", padding: "0 8px", margin: "0", fontSize: "0.72em", borderRadius: "5px", color: "#fff", whiteSpace: "nowrap",
+                      background: _lobbyPlacePublic === true ? "rgba(16,185,129,0.32)" : "rgba(255,255,255,0.05)",
+                      border: _lobbyPlacePublic === true ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.14)"
+                    },
+                    callback: async () => { _lobbyPlacePublic = nextPlacePublic(_lobbyPlacePublic); await renderStreamr(); }
+                  }),
+                  vui.part.text({
+                    text: _lobbyPlacePublic === null ? "IRL and phone streams from a place are public." : _lobbyPlacePublic ? "Strangers can show up." : "Only someone at the door.",
+                    style: { fontSize: "0.66em", opacity: "0.6", margin: "0" }
+                  })
+                ]
+              })
+            ]),
             vui.part.textInput({
               fieldKey: "streamr_lobby_title",
               initialValue: _lobbyTitleDraft,
@@ -16113,11 +16943,11 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
               ...characterRows,
               // 1.11.3: Say when the list is cut, and how to find the others.
               ...(filtered.length > LOBBY_MAX_ROWS ? [vui.part.text({
-                text: `Showing ${LOBBY_MAX_ROWS} of ${filtered.length} characters. Type a name in the filter to find the others.`,
+                text: `Showing ${LOBBY_MAX_ROWS} of ${filtered.length} contacts. Type a name in the filter to find the others.`,
                 style: { fontSize: "0.72em", opacity: "0.6", textAlign: "center", margin: "6px 0 0" }
               })] : [])
             ]
-          : [vui.part.text({ text: "No characters found. Add characters to your Lorebook or Messenger Contacts.", style: { fontSize: "0.8em", opacity: "0.65", textAlign: "center", margin: "16px 0" } })]
+          : [vui.part.text({ text: "No contacts found. Add characters to your Messenger Contacts.", style: { fontSize: "0.8em", opacity: "0.65", textAlign: "center", margin: "16px 0" } })]
       })
     ]
   });
@@ -16485,7 +17315,7 @@ async function renderStreamr(): Promise<void> {
 // them in the Host Dock (Say, Do, Say+Do), and the AI writes only the guests, the viewers, the tips and the chat.
 // The stream follows the player's place from NAIPhone's Location Chat (presence), and its beats show there.
 
-const HOST_CATEGORY_KEYS: StreamCategoryKey[] = ["chatting", "gaming", "irl", "asmr", "cosplay", "fitness", "lewd", "private"];
+const HOST_CATEGORY_KEYS: StreamCategoryKey[] = ["chatting", "gaming", "irl", "asmr", "cosplay", "fitness", "custom", "custom_private", "lewd", "private"];
 
 function newPlayerProfile(personaId: string, name: string): PlayerStreamProfile {
   const base = String(name || "Player").replace(/[^A-Za-z0-9_]/g, "") || "Player";
@@ -16523,6 +17353,7 @@ function normalizePlayerProfile(pid: string, p: any): PlayerStreamProfile | null
     channelHandle: String(p.channelHandle || d.channelHandle).slice(0, 40),
     bio: String(p.bio || "").slice(0, 300),
     defaultCategory: HOST_CATEGORY_KEYS.includes(p.defaultCategory) ? p.defaultCategory : "chatting",
+    defaultCustomDescription: String(p.defaultCustomDescription || "").slice(0, CUSTOM_STREAM_DESC_MAX),
     defaultCameraRig: p.defaultCameraRig === "phone" ? "phone" : "webcam",
     defaultBackgroundTags: String(p.defaultBackgroundTags || "").slice(0, 300),
     vtuberMode: vt === "full" || vt === "hybrid" ? vt : "",
@@ -16549,7 +17380,7 @@ function normalizeHostStreamFields(s: any): Partial<ActiveStreamSession> {
     speechMuted: s.speechMuted === true,
     camPaused: s.camPaused === true,
     roomMembers: (Array.isArray(s.roomMembers) ? s.roomMembers : []).filter((m: any) => m && m.id).slice(0, 8)
-      .map((m: any) => ({ id: String(m.id).slice(0, 120), name: String(m.name || m.id).slice(0, 80) })),
+      .map((m: any) => ({ id: String(m.id).slice(0, 120), name: String(m.name || m.id).slice(0, 80), ...(m.manual === true ? { manual: true } : {}) })),
     onCameraGuestIds: ids(s.onCameraGuestIds, 6),
     remoteGuestIds: ids(s.remoteGuestIds, 3),
     remoteGuestNames: (Array.isArray(s.remoteGuestNames) ? s.remoteGuestNames : []).map((x: any) => String(x || "").slice(0, 80)).slice(0, 3),
@@ -16613,7 +17444,10 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
   if (!present) return notices;
   const members: HostRoomMember[] = (Array.isArray(data?.roomMembers) ? data.roomMembers : []).filter((m: any) => m && m.id)
     .slice(0, 8).map((m: any) => ({ id: String(m.id), name: String(m.name || m.id).slice(0, 80) }));
-  const before = s.roomMembers || [];
+  // 1.29.0: A place from the location app replaces the people put in the room by hand, with one line.
+  const handPicked = (s.roomMembers || []).filter((m) => m.manual);
+  if (handPicked.length) hostSystemLine(s, "\u{1F4CD} The map app now decides who is in the room.");
+  const before = (s.roomMembers || []).filter((m) => !m.manual);
   const loc = hostSpotKey(data);
   const tags = hostSpotTags(data);
   // The player moved: the people at the old spot did not leave, so no "left the room" lines.
@@ -16691,10 +17525,34 @@ async function onHostStreamPresence(st: StreamrStorageData, s: ActiveStreamSessi
   }
   if (st.settings.syncLocationChat === false) return;
   const notices = applyHostPresence(s, data);
+  await clearHostRoomWithoutLocationApp(s, data);
   await saveStreamrState(st);
   await pushStreamStateToHost(st);
   await sendHostRoomNotices(s, notices);
   await rerenderWatchIfOpen();
+}
+
+// 1.28.0: "Not present" keeps the room as it is (applyHostPresence), because the player can be on the way
+// somewhere. However, when no location app runs for Streamr (the Hook D switch is off, or the app left), nobody
+// reports the room any more, so the people in it leave the list. An older host gives no status: no change.
+// 1.29.0: The people that the player put in the room by hand stay, because no location app reported them.
+async function clearHostRoomWithoutLocationApp(s: ActiveStreamSession, data: any): Promise<void> {
+  if (data?.present === true || !(s.roomMembers || []).some((m) => !m.manual)) return;
+  const status = await readLocationAppStatus();
+  if (!status || status.on) return;
+  hostSystemLine(s, "\u{1F4CD} No map app for Streamr now, so the people from the map app left the room list.");
+  s.roomMembers = (s.roomMembers || []).filter((m) => m.manual);
+  s.onCameraGuestIds = (s.onCameraGuestIds || []).filter((id) => (s.roomMembers || []).some((m) => m.id === id));
+  // The next place counts as an arrival, so the people there come in again with their lines.
+  s.hereLocationId = "";
+}
+
+// 1.29.0: With no location app for Streamr, the player puts contacts in the room by hand. An older host gives no
+// status, so the test is a place for the player now.
+const HOST_MANUAL_ROOM_MAX = 4;
+async function hostRoomByHand(playerInRoom: boolean): Promise<boolean> {
+  const status = await readLocationAppStatus();
+  return status ? !status.on : !playerInRoom;
 }
 
 // Asks the host for the player's place now, and saves it. Returns false when the persona changed (the stream
@@ -16712,6 +17570,7 @@ async function refreshHostPresenceSaved(): Promise<boolean> {
   }
   if (st.settings.syncLocationChat === false) return true;
   const notices = applyHostPresence(s, r);
+  await clearHostRoomWithoutLocationApp(s, r);
   await saveStreamrState(st);
   await sendHostRoomNotices(s, notices);
   return true;
@@ -16721,6 +17580,8 @@ async function refreshHostPresenceSaved(): Promise<boolean> {
 let _glLoadedFor = "";
 let _glTitle = "";
 let _glCategory: StreamCategoryKey = "chatting";
+// 1.23.0: The Go Live text for a custom stream.
+let _glCustomDesc = "";
 let _glRig: "webcam" | "phone_carry" | "phone_set" = "webcam";
 let _glVtMode: "" | "full" | "hybrid" = "";
 let _glVtName = "";
@@ -16731,6 +17592,8 @@ let _glHandle = "";
 let _glBio = "";
 let _glOnCam: Record<string, boolean> = {};
 let _glRemoteIds: string[] = [];
+// 1.29.0: The contacts that the player puts in the room by hand (no location app for Streamr).
+let _glRoomIds: string[] = [];
 let _glPrivateId = "";
 let _glGoalLabel = "";
 let _glGoalAmt = "";
@@ -16741,6 +17604,11 @@ let _glIdentityOpen = true;
 let _glPrivSearch = "";
 let _glKnownSearch = "";
 let _glRemoteSearch = "";
+let _glRoomSearch = "";
+// 1.28.0: The Go Live place and Public place switch, used with no location app for Streamr.
+let _glPlace = "";
+let _glPlacePublic: boolean | null = null;
+let _glLocOn = false;
 let _glPresence: any = null;
 
 async function openGoLiveSetup(): Promise<void> {
@@ -16762,7 +17630,7 @@ async function suggestHostTitle(personaName: string): Promise<void> {
   _streamrBusy = true;
   _streamrBusyKind = "plan";
   try {
-    const cat = getCategoryDef(_glCategory);
+    const cat = getStreamCategoryDef({ category: _glCategory, customDescription: _glCustomDesc });
     const res = await extClient.rpc<{ text: string }>("budgetGenerate", {
       messages: [
         { role: "system", content: "You write one catchy livestream title. Reply with the title only, at most 60 characters, no quotes." },
@@ -16819,6 +17687,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     _glLoadedFor = pid;
     _glTitle = "";
     _glCategory = prof.defaultCategory;
+    _glCustomDesc = prof.defaultCustomDescription || "";
     _glRig = prof.defaultCameraRig === "phone" ? "phone_set" : "webcam";
     _glVtMode = prof.vtuberMode;
     _glVtName = prof.vtuberName;
@@ -16829,6 +17698,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     _glBio = prof.bio;
     _glOnCam = {};
     _glRemoteIds = [];
+    _glRoomIds = [];
     _glPrivateId = "";
     _glGoalLabel = "";
     _glGoalAmt = "";
@@ -16839,6 +17709,10 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     _glPrivSearch = "";
     _glKnownSearch = "";
     _glRemoteSearch = "";
+    _glRoomSearch = "";
+    _glPlace = "";
+    _glPlacePublic = null;
+    _glLocOn = !!(await readLocationAppStatus())?.on;
     try { _glPresence = await extClient.rpc<any>("getStreamPresence", { streamerId: pid }, 6000); } catch { _glPresence = null; }
   }
   const outfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && _lobbySpiciness >= 4);
@@ -16846,9 +17720,12 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   _vuiScreenTrackers.clear();
   _activeTrackerTarget = _vuiScreenTrackers;
 
-  const room: HostRoomMember[] = _glPresence?.present && Array.isArray(_glPresence.roomMembers) ? _glPresence.roomMembers : [];
   const placeLabel = _glPresence?.present ? [_glPresence.placeName, _glPresence.areaName].filter(Boolean).join(" · ") : "";
   const contacts = roster.candidates.filter((c) => c.inContacts);
+  // 1.29.0: With no location app and no place, the player picks the people in the room.
+  const glRoomByHand = !_glLocOn && !_glPresence?.present;
+  const room: HostRoomMember[] = _glPresence?.present && Array.isArray(_glPresence.roomMembers) ? _glPresence.roomMembers
+    : glRoomByHand ? contacts.filter((c) => _glRoomIds.includes(c.lorebookId)).map((c) => ({ id: c.lorebookId, name: c.displayName, manual: true })) : [];
   const notInRoom = contacts.filter((c) => !room.some((m) => m.id === c.lorebookId));
   const rerender = async (): Promise<void> => { await renderStreamr(); };
   // 1.22.0: A contact picker. With more than 8 contacts it gets a name search, and it shows every match (picked
@@ -16953,16 +17830,24 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     style: { gap: "4px", flexWrap: "wrap" },
     content: HOST_CATEGORY_KEYS
       .filter((k) => k !== "lewd" || roster.adultContentEnabled)
+      // 1.25.0: The Custom chip stands for both custom types.
+      .filter((k) => k !== "custom_private")
       .map((k) => {
         const d = getCategoryDef(k);
-        return glChip(k === "private" ? "\u{1F512} Private" : `${d.emoji} ${d.shortLabel}`, _glCategory === k, async () => {
+        return glChip(k === "private" ? "\u{1F512} Private" : `${d.emoji} ${d.shortLabel}`, _glCategory === k || (k === "custom" && isCustomCategory(_glCategory)), async () => {
           _glCategory = k;
           if (k === "lewd" && _lobbySpiciness < 4) _lobbySpiciness = 4;
           await rerender();
         });
       })
   }));
-  if (_glCategory === "private") {
+  if (isCustomCategory(_glCategory)) {
+    nodes.push(...customStreamControls("gl_custom", _glCustomDesc, (v) => { _glCustomDesc = v; }, _glCategory === "custom_private", async () => {
+      _glCategory = _glCategory === "custom_private" ? "custom" : "custom_private";
+      await rerender();
+    }));
+  }
+  if (isPrivateLike(_glCategory)) {
     nodes.push(vui.part.text({ text: "Who watches this private stream?", style: { fontSize: "0.7em", opacity: "0.7", margin: "4px 0 2px" } }));
     nodes.push(...glPicker("gl_priv", contacts, _glPrivateId ? [_glPrivateId] : [], _glPrivSearch, (v) => { _glPrivSearch = v; }, async (id) => { _glPrivateId = id; await rerender(); }));
   }
@@ -16992,12 +17877,28 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
       await rerender();
     }))
   }));
-  nodes.push(vui.part.text({
-    text: placeLabel
-      ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
-      : "\u{1F4CD} No place from the location app, so the stream uses a home background.",
-    style: { fontSize: "0.66em", opacity: "0.65", margin: "3px 0 0" }
-  }));
+  if (placeLabel || _glLocOn) {
+    nodes.push(vui.part.text({
+      text: placeLabel
+        ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
+        : "\u{1F4CD} No place from the location app, so the stream uses a home background.",
+      style: { fontSize: "0.66em", opacity: "0.65", margin: "3px 0 0" }
+    }));
+  } else {
+    // 1.28.0: With no location app for Streamr, the player sets the place before the first beat.
+    nodes.push(glLabel("PLACE"));
+    nodes.push(glInput("gl_place", _glPlace, "e.g. my bedroom, a park bench (blank = home background)", (v) => { _glPlace = v; }));
+    nodes.push(vui.part.row({
+      style: { gap: "6px", alignItems: "center", flexWrap: "wrap" },
+      content: [
+        glChip(placePublicLabel(_glPlacePublic), _glPlacePublic === true, async () => { _glPlacePublic = nextPlacePublic(_glPlacePublic); await rerender(); }),
+        vui.part.text({
+          text: _glPlacePublic === null ? "IRL and phone streams from a place are public." : _glPlacePublic ? "Strangers can show up." : "Only someone at the door.",
+          style: { fontSize: "0.66em", opacity: "0.6", margin: "0" }
+        })
+      ]
+    }));
+  }
 
   nodes.push(glLabel("OUTFIT"));
   nodes.push(vui.part.text({
@@ -17015,6 +17916,14 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
         }))
       })
     : vui.part.text({ text: "Nobody else is in your room.", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } }));
+  if (glRoomByHand) {
+    nodes.push(vui.part.text({ text: `In the room with you (no map app, up to ${HOST_MANUAL_ROOM_MAX}):`, style: { fontSize: "0.68em", opacity: "0.7", margin: "5px 0 2px" } }));
+    nodes.push(...glPicker("gl_room", contacts.filter((c) => !_glRemoteIds.includes(c.lorebookId)), _glRoomIds, _glRoomSearch, (v) => { _glRoomSearch = v; }, async (id) => {
+      if (_glRoomIds.includes(id)) { _glRoomIds = _glRoomIds.filter((x) => x !== id); delete _glOnCam[id]; }
+      else if (_glRoomIds.length < HOST_MANUAL_ROOM_MAX) _glRoomIds = [..._glRoomIds, id];
+      await rerender();
+    }));
+  }
   nodes.push(vui.part.text({ text: "Remote collab guests (on a call, up to 2):", style: { fontSize: "0.68em", opacity: "0.7", margin: "5px 0 2px" } }));
   nodes.push(...glPicker("gl_remote", notInRoom, _glRemoteIds, _glRemoteSearch, (v) => { _glRemoteSearch = v; }, async (id) => {
     if (_glRemoteIds.includes(id)) _glRemoteIds = _glRemoteIds.filter((x) => x !== id);
@@ -17022,7 +17931,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     await rerender();
   }));
 
-  if (_glCategory !== "private") {
+  if (!isPrivateLike(_glCategory)) {
     nodes.push(glLabel("TIP GOAL (OPTIONAL)"));
     nodes.push(vui.part.row({
       style: { gap: "5px" },
@@ -17075,7 +17984,7 @@ async function startPlayerHostedStream(): Promise<void> {
   const pid = roster.currentPersonaId;
   const pname = roster.currentPersonaName || "Player";
   const cat = _glCategory;
-  if (cat === "private" && !_glPrivateId) {
+  if (isPrivateLike(cat) && !_glPrivateId) {
     api.v1.ui.toast("Pick the contact who watches the private stream.", { type: "info" });
     return;
   }
@@ -17093,6 +18002,10 @@ async function startPlayerHostedStream(): Promise<void> {
   if (cat === "lewd" && spice < 4) spice = 4;
   if (_glVtMode && !_glVtName.trim()) {
     api.v1.ui.toast("Give your VTuber avatar a name, or turn VTuber off.", { type: "info" });
+    return;
+  }
+  if (isCustomCategory(cat) && !_glCustomDesc.trim()) {
+    api.v1.ui.toast("Write what the custom stream is about first.", { type: "info" });
     return;
   }
   _streamrBusy = true;
@@ -17117,6 +18030,7 @@ async function startPlayerHostedStream(): Promise<void> {
     if (!prof.channelHandle.startsWith("@")) prof.channelHandle = `@${prof.channelHandle}`;
     prof.bio = _glBio.trim().slice(0, 300);
     prof.defaultCategory = cat;
+    if (isCustomCategory(cat)) prof.defaultCustomDescription = _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX);
     prof.defaultCameraRig = _glRig === "webcam" ? "webcam" : "phone";
     prof.vtuberMode = _glVtMode;
     prof.vtuberName = _glVtName.trim().slice(0, 60);
@@ -17127,9 +18041,16 @@ async function startPlayerHostedStream(): Promise<void> {
     state.playerProfiles[pid] = prof;
 
     const pres = _glPresence?.present ? _glPresence : null;
-    const room: HostRoomMember[] = pres && Array.isArray(pres.roomMembers) ? pres.roomMembers : [];
+    // 1.28.0: The Go Live place counts only with no location app for Streamr.
+    const glLocOn = !!(await readLocationAppStatus())?.on;
+    // 1.29.0: With no place and no location app, the room is the people that the player picked by hand.
+    const room: HostRoomMember[] = pres && Array.isArray(pres.roomMembers) ? pres.roomMembers
+      : glLocOn ? [] : roster.candidates.filter((c) => c.inContacts && _glRoomIds.includes(c.lorebookId) && !_glRemoteIds.includes(c.lorebookId))
+          .slice(0, HOST_MANUAL_ROOM_MAX).map((c) => ({ id: c.lorebookId, name: c.displayName, manual: true }));
+    const glPlace = glLocOn ? "" : _glPlace.trim().slice(0, 300);
     const rig: StreamCameraRig = _glRig === "webcam" ? "webcam" : "phone";
     const carry: StreamPhoneCarryMode = _glRig === "phone_carry" ? "carrying" : "set_down";
+    const glCustomDesc = isCustomCategory(cat) ? _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX) : "";
     const catDef = getCategoryDef(cat);
     const shown = prof.vtuberMode ? prof.vtuberName : pname;
     const startOutfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && spice >= 4);
@@ -17149,6 +18070,8 @@ async function startPlayerHostedStream(): Promise<void> {
       cohostGender: "",
       guests: [],
       category: cat,
+      customDescription: glCustomDesc,
+      ...(!glLocOn && typeof _glPlacePublic === "boolean" ? { standInPublic: _glPlacePublic } : {}),
       locationPlan: null,
       plannedStop: null,
       liveMinutes: 0,
@@ -17160,7 +18083,7 @@ async function startPlayerHostedStream(): Promise<void> {
       cameraRig: rig,
       phoneCarryMode: rig === "webcam" ? "set_down" : carry,
       cameraViewTags: buildCameraViewTags(cat, rig, rig === "webcam" ? "set_down" : carry),
-      backgroundTags: hostSpotTags(pres) || prof.defaultBackgroundTags || generateInitialBackgroundTags(cat, _glTitle),
+      backgroundTags: hostSpotTags(pres) || glPlace || prof.defaultBackgroundTags || generateInitialBackgroundTags(cat, _glTitle),
       viewers: startViewers,
       totalTips: 0,
       beatCount: 0,
@@ -17172,10 +18095,10 @@ async function startPlayerHostedStream(): Promise<void> {
       streamerSpeech: "",
       frameId: "",
       framePrompt: "",
-      goal: _glGoalLabel.trim() && Number.isFinite(goalAmt) && goalAmt > 0 && cat !== "private"
+      goal: _glGoalLabel.trim() && Number.isFinite(goalAmt) && goalAmt > 0 && !isPrivateLike(cat)
         ? { label: _glGoalLabel.trim().slice(0, 64), targetCredits: Math.max(50, Math.min(20000, goalAmt)), currentCredits: 0, completedNotified: false }
         : null,
-      poll: _glPollQ.trim() && pollOpts.length >= 2 && cat !== "private"
+      poll: _glPollQ.trim() && pollOpts.length >= 2 && !isPrivateLike(cat)
         ? { question: _glPollQ.trim().slice(0, 80), options: pollOpts.map((o, i) => ({ id: `opt_${i + 1}`, label: o.slice(0, 42), votes: 0 })), playerVotedOptionId: "", isOpen: true, openedAtBeat: 1 }
         : null,
       lastUndo: null,
@@ -17183,7 +18106,7 @@ async function startPlayerHostedStream(): Promise<void> {
         id: `sys_${api.v1.uuid().slice(0, 8)}`,
         kind: "system",
         authorName: "Streamr",
-        text: cat === "private" && privateViewer
+        text: isPrivateLike(cat) && privateViewer
           ? `\u{1F512} You started a private stream for ${privateViewer.displayName}`
           : `\u{1F534} You went live as ${shown} in ${catDef.fullLabel}`
       }],
@@ -17194,7 +18117,7 @@ async function startPlayerHostedStream(): Promise<void> {
       playerInRoom: !!pres,
       playerInFrame: "on_camera",
       roomPlace: pres ? [pres.placeName, pres.areaName].filter(Boolean).join(" · ").slice(0, 120) : "",
-      roomMembers: room.map((m) => ({ id: String(m.id), name: String(m.name || m.id) })),
+      roomMembers: room.map((m) => ({ id: String(m.id), name: String(m.name || m.id), ...(m.manual ? { manual: true } : {}) })),
       onCameraGuestIds: room.filter((m) => _glOnCam[m.id]).map((m) => String(m.id)),
       remoteGuestIds: remote.map((c) => c.lorebookId),
       remoteGuestNames: remote.map((c) => c.displayName),
@@ -17370,8 +18293,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       cur.speechMuted = muted;
       cur.hostGuestLines = [];
       cur.viewers = oneOnOne ? 1 : Math.max(1, cur.viewers - api.v1.random.int(1, Math.max(2, Math.round(cur.viewers * 0.08))));
+      // 1.22.6: The poll closes on its last beat, also when that beat is a BRB screen.
+      const brbPollLast = !!(cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
       cur.beatCount += 1;
       hostSystemLine(cur, "⏸ BRB screen. Chat waits for the stream to come back.");
+      if (brbPollLast) closeHostPoll(cur, state.settings.rigPlayerPollVote, "ended");
       await mirrorHostBeatToLocationChat(state, cur, first ? "start" : opts.mode, say, act);
       await saveStreamrState(state);
       await syncStreamrStoryContext(state);
@@ -17432,7 +18358,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
           ? `\n- ${shown} is a VTuber avatar: draw ${shown} as an anime avatar with this look: ${prof.vtuberVisualTags || "a cute anime avatar"}. Never draw ${P}'s real look, the real room or the people in it.`
           : `\n- Draw ${P} only doing what HOST INPUT says, or sitting at the stream if HOST INPUT has no action.`) +
         (offCam.length && !fullVt ? `\n- OFF CAMERA (never draw them): ${offCam.map((m) => m.name).join(", ")}.` : "") +
-        `\n- REQUIRED CAMERA & BACKGROUND TAGS: camera (${camTags}), background (${fullVt ? "a simple stream backdrop" : bgTags}).`;
+        (fullVt || state.settings.lockPlaceTags === false
+          ? `\n- REQUIRED CAMERA & BACKGROUND TAGS: camera (${camTags}), background (${fullVt ? "a simple stream backdrop" : bgTags}).`
+          : steadyCameraPromptRule(true, camTags, bgTags, isStillStreamCamera(stream)));
 
     const guestNamesAll = guestPeople.map((g) => g.name);
     const rosterLines = roster.map((rv) => `- ${rv.handle} [${rv.badge}] ${rv.personaDescription} | Typing style: ${rv.typingStyle}`).join("\n");
@@ -17456,7 +18384,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     if (stream.currentOutfit && /[<>\[\]]|clothing tags|HOST INPUT/i.test(stream.currentOutfit)) stream.currentOutfit = "";
     if (!fullVt) lines.push(stream.currentOutfit ? `${P} wears: ${stream.currentOutfit}.` : `${P}'s clothes are not set yet: pick a plain outfit that fits the stream.`);
     if (stream.goal) lines.push(`Tip goal: "${stream.goal.label}" (${stream.goal.currentCredits}/${stream.goal.targetCredits} Cr).`);
-    if (stream.poll && stream.poll.isOpen) lines.push(`Open poll: "${stream.poll.question}" (${stream.poll.options.map((o) => o.label).join(" / ")}).`);
+    if (stream.poll && stream.poll.isOpen) {
+      // 1.22.6: The poll closes at the end of its last beat, so chat makes a last push for its pick.
+      const lastPollBeat = pollBeatIsLast(stream, stream.poll) ? " It closes after this moment, so chat makes a last push for its pick." : "";
+      lines.push(`Open poll: "${stream.poll.question}" (${stream.poll.options.map((o) => o.label).join(" / ")}).${lastPollBeat}`);
+    }
     if (stream.directorNote) lines.push(`Director's note: ${stream.directorNote}`);
 
     const recent = stream.chatLog.filter((c) => c.kind !== "room").slice(-12).map((c) =>
@@ -17508,7 +18440,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       : await prepareEncounterForBeat(state, stream, { mode, background: false, hostName: P, hosted: true, viewerName: "" });
     // 1.20.0: The stealth meter (see "Off-camera tease & stealth risk").
     const stealthPrep = opts.mode === "reframe" ? STEALTH_NONE
-      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: P, hosted: true, newStranger: !!encPrep.start });
+      : await prepareStealthForBeat(stream, rosterInfo.adultContentEnabled, { hostName: P, hosted: true, newStranger: !!encPrep.start && encPrep.start.size !== "event" });
     // 1.21.0: The toy (see "Toy control").
     const toyOn = toyAllowed(stream, rosterInfo.adultContentEnabled);
     const toyPrep = opts.mode === "reframe" ? TOY_NONE : prepareToyForBeat(stream, toyOn, { hosted: true, name: P, nowTip: 0 });
@@ -17688,7 +18620,10 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       const lean = parsed.pollLean - 1;
       cur.poll.options.forEach((o, i) => { o.votes += lean >= 0 && lean < cur.poll!.options.length ? (i === lean ? api.v1.random.int(8, 18) : api.v1.random.int(1, 7)) : api.v1.random.int(2, 16); });
     }
+    // 1.22.6: The poll closes on its last beat (before 1.22.6, a poll on the player's own stream never closed).
+    const hostPollLast = !!(!oneOnOne && cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
     cur.beatCount += 1;
+    if (hostPollLast) closeHostPoll(cur, state.settings.rigPlayerPollVote, "ended");
     for (const e of cur.inRoomFeed || []) {
       if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
     }
@@ -17707,6 +18642,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       prompt = applyEncounterToImagePrompt(prompt, cur.activeEncounter);
       // 1.17.0: The host's mood tags, and the body props (not on a VTuber avatar).
       prompt = applyMoodToImagePrompt(prompt, cur.moodState, [drawHost ? P : shown], !fullVt);
+      // 1.32.0: Streamr writes the camera and place tags (see "Steady camera").
+      if (!fullVt && latest.settings.lockPlaceTags !== false) {
+        prompt = applySteadyCameraToImagePrompt(prompt,
+          cur.cameraViewTags || buildCameraViewTags(cur.category, cur.cameraRig, cur.phoneCarryMode), cur.backgroundTags, isStillStreamCamera(cur));
+      }
       // 1.19.0: The camera angle preset. A full VTuber shows an avatar, so it has no angle.
       if (!fullVt) prompt = applyCameraAngleToImagePrompt(prompt, cur.cameraAngleOverride);
       const oldFrameId = cur.frameId;
@@ -17722,6 +18662,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         streamerName: drawHost ? P : shown,
         guestIds: imgGuests.map((g) => g.id),
         forceNewSeed: true,
+        ...(latest.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
         oldFrameIds: oldFrameId ? [oldFrameId] : [],
         currentOutfit: fullVt ? "" : cur.currentOutfit,
         wardrobeHistory: cur.wardrobeHistory,
@@ -17900,7 +18841,36 @@ async function openHostRoomDrawer(): Promise<void> {
   const s = st.activeStream;
   if (!s || !s.isPlayerHost) return;
   const roster = await fetchHostRoster();
+  const byHand = await hostRoomByHand(s.playerInRoom === true);
   let handle: any = null;
+  // 1.29.0: Puts a contact in the room by hand, or takes them out.
+  const toggleRoom = async (c: HostContactEntry): Promise<void> => {
+    const x = await loadStreamrState();
+    const cur = x.activeStream;
+    if (!cur || !cur.isPlayerHost) return;
+    const room = [...(cur.roomMembers || [])];
+    const at = room.findIndex((m) => m.id === c.lorebookId);
+    if (at >= 0) {
+      if (!room[at].manual) return;
+      room.splice(at, 1);
+      cur.onCameraGuestIds = (cur.onCameraGuestIds || []).filter((id) => id !== c.lorebookId);
+      hostSystemLine(cur, `\u{1F6AA} ${c.displayName} left the room.`);
+    } else if (room.filter((m) => m.manual).length < HOST_MANUAL_ROOM_MAX) {
+      room.push({ id: c.lorebookId, name: c.displayName, manual: true });
+      hostSystemLine(cur, `\u{1F465} ${c.displayName} came into the room (off camera).`);
+    } else {
+      api.v1.ui.toast(`Up to ${HOST_MANUAL_ROOM_MAX} people in the room by hand.`, { type: "info" });
+      return;
+    }
+    cur.roomMembers = room;
+    await saveStreamrState(x);
+    await pushStreamStateToHost(x);
+    s.roomMembers = cur.roomMembers;
+    s.onCameraGuestIds = cur.onCameraGuestIds;
+    if (handle) await handle.refresh();
+    // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
+    await rerenderWatchIfOpen();
+  };
   const toggleCam = async (id: string): Promise<void> => {
     const x = await loadStreamrState();
     const cur = x.activeStream;
@@ -17915,6 +18885,8 @@ async function openHostRoomDrawer(): Promise<void> {
     await pushStreamStateToHost(x);
     s.onCameraGuestIds = cur.onCameraGuestIds;
     if (handle) await handle.refresh();
+    // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
+    await rerenderWatchIfOpen();
   };
   const toggleRemote = async (c: HostContactEntry): Promise<void> => {
     const x = await loadStreamrState();
@@ -17933,6 +18905,8 @@ async function openHostRoomDrawer(): Promise<void> {
     s.remoteGuestIds = ids;
     s.remoteGuestNames = names;
     if (handle) await handle.refresh();
+    // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
+    await rerenderWatchIfOpen();
   };
   handle = await extNavModalOpen({
     title: `\u{1F465} Room (${(s.roomMembers || []).length})`,
@@ -17941,12 +18915,22 @@ async function openHostRoomDrawer(): Promise<void> {
       const room = s.roomMembers || [];
       const onCam = new Set(s.onCameraGuestIds || []);
       const others = roster.candidates.filter((c) => c.inContacts && !room.some((m) => m.id === c.lorebookId)).slice(0, 14);
+      // 1.29.0: Contacts that the player can put in the room: not on a call.
+      const remoteIds = s.remoteGuestIds || [];
+      const roomPicks = roster.candidates.filter((c) => c.inContacts && !remoteIds.includes(c.lorebookId)).slice(0, 14);
       return [
-        vui.part.text({ text: s.roomPlace ? `\u{1F4CD} ${s.roomPlace}` : "\u{1F4CD} No place from the location app.", style: { fontSize: "0.74em", opacity: "0.75", margin: "0 0 6px" } }),
+        vui.part.text({
+          text: s.roomPlace ? `\u{1F4CD} ${s.roomPlace}` : byHand ? "\u{1F4CD} No map app for Streamr. Put people in the room by hand below." : "\u{1F4CD} No place from the location app.",
+          style: { fontSize: "0.74em", opacity: "0.75", margin: "0 0 6px" }
+        }),
         vui.part.text({ text: "In the room (tap to move on or off camera):", style: { fontSize: "0.72em", fontWeight: "bold", margin: "0 0 4px" } }),
         room.length
           ? vui.part.row({ style: { gap: "4px", flexWrap: "wrap" }, content: room.map((m) => glChip(`${m.name}: ${onCam.has(m.id) ? "On-Cam" : "Off-Cam"}`, onCam.has(m.id), async () => { await toggleCam(m.id); })) })
           : vui.part.text({ text: "Nobody else is here.", style: { fontSize: "0.7em", opacity: "0.6", margin: "0" } }),
+        ...(byHand ? [
+          vui.part.text({ text: `In the room with you (up to ${HOST_MANUAL_ROOM_MAX}):`, style: { fontSize: "0.72em", fontWeight: "bold", margin: "10px 0 4px" } }),
+          vui.part.row({ style: { gap: "4px", flexWrap: "wrap" }, content: roomPicks.map((c) => glChip(c.displayName, room.some((m) => m.id === c.lorebookId), async () => { await toggleRoom(c); })) })
+        ] : []),
         vui.part.text({ text: "On a call (remote guests):", style: { fontSize: "0.72em", fontWeight: "bold", margin: "10px 0 4px" } }),
         vui.part.row({ style: { gap: "4px", flexWrap: "wrap" }, content: others.map((c) => glChip(c.displayName, (s.remoteGuestIds || []).includes(c.lorebookId), async () => { await toggleRemote(c); })) })
       ];
@@ -18410,7 +19394,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.22.5 (chat text size) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.32.0 (steady stream images) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

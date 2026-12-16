@@ -136,7 +136,7 @@ async function getContactListView(): Promise<UIPart[]> {
     // the chat's only way in (the group is hidden from the list), so it shows the place and who is there.
     let _locBtnText = "\u{1F4CD} Location Chat";
     let _locCtxVisible = true;
-    const _locShown = hasLocationProvider() && (await getPrefs()).hideLocationChat !== true;
+    const _locShown = (await locationChatAvailable()) && (await getPrefs()).hideLocationChat !== true;
     if (_locShown) {
         await syncLocationChat();
         const _ls = await getChatState();

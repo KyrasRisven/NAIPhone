@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-ourspace
 name: NAIPhone ExtApp - OurSpace
 createdAt: 1796850000000
-updatedAt: 1796850000000
-version: 1.9.2
+updatedAt: 1797340118761
+version: 1.11.0
 author: NAIPhone Community
 description: "OurSpace: a PG-13 retro social network inspired by classic MySpace. Customize profile themes, profile songs, candid Photo Albums, Top 8 Friends, About Me blurbs, moods, Bulletins, and Friends Comments walls. No age restrictions — PG-13 content only (strictly no sexual or explicit content)."
 memoryLimit: 8
@@ -169,6 +169,9 @@ type OurSpacePhoto = {
     prompt: string;
     aspect: "V" | "S" | "H";
     friendIds?: string[];
+    // 1.10.0: true for an image that the player uploaded. The data URL sits under its own
+    // storyStorage key (photoUploadKey), not in the main blob, so each render stays small.
+    uploaded?: boolean;
     timestamp: number;
     displayTime: string;
 };
@@ -274,6 +277,8 @@ type HostContactsPayload = {
         weather?: string;
     };
     contacts: HostContact[];
+    // 1.10.0: the host's Settings edit mode (host API 1.7). Older hosts leave it out.
+    socialEditMode?: boolean;
 };
 
 type HostLorebookEntry = {
@@ -724,6 +729,55 @@ async function saveData(data: OurSpaceStorage): Promise<void> {
     void pushStoryContext(data);
 }
 
+// ── Uploaded album photos ──
+// 1.10.0: each upload is a data URL under its own key. The limit matches Scrollr uploads.
+const PHOTO_UPLOAD_KEY_PREFIX = "ourspace_photo_upload_";
+const MAX_PHOTO_UPLOAD_BYTES = 500 * 1024;
+
+function photoUploadKey(photoId: string): string {
+    return `${PHOTO_UPLOAD_KEY_PREFIX}${photoId}`;
+}
+
+async function loadPhotoUploads(photos: OurSpacePhoto[]): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const ph of photos) {
+        if (!ph?.uploaded || !ph.id) continue;
+        try {
+            const raw = await api.v1.storyStorage.get(photoUploadKey(ph.id));
+            if (typeof raw === "string" && raw.startsWith("data:image/")) out[ph.id] = raw;
+        } catch {}
+    }
+    return out;
+}
+
+async function deletePhotoUploads(photoIds: string[]): Promise<void> {
+    for (const id of photoIds) {
+        if (!id) continue;
+        try { await api.v1.storyStorage.remove(photoUploadKey(id)); } catch {}
+    }
+}
+
+// Asks the player for an image file. Returns null when the player cancels or the file is too big.
+async function promptPhotoUpload(): Promise<string | null> {
+    let fileData: any = null;
+    try {
+        fileData = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+    } catch {
+        api.v1.ui.toast("Could not read the image.", { type: "error" });
+        return null;
+    }
+    if (typeof fileData !== "string" || !fileData) return null;
+    if (!fileData.startsWith("data:image/")) {
+        api.v1.ui.toast("Pick an image file.", { type: "warning" });
+        return null;
+    }
+    if (fileData.length * 0.75 > MAX_PHOTO_UPLOAD_BYTES) {
+        api.v1.ui.toast("Image too large! Maximum size is 500 KB.", { type: "error" });
+        return null;
+    }
+    return fileData;
+}
+
 // ============================================================================
 // Part 5: Runtime UI State & Helpers
 // ============================================================================
@@ -732,6 +786,12 @@ type ActiveTab = "bulletins" | "profile" | "friends";
 
 let _activeTab: ActiveTab = "bulletins";
 let _viewingProfileId: string = "";
+
+// 1.10.0: the player may edit this profile by hand. Their own profile always, another
+// character's profile only while the host's Settings edit mode is on.
+function canEditProfile(roster: HostContactsPayload, contactId: string): boolean {
+    return contactId === roster.currentPersonaId || roster.socialEditMode === true;
+}
 let _isBusy: boolean = false;
 let _busyLabel: string = "";
 let _expandedBulletinId: string | null = null;
@@ -2728,7 +2788,8 @@ function buildProfileView(
     roster: HostContactsPayload,
     theme: OurSpaceTheme,
     imgMetaMap: Record<string, any>,
-    defaultImageModel: string
+    defaultImageModel: string,
+    uploadMap: Record<string, string> = {}
 ): UiNode[] {
     const targetId = _viewingProfileId || roster.currentPersonaId;
     const isSelf = targetId === roster.currentPersonaId;
@@ -2819,6 +2880,16 @@ function buildProfileView(
                         background: theme.boxHeaderBg, color: theme.boxHeaderText, border: "none", borderRadius: "4px"
                     }
                 }),
+                ...(canEditProfile(roster, targetId) ? [
+                    ui.btn("✏️", "modal:edit-profile", {
+                        payload: { contactId: targetId },
+                        style: {
+                            ...ICON_BTN_CENTER,
+                            width: "30px", minWidth: "30px", height: "28px", margin: "0", fontSize: "0.85em",
+                            background: "rgba(128,128,128,0.18)", color: theme.text, border: "none", borderRadius: "4px"
+                        }
+                    })
+                ] : []),
                 ui.btn("🎨", "profile:cycle-theme", {
                     payload: { contactId: targetId },
                     style: {
@@ -2882,6 +2953,67 @@ function buildProfileView(
         for (let i = 0; i < photos.length; i += 2) {
             const pair = photos.slice(i, i + 2);
             const rowCards: UiNode[] = pair.map(photo => {
+                const photoActions = ui.row([
+                    ui.btn("✏️", "modal:edit-photo", {
+                        disabled: _isBusy,
+                        payload: { ownerId: targetId, photoId: photo.id },
+                        style: {
+                            ...ICON_BTN_CENTER,
+                            width: "22px", minWidth: "22px", height: "20px", margin: "0", fontSize: "0.7em",
+                            background: "rgba(128,128,128,0.16)", color: theme.text, border: "none", borderRadius: "4px"
+                        }
+                    }),
+                    ui.btn("✕", "photo:delete", {
+                        disabled: _isBusy,
+                        payload: { ownerId: targetId, photoId: photo.id },
+                        style: {
+                            ...ICON_BTN_CENTER,
+                            width: "22px", minWidth: "22px", height: "20px", margin: "0", fontSize: "0.7em",
+                            background: "rgba(128,128,128,0.16)", color: theme.mutedText, border: "none", borderRadius: "4px"
+                        }
+                    })
+                ], { justifyContent: "center", alignItems: "center", gap: "4px", width: "100%", margin: "0" });
+                const captionText = ui.text(photo.caption || "candid pic", {
+                    fontSize: "0.68em",
+                    color: theme.text,
+                    margin: "3px 0 2px 0",
+                    lineHeight: "1.25",
+                    textAlign: "center",
+                    width: "100%",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap"
+                });
+                const cardColStyle = {
+                    flex: "0 0 calc(50% - 3px)",
+                    width: "calc(50% - 3px)",
+                    minWidth: "0",
+                    alignItems: "center",
+                    gap: "0",
+                    margin: "0",
+                    padding: "0",
+                    boxSizing: "border-box"
+                };
+
+                // 1.10.0: an uploaded photo shows the image as it is. It uses no nai-* or msg-* ids,
+                // so the image bridge never treats it as a photo to generate.
+                if (photo.uploaded) {
+                    const src = uploadMap[photo.id] || "";
+                    const upCard = src
+                        ? ui.img(src, {
+                            width: "100%", height: "126px", objectFit: "cover", borderRadius: "6px",
+                            border: `1px solid ${theme.cardBorder}`, margin: "0", display: "block", boxSizing: "border-box"
+                        }, photo.caption || "uploaded pic")
+                        : ui.box([
+                            ui.text("Image missing", { fontSize: "0.7em", color: "#ffffff", opacity: "0.85", margin: "0" })
+                        ], {
+                            width: "100%", height: "126px", borderRadius: "6px", display: "flex", alignItems: "center",
+                            justifyContent: "center", background: buildPhotoGradient(photo.id), border: `1px solid ${theme.cardBorder}`,
+                            margin: "0", boxSizing: "border-box"
+                        });
+                    return ui.col([upCard, captionText, photoActions], cardColStyle, `os-upload-${photo.id}`);
+                }
+
                 const req = imgMetaMap[photo.id] || {};
                 const aspect: "V" | "S" | "H" = photo.aspect === "V" || photo.aspect === "H" ? photo.aspect : "S";
                 const defaultW = aspect === "H" ? 1216 : (aspect === "V" ? 832 : 1024);
@@ -2987,47 +3119,9 @@ function buildProfileView(
                 return ui.col([
                     ...hiddenParts,
                     imageCard,
-                    ui.text(photo.caption || "candid pic", {
-                        fontSize: "0.68em",
-                        color: theme.text,
-                        margin: "3px 0 2px 0",
-                        lineHeight: "1.25",
-                        textAlign: "center",
-                        width: "100%",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap"
-                    }),
-                    ui.row([
-                        ui.btn("✏️", "modal:edit-photo", {
-                            disabled: _isBusy,
-                            payload: { ownerId: targetId, photoId: photo.id },
-                            style: {
-                                ...ICON_BTN_CENTER,
-                                width: "22px", minWidth: "22px", height: "20px", margin: "0", fontSize: "0.7em",
-                                background: "rgba(128,128,128,0.16)", color: theme.text, border: "none", borderRadius: "4px"
-                            }
-                        }),
-                        ui.btn("✕", "photo:delete", {
-                            disabled: _isBusy,
-                            payload: { ownerId: targetId, photoId: photo.id },
-                            style: {
-                                ...ICON_BTN_CENTER,
-                                width: "22px", minWidth: "22px", height: "20px", margin: "0", fontSize: "0.7em",
-                                background: "rgba(128,128,128,0.16)", color: theme.mutedText, border: "none", borderRadius: "4px"
-                            }
-                        })
-                    ], { justifyContent: "center", alignItems: "center", gap: "4px", width: "100%", margin: "0" })
-                ], {
-                    flex: "0 0 calc(50% - 3px)",
-                    width: "calc(50% - 3px)",
-                    minWidth: "0",
-                    alignItems: "center",
-                    gap: "0",
-                    margin: "0",
-                    padding: "0",
-                    boxSizing: "border-box"
-                }, `msg-${photo.id}`);
+                    captionText,
+                    photoActions
+                ], cardColStyle, `msg-${photo.id}`);
             });
 
             albumContent.push(ui.row(rowCards, {
@@ -3053,6 +3147,14 @@ function buildProfileView(
                 }
             }),
             ui.btn(_isBusy ? "⏳…" : "📷 Custom Pic", "modal:add-photo", {
+                disabled: _isBusy,
+                payload: { ownerId: targetId },
+                style: {
+                    flex: "1", height: "26px", margin: "0", padding: "0 6px", fontSize: "0.72em",
+                    background: theme.boxHeaderBg, color: theme.boxHeaderText, border: "none", borderRadius: "4px"
+                }
+            }),
+            ui.btn(_isBusy ? "⏳…" : "📤 Upload", "photo:upload", {
                 disabled: _isBusy,
                 payload: { ownerId: targetId },
                 style: {
@@ -3449,6 +3551,7 @@ async function renderScreen(): Promise<void> {
         const photoIds = (prof.photos || []).map(p => p.id).filter(Boolean);
         let imgMetaMap: Record<string, any> = {};
         let defaultImageModel = "nai-diffusion-5-full";
+        const uploadMap = await loadPhotoUploads(prof.photos || []);
         if (photoIds.length > 0) {
             try {
                 const metaRes = await client.rpc<{ requests: Record<string, any>; defaultModel: string }>(
@@ -3466,7 +3569,7 @@ async function renderScreen(): Promise<void> {
             }
             imageReferenceContactIds = Array.from(refSet);
         }
-        bodyParts = buildProfileView(data, roster, theme, imgMetaMap, defaultImageModel);
+        bodyParts = buildProfileView(data, roster, theme, imgMetaMap, defaultImageModel, uploadMap);
     } else {
         bodyParts = buildFriendsView(data, roster, theme);
     }
@@ -3565,15 +3668,31 @@ async function openEditStatusModal(): Promise<void> {
     });
 }
 
-async function openEditProfileModal(): Promise<void> {
+async function openEditProfileModal(contactId?: string): Promise<void> {
     const [roster, data] = await Promise.all([fetchContacts(), loadData()]);
-    const p = ensureProfile(data, roster.currentPersonaId, roster);
+    const targetId = contactId || roster.currentPersonaId;
+    const isSelf = targetId === roster.currentPersonaId;
+    if (!canEditProfile(roster, targetId)) {
+        api.v1.ui.toast("Turn on Edit mode in the phone's Settings to edit other profiles.", { type: "info" });
+        return;
+    }
+    const p = ensureProfile(data, targetId, roster);
+    const name = getDisplayName(roster, targetId, "Friend");
+    // 1.10.0: another character's profile also gets mood and status here. The player's own
+    // mood and status keep their own pop-up (edit-status).
+    const moodStatusFields: UiNode[] = isSelf ? [] : [
+        ui.text("Mood", { fontSize: "0.76em", opacity: "0.75", margin: "0 0 2px 0" }),
+        ui.input("prof_mood", p.mood, "e.g. 😊 happy", { style: { width: "100%", marginBottom: "6px" } }),
+        ui.text("Status", { fontSize: "0.76em", opacity: "0.75", margin: "0 0 2px 0" }),
+        ui.input("prof_status", p.statusText, "What are they up to?", { style: { width: "100%", marginBottom: "6px" } })
+    ];
     await client.openModal({
         modalId: "edit-profile",
-        title: "✏️ Edit My OurSpace Profile",
+        title: isSelf ? "✏️ Edit My OurSpace Profile" : `✏️ Edit ${name}'s Profile`,
         size: "medium",
         replaceExisting: true,
         content: [
+            ...moodStatusFields,
             ui.text("Headline / Quote", { fontSize: "0.76em", opacity: "0.75", margin: "0 0 2px 0" }),
             ui.input("prof_headline", p.headline, "Your profile tagline…", { style: { width: "100%", marginBottom: "6px" } }),
             ui.text("Profile Song Title", { fontSize: "0.76em", opacity: "0.75", margin: "0 0 2px 0" }),
@@ -3595,6 +3714,7 @@ async function openEditProfileModal(): Promise<void> {
             ui.row([
                 ui.btn("Cancel", "modal:close", { closeModalId: "edit-profile", style: { flex: "1" } }),
                 ui.btn("✔️ Save Profile", "profile:save", {
+                    payload: { contactId: targetId },
                     style: { flex: "2", background: "#003399", color: "#ffffff", fontWeight: "bold" }
                 })
             ], { gap: "8px", width: "100%" })
@@ -3763,6 +3883,35 @@ async function openEditPhotoModal(ownerId: string, photoId: string): Promise<voi
         return;
     }
     const aspectName = photo.aspect === "H" ? "Landscape ▭" : (photo.aspect === "V" ? "Portrait ▯" : "Square ◻");
+    const uploadBtn = ui.btn(photo.uploaded ? "📤 Replace Image" : "📤 Use My Own Image", "photo:upload", {
+        payload: { ownerId, photoId },
+        closeModalId: "edit-photo",
+        style: { width: "100%", marginBottom: "10px" }
+    });
+    if (photo.uploaded) {
+        await client.openModal({
+            modalId: "edit-photo",
+            title: "✏️ Edit Album Photo",
+            size: "small",
+            replaceExisting: true,
+            content: [
+                ui.text("Caption", { fontSize: "0.74em", opacity: "0.75", margin: "0 0 2px 0" }),
+                ui.input("edit_photo_caption", photo.caption, "Photo caption…", {
+                    style: { width: "100%", marginBottom: "6px" }
+                }),
+                uploadBtn,
+                ui.row([
+                    ui.btn("Cancel", "modal:close", { closeModalId: "edit-photo", style: { flex: "1" } }),
+                    ui.btn("✔️ Save", "photo:save-edit", {
+                        payload: { ownerId, photoId },
+                        closeModalId: "edit-photo",
+                        style: { flex: "2", background: "#003399", color: "#ffffff", fontWeight: "bold" }
+                    })
+                ], { gap: "8px", width: "100%" })
+            ]
+        });
+        return;
+    }
     await client.openModal({
         modalId: "edit-photo",
         title: "✏️ Edit Album Photo",
@@ -3780,8 +3929,9 @@ async function openEditPhotoModal(ownerId: string, photoId: string): Promise<voi
             }),
             ui.btn(`Aspect Ratio: ${aspectName} (tap to cycle)`, "photo:cycle-aspect", {
                 payload: { ownerId, photoId, reopenEdit: true },
-                style: { width: "100%", marginBottom: "10px" }
+                style: { width: "100%", marginBottom: "6px" }
             }),
+            uploadBtn,
             ui.row([
                 ui.btn("Cancel", "modal:close", { closeModalId: "edit-photo", style: { flex: "1" } }),
                 ui.btn("✔️ Save & Update", "photo:save-edit", {
@@ -3891,7 +4041,7 @@ async function handleUiEvent(evt: {
     // Modals
     if (actionId === "modal:new-bulletin") { await openNewBulletinModal(); return; }
     if (actionId === "modal:edit-status") { await openEditStatusModal(); return; }
-    if (actionId === "modal:edit-profile") { await openEditProfileModal(); return; }
+    if (actionId === "modal:edit-profile") { await openEditProfileModal(String(payload?.contactId || "") || undefined); return; }
     if (actionId === "modal:top-friends") { await openTopFriendsModal(); return; }
     if (actionId === "modal:add-photo") {
         const oid = String(payload?.ownerId || _viewingProfileId || "");
@@ -3915,6 +4065,7 @@ async function handleUiEvent(evt: {
         ]);
         const photo = data.profiles[oid]?.photos?.find(p => p.id === pid);
         if (!photo) return;
+        if (photo.uploaded) { await openEditPhotoModal(oid, pid); return; }
         const existingReq = metaRes?.requests?.[pid];
         if (existingReq && existingReq.seed) {
             // Already generated: bridge handles lightbox click; fallback opens edit modal
@@ -3986,7 +4137,7 @@ async function handleUiEvent(evt: {
         if (!oid || !pid) return;
         const [roster, data] = await Promise.all([fetchContacts(), loadData()]);
         const photo = data.profiles[oid]?.photos?.find(p => p.id === pid);
-        if (!photo) return;
+        if (!photo || photo.uploaded) return;
         const ownerName = getDisplayName(roster, oid, "Friend");
         await registerPhotoImageRequest(photo, oid, ownerName, true).catch(() => {});
         api.v1.ui.toast("Queued generation for photo!", { type: "info" });
@@ -4003,7 +4154,7 @@ async function handleUiEvent(evt: {
             client.rpc<{ requests: Record<string, any> }>("getImageRequestsMeta", { ids: [pid] }).catch(() => ({ requests: {} as Record<string, any> }))
         ]);
         const photo = data.profiles[oid]?.photos?.find(p => p.id === pid);
-        if (!photo) return;
+        if (!photo || photo.uploaded) return;
         photo.aspect = photo.aspect === "H" ? "S" : (photo.aspect === "S" ? "V" : "H");
         await saveData(data);
         if (metaRes?.requests?.[pid]?.seed) {
@@ -4026,6 +4177,13 @@ async function handleUiEvent(evt: {
         const photo = data.profiles[oid]?.photos?.find(p => p.id === pid);
         if (!photo) return;
         const nextCap = String(drafts.edit_photo_caption ?? photo.caption).trim().slice(0, 80);
+        if (photo.uploaded) {
+            photo.caption = nextCap || photo.caption;
+            await saveData(data);
+            api.v1.ui.toast("Photo updated!", { type: "success" });
+            await renderScreen();
+            return;
+        }
         const nextPromptRaw = String(drafts.edit_photo_prompt ?? photo.prompt).trim();
         const ownerName = getDisplayName(roster, oid, "Friend");
         const promptChanged = !!nextPromptRaw && nextPromptRaw !== photo.prompt;
@@ -4042,6 +4200,65 @@ async function handleUiEvent(evt: {
         await renderScreen();
         return;
     }
+    // 1.10.0: upload an image as a new album photo, or (with photoId) put it in place of
+    // a photo. A generated photo that gets an upload drops its image request.
+    if (actionId === "photo:upload") {
+        const oid = String(payload?.ownerId || _viewingProfileId || "");
+        const pid = String(payload?.photoId || "");
+        if (!oid || _isBusy) return;
+        const [roster, data] = await Promise.all([fetchContacts(), loadData()]);
+        const prof = ensureProfile(data, oid, roster);
+        const existing = pid ? prof.photos.find(p => p.id === pid) : undefined;
+        if (pid && !existing) {
+            api.v1.ui.toast("Photo not found.", { type: "warning" });
+            return;
+        }
+        if (!existing && prof.photos.length >= MAX_ALBUM_PHOTOS) {
+            api.v1.ui.toast(`Album is full (${MAX_ALBUM_PHOTOS}/${MAX_ALBUM_PHOTOS}). Delete a photo to add more.`, { type: "info" });
+            return;
+        }
+        const fileData = await promptPhotoUpload();
+        if (!fileData) return;
+        // Read again after the file pick, so changes made while the picker was open are kept.
+        const fresh = await loadData();
+        const freshProf = ensureProfile(fresh, oid, roster);
+        let photo = pid ? freshProf.photos.find(p => p.id === pid) : undefined;
+        if (pid && !photo) return;
+        if (!photo) {
+            if (freshProf.photos.length >= MAX_ALBUM_PHOTOS) {
+                api.v1.ui.toast(`Album is full (${MAX_ALBUM_PHOTOS}/${MAX_ALBUM_PHOTOS}).`, { type: "info" });
+                return;
+            }
+            photo = {
+                id: api.v1.uuid(),
+                caption: "new pic",
+                prompt: "",
+                aspect: "S",
+                uploaded: true,
+                timestamp: Date.now(),
+                displayTime: formatTimeLabel(roster)
+            };
+            freshProf.photos.push(photo);
+        }
+        const wasGenerated = !photo.uploaded;
+        photo.uploaded = true;
+        try {
+            await api.v1.storyStorage.set(photoUploadKey(photo.id), fileData);
+        } catch {
+            api.v1.ui.toast("Could not save the image.", { type: "error" });
+            return;
+        }
+        freshProf.updatedAt = Date.now();
+        await saveData(fresh);
+        if (wasGenerated && pid) {
+            await client.rpc("deleteImageRequests", { ids: [pid] }).catch(() => {});
+        }
+        api.v1.ui.toast("Photo uploaded!", { type: "success" });
+        await renderScreen();
+        // A new upload opens its caption editor right away.
+        if (!pid) await openEditPhotoModal(oid, photo.id);
+        return;
+    }
     if (actionId === "photo:delete") {
         const oid = String(payload?.ownerId || _viewingProfileId || "");
         const pid = String(payload?.photoId || "");
@@ -4052,6 +4269,7 @@ async function handleUiEvent(evt: {
             prof.photos = prof.photos.filter(p => p.id !== pid);
             await saveData(data);
             await client.rpc("deleteImageRequests", { ids: [pid] }).catch(() => {});
+            await deletePhotoUploads([pid]);
             await renderScreen();
         }
         return;
@@ -4173,7 +4391,16 @@ async function handleUiEvent(evt: {
     // Profile actions
     if (actionId === "profile:save") {
         const [roster, data] = await Promise.all([fetchContacts(), loadData()]);
-        const p = ensureProfile(data, roster.currentPersonaId, roster);
+        const targetId = String(payload?.contactId || "") || roster.currentPersonaId;
+        if (!canEditProfile(roster, targetId)) {
+            api.v1.ui.toast("Edit mode is off. Turn it on in the phone's Settings to edit other profiles.", { type: "info" });
+            return;
+        }
+        const p = ensureProfile(data, targetId, roster);
+        if (targetId !== roster.currentPersonaId) {
+            p.mood = String(drafts.prof_mood ?? p.mood).trim().slice(0, 40) || p.mood;
+            p.statusText = String(drafts.prof_status ?? p.statusText).trim().slice(0, 90);
+        }
         p.headline = String(drafts.prof_headline ?? p.headline).trim().slice(0, 90);
         p.songTitle = String(drafts.prof_song_title ?? p.songTitle).trim().slice(0, 60) || "Untitled Track";
         p.songArtist = String(drafts.prof_song_artist ?? p.songArtist).trim().slice(0, 50) || "Unknown Artist";
@@ -4388,6 +4615,7 @@ async function handleUiEvent(evt: {
         }
         if (allPhotoIds.length > 0) {
             await client.rpc("deleteImageRequests", { ids: allPhotoIds }).catch(() => {});
+            await deletePhotoUploads(allPhotoIds);
         }
         _settingsDraft = null;
         await saveData(defaultStorage());
@@ -4404,6 +4632,7 @@ async function handleUiEvent(evt: {
 
 const client = new NAIPhoneExternalAppClient({
     appId: APP_ID,
+    version: "1.11.0",
     label: "OurSpace",
     emoji: "🌟",
     iconBg: "linear-gradient(135deg, #003399, #1d5fd6, #4ea1ff)",

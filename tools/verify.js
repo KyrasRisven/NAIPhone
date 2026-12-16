@@ -6,13 +6,35 @@ function tokens(p) {
   // Compiled first: what runs is the JavaScript, and types are erased there.
   const src = toJs(body(p));
   const sf = ts.createSourceFile('x.ts', src, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  // 9.1.6: slim.js moves repeated style objects into one first statement,
+  // `const $a={...},$b={...};`. Drop that statement and put each object back
+  // where its name stands: `$a` -> `{...}`, `...$b` -> the properties alone.
+  const shared = new Map(); let decl = null;
+  const first = sf.statements[0];
+  if (first && ts.isVariableStatement(first) && first.declarationList.declarations.every(d =>
+      ts.isIdentifier(d.name) && /^\$[0-9A-Za-z]{1,2}$/.test(d.name.text) && d.initializer && ts.isObjectLiteralExpression(d.initializer))) {
+    decl = first;
+    for (const d of first.declarationList.declarations) { const t = []; leaves(d.initializer, t, false); shared.set(d.name.text, t); }
+  }
   const out = [];
-  (function walk(n) {
+  function leaves(n, acc, expand) {
+    if (n === decl) return;
     if (n.kind >= ts.SyntaxKind.FirstJSDocNode && n.kind <= ts.SyntaxKind.LastJSDocNode) return;
     const kids = n.getChildren(sf);
-    if (kids.length === 0) { if (n.kind !== ts.SyntaxKind.EndOfFileToken) out.push(n.kind + ":" + n.getText(sf)); return; }
-    kids.forEach(walk);
-  })(sf);
+    if (kids.length === 0) {
+      if (n.kind === ts.SyntaxKind.EndOfFileToken) return;
+      const tx = n.getText(sf);
+      if (expand && n.kind === ts.SyntaxKind.Identifier && shared.has(tx)) {
+        const body = shared.get(tx);
+        if (acc.length && acc[acc.length - 1] === ts.SyntaxKind.DotDotDotToken + ":...") { acc.pop(); acc.push(...body.slice(1, -1)); }
+        else acc.push(...body);
+        return;
+      }
+      acc.push(n.kind + ":" + tx); return;
+    }
+    kids.forEach(k => leaves(k, acc, expand));
+  }
+  leaves(sf, out, true);
   return { out, diags: sf.parseDiagnostics.length };
 }
 const A = tokens(process.argv[2]), B = tokens(process.argv[3]);

@@ -113,15 +113,71 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
     else if (extHere && extHere.hasSettings) rows.push(_settingsRowButton(extHere.emoji || "\u{1F4CD}", `This app: ${extHere.label}`, extHere.settingsSummary || "the settings for the app you are in", () => go(() => requestExternalAppSettings(extHere.appId, "status_bar"))));
     rows.push(
         _settingsRowButton("\u{1F464}", "You", join([meName, st.currentPersonaId !== PROTAGONIST_ID ? "playing as a character" : ""]), () => go(() => openPlayerPage())),
-        _settingsRowButton("\u{1F4AC}", "Chats", join([`${p.chatFontSize || 14}px text`, `${p.uiMessageLimit || 24} messages shown`, String(p.messengerLanguage || "").trim() || "no default language"]), () => go(() => openSettingsSection("chats", refresh))),
+        _settingsRowButton("\u{1F4AC}", "Chats", join([`${p.chatFontSize || 14}px text`, `${p.uiMessageLimit || 24} messages shown`, (p as any).chatNewestAtTop === true ? "newest at top" : "", String(p.messengerLanguage || "").trim() || "no default language"]), () => go(() => openSettingsSection("chats", refresh))),
         _settingsRowButton("\u{1F9E0}", "Memory and model", join([`context: ${cs.label}`, mb.label]), () => go(() => openSettingsSection("memory", refresh))),
         _settingsRowButton("\u{1F5BC}\uFE0F", "Pictures", join([`${(p.imageProps || []).length} props`, p.autoViewImage === true ? "photos open by themselves" : "tap to view photos"]), () => go(() => openSettingsSection("pictures", refresh))),
         _settingsRowButton("\u{1F3A8}", "Look", join([`${p.app_columns === 4 ? 4 : 3} columns`, wallpaper ? "your wallpaper" : "default wallpaper"]), () => go(() => openSettingsSection("look", refresh))),
         _settingsRowButton("\u{1F4F1}", "Apps", join(["Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
         _settingsRowButton("\u{1F514}", "Sounds and alerts", "background activity per app", () => go(() => openSettingsSection("alerts", refresh))),
         _settingsRowButton("\u{1F4BE}", "Data", "backups, restore, clean up, delete", () => go(() => openSettingsData(refresh))),
+        _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and hooks to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
     );
     handle = await navModalOpen({ title: "\u2699\uFE0F Settings", size: "small", content: rows }, () => openSettingsHome(refresh));
+}
+// 9.1.9: Settings › Debug info. One text box to copy into a bug report, with only
+// the facts a bug report needs most. The bridge (8.4.25+) finds the text box
+// by its part id and writes its own version over the "Bridge:" line, because the
+// script cannot see the bridge. Only Hook A and Hook D have providers with priorities.
+// NAIPhone itself sends Hook B (clock) and the story passages to all apps. Hook C
+// lists the apps that put images in the gallery, and the live stream bus the app live now.
+const DEBUG_BRIDGE_LINE = "Bridge: not found (not installed, or older than 8.4.25)";
+async function buildDebugInfoText(): Promise<string> {
+    const st = await getChatState();
+    let adult = false;
+    try { adult = (await getConfigValue("enable_adult_content")) === true; } catch { }
+    const people = st.contacts.filter(c => c && !c.isGroup && c.lorebookId !== PROTAGONIST_ID);
+    const hidden = people.filter(c => c.inContacts === false || c.contactVisible === false).length;
+    const groups = st.contacts.filter(c => c && c.isGroup).length;
+    const lines: string[] = [
+        `NAIPhone ${SCRIPT_VERSION} (external app API ${NAIPHONE_EXT_API_VERSION}, hooks ${EXT_HOOKS_VERSION})`,
+        DEBUG_BRIDGE_LINE,
+        `Adult content: ${adult ? "on" : "off"}`,
+        `Contacts: ${people.length}${hidden ? ` (${hidden} hidden)` : ""}, group chats: ${groups}`
+    ];
+    const apps = Array.from(_externalApps.values());
+    lines.push("", `External apps: ${apps.length || "none"}`);
+    for (const m of apps) lines.push(`- ${m.label} (${m.appId}) ${m.version || "version unknown"}`);
+    const providers = (name: string, recs: { providerId: string; scriptId: string; priority: number; apiVersion: string }[], flag: (r: any) => string) => {
+        const list = recs.slice().sort((x, y) => y.priority - x.priority)
+            .map(r => `${resolveHookProviderAppLabel(r.providerId, r.scriptId)} (priority ${r.priority}${flag(r)}${r.apiVersion ? `, API ${r.apiVersion}` : ""})`);
+        lines.push(`- ${name}: ${list.length ? list.join(", ") : "no provider"}`);
+    };
+    lines.push("", `Hooks (${EXT_HOOKS_VERSION}):`);
+    providers("Hook A, clothing", Array.from(outfitProviders.values()).filter(p => p.capability === "outfit_provider" && !!p.scriptId),
+        r => r.handlesItems ? ", closet items" : "");
+    lines.push("- Hook B, clock: NAIPhone sends it to all apps (no priority)");
+    const bySource = new Map<string, number>();
+    for (const e of await getExternalGalleryEntries()) bySource.set(e.sourceApp || "?", (bySource.get(e.sourceApp || "?") || 0) + 1);
+    const sources = Array.from(bySource.entries()).map(([s, n]) => `${resolveHookProviderAppLabel(s)} ${n}`);
+    lines.push(`- Hook C, gallery: NAIPhone keeps the list (no priority). Images from apps: ${sources.length ? sources.join(", ") : "none"}`);
+    providers("Hook D, location", Array.from(locationProviders.values()).filter(p => p.capability === "location_provider" && !!p.scriptId),
+        r => r.perCharacter ? ", per character" : "");
+    const stream = await getActiveStreamState();
+    lines.push(`- Live stream: ${stream ? `${resolveHookProviderAppLabel(stream.appId, stream.scriptId)} is live (one app at a time, no priority)` : "no live stream"}`);
+    lines.push("- Story passages: NAIPhone sends them to all apps (no priority)");
+    return lines.join("\n");
+}
+async function openDebugInfoPage(refresh: () => void): Promise<void> {
+    const text = await buildDebugInfoText();
+    let handle: any = null;
+    handle = await navModalOpen({ title: "\u{1F41E} Debug info", size: "medium", content: [
+        api.v1.ui.part.text({ text: "Select all the text and copy it into a bug report.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 6px 0" } }),
+        api.v1.ui.part.multilineTextInput({ id: "nai-debug-info", initialValue: text, onChange: () => {}, style: { width: "100%", minHeight: "320px", fontFamily: "monospace", fontSize: "11px" } }),
+        api.v1.ui.part.button({ text: "\u{1F504} Refresh", style: { width: "100%", marginTop: "6px" }, callback: async () => {
+            try { await handle?.close(); } catch {}
+            await openDebugInfoPage(refresh);
+        } })
+    ] }, () => openDebugInfoPage(refresh));
 }
 async function openSettingsApps(refresh: () => void): Promise<void> {
     const p: any = await getPrefs();
@@ -143,7 +199,7 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
             const disabledCount = Object.values((p.hookDDisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
             return disabledCount > 0 ? `${disabledCount} app${disabledCount === 1 ? "" : "s"} disabled` : "enabled for all apps";
         })(), () => go(() => openHookDLocationSettingsModal(refresh))),
-        _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, "edit any Scrollr, Bloomr or Lustron post or profile", async () => {
+        _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, "edit any Scrollr, Bloomr or Lustron post or profile, and OurSpace profiles", async () => {
             const q = await getPrefs();
             await savePrefs({ ...q, socialEditMode: !((q as any).socialEditMode === true) } as any);
             await go(() => openSettingsApps(refresh));

@@ -110,7 +110,7 @@ Needr has no idea of a friend. Any other person in the same place meets `social`
 
 The `partner` tag works in three ways:
 
-- **Named partners.** `needr:partner=char_sam` or `needr:partner=char_sam,player`. Each named person counts as a partner in any shared place: a date at a cafe lowers `intimacy`, and so does time at home.
+- **Named partners.** `needr:partner=char_sam` or `needr:partner=char_sam,player`. Each named person counts as a partner in any shared place: a date at a cafe lowers `intimacy`, and so does time at home. A name can be the contact id, the full name with `_` for spaces (`mara_vance`), or a first name that only one contact has (Needr 1.2.1).
 - **`anyone`.** `needr:partner=anyone` fits a polyamorous or casual character. Any adult-eligible person (section 4), the player included, counts as a partner. However, only time in the same room of a home or a private place lowers `intimacy`, so a full day at work with adult coworkers does not.
 - **Both.** `needr:partner=char_sam,anyone` keeps the named rule for Sam and the `anyone` rule for everyone else.
 

@@ -133,6 +133,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             backgroundWeight: typeof mf.backgroundWeight === "number" ? mf.backgroundWeight : 20,
             skipCachedLaunchRender: mf.skipCachedLaunchRender === true,
             supportsHexHitNow: mf.supportsHexHitNow === true,
+            version: typeof mf.version === "string" && mf.version.trim() ? mf.version.trim().slice(0, 24) : undefined,
             registeredAt: Date.now()
         };
         const isNew = !_externalApps.has(appId);
