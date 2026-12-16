@@ -2,6 +2,10 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## Bridge 8.4.26
+- The Story Painter (1.6.1) is appended to the end of `bridge/NAIPhone-bridge.user.js` unchanged, after the bridge's own IIFE, with a header comment. `bridge/NAIPhone-story-painter.user.js` is removed. The painter's `window.__naiCamPainterLoaded` guard means an old standalone copy and the bridge copy never both run (both are `@grant none`, so they share `window`).
+- Still to do with the next script version: the `sound_effects` setting's description in `src/core/header.ts` still names the separate painter userscript.
+
 ## 9.1.9
 
 ### API
