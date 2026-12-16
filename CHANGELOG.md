@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.9
+- Streamr › Room guests without a map app: with no map app for Streamr, you can put up to 4 contacts in the room with you on your own stream. Pick them on the Go Live screen or in 🧰 Tools › 👥 Room, then move them on or off camera (Streamr 1.29.0).
 - Streamr › Location providers: with Mapr turned off for Streamr under Settings › Apps › Location providers, Streamr now ignores Mapr fully. The stream no longer shows in the Location Chat, and you join the streamer with 📍 I am in the room in the Director. On your own stream, the room list empties (Streamr 1.28.0).
 - Streamr › Place at stream start: with no map app, the Stream Setup in the Lobby and the Go Live screen have a 📍 Place field and a Public place switch. The stream starts at that place, so strangers and the room follow it from the first moment (Streamr 1.28.0).
 - Fixed: Streamr › with Mapr, a stranger no longer leaves and the 🕵️ meter no longer resets when Mapr has no place for the streamer for a moment, such as after a failed check or a deleted place (Streamr 1.28.0).
