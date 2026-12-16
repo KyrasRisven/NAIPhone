@@ -2,6 +2,11 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.10
+
+### Apps
+- Streamr 1.33.0, hide the camera (section "Hide the camera"). Setting `hideCameraGear`, on by default. `replaceStreamFrameImage` runs `hideCameraGearInImagePrompt` on every frame prompt just before `upsertImageRequest`. Tags with a phone, webcam or camera word become view tags ("front view", "selfie, reaching towards viewer") or go, and a look at the camera becomes a look at the viewer. The scene block gets negative weights (`-1::cellphone::` and others), not a `negative:` line, because that line replaces the player's negative tags. A prompt with a mirror shot stays as it is. The stored `framePrompt` keeps the AI's tags, and the image prompt editor shows a note while the setting is on.
+
 ## 9.1.9
 
 ### API

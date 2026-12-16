@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797400000000
-version: 1.32.0
+updatedAt: 1797500000000
+version: 1.33.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2815,6 +2815,8 @@ type StreamrSettings = {
   steadySeed: boolean;
   lockPlaceTags: boolean;
   definiteCameraTags: boolean;
+  // 1.33.0: the "Hide the camera" switch (see "Hide the camera"). On by default.
+  hideCameraGear: boolean;
   // 1.12.11: Clothes that come off or go on during a stream change the wardrobe app too (Dressr), and the stream
   // end puts the closet back the way it was. True by default.
   syncClosetOutfit: boolean;
@@ -3619,6 +3621,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     steadySeed: rawSettings.steadySeed !== false,
     lockPlaceTags: rawSettings.lockPlaceTags !== false,
     definiteCameraTags: rawSettings.definiteCameraTags !== false,
+    hideCameraGear: rawSettings.hideCameraGear !== false,
     syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
     syncLocationChat: rawSettings.syncLocationChat !== false,
     autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
@@ -4230,6 +4233,9 @@ async function replaceStreamFrameImage(opts: {
     framePrompt = stripClothingFromPrompt(removeStreamerFromImagePrompt(opts.prompt, [opts.streamerName, vtName]));
     senderId = "";
   }
+  // 1.33.0: No phone, webcam or camera in the image (see "Hide the camera"). Here, so every frame path gets it,
+  // and the stored frame prompt keeps the AI's own tags.
+  if (opts.state.settings.hideCameraGear !== false) framePrompt = hideCameraGearInImagePrompt(framePrompt);
   // 1.12.7: A VTuber frame never gets the human's real outfit.
   const hideRealOutfit = overlayFrame || opts.avatarOnly === true || await vtuberHidesRealOutfit(opts.streamerId);
 
@@ -9229,6 +9235,7 @@ type StreamrSettingsDrafts = {
   steadySeed: boolean;
   lockPlace: boolean;
   definiteCam: boolean;
+  hideGear: boolean;
   syncCloset: boolean;
   syncLoc: boolean;
   autoReact: boolean;
@@ -9270,6 +9277,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let steadySeed = drafts ? drafts.steadySeed : state.settings.steadySeed;
   let lockPlace = drafts ? drafts.lockPlace : state.settings.lockPlaceTags;
   let definiteCam = drafts ? drafts.definiteCam : state.settings.definiteCameraTags;
+  let hideGear = drafts ? drafts.hideGear : state.settings.hideCameraGear;
   let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
   let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
   let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
@@ -9310,7 +9318,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9528,6 +9536,13 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                 initialValue: definiteCam,
                 style: { margin: "0 0 4px", background: "transparent", border: "none" },
                 onChange: (v) => { definiteCam = v; }
+              }),
+              // 1.33.0
+              vui.part.checkboxInput({
+                label: "Hide the camera: stream images show what the phone, webcam or camera sees, without the phone or camera itself",
+                initialValue: hideGear,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { hideGear = v; }
               }),
       ]),
       ...cfgGroup("rules", "\u{1F4E1} Broadcast & Community Rules", [
@@ -9753,6 +9768,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.steadySeed = steadySeed;
               st.settings.lockPlaceTags = lockPlace;
               st.settings.definiteCameraTags = definiteCam;
+              st.settings.hideCameraGear = hideGear;
               st.settings.syncClosetOutfit = syncCloset;
               st.settings.syncLocationChat = syncLoc;
               st.settings.autoReactInLocationChat = autoReact;
@@ -10109,6 +10125,11 @@ async function openStreamImagePromptModal(): Promise<void> {
         },
         onChange: (v) => { promptDraft = v; }
       }),
+      // 1.33.0: the prompt above is the stored one. The image request gets the tags without the camera.
+      ...(state.settings.hideCameraGear !== false ? [vui.part.text({
+        text: "Hide the camera is on: Streamr changes phone and camera tags before the image (Settings › Display & Chat).",
+        style: { fontSize: "0.72em", opacity: "0.7", margin: "0 0 6px" }
+      })] : []),
       ...(compiledPreview ? [
         vui.part.collapsibleSection({
           title: "Compiled Diffusion Payload (Read-Only)",
@@ -12167,6 +12188,56 @@ function steadyCameraPromptRule(lockPlace: boolean, camTags: string, bgTags: str
   if (!lockPlace) return `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${camTags}) and background tags (${bgTags}) naturally into the scene/framing blocks.`;
   return `\n- CAMERA & PLACE: Streamr adds the camera tags (${camTags}) and the place tags (${bgTags}) to the scene block itself. Do not write camera, angle or place tags. Write only what happens in this frame: the pose, the expression and the action.` +
     (stillCamera ? " The camera does not move, so the shot stays the same." : "");
+}
+
+// ── Hide the camera (1.33.0) ──
+// 1.33.0: A stream image is the view of the phone, the webcam or the camera rig. Tags such as "holding phone",
+// "phone on a stand" or "webcam view" made the image model draw that phone or camera in the picture. With the
+// setting hideCameraGear (on by default), replaceStreamFrameImage rewrites those tags just before each image
+// request. The stored frame prompt keeps the AI's tags, so the switch also works on a reroll.
+// A mirror shot shows the phone on purpose, so a prompt with one stays as it is.
+const CAMERA_GEAR_RE = /\b(phones?|smartphones?|cellphones?|webcams?|cameras?|tripods?|gimbals?|selfie sticks?|camcorders?)\b/i;
+// Negative weights in the scene block. Not the host's "negative:" line: that line replaces the player's own
+// negative tags, and these tags must only add to them.
+const CAMERA_GEAR_NEGATIVE_TAGS = ["-1::holding phone::", "-1::cellphone::", "-1::smartphone::", "-1::webcam::", "-1::camera::", "-1::tripod::"];
+
+// One tag without the camera: zero, one or more tags. A look at the camera becomes a look at the viewer.
+function cameraGearFreeTags(tag: string): string[] {
+  const t = String(tag || "").trim();
+  if (!t) return [];
+  if (/^-?[\d.]+::/.test(t) || t.includes("\u2987")) return [t];
+  const gaze = t
+    .replace(/\b(at|to|into|toward|towards) (the )?(camera|webcam|phone|lens)\b/gi, (_m, prep: string) =>
+      `${/^into$/i.test(prep) ? "at" : /^toward/i.test(prep) ? "towards" : prep} viewer`)
+    .replace(/\bfacing (the )?(camera|webcam|phone|lens)\b/gi, "facing viewer");
+  if (!CAMERA_GEAR_RE.test(gaze)) return [gaze];
+  const out: string[] = [];
+  if (/\bclose-?up\b/i.test(gaze)) out.push("close-up");
+  if (/\bselfie\b/i.test(gaze)) out.push("selfie", "reaching towards viewer");
+  else if (/\b(webcam|camera|phone) view\b/i.test(gaze)) out.push("front view");
+  return out;
+}
+
+// Rewrites the camera tags of every block and adds the negative weights to the scene block ⦗...⦘.
+function hideCameraGearInImagePrompt(prompt: string): string {
+  const text = String(prompt || "");
+  if (!text.trim() || /\bmirror (reflection|selfie|shot)\b/i.test(text)) return text;
+  let placed = false;
+  return text.replace(/([\u2997\u27ec])([\s\S]*?)([\u2998\u27ed])/g, (_m, open: string, inner: string, close: string) => {
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    // Commas inside ⦇...⦈ (a character's look) do not split.
+    for (const part of String(inner || "").split(/,(?![^\u2987]*\u2988)/)) {
+      for (const x of cameraGearFreeTags(part)) {
+        if (!seen.has(x.toLowerCase())) { seen.add(x.toLowerCase()); tags.push(x); }
+      }
+    }
+    if (open === "\u2997" && !placed) {
+      placed = true;
+      for (const n of CAMERA_GEAR_NEGATIVE_TAGS) if (!seen.has(n)) { seen.add(n); tags.push(n); }
+    }
+    return `${open}${tags.join(", ")}${close}`;
+  });
 }
 
 // After an image: a "Next beat" angle is used up. Returns true when the angle cleared.
@@ -19394,7 +19465,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.32.0 (steady stream images) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.33.0 (no camera in stream images) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

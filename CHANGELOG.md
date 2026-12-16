@@ -2,6 +2,9 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.10
+- Streamr › Hide the camera: stream images now show what the phone, webcam or camera sees, without the phone or camera itself in the picture. A mirror shot still shows the phone. Turn it off in Streamr Settings › Display & Chat (Streamr 1.33.0).
+
 ## 9.1.9
 - Streamr › Steady camera: stream images now keep the same room, camera spot and layout from beat to beat. 🔄 Reroll still gives a new look, and the next images keep that look. Three switches in Streamr Settings › Display & Chat turn each part off: the same image seed, camera and place tags from Streamr instead of the AI, and one fixed camera spot and shot size for new streams. Mid stream, the 🎬 Director changes the Camera View Tags, the Background Tags and the new Image Seed field. 🎲 picks a new seed, and an empty field gives a new seed on the next image (Streamr 1.32.0).
 - Fixed: Messenger › with Mapr turned off for Messenger under Settings › Apps › Location providers, the 📍 Location Chat button now hides. Before, it showed an empty chat.
