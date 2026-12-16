@@ -159,6 +159,24 @@ function findLoreEntryForContact(allEntries: any[], id: string, name?: string, t
     return hits.length === 1 ? hits[0] : undefined;
 }
 
+// 9.1.9: ages in words ("twenty-five", "Age: early thirties") become digits.
+// Only 10 to 99 and the decades ("thirties" -> 30). One to nine stay words, so
+// "Age: 25, one sister" still has one number.
+const AGE_WORDS_RE = /\b(twent|thirt|fort|fourt|fift|sixt|sevent|eight|ninet)(?:y|ies)\b(?:[\s-]+(one|two|three|four|five|six|seven|eight|nine)\b)?|\b(ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/gi;
+const AGE_WORD_VALUES: Record<string, number> = {
+    twent: 20, thirt: 30, fort: 40, fourt: 40, fift: 50, sixt: 60, sevent: 70, eight: 80, ninet: 90,
+    one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, nine: 9,
+    ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+};
+function ageWordsToDigits(s: string): string {
+    return String(s || "").replace(AGE_WORDS_RE, (_m: string, tens?: string, unit?: string, teen?: string) => {
+        // "eight" is both a tens stem (eighty) and a unit (eighty-eight).
+        if (teen) return String(AGE_WORD_VALUES[teen.toLowerCase()]);
+        const u = unit ? (unit.toLowerCase() === "eight" ? 8 : AGE_WORD_VALUES[unit.toLowerCase()] || 0) : 0;
+        return String(AGE_WORD_VALUES[String(tens).toLowerCase()] + u);
+    });
+}
+
 // Unified adult (18+) age parser used across Character Sheets, Bloomr profiles, and Match Maker.
 function parseAdultAgeInput(
     raw: unknown,
@@ -167,7 +185,7 @@ function parseAdultAgeInput(
     const str = String(raw ?? "").trim();
     const def = opts?.defaultAge ?? 0;
     if (!str) return { empty: true, under18: false, valid: true, age: def };
-    const token = opts?.extractDigits ? ((str.match(/\d+/) || [""])[0]) : str;
+    const token = opts?.extractDigits ? ((ageWordsToDigits(str).match(/\d+/) || [""])[0]) : str;
     const n = parseInt(token, 10);
     if (!Number.isFinite(n) || n <= 0) {
         return { empty: false, under18: false, valid: false, age: def };
@@ -180,14 +198,16 @@ function parseAdultAgeInput(
 }
 
 // 9.1.6: the only contact age check (isContactKnownAdult) and age (getContactKnownAge).
-// Sources: the character sheet, then the lorebook entry. Adult means a known age and no
-// source under 18. An unknown age is not adult.
-type AdultCheckSources = { sheets: Record<string, any>; entries: any[] };
+// 9.1.9: the age comes from the character sheet. Only with no sheet age does the
+// lorebook entry count. Adult means a known age of 18 or more. An unknown age is not adult.
+// contacts (optional) lets the check find a recreated lorebook entry by name.
+type AdultCheckSources = { sheets: Record<string, any>; entries: any[]; contacts?: Array<{ lorebookId: string; displayName?: string }> };
 
 async function loadAdultCheckSources(): Promise<AdultCheckSources> {
     const src: AdultCheckSources = { sheets: {}, entries: [] };
     try { src.sheets = (await getCharacterSheets()) || {}; } catch { }
     try { src.entries = (await api.v1.lorebook.entries()) || []; } catch { }
+    try { src.contacts = ((await getChatState()).contacts || []).map((c: any) => ({ lorebookId: String(c?.lorebookId || ""), displayName: String(c?.displayName || "") })); } catch { }
     return src;
 }
 
@@ -195,27 +215,40 @@ async function loadAdultCheckSources(): Promise<AdultCheckSources> {
 // (more than one number in it: no age, ambiguous). Else a present-tense phrase
 // ("is 25 years old", "a 25-year-old"), else the first other phrase. Phrases about
 // the past ("When she was 14") or another person ("Her son is 8") are skipped.
-const LORE_AGE_LABEL = /(?:^|[\n,|;(\[{])[ \t>*#_\-]*age[ \t*_]*[:=\-][ \t*_]*([^\n;|]+)/i;
+// 9.1.9: a label may also follow ". " "!" "?" ("Sarah. Age: 25"), and "(" is a separator
+// (W++: Age("25")). "-" is a separator only before a space or digit, so "Age-gap: 10" is no label.
+const LORE_AGE_LABEL = /(?:^|[\n,|;(\[{.!?])[ \t>*#_\-]*age[ \t*_]*(?:[:=]|-(?=[ \t\d])|(\())[ \t*_"']*([^\n;|]+)/gi;
+// 9.1.9: years, dates, heights and weights on the "Age:" line are not ages
+// ("Age: 25 (born 1999)", "Age: 25, 5'6\""). They go only when a number stays.
+const LORE_AGE_NOT_AGE = /\b(?:19|20)\d\d\b|\b\d{1,2}\s*\/\s*\d{1,2}(?:\s*\/\s*\d{2,4})?|\b\d+\s*'\s*\d*\s*(?:"|'')?|\b\d+(?:\.\d+)?\s*(?:cm|mm|ft|feet|foot|inch(?:es)?|kgs?|lbs?|pounds?)\b|\b\d+(?:\.\d+)?m\b|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\b/gi;
+// 9.1.9: how the character looks or acts is not their age ("She looks 16 years old").
+const LORE_AGE_LOOKS = /\b(?:looks?|looking|appears?|appearing|seems?|seeming|resembles?|pass(?:es)?\s+(?:as|for)|passing\s+(?:as|for)|mistaken\s+(?:as|for)|mistakes?\s+\w+\s+(?:as|for)|(?:acts?|dresses?|behaves?)\s+(?:like|as)|(?:younger|older)\s+than|claims?\s+to\s+be|pretends?\s+to\s+be)\b/i;
 // 9.1.7: any number of digits, so "1000 years old" is read.
 const LORE_AGE_PHRASE = /\b(\d+)\s*-?\s*(?:years?|yrs?)[\s-]*old\b|\b(\d+)\s*(?:y\/o|yo)\b|\baged\s+(\d+)\b/gi;
 const LORE_AGE_PAST = /\b(?:was|were|when|while|until|since|after|before|turned|used to|had|back then|as a (?:child|kid|teen))\b/i;
-const LORE_AGE_NOW = /(?:\b(?:is|am|are|now|currently|today)\b|'s\b|\b(?:a|an)\s*)\s*$/i;
+// 9.1.9: "a"/"an" left out. "a 25-year-old" counts only after a NOW word or at the start
+// of a clause, so "She drives a 15-year-old Honda" is not her age.
+const LORE_AGE_NOW = /(?:\b(?:is|am|are|now|currently|today)\b|'s\b)(?:\s+(?:actually|really|just|only|still|already|now|currently|basically|technically))*\s*$/i;
+const LORE_AGE_ARTICLE = /\b(?:a|an)\s*$/i;
 const LORE_AGE_OTHER_WORD = "(?:sons?|daughters?|kids?|child|children|bab(?:y|ies)|brothers?|sisters?|siblings?|twins?|cousins?|nieces?|nephews?|mother|father|mom|mum|dad|parents?|grand[a-z]*|step[a-z]*|husband|wife|boyfriend|girlfriend|partner|fianc[a-z]*|friends?|roommates?|neighbou?rs?|pets?|dogs?|cats?|pupp(?:y|ies)|kittens?)";
 const LORE_AGE_OTHER_BEFORE = new RegExp(`\\b${LORE_AGE_OTHER_WORD}\\b`, "i");
 const LORE_AGE_OTHER_AFTER = new RegExp(`^[\\s-]*(?:[a-z]+[\\s-]+){0,2}${LORE_AGE_OTHER_WORD}\\b`, "i");
 
 function readLoreAge(text: string): { age: string | null; ambiguous: boolean } {
     if (!text) return { age: null, ambiguous: false };
+    text = ageWordsToDigits(text);
     // The label starts a line or follows "," "|" ";" "(" so "Son's age: 8" is not one.
-    const label = text.match(LORE_AGE_LABEL);
-    // The value runs over commas until a new "Word:" label ("Age: 25, Job: chef").
-    let value = "";
-    if (label) {
-        const parts = label[1].split(",");
-        value = parts[0];
+    // 9.1.9: every label is tried, so an earlier "Looks: ageless, age-defying" does not hide "Age: 25".
+    for (const label of text.matchAll(LORE_AGE_LABEL)) {
+        // W++: the value ends at ")".
+        const raw = label[1] ? label[2].split(")")[0] : label[2];
+        // The value runs over commas until a new "Word:" label ("Age: 25, Job: chef").
+        const parts = raw.split(",");
+        let value = parts[0];
         for (let k = 1; k < parts.length && !/^\s*[a-z][a-z ]{0,20}:/i.test(parts[k]); k++) value += "," + parts[k];
-    }
-    if (/\d/.test(value)) {
+        if (!/\d/.test(value)) continue;
+        const kept = value.replace(LORE_AGE_NOT_AGE, " ");
+        if (/\d/.test(kept)) value = kept;
         const nums = value.match(/\d+/g) || [];
         if (nums.length > 1) return { age: null, ambiguous: true };
         return { age: nums[0], ambiguous: false };
@@ -236,6 +269,13 @@ function readLoreAge(text: string): { age: string | null; ambiguous: boolean } {
         const after = text.slice(at + m[0].length, at + m[0].length + 40);
         const n = m[1] || m[2] || m[3];
         if (LORE_AGE_OTHER_BEFORE.test(scope) || LORE_AGE_OTHER_AFTER.test(after) || /\b(?:has|have|with|of)\b/i.test(scope)) continue;
+        if (LORE_AGE_LOOKS.test(scope)) continue;
+        if (LORE_AGE_ARTICLE.test(lead)) {
+            // "a 25-year-old": hers after "is a" or at the start of a clause ("Sarah, a 25-year-old nurse").
+            // After any other word it is a thing she has or does ("drives a 15-year-old car").
+            if (LORE_AGE_NOW.test(lead.replace(LORE_AGE_ARTICLE, "")) || !clause.replace(LORE_AGE_ARTICLE, "").trim()) return { age: n, ambiguous: false };
+            continue;
+        }
         if (LORE_AGE_NOW.test(lead)) return { age: n, ambiguous: false };
         if (LORE_AGE_PAST.test(lead) || /\b(?:at|by|from)\s*$/i.test(lead)) continue;
         if (fallback === null) fallback = n;
@@ -243,27 +283,30 @@ function readLoreAge(text: string): { age: string | null; ambiguous: boolean } {
     return { age: fallback, ambiguous: false };
 }
 
-// age: the first known age (sheet first). under18: either source is under 18.
-function readContactAges(contactId: string, src: AdultCheckSources): { age: number | null; under18: boolean; loreAmbiguous: boolean } {
+// age: the sheet age, else the lorebook age. under18: that age is under 18. from: its source.
+// 9.1.9: the sheet wins. Before, a lorebook number under 18 ("looks 16 years old", "a
+// 15-year-old car") blocked a character whose sheet said 25, and the toast fix did not help.
+function readContactAges(contactId: string, src: AdultCheckSources): { age: number | null; under18: boolean; loreAmbiguous: boolean; from: "sheet" | "lore" | null } {
     const id = String(contactId || "").trim();
-    const out = { age: null as number | null, under18: false, loreAmbiguous: false };
+    const out = { age: null as number | null, under18: false, loreAmbiguous: false, from: null as "sheet" | "lore" | null };
     if (!id || id === SYSTEM_ID) return out;
     const sheet: any = (src.sheets || {})[id] || null;
-    const entry: any = (src.entries || []).find((e: any) => e?.id === id) || null;
+    // 9.1.9: a recreated lorebook entry has a new id. Find it by name, as the prompts do.
+    const contacts = src.contacts || [];
+    const entry: any = findLoreEntryForContact(src.entries || [], id, contacts.find(c => c.lorebookId === id)?.displayName, new Set(contacts.map(c => c.lorebookId))) || null;
     const lore = readLoreAge(String(entry?.text || ""));
-    out.loreAmbiguous = lore.ambiguous;
-    for (const a of [sheet?.fields?.age, lore.age]) {
+    for (const [a, from] of [[sheet?.fields?.age, "sheet"], [lore.age, "lore"]] as Array<[unknown, "sheet" | "lore"]>) {
         if (a == null || String(a).trim() === "") continue;
         // 9.1.7: no upper limit on the age (it was clamped to 200, which apps then read as no age).
         const r = parseAdultAgeInput(a, { extractDigits: true });
         if (r.under18) {
-            out.under18 = true;
-            const n = parseInt((String(a).match(/\d+/) || [""])[0], 10);
-            if (out.age === null && n > 0) out.age = n;
-            continue;
+            const n = parseInt((ageWordsToDigits(String(a)).match(/\d+/) || [""])[0], 10);
+            return { ...out, under18: true, age: n > 0 ? n : null, from };
         }
-        if (out.age === null && !r.empty && r.valid) out.age = r.age;
+        if (!r.empty && r.valid) return { ...out, age: r.age, from };
+        // A sheet age with no number ("unknown") falls through to the lorebook.
     }
+    out.loreAmbiguous = lore.ambiguous;
     return out;
 }
 
@@ -282,8 +325,11 @@ async function adultBlockedToast(app: string, contactId: string, name: string, s
     const r = readContactAges(contactId, sources || await loadAdultCheckSources());
     const who = name || "This character";
     const how = `Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`;
-    const why = r.under18
-        ? `${who} is under 18 by their character sheet or lorebook entry, and ${app} is for adults only.`
+    // 9.1.9: name the source. A lorebook misread has a fix: the sheet age wins.
+    const why = r.under18 && r.from === "lore"
+        ? `${who} is under 18 by their lorebook entry, and ${app} is for adults only. If that is a wrong read of the entry, enter their age in their character sheet.`
+        : r.under18
+        ? `${who} is under 18 by their character sheet, and ${app} is for adults only.`
         : r.age === null && r.loreAmbiguous
             ? `${who}'s lorebook "Age:" line has more than one number, so ${app} cannot tell their age. ${how}`
             : r.age === null
