@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.2.0
+version: 1.2.2
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.2.0)
+// NAIPhone External App: Dressr (v1.2.2)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -2879,6 +2879,141 @@ function evaluateZoneCoverage(
 
 // The worn pieces as assembleOutfitSnapshot sees them: intimate pieces
 // removed while not allowed, and the locked underwear added.
+// =============================================================================
+// 1.2.1: V5 image tags from the player's coverage fixes
+// =============================================================================
+// Only the player's own fixes on a piece (trait changes, zone chips) add or
+// remove tags, so a piece in Auto keeps the exact 1.2.0 tags. The tag names
+// follow the NovelAI Diffusion V5 (Danbooru) tag set. A tag with adult: true
+// needs intimate items to be allowed for the character (adult content on and
+// an adult character). open_cup, crotchless and assless add no tag: the
+// underwear check and the nude state already decide what shows there.
+const TRAIT_IMAGE_TAGS: Record<string, { tags: string[]; adult?: boolean }> = {
+    cleavage: { tags: ["cleavage"], adult: true },
+    underboob: { tags: ["underboob"], adult: true },
+    sideboob: { tags: ["sideboob"], adult: true },
+    keyhole: { tags: ["cleavage cutout"], adult: true },
+    high_leg: { tags: ["highleg"], adult: true },
+    whale_tail: { tags: ["whale tail (clothing)"], adult: true },
+    tie_side: { tags: ["side-tie"], adult: true },
+    sheer: { tags: ["see-through"], adult: true },
+    wet: { tags: ["wet clothes"], adult: true },
+    mesh: { tags: ["mesh"], adult: true },
+    torn: { tags: ["torn clothes"], adult: true },
+    latex: { tags: ["latex"], adult: true },
+    vinyl: { tags: ["shiny clothes"], adult: true },
+    corseted: { tags: ["corset"], adult: true },
+    blindfolded: { tags: ["blindfold"], adult: true },
+    gagged: { tags: ["gag"], adult: true },
+    open_front: { tags: ["open clothes"] },
+    leather: { tags: ["leather"] },
+    lace: { tags: ["lace trim"] },
+    velvet: { tags: ["velvet"] },
+    denim: { tags: ["denim"] },
+    heeled: { tags: ["high heels"] }
+};
+
+// A removed trait ("-sheer") takes its words out of the piece's own tags
+// ("sheer white blouse" becomes "white blouse") and suppresses its tags.
+// Only traits whose words describe the fabric or the cut are listed, so
+// "-easy_lift" never cuts "pleated skirt" out of a tag.
+const TRAIT_STRIP_RES: Record<string, RegExp> = {
+    sheer: /\b(?:see[\s-]?through|sheer(?:\s+fabric)?|transparent|translucent(?:\s+clothes)?|semi[\s-]?transparent)\b/gi,
+    wet: /\b(?:wet(?:\s+clothes)?|soaked|drenched|dripping)\b/gi,
+    mesh: /\bmesh\b/gi,
+    torn: /\b(?:torn(?:\s+clothes)?|ripped|tattered)\b/gi,
+    lace: /\blace(?:\s+trim)?\b/gi,
+    latex: /\b(?:latex|rubber)\b/gi,
+    leather: /\b(?:leather|pleather)\b/gi,
+    vinyl: /\b(?:vinyl|pvc|shiny\s+clothes)\b/gi,
+    velvet: /\b(?:velvet|velour)\b/gi,
+    cleavage: /\b(?:cleavage|plunging(?:\s+neckline)?|deep[\s-]?v(?:[\s-]?neck(?:line)?)?|low[\s-]?cut)\b/gi,
+    open_front: /\b(?:open[\s-]?front(?:ed)?|open\s+clothes|unbuttoned|unzipped|worn\s+open)\b|\bopen\s+(?=(?:shirt|blouse|jacket|coat|cardigan|robe|hoodie|vest)\b)/gi
+};
+
+function hasPieceFixTags(it: DressrItem): boolean {
+    const cfg = it.coverageConfig;
+    if (!cfg) return false;
+    return !!((cfg.traitOverrides && cfg.traitOverrides.length)
+        || (cfg.leavesExposed && cfg.leavesExposed.length)
+        || (cfg.zoneOverrides && Object.keys(cfg.zoneOverrides).length));
+}
+
+// The tags one zone fix adds. Nipples, groin and butt add none: the underwear
+// check decides those. Feet add none: an empty footwear slot already adds
+// "barefoot".
+function zoneFixImageTags(z: BodyZone, v: ZoneVisibility, allowInt: boolean): string[] {
+    if (v === "sheer") return allowInt && z !== "eyes" && z !== "mouth" && z !== "head_face" ? ["see-through"] : [];
+    const bare = v === "exposed";
+    if (z === "shoulders") return bare ? ["bare shoulders"] : [];
+    if (z === "arms") return bare ? ["bare arms"] : [];
+    if (z === "lower_legs") return bare ? ["bare legs"] : [];
+    if (z === "thighs") return bare ? (allowInt ? ["bare legs", "thighs"] : ["bare legs"]) : [];
+    if (z === "back") return bare && allowInt ? ["bare back"] : [];
+    if (z === "midriff") return !allowInt ? [] : (bare ? ["midriff", "navel"] : (v === "partial" ? ["midriff peek"] : []));
+    if (z === "chest") return allowInt && v === "partial" ? ["cleavage"] : [];
+    return [];
+}
+
+// 1.2.1: the image tags of one worn piece with the player's fixes.
+// finalZones is the layered coverage of the whole outfit: a zone fix adds its
+// tag only while no other piece covers that zone more. With finalZones null
+// (the modal preview) the piece counts as worn alone.
+// tags: the piece's own tags with removed-trait words taken out.
+// skipped: tags left out because intimate items are off for the character.
+function pieceFixImageTags(
+    it: DressrItem,
+    finalZones: Record<BodyZone, ZoneCoverageEntry> | null,
+    allowInt: boolean
+): { tags: string; extra: string[]; suppress: string[]; skipped: string[] } {
+    const out = { tags: it.v5Tags || "", extra: [] as string[], suppress: [] as string[], skipped: [] as string[] };
+    const cfg = it.coverageConfig;
+    if (!cfg) return out;
+    const add = (tags: string[], adult: boolean): void => {
+        for (const t of tags) {
+            const list = adult && !allowInt ? out.skipped : out.extra;
+            if (!list.includes(t)) list.push(t);
+        }
+    };
+
+    for (const raw of cfg.traitOverrides || []) {
+        const neg = raw.charAt(0) === "-";
+        const name = neg ? raw.slice(1) : raw;
+        const map = TRAIT_IMAGE_TAGS[name];
+        if (!neg) {
+            if (!map) continue;
+            const tags = name === "open_front" && it.slot === "top" ? ["open shirt"] : map.tags;
+            add(tags, !!map.adult || ADULT_ONLY_TRAITS.includes(name));
+            continue;
+        }
+        if (map) for (const t of map.tags) if (!out.suppress.includes(t)) out.suppress.push(t);
+        const re = TRAIT_STRIP_RES[name];
+        if (!re) continue;
+        out.tags = out.tags.split(",")
+            .map(t => t.replace(re, " ").replace(/\s+/g, " ").replace(/^[\s\-]+|[\s\-]+$/g, ""))
+            .filter(t => t && t.toLowerCase() !== "clothes")
+            .join(", ");
+    }
+
+    const want: Partial<Record<BodyZone, ZoneVisibility>> = { ...(cfg.zoneOverrides || {}) };
+    for (const z of cfg.leavesExposed || []) want[z] = "exposed";
+    for (const z of Object.keys(want) as BodyZone[]) {
+        const v = want[z]!;
+        if (ZONE_RANK[v] < ZONE_RANK.partial) continue;
+        if (finalZones) {
+            const fin = finalZones[z];
+            if (!fin || ZONE_RANK[fin.visibility] < ZONE_RANK[v]) continue;
+        }
+        const tags = zoneFixImageTags(z, v, true);
+        const safe = zoneFixImageTags(z, v, false);
+        add(safe, false);
+        add(tags.filter(t => !safe.includes(t)), true);
+    }
+    // A tag both added and suppressed (e.g. "-sheer" with a sheer zone chip) stays added.
+    out.suppress = out.suppress.filter(t => !out.extra.includes(t));
+    return out;
+}
+
 function resolveSnapshotWearables(state: DressrState, characterId: string, allowInt: boolean): {
     realWearable: DressrItem[];
     bySlot: Partial<Record<DressrSlot, DressrItem>>;
@@ -3335,6 +3470,12 @@ function assembleOutfitSnapshot(
     };
     const orderedWearable = [...filteredWearable].sort((a, b) => (slotRenderOrder[a.slot] || 99) - (slotRenderOrder[b.slot] || 99));
 
+    // 1.2.1: the player's coverage fixes change the piece's V5 tags. The zone
+    // tags need the layered coverage, so it is only built when a piece has a fix.
+    const finalZones = orderedWearable.some(it => !it.lockedDefault && hasPieceFixTags(it))
+        ? evaluateZoneCoverage(state, characterId, bySlot, filteredWearable, { allowIntimate: allowInt }).zones
+        : null;
+
     for (const item of orderedWearable) {
         // 1.1.4: locked underwear is not a stored item, so Core never gets its id.
         if (!item.lockedDefault) {
@@ -3345,7 +3486,11 @@ function assembleOutfitSnapshot(
             // Item remains equipped in wardrobe, but its V5 tags are omitted while covered by opaque outer clothing
             continue;
         }
-        if (item.v5Tags) equippedV5Parts.push(item.v5Tags);
+        const fix = finalZones && !item.lockedDefault && hasPieceFixTags(item) ? pieceFixImageTags(item, finalZones, allowInt) : null;
+        const ownTags = fix ? fix.tags : item.v5Tags;
+        if (ownTags) equippedV5Parts.push(ownTags);
+        if (fix && fix.extra.length) equippedV5Parts.push(fix.extra.join(", "));
+        if (fix && fix.suppress.length) allSuppress.push(fix.suppress.join(", "));
         if (!item.isBaseItem) {
             if (item.suppressTags) {
                 allSuppress.push(item.suppressTags);
@@ -8918,9 +9063,86 @@ function customDraftFromItem(it: DressrItem, coverageOpen: boolean): ReturnType<
     };
 }
 
+// 1.2.2: the trait buttons in the item modal. Each tap goes off → add → remove
+// → off, and writes the trait text, so the text box and the buttons stay the same list.
+const TRAIT_BUTTON_GROUPS: { label: string; traits: string[] }[] = [
+    { label: "Adds an image tag", traits: ["open_front", "leather", "lace", "velvet", "denim", "heeled", "sheer", "wet", "mesh", "torn", "latex", "vinyl", "cleavage", "underboob", "sideboob", "keyhole", "high_leg", "whale_tail", "tie_side", "corseted", "blindfolded", "gagged"] },
+    { label: "No image tag", traits: ["easy_lift", "tearaway", "hooded", "mittened", "zippered_crotch", "snap_crotch", "front_clasp", "open_cup", "crotchless", "assless", "hobbled", "collared", "cuffed"] }
+];
+// Buttons not offered while intimate items are off for the character (adult
+// content off, or not an adult). A trait typed by hand stays in the text.
+const TRAIT_BUTTONS_ADULT_ONLY = [
+    "cleavage", "underboob", "sideboob", "keyhole", "high_leg", "whale_tail", "tie_side", "corseted", "latex",
+    "zippered_crotch", "snap_crotch", "front_clasp", "hobbled", "collared", "cuffed", ...ADULT_ONLY_TRAITS
+];
+
+// The text box id changes when a button or Enter rewrites the trait text.
+// NovelAI can keep a text box's old value on an in-place modal update, and a new
+// id makes it build a new box with the new text.
+let _traitInputRev = 0;
+
+function traitTokenState(tokens: string[], trait: string): "" | "+" | "-" {
+    if (tokens.includes("-" + trait)) return "-";
+    if (tokens.includes(trait)) return "+";
+    return "";
+}
+
+function cycleTraitInText(text: string, trait: string): string {
+    const tokens = parseTraitsLine(text);
+    const cur = traitTokenState(tokens, trait);
+    const rest = tokens.filter(t => t !== trait && t !== "-" + trait);
+    if (cur === "") rest.push(trait);
+    else if (cur === "+") rest.push("-" + trait);
+    return rest.join(", ");
+}
+
+function buildTraitButtons(allowInt: boolean, detected: string[]): ExternalUiNode[] {
+    const tokens = parseTraitsLine(_customDraft.traitText);
+    const out: ExternalUiNode[] = [];
+    for (const g of TRAIT_BUTTON_GROUPS) {
+        const traits = g.traits.filter(t => allowInt || !TRAIT_BUTTONS_ADULT_ONLY.includes(t));
+        if (!traits.length) continue;
+        out.push({ kind: "text", text: g.label, style: { fontSize: "10px", color: "rgba(244,114,182,0.9)", fontWeight: "700" } });
+        out.push({
+            kind: "row",
+            style: { flexWrap: "wrap", gap: "4px" },
+            content: traits.map(t => {
+                const st = traitTokenState(tokens, t);
+                const name = t.replace(/_/g, " ");
+                const auto = detected.includes(t) ? " (auto)" : "";
+                return {
+                    kind: "button",
+                    text: st === "+" ? `+ ${name}` : (st === "-" ? `− ${name}` : `${name}${auto}`),
+                    actionId: "cg_cycle_trait",
+                    payload: { trait: t },
+                    style: st === "-"
+                        ? { ...UI_STYLES.pillBtn(true, "rgba(239,68,68,0.35)"), border: "1px solid rgba(248,113,113,0.75)" }
+                        : UI_STYLES.pillBtn(st === "+", "rgba(34,197,94,0.35)")
+                };
+            })
+        });
+    }
+    return out;
+}
+
+// 1.2.1: the modal line that shows how the fixes change the image tags.
+function imageTagPreviewText(draftItem: DressrItem, allowInt: boolean): string {
+    if (!hasPieceFixTags(draftItem)) return "Image tags: no change (Auto).";
+    const fix = pieceFixImageTags(draftItem, null, allowInt);
+    const parts: string[] = [];
+    if (fix.extra.length) parts.push(`adds ${fix.extra.join(", ")}`);
+    if (fix.tags !== (draftItem.v5Tags || "")) parts.push(`tags become "${fix.tags || "(empty)"}"`);
+    if (fix.suppress.length) parts.push(`blocks ${fix.suppress.join(", ")}`);
+    let text = `Image tags: ${parts.length ? parts.join(" • ") : "no change"}.`;
+    if (fix.skipped.length) text += ` Needs adult content: ${fix.skipped.join(", ")}.`;
+    const zoneFix = Object.keys(draftItem.coverageConfig?.zoneOverrides || {}).length || (draftItem.coverageConfig?.leavesExposed || []).length;
+    if (zoneFix) text += " A zone tag counts only while no other worn piece covers that zone.";
+    return text;
+}
+
 // 1.2.0: the "Coverage & Exposure" section of the item modal. Collapsed
 // unless the piece has a fix or the player just used one of its controls.
-function buildCoverageEditorSection(): ExternalUiNode {
+function buildCoverageEditorSection(allowInt: boolean): ExternalUiNode {
     const cfg = draftCoverageConfig();
     const draftItem: DressrItem = {
         id: "draft",
@@ -8939,6 +9161,8 @@ function buildCoverageEditorSection(): ExternalUiNode {
     };
     const autoFp = buildItemFootprint(draftItem, { ignoreUserZones: true });
     const finalFp = buildItemFootprint(draftItem);
+    // 1.2.2: the traits the words give, without the player's trait changes.
+    const detectedTraits = buildItemFootprint({ ...draftItem, coverageConfig: { ...(cfg || {}), traitOverrides: [] } }, { ignoreUserZones: true }).traits;
     const modeMeta = EXPOSURE_MODES.find(m => m.id === _customDraft.exposureMode) || EXPOSURE_MODES[0];
     const hasFix = !!cfg;
 
@@ -8988,16 +9212,21 @@ function buildCoverageEditorSection(): ExternalUiNode {
         content.push({ kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: g.zones.map(chip) });
     }
     content.push(
-        { kind: "text", text: "Trait changes (comma-separated, \"-\" removes):", style: { fontSize: "11px", fontWeight: "700" } },
+        { kind: "text", text: "Trait changes (comma-separated, \"-\" removes, Enter applies):", style: { fontSize: "11px", fontWeight: "700" } },
         {
             kind: "textInput",
+            id: `cg_traits_${_traitInputRev}`,
             fieldKey: "cg_traits",
             initialValue: _customDraft.traitText,
             placeholder: "e.g., easy_lift, -sheer",
+            submitActionId: "cg_traits_submit",
             style: { width: "100%" }
         },
-        { kind: "text", text: `This piece: ${resultText}`, style: { fontSize: "10px", color: "#93c5fd" } },
         { kind: "text", text: `Traits: ${finalFp.traits.length ? finalFp.traits.join(", ") : "(none)"}`, style: { fontSize: "10px", color: "#c4b5fd" } },
+        { kind: "text", text: "Tap a trait: add (+) → remove (−) → off. \"(auto)\" means Dressr finds it in the words.", style: { fontSize: "10px", color: "rgba(255,255,255,0.55)" } },
+        ...buildTraitButtons(allowInt, detectedTraits),
+        { kind: "text", text: `This piece: ${resultText}`, style: { fontSize: "10px", color: "#93c5fd" } },
+        { kind: "text", text: imageTagPreviewText(draftItem, allowInt), style: { fontSize: "10px", color: "#86efac" } },
         {
             kind: "row",
             style: { justifyContent: "flex-end" },
@@ -9107,7 +9336,7 @@ async function openAddClothingModal(state: DressrState, inPlace = false): Promis
                     placeholder: "Short prose summary (e.g., a cozy pastel cardigan)",
                     style: { width: "100%" }
                 },
-                buildCoverageEditorSection(),
+                buildCoverageEditorSection(allowInt),
                 {
                     kind: "row",
                     style: { gap: "8px", justifyContent: "flex-end", marginTop: "4px" },
@@ -9443,7 +9672,8 @@ async function handleUiEvent(data: any): Promise<void> {
     }
 
     if (actionId === "cg_set_slot" || actionId === "cg_set_tier" || actionId === "cg_autofill_tags" || actionId === "cg_save_item"
-        || actionId === "cg_set_exposure" || actionId === "cg_cycle_zone" || actionId === "cg_reset_coverage") {
+        || actionId === "cg_set_exposure" || actionId === "cg_cycle_zone" || actionId === "cg_reset_coverage"
+        || actionId === "cg_cycle_trait" || actionId === "cg_traits_submit") {
         if (typeof drafts.cg_name === "string") _customDraft.name = drafts.cg_name;
         if (typeof drafts.cg_desc === "string") _customDraft.description = drafts.cg_desc;
         if (typeof drafts.cg_v5Tags === "string") _customDraft.v5Tags = drafts.cg_v5Tags;
@@ -9473,11 +9703,23 @@ async function handleUiEvent(data: any): Promise<void> {
             await openAddClothingModal(state, true);
             return;
         }
+        // 1.2.2: trait buttons, and Enter in the trait box.
+        if (actionId === "cg_cycle_trait" || actionId === "cg_traits_submit") {
+            const trait = cleanTraitToken(payload.trait).replace(/^-/, "");
+            _customDraft.traitText = actionId === "cg_cycle_trait" && trait
+                ? cycleTraitInText(_customDraft.traitText, trait)
+                : parseTraitsLine(_customDraft.traitText).join(", ");
+            _traitInputRev++;
+            _customDraft.coverageOpen = true;
+            await openAddClothingModal(state, true);
+            return;
+        }
         if (actionId === "cg_reset_coverage") {
             _customDraft.exposureMode = "auto";
             _customDraft.zoneOverrides = {};
             _customDraft.leavesExposed = [];
             _customDraft.traitText = "";
+            _traitInputRev++;
             _customDraft.coverageOpen = true;
             await openAddClothingModal(state, true);
             return;

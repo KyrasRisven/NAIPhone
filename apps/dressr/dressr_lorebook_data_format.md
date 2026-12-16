@@ -64,7 +64,7 @@ Defines a single canonical base wardrobe piece (marked `isBaseItem: true`). If t
 | `exposure` | `exposure_mode` | Exposure | How the piece shows the underwear: `not_exposing`, `exposes_upper`, `exposes_lower`, `exposes_both`, or `custom`. Leave it out for `auto` (Dressr reads the name and tags). Since Dressr 1.2.0. |
 | `coverage` | `zones`, `zone_coverage` | Zone list | Fixes for single body zones, such as `chest=partial, nipples=covered, back=not_covered`. A value is `covered`, `partial`, `sheer`, `intimate_only`, `exposed`, or `not_covered` (the piece does not cover that zone). Since Dressr 1.2.0. |
 | `leaves_exposed` | — | Zone list | Zones this piece does not cover, such as `back, butt`. The same as `zone=not_covered` in `coverage`. |
-| `traits` | `trait_overrides` | Trait list | Garment traits to add or remove (`-` removes), such as `easy_lift, -sheer`. `-sheer` also stops the piece from reading as see-through. Since Dressr 1.2.0. |
+| `traits` | `trait_overrides` | Trait list | Garment traits to add or remove (`-` removes), such as `easy_lift, -sheer`. `-sheer` also stops the piece from reading as see-through. Since Dressr 1.2.0. Since 1.2.1, a known trait adds its image tag (`wet` adds `wet clothes`), and a removed one takes its words out of `v5_tags` (`-sheer` turns `sheer white blouse` into `white blouse`). |
 
 The zones are `head_face`, `eyes`, `mouth`, `neck`, `shoulders`, `chest`, `nipples`, `back`, `midriff`, `arms`, `wrists_hands`, `hips_pelvis`, `groin`, `butt`, `thighs`, `lower_legs`, and `feet`. The player sets the same fixes in the item editor, under **🩱 Coverage & Exposure**. The export writes these lines only for pieces that have a fix.
 
