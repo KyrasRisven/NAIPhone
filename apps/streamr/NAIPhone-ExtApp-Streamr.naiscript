@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797390000000
-version: 1.29.0
+version: 1.29.1
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -594,6 +594,43 @@ function collectNodeActionIds(nodes: ExtUiNode[] | undefined, out: Set<string>):
   }
 }
 
+// 1.29.1: The same test as Mapr 1.0.40. True when every code point of the text is an emoji, symbol,
+// punctuation or space. The test lists the symbol ranges and does not list letters, because QuickJS has no
+// \p{...}. Thus a letter or digit of any script makes the text count as words. Ranges: ASCII punctuation,
+// © ® · × ÷, U+2000-2BFF (punctuation, arrows, shapes, dingbats), the CJK emoji 〰 〽 ㊗ ㊙, variation
+// selectors, U+1F000-1FAFF (emoji) and emoji tag characters.
+function isSymbolOnlyText(t: string): boolean {
+  let seen = false;
+  for (const ch of t) {
+    const c = ch.codePointAt(0) || 0;
+    const ok = c <= 0x20 || (c < 0x7F && !/[A-Za-z0-9]/.test(ch)) ||
+      c === 0xA0 || c === 0xA9 || c === 0xAE || c === 0xB7 || c === 0xD7 || c === 0xF7 ||
+      (c >= 0x2000 && c <= 0x2BFF) || c === 0x3000 || c === 0x3030 || c === 0x303D ||
+      c === 0x3297 || c === 0x3299 || (c >= 0xFE00 && c <= 0xFE0F) ||
+      (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0xE0020 && c <= 0xE007F);
+    if (!ok) return false;
+    if (c > 0x20 && c !== 0xA0 && c !== 0x3000) seen = true;
+  }
+  return seen;
+}
+
+// 1.29.1: The same style as Mapr 1.0.40. A button whose text is only emoji or symbols gets its content
+// centered, because NovelAI places that glyph off center in a narrow button. Buttons with letters or digits
+// keep their style. A display that the caller set stays. A button with a set width loses its side padding.
+function centerSymbolButtonStyle(text: string, style?: Record<string, any>): Record<string, any> | undefined {
+  if (!isSymbolOnlyText(text)) return style;
+  const s: Record<string, any> = { ...(style || {}) };
+  if (s.display === undefined) s.display = "flex";
+  s.alignItems = "center";
+  s.justifyContent = "center";
+  s.textAlign = "center";
+  if (s.width !== undefined) {
+    s.paddingLeft = "0";
+    s.paddingRight = "0";
+  }
+  return s;
+}
+
 const vui = {
   part: {
     column(opts: { id?: string; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
@@ -629,13 +666,16 @@ const vui = {
     },
     button(opts: { id?: string; text?: string; iconId?: string; disabled?: boolean; style?: Record<string, any>; callback?: () => any }): ExtUiNode {
       const actionId = registerVuiCallback(opts.callback);
+      const text = String(opts.text ?? "");
+      // 1.29.1: A button with only emoji or symbols has its content centered. An icon button keeps its style.
+      const style = opts.iconId ? opts.style : centerSymbolButtonStyle(text, opts.style);
       return {
         kind: "button",
         ...(opts.id ? { id: opts.id } : {}),
-        text: String(opts.text ?? ""),
+        text,
         ...(opts.iconId ? { iconId: opts.iconId } : {}),
         ...(opts.disabled ? { disabled: true } : {}),
-        ...(opts.style ? { style: opts.style } : {}),
+        ...(style ? { style } : {}),
         actionId
       };
     },
@@ -19075,7 +19115,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.29.0 (room guests by hand without a map app) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.29.1 (symbol buttons centered) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

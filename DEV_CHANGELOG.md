@@ -17,6 +17,7 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Streamr 1.28.0: `fetchHostRoster` no longer adds enabled lorebook entries that are not contacts (`isLorebookOnly` is gone), so places stop showing as channels and each roster call skips one `getLorebookEntries` RPC. The Lobby list also drops hidden contacts (`inContacts === false`), like the guest and viewer pickers.
 - Mapr 1.0.39: `classifyLorebookLocationEntry` checks `categoryName` and `categoryHeader` against `LORE_EXPLICIT_LOCATION_TYPE_RX` after the entry's own type markers (steps 1 and 2) and before the keyword steps. A match gives the tag `category`. The From Lore search also matches `categoryName`.
 - Mapr 1.0.40: `uiButton` passes the style through `centerSymbolButtonStyle`, which adds flex centering (and no side padding when the button has a width) when `isSymbolOnlyText` is true. `isSymbolOnlyText` accepts only listed emoji, symbol and punctuation code-point ranges, so a letter or digit of any script keeps the style as is. A button with `iconId` and a `display` that the caller set keep their style.
+- Streamr 1.29.1: `vui.part.button` passes the style through `centerSymbolButtonStyle` and `isSymbolOnlyText`, copied from Mapr 1.0.40, so every Streamr button with only emoji or symbols has its content centered. Icon buttons keep their style.
 
 ## 9.1.8
 
