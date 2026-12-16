@@ -30,10 +30,12 @@ const STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP = "naiphone_location_snapshots";
 const STORAGE_KEY_EXT_GALLERY = "naiphone_ext_gallery_v1";
 const EXT_HOOKS_VERSION = "1.7";  // 9.1.7: 1.6 adds the live stream bus (naiphone:stream:*), and 1.7 adds streams that the player hosts
 const SCRIPT_VERSION = "9.1.10";
+/** 9.1.10: true in NAIPhone Lite, which leaves out Lustron, Scrollr, Clickr and Bloomr. tools/join.js sets it. */
+const NAIPHONE_LITE: boolean = /*@NAIPHONE_LITE*/false;
 /** When true, append generation params (e.g. max_tokens) to LLM context blocks and debug previews */
 const APPEND_LLM_PARAMS_TO_CONTEXT = false;
 
-let updateNote = "NEW in 9.1.10: APP STORE\n・🛍️ App Store: a new home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link.\n・Hide adult-only apps: while adult content is off, Lustron and adult-only add-ons are hidden from the home screen and the App Store. Turn it off under Settings › Home Screen Preferences.\n・Bridge 8.4.26: the Story Painter is now built into the bridge. If you still have the separate Story Painter userscript in Tampermonkey, remove it.";
+let updateNote = "NEW in 9.1.10: APP STORE\n・🛍️ App Store: a new home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link.\n・NAIPhone Lite: a second download, the same phone without Lustron, Scrollr, Clickr and Bloomr. Use one or the other. Your posts, profiles and credits in those apps are kept for when you go back to the full NAIPhone.\n・Hide adult-only apps: while adult content is off, Lustron and adult-only add-ons are hidden from the home screen and the App Store. Turn it off under Settings › Home Screen Preferences.\n・Bridge 8.4.26: the Story Painter is now built into the bridge. If you still have the separate Story Painter userscript in Tampermonkey, remove it.";
 
 
 async function isSpeedOverSafetyEnabled(): Promise<boolean> {

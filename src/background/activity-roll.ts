@@ -94,7 +94,7 @@ async function triggerBackgroundMessengerActivity(probabilityFactor: number): Pr
         // 8.51.0: your Bloomr profile can be why they text. Always for someone
         // who has never texted you; now and then otherwise.
         try {
-            const _mine = await getBloomrMyProfile(state.currentPersonaId);
+            const _mine = NAIPHONE_LITE ? null : await getBloomrMyProfile(state.currentPersonaId);
             const _thr = state.threads[threadId] || [];
             if (_mine && (_thr.length === 0 || api.v1.random.int(1, 100) <= 35)) {
                 _pingNote = `${formatBloomrMyProfile(personaName, _mine, await getContactKnownAge(state.currentPersonaId))}\n[ ${contact.displayName} has seen ${personaName}'s Bloomr profile above. Let something in it be why they are texting now (a match, something in the bio, an interest they share or tease about), in their own way. ]`;
@@ -131,9 +131,9 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
     _lastBackgroundRollAt = _rollNow;
     const prefs = await getPrefs();
     const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
-    const scrollrOn = (prefs as any).enableScrollrActivity !== false;
+    const scrollrOn = !NAIPHONE_LITE && (prefs as any).enableScrollrActivity !== false;
     const messengerOn = (prefs as any).messengerActivity !== false;
-    const lustronOn = adultContentEnabled && (prefs as any).enableLustronActivity !== false;
+    const lustronOn = !NAIPHONE_LITE && adultContentEnabled && (prefs as any).enableLustronActivity !== false;
     const extBgList = getBackgroundEligibleExternalApps(adultContentEnabled);
     if (!scrollrOn && !messengerOn && !lustronOn && extBgList.length === 0) return;
 

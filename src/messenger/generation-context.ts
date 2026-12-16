@@ -809,7 +809,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // 8.71.0: in a chat that began on Bloomr, they can see your profile too.
     if (!contact.isGroup && bloomrProfileCtxBlock) {
         try {
-            const _myB = await getBloomrMyProfile(currentPersonaId);
+            const _myB = NAIPHONE_LITE ? null : await getBloomrMyProfile(currentPersonaId);
             if (_myB) _parts.push(formatBloomrMyProfile(await resolveContextName(currentPersonaId), _myB, await getContactKnownAge(currentPersonaId)));
         } catch {}
     }

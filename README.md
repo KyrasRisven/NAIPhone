@@ -7,6 +7,7 @@ Based on Chat Simulator by Davits1, built on NAIPhone V8 by Myrmex.
 ## Install
 
 1. **The script.** In NovelAI, open your story's script settings and add `NAIPhone.naiscript` from the latest release.
+   - Want a smaller phone? `NAIPhone-Lite.naiscript` is the same phone without Lustron, Scrollr, Clickr and Bloomr. Add one or the other, not both. Your saved posts, profiles and credits in those apps are kept if you switch.
 2. **The bridge.** Install [Tampermonkey](https://www.tampermonkey.net/), then add `bridge/NAIPhone-bridge.user.js`. It draws the images, puts Camera photos into the story, plays the phone sounds, and does much of the phone's look.
    - Had the separate **Story Painter** userscript from before bridge 8.4.26? It's built into the bridge now, so remove it from Tampermonkey.
 3. **Apps (optional).** Extra apps are separate scripts. The phone's 🛍️ App Store lists them and says which ones need an update. Add each one to the same story the same way, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.

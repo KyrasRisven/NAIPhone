@@ -1,4 +1,6 @@
-// ── Scrollr: reply clean-up ─────────────────────────────────────────────────
+// ── Reply clean-up (shared) ─────────────────────────────────────────────────
+// Started in Scrollr; the Camera and background activity use it too, so it is
+// in the core and stays in NAIPhone Lite.
 
 /** Canonical Scrollr post layout: prose → hashtags → repaired ⦗⦘ + ⟬⟭ block(s). */
 function reassembleScrollrPostWithPrompt(text: string): string {
