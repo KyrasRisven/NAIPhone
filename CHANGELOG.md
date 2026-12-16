@@ -11,6 +11,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Streamr › with Mapr, the Director no longer shows the Public place switch and 📍 I am in the room when Mapr has no place for the streamer. An 📍 I am in the room from before Mapr started ends when Mapr starts (Streamr 1.28.0).
 - Fixed: Streamr › with no map app, a new Background in the Director now moves a From Location stream too, so a stranger stays behind (Streamr 1.28.0).
 - New: Mapr › 📥 From Lore lists every entry of a lorebook category that is marked as places. Put type:place in the category name, such as Places [type:place], or in the category's entry header. A type: line in an entry itself still wins. The search also finds entries by their category name (Mapr 1.0.39).
+- Fixed: Mapr › buttons that show only an emoji or a symbol, such as ✏️, 🙈, ★ or ◀, now show it in the center of the button (Mapr 1.0.40).
 
 ## 9.1.8
 - Streamr › Custom streams: pick ✍️ Custom as the stream type and write what the stream is about. The AI follows your idea for the whole stream, on your own stream too. Turn on 1-on-1 to make it a private stream for one viewer.

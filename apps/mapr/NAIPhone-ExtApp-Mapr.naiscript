@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797292800000
-version: 1.0.39
+version: 1.0.40
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.39";
+const APP_VERSION = "1.0.40";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -10981,6 +10981,45 @@ function formatOccupantsByRoom(state, loc, occupants, playerHere) {
     return order.map(function (k) { return (k ? (k + ": ") : "") + groups[k].join(", "); }).join(" · ");
 }
 
+// 1.0.40: true when every code point of the text is an emoji, symbol, punctuation
+// or space. The test lists the symbol ranges and does not list letters, because QuickJS
+// has no \p{...}. Thus a letter or digit of any script (Latin, Cyrillic, Hanzi, Kana,
+// Arabic, ...) makes the text count as words. Ranges: ASCII punctuation, © ® · × ÷,
+// U+2000-2BFF (punctuation, arrows, shapes, dingbats), the CJK emoji 〰 〽 ㊗ ㊙,
+// variation selectors, U+1F000-1FAFF (emoji) and emoji tag characters.
+function isSymbolOnlyText(t) {
+    let seen = false;
+    for (const ch of t) {
+        const c = ch.codePointAt(0);
+        const ok = c <= 0x20 || (c < 0x7F && !/[A-Za-z0-9]/.test(ch)) ||
+            c === 0xA0 || c === 0xA9 || c === 0xAE || c === 0xB7 || c === 0xD7 || c === 0xF7 ||
+            (c >= 0x2000 && c <= 0x2BFF) || c === 0x3000 || c === 0x3030 || c === 0x303D ||
+            c === 0x3297 || c === 0x3299 || (c >= 0xFE00 && c <= 0xFE0F) ||
+            (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0xE0020 && c <= 0xE007F);
+        if (!ok) return false;
+        if (c > 0x20 && c !== 0xA0 && c !== 0x3000) seen = true;
+    }
+    return seen;
+}
+
+// 1.0.40: a button whose text is only emoji or symbols gets its content centered,
+// because NovelAI places that glyph off center in a narrow button. Buttons with
+// letters or digits in any script keep their style as is. A display that the caller set
+// stays, because the image bridge hides and shows some of these buttons by display.
+function centerSymbolButtonStyle(text, style) {
+    if (!isSymbolOnlyText(String(text == null ? "" : text))) return style;
+    const s = Object.assign({}, style || {});
+    if (s.display === undefined) s.display = "flex";
+    s.alignItems = "center";
+    s.justifyContent = "center";
+    s.textAlign = "center";
+    if (s.width !== undefined) {
+        s.paddingLeft = "0";
+        s.paddingRight = "0";
+    }
+    return s;
+}
+
 function uiButton(text, actionId, opts) {
     const o = opts || {};
     return {
@@ -10992,7 +11031,7 @@ function uiButton(text, actionId, opts) {
         actionId: actionId,
         closeModalId: o.closeModalId,
         payload: o.payload,
-        style: o.style
+        style: o.iconId ? o.style : centerSymbolButtonStyle(text, o.style)
     };
 }
 
