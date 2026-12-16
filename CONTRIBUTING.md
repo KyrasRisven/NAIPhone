@@ -8,14 +8,16 @@ Edit the parts in `src/`, never a file in `dist/`. The build joins the parts and
 
 1. Branch from `main`.
 2. Edit the part in `src/` whose theme fits the change (see "Where code goes" below). Leave a short comment on anything a later reader could get wrong, starting with the version number, for example `// 9.1.0: ...`.
-3. Run `npm run check`. Every line must pass. It checks that:
+3. Run `npm run check`. Every line must pass. It builds both release files, NAIPhone and NAIPhone Lite, and checks for each that:
    - every `.ts` file in `src/` is listed once in `src/order.txt`, and every listed file exists;
-   - the built file is the same program as the source (token by token);
+   - the release file keeps the header and every top-level name (`tools/minify.js` shortens only names inside functions);
    - the header `version:` matches `SCRIPT_VERSION`;
    - there are no type errors;
    - no `u`-flag regex uses an escape QuickJS rejects;
    - NovelAI's TypeScript step can still read the result;
    - the built file is under 2 MB.
+
+   The release file is shortened, so it is hard to read. To debug, load `dist/NAIPhone.full.naiscript` (the parts joined, comments and all) or run `npm run build:readable` for `dist/NAIPhone.readable.naiscript` (no comments, names as written).
 4. Open a pull request. Say what changed for players, in a sentence or two.
 
 ## Where code goes

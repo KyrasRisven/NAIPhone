@@ -34,7 +34,7 @@ npm install
 npm run check
 ```
 
-`npm run check` builds `dist/NAIPhone.naiscript` and runs every release check. See [CONTRIBUTING.md](CONTRIBUTING.md).
+`npm run check` builds `dist/NAIPhone.naiscript` and `dist/NAIPhone-Lite.naiscript` and runs every release check. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
