@@ -120,37 +120,47 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
         _settingsRowButton("\u{1F4F1}", "Apps", join(["Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
         _settingsRowButton("\u{1F514}", "Sounds and alerts", "background activity per app", () => go(() => openSettingsSection("alerts", refresh))),
         _settingsRowButton("\u{1F4BE}", "Data", "backups, restore, clean up, delete", () => go(() => openSettingsData(refresh))),
-        _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and app data to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
+        _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and hook providers to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
     );
     handle = await navModalOpen({ title: "\u2699\uFE0F Settings", size: "small", content: rows }, () => openSettingsHome(refresh));
 }
-// 9.1.9: Settings › Debug info. One text box to copy into a bug report: the
-// NAIPhone version, each external app's version, the contact counts, and then
-// each app's own debug text (app:debug-info, see collectExternalAppDebugInfo).
+// 9.1.9: Settings › Debug info. One text box to copy into a bug report, with only
+// the facts a bug report needs most. The bridge (8.4.25+) finds the text box
+// by its part id and writes its own version over the "Bridge:" line, because the
+// script cannot see the bridge. Hook B (clock) and Hook C (gallery) have no providers.
+const DEBUG_BRIDGE_LINE = "Bridge: not found (not installed, or older than 8.4.25)";
 async function buildDebugInfoText(): Promise<string> {
     const st = await getChatState();
-    const lines: string[] = [];
-    lines.push(`NAIPhone ${SCRIPT_VERSION} (external app API ${NAIPHONE_EXT_API_VERSION}, hooks ${EXT_HOOKS_VERSION})`);
+    let adult = false;
+    try { adult = (await getConfigValue("enable_adult_content")) === true; } catch { }
     const people = st.contacts.filter(c => c && !c.isGroup && c.lorebookId !== PROTAGONIST_ID);
     const hidden = people.filter(c => c.inContacts === false || c.contactVisible === false).length;
     const groups = st.contacts.filter(c => c && c.isGroup).length;
-    lines.push(`Contacts: ${people.length}${hidden ? ` (${hidden} hidden)` : ""}, group chats: ${groups}`);
-    const infos = await collectExternalAppDebugInfo();
-    lines.push("", `External apps: ${infos.length || "none"}`);
-    for (const a of infos) lines.push(`- ${a.label} (${a.appId}) ${a.version || "version unknown"}`);
-    for (const a of infos) {
-        lines.push("", `== ${a.label} ==`);
-        lines.push(a.text === null ? "(no answer: the app may be older than NAIPhone 9.1.9)" : (a.text.trim() || "(no debug data)"));
-    }
+    const lines: string[] = [
+        `NAIPhone ${SCRIPT_VERSION} (external app API ${NAIPHONE_EXT_API_VERSION}, hooks ${EXT_HOOKS_VERSION})`,
+        DEBUG_BRIDGE_LINE,
+        `Adult content: ${adult ? "on" : "off"}`,
+        `Contacts: ${people.length}${hidden ? ` (${hidden} hidden)` : ""}, group chats: ${groups}`
+    ];
+    const apps = Array.from(_externalApps.values());
+    lines.push("", `External apps: ${apps.length || "none"}`);
+    for (const m of apps) lines.push(`- ${m.label} (${m.appId}) ${m.version || "version unknown"}`);
+    const providers = (name: string, recs: { providerId: string; scriptId: string; priority: number }[]) => {
+        const list = recs.slice().sort((x, y) => y.priority - x.priority)
+            .map(r => `${resolveHookProviderAppLabel(r.providerId, r.scriptId)} (priority ${r.priority})`);
+        lines.push(`- ${name}: ${list.length ? list.join(", ") : "none"}`);
+    };
+    lines.push("", "Hook providers:");
+    providers("Hook A, clothing", Array.from(outfitProviders.values()).filter(p => p.capability === "outfit_provider" && !!p.scriptId));
+    providers("Hook D, location", Array.from(locationProviders.values()).filter(p => p.capability === "location_provider" && !!p.scriptId));
     return lines.join("\n");
 }
 async function openDebugInfoPage(refresh: () => void): Promise<void> {
-    api.v1.ui.toast("Collecting debug info\u2026", { type: "info" });
     const text = await buildDebugInfoText();
     let handle: any = null;
     handle = await navModalOpen({ title: "\u{1F41E} Debug info", size: "medium", content: [
         api.v1.ui.part.text({ text: "Select all the text and copy it into a bug report.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 6px 0" } }),
-        api.v1.ui.part.multilineTextInput({ initialValue: text, onChange: () => {}, style: { width: "100%", minHeight: "320px", fontFamily: "monospace", fontSize: "11px" } }),
+        api.v1.ui.part.multilineTextInput({ id: "nai-debug-info", initialValue: text, onChange: () => {}, style: { width: "100%", minHeight: "320px", fontFamily: "monospace", fontSize: "11px" } }),
         api.v1.ui.part.button({ text: "\u{1F504} Refresh", style: { width: "100%", marginTop: "6px" }, callback: async () => {
             try { await handle?.close(); } catch {}
             await openDebugInfoPage(refresh);

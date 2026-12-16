@@ -11,7 +11,6 @@ The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`
 3. Tapping the icon sends `app:open` (reason `launch`, `rerender` or a deep link with `params`). The app answers with `app:render`.
 4. Taps and typing in the app's UI come back as `app:event`.
 5. Leaving the app sends `app:leave`. The status-bar gear sends `app:open-settings`, background ticks send `app:background-tick`, and other host commands send `app:command`.
-6. Settings › Debug info sends `app:debug-info` `{ requestId, context }` (since 1.8). The app answers `app:debug-info-result` `{ appId, requestId, version, text }` within 2.5 seconds. The text is the app's own debug data, as plain lines (at most 6000 characters). It shows under the app's name in the Debug info box. An app that does not answer shows "no answer".
 
 Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`, `senderScriptId` and, when addressed, `targetScriptId`. Direct cross-app hook messages prefixed with `naiphone:` are also accepted by the host without requiring the `protocol` field.
 
@@ -40,7 +39,6 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `app:navigate` | Go to another phone screen (`target`, for example `scrollr`). |
 | `app:set-context` | Add a block to the story context: `header`, `body`, `enabled`, `priority`. |
 | `app:unregister` | Remove the app. |
-| `app:debug-info-result` | The answer to `app:debug-info`: `requestId`, `version`, `text` (since 1.8). |
 | `rpc:request` | Call a host method (below). Answered by `rpc:response` with the same `requestId`, `ok`, and `result` or `error`. |
 
 ## UI nodes

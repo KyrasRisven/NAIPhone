@@ -213,12 +213,6 @@ class NAIPhoneExternalAppClient {
     this.bgTickHandler = fn;
   }
 
-  // 1.30.0: the text for NAIPhone's Settings › Debug info.
-  private debugHandler: (() => Promise<string>) | null = null;
-  onDebugInfo(fn: () => Promise<string>): void {
-    this.debugHandler = fn;
-  }
-
   onAction(actionId: string, fn: (ctx: ExtActionContext) => Promise<void>): void {
     this.actionHandlers.set(actionId, fn);
   }
@@ -483,12 +477,6 @@ class NAIPhoneExternalAppClient {
       return;
     }
 
-    if (t === "app:debug-info") {
-      let text = "";
-      try { text = this.debugHandler ? String(await this.debugHandler()) : ""; } catch (e: any) { text = "debug info failed: " + String((e && e.message) || e); }
-      await this.sendToHost({ type: "app:debug-info-result", appId: this.manifest.appId, requestId: String(data.requestId || ""), version: String(this.manifest.version || ""), text });
-      return;
-    }
     if (t === "app:open" && this.openHandler) {
       await this.openHandler(String(data.reason || "launch"), data.context || {}, data.params);
       return;
@@ -18987,31 +18975,6 @@ async function runHexHitNow(params: any): Promise<void> {
 
 // 1.9.0: True while a background tick waits for the location planner, so a second tick does not plan too.
 let _bgPlanRunning = false;
-
-// 1.30.0: debug text for NAIPhone's Settings › Debug info (NAIPhone 9.1.9, host API 1.8).
-// One line per stored field: a list gives its length, an object its key count,
-// and a short value itself. Long text gives only its length.
-function debugSummaryLines(obj: any, skip?: string[]): string[] {
-  const out: string[] = [];
-  if (!obj || typeof obj !== "object") return ["(no data)"];
-  for (const k of Object.keys(obj)) {
-    if (skip && skip.indexOf(k) >= 0) continue;
-    const v = obj[k];
-    if (Array.isArray(v)) out.push(k + ": " + v.length + " items");
-    else if (v && typeof v === "object") out.push(k + ": " + Object.keys(v).length + " keys");
-    else if (typeof v === "string") out.push(k + ": " + (v.length > 60 ? v.length + " chars" : JSON.stringify(v)));
-    else out.push(k + ": " + String(v));
-  }
-  return out;
-}
-extClient.onDebugInfo(async () => {
-  const st = await loadStreamrState();
-  const s = st.activeStream;
-  const lines: string[] = [];
-  lines.push(s ? ("Live: " + (s.streamerName || s.streamerId) + ", " + s.category + ", beat " + s.beatCount + ", " + s.viewers + " viewers" + ((s as any).isPlayerHost ? ", hosted by the player" : "")) : "Live: no stream");
-  lines.push("Stored data:");
-  return lines.concat(debugSummaryLines(st, ["activeStream", "settings"]).map(l => "  " + l), ["Settings:"], debugSummaryLines(st.settings).map(l => "  " + l)).join("\n");
-});
 
 extClient.onBackgroundTick(async (probFactor) => {
   if (_streamrBusy || _bgPlanRunning) return;

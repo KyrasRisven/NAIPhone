@@ -338,15 +338,9 @@ class NAIPhoneExternalAppClient {
     private onLeaveCb?: () => Promise<void>;
     private onRegisteredCb?: () => Promise<void>;
     private manifest: Record<string, any>;
-    // 1.11.0: the text for NAIPhone's Settings › Debug info (NAIPhone 9.1.9, host API 1.8).
-    private debugCb?: () => Promise<string>;
 
     constructor(manifest: Record<string, any>) {
         this.manifest = manifest;
-    }
-
-    onDebugInfo(fn: () => Promise<string>): void {
-        this.debugCb = fn;
     }
 
     init(handlers: {
@@ -552,13 +546,6 @@ class NAIPhoneExternalAppClient {
             try { api.v1.timers.clearTimeout(pending.timer); } catch {}
             if (data.ok) pending.resolve(data.result);
             else pending.reject(new Error(String(data.error || "Host RPC error")));
-            return;
-        }
-        if (t === "app:debug-info" && data.appId === APP_ID) {
-            let text = "";
-            try { text = this.debugCb ? String(await this.debugCb()) : ""; }
-            catch (e: any) { text = "debug info failed: " + String((e && e.message) || e); }
-            await this.sendHost({ type: "app:debug-info-result", appId: APP_ID, requestId: String(data.requestId || ""), version: String(this.manifest.version || ""), text });
             return;
         }
         if (t === "app:open" && data.appId === APP_ID) {
@@ -4657,27 +4644,6 @@ const client = new NAIPhoneExternalAppClient({
     hasBackgroundActivity: true,
     backgroundWeight: 18,
     skipCachedLaunchRender: false
-});
-
-// 1.11.0: debug text for NAIPhone's Settings › Debug info. One line per stored
-// field: a list gives its length, an object its key count, a short value itself.
-function debugSummaryLines(obj: any): string[] {
-    const out: string[] = [];
-    if (!obj || typeof obj !== "object") return ["(no data)"];
-    for (const k of Object.keys(obj)) {
-        const v = obj[k];
-        if (Array.isArray(v)) out.push(k + ": " + v.length + " items");
-        else if (v && typeof v === "object") out.push(k + ": " + Object.keys(v).length + " keys");
-        else if (typeof v === "string") out.push(k + ": " + (v.length > 60 ? v.length + " chars" : JSON.stringify(v)));
-        else out.push(k + ": " + String(v));
-    }
-    return out;
-}
-client.onDebugInfo(async () => {
-    const d: any = await loadData();
-    const photos = Object.values(d.profiles || {}).reduce((n: number, p: any) => n + (Array.isArray(p && p.photos) ? p.photos.length : 0), 0);
-    return ["Profiles: " + Object.keys(d.profiles || {}).length + ", photos: " + photos, "Stored data:"]
-        .concat(debugSummaryLines(d).map(l => "  " + l), ["Settings:"], debugSummaryLines(d.settings).map(l => "  " + l)).join("\n");
 });
 
 client.init({

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.24
+// @version      8.4.25
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles.
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1095,7 +1095,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.24';
+    const BRIDGE_VERSION = '8.4.25';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -9615,8 +9615,27 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     // changes alone no longer set off a full page scan.
     const _onlyFx = (records) => records.every(r =>
         Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).every(n => n && n.__naiFx === true));
+    // 8.4.25: Settings › Debug info (NAIPhone 9.1.9) cannot see the bridge, so the
+    // bridge writes its own version over the text box's "Bridge: not found" line.
+    // The script's onChange for that box does nothing, so the new text stays.
+    function fillDebugInfoBridgeLine() {
+        try {
+            const host = document.querySelector('[data-partid="nai-debug-info"]');
+            if (!host) return;
+            const input = host.matches('textarea,input') ? host : host.querySelector('textarea,input');
+            if (!input || !/^Bridge: not found.*$/m.test(input.value)) return;
+            const next = input.value.replace(/^Bridge: not found.*$/m, 'Bridge: ' + BRIDGE_VERSION);
+            const proto = input instanceof HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && typeof desc.set === 'function') desc.set.call(input, next);
+            else input.value = next;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        } catch (_) {}
+    }
+
     const observer = new MutationObserver((records) => {
         if (records && records.length && _onlyFx(records)) return;
+        fillDebugInfoBridgeLine();
         invalidateMetaCache();
         _bubbleCache.clear();
         scheduleScan();

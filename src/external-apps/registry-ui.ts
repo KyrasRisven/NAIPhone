@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries, the manifest version and app:debug-info
+const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;
@@ -200,36 +200,6 @@ function getExternalAppForScreen(screenId: string): ExternalAppManifest | null {
     if (!screenId || !screenId.startsWith("ext:"))
         return null;
     return _externalApps.get(screenId.slice(4)) || null;
-}
-
-// 9.1.9: Settings › Debug info asks each app for its own debug text with
-// app:debug-info. The app answers app:debug-info-result { requestId, version, text }.
-// An app that does not answer in time (an older app) shows "no answer".
-const _extDebugWaiters = new Map<string, (data: any) => void>();
-function resolveExternalDebugInfo(data: any): void {
-    const id = String(data?.requestId || "");
-    const w = _extDebugWaiters.get(id);
-    if (!w) return;
-    _extDebugWaiters.delete(id);
-    w(data);
-}
-async function collectExternalAppDebugInfo(timeoutMs = 2500): Promise<{ appId: string; label: string; emoji: string; version: string; text: string | null }[]> {
-    const apps = Array.from(_externalApps.values());
-    if (!apps.length) return [];
-    const snapshot = await buildExternalHostSnapshot();
-    return Promise.all(apps.map(m => new Promise<any>(resolve => {
-        const requestId = `dbg-${m.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const done = (data: any) => resolve({
-            appId: m.appId, label: m.label, emoji: m.emoji,
-            version: String((data && data.version) || m.version || "").slice(0, 24),
-            text: data ? String(data.text || "").slice(0, 6000) : null
-        });
-        _extDebugWaiters.set(requestId, done);
-        api.v1.timers.setTimeout(() => {
-            if (_extDebugWaiters.has(requestId)) { _extDebugWaiters.delete(requestId); done(null); }
-        }, timeoutMs);
-        void sendToExternalScript(m.ownerScriptId, { type: "app:debug-info", appId: m.appId, requestId, context: snapshot });
-    })));
 }
 
 function buildExternalAppsSettingsRows(go: (fn: () => Promise<void>) => Promise<void>): UIPart[] {

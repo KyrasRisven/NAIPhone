@@ -156,10 +156,6 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         }
         return;
     }
-    if (t === "app:debug-info-result") {
-        resolveExternalDebugInfo(data);
-        return;
-    }
     if (t === "app:unregister") {
         const appId = sanitizeExtAppId(data.appId);
         if (!appId)

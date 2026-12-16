@@ -54,10 +54,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - OurSpace 1.10.0: `canEditProfile` lets `modal:edit-profile` and `profile:save` take a `contactId` payload for any profile while `socialEditMode` is on. Another character's modal also edits `mood` and `statusText`.
 - OurSpace 1.10.0, uploads: `OurSpacePhoto.uploaded`. The data URL (at most 500 KB) sits in story storage under `ourspace_photo_upload_<photoId>`, not in `ourspace_data_v1`. `photo:upload` adds a photo, or with `photoId` replaces one (a generated photo drops its image request). An uploaded card uses the id `os-upload-<photoId>` and no `nai-*` ids, so the bridge leaves it alone. Delete and Clear data remove the keys.
 
-### Debug info (host API 1.8)
-- Settings › Debug info (`openDebugInfoPage`, `buildDebugInfoText` in `settings/page-sections.ts`): `SCRIPT_VERSION`, the API and hooks versions, contact counts (people, hidden, group chats), each app's version, then each app's text.
-- `collectExternalAppDebugInfo` sends `app:debug-info` `{ requestId }` to each registered app and waits 2.5 s for `app:debug-info-result` (`resolveExternalDebugInfo`, waiters in `_extDebugWaiters`). The manifest has the new `version` field, used when an app does not answer.
-- The apps answer with their stored state as counts (`debugSummaryLines`: a list gives its length, an object its key count) and a few status lines: Discard 1.1.0 and Streamr 1.30.0 (`onDebugInfo` on the client), OurSpace 1.11.0 (`client.onDebugInfo`), Mapr 1.0.42, Needr 1.3.0 and Dressr 1.3.0 (`app:debug-info` in the message handler).
+### Debug info (host API 1.8, bridge 8.4.25)
+- Settings › Debug info (`openDebugInfoPage`, `buildDebugInfoText` in `settings/page-sections.ts`): `SCRIPT_VERSION` with the API and hooks versions, a bridge line, `enable_adult_content`, contact counts (people, hidden, group chats), each app's manifest `version`, and the Hook A and Hook D providers by priority (`outfitProviders`, `locationProviders`).
+- The script cannot see the bridge, so the text holds `DEBUG_BRIDGE_LINE` ("Bridge: not found ..."). Bridge 8.4.25 (`fillDebugInfoBridgeLine`, run from the page observer) finds the box by part id `nai-debug-info` and writes `Bridge: <BRIDGE_VERSION>` over that line. `REQUIRED_BRIDGE_VERSION` stays 8.4.17.
+- The manifest has a new `version` field (API 1.8), sent by Discard 1.1.0, Dressr 1.3.0 (`DRESSR_VERSION`), Mapr 1.0.42, Needr 1.3.0, OurSpace 1.11.0 and Streamr 1.30.0.
+- The first version of this box asked each app for debug text with `app:debug-info`. That call is gone and was never released.
 
 ## 9.1.8
 - Chat top bar (`conversation-view.ts`, `rightGrid`): a scene switch (one-to-one chats, not listen-in or the Location Chat) calling `setChatSceneMode` (`roleplay/scene-card.ts`), which sets the scene card `together` with `auto: false`, sets `allowRoleplay` when going in person, and posts a blurb (source "Scene" / "Texting"). The photo button is restored as in 8.55: `chat_sim_force_image[contactId]` and `enableChatImages`.
