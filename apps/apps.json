@@ -45,9 +45,9 @@
       "id": "discard",
       "name": "Discard",
       "emoji": "♦️",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "file": "apps/discard/NAIPhone-ExtApp-Discard.naiscript",
-      "about": "Card games with your characters: Texas Hold'em, Blackjack, Durak and Strip Poker, with dialogue and portraits."
+      "about": "Card games with your characters: Texas Hold'em, Blackjack, Durak, with dialogue and portraits. Strip Poker too, when adult content is on."
     },
     {
       "id": "helper",
