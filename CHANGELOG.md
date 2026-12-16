@@ -4,6 +4,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 
 ## 9.1.10
 - New: 🛍️ App Store. A home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link. NovelAI doesn't let a script add another script, so you still import the file yourself.
+- New: Hide adult-only apps. While adult content is off, Lustron and any add-on marked adult-only no longer show on the home screen or in the App Store. It's on by default; turn it off under Settings › Home Screen Preferences to see them greyed out with 🔞 as before.
 - Changed: Settings › Sound effects now says it needs the bridge, not the old Story Painter userscript.
 - Fixed: Streamr reported itself to the phone as 1.31.0 while the file was 1.32.0.
 

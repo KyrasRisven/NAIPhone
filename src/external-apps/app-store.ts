@@ -10,7 +10,7 @@
 // A NovelAI script cannot add another script to a story, so "Get" and "Update"
 // copy the download link and say how to import the file by hand.
 
-type AppCatalogEntry = { id: string; name: string; emoji: string; version: string; file: string; about: string; kind?: string };
+type AppCatalogEntry = { id: string; name: string; emoji: string; version: string; file: string; about: string; kind?: string; adultOnly?: boolean };
 const APP_CATALOG_DATA: { apps?: AppCatalogEntry[] } = /*@apps.json*/{};
 const APP_STORE_DOWNLOAD_URL = "https://github.com/MPotts93/NAIPhone/releases/latest";
 
@@ -84,7 +84,9 @@ async function openAppStoreGetModal(a: AppCatalogEntry, st: AppStoreStatus): Pro
 }
 
 async function openAppStore(): Promise<void> {
-    const list = appCatalog();
+    // Adult-only apps follow the home screen's "Hide adult-only apps" switch.
+    const hideAdult = shouldHideAdultApps(await getPrefs(), (await getConfigValue("enable_adult_content")) === true);
+    const list = appCatalog().filter(a => !(hideAdult && (a.adultOnly === true || _externalApps.get(a.id)?.adultOnly === true)));
     const rows: UIPart[] = [];
     const statuses = list.map(a => ({ a, st: appStoreStatus(a) }));
     const updates = statuses.filter(x => x.st.state === "update").length;
@@ -125,7 +127,7 @@ async function openAppStore(): Promise<void> {
     }
     // Apps in this story that the list doesn't know, so players can still see them.
     const known = new Set(list.map(a => a.id));
-    const others = Array.from(_externalApps.values()).filter(m => !known.has(m.appId));
+    const others = Array.from(_externalApps.values()).filter(m => !known.has(m.appId) && !(hideAdult && m.adultOnly === true));
     if (others.length) {
         rows.push(api.v1.ui.part.text({ text: "Also in this story", style: { fontSize: "0.78em", fontWeight: "bold", margin: "10px 0 2px" } }));
         for (const m of others)

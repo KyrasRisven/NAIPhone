@@ -10,6 +10,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `src/external-apps/app-store.ts`: `appCatalog`, `compareAppVersions`, `appStoreStatus` (installed version from the registered manifest's `version`, API 1.8), `openAppStore`, `openAppStoreGetModal`. "Get" copies the latest-release link; a script cannot add a script to a story.
 - New home app key `AppStore` in `HOME_APP_NAMES` (added to the end of existing layouts by `normalizeHomeAppPrefs`), and a row at the top of Settings › Apps.
 - `tools/check.mjs` step 7: each `apps.json` entry must name a file that exists, and its version must match the file's header `version:` and the version the app reports (`APP_VERSION`, `DRESSR_VERSION` or the manifest's `version: "…"`). **When you bump an app, bump `apps.json` too.**
+- `apps.json` entries can set `adultOnly: true`. The store also treats an installed app whose manifest has `adultOnly: true` as adult-only.
+
+### Hide adult-only apps
+- `UserPrefs.hideAdultApps` (undefined counts as on). `shouldHideAdultApps(prefs, adult)` is true when adult content is off and the switch is on; `isAdultOnlyHomeApp(name)` is Lustron or an `ext:` app with `adultOnly`. The home screen adds those to its hidden set for that render only, so `app_hide` is not changed. The App Store filters the same way. The home-screen backup and restore carry the switch.
 - Streamr's manifest said `version: "1.31.0"` while its header said 1.32.0. Set to 1.32.0.
 
 ## Bridge 8.4.26

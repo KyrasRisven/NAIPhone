@@ -254,6 +254,8 @@ async function renderPhoneHome(): Promise<void> {
     };
     const _homeAppOrder = mergeRegisteredExtAppOrder(_homePrefs.app_order || DEFAULT_HOME_APP_ORDER);
     const _homeAppHide = new Set(_homePrefs.app_hide || []);
+    if (shouldHideAdultApps(_homePrefs, _lustronAdultEnabled))
+        for (const n of Object.keys(_homeAppDefs)) if (isAdultOnlyHomeApp(n)) _homeAppHide.add(n);
     const _homeColumns = _homePrefs.app_columns === 4 ? 4 : 3;
     const _homeColSize = _homeColumns === 4 ? 64 : 72;
     const _homeIconSize = _homeColSize - 2;
