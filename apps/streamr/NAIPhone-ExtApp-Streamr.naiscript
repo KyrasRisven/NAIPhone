@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797526911362
-version: 1.38.0
+updatedAt: 1797527207407
+version: 1.39.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2792,6 +2792,9 @@ type ActiveStreamSession = {
   herePlaceTags?: string;
   // True while the player is away from the desk of a webcam stream.
   awayFromDesk?: boolean;
+  // 1.39.0: true when the player set the camera (BRB or Cam On) before or while away from the desk. A return to the
+  // desk then keeps that choice. Absent: the move paused the camera, and the return turns it back on.
+  awayCamByHand?: boolean;
   // True after the player picked "Leave Desk Cam (BRB)": the banner hides, but the player is still away.
   awayBannerSeen?: boolean;
   sessionTipsEarned?: number;
@@ -4102,6 +4105,7 @@ async function fetchHostRoster(): Promise<{
 
 // 1.35.0: The text for a beat or a start that stops because the host did not answer.
 const STREAMR_NO_ANSWER = "The phone did not answer. Nothing changed, so try again.";
+const STREAMR_LEWD_NEEDS_ADULT = "Adult content is off in NAIPhone, so Lewd streams are not available. Pick another stream type.";
 
 function makeFallbackAvatarSvg(name: string, size: number, bg = "#6d28d9"): string {
   const ch = String(name || "?").trim().charAt(0).toUpperCase() || "?";
@@ -6107,7 +6111,12 @@ async function executeStreamBeat(opts: {
   if (stream.isPlayerHost) {
     _streamrBusy = false;
     if (opts.silentBackground) return false;
-    return executePlayerHostBeat({ mode: opts.mode === "reframe" ? "reframe" : "run", forceNewImage: opts.forceNewImage });
+    return executePlayerHostBeat({
+      mode: opts.mode === "reframe" ? "reframe" : "run",
+      forceNewImage: opts.forceNewImage,
+      // 1.39.0: A Hex hit keeps its text. Before 1.39.0, it became a plain "chat runs" beat.
+      ...(opts.mode === "hex_hit" && opts.hexHitDirective ? { hexHit: opts.hexHitDirective } : {})
+    });
   }
   // 1.9.4: The streamer signed off, so no more beats. Rewind can make the stream live again.
   if (stream.endedByStreamer) {
@@ -10587,6 +10596,11 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   }
   // 1.11.1: The age gate. A Lewd stream needs a streamer with a known adult age. Another type above spiciness 2
   // starts at spiciness 2 instead.
+  // 1.39.0: As on the player's own stream (see startPlayerHostedStream).
+  if (_lobbyCategory === "lewd" && !rosterInfo.adultContentEnabled) {
+    api.v1.ui.toast(STREAMR_LEWD_NEEDS_ADULT, { type: "info" });
+    return false;
+  }
   if (effSpice > STREAMR_ALL_AGES_MAX_SPICE || _lobbyCategory === "lewd") {
     // 1.35.0: No answer from the age check stops the start, so the toast does not say "no known age" by mistake.
     const ages = await fetchKnownAdultsOrNull([target.lorebookId]);
@@ -14808,7 +14822,8 @@ async function sendPlayerLiveComment(rawComment?: string): Promise<void> {
   }
   _chatInputDraft = "";
   markDraftsForReset();
-  await executeStreamBeat({ mode: "comment", playerComment: text });
+  const ok = await executeStreamBeat({ mode: "comment", playerComment: text });
+  restoreChatDraftAfterFail(ok, text);
 }
 
 // 1.8.7: Run an action that only makes a new image. The action sets the busy flag, so a beat cannot start
@@ -17793,6 +17808,7 @@ function normalizeHostStreamFields(s: any): Partial<ActiveStreamSession> {
     herePlaceTags: String(s.herePlaceTags || "").slice(0, 300),
     awayFromDesk: s.awayFromDesk === true,
     awayBannerSeen: s.awayBannerSeen === true,
+    ...(s.awayCamByHand === true ? { awayCamByHand: true } : {}),
     sessionTipsEarned: Math.max(0, Math.trunc(Number(s.sessionTipsEarned) || 0)),
     peakViewers: Math.max(0, Math.trunc(Number(s.peakViewers) || 0)),
     hostGuestLines: (Array.isArray(s.hostGuestLines) ? s.hostGuestLines : []).filter((g: any) => g && g.text).slice(0, 8)
@@ -17889,6 +17905,8 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
       if (members.length) hostSystemLine(s, `\u{1F465} Here: ${members.map((m) => m.name).join(", ")} (off camera).`);
     } else if (!s.awayFromDesk) {
       // The webcam stays at the desk. The camera pauses until the player picks what to do (see the banner).
+      // 1.39.0: A camera that the player paused before leaving stays paused after the return.
+      s.awayCamByHand = s.camPaused === true;
       s.awayFromDesk = true;
       s.awayBannerSeen = false;
       s.camPaused = true;
@@ -17896,10 +17914,14 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
     }
   } else if (s.awayFromDesk) {
     // The move paused the camera, so the return turns it back on.
+    // 1.39.0: Unless the player set the camera by hand. Before 1.39.0, the return turned on a camera that the
+    // player had paused.
+    const byHand = s.awayCamByHand === true;
     s.awayFromDesk = false;
     s.awayBannerSeen = false;
-    s.camPaused = false;
-    hostSystemLine(s, `\u{1F5A5}️ ${s.streamerName} is back at the desk. The camera is back on.`);
+    delete s.awayCamByHand;
+    if (!byHand) s.camPaused = false;
+    hostSystemLine(s, `\u{1F5A5}️ ${s.streamerName} is back at the desk. ${s.camPaused ? "The camera stays paused." : "The camera is on."}`);
   }
   // Away from the desk, the desk camera keeps the people it had. Otherwise only people here can be on camera.
   if (!s.awayFromDesk) s.onCameraGuestIds = (s.onCameraGuestIds || []).filter((id) => members.some((m) => m.id === id));
@@ -18425,6 +18447,12 @@ async function startPlayerHostedStream(): Promise<void> {
       spice = STREAMR_ALL_AGES_MAX_SPICE;
     }
   }
+  // 1.39.0: The Lewd chip hides while adult content is off, but a saved choice of Lewd stayed. Before 1.39.0, that
+  // choice started a Lewd stream at spiciness 4 with adult content off.
+  if (cat === "lewd" && !roster.adultContentEnabled) {
+    stop(STREAMR_LEWD_NEEDS_ADULT, "info");
+    return;
+  }
   if (cat === "lewd" && spice < 4) spice = 4;
   if (_glVtMode && !_glVtName.trim()) {
     stop("Give your VTuber avatar a name, or turn VTuber off.", "info");
@@ -18643,7 +18671,17 @@ async function sendHostInput(raw?: string): Promise<void> {
   if (!parts.say && !parts.act) return;
   _chatInputDraft = "";
   markDraftsForReset();
-  await executePlayerHostBeat({ mode: "host", say: parts.say, act: parts.act });
+  const ok = await executePlayerHostBeat({ mode: "host", say: parts.say, act: parts.act });
+  restoreChatDraftAfterFail(ok, text);
+}
+
+// 1.39.0: A failed beat puts the typed text back in the chat box, unless the player typed something new meanwhile.
+// Before 1.39.0, the text was gone.
+function restoreChatDraftAfterFail(ok: boolean, text: string): void {
+  if (ok || _chatInputDraft.trim()) return;
+  _chatInputDraft = text;
+  markDraftsForReset();
+  if (_isStreamrOpen) void renderStreamr();
 }
 
 // 1.14.0: NovelAI refuses a request larger than the output tokens left ("Requested: 900, Available: 873").
@@ -18662,7 +18700,7 @@ async function hostBudgetGenerate(messages: any[], want: number): Promise<string
   }
 }
 
-async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "reframe"; say?: string; act?: string; forceNewImage?: boolean }): Promise<boolean> {
+async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "reframe"; say?: string; act?: string; forceNewImage?: boolean; hexHit?: string }): Promise<boolean> {
   if (_streamrBusy) {
     api.v1.ui.toast("Stream is updating — wait a moment.", { type: "info" });
     return false;
@@ -18836,6 +18874,10 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       if (say) parts.push(muted ? `${P} says [MUTED — INAUDIBLE TO STREAM]: "${say}"` : `${P} says: "${say}"`);
       if (act) parts.push(paused || fullVt ? `${P} does [${paused ? "CAMERA PAUSED" : "AVATAR ONLY"} — VIEWERS CANNOT SEE THIS]: *${act}*` : `${P} does: *${act}*`);
       hostInput = parts.join("\n");
+    }
+    if (opts.hexHit && opts.mode !== "reframe") {
+      const hexLine = `THIS MOMENT (LIVE ON CAMERA!): ${opts.hexHit} It happens right now in the middle of the broadcast while the camera is rolling!`;
+      hostInput = mode === "run" ? hexLine : `${hostInput}\n${hexLine}`;
     }
 
     const watcherRule = watcher
@@ -19052,8 +19094,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const hostPollLast = !!(!oneOnOne && cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
     cur.beatCount += 1;
     if (hostPollLast) closeHostPoll(cur, state.settings.rigPlayerPollVote, "ended");
-    for (const e of cur.inRoomFeed || []) {
-      if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
+    // 1.39.0: A reframe leaves the room lines for the next beat, as on a watched stream.
+    if (opts.mode !== "reframe") {
+      for (const e of cur.inRoomFeed || []) {
+        if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
+      }
     }
     cur.chatLog = cur.chatLog.slice(-36);
 
@@ -19128,6 +19173,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
   } finally {
     _streamrBusy = false;
     if (_isStreamrOpen) await renderStreamr();
+    // 1.39.0: A Hex hit that came in during this beat runs now. Before 1.39.0, it waited for another action.
+    flushPendingHexHit();
   }
 }
 
@@ -19259,7 +19306,12 @@ async function setHostFlag(key: "micMuted" | "camPaused", on: boolean): Promise<
   const s = st.activeStream;
   if (!s || !s.isPlayerHost) return;
   s[key] = on;
-  if (key === "camPaused" && !on) { s.awayFromDesk = false; s.awayBannerSeen = false; }
+  // 1.39.0: Away from the desk, the player's choice stays until the return (see applyHostPresence). Before 1.39.0,
+  // Cam On ended the away state, so the next place update paused the camera again.
+  if (key === "camPaused" && s.awayFromDesk) {
+    s.awayCamByHand = true;
+    s.awayBannerSeen = true;
+  }
   hostSystemLine(s, key === "micMuted"
     ? (on ? "\u{1F507} The host muted the mic." : "\u{1F3A4} The mic is live again.")
     : (on ? "⏸ The camera is paused (BRB screen)." : "\u{1F4F7} The camera is back on."));
@@ -19281,6 +19333,7 @@ async function resolveAwayFromDesk(choice: "phone" | "brb" | "end"): Promise<voi
   if (choice === "phone") {
     s.awayFromDesk = false;
     s.awayBannerSeen = false;
+    delete s.awayCamByHand;
     s.cameraRig = "phone";
     s.phoneCarryMode = "carrying";
     s.cameraViewTags = buildCameraViewTags(s.category, "phone", "carrying");
@@ -19305,6 +19358,11 @@ async function openHostRoomDrawer(): Promise<void> {
   const roster = await fetchHostRoster();
   const byHand = await hostRoomByHand(s.playerInRoom === true);
   let handle: any = null;
+  // 1.39.0: A search for the contact lists, and the title count follows each change. Before 1.39.0, the lists
+  // showed only the first 14 contacts, and the title kept the count from when the drawer opened.
+  let query = "";
+  const roomTitle = (): string => `\u{1F465} Room (${(s.roomMembers || []).length})`;
+  const redraw = async (): Promise<void> => { if (handle) await handle.refresh(roomTitle()); };
   // 1.29.0: Puts a contact in the room by hand, or takes them out.
   const toggleRoom = async (c: HostContactEntry): Promise<void> => {
     const x = await loadStreamrState();
@@ -19329,7 +19387,7 @@ async function openHostRoomDrawer(): Promise<void> {
     await pushStreamStateToHost(x);
     s.roomMembers = cur.roomMembers;
     s.onCameraGuestIds = cur.onCameraGuestIds;
-    if (handle) await handle.refresh();
+    await redraw();
     // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
     await rerenderWatchIfOpen();
   };
@@ -19346,7 +19404,7 @@ async function openHostRoomDrawer(): Promise<void> {
     await saveStreamrState(x);
     await pushStreamStateToHost(x);
     s.onCameraGuestIds = cur.onCameraGuestIds;
-    if (handle) await handle.refresh();
+    await redraw();
     // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
     await rerenderWatchIfOpen();
   };
@@ -19366,21 +19424,35 @@ async function openHostRoomDrawer(): Promise<void> {
     await pushStreamStateToHost(x);
     s.remoteGuestIds = ids;
     s.remoteGuestNames = names;
-    if (handle) await handle.refresh();
+    await redraw();
     // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
     await rerenderWatchIfOpen();
   };
   handle = await extNavModalOpen({
-    title: `\u{1F465} Room (${(s.roomMembers || []).length})`,
+    title: roomTitle(),
     size: "medium",
     build: () => {
       const room = s.roomMembers || [];
       const onCam = new Set(s.onCameraGuestIds || []);
-      const others = roster.candidates.filter((c) => c.inContacts && !room.some((m) => m.id === c.lorebookId)).slice(0, 14);
-      // 1.29.0: Contacts that the player can put in the room: not on a call.
+      const q = query.trim().toLowerCase();
+      const match = (c: HostContactEntry): boolean => !q || c.displayName.toLowerCase().includes(q);
+      // Picked contacts come first, so the cap below never hides one.
+      const pickedFirst = (list: HostContactEntry[], picked: (c: HostContactEntry) => boolean): HostContactEntry[] =>
+        [...list.filter(picked), ...list.filter((c) => !picked(c) && match(c))].slice(0, q ? 40 : 24);
       const remoteIds = s.remoteGuestIds || [];
-      const roomPicks = roster.candidates.filter((c) => c.inContacts && !remoteIds.includes(c.lorebookId)).slice(0, 14);
+      const others = pickedFirst(roster.candidates.filter((c) => c.inContacts && !room.some((m) => m.id === c.lorebookId)), (c) => remoteIds.includes(c.lorebookId));
+      // 1.29.0: Contacts that the player can put in the room: not on a call.
+      const roomPicks = pickedFirst(roster.candidates.filter((c) => c.inContacts && !remoteIds.includes(c.lorebookId)), (c) => room.some((m) => m.id === c.lorebookId));
+      const contactCount = roster.candidates.filter((c) => c.inContacts).length;
       return [
+        vui.part.textInput({
+          fieldKey: "host_room_search",
+          initialValue: query,
+          placeholder: `Search ${contactCount} contacts, then press Enter...`,
+          style: { width: "100%", height: "26px", margin: "0 0 6px", fontSize: "0.76em" },
+          onChange: (v) => { query = v; },
+          onSubmit: async (v) => { query = v; await redraw(); }
+        }),
         vui.part.text({
           text: s.roomPlace ? `\u{1F4CD} ${s.roomPlace}` : byHand ? "\u{1F4CD} No map app for Streamr. Put people in the room by hand below." : "\u{1F4CD} No place from the location app.",
           style: { fontSize: "0.74em", opacity: "0.75", margin: "0 0 6px" }
@@ -19434,7 +19506,9 @@ async function openHostGoalModal(): Promise<void> {
               const cur = x.activeStream;
               if (cur && cur.isPlayerHost) {
                 const was = cur.goal && cur.goal.label === label.trim() ? cur.goal.currentCredits : 0;
-                cur.goal = { label: label.trim().slice(0, 64), targetCredits: Math.max(50, Math.min(20000, n)), currentCredits: was, completedNotified: was >= n };
+                // 1.39.0: Compare with the target after the limits (50 to 20000), not the typed amount.
+                const target = Math.max(50, Math.min(20000, n));
+                cur.goal = { label: label.trim().slice(0, 64), targetCredits: target, currentCredits: was, completedNotified: was >= target };
                 hostSystemLine(cur, `\u{1F3AF} New tip goal: "${cur.goal.label}" (${cur.goal.targetCredits.toLocaleString()} Cr)`);
                 await saveStreamrState(x);
                 await pushStreamStateToHost(x);
@@ -19856,7 +19930,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.38.0 (rewind keeps your own edits) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.39.0 (own-stream fixes) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
