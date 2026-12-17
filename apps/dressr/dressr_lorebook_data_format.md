@@ -100,6 +100,13 @@ Defines a named outfit saved to the character's **👔 Outfits** tab. Matching a
 | `description` | `desc` | String | Short description of the look. |
 | `equipped` | `active`, `default` | Bool | If `true`, Dressr automatically equips this outfit after parsing. |
 | `mode` | `wear_mode`, `layer_mode` | `override` \| `patch` | `override` (default) takes off everything worn first. `patch` changes only the slots this outfit lists, so underwear and other unlisted pieces stay on. |
+| `keep` | `keep_slots` | Slot list | Slots whose worn pieces stay on when the outfit goes on, such as `keep: footwear, socks`. A piece of the outfit that would take a kept piece off stays off. `keep: accessory` keeps every worn accessory. |
+| `kind` | `type` | `accessory_set` \| `intimate_set` | Makes this block a saved set instead of an outfit (Dressr 1.8.0). An accessory set holds only accessories, and an intimate set holds only `intimate_top`, `intimate_bottom` and `lingerie` pieces. Other pieces in the block are left out. Worn alone, a set replaces what is worn in its group and changes nothing else. |
+| `accessory_set` | | Set name \| `random` | For an outfit: wear this saved accessory set, or a random one, in place of the outfit's own accessories. The set may come later in the data. |
+| `intimate_set` | | Set name \| `random` | For an outfit: wear this saved intimate set (a matching bra and panties, say), or a random one, in place of the outfit's own intimate pieces. Needs Adult Content on and an adult character. Otherwise the outfit's own pieces apply. |
+| `random` | `random_slots` | Slot list | Slots that get a random piece from the character's closet each time the outfit goes on, such as `random: top, accessory`. Borrowed pieces are never picked, and intimate pieces only with Adult Content on. `accessory` adds one accessory that is not on yet. |
+
+An outfit piece in a `keep` or `random` slot stays in the outfit, but it is not worn. An outfit may have only `keep` and `random` lines and no pieces.
 
 Inside an `[OUTFIT]` block, you can define its pieces either with **shorthand slot lines** (`top: Name | v5_tags | suppress | prose`) or with full **`[OUTFIT_ITEM: slot]`** sub-blocks.
 
@@ -116,6 +123,7 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 ## 5. Valid Enumerations
 
 * **Slots:** `full_body`, `overwear`, `top`, `bottom`, `socks`, `footwear`, `accessory`, `intimate_top`, `intimate_bottom`, `lingerie`, `room_prop`
+* **Several accessories:** since Dressr 1.4.0, a character can wear up to 6 `accessory` pieces at once. Give each accessory its own line in `[BASE_OUTFIT]` or `[OUTFIT]` (`accessory: Glasses | round glasses`, then `accessory: Necklace | silver necklace`), or its own `[BASE_ITEM: accessory]` or `[OUTFIT_ITEM: accessory]` block. Every other slot still holds one piece.
 * **Tiers:** `everyday`, `dressy`, `cosplay`, `intimate`
 * **Outfit Categories:** `casual`, `loungewear`, `office`, `formal`, `activewear`, `pool`, `sleepwear`, `seasonal`, `cosplay`, `uniform`, `intimate`
 
@@ -329,7 +337,6 @@ Any other `dressr:` word also goes to the model as a hard rule in plain words, w
 
 Do not use a rule for an item that a character always has, such as glasses, a choker, a scarf or a hair clip. Put the item in the character's appearance tags instead. Reasons:
 
-* The `accessory` slot holds one piece. A rule that fills it with the signature item leaves no room for the outfit's own accessory.
 * Appearance tags reach every image, even when the character wears an outfit made before the rule.
 * Appearance tags stay when an outfit changes, so the item never comes off by mistake.
 

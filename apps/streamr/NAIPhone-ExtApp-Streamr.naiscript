@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797400000000
-version: 1.32.0
+updatedAt: 1797527836877
+version: 1.41.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -522,7 +522,8 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
-  version: "1.32.0",
+  // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
+  version: "1.41.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -552,7 +553,11 @@ let _streamrViewMode: "lobby" | "watch" | "edit" | "golive" = "lobby";
 let _streamrBusy = false;
 // 1.22.0: What the busy work is, so the wait text fits it: a beat, a new camera frame only, or a setup step
 // (a plan, a roster, a title). Every place that sets _streamrBusy to true sets this too.
-let _streamrBusyKind: "beat" | "image" | "plan" | "" = "";
+let _streamrBusyKind: "beat" | "image" | "plan" | "react" | "" = "";
+// 1.41.0: The time after a first tap in which a second tap confirms (End & Purge, Delete model).
+const TAP_AGAIN_MS = 5000;
+let _purgeArmedAt = 0;
+let _vtDeleteArmedAt = 0;
 // 1.9.1: A hexHitNow command that arrives while the app is busy waits here. It runs when the busy work ends.
 // Before 1.9.1, the app dropped such a hit with only a "wait" message.
 let _pendingHexHit: any = null;
@@ -1857,6 +1862,12 @@ function scrubNonGarmentTopPhrases(text: string): string {
     .replace(/\btop (?:of|shelf|floor|step|drawer|corner|row|tier|spot|three|five|ten)\b/gi, " ");
 }
 
+// 1.37.0: Test a tag for top wear with isTopWearTag, not TOP_WEAR_RE alone. The word "top" is also a place
+// ("hands on top of head", "girl on top"), and before 1.37.0 such pose tags counted as clothes.
+function isTopWearTag(tag: string): boolean {
+  return TOP_WEAR_RE.test(scrubNonGarmentTopPhrases(tag));
+}
+
 const TOP_WEAR_RE = /\b(shirt|t-shirt|tee|blouse|top|hoodie|sweatshirt|pullover|cardigan|sweater|jacket|coat|blazer|vest|dress|sundress|gown|romper|jumpsuit|onesie|bra|bralette|sports bra|bikini top|bikini|camisole|tank top|tank|crop top|jersey|turtleneck|lingerie|bodysuit|swimsuit|robe)\b/i;
 // 1.8.7: Garments that cover both the upper and the lower body. The coverage check in reconcileOutfitAfterBeat
 // counts these as top wear and as bottom wear, so "hoodie, pajamas" does not get "bottomless".
@@ -1872,7 +1883,7 @@ function isStreamClothingTag(tag: string): boolean {
   if (!clean) return false;
   if (clean.startsWith("\u27e8") || clean.startsWith("\u2987")) return false;
   return (
-    TOP_WEAR_RE.test(clean) ||
+    isTopWearTag(clean) ||
     BOTTOM_WEAR_RE.test(clean) ||
     EXTRA_CLOTHING_TAG_RE.test(clean) ||
     UNDRESSED_STATE_TAG_RE.test(clean)
@@ -1912,9 +1923,15 @@ async function vtuberHidesRealOutfit(streamerId: string): Promise<boolean> {
 
 // 1.12.7: Removes every clothing tag and undressed tag from each bracket block of a prompt. For the overlay frame,
 // which shows no people, so a clothing tag there can only come from an edit or an old prompt.
+// 1.37.0: Splits a bracket block into tags, but keeps a ⦇...⦈ appearance group as one tag. Before 1.37.0, a split
+// at every comma broke the group apart, so the outfit tags landed inside ⦇...⦈ (the fixed look of the character).
+function splitBlockTags(inner: string): string[] {
+  return String(inner || "").split(/,(?![^\u2987]*\u2988)/).map((t) => t.trim()).filter(Boolean);
+}
+
 function stripClothingFromPrompt(promptText: string): string {
   return String(promptText || "").replace(/([\u2997\u27ec])([\s\S]*?)([\u2998\u27ed])/g, (_m, open, inner, close) => {
-    const kept = String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !isStreamClothingTag(t));
+    const kept = splitBlockTags(inner).filter((t) => !isStreamClothingTag(t));
     return `${open}${kept.join(", ")}${close}`;
   });
 }
@@ -1926,7 +1943,7 @@ function applyStreamOutfitToBracketedPrompt(promptText: string, currentOutfit: s
   if (!outfitTags.length) return promptText;
 
   return promptText.replace(/\u27ec([\s\S]*?)\u27ed/, (_m, charInner) => {
-    const rawTags = String(charInner || "").split(",").map((t) => t.trim()).filter(Boolean);
+    const rawTags = splitBlockTags(charInner);
     const preserved = rawTags.filter((tag) => !isStreamClothingTag(tag));
 
     // Insert stream outfit right after ⟨Name⟩ and ⦇constant appearance⦈ tags
@@ -1976,7 +1993,7 @@ function applyStreamOutfitOverrideToFrameMeta(
 
   // 1.8.7: Match whole tags only, so the color "nude" (as in "nude heels") does not count as nudity.
   const isNude = outfitTags.some((t) => /^\s*(nude|completely nude|fully nude|naked)\s*$/i.test(t));
-  const hasTopWear = outfitTags.some((t) => TOP_WEAR_RE.test(t));
+  const hasTopWear = outfitTags.some((t) => isTopWearTag(t));
   const hasBottomWear = outfitTags.some((t) => BOTTOM_WEAR_RE.test(t));
 
   const strippedClothing: string[] = [];
@@ -2077,7 +2094,10 @@ function applyStreamOutfitOverrideToFrameMeta(
 
   return cloned;
 }
-const REMOVAL_VERB_RE = /\b(takes? off|taking off|took off|removes?|removing|removed|strips? off|stripping off|stripped off|pulls? off|pulling off|pulled off|slips? off|slipping off|slipped off|undresses?|undressing|tosses? aside|sheds?)\b/i;
+// 1.37.0: Also a verb with its object between the verb and "off" ("slides her skirt off"), "out of" ("wriggles out of
+// her jeans") and "tosses it aside". The outfit check keeps a garment that the AI leaves out of its list unless a
+// removal sentence names it, so these sentences must count as removals.
+const REMOVAL_VERB_RE = /\b(takes? off|taking off|took off|removes?|removing|removed|strips? off|stripping off|stripped off|pulls? off|pulling off|pulled off|slips? off|slipping off|slipped off|undresses?|undressing|tosses? aside|sheds?|(?:takes?|taking|took|pulls?|pulling|pulled|slips?|slipping|slipped|slides?|sliding|slid|strips?|stripping|stripped|peels?|peeling|peeled|tugs?|tugging|tugged|shimm(?:y|ies|ying|ied)|kicks?|kicking|kicked|shrugs?|shrugging|shrugged|wriggles?|wriggling|wriggled)(?: [a-z'-]+){1,4} off|(?:steps?|stepping|stepped|wriggles?|wriggling|wriggled|shimm(?:ies|ying|ied)|slips?|slipping|slipped|climbs?|climbing|climbed) out of|(?:tosses?|tossing|tossed|throws?|throwing|threw|drops?|dropping|dropped)(?: [a-z'-]+){1,3} aside)\b/i;
 const PUT_ON_VERB_RE = /\b(puts? (?:back )?on|putting (?:back )?on|put (?:back )?on|pulls? (?:back )?on|pulling (?:back )?on|pulled (?:back )?on|slips? (?:back )?on|slipping (?:back )?on|slipped (?:back )?on|puts? (?:her |his |their )?[a-z0-9\s-]{1,28} back on|gets? dressed|getting dressed|dresses? back|redresses?|redressing|covers? (?:herself|himself|themselves) (?:up|with)|wraps? (?:a |the |her |his |their )?[a-z0-9\s-]{1,24} around)\b/i;
 
 function extractSpecificGarmentPhrases(scopeText: string, wardrobePool: string[]): string[] {
@@ -2122,11 +2142,15 @@ function reconcileOutfitAfterBeat(
   const nextRaw = String(modelOutfit || "").trim();
   const isUnchangedToken = !nextRaw || /^(same|unchanged|none)$/i.test(nextRaw);
 
+  // 1.37.0: A garment seen again moves to the end, and the list keeps its newest 24 items. Before 1.37.0, the list
+  // kept its oldest 24 items, so a long stream forgot every new garment.
   const wardrobeSet = new Map<string, string>();
-  for (const item of [...wardrobeHistory, ...prevRaw.split(","), ...(isUnchangedToken ? [] : nextRaw.split(","))]) {
+  const recent = [...prevRaw.split(","), ...(isUnchangedToken ? [] : nextRaw.split(","))];
+  for (const [i, item] of [...wardrobeHistory, ...recent].entries()) {
     const clean = String(item || "").trim();
     if (!clean || UNDRESSED_STATE_TAG_RE.test(clean)) continue;
     const key = clean.toLowerCase();
+    if (i >= wardrobeHistory.length) wardrobeSet.delete(key);
     if (!wardrobeSet.has(key)) wardrobeSet.set(key, clean);
   }
   const wardrobePool = Array.from(wardrobeSet.values());
@@ -2196,13 +2220,26 @@ function reconcileOutfitAfterBeat(
   // could add "nude". Now a state tag needs proof: the earlier outfit had that garment (or was already bare
   // there), or a removal rule on this beat dropped a top or bottom garment. Full-body items such as a
   // uniform or pajamas count as both top and bottom wear.
-  const coversTop = (t: string): boolean => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t);
+  const coversTop = (t: string): boolean => isTopWearTag(t) || FULL_BODY_WEAR_RE.test(t);
   const coversBottom = (t: string): boolean => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t);
   const prevTags = prevRaw.split(",").map((t) => t.trim()).filter(Boolean);
   const prevHas = (re: RegExp): boolean => prevTags.some((t) => re.test(t));
   const lostTop = prevTags.some(coversTop) || prevHas(/^\s*(topless|bare chest|nude|completely nude|fully nude)\s*$/i);
   const lostBottom = prevTags.some(coversBottom) || prevHas(/^\s*(bottomless|nude|completely nude|fully nude)\s*$/i);
   const droppedCoreGarment = droppedTags.some((t) => coversTop(t) || coversBottom(t));
+  // 1.37.0: The AI often lists only what the camera shows, such as only the top on a webcam. A garment that the
+  // last outfit had now stays, unless this beat removes it: a removal rule dropped it, or a removal sentence names
+  // that kind of garment. Before 1.37.0, a list with only a top got "bottomless".
+  const removalText = sentences.filter((s) => REMOVAL_VERB_RE.test(s) && !PUT_ON_VERB_RE.test(s)).join(" ");
+  const bottomOffNow = droppedTags.some(coversBottom) || BOTTOM_WEAR_RE.test(removalText) || /\bbottoms?\b/i.test(removalText) || FULL_BODY_WEAR_RE.test(removalText);
+  const topOffNow = droppedTags.some(coversTop) || TOP_WEAR_RE.test(removalText) || FULL_BODY_WEAR_RE.test(removalText);
+  if (!isUnchangedToken && !workingTags.some((t) => UNDRESSED_STATE_TAG_RE.test(t))) {
+    if (workingTags.some(coversTop) && !workingTags.some(coversBottom) && !bottomOffNow) {
+      workingTags.push(...prevTags.filter((t) => coversBottom(t) && !coversTop(t) && !UNDRESSED_STATE_TAG_RE.test(t)));
+    } else if (workingTags.some(coversBottom) && !workingTags.some(coversTop) && !topOffNow) {
+      workingTags.push(...prevTags.filter((t) => coversTop(t) && !coversBottom(t) && !UNDRESSED_STATE_TAG_RE.test(t)));
+    }
+  }
   const hasTopWear = workingTags.some(coversTop);
   const hasBottomWear = workingTags.some(coversBottom);
 
@@ -2237,7 +2274,7 @@ function reconcileOutfitAfterBeat(
     deduped.some(coversTop) && deduped.some(coversBottom) && !deduped.some((t) => UNDRESSED_STATE_TAG_RE.test(t));
   return {
     outfit: finalOutfit,
-    updatedWardrobe: Array.from(wardrobeSet.values()).slice(0, 24),
+    updatedWardrobe: Array.from(wardrobeSet.values()).slice(-24),
     lastFullOutfit: isFullyDressed ? finalOutfit : String(lastFullOutfit || "")
   };
 }
@@ -2582,6 +2619,11 @@ type BeatUndoSnapshot = {
   stealthActive?: boolean;
   // 1.21.0: The toy before the beat.
   activeToy?: InteractiveToyState;
+  // 1.38.0: A noise reaction that waits for the next beat, the VTuber model's emotion, and the mic state of the last
+  // line. Before 1.38.0, a rewind lost a waiting reaction and kept the undone beat's emotion and mic state.
+  noiseReaction?: StreamNoiseReaction | null;
+  modelEmotion?: string;
+  speechMuted?: boolean;
 };
 
 
@@ -2701,6 +2743,8 @@ type ActiveStreamSession = {
   inRoomFeed?: StreamRoomEvent[];
   // 1.13.0: The last beat that went to the Location Chat ("startedAt:beatCount").
   lastSyncedBeatId?: string;
+  // 1.41.0: The Location Chat lines of the room reactions, with the beat count when each one ran.
+  reactSyncIds?: { id: string; afterBeat: number }[];
   // 1.9.0: Only for a "location" stream: the place and the activity that the planner chose.
   locationPlan?: StreamLocationPlan | null;
   // 1.23.0: Only for a "custom" stream: what the player wrote that the stream is about.
@@ -2755,6 +2799,9 @@ type ActiveStreamSession = {
   herePlaceTags?: string;
   // True while the player is away from the desk of a webcam stream.
   awayFromDesk?: boolean;
+  // 1.39.0: true when the player set the camera (BRB or Cam On) before or while away from the desk. A return to the
+  // desk then keeps that choice. Absent: the move paused the camera, and the return turns it back on.
+  awayCamByHand?: boolean;
   // True after the player picked "Leave Desk Cam (BRB)": the banner hides, but the player is still away.
   awayBannerSeen?: boolean;
   sessionTipsEarned?: number;
@@ -2815,6 +2862,8 @@ type StreamrSettings = {
   steadySeed: boolean;
   lockPlaceTags: boolean;
   definiteCameraTags: boolean;
+  // 1.33.0: the "Hide the camera" switch (see "Hide the camera"). On by default.
+  hideCameraGear: boolean;
   // 1.12.11: Clothes that come off or go on during a stream change the wardrobe app too (Dressr), and the stream
   // end puts the closet back the way it was. True by default.
   syncClosetOutfit: boolean;
@@ -3031,7 +3080,7 @@ const STREAMR_TAG_SPECS: Record<string, string> = {
   schedule: "enumlist:morning|afternoon|evening|night",
   days: "enumlist:weekday|weekend|mon|tue|wed|thu|fri|sat|sun",
   declines: "enum:rarely|sometimes|often", declines_when: "list", streams_from: "list", never_streams_from: "list",
-  styles: `enumlist:${STREAMR_STYLE_KEYS}`, never_styles: `enumlist:${STREAMR_STYLE_KEYS}`, favorite_style: `enum:${STREAMR_STYLE_KEYS}`,
+  styles: `enumlist:${STREAMR_STYLE_KEYS}`, never_styles: `enumlist:${STREAMR_STYLE_KEYS}|custom`, favorite_style: `enum:${STREAMR_STYLE_KEYS}`,
   games: "list", topics: "list", avoid_topics: "list", stage_persona: "text", title_style: "text",
   greeting: "text", signoff: "text", catchphrase: "list", language: "text",
   max_spiciness: "num:1-5", min_spiciness: "num:1-5", never_lewd: "flag", lewd_private_only: "flag",
@@ -3241,7 +3290,9 @@ function clampSpiceByTags(spice: number, category: StreamCategoryKey, t: Streamr
 // 1.9.8: Whether the tags allow this stream type. Returns the reason when they do not.
 function styleBlockedByTags(style: StreamCategoryKey, t: StreamrTags): string {
   const styles = tagEnumList(t, "styles");
-  if (tagEnumList(t, "never_styles").includes(style)) return "never does";
+  // 1.40.0: "custom" in never_styles rules out both custom types. Before 1.40.0, the tag check dropped "custom".
+  const never = tagEnumList(t, "never_styles");
+  if (never.includes(style) || (isCustomCategory(style) && never.includes("custom"))) return "never does";
   // 1.23.0: A custom stream is the player's own idea, so the "styles" list does not rule it out ("never_styles" can).
   if (styles.length && !isPlannedCategory(style) && !isCustomCategory(style) && !styles.includes(style)) return "does not do";
   if (style === "lewd" && (tagFlag(t, "never_lewd") || tagFlag(t, "lewd_private_only"))) return "never does public";
@@ -3361,6 +3412,12 @@ const STREAMR_AGE_HOW = `Enter the age in their character sheet, or write "Age: 
 
 // 1.11.1: The host's age check for several contacts in one call. A failed call counts as "not a known adult".
 async function fetchKnownAdults(ids: string[]): Promise<Record<string, boolean>> {
+  return (await fetchKnownAdultsOrNull(ids)) || {};
+}
+
+// 1.35.0: The same check, with null when the host did not answer. A caller that saves a change based on the
+// answer uses this one, so one slow reply does not count as "not an adult" for good.
+async function fetchKnownAdultsOrNull(ids: string[]): Promise<Record<string, boolean> | null> {
   const clean = Array.from(new Set(ids.filter(Boolean)));
   if (!clean.length) return {};
   try {
@@ -3371,7 +3428,7 @@ async function fetchKnownAdults(ids: string[]): Promise<Record<string, boolean>>
     return out;
   } catch (e) {
     api.v1.error(`[Streamr] age check failed: ${formatExtClientError(e)}`);
-    return {};
+    return null;
   }
 }
 
@@ -3381,7 +3438,10 @@ async function fetchKnownAdults(ids: string[]): Promise<Record<string, boolean>>
 async function enforceStreamAgeGate(stream: ActiveStreamSession, silent: boolean): Promise<boolean> {
   if (stream.spiciness <= STREAMR_ALL_AGES_MAX_SPICE) return false;
   const guests = getStreamGuests(stream);
-  const ok = await fetchKnownAdults([stream.streamerId, ...guests.map((g) => g.id)]);
+  // 1.35.0: No answer stops the beat (the caller catches the error), so nothing changes. Before 1.35.0, no answer
+  // counted as "no adult": the stream went to Chatting at spiciness 2 for good, and every guest left.
+  const ok = await fetchKnownAdultsOrNull([stream.streamerId, ...guests.map((g) => g.id)]);
+  if (!ok) throw new Error(STREAMR_NO_ANSWER);
   let typeChanged = false;
   if (!ok[stream.streamerId]) {
     stream.spiciness = STREAMR_ALL_AGES_MAX_SPICE;
@@ -3619,6 +3679,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     steadySeed: rawSettings.steadySeed !== false,
     lockPlaceTags: rawSettings.lockPlaceTags !== false,
     definiteCameraTags: rawSettings.definiteCameraTags !== false,
+    hideCameraGear: rawSettings.hideCameraGear !== false,
     syncClosetOutfit: rawSettings.syncClosetOutfit !== false,
     syncLocationChat: rawSettings.syncLocationChat !== false,
     autoReactInLocationChat: rawSettings.autoReactInLocationChat === true,
@@ -3716,7 +3777,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       totalTips: Math.max(0, Math.trunc(Number(s.totalTips) || 0)),
       beatCount: Math.max(0, Math.trunc(Number(s.beatCount) || 0)),
       currentOutfit: String(s.currentOutfit || ""),
-      wardrobeHistory: Array.isArray(s.wardrobeHistory) ? s.wardrobeHistory.map(String).filter(Boolean).slice(0, 24) : [],
+      wardrobeHistory: Array.isArray(s.wardrobeHistory) ? s.wardrobeHistory.map(String).filter(Boolean).slice(-24) : [],
       // 1.8.7: New fields. A stream from 1.8.6 or older starts without a full outfit record, and its player
       // tips start at 0 because older versions did not separate them from the crowd tips.
       lastFullOutfit: String(s.lastFullOutfit || ""),
@@ -3737,6 +3798,9 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       roomPlace: String(s.roomPlace || "").slice(0, 120),
       inRoomFeed: normalizeRoomFeed(s.inRoomFeed),
       lastSyncedBeatId: String(s.lastSyncedBeatId || "").slice(0, 80),
+      reactSyncIds: (Array.isArray(s.reactSyncIds) ? s.reactSyncIds : [])
+        .filter((r: any) => r && typeof r.id === "string" && Number.isFinite(Number(r.afterBeat)))
+        .map((r: any) => ({ id: String(r.id).slice(0, 80), afterBeat: Number(r.afterBeat) })).slice(-8),
       ...normalizeHostStreamFields(s),
       ...normalizeEncounterFields(s),
       moodState: normalizeStreamMood(s.moodState),
@@ -4002,7 +4066,11 @@ async function fetchHostRoster(): Promise<{
   adultContentEnabled: boolean;
   candidates: HostContactEntry[];
   currentPersonaGender: string;
+  // 1.35.0: true when the contacts call failed. Then adultContentEnabled is false and the list is empty only
+  // because the host did not answer, so callers must not save anything that they base on these values.
+  failed?: boolean;
 }> {
+  let failed = false;
   let currentPersonaId = PROTAGONIST_ID;
   let currentPersonaGender = "";
   let currentPersonaName = "Player";
@@ -4032,7 +4100,9 @@ async function fetchHostRoster(): Promise<{
         avatarColor: String(c.avatarColor || "#7c3aed")
       });
     }
-  } catch {}
+  } catch {
+    failed = true;
+  }
 
   // 1.28.0: Only the host's contacts. Before 1.28.0, every enabled lorebook entry that was not a contact joined
   // the list too, so places and other non-character entries showed up as channels.
@@ -4042,8 +4112,12 @@ async function fetchHostRoster(): Promise<{
     return a.displayName.localeCompare(b.displayName);
   });
 
-  return { currentPersonaId, currentPersonaName, adultContentEnabled, candidates, currentPersonaGender };
+  return { currentPersonaId, currentPersonaName, adultContentEnabled, candidates, currentPersonaGender, ...(failed ? { failed: true } : {}) };
 }
+
+// 1.35.0: The text for a beat or a start that stops because the host did not answer.
+const STREAMR_NO_ANSWER = "The phone did not answer. Nothing changed, so try again.";
+const STREAMR_LEWD_NEEDS_ADULT = "Adult content is off in NAIPhone, so Lewd streams are not available. Pick another stream type.";
 
 function makeFallbackAvatarSvg(name: string, size: number, bg = "#6d28d9"): string {
   const ch = String(name || "?").trim().charAt(0).toUpperCase() || "?";
@@ -4132,6 +4206,41 @@ function blockedByActiveBeat(): boolean {
   if (!_streamrBusy) return false;
   api.v1.ui.toast("Stream is updating — wait a moment.", { type: "info" });
   return true;
+}
+
+// 1.34.0: Sets the busy flag with no wait between the check and the set, so a second tap, a hook or a timer cannot
+// start in between. Returns false when something else holds the flag (with the "wait" toast, unless quiet).
+// Before 1.34.0, many actions set the flag only after their first host call, so two of them could run at once.
+function claimStreamrBusy(kind: "beat" | "image" | "plan" | "react", quiet = false): boolean {
+  if (_streamrBusy) {
+    if (!quiet) api.v1.ui.toast("Stream is updating — wait a moment.", { type: "info" });
+    return false;
+  }
+  _streamrBusy = true;
+  _streamrBusyKind = kind;
+  return true;
+}
+
+// 1.34.0: Runs a short load-change-save step after the running beat ends. The step holds the busy flag, so no beat
+// loads the state between the load and the save of the step (the later save would erase the step). Gives up after
+// maxWaitSec seconds of a busy flag and returns false then.
+async function runWhenStreamrIdle(fn: () => Promise<void>, maxWaitSec = 180): Promise<boolean> {
+  for (let i = 0; i < maxWaitSec && _streamrBusy; i++) {
+    await new Promise<void>((r) => { try { api.v1.timers.setTimeout(() => r(), 1000); } catch { r(); } });
+  }
+  if (!claimStreamrBusy("beat", true)) return false;
+  try {
+    await fn();
+  } finally {
+    _streamrBusy = false;
+  }
+  return true;
+}
+
+// 1.35.0: A beat whose new image failed keeps the old image. The log and the toast say so.
+function noteFailedStreamImage(err: unknown, silent: boolean): void {
+  api.v1.error(`[Streamr] the new stream image failed, so the old image stays: ${formatExtClientError(err)}`);
+  if (!silent) api.v1.ui.toast("The new stream image failed, so the old image stays. Tap 🔄 to try the image again.", { type: "warning" });
 }
 
 function getUndoFrameId(state: StreamrStorageData): string {
@@ -4230,6 +4339,9 @@ async function replaceStreamFrameImage(opts: {
     framePrompt = stripClothingFromPrompt(removeStreamerFromImagePrompt(opts.prompt, [opts.streamerName, vtName]));
     senderId = "";
   }
+  // 1.33.0: No phone, webcam or camera in the image (see "Hide the camera"). Here, so every frame path gets it,
+  // and the stored frame prompt keeps the AI's own tags.
+  if (opts.state.settings.hideCameraGear !== false) framePrompt = hideCameraGearInImagePrompt(framePrompt);
   // 1.12.7: A VTuber frame never gets the human's real outfit.
   const hideRealOutfit = overlayFrame || opts.avatarOnly === true || await vtuberHidesRealOutfit(opts.streamerId);
 
@@ -4586,6 +4698,14 @@ async function unmirrorStreamBeat(cur: ActiveStreamSession, beat: number): Promi
   for (const e of cur.inRoomFeed || []) {
     if (e.consumedAtBeat === beat) e.consumedAtBeat = null;
   }
+  // 1.41.0: The room reactions after the undone beat leave the Location Chat too.
+  const later = (cur.reactSyncIds || []).filter((r) => r.afterBeat >= beat);
+  for (const r of later) {
+    try {
+      await extClient.rpc("removeSyncedThreadMessages", { contactId: "location-chat", streamId: cur.startedAt, beatId: r.id }, 6000);
+    } catch {}
+  }
+  cur.reactSyncIds = (cur.reactSyncIds || []).filter((r) => r.afterBeat < beat);
   if (cur.lastSyncedBeatId !== beatId) return;
   try {
     await extClient.rpc("removeSyncedThreadMessages", { contactId: "location-chat", streamId: cur.startedAt, beatId }, 6000);
@@ -4668,7 +4788,12 @@ function handleStreamrHook(type: string, data: any): Promise<void> {
 async function runStreamrHook(type: string, data: any, tries: number): Promise<void> {
   if (type !== "naiphone:outfit:invalidated" && type.indexOf("naiphone:stream:") !== 0) return;
   if (_streamrBusy) {
-    if (tries >= 90) return;
+    // 1.40.0: Wait up to 5 minutes (a beat with an image can take long), and log a hook that still cannot run.
+    // Before 1.40.0, the hook was gone after 90 seconds with no log.
+    if (tries >= 300) {
+      api.v1.log(`[Streamr] hook ${type} dropped: the stream stayed busy for 5 minutes.`);
+      return;
+    }
     await new Promise<void>((res) => {
       try { api.v1.timers.setTimeout(() => res(), 1000); } catch { res(); }
     });
@@ -4886,15 +5011,28 @@ function scheduleRoomReaction(): void {
 }
 
 async function runRoomReaction(): Promise<void> {
-  if (_streamrBusy) return;
-  const st0 = await loadStreamrState();
+  // 1.34.0: The flag goes on before the state load (see claimStreamrBusy), and each early return clears it.
+  // 1.41.0: The "react" kind shows "Live chat reacts to the room..." in the chat feed while it runs.
+  if (!claimStreamrBusy("react", true)) return;
+  let st0: StreamrStorageData;
+  try {
+    st0 = await loadStreamrState();
+  } catch {
+    _streamrBusy = false;
+    return;
+  }
   const s0 = st0.activeStream;
-  if (!s0 || !s0.playerInRoom || s0.endedByStreamer || isOneOnOneCategory(s0.category)) return;
-  if (!st0.settings.autoReactInLocationChat || st0.settings.syncLocationChat === false) return;
-  const fresh = (s0.inRoomFeed || []).filter((e) => e.consumedAtBeat === null && !e.reacted);
-  if (!fresh.length) return;
-  _streamrBusy = true;
-  _streamrBusyKind = "beat";
+  const fresh = s0 ? (s0.inRoomFeed || []).filter((e) => e.consumedAtBeat === null && !e.reacted) : [];
+  if (
+    !s0 || !s0.playerInRoom || s0.endedByStreamer || isOneOnOneCategory(s0.category) ||
+    !st0.settings.autoReactInLocationChat || st0.settings.syncLocationChat === false || !fresh.length
+  ) {
+    _streamrBusy = false;
+    return;
+  }
+  // 1.41.0: Show the busy state at once. Before 1.41.0, the watch view showed no sign of the reaction, and a tap
+  // on Next did nothing with no reason.
+  if (_isStreamrOpen && _streamrViewMode === "watch") await renderStreamr();
   try {
     const vtMode = await streamVtuberMode(s0.streamerId);
     // An avatar-only stream: chat hears the mic, so it reacts only to spoken lines.
@@ -4965,18 +5103,25 @@ async function runRoomReaction(): Promise<void> {
       }
       cur.chatLog = cur.chatLog.slice(-36);
     }
-    await saveStreamrState(st);
-    if (!lines.length) return;
-    await pushStreamStateToHost(st);
+    if (!lines.length) {
+      await saveStreamrState(st);
+      return;
+    }
+    // 1.41.0: The Location Chat line of the reaction, so a rewind of the beat before it can remove it. Before
+    // 1.41.0, the rewind took the reaction out of the stream chat, but its Location Chat line stayed.
+    const reactId = `${cur.startedAt}:react:${Date.now()}`;
     try {
-      await extClient.rpc("syncStreamToLocationChat", {
+      const r = await extClient.rpc<any>("syncStreamToLocationChat", {
         streamId: cur.startedAt,
-        beatId: `${cur.startedAt}:react:${Date.now()}`,
+        beatId: reactId,
         streamerId: cur.streamerId,
         streamerName: cur.streamerName,
         systemNotice: `Stream chat: ${lines.map((l) => `${l.authorName}: "${l.text.slice(0, 90)}"`).join(" · ")}`
       }, 8000);
+      if (r?.synced) cur.reactSyncIds = [...(cur.reactSyncIds || []), { id: reactId, afterBeat: cur.beatCount }].slice(-8);
     } catch {}
+    await saveStreamrState(st);
+    await pushStreamStateToHost(st);
   } catch (err) {
     api.v1.error(`[Streamr] room reaction failed: ${formatExtClientError(err)}`);
   } finally {
@@ -5073,9 +5218,12 @@ function repairPromptBrackets(
       t = `${t}${IMG_BASE_CLOSE}`;
     }
   }
-  const cOpen = t.indexOf(IMG_CHAR_OPEN);
+  // 1.40.0: Close every open ⟬ block, also one before another block and the last one. Before 1.40.0, only the first
+  // block was checked, so a cut-off guest block stayed open, and the guest got a second block below.
+  t = t.replace(/\u27ec([^\u27ec\u27ed]*)(?=\u27ec)/g, (_m, inner) => `${IMG_CHAR_OPEN}${String(inner).trimEnd()}${IMG_CHAR_CLOSE}\n`);
+  const cOpen = t.lastIndexOf(IMG_CHAR_OPEN);
   if (cOpen !== -1 && t.indexOf(IMG_CHAR_CLOSE, cOpen) === -1) {
-    t = `${t}${IMG_CHAR_CLOSE}`;
+    t = `${t.trimEnd()}${IMG_CHAR_CLOSE}`;
   }
   if (t.includes(IMG_BASE_OPEN) && !t.includes(IMG_CHAR_OPEN)) {
     t = `${t}\n${IMG_CHAR_OPEN}\u27e8${streamerName}\u27e9, looking at viewer, talking on livestream${IMG_CHAR_CLOSE}`;
@@ -5516,14 +5664,17 @@ async function ensureStreamerChannelProfile(
       );
     }
     symbolEmojis = parseChannelEmojiTrio(rawOut, streamerName);
-    const tagEmojis = tagList(rosterTags, "sub_emojis");
-    if (tagEmojis.length) {
-      symbolEmojis = [tagEmojis[0], tagEmojis[1] || symbolEmojis[1], tagEmojis[2] || symbolEmojis[2]];
-    }
     viewers = parseViewerProfileLines(rawOut, streamerName);
     modelLineCount = rawOut.split(/\r?\n/).filter((ln) => ln.includes("|") && /\b(POWER|REGULAR)\b/i.test(ln)).length;
   } catch {
     viewers = parseViewerProfileLines("", streamerName);
+  }
+  // 1.40.0: The "sub_emojis" tag sets the symbols of the viewers too, also for the fallback roster. Before 1.40.0,
+  // it changed only the channel header, and the chat lines kept the AI's symbols.
+  const tagEmojis = tagList(rosterTags, "sub_emojis");
+  if (tagEmojis.length) {
+    symbolEmojis = [tagEmojis[0], tagEmojis[1] || symbolEmojis[1], tagEmojis[2] || symbolEmojis[2]];
+    viewers = viewers.map((v) => (v.symbolSlot >= 0 ? { ...v, symbol: symbolEmojis[v.symbolSlot as 0 | 1 | 2] } : v));
   }
   const isFallback = modelLineCount < 10;
 
@@ -5650,11 +5801,14 @@ function parseStreamBeatOutput(
   };
 
   // 1.16.0: The ENCOUNTER_* lines belong to the stranger (parseEncounterOutput), not to ACTION or SPEECH.
-  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", "OUTFIT", "VIEWERS_DELTA", "COMMUNITY_TIP", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"])
+  // 1.40.0: Every meta line ends ACTION and SPEECH. Before 1.40.0, SPEECH ran on into lines such as STREAM_END or
+  // NEW_GOAL when the AI wrote them right after it, and the streamer "said" them.
+  const metaStops = ["OUTFIT", "BACKGROUND", "TITLE", "VIEWERS_DELTA", "COMMUNITY_TIP", "STREAM_END", "GUEST_LEAVES", "MODEL_EMOTION", "GAME_SCREEN", "POLL_LEAN", "NEW_POLL", "NEW_GOAL", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"];
+  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", ...metaStops])
     .replace(/^\*+|\*+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"])
+  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", ...metaStops])
     .replace(/^["\u201c]+|["\u201d]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -5951,7 +6105,10 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     stealthSuspicion: s.stealthSuspicion || 0,
     stealthLocationId: s.stealthLocationId || "",
     stealthActive: s.stealthActive === true,
-    activeToy: normalizeToy(s.activeToy)
+    activeToy: normalizeToy(s.activeToy),
+    noiseReaction: s.noiseReaction ? { ...s.noiseReaction, cues: [...(s.noiseReaction.cues || [])] } : null,
+    modelEmotion: s.modelEmotion || "",
+    speechMuted: s.speechMuted === true
   };
 }
 
@@ -5978,17 +6135,37 @@ async function executeStreamBeat(opts: {
     }
     return false;
   }
-
-  const state = await loadStreamrState();
+  // 1.34.0: The flag goes on before the first wait. Before 1.34.0, it went on only after the state load, so a double
+  // tap on Next could start two beats, and the second save erased the first beat.
+  _streamrBusy = true;
+  _streamrBusyKind = "beat";
+  let state: StreamrStorageData;
+  try {
+    state = await loadStreamrState();
+  } catch (e) {
+    _streamrBusy = false;
+    throw e;
+  }
   const stream = state.activeStream;
-  if (!stream) return false;
+  if (!stream) {
+    _streamrBusy = false;
+    return false;
+  }
   // 1.14.0: The player's own stream has its own beat (Hex hits, the Director and polls come here too).
+  // 1.34.0: The hosted beat sets the flag itself. No wait comes between this release and its check.
   if (stream.isPlayerHost) {
+    _streamrBusy = false;
     if (opts.silentBackground) return false;
-    return executePlayerHostBeat({ mode: opts.mode === "reframe" ? "reframe" : "run", forceNewImage: opts.forceNewImage });
+    return executePlayerHostBeat({
+      mode: opts.mode === "reframe" ? "reframe" : "run",
+      forceNewImage: opts.forceNewImage,
+      // 1.39.0: A Hex hit keeps its text. Before 1.39.0, it became a plain "chat runs" beat.
+      ...(opts.mode === "hex_hit" && opts.hexHitDirective ? { hexHit: opts.hexHitDirective } : {})
+    });
   }
   // 1.9.4: The streamer signed off, so no more beats. Rewind can make the stream live again.
   if (stream.endedByStreamer) {
+    _streamrBusy = false;
     if (!opts.silentBackground) api.v1.ui.toast(`${stream.vtuberName || stream.streamerName} already ended the stream.`, { type: "info" });
     return false;
   }
@@ -6028,6 +6205,9 @@ async function executeStreamBeat(opts: {
     await ensureStreamerTargetableByHex(stream.streamerId);
 
     const rosterInfo = await fetchHostRoster();
+    // 1.35.0: Stop before any change. Before 1.35.0, a failed contacts call counted as "18+ content off", so the
+    // beat saved the stream at spiciness 1 for good, and the beat had no guests or watchers.
+    if (rosterInfo.failed) throw new Error(STREAMR_NO_ANSWER);
     const playerName = state.settings.playerHandle || rosterInfo.currentPersonaName || "Player";
     const triggerText = opts.playerComment ? opts.playerComment.trim() : "";
     // 1.13.0: Is the player at the streamer's place right now (NAIPhone's Location Chat test)? The room uses the
@@ -7057,27 +7237,36 @@ async function executeStreamBeat(opts: {
 
     if (shouldUpdateImage) {
       const oldFrameId = cur.frameId;
+      const oldFramePrompt = cur.framePrompt;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
       cur.framePrompt = finalImgPrompt;
-      await replaceStreamFrameImage({
-        state: latestState,
-        newFrameId,
-        prompt: finalImgPrompt,
-        aspect: cur.aspect,
-        streamerId: cur.streamerId,
-        streamerName: cur.streamerName,
-        guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
-        forceNewSeed: true,
-        // 1.32.0: "reframe" asks for a new look, so it renews the seed of the setup.
-        ...(latestState.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
-        oldFrameIds: oldFrameId ? [oldFrameId] : [],
-        currentOutfit: cur.currentOutfit,
-        wardrobeHistory: cur.wardrobeHistory,
-        enforceOutfit
-      });
-      // 1.19.0: A "Next beat" angle is used up by this image.
-      if (!streamerFullVt) consumeCameraAngle(cur);
+      // 1.35.0: A failed image keeps the old image, and the beat goes on. Before 1.35.0, the error ended the beat
+      // with no save, but the Hex turns, the wardrobe change and the Needr events of the beat stayed.
+      try {
+        await replaceStreamFrameImage({
+          state: latestState,
+          newFrameId,
+          prompt: finalImgPrompt,
+          aspect: cur.aspect,
+          streamerId: cur.streamerId,
+          streamerName: cur.streamerName,
+          guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
+          forceNewSeed: true,
+          // 1.32.0: "reframe" asks for a new look, so it renews the seed of the setup.
+          ...(latestState.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
+          oldFrameIds: oldFrameId ? [oldFrameId] : [],
+          currentOutfit: cur.currentOutfit,
+          wardrobeHistory: cur.wardrobeHistory,
+          enforceOutfit
+        });
+        // 1.19.0: A "Next beat" angle is used up by this image.
+        if (!streamerFullVt) consumeCameraAngle(cur);
+      } catch (imgErr) {
+        cur.frameId = oldFrameId;
+        cur.framePrompt = oldFramePrompt;
+        noteFailedStreamImage(imgErr, opts.silentBackground === true);
+      }
     } else {
       cur.framePrompt = finalImgPrompt;
     }
@@ -7319,22 +7508,29 @@ async function openSuperchatModal(): Promise<void> {
                   return;
                 }
                 // Deduct only AFTER validating message; refund automatically if beat generation fails!
-                if (!freeMode && finalAmount > 0) {
-                  const payment = await adjustClickrCredits(-finalAmount);
-                  if (!payment.ok) {
-                    credits = payment.balance;
-                    api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" });
-                    if (modalHandle) await modalHandle.refresh();
-                    return;
-                  }
-                }
-                if (modalHandle) await modalHandle.close();
-                _chatInputDraft = "";
-                markDraftsForReset();
-
+                // 1.34.0: The busy flag goes on before the charge, so a second tap on Send does nothing. Before
+                // 1.34.0, both taps charged, and both could start a beat. The flag goes off right before the beat,
+                // with no wait between, and the beat sets it again.
+                if (!claimStreamrBusy("beat")) return;
                 try {
-                  await extClient.rpc("playCue", { cue: "notify" }, 3000);
-                } catch {}
+                  if (!freeMode && finalAmount > 0) {
+                    const payment = await adjustClickrCredits(-finalAmount);
+                    if (!payment.ok) {
+                      credits = payment.balance;
+                      api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" });
+                      if (modalHandle) await modalHandle.refresh();
+                      return;
+                    }
+                  }
+                  if (modalHandle) await modalHandle.close();
+                  _chatInputDraft = "";
+                  markDraftsForReset();
+                  try {
+                    await extClient.rpc("playCue", { cue: "notify" }, 3000);
+                  } catch {}
+                } finally {
+                  _streamrBusy = false;
+                }
 
                 const ok = await executeStreamBeat({
                   mode: "superchat",
@@ -7349,6 +7545,9 @@ async function openSuperchatModal(): Promise<void> {
                   await adjustClickrCredits(finalAmount);
                   api.v1.ui.toast(`Refunded ${finalAmount.toLocaleString()} Cr after stream error.`, { type: "info" });
                 }
+                // 1.41.0: The message goes back to the chat box, and the next Superchat starts with it.
+                // Before 1.41.0, the typed message was gone.
+                restoreChatDraftAfterFail(ok, msg);
               }
             })
           ]
@@ -7604,7 +7803,7 @@ function seedStreamOutfit(stream: ActiveStreamSession, outfit: HostEffectiveOutf
   if (!tags.length) return;
   stream.currentOutfit = tags.join(", ").slice(0, 260);
   stream.wardrobeHistory = tags.filter((t) => !UNDRESSED_STATE_TAG_RE.test(t)).slice(0, 24);
-  const top = tags.some((t) => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+  const top = tags.some((t) => isTopWearTag(t) || FULL_BODY_WEAR_RE.test(t));
   const bottom = tags.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
   if (top && bottom && !tags.some((t) => UNDRESSED_STATE_TAG_RE.test(t))) stream.lastFullOutfit = stream.currentOutfit;
 }
@@ -7626,7 +7825,7 @@ function diffStreamOutfits(prevOutfit: string, nextOutfit: string): {
   const has = (list: string[], t: string): boolean => list.some((x) => x.toLowerCase() === t.toLowerCase());
   const isNude = (list: string[]): boolean => list.some((t) => /^\s*(nude|completely nude|fully nude|naked)\s*$/i.test(t));
   const covers = (list: string[]): boolean =>
-    list.some((t) => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t)) && list.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+    list.some((t) => isTopWearTag(t) || FULL_BODY_WEAR_RE.test(t)) && list.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
   const removedAll = isNude(next) && !isNude(prev) && prev.some(piece);
   const redressedAll = prev.some((t) => UNDRESSED_STATE_TAG_RE.test(t)) && covers(next) && !next.some((t) => UNDRESSED_STATE_TAG_RE.test(t));
   const gone = prev.filter((t) => piece(t) && !has(next, t));
@@ -8405,6 +8604,8 @@ type StreamDirectorDrafts = {
   note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
   goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean; toy: boolean;
   seed: string;
+  // 1.34.0: The values when the Director first opened, and the beat count then (see applyDirectorDrafts).
+  base?: StreamDirectorDrafts; baseBeat?: number;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8413,6 +8614,11 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   if (!stream) return;
 
   const rosterInfo = await fetchHostRoster();
+  // 1.35.0: The Director saves the spiciness and the guests from these values, so it opens only with an answer.
+  if (rosterInfo.failed) {
+    api.v1.ui.toast("The phone did not answer, so the Director did not open. Try again.", { type: "warning" });
+    return;
+  }
   let titleDraft = drafts ? drafts.title : stream.title;
   let rigDraft: StreamCameraRig = drafts ? drafts.rig : (stream.cameraRig || "webcam");
   let carryDraft: StreamPhoneCarryMode = drafts ? drafts.carry : (stream.phoneCarryMode || "carrying");
@@ -8462,13 +8668,34 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let goalLabelDraft = drafts ? drafts.goalLabel : (stream.goal?.label || "");
   let goalTargetDraft = drafts ? drafts.goalTarget : (stream.goal ? String(stream.goal.targetCredits) : "500");
   let pinnedIds = drafts ? [...drafts.pinnedIds] : [...stream.pinnedWatcherIds];
+  // 1.34.0: The Director's values of a stream, the same way as the drafts above get them.
+  const draftsFrom = (s: ActiveStreamSession): StreamDirectorDrafts => {
+    const rig: StreamCameraRig = s.cameraRig || "webcam";
+    const carry: StreamPhoneCarryMode = s.phoneCarryMode || "carrying";
+    return {
+      title: s.title, rig, carry,
+      camTags: s.cameraViewTags || buildCameraViewTags(s.category, rig, carry),
+      bgTags: s.backgroundTags || generateInitialBackgroundTags(s.category, ""),
+      seed: String(s.streamSeeds?.[streamLayoutKey(s)] || ""),
+      outfit: s.currentOutfit, note: s.directorNote, category: s.category, customDesc: s.customDescription || "",
+      standInPublic: typeof s.standInPublic === "boolean" ? s.standInPublic : defaultStandInPublic(s),
+      aspect: s.aspect, spice: s.spiciness, toy: s.toyEnabled !== false,
+      guestIds: getStreamGuests(s).map((g) => g.id),
+      avatarOutfit: s.avatarOutfit || dirAvatarOutfits[0] || "",
+      goalLabel: s.goal?.label || "", goalTarget: s.goal ? String(s.goal.targetCredits) : "500",
+      pinnedIds: [...s.pinnedWatcherIds]
+    };
+  };
+  const baseDrafts: StreamDirectorDrafts = drafts?.base || draftsFrom(stream);
+  const baseBeat = typeof drafts?.baseBeat === "number" ? drafts.baseBeat : stream.beatCount;
   let generatingGoal = false;
   let modalHandle: any = null;
   const currentDrafts = (): StreamDirectorDrafts => ({
     title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
     avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
-    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft
+    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft,
+    base: baseDrafts, baseBeat
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8528,6 +8755,33 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
 
   // 1.8.7: One function for both "Save" and "Save & Beat". Before 1.8.7, the two buttons held copies of this code.
   const applyDirectorDrafts = (cur: ActiveStreamSession, applyAspect: boolean): void => {
+    // 1.34.0: A beat that ran while the Director was open (a Hex hit, a background beat) changed the stream. Then
+    // only the fields that the player changed here count, and the other fields keep the beat's values. Before
+    // 1.34.0, Save put back the outfit, the background and the goal from when the Director opened.
+    if (cur.beatCount !== baseBeat) {
+      const now = draftsFrom(cur);
+      const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+      const b = baseDrafts;
+      if (same(titleDraft, b.title)) titleDraft = now.title;
+      if (same(rigDraft, b.rig)) rigDraft = now.rig;
+      if (same(carryDraft, b.carry)) carryDraft = now.carry;
+      if (same(camTagsDraft, b.camTags)) camTagsDraft = now.camTags;
+      if (same(bgTagsDraft, b.bgTags)) bgTagsDraft = now.bgTags;
+      if (same(seedDraft, b.seed)) seedDraft = now.seed;
+      if (same(outfitDraft, b.outfit)) outfitDraft = now.outfit;
+      if (same(noteDraft, b.note)) noteDraft = now.note;
+      if (same(categoryDraft, b.category)) categoryDraft = now.category;
+      if (same(customDescDraft, b.customDesc)) customDescDraft = now.customDesc;
+      if (same(standInPublicDraft, b.standInPublic)) standInPublicDraft = now.standInPublic;
+      if (same(aspectDraft, b.aspect)) aspectDraft = now.aspect;
+      if (same(spiceDraft, b.spice)) spiceDraft = now.spice;
+      if (same(toyDraft, b.toy)) toyDraft = now.toy;
+      if (same(guestIdsDraft, b.guestIds)) guestIdsDraft = now.guestIds;
+      if (same(avatarOutfitDraft, b.avatarOutfit)) avatarOutfitDraft = now.avatarOutfit;
+      if (same(goalLabelDraft, b.goalLabel)) goalLabelDraft = now.goalLabel;
+      if (same(goalTargetDraft, b.goalTarget)) goalTargetDraft = now.goalTarget;
+      if (same(pinnedIds, b.pinnedIds)) pinnedIds = now.pinnedIds;
+    }
     cur.title = titleDraft.trim() || cur.title;
     cur.category = categoryDraft;
     // 1.23.0: An empty box keeps the old description. A custom stream with no text at all uses the default hint.
@@ -8576,7 +8830,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     cur.backgroundTags = bgTagsDraft.trim() || generateInitialBackgroundTags(categoryDraft, "");
     // 1.32.0: A seed that the player changed goes to the camera setup after these edits. An empty box drops the
     // seed, so the next image picks a new one. An unchanged box leaves the seeds alone.
-    if (seedDraft.trim() !== seedShown) setStreamSeed(cur, parseInt(seedDraft.replace(/[^\d]/g, ""), 10) || 0);
+    if (seedDraft.trim() !== seedShown && seedDraft.trim() !== String(cur.streamSeeds?.[streamLayoutKey(cur)] || "")) setStreamSeed(cur, parseInt(seedDraft.replace(/[^\d]/g, ""), 10) || 0);
     // 1.27.0: Saved only when the toggle showed, so a later stream move to a map place keeps the default.
     if (!dirPlaceFromApp) cur.standInPublic = standInPublicDraft;
     cur.currentOutfit = outfitDraft.trim();
@@ -8592,7 +8846,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     const gLbl = tagEnum(dirScoped(categoryDraft), "goals") === "never" ? "" : goalLabelDraft.trim();
     const gAmt = Math.max(50, parseInt(goalTargetDraft.replace(/[^\d]/g, ""), 10) || 500);
     if (gLbl) {
-      const prevCur = cur.goal?.currentCredits || 0;
+      // 1.40.0: A new goal (a new label) starts at 0 Cr. Before 1.40.0, it took the credits of the old goal.
+      const prevCur = cur.goal && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.currentCredits || 0 : 0;
       // 1.18.0: The same label keeps the ladder tier, and a new target goes to that tier too.
       const tierId = cur.goal?.ladderStepId && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.ladderStepId : "";
       const tier = tierId ? (cur.goalLadder || []).find((x) => x.id === tierId) : null;
@@ -9132,9 +9387,11 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
               ...(!isOneOnOneCategory(stream.category) ? [vui.part.button({
                 text: stream.activeEncounter ? "\u{1F44B} Send Off" : (stream.encounterRequested ? "\u{1F3B2} Encounter \u25cf" : "\u{1F3B2} Encounter"),
                 style: { padding: "6px 8px", margin: "0", background: "rgba(16,185,129,0.18)", border: "1px solid #10b981", color: "#d1fae5" },
+                // 1.41.0: The Director opens again with its unsaved edits. Before 1.41.0, the edits were lost.
                 callback: async () => {
                   if (modalHandle) await modalHandle.close();
                   await requestEncounterChange();
+                  await openStreamDirectorModal(currentDrafts());
                 }
               })] : []),
               // 1.27.0: With no location app, the player says when they are in the room with the streamer.
@@ -9144,6 +9401,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                 callback: async () => {
                   if (modalHandle) await modalHandle.close();
                   await toggleManualInRoom();
+                  await openStreamDirectorModal(currentDrafts());
                 }
               })] : []),
               // 1.18.0: The tip menu and the goal ladder.
@@ -9171,15 +9429,22 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                 text: "Save",
                 style: { padding: "6px 10px", margin: "0" },
                 callback: async () => {
-                  if (blockedByActiveBeat()) return;
-                  const st = await loadStreamrState();
-                  if (st.activeStream) {
-                    const outfitBefore = st.activeStream.currentOutfit;
-                    applyDirectorDrafts(st.activeStream, false);
-                    // 1.12.11: an outfit edit in the Director changes the wardrobe app too.
-                    await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
-                    await saveStreamrState(st);
-                    await syncStreamrStoryContext(st);
+                  // 1.34.0: The save holds the busy flag during the closet calls, so a beat cannot start before the
+                  // save (see claimStreamrBusy).
+                  if (!claimStreamrBusy("plan")) return;
+                  let st: StreamrStorageData;
+                  try {
+                    st = await loadStreamrState();
+                    if (st.activeStream) {
+                      const outfitBefore = st.activeStream.currentOutfit;
+                      applyDirectorDrafts(st.activeStream, false);
+                      // 1.12.11: an outfit edit in the Director changes the wardrobe app too.
+                      await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
+                      await saveStreamrState(st);
+                      await syncStreamrStoryContext(st);
+                    }
+                  } finally {
+                    _streamrBusy = false;
                   }
                   if (modalHandle) await modalHandle.close();
                   // 1.8.7: A new aspect needs a new image in that shape. Before 1.8.7, the old image stayed in
@@ -9195,15 +9460,21 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                 text: "Save & Beat",
                 style: { padding: "6px 10px", margin: "0", fontWeight: "bold", background: "rgba(145,70,255,0.42)", border: "1px solid #a855f7", color: "#fff" },
                 callback: async () => {
-                  if (blockedByActiveBeat()) return;
-                  const st = await loadStreamrState();
-                  if (st.activeStream) {
-                    const outfitBefore = st.activeStream.currentOutfit;
-                    applyDirectorDrafts(st.activeStream, true);
-                    await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
-                    await saveStreamrState(st);
+                  // 1.34.0: The busy flag as in Save. It goes off right before the beat, with no wait between.
+                  if (!claimStreamrBusy("plan")) return;
+                  let st: StreamrStorageData;
+                  try {
+                    st = await loadStreamrState();
+                    if (st.activeStream) {
+                      const outfitBefore = st.activeStream.currentOutfit;
+                      applyDirectorDrafts(st.activeStream, true);
+                      await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
+                      await saveStreamrState(st);
+                    }
+                    if (modalHandle) await modalHandle.close();
+                  } finally {
+                    _streamrBusy = false;
                   }
-                  if (modalHandle) await modalHandle.close();
                   // 1.22.0: The player's own stream runs a host beat (a watch beat is for a contact's stream).
                   if (st.activeStream?.isPlayerHost) await executePlayerHostBeat({ mode: "run" });
                   else await executeStreamBeat({ mode: "watch", forceNewImage: true });
@@ -9229,6 +9500,7 @@ type StreamrSettingsDrafts = {
   steadySeed: boolean;
   lockPlace: boolean;
   definiteCam: boolean;
+  hideGear: boolean;
   syncCloset: boolean;
   syncLoc: boolean;
   autoReact: boolean;
@@ -9270,6 +9542,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let steadySeed = drafts ? drafts.steadySeed : state.settings.steadySeed;
   let lockPlace = drafts ? drafts.lockPlace : state.settings.lockPlaceTags;
   let definiteCam = drafts ? drafts.definiteCam : state.settings.definiteCameraTags;
+  let hideGear = drafts ? drafts.hideGear : state.settings.hideCameraGear;
   let syncCloset = drafts ? drafts.syncCloset : state.settings.syncClosetOutfit;
   let syncLoc = drafts ? drafts.syncLoc : state.settings.syncLocationChat;
   let autoReact = drafts ? drafts.autoReact : state.settings.autoReactInLocationChat;
@@ -9310,7 +9583,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
   });
 
   modalHandle = await extNavModalOpen({
@@ -9529,6 +9802,13 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                 style: { margin: "0 0 4px", background: "transparent", border: "none" },
                 onChange: (v) => { definiteCam = v; }
               }),
+              // 1.33.0
+              vui.part.checkboxInput({
+                label: "Hide the camera: stream images show what the phone, webcam or camera sees, without the phone or camera itself",
+                initialValue: hideGear,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { hideGear = v; }
+              }),
       ]),
       ...cfgGroup("rules", "\u{1F4E1} Broadcast & Community Rules", [
               // 1.16.0
@@ -9718,23 +9998,35 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
         style: { justifyContent: "space-between", gap: "8px", marginTop: "8px" },
         content: [
           vui.part.button({
-            text: "🧹 End & Purge Stream Data",
+            // 1.41.0: The button asks for a second tap, because it ends the stream and deletes images for good.
+            text: Date.now() - _purgeArmedAt < TAP_AGAIN_MS ? "🧹 End & Purge? Tap again" : "🧹 End & Purge Stream Data",
             style: { padding: "6px 10px", margin: "0", background: "#450a0a", border: "1px solid #991b1b", color: "#fecaca", fontSize: "0.78em" },
             callback: async () => {
               if (blockedByActiveBeat()) return;
-              const st = await loadStreamrState();
-              // 1.8.6: Also purge the rewind frame.
-              const oldIds = [...getStreamFrameIds(st.activeStream), ...(st.pendingPurgeIds || [])].filter(Boolean);
-              if (st.activeStream) await redressStreamerInCloset(st.activeStream);
-              // 1.13.0: the Location Chat learns that the stream ended.
-              if (st.activeStream) await noticeStreamEndInRoom(st.activeStream);
-              st.activeStream = null;
-              await purgeOldStreamImages(oldIds, st);
-              await saveStreamrState(st);
-              await syncStreamrStoryContext(st);
-              _streamrViewMode = "lobby";
+              if (Date.now() - _purgeArmedAt >= TAP_AGAIN_MS) {
+                _purgeArmedAt = Date.now();
+                if (modalHandle) await modalHandle.refresh();
+                return;
+              }
+              _purgeArmedAt = 0;
               if (modalHandle) await modalHandle.close();
-              api.v1.ui.toast("Stream ended. Its images are deleted.", { type: "info" });
+              // 1.36.0: A live stream ends through the End button's steps: the payout and recap of your own stream,
+              // the channel history, the channel gag and the Needr note. Before 1.36.0, this button skipped them.
+              if ((await loadStreamrState()).activeStream) {
+                await endCurrentLivestream();
+                return;
+              }
+              if (!claimStreamrBusy("plan")) return;
+              try {
+                // No live stream: delete the images that still wait for a purge.
+                const st = await loadStreamrState();
+                await purgeOldStreamImages((st.pendingPurgeIds || []).filter(Boolean), st);
+                await saveStreamrState(st);
+              } finally {
+                _streamrBusy = false;
+              }
+              _streamrViewMode = "lobby";
+              api.v1.ui.toast("No stream was live. Old stream images are deleted.", { type: "info" });
               if (_isStreamrOpen) await renderStreamr();
             }
           }),
@@ -9753,6 +10045,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.steadySeed = steadySeed;
               st.settings.lockPlaceTags = lockPlace;
               st.settings.definiteCameraTags = definiteCam;
+              st.settings.hideCameraGear = hideGear;
               st.settings.syncClosetOutfit = syncCloset;
               st.settings.syncLocationChat = syncLoc;
               st.settings.autoReactInLocationChat = autoReact;
@@ -10109,6 +10402,11 @@ async function openStreamImagePromptModal(): Promise<void> {
         },
         onChange: (v) => { promptDraft = v; }
       }),
+      // 1.33.0: the prompt above is the stored one. The image request gets the tags without the camera.
+      ...(state.settings.hideCameraGear !== false ? [vui.part.text({
+        text: "Hide the camera is on: Streamr changes phone and camera tags before the image (Settings › Display & Chat).",
+        style: { fontSize: "0.72em", opacity: "0.7", margin: "0 0 6px" }
+      })] : []),
       ...(compiledPreview ? [
         vui.part.collapsibleSection({
           title: "Compiled Diffusion Payload (Read-Only)",
@@ -10327,6 +10625,11 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   // 1.9.7: With debug on, read the lorebook tags now, so the script log shows what the parser found.
   if (enableDebug) await loadAllStreamrTags(true);
   const rosterInfo = await fetchHostRoster();
+  // 1.35.0: No answer: no start. Before 1.35.0, the stream started at spiciness 1 with no guests.
+  if (rosterInfo.failed) {
+    api.v1.ui.toast(STREAMR_NO_ANSWER, { type: "warning" });
+    return false;
+  }
 
   // 1.9.8: The streamer's lorebook tags decide whether this stream can start, and its start values.
   const startClock = await readStreamClockInfo();
@@ -10352,8 +10655,19 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   }
   // 1.11.1: The age gate. A Lewd stream needs a streamer with a known adult age. Another type above spiciness 2
   // starts at spiciness 2 instead.
+  // 1.39.0: As on the player's own stream (see startPlayerHostedStream).
+  if (_lobbyCategory === "lewd" && !rosterInfo.adultContentEnabled) {
+    api.v1.ui.toast(STREAMR_LEWD_NEEDS_ADULT, { type: "info" });
+    return false;
+  }
   if (effSpice > STREAMR_ALL_AGES_MAX_SPICE || _lobbyCategory === "lewd") {
-    const adult = (await fetchKnownAdults([target.lorebookId]))[target.lorebookId] === true;
+    // 1.35.0: No answer from the age check stops the start, so the toast does not say "no known age" by mistake.
+    const ages = await fetchKnownAdultsOrNull([target.lorebookId]);
+    if (!ages) {
+      api.v1.ui.toast(STREAMR_NO_ANSWER, { type: "warning" });
+      return false;
+    }
+    const adult = ages[target.lorebookId] === true;
     if (!adult) {
       if (_lobbyCategory === "lewd") {
         api.v1.ui.toast(`${target.displayName} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, { type: "warning" });
@@ -10845,17 +11159,26 @@ async function runChannelGagJob(job: LoreExtractJob): Promise<void> {
   }
   // A beat loads the state at its start and saves at its end, so wait until no beat runs. Then load, add and
   // save with no wait between them.
-  for (let i = 0; i < 180 && _streamrBusy; i++) await new Promise<void>((r) => { try { api.v1.timers.setTimeout(() => r(), 1000); } catch { r(); } });
-  if (_streamrBusy) return;
-  const st = await loadStreamrState();
-  const list = st.channelLore[job.ownerId] || [];
-  if (list.some((m) => m.label.toLowerCase() === gag.label.toLowerCase())) return;
-  const added = addChannelMeme(st, job.ownerId, newChannelMeme(gag.label, gag.hint, channelStreamLabel(st, job.ownerId, job.isPlayer, false), false));
+  // 1.34.0: The step holds the busy flag (runWhenStreamrIdle), so a beat cannot start between the load and the
+  // save. Before 1.34.0, a beat that loaded the state in that gap erased the gag. A gag that waits too long logs.
+  const out: { added: { ok: boolean; dropped: ChannelMeme | null } | null } = { added: null };
+  const ran = await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const list = st.channelLore[job.ownerId] || [];
+    if (list.some((m) => m.label.toLowerCase() === gag.label.toLowerCase())) return;
+    out.added = addChannelMeme(st, job.ownerId, newChannelMeme(gag.label, gag.hint, channelStreamLabel(st, job.ownerId, job.isPlayer, false), false));
+    if (out.added.ok) await saveStreamrState(st);
+  });
+  if (!ran) {
+    api.v1.log(`[Streamr] Channel lore: the stream stayed busy, so "${gag.label}" was not added for ${job.ownerName}.`);
+    return;
+  }
+  const added = out.added;
+  if (!added) return;
   if (!added.ok) {
     api.v1.log(`[Streamr] Channel lore: all ${LORE_MAX} gags of ${job.ownerName} are pinned, so "${gag.label}" was not added.`);
     return;
   }
-  await saveStreamrState(st);
   api.v1.log(`[Streamr] Channel lore: new gag for ${job.ownerName}: ${gag.label}${added.dropped ? ` (dropped: ${added.dropped.label})` : ""}`);
   api.v1.ui.toast(`\u{1F4DC} ${job.ownerName}'s chat has a new running gag: ${gag.label}`, { type: "info" });
 }
@@ -11279,7 +11602,17 @@ async function prepareEncounterForBeat(
   o: { mode: string; background: boolean; hostName: string; hosted: boolean; viewerName: string }
 ): Promise<EncounterPrep> {
   const none: EncounterPrep = { directive: "", formatLines: [], start: null };
-  if (isOneOnOneCategory(s.category)) return none;
+  if (isOneOnOneCategory(s.category)) {
+    // 1.40.0: A stream that became 1-on-1 (the Director) has no stranger. Before 1.40.0, a stranger from before
+    // the switch stayed for good, and the 1-on-1 screen hides the Send Off button.
+    if (s.activeEncounter) {
+      encounterSystemLine(s, `\u{1F44B} ${s.activeEncounter.name} ${s.activeEncounter.size === "event" ? "is over." : "walks off."}`);
+      s.activeEncounter = null;
+      s.lastEncounterBeat = s.beatCount;
+    }
+    s.encounterRequested = false;
+    return none;
+  }
   const beatNo = s.beatCount + 1;
   const enc = s.activeEncounter || null;
   if (enc) {
@@ -11505,7 +11838,9 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
     enc.lastLine = (out.speech ? `${enc.name}: "${out.speech}"` : `${enc.name} ${out.action}`).slice(0, 300);
     blurbs.push({ source: src, text: [out.action, out.speech ? `"${out.speech}"` : ""].filter(Boolean).join(" ") });
   }
-  if (out.end || enc.turnsActive >= encounterMaxTurns(enc)) {
+  // 1.40.0: After Send Off (wrapUp), the stranger leaves on this beat also when the AI wrote no ENCOUNTER_END line.
+  // Before 1.40.0, the stranger stayed until the turn limit (up to 5 moments).
+  if (out.end || enc.wrapUp === true || enc.turnsActive >= encounterMaxTurns(enc)) {
     encounterSystemLine(cur, enc.size === "event"
       ? `\u26A1 ${enc.name} is over${out.end ? `: ${out.end}` : "."}`
       : `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
@@ -11792,20 +12127,40 @@ async function openToyPanel(): Promise<void> {
       disabled: _streamrBusy || t.controller !== "tips" || (!freeMode && credits < TOY_CONTROL_COST),
       style: wide,
       callback: async () => {
-        if (blockedByActiveBeat()) return;
-        if (!freeMode) {
-          const pay = await adjustClickrCredits(-TOY_CONTROL_COST);
-          if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+        // 1.34.0: The busy flag goes on before the charge, so a second tap does nothing. The toy and the stream are
+        // checked again after the charge, and a stream that ended or a remote that someone else took gives the
+        // credits back. Before 1.34.0, a double tap charged twice, and an ended stream kept the credits.
+        if (!claimStreamrBusy("plan")) return;
+        let done = false;
+        try {
+          if (!freeMode) {
+            const pay = await adjustClickrCredits(-TOY_CONTROL_COST);
+            if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+          }
+          const x = await loadStreamrState();
+          const cur = x.activeStream;
+          if (!cur || cur.startedAt !== s.startedAt || normalizeToy(cur.activeToy).controller !== "tips") {
+            if (!freeMode) await adjustClickrCredits(TOY_CONTROL_COST);
+            api.v1.ui.toast(cur && cur.startedAt === s.startedAt ? "Someone else holds the remote now." : "The stream ended.", { type: "info" });
+            return;
+          }
+          const me = x.settings.playerHandle || roster.currentPersonaName || "Player";
+          cur.activeToy = { active: true, level: 2, pattern: "steady", beatsRemaining: TOY_CONTROL_BEATS, controller: "player", controllerName: me };
+          cur.totalTips += TOY_CONTROL_COST;
+          cur.playerTips = (cur.playerTips || 0) + TOY_CONTROL_COST;
+          // 1.41.0: The payment counts toward the tip goal, as a Superchat does. A full tier gives its reward on the
+          // next beat. Before 1.41.0, the goal did not move.
+          if (cur.goal) {
+            cur.goal.currentCredits += TOY_CONTROL_COST;
+            noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
+          }
+          cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: me, badge: "player", amount: TOY_CONTROL_COST, text: "\u{1F3AE} took control of the toy" });
+          await saveStreamrState(x);
+          done = true;
+        } finally {
+          _streamrBusy = false;
         }
-        const x = await loadStreamrState();
-        const cur = x.activeStream;
-        if (!cur) return;
-        const me = x.settings.playerHandle || roster.currentPersonaName || "Player";
-        cur.activeToy = { active: true, level: 2, pattern: "steady", beatsRemaining: TOY_CONTROL_BEATS, controller: "player", controllerName: me };
-        cur.totalTips += TOY_CONTROL_COST;
-        cur.playerTips = (cur.playerTips || 0) + TOY_CONTROL_COST;
-        cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: me, badge: "player", amount: TOY_CONTROL_COST, text: "\u{1F3AE} took control of the toy" });
-        await saveStreamrState(x);
+        if (!done) return;
         if (handle) await handle.close();
         await renderStreamr();
       }
@@ -12127,7 +12482,9 @@ function isStillStreamCamera(s: ActiveStreamSession): boolean {
 }
 
 // Place tags that the AI writes in the scene block. They fight the stream's own place tags.
-const AI_PLACE_TAG_RE = /^(indoors|outdoors|.*\bbackground|(?:[a-z'-]+ ){0,3}(bedroom|living room|kitchen|bathroom|studio|office|gym|park|street|cafe|restaurant|bar|classroom|library|garden|beach|pool|room|apartment|house|hallway|stage|forest|city|alley|shop|store|mall|backstage))$/i;
+// 1.37.0: "bar" counts only as a place ("bar", "bar (place)", "cocktail bar"). Before 1.37.0, any tag that ended in
+// "bar" went, such as "health bar" on a game screen or "chocolate bar" in the streamer's hand.
+const AI_PLACE_TAG_RE = /^(indoors|outdoors|.*\bbackground|bar|bar \(place\)|bar counter|(?:[a-z'-]+ ){0,2}(?:sports|dive|wine|cocktail|hotel|karaoke|piano|rooftop|beer|whiskey|sake|tiki|hookah|campus|college) bar|(?:[a-z'-]+ ){0,3}(bedroom|living room|kitchen|bathroom|studio|office|gym|park|street|cafe|restaurant|classroom|library|garden|beach|pool|room|apartment|house|hallway|stage|forest|city|alley|shop|store|mall|backstage))$/i;
 // Camera tags that the AI writes. The stream's camera tags replace them.
 const AI_CAMERA_TAG_RE = /\b(webcam|camera|view|framing|ring light|tripod|selfie|smartphone|catchlights)\b/i;
 // Shot and angle tags of the AI. They go only for a camera that does not move.
@@ -12167,6 +12524,56 @@ function steadyCameraPromptRule(lockPlace: boolean, camTags: string, bgTags: str
   if (!lockPlace) return `\n- REQUIRED CAMERA & BACKGROUND TAGS: Incorporate camera framing tags (${camTags}) and background tags (${bgTags}) naturally into the scene/framing blocks.`;
   return `\n- CAMERA & PLACE: Streamr adds the camera tags (${camTags}) and the place tags (${bgTags}) to the scene block itself. Do not write camera, angle or place tags. Write only what happens in this frame: the pose, the expression and the action.` +
     (stillCamera ? " The camera does not move, so the shot stays the same." : "");
+}
+
+// ── Hide the camera (1.33.0) ──
+// 1.33.0: A stream image is the view of the phone, the webcam or the camera rig. Tags such as "holding phone",
+// "phone on a stand" or "webcam view" made the image model draw that phone or camera in the picture. With the
+// setting hideCameraGear (on by default), replaceStreamFrameImage rewrites those tags just before each image
+// request. The stored frame prompt keeps the AI's tags, so the switch also works on a reroll.
+// A mirror shot shows the phone on purpose, so a prompt with one stays as it is.
+const CAMERA_GEAR_RE = /\b(phones?|smartphones?|cellphones?|webcams?|cameras?|tripods?|gimbals?|selfie sticks?|camcorders?)\b/i;
+// Negative weights in the scene block. Not the host's "negative:" line: that line replaces the player's own
+// negative tags, and these tags must only add to them.
+const CAMERA_GEAR_NEGATIVE_TAGS = ["-1::holding phone::", "-1::cellphone::", "-1::smartphone::", "-1::webcam::", "-1::camera::", "-1::tripod::"];
+
+// One tag without the camera: zero, one or more tags. A look at the camera becomes a look at the viewer.
+function cameraGearFreeTags(tag: string): string[] {
+  const t = String(tag || "").trim();
+  if (!t) return [];
+  if (/^-?[\d.]+::/.test(t) || t.includes("\u2987")) return [t];
+  const gaze = t
+    .replace(/\b(at|to|into|toward|towards) (the )?(camera|webcam|phone|lens)\b/gi, (_m, prep: string) =>
+      `${/^into$/i.test(prep) ? "at" : /^toward/i.test(prep) ? "towards" : prep} viewer`)
+    .replace(/\bfacing (the )?(camera|webcam|phone|lens)\b/gi, "facing viewer");
+  if (!CAMERA_GEAR_RE.test(gaze)) return [gaze];
+  const out: string[] = [];
+  if (/\bclose-?up\b/i.test(gaze)) out.push("close-up");
+  if (/\bselfie\b/i.test(gaze)) out.push("selfie", "reaching towards viewer");
+  else if (/\b(webcam|camera|phone) view\b/i.test(gaze)) out.push("front view");
+  return out;
+}
+
+// Rewrites the camera tags of every block and adds the negative weights to the scene block ⦗...⦘.
+function hideCameraGearInImagePrompt(prompt: string): string {
+  const text = String(prompt || "");
+  if (!text.trim() || /\bmirror (reflection|selfie|shot)\b/i.test(text)) return text;
+  let placed = false;
+  return text.replace(/([\u2997\u27ec])([\s\S]*?)([\u2998\u27ed])/g, (_m, open: string, inner: string, close: string) => {
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    // Commas inside ⦇...⦈ (a character's look) do not split.
+    for (const part of String(inner || "").split(/,(?![^\u2987]*\u2988)/)) {
+      for (const x of cameraGearFreeTags(part)) {
+        if (!seen.has(x.toLowerCase())) { seen.add(x.toLowerCase()); tags.push(x); }
+      }
+    }
+    if (open === "\u2997" && !placed) {
+      placed = true;
+      for (const n of CAMERA_GEAR_NEGATIVE_TAGS) if (!seen.has(n)) { seen.add(n); tags.push(n); }
+    }
+    return `${open}${tags.join(", ")}${close}`;
+  });
 }
 
 // After an image: a "Next beat" angle is used up. Returns true when the angle cleared.
@@ -12342,7 +12749,10 @@ function normalizeTipMenuFields(s: any): Partial<ActiveStreamSession> {
 function linkGoalToLadder(s: ActiveStreamSession): void {
   const step = (s.goalLadder || []).find((x) => !x.completed);
   if (!step) return;
-  const have = s.goal ? s.goal.currentCredits : 0;
+  // 1.40.0: A full goal passes only its extra credits to the tier, as a full tier does (see advanceGoalLadder).
+  // Before 1.40.0, the tier got every credit of the full goal, so it could start full too.
+  const g = s.goal;
+  const have = !g ? 0 : g.currentCredits >= g.targetCredits ? Math.max(0, g.currentCredits - g.targetCredits) : g.currentCredits;
   s.goal = { label: step.label, targetCredits: step.targetCredits, currentCredits: have, completedNotified: false, ladderStepId: step.id };
 }
 
@@ -12434,7 +12844,9 @@ function tipMenuPromptLine(s: ActiveStreamSession, spice: number): string {
 }
 
 // The host prompt: the menu (numbered, for MENU_TIP) and the requests that wait for the host.
-function hostTipMenuBlock(s: ActiveStreamSession, P: string, spice: number): { block: string; rule: string; format: string } {
+// 1.41.0: soloViewer is the one viewer of a 1-on-1 stream. That viewer can buy from the menu. Before 1.41.0, a
+// 1-on-1 stream showed the menu, but nobody could buy from it.
+function hostTipMenuBlock(s: ActiveStreamSession, P: string, spice: number, soloViewer = ""): { block: string; rule: string; format: string } {
   const items = (s.tipMenu || []).filter((x) => x.spicinessMin <= spice);
   const waiting = s.pendingRewards || [];
   const lines: string[] = [];
@@ -12444,10 +12856,15 @@ function hostTipMenuBlock(s: ActiveStreamSession, P: string, spice: number): { b
     : `Waiting for ${P}: ${r.by} paid ${r.cost} Cr for "${r.label}". Chat waits for ${P} to do it.`);
   return {
     block: lines.length ? `[ TIP MENU ]\n${lines.join("\n")}` : "",
-    rule: items.length && !isOneOnOneCategory(s.category)
-      ? `- MENU_TIP: when the moment earns it (about 1 beat in 4), one regular viewer buys an item from the tip menu, else NONE. When ${P} points chat to the tip menu, one viewer buys an item now. Chat may beg ${P} to do waiting requests, but nobody does them for ${P}.`
-      : "",
-    format: items.length && !isOneOnOneCategory(s.category) ? "MENU_TIP: <@handle> | <menu item number>, or NONE" : ""
+    rule: !items.length ? ""
+      : !isOneOnOneCategory(s.category)
+        ? `- MENU_TIP: when the moment earns it (about 1 beat in 4), one regular viewer buys an item from the tip menu, else NONE. When ${P} points chat to the tip menu, one viewer buys an item now. Chat may beg ${P} to do waiting requests, but nobody does them for ${P}.`
+        : soloViewer
+          ? `- MENU_TIP: when the moment earns it (about 1 beat in 3), ${soloViewer} buys an item from the tip menu, else NONE. When ${P} points ${soloViewer} to the tip menu, ${soloViewer} may buy an item now. ${soloViewer} may ask ${P} to do waiting requests, but never does them for ${P}.`
+          : "",
+    format: !items.length ? ""
+      : !isOneOnOneCategory(s.category) ? "MENU_TIP: <@handle> | <menu item number>, or NONE"
+      : soloViewer ? `MENU_TIP: ${soloViewer} | <menu item number>, or NONE` : ""
   };
 }
 
@@ -12563,17 +12980,25 @@ async function autoTipMenuAtStart(): Promise<void> {
   const s = st.activeStream;
   if (!s || (s.tipMenu || []).length || !TIP_MENU_AUTO_CATEGORIES.includes(s.category)) return;
   const gen = await generateTipMenu(s);
-  const x = await loadStreamrState();
-  const cur = x.activeStream;
-  if (!cur || cur.startedAt !== s.startedAt || (cur.tipMenu || []).length) return;
-  cur.tipMenu = gen.menu;
-  if (!(cur.goalLadder || []).length && gen.ladder.length) {
-    cur.goalLadder = gen.ladder;
-    linkGoalToLadder(cur);
-  }
-  cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4CB} The tip menu is up (${cur.tipMenu.length} items${cur.goalLadder?.length ? `, ${cur.goalLadder.length} goal tiers` : ""}).` });
-  await saveStreamrState(x);
-  await pushStreamStateToHost(x);
+  // 1.34.0: The generation runs with no busy flag, so the player can keep the stream going. The save waits for the
+  // running beat and holds the flag. Before 1.34.0, a beat that ran during the generation saved its older copy of
+  // the stream after this save, and the menu, the ladder and the "tip menu is up" line were lost.
+  const out: { st: StreamrStorageData | null } = { st: null };
+  await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const cur = st.activeStream;
+    if (!cur || cur.startedAt !== s.startedAt || (cur.tipMenu || []).length) return;
+    cur.tipMenu = gen.menu;
+    if (!(cur.goalLadder || []).length && gen.ladder.length) {
+      cur.goalLadder = gen.ladder;
+      linkGoalToLadder(cur);
+    }
+    cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4CB} The tip menu is up (${cur.tipMenu.length} items${cur.goalLadder?.length ? `, ${cur.goalLadder.length} goal tiers` : ""}).` });
+    await saveStreamrState(st);
+    out.st = st;
+  });
+  if (!out.st) return;
+  await pushStreamStateToHost(out.st);
   await rerenderWatchIfOpen();
 }
 
@@ -12617,7 +13042,15 @@ async function openTipMenuDrawer(): Promise<void> {
             }
           }
         });
-      }) : [vui.part.text({ text: "This stream has no tip menu yet.", style: small })]),
+      }) : [
+        vui.part.text({ text: "This stream has no tip menu yet.", style: small }),
+        // 1.41.0: An empty menu offers to make one. The editor opens and writes a menu, and the player saves it.
+        vui.part.button({
+          text: "✨ Make a tip menu",
+          style: { width: "100%", height: "30px", margin: "0 0 4px", fontSize: "0.76em", background: "rgba(124,58,237,0.3)", border: "1px solid #a855f7", color: "#fff" },
+          callback: async () => { if (handle) await handle.close(); await openTipMenuEditor(true); }
+        })
+      ]),
       vui.part.row({
         style: { gap: "6px", justifyContent: "flex-end", margin: "4px 0 0" },
         content: [
@@ -12632,7 +13065,7 @@ async function openTipMenuDrawer(): Promise<void> {
 }
 
 // ── Director and host dock: edit the menu and the ladder ──
-async function openTipMenuEditor(): Promise<void> {
+async function openTipMenuEditor(autoGenerate = false): Promise<void> {
   const st = await loadStreamrState();
   const s0 = st.activeStream;
   if (!s0) return;
@@ -12640,8 +13073,26 @@ async function openTipMenuEditor(): Promise<void> {
   const oneOnOne = isOneOnOneCategory(s0.category);
   let menu: TipMenuItem[] = (s0.tipMenu || []).map((x) => ({ ...x }));
   let ladder: GoalLadderStep[] = (s0.goalLadder || []).map((x) => ({ ...x }));
+  // 1.34.0: The stored menu and ladder when the editor opened, to see a change that came in after that.
+  let openedMenuJson = JSON.stringify(s0.tipMenu || []);
+  let openedLadderJson = JSON.stringify(s0.goalLadder || []);
   let busy = false;
   let handle: any = null;
+  const runGenerate = async (): Promise<void> => {
+    if (busy) return;
+    busy = true;
+    if (handle) await handle.refresh();
+    const x = await loadStreamrState();
+    const gen = x.activeStream ? await generateTipMenu(x.activeStream) : null;
+    busy = false;
+    if (gen) {
+      menu = gen.menu;
+      // 1.41.0: The generated ladder fills an empty ladder only, so "Make a tip menu" keeps the player's tiers.
+      if (!autoGenerate || !ladder.length) ladder = gen.ladder;
+      if (!gen.fromAi) api.v1.ui.toast("The AI gave no usable menu, so this is the basic menu.", { type: "info" });
+    }
+    if (handle) await handle.refresh();
+  };
   const inp = { height: "24px", margin: "0", fontSize: "0.74em", padding: "2px 5px" };
   const tiny = { height: "24px", margin: "0", fontSize: "0.68em", padding: "0 5px", flexShrink: "0" };
   const head = (t: string) => vui.part.text({ text: t, style: { fontSize: "0.72em", fontWeight: "bold", margin: "6px 0 3px", color: "#fcd34d" } });
@@ -12708,49 +13159,81 @@ async function openTipMenuEditor(): Promise<void> {
         content: [
           vui.part.button({
             text: busy ? "⏳ Writing..." : "✨ Generate", disabled: busy, style: { height: "28px", margin: "0", fontSize: "0.76em" },
-            callback: async () => {
-              if (busy) return;
-              busy = true;
-              if (handle) await handle.refresh();
-              const x = await loadStreamrState();
-              const gen = x.activeStream ? await generateTipMenu(x.activeStream) : null;
-              busy = false;
-              if (gen) {
-                menu = gen.menu;
-                ladder = gen.ladder;
-                if (!gen.fromAi) api.v1.ui.toast("The AI gave no usable menu, so this is the basic menu.", { type: "info" });
-              }
-              if (handle) await handle.refresh();
-            }
+            callback: async () => { await runGenerate(); }
           }),
           vui.part.button({
             text: "Save", style: { height: "28px", margin: "0", fontSize: "0.76em", fontWeight: "bold", background: "#7c3aed", color: "#fff" },
             callback: async () => {
-              if (blockedByActiveBeat()) return;
-              const x = await loadStreamrState();
-              const cur = x.activeStream;
-              if (!cur || cur.startedAt !== startedAt) return;
-              cur.tipMenu = normalizeTipMenu(menu);
-              const lad = normalizeGoalLadder(ladder);
-              const changedLadder = JSON.stringify(lad) !== JSON.stringify(cur.goalLadder || []);
-              cur.goalLadder = lad;
-              if (changedLadder) {
-                // A goal linked to a tier that is gone (or edited) follows the ladder again.
-                const linked = cur.goal?.ladderStepId ? lad.find((t) => t.id === cur.goal!.ladderStepId) : null;
-                if (linked && !linked.completed && cur.goal) {
-                  cur.goal.label = linked.label;
-                  cur.goal.targetCredits = linked.targetCredits;
-                  cur.goal.completedNotified = false;
-                } else if (lad.some((t) => !t.completed)) {
-                  linkGoalToLadder(cur);
-                } else if (cur.goal?.ladderStepId) {
-                  delete cur.goal.ladderStepId;
+              // 1.34.0: The save holds the busy flag (see claimStreamrBusy).
+              if (!claimStreamrBusy("plan")) return;
+              let saved = false;
+              try {
+                const x = await loadStreamrState();
+                const cur = x.activeStream;
+                if (!cur || cur.startedAt !== startedAt) return;
+                // 1.34.0: The menu or the ladder changed after the editor opened (the AI menu of a new stream came in).
+                // Then the editor keeps its edits and asks for a second look. Before 1.34.0, Save wrote the editor's
+                // older copy over the new menu.
+                if (JSON.stringify(cur.tipMenu || []) !== openedMenuJson || JSON.stringify(cur.goalLadder || []) !== openedLadderJson) {
+                  openedMenuJson = JSON.stringify(cur.tipMenu || []);
+                  openedLadderJson = JSON.stringify(cur.goalLadder || []);
+                  if (!menu.length) menu = (cur.tipMenu || []).map((m) => ({ ...m }));
+                  if (!ladder.length) ladder = (cur.goalLadder || []).map((m) => ({ ...m }));
+                  // A tier that a beat completed stays completed in the editor's copy.
+                  for (const t of ladder) {
+                    const now = (cur.goalLadder || []).find((g) => g.id === t.id);
+                    if (now) t.completed = now.completed;
+                  }
+                  api.v1.ui.toast("The tip menu changed while the editor was open. Check the list, then tap Save again.", { type: "warning" });
+                  if (handle) await handle.refresh();
+                  return;
                 }
-                const reached = advanceGoalLadder(cur);
-                if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+                cur.tipMenu = normalizeTipMenu(menu);
+                const lad = normalizeGoalLadder(ladder);
+                const changedLadder = JSON.stringify(lad) !== JSON.stringify(cur.goalLadder || []);
+                cur.goalLadder = lad;
+                if (changedLadder) {
+                  // A goal linked to a tier that is gone (or edited) follows the ladder again.
+                  const linked = cur.goal?.ladderStepId ? lad.find((t) => t.id === cur.goal!.ladderStepId) : null;
+                  if (linked && !linked.completed && cur.goal) {
+                    cur.goal.label = linked.label;
+                    cur.goal.targetCredits = linked.targetCredits;
+                    cur.goal.completedNotified = false;
+                  } else if (lad.some((t) => !t.completed)) {
+                    linkGoalToLadder(cur);
+                  } else if (cur.goal?.ladderStepId) {
+                    delete cur.goal.ladderStepId;
+                  }
+                  const reached = advanceGoalLadder(cur);
+                  if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+                  // 1.38.0: A rewind keeps the edited tiers. A tier keeps its done state from before the beat, so a
+                  // tier that the undone beat reached is open again. Before 1.38.0, a rewind brought back the old tiers.
+                  const snap = cur.lastUndo;
+                  if (snap) {
+                    const oldLad = snap.goalLadder || [];
+                    snap.goalLadder = lad.map((t) => {
+                      const old = oldLad.find((o) => o.id === t.id);
+                      return { ...t, completed: old ? old.completed : t.completed };
+                    });
+                    const sg = snap.goal;
+                    if (sg?.ladderStepId) {
+                      const tier = lad.find((t) => t.id === sg.ladderStepId);
+                      if (tier) {
+                        sg.label = tier.label;
+                        sg.targetCredits = tier.targetCredits;
+                      } else {
+                        delete sg.ladderStepId;
+                      }
+                    }
+                  }
+                }
+                await saveStreamrState(x);
+                await pushStreamStateToHost(x);
+                saved = true;
+              } finally {
+                _streamrBusy = false;
               }
-              await saveStreamrState(x);
-              await pushStreamStateToHost(x);
+              if (!saved) return;
               api.v1.ui.toast("Tip menu saved.", { type: "info" });
               if (handle) await handle.close();
               await renderStreamr();
@@ -12760,6 +13243,7 @@ async function openTipMenuEditor(): Promise<void> {
       })
     ]
   });
+  if (autoGenerate) await runGenerate();
 }
 
 // ── Host dock: the requests that wait for the player ──
@@ -13224,6 +13708,9 @@ async function openStreamMoodModal(): Promise<void> {
                 bodyProps: Array.from(new Set(props.split(",").map(normalizeMoodProp).filter(Boolean))).slice(0, MOOD_MAX_PROPS)
               };
               cur.moodState = next;
+              // 1.38.0: A rewind keeps a mood that the player set after the beat. Before 1.38.0, the rewind brought back
+              // the mood from before the beat, but Needr kept the hand change below.
+              if (cur.lastUndo) cur.lastUndo.moodState = normalizeStreamMood(next);
               // A hand change of a Needr-backed arousal goes to Needr too. A rewind does not take it back.
               if (!cur.isPlayerHost && next.needrSynced && adult && next.arousal !== before.arousal) {
                 await sendNeedrEvent(cur.streamerId, "arousal_delta", { delta: next.arousal - before.arousal, why: "Stream Director" });
@@ -13242,30 +13729,40 @@ async function openStreamMoodModal(): Promise<void> {
 }
 
 async function endCurrentLivestream(): Promise<void> {
-  if (_streamrBusy) return;
-  const state = await loadStreamrState();
-  const s = state.activeStream;
-  if (s && s.isPlayerHost) {
+  // 1.34.0: End holds the busy flag during its host calls. Before 1.34.0, a tap on Next during these calls started a
+  // beat that saved the stream back, and the next End counted the stream twice in the channel stats.
+  if (!claimStreamrBusy("plan", true)) return;
+  let hosted = false;
+  try {
+    const state = await loadStreamrState();
+    const s = state.activeStream;
+    if (s && s.isPlayerHost) {
+      hosted = true;
+    } else {
+      const oldIds: string[] = [];
+      if (s) {
+        // 1.8.6: Also purge the rewind frame.
+        oldIds.push(...getStreamFrameIds(s));
+        recordChannelHistory(state, s);
+        // 1.12.11: the closet goes back to how it was before the stream.
+        await redressStreamerInCloset(s);
+        // 1.13.0: the Location Chat learns that the stream ended.
+        await noticeStreamEndInRoom(s);
+      }
+      if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
+      state.activeStream = null;
+      await purgeOldStreamImages(oldIds, state);
+      await saveStreamrState(state);
+      await syncStreamrStoryContext(state);
+    }
+  } finally {
+    _streamrBusy = false;
+  }
+  // endPlayerHostedStream sets the flag itself, with no wait between this release and its check.
+  if (hosted) {
     await endPlayerHostedStream("player");
     return;
   }
-  const oldIds: string[] = [];
-
-  if (s) {
-    // 1.8.6: Also purge the rewind frame.
-    oldIds.push(...getStreamFrameIds(s));
-    recordChannelHistory(state, s);
-    // 1.12.11: the closet goes back to how it was before the stream.
-    await redressStreamerInCloset(s);
-    // 1.13.0: the Location Chat learns that the stream ended.
-    await noticeStreamEndInRoom(s);
-  }
-  if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
-
-  state.activeStream = null;
-  await purgeOldStreamImages(oldIds, state);
-  await saveStreamrState(state);
-  await syncStreamrStoryContext(state);
   _streamrViewMode = "lobby";
   markDraftsForReset();
   api.v1.ui.toast("Stream ended. Its images are deleted.", { type: "info" });
@@ -14109,9 +14606,16 @@ async function openMissedRecapSheet(): Promise<void> {
   const st = await loadStreamrState();
   const r = st.missedRecap;
   if (!r) return;
+  // 1.34.0: The "viewed" mark waits for a running beat and holds the busy flag (runWhenStreamrIdle). Before 1.34.0,
+  // a beat that ran at the same time saved its older copy later, and the recap showed as new again.
   if (!r.viewed) {
-    r.viewed = true;
-    await saveStreamrState(st);
+    void runWhenStreamrIdle(async () => {
+      const x = await loadStreamrState();
+      if (x.missedRecap && x.missedRecap.id === r.id && !x.missedRecap.viewed) {
+        x.missedRecap.viewed = true;
+        await saveStreamrState(x);
+      }
+    });
   }
   const durLabel = r.durationMinutes >= 60 ? `${Math.floor(r.durationMinutes / 60)} h ${r.durationMinutes % 60} min` : `${r.durationMinutes} min`;
   let modalHandle: any = null;
@@ -14148,10 +14652,16 @@ async function openMissedRecapSheet(): Promise<void> {
               background: "rgba(185,28,28,0.28)", border: "1px solid rgba(239,68,68,0.5)", color: "#fecaca"
             },
             callback: async () => {
-              const cur = await loadStreamrState();
-              if (cur.missedRecap && cur.missedRecap.id === r.id) {
-                cur.missedRecap = null;
-                await saveStreamrState(cur);
+              // 1.34.0: The delete holds the busy flag (see claimStreamrBusy), so a running beat cannot bring it back.
+              if (!claimStreamrBusy("plan")) return;
+              try {
+                const cur = await loadStreamrState();
+                if (cur.missedRecap && cur.missedRecap.id === r.id) {
+                  cur.missedRecap = null;
+                  await saveStreamrState(cur);
+                }
+              } finally {
+                _streamrBusy = false;
               }
               if (modalHandle) await modalHandle.close();
               if (_isStreamrOpen && !_streamrBusy) await renderStreamr();
@@ -14272,19 +14782,19 @@ async function openEndStreamSheet(nextTarget?: HostContactEntry): Promise<void> 
 }
 
 async function rewindLastBeat(): Promise<void> {
-  if (_streamrBusy) return;
-  const state = await loadStreamrState();
-  const cur = state.activeStream;
-  if (!cur || !cur.lastUndo) {
-    api.v1.ui.toast("Nothing to rewind.", { type: "info" });
-    return;
-  }
-  const snap = cur.lastUndo;
   // 1.8.6: Block other actions while the rewind refunds credits and moves the clock, so a second click
   // cannot refund twice.
-  _streamrBusy = true;
-  _streamrBusyKind = "beat";
+  // 1.38.0: The flag is set before the first wait (see claimStreamrBusy).
+  if (!claimStreamrBusy("beat", true)) return;
+  let rewound = false;
   try {
+    const state = await loadStreamrState();
+    const cur = state.activeStream;
+    if (!cur || !cur.lastUndo) {
+      api.v1.ui.toast("Nothing to rewind.", { type: "info" });
+      return;
+    }
+    const snap = cur.lastUndo;
     cur.title = snap.title;
     cur.cameraRig = snap.cameraRig || "webcam";
     cur.phoneCarryMode = snap.phoneCarryMode || "carrying";
@@ -14385,12 +14895,18 @@ async function rewindLastBeat(): Promise<void> {
     if (typeof snap.stealthSuspicion === "number") Object.assign(cur, normalizeStealthFields({ ...snap, offCamTease: cur.offCamTease }));
     // 1.21.0: The toy as before the beat.
     if (snap.activeToy !== undefined) Object.assign(cur, normalizeToyFields(snap));
+    // 1.38.0: The noise reaction, the model emotion and the mic state as before the beat.
+    if (snap.noiseReaction !== undefined) cur.noiseReaction = snap.noiseReaction;
+    if (typeof snap.modelEmotion === "string") cur.modelEmotion = snap.modelEmotion;
+    if (typeof snap.speechMuted === "boolean") cur.speechMuted = snap.speechMuted;
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
+    rewound = true;
   } finally {
     _streamrBusy = false;
   }
+  if (!rewound) return;
   api.v1.ui.toast("Rewound last stream beat.", { type: "info" });
   await renderStreamr();
 }
@@ -14404,7 +14920,8 @@ async function sendPlayerLiveComment(rawComment?: string): Promise<void> {
   }
   _chatInputDraft = "";
   markDraftsForReset();
-  await executeStreamBeat({ mode: "comment", playerComment: text });
+  const ok = await executeStreamBeat({ mode: "comment", playerComment: text });
+  restoreChatDraftAfterFail(ok, text);
 }
 
 // 1.8.7: Run an action that only makes a new image. The action sets the busy flag, so a beat cannot start
@@ -16132,6 +16649,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
         // 1.22.0: An image-only action makes no chat, so it says so.
         text: _streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Updating camera frame..."
           : _streamrBusyKind === "plan" ? "\u23F3 Setting things up..."
+          : _streamrBusyKind === "react" ? "\u23F3 Live chat reacts to the room..."
           : stream.isPlayerHost ? (oneOnOneView ? "⏳ Your viewer is responding..." : "⏳ Live chat is reacting...") : oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
         style: { fontSize: "0.74em", color: "#a78bfa", fontStyle: "italic", padding: "3px 4px", margin: "0 0 2px" }
       })
@@ -16992,7 +17510,8 @@ async function renderStreamrEditView(): Promise<void> {
   }
   const d = _editDraft;
   const state = await loadStreamrState();
-  const model = (await loadVtuberModels())[c.lorebookId] || newVtuberModel();
+  const allModels = await loadVtuberModels();
+  const model = allModels[c.lorebookId] || newVtuberModel();
   const avatarName = d.name.trim() || c.displayName;
   if (_editPromptDraft === null) _editPromptDraft = model.prompt || buildVtuberModelPrompt(avatarName, d.look, d.style, c.gender);
 
@@ -17140,7 +17659,11 @@ async function renderStreamrEditView(): Promise<void> {
       label: "Overlay model: show the model on top of the stream screen, and leave the streamer out of the stream image",
       initialValue: model.overlay,
       style: { margin: "0 0 2px", fontSize: "0.78em" },
-      onChange: async (v) => { await updateVtuberModel(c.lorebookId, (m) => { m.overlay = v; }); }
+      // 1.41.0: The redraw shows or hides the "full VTuber only" note under the box at once.
+      onChange: async (v) => {
+        await updateVtuberModel(c.lorebookId, (m) => { m.overlay = v; });
+        await rerender();
+      }
     }),
     ...(model.overlay && d.mode !== "full" ? [vui.part.text({
       text: "The overlay works only for a full VTuber (VTuber: Full).",
@@ -17209,7 +17732,35 @@ async function renderStreamrEditView(): Promise<void> {
     vui.part.text({
       text: "During a stream, the AI picks the model's emotion on each moment. An emotion with no image shows the base avatar.",
       style: { fontSize: "0.66em", opacity: "0.5", margin: "8px 0 0", color: "#fff", whiteSpace: "normal" }
-    })
+    }),
+    // 1.41.0: Deletes the whole model (prompt, switches, base avatar and emotion images) after a second tap.
+    ...(allModels[c.lorebookId] ? [vui.part.row({
+      style: { justifyContent: "flex-end", margin: "10px 0 0" },
+      content: [vui.part.button({
+        text: Date.now() - _vtDeleteArmedAt < TAP_AGAIN_MS ? "\u{1F5D1} Delete the model? Tap again" : "\u{1F5D1} Delete model",
+        disabled: busy,
+        style: { height: "26px", padding: "0 10px", margin: "0", fontSize: "0.72em", borderRadius: "6px", color: "#fecaca", background: "rgba(185,28,28,0.25)", border: "1px solid rgba(239,68,68,0.5)" },
+        callback: async () => {
+          if (Date.now() - _vtDeleteArmedAt >= TAP_AGAIN_MS) {
+            _vtDeleteArmedAt = Date.now();
+            await rerender();
+            return;
+          }
+          _vtDeleteArmedAt = 0;
+          const all = await loadVtuberModels();
+          const gone = all[c.lorebookId];
+          if (!gone) return;
+          delete all[c.lorebookId];
+          await saveVtuberModels(all);
+          const ids = [gone.base?.id || "", ...Object.values(gone.emotions).map((x) => x.id)].filter(Boolean);
+          if (ids.length) await purgeOldStreamImages(ids);
+          _editPromptDraft = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
+          markDraftsForReset();
+          api.v1.ui.toast("VTuber model deleted.", { type: "info" });
+          await rerender();
+        }
+      })]
+    })] : [])
   ];
 
   const initialDrafts: Record<string, any> = {};
@@ -17389,6 +17940,7 @@ function normalizeHostStreamFields(s: any): Partial<ActiveStreamSession> {
     herePlaceTags: String(s.herePlaceTags || "").slice(0, 300),
     awayFromDesk: s.awayFromDesk === true,
     awayBannerSeen: s.awayBannerSeen === true,
+    ...(s.awayCamByHand === true ? { awayCamByHand: true } : {}),
     sessionTipsEarned: Math.max(0, Math.trunc(Number(s.sessionTipsEarned) || 0)),
     peakViewers: Math.max(0, Math.trunc(Number(s.peakViewers) || 0)),
     hostGuestLines: (Array.isArray(s.hostGuestLines) ? s.hostGuestLines : []).filter((g: any) => g && g.text).slice(0, 8)
@@ -17485,6 +18037,8 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
       if (members.length) hostSystemLine(s, `\u{1F465} Here: ${members.map((m) => m.name).join(", ")} (off camera).`);
     } else if (!s.awayFromDesk) {
       // The webcam stays at the desk. The camera pauses until the player picks what to do (see the banner).
+      // 1.39.0: A camera that the player paused before leaving stays paused after the return.
+      s.awayCamByHand = s.camPaused === true;
       s.awayFromDesk = true;
       s.awayBannerSeen = false;
       s.camPaused = true;
@@ -17492,10 +18046,14 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
     }
   } else if (s.awayFromDesk) {
     // The move paused the camera, so the return turns it back on.
+    // 1.39.0: Unless the player set the camera by hand. Before 1.39.0, the return turned on a camera that the
+    // player had paused.
+    const byHand = s.awayCamByHand === true;
     s.awayFromDesk = false;
     s.awayBannerSeen = false;
-    s.camPaused = false;
-    hostSystemLine(s, `\u{1F5A5}️ ${s.streamerName} is back at the desk. The camera is back on.`);
+    delete s.awayCamByHand;
+    if (!byHand) s.camPaused = false;
+    hostSystemLine(s, `\u{1F5A5}️ ${s.streamerName} is back at the desk. ${s.camPaused ? "The camera stays paused." : "The camera is on."}`);
   }
   // Away from the desk, the desk camera keeps the people it had. Otherwise only people here can be on camera.
   if (!s.awayFromDesk) s.onCameraGuestIds = (s.onCameraGuestIds || []).filter((id) => members.some((m) => m.id === id));
@@ -17979,37 +18537,63 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
 }
 
 async function startPlayerHostedStream(): Promise<void> {
-  if (_streamrBusy) return;
-  const roster = await fetchHostRoster();
+  // 1.34.0: The flag goes on before the first host call, and each early return clears it. Before 1.34.0, two fast
+  // taps on Go Live both passed the check, and the second start ended the first stream as a contact's stream.
+  if (!claimStreamrBusy("plan", true)) return;
+  const stop = (msg: string, type: "info" | "warning"): void => {
+    _streamrBusy = false;
+    api.v1.ui.toast(msg, { type });
+  };
+  let roster: Awaited<ReturnType<typeof fetchHostRoster>>;
+  try {
+    roster = await fetchHostRoster();
+  } catch {
+    _streamrBusy = false;
+    return;
+  }
+  // 1.35.0: No answer: no start (see prepareNewLivestream).
+  if (roster.failed) {
+    stop(STREAMR_NO_ANSWER, "warning");
+    return;
+  }
   const pid = roster.currentPersonaId;
   const pname = roster.currentPersonaName || "Player";
   const cat = _glCategory;
   if (isPrivateLike(cat) && !_glPrivateId) {
-    api.v1.ui.toast("Pick the contact who watches the private stream.", { type: "info" });
+    stop("Pick the contact who watches the private stream.", "info");
     return;
   }
   let spice = roster.adultContentEnabled ? _lobbySpiciness : 1;
   if (spice > STREAMR_ALL_AGES_MAX_SPICE || cat === "lewd") {
-    const adult = (await fetchKnownAdults([pid]))[pid] === true;
+    const ages = await fetchKnownAdultsOrNull([pid]);
+    if (!ages) {
+      stop(STREAMR_NO_ANSWER, "warning");
+      return;
+    }
+    const adult = ages[pid] === true;
     if (!adult) {
       if (cat === "lewd") {
-        api.v1.ui.toast(`${pname} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, { type: "warning" });
+        stop(`${pname} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, "warning");
         return;
       }
       spice = STREAMR_ALL_AGES_MAX_SPICE;
     }
   }
+  // 1.39.0: The Lewd chip hides while adult content is off, but a saved choice of Lewd stayed. Before 1.39.0, that
+  // choice started a Lewd stream at spiciness 4 with adult content off.
+  if (cat === "lewd" && !roster.adultContentEnabled) {
+    stop(STREAMR_LEWD_NEEDS_ADULT, "info");
+    return;
+  }
   if (cat === "lewd" && spice < 4) spice = 4;
   if (_glVtMode && !_glVtName.trim()) {
-    api.v1.ui.toast("Give your VTuber avatar a name, or turn VTuber off.", { type: "info" });
+    stop("Give your VTuber avatar a name, or turn VTuber off.", "info");
     return;
   }
   if (isCustomCategory(cat) && !_glCustomDesc.trim()) {
-    api.v1.ui.toast("Write what the custom stream is about first.", { type: "info" });
+    stop("Write what the custom stream is about first.", "info");
     return;
   }
-  _streamrBusy = true;
-  _streamrBusyKind = "plan";
   let ready = false;
   try {
     await renderStreamr();
@@ -18219,7 +18803,17 @@ async function sendHostInput(raw?: string): Promise<void> {
   if (!parts.say && !parts.act) return;
   _chatInputDraft = "";
   markDraftsForReset();
-  await executePlayerHostBeat({ mode: "host", say: parts.say, act: parts.act });
+  const ok = await executePlayerHostBeat({ mode: "host", say: parts.say, act: parts.act });
+  restoreChatDraftAfterFail(ok, text);
+}
+
+// 1.39.0: A failed beat puts the typed text back in the chat box, unless the player typed something new meanwhile.
+// Before 1.39.0, the text was gone.
+function restoreChatDraftAfterFail(ok: boolean, text: string): void {
+  if (ok || _chatInputDraft.trim()) return;
+  _chatInputDraft = text;
+  markDraftsForReset();
+  if (_isStreamrOpen) void renderStreamr();
 }
 
 // 1.14.0: NovelAI refuses a request larger than the output tokens left ("Requested: 900, Available: 873").
@@ -18238,7 +18832,7 @@ async function hostBudgetGenerate(messages: any[], want: number): Promise<string
   }
 }
 
-async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "reframe"; say?: string; act?: string; forceNewImage?: boolean }): Promise<boolean> {
+async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "reframe"; say?: string; act?: string; forceNewImage?: boolean; hexHit?: string }): Promise<boolean> {
   if (_streamrBusy) {
     api.v1.ui.toast("Stream is updating — wait a moment.", { type: "info" });
     return false;
@@ -18250,11 +18844,15 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
   if (_isStreamrOpen) await renderStreamr();
   try {
     const rosterInfo = await fetchHostRoster();
+    // 1.35.0: No answer from the contacts call stops the beat before any change (see executeStreamBeat). It also
+    // keeps a failed call from looking like a persona switch, which ended the stream.
+    if (rosterInfo.failed) throw new Error(STREAMR_NO_ANSWER);
     const st0 = await loadStreamrState();
     if (!st0.activeStream || !st0.activeStream.isPlayerHost) return false;
     // A persona switch ends the stream: it belongs to the persona that started it.
     if (rosterInfo.currentPersonaId !== st0.activeStream.streamerId) {
-      _streamrBusy = false;
+      // 1.34.0: The end keeps this beat's busy flag, and the finally below clears it. Before 1.34.0, the flag went
+      // off here first, so a waiting persona hook could run a second end at the same time.
       await endPlayerHostedStream("persona");
       return false;
     }
@@ -18409,6 +19007,10 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       if (act) parts.push(paused || fullVt ? `${P} does [${paused ? "CAMERA PAUSED" : "AVATAR ONLY"} — VIEWERS CANNOT SEE THIS]: *${act}*` : `${P} does: *${act}*`);
       hostInput = parts.join("\n");
     }
+    if (opts.hexHit && opts.mode !== "reframe") {
+      const hexLine = `THIS MOMENT (LIVE ON CAMERA!): ${opts.hexHit} It happens right now in the middle of the broadcast while the camera is rolling!`;
+      hostInput = mode === "run" ? hexLine : `${hostInput}\n${hexLine}`;
+    }
 
     const watcherRule = watcher
       ? (oneOnOne
@@ -18448,7 +19050,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const moodPrep = await prepareMoodForBeat(stream, rosterInfo.adultContentEnabled);
     const moodBlock = buildMoodBlock(moodPrep, P, true);
     // 1.18.0: The tip menu and the requests that wait for the player.
-    const menuInfo = opts.mode === "reframe" ? { block: "", rule: "", format: "" } : hostTipMenuBlock(stream, P, tipMenuSpice(stream, rosterInfo.adultContentEnabled));
+    const menuInfo = opts.mode === "reframe" ? { block: "", rule: "", format: "" } : hostTipMenuBlock(stream, P, tipMenuSpice(stream, rosterInfo.adultContentEnabled), oneOnOne && watcher ? watcher.displayName : "");
     const user = [
       `[ STREAM ]\n${lines.join("\n")}`,
       recent.length ? `[ LIVESTREAM SO FAR ]\n${recent.join("\n")}` : "",
@@ -18588,10 +19190,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       cur.chatLog.push({ id: `sc_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: rv ? rv.handle : (sc.handle.startsWith("@") ? sc.handle : `@${sc.handle}`), amount: sc.amount, text: sc.text });
     }
     // 1.18.0: A viewer bought from the tip menu. The request waits in the dock until the player does or skips it.
-    const menuTip = !oneOnOne && opts.mode !== "reframe" ? parseHostMenuTip(raw, stream, tipMenuSpice(stream, rosterInfo.adultContentEnabled)) : null;
+    // 1.41.0: On a 1-on-1 stream, the one viewer buys (see hostTipMenuBlock).
+    const menuTip = (!oneOnOne || watcher) && opts.mode !== "reframe" ? parseHostMenuTip(raw, stream, tipMenuSpice(stream, rosterInfo.adultContentEnabled)) : null;
     if (menuTip) {
       const rv = channelProfile?.viewers.find((v) => v.handle.toLowerCase().replace(/^@/, "") === menuTip.handle.toLowerCase().replace(/^@/, ""));
-      const by = rv ? rv.handle : menuTip.handle;
+      const by = oneOnOne && watcher ? watcher.displayName : rv ? rv.handle : menuTip.handle;
       cur.totalTips += menuTip.item.cost;
       cur.sessionTipsEarned = (cur.sessionTipsEarned || 0) + menuTip.item.cost;
       if (cur.goal) cur.goal.currentCredits += menuTip.item.cost;
@@ -18624,8 +19227,11 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const hostPollLast = !!(!oneOnOne && cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
     cur.beatCount += 1;
     if (hostPollLast) closeHostPoll(cur, state.settings.rigPlayerPollVote, "ended");
-    for (const e of cur.inRoomFeed || []) {
-      if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
+    // 1.39.0: A reframe leaves the room lines for the next beat, as on a watched stream.
+    if (opts.mode !== "reframe") {
+      for (const e of cur.inRoomFeed || []) {
+        if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
+      }
     }
     cur.chatLog = cur.chatLog.slice(-36);
 
@@ -18650,26 +19256,34 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       // 1.19.0: The camera angle preset. A full VTuber shows an avatar, so it has no angle.
       if (!fullVt) prompt = applyCameraAngleToImagePrompt(prompt, cur.cameraAngleOverride);
       const oldFrameId = cur.frameId;
+      const oldFramePrompt = cur.framePrompt;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
       cur.framePrompt = prompt;
-      await replaceStreamFrameImage({
-        state: latest,
-        newFrameId,
-        prompt,
-        aspect: cur.aspect,
-        streamerId: cur.streamerId,
-        streamerName: drawHost ? P : shown,
-        guestIds: imgGuests.map((g) => g.id),
-        forceNewSeed: true,
-        ...(latest.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
-        oldFrameIds: oldFrameId ? [oldFrameId] : [],
-        currentOutfit: fullVt ? "" : cur.currentOutfit,
-        wardrobeHistory: cur.wardrobeHistory,
-        enforceOutfit: !fullVt,
-        avatarOnly: fullVt
-      });
-      if (!fullVt) consumeCameraAngle(cur);
+      // 1.35.0: A failed image keeps the old image, as in the watched beat.
+      try {
+        await replaceStreamFrameImage({
+          state: latest,
+          newFrameId,
+          prompt,
+          aspect: cur.aspect,
+          streamerId: cur.streamerId,
+          streamerName: drawHost ? P : shown,
+          guestIds: imgGuests.map((g) => g.id),
+          forceNewSeed: true,
+          ...(latest.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
+          oldFrameIds: oldFrameId ? [oldFrameId] : [],
+          currentOutfit: fullVt ? "" : cur.currentOutfit,
+          wardrobeHistory: cur.wardrobeHistory,
+          enforceOutfit: !fullVt,
+          avatarOnly: fullVt
+        });
+        if (!fullVt) consumeCameraAngle(cur);
+      } catch (imgErr) {
+        cur.frameId = oldFrameId;
+        cur.framePrompt = oldFramePrompt;
+        noteFailedStreamImage(imgErr, false);
+      }
     }
     if (discardedUndoFrameId && discardedUndoFrameId !== cur.frameId && discardedUndoFrameId !== String(cur.lastUndo?.frameId || "")) {
       await purgeOldStreamImages([discardedUndoFrameId], latest);
@@ -18692,6 +19306,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
   } finally {
     _streamrBusy = false;
     if (_isStreamrOpen) await renderStreamr();
+    // 1.39.0: A Hex hit that came in during this beat runs now. Before 1.39.0, it waited for another action.
+    flushPendingHexHit();
   }
 }
 
@@ -18727,10 +19343,50 @@ async function mirrorHostBeatToLocationChat(state: StreamrStorageData, cur: Acti
 }
 
 // ── End: the payout and the channel stats ──
+// 1.34.0: One end at a time, and the end holds the busy flag (or keeps the flag of the beat that called it). Before
+// 1.34.0, a second call during the host calls below (a persona hook, the watch view's persona check) loaded the
+// stream that was still live, so the tips went to Clickr twice and the channel stats went up twice.
+let _hostEndRunning = false;
+
 async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void> {
+  if (_hostEndRunning) return;
+  _hostEndRunning = true;
+  const hadBusy = _streamrBusy;
+  if (!hadBusy) {
+    _streamrBusy = true;
+    _streamrBusyKind = "plan";
+  }
+  let done: { s: ActiveStreamSession; recap: string[] } | null = null;
+  try {
+    done = await finishPlayerHostedStream();
+  } finally {
+    _hostEndRunning = false;
+    if (!hadBusy) _streamrBusy = false;
+  }
+  if (!done) return;
+  const { s, recap } = done;
+  if (reason === "persona") api.v1.ui.toast(`You switched persona, so ${s.streamerName}'s stream ended.`, { type: "info" });
+  if (_isStreamrOpen) {
+    await renderStreamr();
+    await extNavModalOpen({
+      title: "Stream ended",
+      size: "small",
+      build: () => [
+        vui.part.text({ text: `Recap of "${s.title}":`, style: { fontSize: "0.82em", fontWeight: "bold", marginBottom: "6px", color: "#e5e7eb" } }),
+        vui.part.column({
+          style: { gap: "3px", padding: "8px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" },
+          content: recap.map((ln) => vui.part.text({ text: ln, style: { fontSize: "0.76em", color: "#d1d5db" } }))
+        })
+      ]
+    });
+  }
+}
+
+// The payout, the channel stats and the save. Returns the ended stream and its recap lines, or null with no hosted stream.
+async function finishPlayerHostedStream(): Promise<{ s: ActiveStreamSession; recap: string[] } | null> {
   const state = await loadStreamrState();
   const s = state.activeStream;
-  if (!s || !s.isPlayerHost) return;
+  if (!s || !s.isPlayerHost) return null;
   const prof = state.playerProfiles[s.streamerId] || newPlayerProfile(s.streamerId, s.streamerName);
   const oneOnOne = isOneOnOneCategory(s.category);
   const mins = Math.max(1, s.liveMinutes || Math.round((Date.now() - s.startedAt) / 60000));
@@ -18773,21 +19429,7 @@ async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void
     `\u{1F48E} ${tips.toLocaleString()} Cr earned${tips > 0 ? (paid.ok ? " (added to your balance)" : " (the balance did not change: no Clickr host)") : ""}`,
     ...(top ? [`\u{1F3C6} Top tipper: ${top[0]} (${top[1].toLocaleString()} Cr)`] : [])
   ];
-  if (reason === "persona") api.v1.ui.toast(`You switched persona, so ${s.streamerName}'s stream ended.`, { type: "info" });
-  if (_isStreamrOpen) {
-    await renderStreamr();
-    await extNavModalOpen({
-      title: "Stream ended",
-      size: "small",
-      build: () => [
-        vui.part.text({ text: `Recap of "${s.title}":`, style: { fontSize: "0.82em", fontWeight: "bold", marginBottom: "6px", color: "#e5e7eb" } }),
-        vui.part.column({
-          style: { gap: "3px", padding: "8px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" },
-          content: recap.map((ln) => vui.part.text({ text: ln, style: { fontSize: "0.76em", color: "#d1d5db" } }))
-        })
-      ]
-    });
-  }
+  return { s, recap };
 }
 
 // ── Host Dock (watch view) ──
@@ -18797,7 +19439,12 @@ async function setHostFlag(key: "micMuted" | "camPaused", on: boolean): Promise<
   const s = st.activeStream;
   if (!s || !s.isPlayerHost) return;
   s[key] = on;
-  if (key === "camPaused" && !on) { s.awayFromDesk = false; s.awayBannerSeen = false; }
+  // 1.39.0: Away from the desk, the player's choice stays until the return (see applyHostPresence). Before 1.39.0,
+  // Cam On ended the away state, so the next place update paused the camera again.
+  if (key === "camPaused" && s.awayFromDesk) {
+    s.awayCamByHand = true;
+    s.awayBannerSeen = true;
+  }
   hostSystemLine(s, key === "micMuted"
     ? (on ? "\u{1F507} The host muted the mic." : "\u{1F3A4} The mic is live again.")
     : (on ? "⏸ The camera is paused (BRB screen)." : "\u{1F4F7} The camera is back on."));
@@ -18819,6 +19466,7 @@ async function resolveAwayFromDesk(choice: "phone" | "brb" | "end"): Promise<voi
   if (choice === "phone") {
     s.awayFromDesk = false;
     s.awayBannerSeen = false;
+    delete s.awayCamByHand;
     s.cameraRig = "phone";
     s.phoneCarryMode = "carrying";
     s.cameraViewTags = buildCameraViewTags(s.category, "phone", "carrying");
@@ -18843,6 +19491,11 @@ async function openHostRoomDrawer(): Promise<void> {
   const roster = await fetchHostRoster();
   const byHand = await hostRoomByHand(s.playerInRoom === true);
   let handle: any = null;
+  // 1.39.0: A search for the contact lists, and the title count follows each change. Before 1.39.0, the lists
+  // showed only the first 14 contacts, and the title kept the count from when the drawer opened.
+  let query = "";
+  const roomTitle = (): string => `\u{1F465} Room (${(s.roomMembers || []).length})`;
+  const redraw = async (): Promise<void> => { if (handle) await handle.refresh(roomTitle()); };
   // 1.29.0: Puts a contact in the room by hand, or takes them out.
   const toggleRoom = async (c: HostContactEntry): Promise<void> => {
     const x = await loadStreamrState();
@@ -18867,7 +19520,7 @@ async function openHostRoomDrawer(): Promise<void> {
     await pushStreamStateToHost(x);
     s.roomMembers = cur.roomMembers;
     s.onCameraGuestIds = cur.onCameraGuestIds;
-    if (handle) await handle.refresh();
+    await redraw();
     // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
     await rerenderWatchIfOpen();
   };
@@ -18884,7 +19537,7 @@ async function openHostRoomDrawer(): Promise<void> {
     await saveStreamrState(x);
     await pushStreamStateToHost(x);
     s.onCameraGuestIds = cur.onCameraGuestIds;
-    if (handle) await handle.refresh();
+    await redraw();
     // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
     await rerenderWatchIfOpen();
   };
@@ -18904,21 +19557,35 @@ async function openHostRoomDrawer(): Promise<void> {
     await pushStreamStateToHost(x);
     s.remoteGuestIds = ids;
     s.remoteGuestNames = names;
-    if (handle) await handle.refresh();
+    await redraw();
     // 1.29.0: The stream screen under the drawer shows the new room line and count at once.
     await rerenderWatchIfOpen();
   };
   handle = await extNavModalOpen({
-    title: `\u{1F465} Room (${(s.roomMembers || []).length})`,
+    title: roomTitle(),
     size: "medium",
     build: () => {
       const room = s.roomMembers || [];
       const onCam = new Set(s.onCameraGuestIds || []);
-      const others = roster.candidates.filter((c) => c.inContacts && !room.some((m) => m.id === c.lorebookId)).slice(0, 14);
-      // 1.29.0: Contacts that the player can put in the room: not on a call.
+      const q = query.trim().toLowerCase();
+      const match = (c: HostContactEntry): boolean => !q || c.displayName.toLowerCase().includes(q);
+      // Picked contacts come first, so the cap below never hides one.
+      const pickedFirst = (list: HostContactEntry[], picked: (c: HostContactEntry) => boolean): HostContactEntry[] =>
+        [...list.filter(picked), ...list.filter((c) => !picked(c) && match(c))].slice(0, q ? 40 : 24);
       const remoteIds = s.remoteGuestIds || [];
-      const roomPicks = roster.candidates.filter((c) => c.inContacts && !remoteIds.includes(c.lorebookId)).slice(0, 14);
+      const others = pickedFirst(roster.candidates.filter((c) => c.inContacts && !room.some((m) => m.id === c.lorebookId)), (c) => remoteIds.includes(c.lorebookId));
+      // 1.29.0: Contacts that the player can put in the room: not on a call.
+      const roomPicks = pickedFirst(roster.candidates.filter((c) => c.inContacts && !remoteIds.includes(c.lorebookId)), (c) => room.some((m) => m.id === c.lorebookId));
+      const contactCount = roster.candidates.filter((c) => c.inContacts).length;
       return [
+        vui.part.textInput({
+          fieldKey: "host_room_search",
+          initialValue: query,
+          placeholder: `Search ${contactCount} contacts, then press Enter...`,
+          style: { width: "100%", height: "26px", margin: "0 0 6px", fontSize: "0.76em" },
+          onChange: (v) => { query = v; },
+          onSubmit: async (v) => { query = v; await redraw(); }
+        }),
         vui.part.text({
           text: s.roomPlace ? `\u{1F4CD} ${s.roomPlace}` : byHand ? "\u{1F4CD} No map app for Streamr. Put people in the room by hand below." : "\u{1F4CD} No place from the location app.",
           style: { fontSize: "0.74em", opacity: "0.75", margin: "0 0 6px" }
@@ -18972,7 +19639,9 @@ async function openHostGoalModal(): Promise<void> {
               const cur = x.activeStream;
               if (cur && cur.isPlayerHost) {
                 const was = cur.goal && cur.goal.label === label.trim() ? cur.goal.currentCredits : 0;
-                cur.goal = { label: label.trim().slice(0, 64), targetCredits: Math.max(50, Math.min(20000, n)), currentCredits: was, completedNotified: was >= n };
+                // 1.39.0: Compare with the target after the limits (50 to 20000), not the typed amount.
+                const target = Math.max(50, Math.min(20000, n));
+                cur.goal = { label: label.trim().slice(0, 64), targetCredits: target, currentCredits: was, completedNotified: was >= target };
                 hostSystemLine(cur, `\u{1F3AF} New tip goal: "${cur.goal.label}" (${cur.goal.targetCredits.toLocaleString()} Cr)`);
                 await saveStreamrState(x);
                 await pushStreamStateToHost(x);
@@ -19394,7 +20063,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.32.0 (steady stream images) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.41.0 (missing features) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

@@ -84,7 +84,7 @@ The phone clock has no weekday, so the app works it out:
 | Tag | Values | Kind | Effect |
 |---|---|---|---|
 | `styles` | stream types (list) | Both | The allowed stream types. The `location` and `clothing` types always stay allowed, but the planner picks only from the allowed styles. |
-| `never_styles` | stream types (list) | Both | Stream types that the character never uses. |
+| `never_styles` | stream types (list) | Both | Stream types that the character never uses. `custom` blocks both custom types (public and private, since Streamr 1.40.0). |
 | `favorite_style` | one stream type | Prompt | The planner prefers this style when it fits the place. |
 | `games` | text list | Prompt | Games that the character plays. The planner and the beat prompt get the list. |
 | `topics` | text list | Prompt | Topics the character likes to talk about. |

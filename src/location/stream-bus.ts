@@ -438,7 +438,8 @@ async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{
     const name = _streamStr(p.vtuberName, 80) && p.kayfabe === true ? _streamStr(p.vtuberName, 80) : (_streamStr(p.streamerName, 80) || streamerId);
     const notice = _streamStr(p.systemNotice, 300);
     const action = _streamStr(p.action, 900);
-    const speech = _streamStr(p.speech, 900);
+    // 9.1.10: speech in the room is said out loud, so a stream's emoji do not reach the Location Chat.
+    const speech = enforceTextRules(_streamStr(p.speech, 900), { emoji: "never" });
     const highlight = _streamStr(p.chatHighlight, 300);
     const closing = _streamStr(p.closingNotice, 300);
     if (notice) add({ senderId: SYSTEM_ID, text: `[ \u{1F4FA} ${notice} ]` });
@@ -453,7 +454,7 @@ async function syncStreamToLocationChat(fromScriptId: string, p: any): Promise<{
     }
     for (const gs of (Array.isArray(p.guestSpeakers) ? p.guestSpeakers : []).slice(0, 4)) {
         const gid = _streamStr(gs?.id, 120);
-        const gt = _streamStr(gs?.text, 600);
+        const gt = enforceTextRules(_streamStr(gs?.text, 600), { emoji: "never" });
         if (gid && gt && st.contacts.some(c => c.lorebookId === gid)) add({ senderId: gid, text: gt });
     }
     if (highlight) add({ senderId: SYSTEM_ID, text: `[ \u{1F4FA} On stream: ${highlight} ]` });
