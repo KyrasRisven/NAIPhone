@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797500000000
-version: 1.33.0
+updatedAt: 1797525524352
+version: 1.34.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -4137,6 +4137,35 @@ function blockedByActiveBeat(): boolean {
   return true;
 }
 
+// 1.34.0: Sets the busy flag with no wait between the check and the set, so a second tap, a hook or a timer cannot
+// start in between. Returns false when something else holds the flag (with the "wait" toast, unless quiet).
+// Before 1.34.0, many actions set the flag only after their first host call, so two of them could run at once.
+function claimStreamrBusy(kind: "beat" | "image" | "plan", quiet = false): boolean {
+  if (_streamrBusy) {
+    if (!quiet) api.v1.ui.toast("Stream is updating — wait a moment.", { type: "info" });
+    return false;
+  }
+  _streamrBusy = true;
+  _streamrBusyKind = kind;
+  return true;
+}
+
+// 1.34.0: Runs a short load-change-save step after the running beat ends. The step holds the busy flag, so no beat
+// loads the state between the load and the save of the step (the later save would erase the step). Gives up after
+// maxWaitSec seconds of a busy flag and returns false then.
+async function runWhenStreamrIdle(fn: () => Promise<void>, maxWaitSec = 180): Promise<boolean> {
+  for (let i = 0; i < maxWaitSec && _streamrBusy; i++) {
+    await new Promise<void>((r) => { try { api.v1.timers.setTimeout(() => r(), 1000); } catch { r(); } });
+  }
+  if (!claimStreamrBusy("beat", true)) return false;
+  try {
+    await fn();
+  } finally {
+    _streamrBusy = false;
+  }
+  return true;
+}
+
 function getUndoFrameId(state: StreamrStorageData): string {
   return String(state.activeStream?.lastUndo?.frameId || "").trim();
 }
@@ -4892,15 +4921,24 @@ function scheduleRoomReaction(): void {
 }
 
 async function runRoomReaction(): Promise<void> {
-  if (_streamrBusy) return;
-  const st0 = await loadStreamrState();
+  // 1.34.0: The flag goes on before the state load (see claimStreamrBusy), and each early return clears it.
+  if (!claimStreamrBusy("beat", true)) return;
+  let st0: StreamrStorageData;
+  try {
+    st0 = await loadStreamrState();
+  } catch {
+    _streamrBusy = false;
+    return;
+  }
   const s0 = st0.activeStream;
-  if (!s0 || !s0.playerInRoom || s0.endedByStreamer || isOneOnOneCategory(s0.category)) return;
-  if (!st0.settings.autoReactInLocationChat || st0.settings.syncLocationChat === false) return;
-  const fresh = (s0.inRoomFeed || []).filter((e) => e.consumedAtBeat === null && !e.reacted);
-  if (!fresh.length) return;
-  _streamrBusy = true;
-  _streamrBusyKind = "beat";
+  const fresh = s0 ? (s0.inRoomFeed || []).filter((e) => e.consumedAtBeat === null && !e.reacted) : [];
+  if (
+    !s0 || !s0.playerInRoom || s0.endedByStreamer || isOneOnOneCategory(s0.category) ||
+    !st0.settings.autoReactInLocationChat || st0.settings.syncLocationChat === false || !fresh.length
+  ) {
+    _streamrBusy = false;
+    return;
+  }
   try {
     const vtMode = await streamVtuberMode(s0.streamerId);
     // An avatar-only stream: chat hears the mic, so it reacts only to spoken lines.
@@ -5984,17 +6022,32 @@ async function executeStreamBeat(opts: {
     }
     return false;
   }
-
-  const state = await loadStreamrState();
+  // 1.34.0: The flag goes on before the first wait. Before 1.34.0, it went on only after the state load, so a double
+  // tap on Next could start two beats, and the second save erased the first beat.
+  _streamrBusy = true;
+  _streamrBusyKind = "beat";
+  let state: StreamrStorageData;
+  try {
+    state = await loadStreamrState();
+  } catch (e) {
+    _streamrBusy = false;
+    throw e;
+  }
   const stream = state.activeStream;
-  if (!stream) return false;
+  if (!stream) {
+    _streamrBusy = false;
+    return false;
+  }
   // 1.14.0: The player's own stream has its own beat (Hex hits, the Director and polls come here too).
+  // 1.34.0: The hosted beat sets the flag itself. No wait comes between this release and its check.
   if (stream.isPlayerHost) {
+    _streamrBusy = false;
     if (opts.silentBackground) return false;
     return executePlayerHostBeat({ mode: opts.mode === "reframe" ? "reframe" : "run", forceNewImage: opts.forceNewImage });
   }
   // 1.9.4: The streamer signed off, so no more beats. Rewind can make the stream live again.
   if (stream.endedByStreamer) {
+    _streamrBusy = false;
     if (!opts.silentBackground) api.v1.ui.toast(`${stream.vtuberName || stream.streamerName} already ended the stream.`, { type: "info" });
     return false;
   }
@@ -7325,22 +7378,29 @@ async function openSuperchatModal(): Promise<void> {
                   return;
                 }
                 // Deduct only AFTER validating message; refund automatically if beat generation fails!
-                if (!freeMode && finalAmount > 0) {
-                  const payment = await adjustClickrCredits(-finalAmount);
-                  if (!payment.ok) {
-                    credits = payment.balance;
-                    api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" });
-                    if (modalHandle) await modalHandle.refresh();
-                    return;
-                  }
-                }
-                if (modalHandle) await modalHandle.close();
-                _chatInputDraft = "";
-                markDraftsForReset();
-
+                // 1.34.0: The busy flag goes on before the charge, so a second tap on Send does nothing. Before
+                // 1.34.0, both taps charged, and both could start a beat. The flag goes off right before the beat,
+                // with no wait between, and the beat sets it again.
+                if (!claimStreamrBusy("beat")) return;
                 try {
-                  await extClient.rpc("playCue", { cue: "notify" }, 3000);
-                } catch {}
+                  if (!freeMode && finalAmount > 0) {
+                    const payment = await adjustClickrCredits(-finalAmount);
+                    if (!payment.ok) {
+                      credits = payment.balance;
+                      api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" });
+                      if (modalHandle) await modalHandle.refresh();
+                      return;
+                    }
+                  }
+                  if (modalHandle) await modalHandle.close();
+                  _chatInputDraft = "";
+                  markDraftsForReset();
+                  try {
+                    await extClient.rpc("playCue", { cue: "notify" }, 3000);
+                  } catch {}
+                } finally {
+                  _streamrBusy = false;
+                }
 
                 const ok = await executeStreamBeat({
                   mode: "superchat",
@@ -8411,6 +8471,8 @@ type StreamDirectorDrafts = {
   note: string; category: StreamCategoryKey; aspect: StreamAspect; spice: number; guestIds: string[]; avatarOutfit: string;
   goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean; toy: boolean;
   seed: string;
+  // 1.34.0: The values when the Director first opened, and the beat count then (see applyDirectorDrafts).
+  base?: StreamDirectorDrafts; baseBeat?: number;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8468,13 +8530,34 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   let goalLabelDraft = drafts ? drafts.goalLabel : (stream.goal?.label || "");
   let goalTargetDraft = drafts ? drafts.goalTarget : (stream.goal ? String(stream.goal.targetCredits) : "500");
   let pinnedIds = drafts ? [...drafts.pinnedIds] : [...stream.pinnedWatcherIds];
+  // 1.34.0: The Director's values of a stream, the same way as the drafts above get them.
+  const draftsFrom = (s: ActiveStreamSession): StreamDirectorDrafts => {
+    const rig: StreamCameraRig = s.cameraRig || "webcam";
+    const carry: StreamPhoneCarryMode = s.phoneCarryMode || "carrying";
+    return {
+      title: s.title, rig, carry,
+      camTags: s.cameraViewTags || buildCameraViewTags(s.category, rig, carry),
+      bgTags: s.backgroundTags || generateInitialBackgroundTags(s.category, ""),
+      seed: String(s.streamSeeds?.[streamLayoutKey(s)] || ""),
+      outfit: s.currentOutfit, note: s.directorNote, category: s.category, customDesc: s.customDescription || "",
+      standInPublic: typeof s.standInPublic === "boolean" ? s.standInPublic : defaultStandInPublic(s),
+      aspect: s.aspect, spice: s.spiciness, toy: s.toyEnabled !== false,
+      guestIds: getStreamGuests(s).map((g) => g.id),
+      avatarOutfit: s.avatarOutfit || dirAvatarOutfits[0] || "",
+      goalLabel: s.goal?.label || "", goalTarget: s.goal ? String(s.goal.targetCredits) : "500",
+      pinnedIds: [...s.pinnedWatcherIds]
+    };
+  };
+  const baseDrafts: StreamDirectorDrafts = drafts?.base || draftsFrom(stream);
+  const baseBeat = typeof drafts?.baseBeat === "number" ? drafts.baseBeat : stream.beatCount;
   let generatingGoal = false;
   let modalHandle: any = null;
   const currentDrafts = (): StreamDirectorDrafts => ({
     title: titleDraft, rig: rigDraft, carry: carryDraft, camTags: camTagsDraft, bgTags: bgTagsDraft, outfit: outfitDraft,
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
     avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
-    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft
+    customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft,
+    base: baseDrafts, baseBeat
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8534,6 +8617,33 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
 
   // 1.8.7: One function for both "Save" and "Save & Beat". Before 1.8.7, the two buttons held copies of this code.
   const applyDirectorDrafts = (cur: ActiveStreamSession, applyAspect: boolean): void => {
+    // 1.34.0: A beat that ran while the Director was open (a Hex hit, a background beat) changed the stream. Then
+    // only the fields that the player changed here count, and the other fields keep the beat's values. Before
+    // 1.34.0, Save put back the outfit, the background and the goal from when the Director opened.
+    if (cur.beatCount !== baseBeat) {
+      const now = draftsFrom(cur);
+      const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+      const b = baseDrafts;
+      if (same(titleDraft, b.title)) titleDraft = now.title;
+      if (same(rigDraft, b.rig)) rigDraft = now.rig;
+      if (same(carryDraft, b.carry)) carryDraft = now.carry;
+      if (same(camTagsDraft, b.camTags)) camTagsDraft = now.camTags;
+      if (same(bgTagsDraft, b.bgTags)) bgTagsDraft = now.bgTags;
+      if (same(seedDraft, b.seed)) seedDraft = now.seed;
+      if (same(outfitDraft, b.outfit)) outfitDraft = now.outfit;
+      if (same(noteDraft, b.note)) noteDraft = now.note;
+      if (same(categoryDraft, b.category)) categoryDraft = now.category;
+      if (same(customDescDraft, b.customDesc)) customDescDraft = now.customDesc;
+      if (same(standInPublicDraft, b.standInPublic)) standInPublicDraft = now.standInPublic;
+      if (same(aspectDraft, b.aspect)) aspectDraft = now.aspect;
+      if (same(spiceDraft, b.spice)) spiceDraft = now.spice;
+      if (same(toyDraft, b.toy)) toyDraft = now.toy;
+      if (same(guestIdsDraft, b.guestIds)) guestIdsDraft = now.guestIds;
+      if (same(avatarOutfitDraft, b.avatarOutfit)) avatarOutfitDraft = now.avatarOutfit;
+      if (same(goalLabelDraft, b.goalLabel)) goalLabelDraft = now.goalLabel;
+      if (same(goalTargetDraft, b.goalTarget)) goalTargetDraft = now.goalTarget;
+      if (same(pinnedIds, b.pinnedIds)) pinnedIds = now.pinnedIds;
+    }
     cur.title = titleDraft.trim() || cur.title;
     cur.category = categoryDraft;
     // 1.23.0: An empty box keeps the old description. A custom stream with no text at all uses the default hint.
@@ -8582,7 +8692,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     cur.backgroundTags = bgTagsDraft.trim() || generateInitialBackgroundTags(categoryDraft, "");
     // 1.32.0: A seed that the player changed goes to the camera setup after these edits. An empty box drops the
     // seed, so the next image picks a new one. An unchanged box leaves the seeds alone.
-    if (seedDraft.trim() !== seedShown) setStreamSeed(cur, parseInt(seedDraft.replace(/[^\d]/g, ""), 10) || 0);
+    if (seedDraft.trim() !== seedShown && seedDraft.trim() !== String(cur.streamSeeds?.[streamLayoutKey(cur)] || "")) setStreamSeed(cur, parseInt(seedDraft.replace(/[^\d]/g, ""), 10) || 0);
     // 1.27.0: Saved only when the toggle showed, so a later stream move to a map place keeps the default.
     if (!dirPlaceFromApp) cur.standInPublic = standInPublicDraft;
     cur.currentOutfit = outfitDraft.trim();
@@ -9177,15 +9287,22 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                 text: "Save",
                 style: { padding: "6px 10px", margin: "0" },
                 callback: async () => {
-                  if (blockedByActiveBeat()) return;
-                  const st = await loadStreamrState();
-                  if (st.activeStream) {
-                    const outfitBefore = st.activeStream.currentOutfit;
-                    applyDirectorDrafts(st.activeStream, false);
-                    // 1.12.11: an outfit edit in the Director changes the wardrobe app too.
-                    await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
-                    await saveStreamrState(st);
-                    await syncStreamrStoryContext(st);
+                  // 1.34.0: The save holds the busy flag during the closet calls, so a beat cannot start before the
+                  // save (see claimStreamrBusy).
+                  if (!claimStreamrBusy("plan")) return;
+                  let st: StreamrStorageData;
+                  try {
+                    st = await loadStreamrState();
+                    if (st.activeStream) {
+                      const outfitBefore = st.activeStream.currentOutfit;
+                      applyDirectorDrafts(st.activeStream, false);
+                      // 1.12.11: an outfit edit in the Director changes the wardrobe app too.
+                      await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
+                      await saveStreamrState(st);
+                      await syncStreamrStoryContext(st);
+                    }
+                  } finally {
+                    _streamrBusy = false;
                   }
                   if (modalHandle) await modalHandle.close();
                   // 1.8.7: A new aspect needs a new image in that shape. Before 1.8.7, the old image stayed in
@@ -9201,15 +9318,21 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
                 text: "Save & Beat",
                 style: { padding: "6px 10px", margin: "0", fontWeight: "bold", background: "rgba(145,70,255,0.42)", border: "1px solid #a855f7", color: "#fff" },
                 callback: async () => {
-                  if (blockedByActiveBeat()) return;
-                  const st = await loadStreamrState();
-                  if (st.activeStream) {
-                    const outfitBefore = st.activeStream.currentOutfit;
-                    applyDirectorDrafts(st.activeStream, true);
-                    await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
-                    await saveStreamrState(st);
+                  // 1.34.0: The busy flag as in Save. It goes off right before the beat, with no wait between.
+                  if (!claimStreamrBusy("plan")) return;
+                  let st: StreamrStorageData;
+                  try {
+                    st = await loadStreamrState();
+                    if (st.activeStream) {
+                      const outfitBefore = st.activeStream.currentOutfit;
+                      applyDirectorDrafts(st.activeStream, true);
+                      await syncStreamOutfitToCloset(st.activeStream, outfitBefore, st.activeStream.currentOutfit);
+                      await saveStreamrState(st);
+                    }
+                    if (modalHandle) await modalHandle.close();
+                  } finally {
+                    _streamrBusy = false;
                   }
-                  if (modalHandle) await modalHandle.close();
                   // 1.22.0: The player's own stream runs a host beat (a watch beat is for a contact's stream).
                   if (st.activeStream?.isPlayerHost) await executePlayerHostBeat({ mode: "run" });
                   else await executeStreamBeat({ mode: "watch", forceNewImage: true });
@@ -10866,17 +10989,26 @@ async function runChannelGagJob(job: LoreExtractJob): Promise<void> {
   }
   // A beat loads the state at its start and saves at its end, so wait until no beat runs. Then load, add and
   // save with no wait between them.
-  for (let i = 0; i < 180 && _streamrBusy; i++) await new Promise<void>((r) => { try { api.v1.timers.setTimeout(() => r(), 1000); } catch { r(); } });
-  if (_streamrBusy) return;
-  const st = await loadStreamrState();
-  const list = st.channelLore[job.ownerId] || [];
-  if (list.some((m) => m.label.toLowerCase() === gag.label.toLowerCase())) return;
-  const added = addChannelMeme(st, job.ownerId, newChannelMeme(gag.label, gag.hint, channelStreamLabel(st, job.ownerId, job.isPlayer, false), false));
+  // 1.34.0: The step holds the busy flag (runWhenStreamrIdle), so a beat cannot start between the load and the
+  // save. Before 1.34.0, a beat that loaded the state in that gap erased the gag. A gag that waits too long logs.
+  const out: { added: { ok: boolean; dropped: ChannelMeme | null } | null } = { added: null };
+  const ran = await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const list = st.channelLore[job.ownerId] || [];
+    if (list.some((m) => m.label.toLowerCase() === gag.label.toLowerCase())) return;
+    out.added = addChannelMeme(st, job.ownerId, newChannelMeme(gag.label, gag.hint, channelStreamLabel(st, job.ownerId, job.isPlayer, false), false));
+    if (out.added.ok) await saveStreamrState(st);
+  });
+  if (!ran) {
+    api.v1.log(`[Streamr] Channel lore: the stream stayed busy, so "${gag.label}" was not added for ${job.ownerName}.`);
+    return;
+  }
+  const added = out.added;
+  if (!added) return;
   if (!added.ok) {
     api.v1.log(`[Streamr] Channel lore: all ${LORE_MAX} gags of ${job.ownerName} are pinned, so "${gag.label}" was not added.`);
     return;
   }
-  await saveStreamrState(st);
   api.v1.log(`[Streamr] Channel lore: new gag for ${job.ownerName}: ${gag.label}${added.dropped ? ` (dropped: ${added.dropped.label})` : ""}`);
   api.v1.ui.toast(`\u{1F4DC} ${job.ownerName}'s chat has a new running gag: ${gag.label}`, { type: "info" });
 }
@@ -11813,20 +11945,34 @@ async function openToyPanel(): Promise<void> {
       disabled: _streamrBusy || t.controller !== "tips" || (!freeMode && credits < TOY_CONTROL_COST),
       style: wide,
       callback: async () => {
-        if (blockedByActiveBeat()) return;
-        if (!freeMode) {
-          const pay = await adjustClickrCredits(-TOY_CONTROL_COST);
-          if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+        // 1.34.0: The busy flag goes on before the charge, so a second tap does nothing. The toy and the stream are
+        // checked again after the charge, and a stream that ended or a remote that someone else took gives the
+        // credits back. Before 1.34.0, a double tap charged twice, and an ended stream kept the credits.
+        if (!claimStreamrBusy("plan")) return;
+        let done = false;
+        try {
+          if (!freeMode) {
+            const pay = await adjustClickrCredits(-TOY_CONTROL_COST);
+            if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+          }
+          const x = await loadStreamrState();
+          const cur = x.activeStream;
+          if (!cur || cur.startedAt !== s.startedAt || normalizeToy(cur.activeToy).controller !== "tips") {
+            if (!freeMode) await adjustClickrCredits(TOY_CONTROL_COST);
+            api.v1.ui.toast(cur && cur.startedAt === s.startedAt ? "Someone else holds the remote now." : "The stream ended.", { type: "info" });
+            return;
+          }
+          const me = x.settings.playerHandle || roster.currentPersonaName || "Player";
+          cur.activeToy = { active: true, level: 2, pattern: "steady", beatsRemaining: TOY_CONTROL_BEATS, controller: "player", controllerName: me };
+          cur.totalTips += TOY_CONTROL_COST;
+          cur.playerTips = (cur.playerTips || 0) + TOY_CONTROL_COST;
+          cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: me, badge: "player", amount: TOY_CONTROL_COST, text: "\u{1F3AE} took control of the toy" });
+          await saveStreamrState(x);
+          done = true;
+        } finally {
+          _streamrBusy = false;
         }
-        const x = await loadStreamrState();
-        const cur = x.activeStream;
-        if (!cur) return;
-        const me = x.settings.playerHandle || roster.currentPersonaName || "Player";
-        cur.activeToy = { active: true, level: 2, pattern: "steady", beatsRemaining: TOY_CONTROL_BEATS, controller: "player", controllerName: me };
-        cur.totalTips += TOY_CONTROL_COST;
-        cur.playerTips = (cur.playerTips || 0) + TOY_CONTROL_COST;
-        cur.chatLog.push({ id: `toy_${api.v1.uuid().slice(0, 8)}`, kind: "superchat", authorName: me, badge: "player", amount: TOY_CONTROL_COST, text: "\u{1F3AE} took control of the toy" });
-        await saveStreamrState(x);
+        if (!done) return;
         if (handle) await handle.close();
         await renderStreamr();
       }
@@ -12634,17 +12780,25 @@ async function autoTipMenuAtStart(): Promise<void> {
   const s = st.activeStream;
   if (!s || (s.tipMenu || []).length || !TIP_MENU_AUTO_CATEGORIES.includes(s.category)) return;
   const gen = await generateTipMenu(s);
-  const x = await loadStreamrState();
-  const cur = x.activeStream;
-  if (!cur || cur.startedAt !== s.startedAt || (cur.tipMenu || []).length) return;
-  cur.tipMenu = gen.menu;
-  if (!(cur.goalLadder || []).length && gen.ladder.length) {
-    cur.goalLadder = gen.ladder;
-    linkGoalToLadder(cur);
-  }
-  cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4CB} The tip menu is up (${cur.tipMenu.length} items${cur.goalLadder?.length ? `, ${cur.goalLadder.length} goal tiers` : ""}).` });
-  await saveStreamrState(x);
-  await pushStreamStateToHost(x);
+  // 1.34.0: The generation runs with no busy flag, so the player can keep the stream going. The save waits for the
+  // running beat and holds the flag. Before 1.34.0, a beat that ran during the generation saved its older copy of
+  // the stream after this save, and the menu, the ladder and the "tip menu is up" line were lost.
+  const out: { st: StreamrStorageData | null } = { st: null };
+  await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const cur = st.activeStream;
+    if (!cur || cur.startedAt !== s.startedAt || (cur.tipMenu || []).length) return;
+    cur.tipMenu = gen.menu;
+    if (!(cur.goalLadder || []).length && gen.ladder.length) {
+      cur.goalLadder = gen.ladder;
+      linkGoalToLadder(cur);
+    }
+    cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4CB} The tip menu is up (${cur.tipMenu.length} items${cur.goalLadder?.length ? `, ${cur.goalLadder.length} goal tiers` : ""}).` });
+    await saveStreamrState(st);
+    out.st = st;
+  });
+  if (!out.st) return;
+  await pushStreamStateToHost(out.st);
   await rerenderWatchIfOpen();
 }
 
@@ -12711,6 +12865,9 @@ async function openTipMenuEditor(): Promise<void> {
   const oneOnOne = isOneOnOneCategory(s0.category);
   let menu: TipMenuItem[] = (s0.tipMenu || []).map((x) => ({ ...x }));
   let ladder: GoalLadderStep[] = (s0.goalLadder || []).map((x) => ({ ...x }));
+  // 1.34.0: The stored menu and ladder when the editor opened, to see a change that came in after that.
+  let openedMenuJson = JSON.stringify(s0.tipMenu || []);
+  let openedLadderJson = JSON.stringify(s0.goalLadder || []);
   let busy = false;
   let handle: any = null;
   const inp = { height: "24px", margin: "0", fontSize: "0.74em", padding: "2px 5px" };
@@ -12797,31 +12954,56 @@ async function openTipMenuEditor(): Promise<void> {
           vui.part.button({
             text: "Save", style: { height: "28px", margin: "0", fontSize: "0.76em", fontWeight: "bold", background: "#7c3aed", color: "#fff" },
             callback: async () => {
-              if (blockedByActiveBeat()) return;
-              const x = await loadStreamrState();
-              const cur = x.activeStream;
-              if (!cur || cur.startedAt !== startedAt) return;
-              cur.tipMenu = normalizeTipMenu(menu);
-              const lad = normalizeGoalLadder(ladder);
-              const changedLadder = JSON.stringify(lad) !== JSON.stringify(cur.goalLadder || []);
-              cur.goalLadder = lad;
-              if (changedLadder) {
-                // A goal linked to a tier that is gone (or edited) follows the ladder again.
-                const linked = cur.goal?.ladderStepId ? lad.find((t) => t.id === cur.goal!.ladderStepId) : null;
-                if (linked && !linked.completed && cur.goal) {
-                  cur.goal.label = linked.label;
-                  cur.goal.targetCredits = linked.targetCredits;
-                  cur.goal.completedNotified = false;
-                } else if (lad.some((t) => !t.completed)) {
-                  linkGoalToLadder(cur);
-                } else if (cur.goal?.ladderStepId) {
-                  delete cur.goal.ladderStepId;
+              // 1.34.0: The save holds the busy flag (see claimStreamrBusy).
+              if (!claimStreamrBusy("plan")) return;
+              let saved = false;
+              try {
+                const x = await loadStreamrState();
+                const cur = x.activeStream;
+                if (!cur || cur.startedAt !== startedAt) return;
+                // 1.34.0: The menu or the ladder changed after the editor opened (the AI menu of a new stream came in).
+                // Then the editor keeps its edits and asks for a second look. Before 1.34.0, Save wrote the editor's
+                // older copy over the new menu.
+                if (JSON.stringify(cur.tipMenu || []) !== openedMenuJson || JSON.stringify(cur.goalLadder || []) !== openedLadderJson) {
+                  openedMenuJson = JSON.stringify(cur.tipMenu || []);
+                  openedLadderJson = JSON.stringify(cur.goalLadder || []);
+                  if (!menu.length) menu = (cur.tipMenu || []).map((m) => ({ ...m }));
+                  if (!ladder.length) ladder = (cur.goalLadder || []).map((m) => ({ ...m }));
+                  // A tier that a beat completed stays completed in the editor's copy.
+                  for (const t of ladder) {
+                    const now = (cur.goalLadder || []).find((g) => g.id === t.id);
+                    if (now) t.completed = now.completed;
+                  }
+                  api.v1.ui.toast("The tip menu changed while the editor was open. Check the list, then tap Save again.", { type: "warning" });
+                  if (handle) await handle.refresh();
+                  return;
                 }
-                const reached = advanceGoalLadder(cur);
-                if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+                cur.tipMenu = normalizeTipMenu(menu);
+                const lad = normalizeGoalLadder(ladder);
+                const changedLadder = JSON.stringify(lad) !== JSON.stringify(cur.goalLadder || []);
+                cur.goalLadder = lad;
+                if (changedLadder) {
+                  // A goal linked to a tier that is gone (or edited) follows the ladder again.
+                  const linked = cur.goal?.ladderStepId ? lad.find((t) => t.id === cur.goal!.ladderStepId) : null;
+                  if (linked && !linked.completed && cur.goal) {
+                    cur.goal.label = linked.label;
+                    cur.goal.targetCredits = linked.targetCredits;
+                    cur.goal.completedNotified = false;
+                  } else if (lad.some((t) => !t.completed)) {
+                    linkGoalToLadder(cur);
+                  } else if (cur.goal?.ladderStepId) {
+                    delete cur.goal.ladderStepId;
+                  }
+                  const reached = advanceGoalLadder(cur);
+                  if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+                }
+                await saveStreamrState(x);
+                await pushStreamStateToHost(x);
+                saved = true;
+              } finally {
+                _streamrBusy = false;
               }
-              await saveStreamrState(x);
-              await pushStreamStateToHost(x);
+              if (!saved) return;
               api.v1.ui.toast("Tip menu saved.", { type: "info" });
               if (handle) await handle.close();
               await renderStreamr();
@@ -13313,30 +13495,40 @@ async function openStreamMoodModal(): Promise<void> {
 }
 
 async function endCurrentLivestream(): Promise<void> {
-  if (_streamrBusy) return;
-  const state = await loadStreamrState();
-  const s = state.activeStream;
-  if (s && s.isPlayerHost) {
+  // 1.34.0: End holds the busy flag during its host calls. Before 1.34.0, a tap on Next during these calls started a
+  // beat that saved the stream back, and the next End counted the stream twice in the channel stats.
+  if (!claimStreamrBusy("plan", true)) return;
+  let hosted = false;
+  try {
+    const state = await loadStreamrState();
+    const s = state.activeStream;
+    if (s && s.isPlayerHost) {
+      hosted = true;
+    } else {
+      const oldIds: string[] = [];
+      if (s) {
+        // 1.8.6: Also purge the rewind frame.
+        oldIds.push(...getStreamFrameIds(s));
+        recordChannelHistory(state, s);
+        // 1.12.11: the closet goes back to how it was before the stream.
+        await redressStreamerInCloset(s);
+        // 1.13.0: the Location Chat learns that the stream ended.
+        await noticeStreamEndInRoom(s);
+      }
+      if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
+      state.activeStream = null;
+      await purgeOldStreamImages(oldIds, state);
+      await saveStreamrState(state);
+      await syncStreamrStoryContext(state);
+    }
+  } finally {
+    _streamrBusy = false;
+  }
+  // endPlayerHostedStream sets the flag itself, with no wait between this release and its check.
+  if (hosted) {
     await endPlayerHostedStream("player");
     return;
   }
-  const oldIds: string[] = [];
-
-  if (s) {
-    // 1.8.6: Also purge the rewind frame.
-    oldIds.push(...getStreamFrameIds(s));
-    recordChannelHistory(state, s);
-    // 1.12.11: the closet goes back to how it was before the stream.
-    await redressStreamerInCloset(s);
-    // 1.13.0: the Location Chat learns that the stream ended.
-    await noticeStreamEndInRoom(s);
-  }
-  if (state.pendingPurgeIds?.length) oldIds.push(...state.pendingPurgeIds);
-
-  state.activeStream = null;
-  await purgeOldStreamImages(oldIds, state);
-  await saveStreamrState(state);
-  await syncStreamrStoryContext(state);
   _streamrViewMode = "lobby";
   markDraftsForReset();
   api.v1.ui.toast("Stream ended. Its images are deleted.", { type: "info" });
@@ -14180,9 +14372,16 @@ async function openMissedRecapSheet(): Promise<void> {
   const st = await loadStreamrState();
   const r = st.missedRecap;
   if (!r) return;
+  // 1.34.0: The "viewed" mark waits for a running beat and holds the busy flag (runWhenStreamrIdle). Before 1.34.0,
+  // a beat that ran at the same time saved its older copy later, and the recap showed as new again.
   if (!r.viewed) {
-    r.viewed = true;
-    await saveStreamrState(st);
+    void runWhenStreamrIdle(async () => {
+      const x = await loadStreamrState();
+      if (x.missedRecap && x.missedRecap.id === r.id && !x.missedRecap.viewed) {
+        x.missedRecap.viewed = true;
+        await saveStreamrState(x);
+      }
+    });
   }
   const durLabel = r.durationMinutes >= 60 ? `${Math.floor(r.durationMinutes / 60)} h ${r.durationMinutes % 60} min` : `${r.durationMinutes} min`;
   let modalHandle: any = null;
@@ -14219,10 +14418,16 @@ async function openMissedRecapSheet(): Promise<void> {
               background: "rgba(185,28,28,0.28)", border: "1px solid rgba(239,68,68,0.5)", color: "#fecaca"
             },
             callback: async () => {
-              const cur = await loadStreamrState();
-              if (cur.missedRecap && cur.missedRecap.id === r.id) {
-                cur.missedRecap = null;
-                await saveStreamrState(cur);
+              // 1.34.0: The delete holds the busy flag (see claimStreamrBusy), so a running beat cannot bring it back.
+              if (!claimStreamrBusy("plan")) return;
+              try {
+                const cur = await loadStreamrState();
+                if (cur.missedRecap && cur.missedRecap.id === r.id) {
+                  cur.missedRecap = null;
+                  await saveStreamrState(cur);
+                }
+              } finally {
+                _streamrBusy = false;
               }
               if (modalHandle) await modalHandle.close();
               if (_isStreamrOpen && !_streamrBusy) await renderStreamr();
@@ -18050,13 +18255,25 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
 }
 
 async function startPlayerHostedStream(): Promise<void> {
-  if (_streamrBusy) return;
-  const roster = await fetchHostRoster();
+  // 1.34.0: The flag goes on before the first host call, and each early return clears it. Before 1.34.0, two fast
+  // taps on Go Live both passed the check, and the second start ended the first stream as a contact's stream.
+  if (!claimStreamrBusy("plan", true)) return;
+  const stop = (msg: string, type: "info" | "warning"): void => {
+    _streamrBusy = false;
+    api.v1.ui.toast(msg, { type });
+  };
+  let roster: Awaited<ReturnType<typeof fetchHostRoster>>;
+  try {
+    roster = await fetchHostRoster();
+  } catch {
+    _streamrBusy = false;
+    return;
+  }
   const pid = roster.currentPersonaId;
   const pname = roster.currentPersonaName || "Player";
   const cat = _glCategory;
   if (isPrivateLike(cat) && !_glPrivateId) {
-    api.v1.ui.toast("Pick the contact who watches the private stream.", { type: "info" });
+    stop("Pick the contact who watches the private stream.", "info");
     return;
   }
   let spice = roster.adultContentEnabled ? _lobbySpiciness : 1;
@@ -18064,7 +18281,7 @@ async function startPlayerHostedStream(): Promise<void> {
     const adult = (await fetchKnownAdults([pid]))[pid] === true;
     if (!adult) {
       if (cat === "lewd") {
-        api.v1.ui.toast(`${pname} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, { type: "warning" });
+        stop(`${pname} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, "warning");
         return;
       }
       spice = STREAMR_ALL_AGES_MAX_SPICE;
@@ -18072,15 +18289,13 @@ async function startPlayerHostedStream(): Promise<void> {
   }
   if (cat === "lewd" && spice < 4) spice = 4;
   if (_glVtMode && !_glVtName.trim()) {
-    api.v1.ui.toast("Give your VTuber avatar a name, or turn VTuber off.", { type: "info" });
+    stop("Give your VTuber avatar a name, or turn VTuber off.", "info");
     return;
   }
   if (isCustomCategory(cat) && !_glCustomDesc.trim()) {
-    api.v1.ui.toast("Write what the custom stream is about first.", { type: "info" });
+    stop("Write what the custom stream is about first.", "info");
     return;
   }
-  _streamrBusy = true;
-  _streamrBusyKind = "plan";
   let ready = false;
   try {
     await renderStreamr();
@@ -18325,7 +18540,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     if (!st0.activeStream || !st0.activeStream.isPlayerHost) return false;
     // A persona switch ends the stream: it belongs to the persona that started it.
     if (rosterInfo.currentPersonaId !== st0.activeStream.streamerId) {
-      _streamrBusy = false;
+      // 1.34.0: The end keeps this beat's busy flag, and the finally below clears it. Before 1.34.0, the flag went
+      // off here first, so a waiting persona hook could run a second end at the same time.
       await endPlayerHostedStream("persona");
       return false;
     }
@@ -18798,10 +19014,50 @@ async function mirrorHostBeatToLocationChat(state: StreamrStorageData, cur: Acti
 }
 
 // ── End: the payout and the channel stats ──
+// 1.34.0: One end at a time, and the end holds the busy flag (or keeps the flag of the beat that called it). Before
+// 1.34.0, a second call during the host calls below (a persona hook, the watch view's persona check) loaded the
+// stream that was still live, so the tips went to Clickr twice and the channel stats went up twice.
+let _hostEndRunning = false;
+
 async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void> {
+  if (_hostEndRunning) return;
+  _hostEndRunning = true;
+  const hadBusy = _streamrBusy;
+  if (!hadBusy) {
+    _streamrBusy = true;
+    _streamrBusyKind = "plan";
+  }
+  let done: { s: ActiveStreamSession; recap: string[] } | null = null;
+  try {
+    done = await finishPlayerHostedStream();
+  } finally {
+    _hostEndRunning = false;
+    if (!hadBusy) _streamrBusy = false;
+  }
+  if (!done) return;
+  const { s, recap } = done;
+  if (reason === "persona") api.v1.ui.toast(`You switched persona, so ${s.streamerName}'s stream ended.`, { type: "info" });
+  if (_isStreamrOpen) {
+    await renderStreamr();
+    await extNavModalOpen({
+      title: "Stream ended",
+      size: "small",
+      build: () => [
+        vui.part.text({ text: `Recap of "${s.title}":`, style: { fontSize: "0.82em", fontWeight: "bold", marginBottom: "6px", color: "#e5e7eb" } }),
+        vui.part.column({
+          style: { gap: "3px", padding: "8px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" },
+          content: recap.map((ln) => vui.part.text({ text: ln, style: { fontSize: "0.76em", color: "#d1d5db" } }))
+        })
+      ]
+    });
+  }
+}
+
+// The payout, the channel stats and the save. Returns the ended stream and its recap lines, or null with no hosted stream.
+async function finishPlayerHostedStream(): Promise<{ s: ActiveStreamSession; recap: string[] } | null> {
   const state = await loadStreamrState();
   const s = state.activeStream;
-  if (!s || !s.isPlayerHost) return;
+  if (!s || !s.isPlayerHost) return null;
   const prof = state.playerProfiles[s.streamerId] || newPlayerProfile(s.streamerId, s.streamerName);
   const oneOnOne = isOneOnOneCategory(s.category);
   const mins = Math.max(1, s.liveMinutes || Math.round((Date.now() - s.startedAt) / 60000));
@@ -18844,21 +19100,7 @@ async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void
     `\u{1F48E} ${tips.toLocaleString()} Cr earned${tips > 0 ? (paid.ok ? " (added to your balance)" : " (the balance did not change: no Clickr host)") : ""}`,
     ...(top ? [`\u{1F3C6} Top tipper: ${top[0]} (${top[1].toLocaleString()} Cr)`] : [])
   ];
-  if (reason === "persona") api.v1.ui.toast(`You switched persona, so ${s.streamerName}'s stream ended.`, { type: "info" });
-  if (_isStreamrOpen) {
-    await renderStreamr();
-    await extNavModalOpen({
-      title: "Stream ended",
-      size: "small",
-      build: () => [
-        vui.part.text({ text: `Recap of "${s.title}":`, style: { fontSize: "0.82em", fontWeight: "bold", marginBottom: "6px", color: "#e5e7eb" } }),
-        vui.part.column({
-          style: { gap: "3px", padding: "8px", borderRadius: "8px", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" },
-          content: recap.map((ln) => vui.part.text({ text: ln, style: { fontSize: "0.76em", color: "#d1d5db" } }))
-        })
-      ]
-    });
-  }
+  return { s, recap };
 }
 
 // ── Host Dock (watch view) ──
@@ -19465,7 +19707,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.33.0 (no camera in stream images) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.34.0 (no double actions while a beat runs) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
