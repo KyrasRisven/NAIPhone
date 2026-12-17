@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797526506214
-version: 1.36.0
+updatedAt: 1797526752663
+version: 1.37.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -1857,6 +1857,12 @@ function scrubNonGarmentTopPhrases(text: string): string {
     .replace(/\btop (?:of|shelf|floor|step|drawer|corner|row|tier|spot|three|five|ten)\b/gi, " ");
 }
 
+// 1.37.0: Test a tag for top wear with isTopWearTag, not TOP_WEAR_RE alone. The word "top" is also a place
+// ("hands on top of head", "girl on top"), and before 1.37.0 such pose tags counted as clothes.
+function isTopWearTag(tag: string): boolean {
+  return TOP_WEAR_RE.test(scrubNonGarmentTopPhrases(tag));
+}
+
 const TOP_WEAR_RE = /\b(shirt|t-shirt|tee|blouse|top|hoodie|sweatshirt|pullover|cardigan|sweater|jacket|coat|blazer|vest|dress|sundress|gown|romper|jumpsuit|onesie|bra|bralette|sports bra|bikini top|bikini|camisole|tank top|tank|crop top|jersey|turtleneck|lingerie|bodysuit|swimsuit|robe)\b/i;
 // 1.8.7: Garments that cover both the upper and the lower body. The coverage check in reconcileOutfitAfterBeat
 // counts these as top wear and as bottom wear, so "hoodie, pajamas" does not get "bottomless".
@@ -1872,7 +1878,7 @@ function isStreamClothingTag(tag: string): boolean {
   if (!clean) return false;
   if (clean.startsWith("\u27e8") || clean.startsWith("\u2987")) return false;
   return (
-    TOP_WEAR_RE.test(clean) ||
+    isTopWearTag(clean) ||
     BOTTOM_WEAR_RE.test(clean) ||
     EXTRA_CLOTHING_TAG_RE.test(clean) ||
     UNDRESSED_STATE_TAG_RE.test(clean)
@@ -1912,9 +1918,15 @@ async function vtuberHidesRealOutfit(streamerId: string): Promise<boolean> {
 
 // 1.12.7: Removes every clothing tag and undressed tag from each bracket block of a prompt. For the overlay frame,
 // which shows no people, so a clothing tag there can only come from an edit or an old prompt.
+// 1.37.0: Splits a bracket block into tags, but keeps a ⦇...⦈ appearance group as one tag. Before 1.37.0, a split
+// at every comma broke the group apart, so the outfit tags landed inside ⦇...⦈ (the fixed look of the character).
+function splitBlockTags(inner: string): string[] {
+  return String(inner || "").split(/,(?![^\u2987]*\u2988)/).map((t) => t.trim()).filter(Boolean);
+}
+
 function stripClothingFromPrompt(promptText: string): string {
   return String(promptText || "").replace(/([\u2997\u27ec])([\s\S]*?)([\u2998\u27ed])/g, (_m, open, inner, close) => {
-    const kept = String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !isStreamClothingTag(t));
+    const kept = splitBlockTags(inner).filter((t) => !isStreamClothingTag(t));
     return `${open}${kept.join(", ")}${close}`;
   });
 }
@@ -1926,7 +1938,7 @@ function applyStreamOutfitToBracketedPrompt(promptText: string, currentOutfit: s
   if (!outfitTags.length) return promptText;
 
   return promptText.replace(/\u27ec([\s\S]*?)\u27ed/, (_m, charInner) => {
-    const rawTags = String(charInner || "").split(",").map((t) => t.trim()).filter(Boolean);
+    const rawTags = splitBlockTags(charInner);
     const preserved = rawTags.filter((tag) => !isStreamClothingTag(tag));
 
     // Insert stream outfit right after ⟨Name⟩ and ⦇constant appearance⦈ tags
@@ -1976,7 +1988,7 @@ function applyStreamOutfitOverrideToFrameMeta(
 
   // 1.8.7: Match whole tags only, so the color "nude" (as in "nude heels") does not count as nudity.
   const isNude = outfitTags.some((t) => /^\s*(nude|completely nude|fully nude|naked)\s*$/i.test(t));
-  const hasTopWear = outfitTags.some((t) => TOP_WEAR_RE.test(t));
+  const hasTopWear = outfitTags.some((t) => isTopWearTag(t));
   const hasBottomWear = outfitTags.some((t) => BOTTOM_WEAR_RE.test(t));
 
   const strippedClothing: string[] = [];
@@ -2077,7 +2089,10 @@ function applyStreamOutfitOverrideToFrameMeta(
 
   return cloned;
 }
-const REMOVAL_VERB_RE = /\b(takes? off|taking off|took off|removes?|removing|removed|strips? off|stripping off|stripped off|pulls? off|pulling off|pulled off|slips? off|slipping off|slipped off|undresses?|undressing|tosses? aside|sheds?)\b/i;
+// 1.37.0: Also a verb with its object between the verb and "off" ("slides her skirt off"), "out of" ("wriggles out of
+// her jeans") and "tosses it aside". The outfit check keeps a garment that the AI leaves out of its list unless a
+// removal sentence names it, so these sentences must count as removals.
+const REMOVAL_VERB_RE = /\b(takes? off|taking off|took off|removes?|removing|removed|strips? off|stripping off|stripped off|pulls? off|pulling off|pulled off|slips? off|slipping off|slipped off|undresses?|undressing|tosses? aside|sheds?|(?:takes?|taking|took|pulls?|pulling|pulled|slips?|slipping|slipped|slides?|sliding|slid|strips?|stripping|stripped|peels?|peeling|peeled|tugs?|tugging|tugged|shimm(?:y|ies|ying|ied)|kicks?|kicking|kicked|shrugs?|shrugging|shrugged|wriggles?|wriggling|wriggled)(?: [a-z'-]+){1,4} off|(?:steps?|stepping|stepped|wriggles?|wriggling|wriggled|shimm(?:ies|ying|ied)|slips?|slipping|slipped|climbs?|climbing|climbed) out of|(?:tosses?|tossing|tossed|throws?|throwing|threw|drops?|dropping|dropped)(?: [a-z'-]+){1,3} aside)\b/i;
 const PUT_ON_VERB_RE = /\b(puts? (?:back )?on|putting (?:back )?on|put (?:back )?on|pulls? (?:back )?on|pulling (?:back )?on|pulled (?:back )?on|slips? (?:back )?on|slipping (?:back )?on|slipped (?:back )?on|puts? (?:her |his |their )?[a-z0-9\s-]{1,28} back on|gets? dressed|getting dressed|dresses? back|redresses?|redressing|covers? (?:herself|himself|themselves) (?:up|with)|wraps? (?:a |the |her |his |their )?[a-z0-9\s-]{1,24} around)\b/i;
 
 function extractSpecificGarmentPhrases(scopeText: string, wardrobePool: string[]): string[] {
@@ -2122,11 +2137,15 @@ function reconcileOutfitAfterBeat(
   const nextRaw = String(modelOutfit || "").trim();
   const isUnchangedToken = !nextRaw || /^(same|unchanged|none)$/i.test(nextRaw);
 
+  // 1.37.0: A garment seen again moves to the end, and the list keeps its newest 24 items. Before 1.37.0, the list
+  // kept its oldest 24 items, so a long stream forgot every new garment.
   const wardrobeSet = new Map<string, string>();
-  for (const item of [...wardrobeHistory, ...prevRaw.split(","), ...(isUnchangedToken ? [] : nextRaw.split(","))]) {
+  const recent = [...prevRaw.split(","), ...(isUnchangedToken ? [] : nextRaw.split(","))];
+  for (const [i, item] of [...wardrobeHistory, ...recent].entries()) {
     const clean = String(item || "").trim();
     if (!clean || UNDRESSED_STATE_TAG_RE.test(clean)) continue;
     const key = clean.toLowerCase();
+    if (i >= wardrobeHistory.length) wardrobeSet.delete(key);
     if (!wardrobeSet.has(key)) wardrobeSet.set(key, clean);
   }
   const wardrobePool = Array.from(wardrobeSet.values());
@@ -2196,13 +2215,26 @@ function reconcileOutfitAfterBeat(
   // could add "nude". Now a state tag needs proof: the earlier outfit had that garment (or was already bare
   // there), or a removal rule on this beat dropped a top or bottom garment. Full-body items such as a
   // uniform or pajamas count as both top and bottom wear.
-  const coversTop = (t: string): boolean => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t);
+  const coversTop = (t: string): boolean => isTopWearTag(t) || FULL_BODY_WEAR_RE.test(t);
   const coversBottom = (t: string): boolean => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t);
   const prevTags = prevRaw.split(",").map((t) => t.trim()).filter(Boolean);
   const prevHas = (re: RegExp): boolean => prevTags.some((t) => re.test(t));
   const lostTop = prevTags.some(coversTop) || prevHas(/^\s*(topless|bare chest|nude|completely nude|fully nude)\s*$/i);
   const lostBottom = prevTags.some(coversBottom) || prevHas(/^\s*(bottomless|nude|completely nude|fully nude)\s*$/i);
   const droppedCoreGarment = droppedTags.some((t) => coversTop(t) || coversBottom(t));
+  // 1.37.0: The AI often lists only what the camera shows, such as only the top on a webcam. A garment that the
+  // last outfit had now stays, unless this beat removes it: a removal rule dropped it, or a removal sentence names
+  // that kind of garment. Before 1.37.0, a list with only a top got "bottomless".
+  const removalText = sentences.filter((s) => REMOVAL_VERB_RE.test(s) && !PUT_ON_VERB_RE.test(s)).join(" ");
+  const bottomOffNow = droppedTags.some(coversBottom) || BOTTOM_WEAR_RE.test(removalText) || /\bbottoms?\b/i.test(removalText) || FULL_BODY_WEAR_RE.test(removalText);
+  const topOffNow = droppedTags.some(coversTop) || TOP_WEAR_RE.test(removalText) || FULL_BODY_WEAR_RE.test(removalText);
+  if (!isUnchangedToken && !workingTags.some((t) => UNDRESSED_STATE_TAG_RE.test(t))) {
+    if (workingTags.some(coversTop) && !workingTags.some(coversBottom) && !bottomOffNow) {
+      workingTags.push(...prevTags.filter((t) => coversBottom(t) && !coversTop(t) && !UNDRESSED_STATE_TAG_RE.test(t)));
+    } else if (workingTags.some(coversBottom) && !workingTags.some(coversTop) && !topOffNow) {
+      workingTags.push(...prevTags.filter((t) => coversTop(t) && !coversBottom(t) && !UNDRESSED_STATE_TAG_RE.test(t)));
+    }
+  }
   const hasTopWear = workingTags.some(coversTop);
   const hasBottomWear = workingTags.some(coversBottom);
 
@@ -2237,7 +2269,7 @@ function reconcileOutfitAfterBeat(
     deduped.some(coversTop) && deduped.some(coversBottom) && !deduped.some((t) => UNDRESSED_STATE_TAG_RE.test(t));
   return {
     outfit: finalOutfit,
-    updatedWardrobe: Array.from(wardrobeSet.values()).slice(0, 24),
+    updatedWardrobe: Array.from(wardrobeSet.values()).slice(-24),
     lastFullOutfit: isFullyDressed ? finalOutfit : String(lastFullOutfit || "")
   };
 }
@@ -3728,7 +3760,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       totalTips: Math.max(0, Math.trunc(Number(s.totalTips) || 0)),
       beatCount: Math.max(0, Math.trunc(Number(s.beatCount) || 0)),
       currentOutfit: String(s.currentOutfit || ""),
-      wardrobeHistory: Array.isArray(s.wardrobeHistory) ? s.wardrobeHistory.map(String).filter(Boolean).slice(0, 24) : [],
+      wardrobeHistory: Array.isArray(s.wardrobeHistory) ? s.wardrobeHistory.map(String).filter(Boolean).slice(-24) : [],
       // 1.8.7: New fields. A stream from 1.8.6 or older starts without a full outfit record, and its player
       // tips start at 0 because older versions did not separate them from the crowd tips.
       lastFullOutfit: String(s.lastFullOutfit || ""),
@@ -7706,7 +7738,7 @@ function seedStreamOutfit(stream: ActiveStreamSession, outfit: HostEffectiveOutf
   if (!tags.length) return;
   stream.currentOutfit = tags.join(", ").slice(0, 260);
   stream.wardrobeHistory = tags.filter((t) => !UNDRESSED_STATE_TAG_RE.test(t)).slice(0, 24);
-  const top = tags.some((t) => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+  const top = tags.some((t) => isTopWearTag(t) || FULL_BODY_WEAR_RE.test(t));
   const bottom = tags.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
   if (top && bottom && !tags.some((t) => UNDRESSED_STATE_TAG_RE.test(t))) stream.lastFullOutfit = stream.currentOutfit;
 }
@@ -7728,7 +7760,7 @@ function diffStreamOutfits(prevOutfit: string, nextOutfit: string): {
   const has = (list: string[], t: string): boolean => list.some((x) => x.toLowerCase() === t.toLowerCase());
   const isNude = (list: string[]): boolean => list.some((t) => /^\s*(nude|completely nude|fully nude|naked)\s*$/i.test(t));
   const covers = (list: string[]): boolean =>
-    list.some((t) => TOP_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t)) && list.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
+    list.some((t) => isTopWearTag(t) || FULL_BODY_WEAR_RE.test(t)) && list.some((t) => BOTTOM_WEAR_RE.test(t) || FULL_BODY_WEAR_RE.test(t));
   const removedAll = isNude(next) && !isNude(prev) && prev.some(piece);
   const redressedAll = prev.some((t) => UNDRESSED_STATE_TAG_RE.test(t)) && covers(next) && !next.some((t) => UNDRESSED_STATE_TAG_RE.test(t));
   const gone = prev.filter((t) => piece(t) && !has(next, t));
@@ -12351,7 +12383,9 @@ function isStillStreamCamera(s: ActiveStreamSession): boolean {
 }
 
 // Place tags that the AI writes in the scene block. They fight the stream's own place tags.
-const AI_PLACE_TAG_RE = /^(indoors|outdoors|.*\bbackground|(?:[a-z'-]+ ){0,3}(bedroom|living room|kitchen|bathroom|studio|office|gym|park|street|cafe|restaurant|bar|classroom|library|garden|beach|pool|room|apartment|house|hallway|stage|forest|city|alley|shop|store|mall|backstage))$/i;
+// 1.37.0: "bar" counts only as a place ("bar", "bar (place)", "cocktail bar"). Before 1.37.0, any tag that ended in
+// "bar" went, such as "health bar" on a game screen or "chocolate bar" in the streamer's hand.
+const AI_PLACE_TAG_RE = /^(indoors|outdoors|.*\bbackground|bar|bar \(place\)|bar counter|(?:[a-z'-]+ ){0,2}(?:sports|dive|wine|cocktail|hotel|karaoke|piano|rooftop|beer|whiskey|sake|tiki|hookah|campus|college) bar|(?:[a-z'-]+ ){0,3}(bedroom|living room|kitchen|bathroom|studio|office|gym|park|street|cafe|restaurant|classroom|library|garden|beach|pool|room|apartment|house|hallway|stage|forest|city|alley|shop|store|mall|backstage))$/i;
 // Camera tags that the AI writes. The stream's camera tags replace them.
 const AI_CAMERA_TAG_RE = /\b(webcam|camera|view|framing|ring light|tripod|selfie|smartphone|catchlights)\b/i;
 // Shot and angle tags of the AI. They go only for a camera that does not move.
@@ -19785,7 +19819,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.36.0 (End & Purge ends a stream the normal way) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.37.0 (outfit and image tag fixes) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
