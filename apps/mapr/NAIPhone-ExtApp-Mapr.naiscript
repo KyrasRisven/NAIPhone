@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797292800000
-version: 1.0.42
+updatedAt: 1797465600000
+version: 1.0.43
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.42";
+const APP_VERSION = "1.0.43";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -691,6 +691,9 @@ let _lastPinDropNonce = "";
 let _moveDistrictMode = false;
 let _selectedDistrictId = "";
 let _mapDistrictPage = 0;
+// 1.0.43: the district that the Map shows alone ("" = all districts). A tap on
+// a district pill sets it. It is UI state only, so it is not saved.
+let _mapDistrictFocus = "";
 let _placesDistrictPage = 0;
 let _modalDistrictPage = 0;
 let _districtMgrPage = 0;
@@ -10823,6 +10826,7 @@ async function clearAllMapData() {
     _selectedPinId = "";
     _inspectedLocationId = "";
     _selectedDistrictId = "";
+    _mapDistrictFocus = "";
     _expandedScheduleCharId = "";
     _placesDistrictFilter = "all";
     _placesCategoryFilter = "all";
@@ -10863,9 +10867,75 @@ async function hydrateMissingImageMetas(imageIds) {
 // Procedural SVG Cartography Backdrop & Shared UI Helpers
 // ============================================================================
 
-function buildProceduralMapSvg(state) {
+// 1.0.43: the number of pins with a name that fit on the canvas when the pins
+// spread over all of it. Above it, a pin that is not selected shows only its
+// emoji and its occupant count. Pins that sit close together get a lower limit
+// (see buildMapScreen).
+const MAP_COMPACT_PIN_LIMIT = 12;
+
+// 1.0.43: the box around the given pins, with a margin and a minimum size, in
+// map units: { x, y, w, h }, or null with nothing to show. With fewer than 2
+// pins, the box starts from the given district bounds.
+function getPinBox(pinLocs, bounds) {
+    let x0 = 100, y0 = 100, x1 = 0, y1 = 0;
+    if (bounds && pinLocs.length < 2) {
+        x0 = Number(bounds.x) || 0;
+        y0 = Number(bounds.y) || 0;
+        x1 = x0 + (Number(bounds.w) || 0);
+        y1 = y0 + (Number(bounds.h) || 0);
+    }
+    for (let i = 0; i < pinLocs.length; i++) {
+        const px = clampNum(pinLocs[i].x, 0, 100, 50);
+        const py = clampNum(pinLocs[i].y, 0, 100, 50);
+        if (px < x0) x0 = px;
+        if (px > x1) x1 = px;
+        if (py < y0) y0 = py;
+        if (py > y1) y1 = py;
+    }
+    if (x1 < x0 || y1 < y0) return null;
+    const pad = 6;
+    const minSize = 20;
+    const w = Math.min(100, Math.max(minSize, (x1 - x0) + pad * 2));
+    const h = Math.min(100, Math.max(minSize, (y1 - y0) + pad * 2));
+    const x = Math.max(0, Math.min(100 - w, (x0 + x1) / 2 - w / 2));
+    const y = Math.max(0, Math.min(100 - h, (y0 + y1) / 2 - h / 2));
+    return { x: x, y: y, w: w, h: h };
+}
+
+// 1.0.43: a pin label drops the world name at its start ("Larkfield High
+// School" -> "High School"). In a town where many places start with the town
+// name, the short labels all read the same.
+function pinDisplayName(state, name) {
+    const n = String(name || "");
+    const wn = (state.worldName && state.worldName !== "Local Map") ? String(state.worldName).trim() : "";
+    if (!wn || n.length < wn.length + 4) return n;
+    if (n.slice(0, wn.length).toLowerCase() !== wn.toLowerCase() || n.charAt(wn.length) !== " ") return n;
+    const rest = n.slice(wn.length + 1).trim();
+    return rest.length >= 3 ? rest : n;
+}
+
+// 1.0.43: the part of the map that the canvas shows, in map units (0-100):
+// { x, y, w, h, focusId }. With a district in focus, the view is the box around
+// that district's pins (see getPinBox), so the pins spread over the canvas.
+// The view stays the full map in Pin mode (the bridge drag reads a pin position
+// in % of the full canvas), in the district move mode, and over an AI map
+// image (the image cannot zoom).
+function getMapView(state, focusId, pinLocs) {
+    const full = { x: 0, y: 0, w: 100, h: 100, focusId: focusId || "" };
+    const d = focusId ? state.districts[focusId] : null;
+    if (!d || _movePinMode || _moveDistrictMode || state.mapBackdropImageId) return full;
+    const box = getPinBox(pinLocs, d.bounds);
+    if (!box) return full;
+    return { x: box.x, y: box.y, w: box.w, h: box.h, focusId: focusId };
+}
+
+// 1.0.43: takes the view (see getMapView) and the pins that the map shows.
+function buildProceduralMapSvg(state, view, pinLocs) {
     const w = 360;
     const h = 260;
+    const v = view || { x: 0, y: 0, w: 100, h: 100, focusId: "" };
+    const mx = function (ux) { return Math.round(((ux - v.x) / v.w) * w); };
+    const my = function (uy) { return Math.round(((uy - v.y) / v.h) * h); };
     const parts = [];
     parts.push('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">');
     parts.push('<defs>');
@@ -10894,38 +10964,50 @@ function buildProceduralMapSvg(state) {
             w: 40,
             h: 38
         };
-        const rx = Math.round((b.x / 100) * w);
-        const ry = Math.round((b.y / 100) * h);
-        const rw = Math.round((b.w / 100) * w);
-        const rh = Math.round((b.h / 100) * h);
+        const rx = mx(b.x);
+        const ry = my(b.y);
+        const rw = Math.round((b.w / v.w) * w);
+        const rh = Math.round((b.h / v.h) * h);
         const col = escapeXml(d.color || "#0ea5e9");
         const isSelDist = _moveDistrictMode && _selectedDistrictId === d.id;
+        // 1.0.43: the district in focus has a solid outline, weaker than the move mode's.
+        const isFocusDist = !isSelDist && v.focusId === d.id;
         parts.push(
             '<rect x="' + rx + '" y="' + ry + '" width="' + rw + '" height="' + rh +
-            '" rx="12" fill="' + col + '" fill-opacity="' + (isSelDist ? "0.24" : "0.11") +
-            '" stroke="' + col + '" stroke-opacity="' + (isSelDist ? "0.95" : "0.32") +
-            '"' + (isSelDist ? '' : ' stroke-dasharray="4 3"') + ' stroke-width="' + (isSelDist ? "2.4" : "1.2") + '"/>'
+            '" rx="12" fill="' + col + '" fill-opacity="' + (isSelDist ? "0.24" : (isFocusDist ? "0.16" : "0.11")) +
+            '" stroke="' + col + '" stroke-opacity="' + (isSelDist ? "0.95" : (isFocusDist ? "0.6" : "0.32")) +
+            '"' + ((isSelDist || isFocusDist) ? '' : ' stroke-dasharray="4 3"') + ' stroke-width="' + (isSelDist ? "2.4" : (isFocusDist ? "1.6" : "1.2")) + '"/>'
         );
+        // 1.0.43: a zoomed view can start inside the district, so keep the name on the canvas.
         parts.push(
-            '<text x="' + (rx + 6) + '" y="' + (ry + 12) + '" font-family="sans-serif" font-size="8" font-weight="700" fill="' +
+            '<text x="' + Math.max(6, rx + 6) + '" y="' + Math.max(12, ry + 12) + '" font-family="sans-serif" font-size="8" font-weight="700" fill="' +
             col + '" fill-opacity="0.72">' + escapeXml(d.name.slice(0, 22)) + '</text>'
         );
     }
 
-    const locs = getVisibleLocations(state).filter(function (l) { return !l.hiddenOnMap && !isOffMapLocation(l); });
+    // 1.0.43: each pin links to its 2 nearest pins (within 42 units). Before, a
+    // line joined every pair within 42 units, which made a web on a full map.
+    const locs = Array.isArray(pinLocs)
+        ? pinLocs
+        : getVisibleLocations(state).filter(function (l) { return !l.hiddenOnMap && !isOffMapLocation(l); });
+    const drawn = {};
     for (let i = 0; i < locs.length; i++) {
-        for (let j = i + 1; j < locs.length; j++) {
+        const near = [];
+        for (let j = 0; j < locs.length; j++) {
+            if (j === i) continue;
             const dist = computeDistanceUnits(locs[i], locs[j]);
-            if (dist <= 42) {
-                const x1 = Math.round((locs[i].x / 100) * w);
-                const y1 = Math.round((locs[i].y / 100) * h);
-                const x2 = Math.round((locs[j].x / 100) * w);
-                const y2 = Math.round((locs[j].y / 100) * h);
-                parts.push(
-                    '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 +
-                    '" stroke="rgba(226,232,240,0.16)" stroke-width="1.5" stroke-linecap="round"/>'
-                );
-            }
+            if (dist <= 42) near.push({ j: j, dist: dist });
+        }
+        near.sort(function (a, b) { return a.dist - b.dist; });
+        for (let k = 0; k < near.length && k < 2; k++) {
+            const j = near[k].j;
+            const key = Math.min(i, j) + ":" + Math.max(i, j);
+            if (drawn[key]) continue;
+            drawn[key] = true;
+            parts.push(
+                '<line x1="' + mx(locs[i].x) + '" y1="' + my(locs[i].y) + '" x2="' + mx(locs[j].x) + '" y2="' + my(locs[j].y) +
+                '" stroke="rgba(226,232,240,0.16)" stroke-width="1.5" stroke-linecap="round"/>'
+            );
         }
     }
 
@@ -11393,15 +11475,28 @@ function buildTopBarAndTabs(state) {
 function buildMapScreen(state) {
     const visibleLocs = getVisibleLocations(state);
     const offMapLocs = visibleLocs.filter(function (l) { return isOffMapLocation(l); });
-    const mapPinLocs = visibleLocs.filter(function (l) { return !l.hiddenOnMap && !isOffMapLocation(l); });
-    const hiddenOnlyCount = visibleLocs.length - mapPinLocs.length - offMapLocs.length;
+    const allPinLocs = visibleLocs.filter(function (l) { return !l.hiddenOnMap && !isOffMapLocation(l); });
+    const hiddenOnlyCount = visibleLocs.length - allPinLocs.length - offMapLocs.length;
     const protagLoc = state.locations[state.protagonistLocationId];
 
-    let selectedLoc = (_selectedPinId && state.locations[_selectedPinId] && !state.locations[_selectedPinId].hiddenOnMap && !isOffMapLocation(state.locations[_selectedPinId]))
+    // 1.0.43: with a district in focus, the map shows only that district's pins.
+    // The district move mode shows every pin, because its pills pick the
+    // district to move.
+    if (_mapDistrictFocus && !state.districts[_mapDistrictFocus]) _mapDistrictFocus = "";
+    const focusId = _moveDistrictMode ? "" : _mapDistrictFocus;
+    const mapPinLocs = focusId
+        ? allPinLocs.filter(function (l) { return l.districtId === focusId; })
+        : allPinLocs;
+    const mapView = getMapView(state, focusId, mapPinLocs);
+
+    const isShownPin = function (l) {
+        return !!l && mapPinLocs.some(function (p) { return p.id === l.id; });
+    };
+    let selectedLoc = (_selectedPinId && isShownPin(state.locations[_selectedPinId]))
         ? state.locations[_selectedPinId]
         : null;
     if (!selectedLoc) {
-        selectedLoc = (protagLoc && !protagLoc.hiddenOnMap && !isOffMapLocation(protagLoc)) ? protagLoc : (mapPinLocs[0] || null);
+        selectedLoc = isShownPin(protagLoc) ? protagLoc : (mapPinLocs[0] || null);
     }
 
     const dKeys = Object.keys(state.districts || {});
@@ -11413,6 +11508,14 @@ function buildMapScreen(state) {
     const hour = (_clockInfo && _clockInfo.clock) ? _clockInfo.clock.hour : 9;
     const hazardous = !!(_clockInfo && _clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
 
+    // 1.0.43: on a crowded map, only the selected pin and the player's pin show
+    // a name. The other pins show their emoji and their occupant count, so the
+    // pins no longer cover each other. The limit shrinks with the share of the
+    // canvas that the pins use: a district in focus in Pin mode keeps the full
+    // map, so its pins sit close together.
+    const pinBox = getPinBox(mapPinLocs, null);
+    const pinShare = pinBox ? Math.min(1, (pinBox.w * pinBox.h) / (mapView.w * mapView.h)) : 1;
+    const compactPins = mapPinLocs.length > Math.max(1, Math.round(MAP_COMPACT_PIN_LIMIT * pinShare));
     const pinNodes = [];
     for (let i = 0; i < mapPinLocs.length; i++) {
         const loc = mapPinLocs[i];
@@ -11420,20 +11523,36 @@ function buildMapScreen(state) {
         const isYou = loc.id === state.protagonistLocationId;
         const isSel = selectedLoc && loc.id === selectedLoc.id;
         const occ = getOccupantsAtLocation(state, loc.id, false);
-        const shortName = loc.name.length > 10 ? (loc.name.slice(0, 9) + "…") : loc.name;
-        const occSuffix = occ.length > 0 ? (" •" + occ.length) : "";
-        const label = (isYou ? "📍 " : (cat.emoji + " ")) + shortName + occSuffix;
+        const named = !compactPins || isYou || isSel;
+        // A map with few pins has room for longer names.
+        const nameMax = (isYou || isSel) ? 16 : (mapPinLocs.length <= 8 ? 14 : 10);
+        const pinName = pinDisplayName(state, loc.name);
+        const shortName = pinName.length > nameMax ? (pinName.slice(0, nameMax - 1) + "…") : pinName;
+        const label = named
+            ? ((isYou ? "📍 " : (cat.emoji + " ")) + shortName + (occ.length > 0 ? (" •" + occ.length) : ""))
+            : (cat.emoji + (occ.length > 0 ? (" " + occ.length) : ""));
+        const px = clampNum(((loc.x - mapView.x) / mapView.w) * 100, 8, 90, 50);
+        const py = clampNum(((loc.y - mapView.y) / mapView.h) * 100, 10, 90, 50);
+        // 1.0.43: a pin with a name near the left or right edge grows away from
+        // that edge, so the canvas does not cut the name off. Pin mode keeps the
+        // center anchor, because the bridge drag reads the pin's center.
+        let anchor = "translate(-50%, -50%)";
+        if (named && !_movePinMode) {
+            if (px <= 25) anchor = "translate(-14px, -50%)";
+            else if (px >= 75) anchor = "translate(calc(-100% + 14px), -50%)";
+        }
 
         pinNodes.push(uiButton(label, "map:select_pin", {
             id: "mapr-pin-" + loc.id,
             payload: { locationId: loc.id },
             style: {
                 position: "absolute",
-                left: clampNum(loc.x, 8, 90, 50) + "%",
-                top: clampNum(loc.y, 10, 90, 50) + "%",
-                transform: "translate(-50%, -50%)",
+                left: px + "%",
+                top: py + "%",
+                transform: anchor,
                 zIndex: isSel ? "8" : (isYou ? "6" : "4"),
-                padding: "2px 6px",
+                padding: named ? "2px 6px" : "2px 5px",
+                minWidth: named ? "0" : "26px",
                 height: "22px",
                 minHeight: "22px",
                 margin: "0",
@@ -11475,7 +11594,7 @@ function buildMapScreen(state) {
     } else {
         canvasChildren.push({
             kind: "image",
-            src: buildProceduralMapSvg(state),
+            src: buildProceduralMapSvg(state, mapView, mapPinLocs),
             style: {
                 position: "absolute", top: "0", left: "0", width: "100%", height: "100%",
                 objectFit: "fill", pointerEvents: "none", zIndex: "1"
@@ -11572,8 +11691,12 @@ function buildMapScreen(state) {
         })] : [])
     ], { alignItems: "center", gap: "4px", width: "100%", margin: "0", flexShrink: "0" });
 
+    // 1.0.43: outside the district move mode, a pill puts that district in
+    // focus, and "All" shows the whole map again.
     const districtBar = buildPaginatedDistrictRow(state, {
-        selectedId: _moveDistrictMode ? _selectedDistrictId : "",
+        includeAll: !_moveDistrictMode,
+        allLabel: "All",
+        selectedId: _moveDistrictMode ? _selectedDistrictId : (_mapDistrictFocus || "all"),
         selectActionId: "map:select_district",
         pageActionId: "districts:page",
         scope: "map",
@@ -11592,6 +11715,14 @@ function buildMapScreen(state) {
         out.push(uiText(
             "🌐 Currently off-map at " + protagLoc.name + " (" + getOffMapDistanceUnits(protagLoc) + " units from town).",
             { fontSize: "0.68em", color: "#bae6fd", fontWeight: "600", margin: "0", flexShrink: "0" }
+        ));
+    }
+    if (focusId && state.districts[focusId]) {
+        out.push(uiText(
+            "🔎 " + state.districts[focusId].name + ": " +
+            (mapPinLocs.length > 0 ? (mapPinLocs.length + " of " + allPinLocs.length + " pins") : "no pins on the map") +
+            ". Tap All for the whole map.",
+            { fontSize: "0.66em", color: "#bae6fd", margin: "0", flexShrink: "0" }
         ));
     }
     if (hiddenOnlyCount > 0 || offMapLocs.length > 0) {
@@ -15876,6 +16007,10 @@ async function handleUiEvent(data) {
         if (_moveDistrictMode) {
             _movePinMode = false;
             const dKeys = Object.keys(state.districts || {});
+            // 1.0.43: the move mode starts on the district in focus.
+            if (_mapDistrictFocus && state.districts[_mapDistrictFocus]) {
+                _selectedDistrictId = _mapDistrictFocus;
+            }
             if (!_selectedDistrictId || !state.districts[_selectedDistrictId]) {
                 _selectedDistrictId = dKeys[0] || "";
             }
@@ -15884,14 +16019,27 @@ async function handleUiEvent(data) {
         return;
     }
 
+    // 1.0.43: a district pill no longer starts the district move mode. In that
+    // mode (the 📐 Dist button), a pill picks the district to move. Outside
+    // it, a pill puts the district in focus. "All", or a second tap on the same
+    // pill, shows the whole map again.
     if (actionId === "map:select_district") {
         const did = String(payload.districtId || "");
-        if (did && state.districts[did]) {
-            _selectedDistrictId = did;
-            _moveDistrictMode = true;
-            _movePinMode = false;
-            await renderApp();
+        if (_moveDistrictMode) {
+            if (did && state.districts[did]) {
+                _selectedDistrictId = did;
+                await renderApp();
+            }
+            return;
         }
+        if (did === "all" || did === _mapDistrictFocus) {
+            _mapDistrictFocus = "";
+        } else if (did && state.districts[did]) {
+            _mapDistrictFocus = did;
+        } else {
+            return;
+        }
+        await renderApp();
         return;
     }
 
