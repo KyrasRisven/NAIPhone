@@ -23,6 +23,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Mapr › the Here screen tells you when you look at a place where you are not, with a ↩ My Place button that leads back. The log on Here shows only arrivals and departures of that place, and the Radar has the travel log of the whole world in a closed section (Mapr 1.0.46).
 - Mapr › plain words: V5 Scenery Tags are now Image Tags, Sub-Zones are Rooms & Areas, Clothes Source is Changing Spot, and the <<<MAPR_DATA>>> marker is now named a map data block. The Lorebook Link shows the title of the entry, not its ID. Hook Diagnostics is now a closed Developer Info section in Settings (Mapr 1.0.46).
 - Mapr › buttons are larger and easier to tap, the smallest text is larger, and each tab now opens at its top (Mapr 1.0.46).
+- Fixed: OurSpace › bulletins and wall comments in the background no longer come far more often than Messenger texts or Scrollr posts (OurSpace 1.11.1).
 
 ## 9.1.9
 - Streamr › Steady camera: stream images now keep the same room, camera spot and layout from beat to beat. 🔄 Reroll still gives a new look, and the next images keep that look. Three switches in Streamr Settings › Display & Chat turn each part off: the same image seed, camera and place tags from Streamr instead of the AI, and one fixed camera spot and shot size for new streams. Mid stream, the 🎬 Director changes the Camera View Tags, the Background Tags and the new Image Seed field. 🎲 picks a new seed, and an empty field gives a new seed on the next image (Streamr 1.32.0).

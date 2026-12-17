@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-ourspace
 name: NAIPhone ExtApp - OurSpace
 createdAt: 1796850000000
-updatedAt: 1797340118761
-version: 1.11.0
+updatedAt: 1797525252358
+version: 1.11.1
 author: NAIPhone Community
 description: "OurSpace: a PG-13 retro social network inspired by classic MySpace. Customize profile themes, profile songs, candid Photo Albums, Top 8 Friends, About Me blurbs, moods, Bulletins, and Friends Comments walls. No age restrictions — PG-13 content only (strictly no sexual or explicit content)."
 memoryLimit: 8
@@ -4665,9 +4665,14 @@ client.init({
     onSettings: async () => {
         await openSettingsModal();
     },
-    onBackgroundTick: async () => {
+    onBackgroundTick: async (probabilityFactor: number) => {
         const data = await loadData();
         if (!data.settings.enableBackgroundActivity) return;
+        // 1.11.1: a tick is only a chance to post, like Messenger, Scrollr and Streamr. Before
+        // this roll every tick wrote a bulletin or wall comment, so OurSpace made more background
+        // generations than Messenger or Scrollr with a fifth of their weight.
+        const chance = Math.min(30, 5 * Math.max(1, Number(probabilityFactor) || 2));
+        if (api.v1.random.int(1, 100) > chance) return;
         const busyRes = await client.rpc<{ busy: boolean }>("isGenerationBusy").catch(() => ({ busy: true }));
         if (busyRes.busy || _isBusy) return;
         if (api.v1.random.int(1, 100) <= 65) {
