@@ -2,9 +2,6 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
-## OurSpace 1.12.0
-- New: OurSpace › Hide the camera: album photos keep their early-2000s snapshot look, with no phone or camera in the picture. A mirror shot still shows the phone. Turn it off in OurSpace Settings.
-
 ## 9.1.10
 - New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
 - New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
@@ -44,6 +41,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Mapr › plain words: V5 Scenery Tags are now Image Tags, Sub-Zones are Rooms & Areas, Clothes Source is Changing Spot, and the <<<MAPR_DATA>>> marker is now named a map data block. The Lorebook Link shows the title of the entry, not its ID. Hook Diagnostics is now a closed Developer Info section in Settings (Mapr 1.0.46).
 - Mapr › buttons are larger and easier to tap, the smallest text is larger, and each tab now opens at its top (Mapr 1.0.46).
 - Fixed: OurSpace › bulletins and wall comments in the background no longer come far more often than Messenger texts or Scrollr posts (OurSpace 1.11.1).
+- New: OurSpace › Hide the camera: album photos keep their early-2000s snapshot look, with no phone or camera in the picture. A mirror shot still shows the phone. Turn it off in OurSpace Settings (OurSpace 1.12.0).
 
 ## Bridge 8.4.26
 - Changed: The Story Painter is built into the bridge. A fresh install is now the script plus one userscript. If you still have the separate "NAIPhone — Story Painter & Sounds" in Tampermonkey, remove it; while both are installed only one runs, so nothing is painted twice.
