@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797527207407
-version: 1.39.0
+updatedAt: 1797527496930
+version: 1.40.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -522,7 +522,8 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
-  version: "1.31.0",
+  // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
+  version: "1.40.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -3073,7 +3074,7 @@ const STREAMR_TAG_SPECS: Record<string, string> = {
   schedule: "enumlist:morning|afternoon|evening|night",
   days: "enumlist:weekday|weekend|mon|tue|wed|thu|fri|sat|sun",
   declines: "enum:rarely|sometimes|often", declines_when: "list", streams_from: "list", never_streams_from: "list",
-  styles: `enumlist:${STREAMR_STYLE_KEYS}`, never_styles: `enumlist:${STREAMR_STYLE_KEYS}`, favorite_style: `enum:${STREAMR_STYLE_KEYS}`,
+  styles: `enumlist:${STREAMR_STYLE_KEYS}`, never_styles: `enumlist:${STREAMR_STYLE_KEYS}|custom`, favorite_style: `enum:${STREAMR_STYLE_KEYS}`,
   games: "list", topics: "list", avoid_topics: "list", stage_persona: "text", title_style: "text",
   greeting: "text", signoff: "text", catchphrase: "list", language: "text",
   max_spiciness: "num:1-5", min_spiciness: "num:1-5", never_lewd: "flag", lewd_private_only: "flag",
@@ -3283,7 +3284,9 @@ function clampSpiceByTags(spice: number, category: StreamCategoryKey, t: Streamr
 // 1.9.8: Whether the tags allow this stream type. Returns the reason when they do not.
 function styleBlockedByTags(style: StreamCategoryKey, t: StreamrTags): string {
   const styles = tagEnumList(t, "styles");
-  if (tagEnumList(t, "never_styles").includes(style)) return "never does";
+  // 1.40.0: "custom" in never_styles rules out both custom types. Before 1.40.0, the tag check dropped "custom".
+  const never = tagEnumList(t, "never_styles");
+  if (never.includes(style) || (isCustomCategory(style) && never.includes("custom"))) return "never does";
   // 1.23.0: A custom stream is the player's own idea, so the "styles" list does not rule it out ("never_styles" can).
   if (styles.length && !isPlannedCategory(style) && !isCustomCategory(style) && !styles.includes(style)) return "does not do";
   if (style === "lewd" && (tagFlag(t, "never_lewd") || tagFlag(t, "lewd_private_only"))) return "never does public";
@@ -4768,7 +4771,12 @@ function handleStreamrHook(type: string, data: any): Promise<void> {
 async function runStreamrHook(type: string, data: any, tries: number): Promise<void> {
   if (type !== "naiphone:outfit:invalidated" && type.indexOf("naiphone:stream:") !== 0) return;
   if (_streamrBusy) {
-    if (tries >= 90) return;
+    // 1.40.0: Wait up to 5 minutes (a beat with an image can take long), and log a hook that still cannot run.
+    // Before 1.40.0, the hook was gone after 90 seconds with no log.
+    if (tries >= 300) {
+      api.v1.log(`[Streamr] hook ${type} dropped: the stream stayed busy for 5 minutes.`);
+      return;
+    }
     await new Promise<void>((res) => {
       try { api.v1.timers.setTimeout(() => res(), 1000); } catch { res(); }
     });
@@ -5182,9 +5190,12 @@ function repairPromptBrackets(
       t = `${t}${IMG_BASE_CLOSE}`;
     }
   }
-  const cOpen = t.indexOf(IMG_CHAR_OPEN);
+  // 1.40.0: Close every open ⟬ block, also one before another block and the last one. Before 1.40.0, only the first
+  // block was checked, so a cut-off guest block stayed open, and the guest got a second block below.
+  t = t.replace(/\u27ec([^\u27ec\u27ed]*)(?=\u27ec)/g, (_m, inner) => `${IMG_CHAR_OPEN}${String(inner).trimEnd()}${IMG_CHAR_CLOSE}\n`);
+  const cOpen = t.lastIndexOf(IMG_CHAR_OPEN);
   if (cOpen !== -1 && t.indexOf(IMG_CHAR_CLOSE, cOpen) === -1) {
-    t = `${t}${IMG_CHAR_CLOSE}`;
+    t = `${t.trimEnd()}${IMG_CHAR_CLOSE}`;
   }
   if (t.includes(IMG_BASE_OPEN) && !t.includes(IMG_CHAR_OPEN)) {
     t = `${t}\n${IMG_CHAR_OPEN}\u27e8${streamerName}\u27e9, looking at viewer, talking on livestream${IMG_CHAR_CLOSE}`;
@@ -5625,14 +5636,17 @@ async function ensureStreamerChannelProfile(
       );
     }
     symbolEmojis = parseChannelEmojiTrio(rawOut, streamerName);
-    const tagEmojis = tagList(rosterTags, "sub_emojis");
-    if (tagEmojis.length) {
-      symbolEmojis = [tagEmojis[0], tagEmojis[1] || symbolEmojis[1], tagEmojis[2] || symbolEmojis[2]];
-    }
     viewers = parseViewerProfileLines(rawOut, streamerName);
     modelLineCount = rawOut.split(/\r?\n/).filter((ln) => ln.includes("|") && /\b(POWER|REGULAR)\b/i.test(ln)).length;
   } catch {
     viewers = parseViewerProfileLines("", streamerName);
+  }
+  // 1.40.0: The "sub_emojis" tag sets the symbols of the viewers too, also for the fallback roster. Before 1.40.0,
+  // it changed only the channel header, and the chat lines kept the AI's symbols.
+  const tagEmojis = tagList(rosterTags, "sub_emojis");
+  if (tagEmojis.length) {
+    symbolEmojis = [tagEmojis[0], tagEmojis[1] || symbolEmojis[1], tagEmojis[2] || symbolEmojis[2]];
+    viewers = viewers.map((v) => (v.symbolSlot >= 0 ? { ...v, symbol: symbolEmojis[v.symbolSlot as 0 | 1 | 2] } : v));
   }
   const isFallback = modelLineCount < 10;
 
@@ -5759,11 +5773,14 @@ function parseStreamBeatOutput(
   };
 
   // 1.16.0: The ENCOUNTER_* lines belong to the stranger (parseEncounterOutput), not to ACTION or SPEECH.
-  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", "OUTFIT", "VIEWERS_DELTA", "COMMUNITY_TIP", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"])
+  // 1.40.0: Every meta line ends ACTION and SPEECH. Before 1.40.0, SPEECH ran on into lines such as STREAM_END or
+  // NEW_GOAL when the AI wrote them right after it, and the streamer "said" them.
+  const metaStops = ["OUTFIT", "BACKGROUND", "TITLE", "VIEWERS_DELTA", "COMMUNITY_TIP", "STREAM_END", "GUEST_LEAVES", "MODEL_EMOTION", "GAME_SCREEN", "POLL_LEAN", "NEW_POLL", "NEW_GOAL", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"];
+  let action = extractSection("ACTION", ["SPEECH", "CHAT", "IMAGE", ...metaStops])
     .replace(/^\*+|\*+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", "ENCOUNTER_[A-Z]+", "AROUSAL_DELTA", "COMPOSURE_DELTA", "MOOD_FLAGS", "BODY_PROP_[A-Z]+"])
+  let speech = extractSection("SPEECH", ["CHAT", "IMAGE", "ACTION", ...metaStops])
     .replace(/^["\u201c]+|["\u201d]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -8798,7 +8815,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     const gLbl = tagEnum(dirScoped(categoryDraft), "goals") === "never" ? "" : goalLabelDraft.trim();
     const gAmt = Math.max(50, parseInt(goalTargetDraft.replace(/[^\d]/g, ""), 10) || 500);
     if (gLbl) {
-      const prevCur = cur.goal?.currentCredits || 0;
+      // 1.40.0: A new goal (a new label) starts at 0 Cr. Before 1.40.0, it took the credits of the old goal.
+      const prevCur = cur.goal && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.currentCredits || 0 : 0;
       // 1.18.0: The same label keeps the ladder tier, and a new target goes to that tier too.
       const tierId = cur.goal?.ladderStepId && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.ladderStepId : "";
       const tier = tierId ? (cur.goalLadder || []).find((x) => x.id === tierId) : null;
@@ -11543,7 +11561,17 @@ async function prepareEncounterForBeat(
   o: { mode: string; background: boolean; hostName: string; hosted: boolean; viewerName: string }
 ): Promise<EncounterPrep> {
   const none: EncounterPrep = { directive: "", formatLines: [], start: null };
-  if (isOneOnOneCategory(s.category)) return none;
+  if (isOneOnOneCategory(s.category)) {
+    // 1.40.0: A stream that became 1-on-1 (the Director) has no stranger. Before 1.40.0, a stranger from before
+    // the switch stayed for good, and the 1-on-1 screen hides the Send Off button.
+    if (s.activeEncounter) {
+      encounterSystemLine(s, `\u{1F44B} ${s.activeEncounter.name} ${s.activeEncounter.size === "event" ? "is over." : "walks off."}`);
+      s.activeEncounter = null;
+      s.lastEncounterBeat = s.beatCount;
+    }
+    s.encounterRequested = false;
+    return none;
+  }
   const beatNo = s.beatCount + 1;
   const enc = s.activeEncounter || null;
   if (enc) {
@@ -11769,7 +11797,9 @@ function applyEncounterAfterBeat(cur: ActiveStreamSession, s: ActiveStreamSessio
     enc.lastLine = (out.speech ? `${enc.name}: "${out.speech}"` : `${enc.name} ${out.action}`).slice(0, 300);
     blurbs.push({ source: src, text: [out.action, out.speech ? `"${out.speech}"` : ""].filter(Boolean).join(" ") });
   }
-  if (out.end || enc.turnsActive >= encounterMaxTurns(enc)) {
+  // 1.40.0: After Send Off (wrapUp), the stranger leaves on this beat also when the AI wrote no ENCOUNTER_END line.
+  // Before 1.40.0, the stranger stayed until the turn limit (up to 5 moments).
+  if (out.end || enc.wrapUp === true || enc.turnsActive >= encounterMaxTurns(enc)) {
     encounterSystemLine(cur, enc.size === "event"
       ? `\u26A1 ${enc.name} is over${out.end ? `: ${out.end}` : "."}`
       : `\u{1F44B} ${enc.name} ${out.end ? `leaves: ${out.end}` : "walks off."}`);
@@ -12672,7 +12702,10 @@ function normalizeTipMenuFields(s: any): Partial<ActiveStreamSession> {
 function linkGoalToLadder(s: ActiveStreamSession): void {
   const step = (s.goalLadder || []).find((x) => !x.completed);
   if (!step) return;
-  const have = s.goal ? s.goal.currentCredits : 0;
+  // 1.40.0: A full goal passes only its extra credits to the tier, as a full tier does (see advanceGoalLadder).
+  // Before 1.40.0, the tier got every credit of the full goal, so it could start full too.
+  const g = s.goal;
+  const have = !g ? 0 : g.currentCredits >= g.targetCredits ? Math.max(0, g.currentCredits - g.targetCredits) : g.currentCredits;
   s.goal = { label: step.label, targetCredits: step.targetCredits, currentCredits: have, completedNotified: false, ladderStepId: step.id };
 }
 
@@ -19930,7 +19963,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.39.0 (own-stream fixes) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.40.0 (smaller watched-stream fixes) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
