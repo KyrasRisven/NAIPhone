@@ -2,6 +2,9 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## OurSpace 1.12.0
+- `hideCameraGear` setting (on by default). `registerPhotoImageRequest` sends `hideCameraGearInImagePrompt(photo.prompt)` to `upsertImageRequest`, and `photo.prompt` keeps the AI's tags. `cameraGearFreeTags` is Streamr's rule (1.33.0) plus look tags: a camera tag with "flash" becomes `flash photography`, one with "photo" or "picture" `amateur photography`, a digital or compact camera `digicam`, a polaroid `instant film`. Negative weights go in the scene block. The 2000s style line in the album prompt also says not to tag the phone or camera.
+
 ## 9.1.10
 
 ### Hex: dominance, crushes, 1-10 values

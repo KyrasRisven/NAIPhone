@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-ourspace
 name: NAIPhone ExtApp - OurSpace
 createdAt: 1796850000000
-updatedAt: 1797525252358
-version: 1.11.1
+updatedAt: 1797529275981
+version: 1.12.0
 author: NAIPhone Community
 description: "OurSpace: a PG-13 retro social network inspired by classic MySpace. Customize profile themes, profile songs, candid Photo Albums, Top 8 Friends, About Me blurbs, moods, Bulletins, and Friends Comments walls. No age restrictions — PG-13 content only (strictly no sexual or explicit content)."
 memoryLimit: 8
@@ -235,6 +235,8 @@ type OurSpaceSettings = {
     injectStoryContext: boolean;
     autoGenerateAlbumOnAdd: boolean;
     retro2000sPhotoStyle: boolean;
+    // 1.12.0: "Hide the camera" (see "Hide the camera"). On by default.
+    hideCameraGear: boolean;
     showFounderFriend: boolean;
     preferredLanguage: string;
 };
@@ -671,6 +673,7 @@ const DEFAULT_SETTINGS: OurSpaceSettings = {
     injectStoryContext: true,
     autoGenerateAlbumOnAdd: true,
     retro2000sPhotoStyle: true,
+    hideCameraGear: true,
     showFounderFriend: true,
     preferredLanguage: ""
 };
@@ -1885,6 +1888,62 @@ const RETRO_2000S_PHOTO_TAGS = [
     "nostalgic"
 ];
 
+// ── Hide the camera (1.12.0) ──
+// 1.12.0: the same idea as Streamr 1.33.0. The 2000s style asks for a snapshot "taken on an early cell phone
+// camera or compact digital camera", and the AI then wrote tags such as "flip phone", "digital camera" or
+// "holding camera", so the image model drew the phone or camera in the picture. With the setting
+// hideCameraGear (on by default), registerPhotoImageRequest rewrites those tags just before each image request.
+// The stored photo prompt keeps the AI's tags, so the switch also works on a reroll. Look tags such as
+// "digicam", "flash photography" and "film grain" stay, so the photo keeps its 2000s look.
+// A mirror shot shows the phone on purpose, so a prompt with one stays as it is.
+const CAMERA_GEAR_RE = /\b(phones?|smartphones?|cellphones?|flip ?phones?|webcams?|cameras?|camcorders?|tripods?|selfie sticks?|polaroids?)\b/i;
+// Negative weights in the scene block. Not the host's "negative:" line: that line replaces the player's own
+// negative tags, and these tags must only add to them.
+const CAMERA_GEAR_NEGATIVE_TAGS = ["-1::holding phone::", "-1::holding camera::", "-1::cellphone::", "-1::smartphone::", "-1::camera::"];
+
+// One tag without the camera: zero, one or more tags. A look at the camera becomes a look at the viewer,
+// and a tag about how the camera made the photo becomes a look tag.
+function cameraGearFreeTags(tag: string): string[] {
+    const t = String(tag || "").trim();
+    if (!t) return [];
+    if (/^-?[\d.]+::/.test(t) || t.includes("\u2987")) return [t];
+    const gaze = t
+        .replace(/\b(at|to|into|toward|towards) (the )?(camera|phone|lens)\b/gi, (_m, prep: string) =>
+            `${/^into$/i.test(prep) ? "at" : /^toward/i.test(prep) ? "towards" : prep} viewer`)
+        .replace(/\bfacing (the )?(camera|phone|lens)\b/gi, "facing viewer");
+    if (!CAMERA_GEAR_RE.test(gaze)) return [gaze];
+    const out: string[] = [];
+    if (/\bflash\b/i.test(gaze)) out.push("flash photography");
+    if (/\b(photo|picture|quality|footage|shot)\b/i.test(gaze)) out.push("amateur photography");
+    if (/\b(digital|compact|point[- ]and[- ]shoot)\b/i.test(gaze)) out.push("digicam");
+    if (/\bpolaroid\b/i.test(gaze)) out.push("instant film");
+    if (/\bclose-?up\b/i.test(gaze)) out.push("close-up");
+    if (/\bselfie\b/i.test(gaze)) out.push("selfie", "reaching towards viewer");
+    return out;
+}
+
+// Rewrites the camera tags of every block and adds the negative weights to the scene block ⦗...⦘.
+function hideCameraGearInImagePrompt(prompt: string): string {
+    const text = String(prompt || "");
+    if (!text.trim() || /\bmirror (reflection|selfie|shot)\b/i.test(text)) return text;
+    let placed = false;
+    return text.replace(/([\u2997\u27ec])([\s\S]*?)([\u2998\u27ed])/g, (_m, open: string, inner: string, close: string) => {
+        const tags: string[] = [];
+        const seen = new Set<string>();
+        // Commas inside ⦇...⦈ (a character's look) do not split.
+        for (const part of String(inner || "").split(/,(?![^\u2987]*\u2988)/)) {
+            for (const x of cameraGearFreeTags(part)) {
+                if (!seen.has(x.toLowerCase())) { seen.add(x.toLowerCase()); tags.push(x); }
+            }
+        }
+        if (open === "\u2997" && !placed) {
+            placed = true;
+            for (const n of CAMERA_GEAR_NEGATIVE_TAGS) if (!seen.has(n)) { seen.add(n); tags.push(n); }
+        }
+        return `${open}${tags.join(", ")}${close}`;
+    });
+}
+
 function sanitizeCandidAlbumPrompt(
     rawPrompt: string,
     charName: string,
@@ -2345,9 +2404,12 @@ async function registerPhotoImageRequest(
     forceNewSeed: boolean
 ): Promise<void> {
     const refIds = Array.from(new Set([ownerId, ...(Array.isArray(photo.friendIds) ? photo.friendIds : [])].filter(Boolean)));
+    // 1.12.0: no phone or camera in the photo (see "Hide the camera"). photo.prompt keeps the AI's tags.
+    const settings = (await loadData()).settings;
+    const prompt = settings.hideCameraGear !== false ? hideCameraGearInImagePrompt(photo.prompt) : photo.prompt;
     await client.rpc("upsertImageRequest", {
         msgId: photo.id,
-        prompt: photo.prompt,
+        prompt,
         aspect: photo.aspect,
         forceNewSeed,
         senderContactId: ownerId,
@@ -2390,7 +2452,7 @@ async function generateAlbumPhotosForContact(
         const hintLine = hintTrim ? ` Scene hint from user: ${hintTrim}.` : "";
         const retro2000s = data.settings.retro2000sPhotoStyle !== false;
         const photoStyleLine = retro2000s
-            ? " CAMERA STYLE: Bias the image tags to look like an authentic early-2000s MySpace snapshot taken on an early cell phone camera or compact digital camera — include tags like '2000s (style), digicam, amateur photography, flash photography, film grain, nostalgic, slightly washed out colors, imperfect framing' in the scene block ⦗⦘."
+            ? " CAMERA STYLE: Bias the image tags to look like an authentic early-2000s MySpace snapshot taken on an early cell phone camera or compact digital camera — include tags like '2000s (style), digicam, amateur photography, flash photography, film grain, nostalgic, slightly washed out colors, imperfect framing' in the scene block ⦗⦘. These tags describe only the look of the photo: never tag the phone or camera itself (no 'flip phone', 'digital camera', 'holding camera')."
             : "";
 
         // Pick up to 4 friends for candid duo/group album photos
@@ -3786,6 +3848,7 @@ async function openSettingsModal(useExistingDraft: boolean = false): Promise<voi
             ui.checkbox("set_ctx", "Share recent OurSpace activity with main story", s.injectStoryContext, "settings:toggle-ctx"),
             ui.checkbox("set_auto_album", "Auto-generate candid photo album when adding a friend", s.autoGenerateAlbumOnAdd !== false, "settings:toggle-auto-album"),
             ui.checkbox("set_retro_photo", "Early 2000s MySpace / early cell phone camera photo style", s.retro2000sPhotoStyle !== false, "settings:toggle-retro-photo"),
+            ui.checkbox("set_hide_gear", "Hide the camera: album photos keep the camera's look, without the phone or camera in the picture", s.hideCameraGear !== false, "settings:toggle-hide-gear"),
             ui.checkbox("set_founder", "Keep Tim (OurSpace founder placeholder friend)", s.showFounderFriend !== false, "settings:toggle-founder"),
             ui.text("Preferred Language (optional)", { fontSize: "0.76em", opacity: "0.75", margin: "8px 0 2px 0" }),
             ui.input("set_lang", s.preferredLanguage || "", "e.g. English, Japanese, casual 2000s slang…", {
@@ -4549,6 +4612,14 @@ async function handleUiEvent(evt: {
         _settingsDraft.retro2000sPhotoStyle = value === true;
         return;
     }
+    if (actionId === "settings:toggle-hide-gear") {
+        if (!_settingsDraft) {
+            const data = await loadData();
+            _settingsDraft = { ...data.settings };
+        }
+        _settingsDraft.hideCameraGear = value === true;
+        return;
+    }
     if (actionId === "settings:toggle-founder") {
         if (!_settingsDraft) {
             const data = await loadData();
@@ -4570,6 +4641,7 @@ async function handleUiEvent(evt: {
         if (typeof drafts.set_ctx === "boolean") next.injectStoryContext = drafts.set_ctx;
         if (typeof drafts.set_auto_album === "boolean") next.autoGenerateAlbumOnAdd = drafts.set_auto_album;
         if (typeof drafts.set_retro_photo === "boolean") next.retro2000sPhotoStyle = drafts.set_retro_photo;
+        if (typeof drafts.set_hide_gear === "boolean") next.hideCameraGear = drafts.set_hide_gear;
         if (typeof drafts.set_founder === "boolean") next.showFounderFriend = drafts.set_founder;
         if (typeof drafts.set_lang === "string") {
             next.preferredLanguage = drafts.set_lang.trim().slice(0, 80);
@@ -4632,7 +4704,7 @@ async function handleUiEvent(evt: {
 
 const client = new NAIPhoneExternalAppClient({
     appId: APP_ID,
-    version: "1.11.1",
+    version: "1.12.0",
     label: "OurSpace",
     emoji: "🌟",
     iconBg: "linear-gradient(135deg, #003399, #1d5fd6, #4ea1ff)",

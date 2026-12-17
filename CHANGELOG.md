@@ -2,6 +2,9 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## OurSpace 1.12.0
+- New: OurSpace › Hide the camera: album photos keep their early-2000s snapshot look, with no phone or camera in the picture. A mirror shot still shows the phone. Turn it off in OurSpace Settings.
+
 ## 9.1.10
 - New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
 - New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
