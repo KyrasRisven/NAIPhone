@@ -17,6 +17,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Core: the `removeOutfitItem` / `naiphone:outfit:removeItem` relay passes the provider's `keptLocked` back to the caller. `_reconcileNarrativeAfterRemoval` then uses only the names in `removed` (and returns when that is empty), so a locked piece's tags do not land in the narrative layer's suppressTags.
 - Dressr 1.6.0: lock keyholders. `ItemLock` gains `keyholderId` / `keyholderName`. Hook fields `byCharacterId` / `byCharacterName` name the actor (resolved by `lockActorFrom` through the contacts and the persona), and `keyholderId` / `keyholderName` override the keyholder. `canUnlockAs` lets only the keyholder (or `force: true`) unlock or lock again; a lock with no keyholder keeps the 1.5.0 rules. `removeItem` and `discardItem` unlock for the keyholder or `force`. Dressr now keeps the host persona (`_persona`, from `persona` in getHostInfo and the ready and open payloads); Closet locks take it as keyholder, and `canPlayerUnlock` is "persona holds the key, or `allowForceUnlock`". The keyholder can be any character id; `keyholderLabel` falls back to the contact name. `addItem` with `lock: true` does not replace a lock held by someone else. The story context reads "(locked on, <keyholder> has the key)".
 
+### Location Chat
+- No emoji in speech. The 9.1.6 fix (dada543) only dropped the texting style and said "no emoji standing in for words", so the per-member style lines, the template lines about emoticons and the old lines still asked for emoji. Now, for `LOCATION_CHAT_ID` only:
+  - The in-person system line bans all emoji, emoticons and kaomoji.
+  - New `dropEmojiSentences` (texting-rules.ts) takes the sentences about emoticons out of `online_persona_prompt`, `messenger_group_mode`, `messenger_group_reply` (before their variables go in) and the built `messenger_group_reply_persona`. This also works on edited templates.
+  - Member style lines are `buildPersonaStyleLine(null, 0, false)`: "Do NOT use any emoticons.", and no *sighs* line.
+  - `enforceTextRules` with `emoji: "never"` runs on every old line in the transcript and on the reply, whatever the speaker's `textRules`.
+  - `syncStreamToLocationChat` strips emoji from `speech` and `guestSpeakers` text.
+- Roleplay and action bubbles are forced: every speaker gets `blurbInstruction(..., inPerson)` and `extractReplyBlurb` with `guess = true`, whatever their `narrateActions` and `allowRoleplay`. The persona block gets `allowRoleplay` false, so it has no *sighs* line.
+
 ## 9.1.9
 
 ### API

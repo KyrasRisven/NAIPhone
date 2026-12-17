@@ -294,7 +294,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 else for (const _id of (contact.memberIds || []).slice(0, 6)) { const _m = _st53.contacts.find(x => x.lorebookId === _id); if (_m) _who.push(_m); }
             } else _who.push(contact);
             for (const _w of _who) {
-                if (_w.narrateActions === true && roleplayOn(_w) && !replyAsPersona) {
+                // 9.1.10: in the Location Chat every speaker puts actions in their own bubble,
+                // whatever their own "Actions as blurbs" and roleplay switches say.
+                if ((contactId === LOCATION_CHAT_ID || (_w.narrateActions === true && roleplayOn(_w))) && !replyAsPersona) {
                     const _bi = blurbInstruction(String(_w.displayName || "They"), _inPersonTx);
                     _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_bi}` : _bi;
                 } else if (!replyAsPersona) {
@@ -1001,7 +1003,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // unmarked narration is only guessed at with "Actions as blurbs" on.
                     if (!replyAsPersona) {
                         const _actOnly = _actOnlyFor === contactId;
-                        const _guess = _actOnly || (_spC.narrateActions === true && roleplayOn(_spC));
+                        const _guess = _actOnly || contactId === LOCATION_CHAT_ID || (_spC.narrateActions === true && roleplayOn(_spC));
                         const _xb = extractReplyBlurb(finalText, [String(_spC.displayName || ""), String(_spC.fullName || "").split(",")[0]], _guess);
                         if (_xb) { finalText = _xb.text; _replyBlurbVar = { text: _xb.blurb, before: _xb.before, source: String(_spC.displayName || "Narration") }; }
                         // 9.0.1: with Act, whatever text is left is part of the action too
@@ -1018,6 +1020,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                         }
                     }
                     const _rules = effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
+                    // 9.1.10: the Location Chat is speech out loud, so no emoji, whatever the speaker's rules say.
+                    // Before, emoji were taken out only for a character whose own rule said "never".
+                    if (contactId === LOCATION_CHAT_ID) _rules.emoji = "never";
                     const _before = finalText;
                     finalText = enforceTextRules(finalText, _rules);
                     if (_before !== finalText) api.v1.log(`[Texting] applied ${_spC.displayName}'s rules to the reply`);

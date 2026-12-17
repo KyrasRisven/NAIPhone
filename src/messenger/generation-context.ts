@@ -81,14 +81,20 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             if (effectiveTextRules(contact, String(_le0?.text || "")).emoji === "never") _casualEmoji = "";
         } catch {}
     }
+    // 9.1.10: the Location Chat is speech out loud. Its prompt loses the sentences about emoticons
+    // (the placeholder goes first, so its sentence is not lost with it), and the *sighs* line:
+    // actions there go in their own bubble.
+    const _isLocChat = contactId === LOCATION_CHAT_ID;
     const personaInstruction = buildMessagingPersonaInstruction(
-        personaInstructionTemplate || "",
+        _isLocChat
+            ? dropEmojiSentences(String(personaInstructionTemplate || "").replace(/\{, expressive emojis\/kaomojis\}/g, ""))
+            : (personaInstructionTemplate || ""),
         messengerContextLine,
         messengerConstraintLine,
         contact.emojiType ?? null,
         contact.emojiFrequency ?? -1,
         contact.replyVerbosity,
-        roleplayOn(contact),
+        _isLocChat ? false : roleplayOn(contact),
         _casualEmoji
     );
     const genPrefs = await getPrefs();
@@ -257,11 +263,15 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         for (const _gm of _availableMembers) {
             const _gmContact = state.contacts.find(c => c.lorebookId === _gm.id);
             const _gmName = _gm.name;
-            const _gmStyle = buildPersonaStyleLine(
-                _gmContact?.emojiType ?? null,
-                _gmContact?.emojiFrequency ?? -1,
-                roleplayOn(_gmContact)
-            );
+            // 9.1.10: in the Location Chat nobody speaks in emoticons, and actions go in their own
+            // bubble, not in *asterisks*. Frequency 0 gives "Do NOT use any emoticons."
+            const _gmStyle = _isLocChat
+                ? buildPersonaStyleLine(null, 0, false)
+                : buildPersonaStyleLine(
+                    _gmContact?.emojiType ?? null,
+                    _gmContact?.emojiFrequency ?? -1,
+                    roleplayOn(_gmContact)
+                );
             const _gmVerbosity = buildPersonaVerbosityLine(_gmContact?.replyVerbosity);
             const _gmLang = (_gmContact?.replyLanguage || "").trim();
             const _gmLangSuffix = (!_overridePreferableLanguage && _gmLang) ? ` Use following language: ${_gmLang}.` : "";
@@ -295,7 +305,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _groupLangOverrideLine = (_overridePreferableLanguage && _groupReplyLanguage)
             ? `\nMembers must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${_groupReplyLanguage}.\n`
             : "";
-        const _groupModeTemplate = await getLlmInstructionText("messenger_group_mode");
+        const _groupModeTemplate = _isLocChat
+            ? dropEmojiSentences(await getLlmInstructionText("messenger_group_mode"))
+            : await getLlmInstructionText("messenger_group_mode");
         chatModeInstruction = applyLlmInstructionVars(_groupModeTemplate, {
             GROUP_NAME: contact.displayName || "",
             MEMBERS_LIST: _membersLine,
@@ -324,7 +336,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _groupImageFormat = forceImgReq ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘";
         const _groupCotMiddle = effectiveEnableCoT ? "their thought block followed by " : "";
         const _groupCotFormat = effectiveEnableCoT ? "\n⟅THOUGHT: ...⟆\n" : " ";
-        const _groupReplyTemplate = await getLlmInstructionText("messenger_group_reply");
+        const _groupReplyTemplate = _isLocChat
+            ? dropEmojiSentences(await getLlmInstructionText("messenger_group_reply"))
+            : await getLlmInstructionText("messenger_group_reply");
         var groupChatReplyInstruction = applyLlmInstructionVars(_groupReplyTemplate, {
             REPLY_AS: _groupChoiceInstruction,
             EXCLUDE_PERSONA: _forbidCurrentPersonaLine,
@@ -463,6 +477,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             }
             _msgText = enforceTextRules(_msgText, _r);
         }
+        // 9.1.10: in the Location Chat, old lines lose their emoji too (also yours and a stream's), so the
+        // model does not copy them into speech.
+        if (_isLocChat) _msgText = enforceTextRules(_msgText, { emoji: "never" });
         const annotated = annotateImagePrompts(_msgText, speakerName);
         const resolved = senderFullName.trim()
             ? annotated.replace(/\{CHAR\}/g, senderFullName.trim())
@@ -691,8 +708,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
     const _speaker = replyAsPersona ? currentPersonaName : String(contact.displayName || contactName || "They");
     const _listener = replyAsPersona ? String(contact.displayName || contactName || "them") : currentPersonaName;
+    // 9.1.10: the Location Chat line said only "no emoji standing in for words", so the model still
+    // added emoji to speech. It now bans them all.
     const _inPersonSystem = _inPerson && contactId === LOCATION_CHAT_ID
-        ? `[ IN-PERSON SCENE: everyone in this chat is with ${currentPersonaName} in the same place, face to face, not texting. This overrides the texting rules above: each reply is what the speaker says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
+        ? `[ IN-PERSON SCENE: everyone in this chat is with ${currentPersonaName} in the same place, face to face, not texting. This overrides the texting rules above: each reply is what the speaker says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol"), and no mention of typing, phones or messages unless a phone is actually picked up. No emoji, emoticons or kaomoji at all: people do not speak in emoji. The length limit still applies. ]`
         : _inPerson
         ? `[ IN-PERSON SCENE: ${currentPersonaName} and ${String(contact.displayName || contactName)} are face to face, not texting. This overrides the texting rules above: ${_speaker}'s reply is what ${_speaker} says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
         : "";
@@ -887,6 +906,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (replyAsPersona) {
         if (contact.isGroup) {
             nextReplyInstruction = await getLlmInstructionText("messenger_group_reply_persona", undefined, _replyVars);
+            if (_isLocChat) nextReplyInstruction = dropEmojiSentences(nextReplyInstruction);
         } else {
             nextReplyInstruction = await getLlmInstructionText("messenger_dm_reply_persona", undefined, _replyVars);
         }

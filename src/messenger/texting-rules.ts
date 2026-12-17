@@ -50,6 +50,14 @@ const KAOMOJI_WORD_RE = /[a-zA-Z]{2,}|\d{2,}|[A-Za-z][\u2019'][A-Za-z]|[\u00C0-\
 function stripKaomoji(x: string): string {
     return x.replace(KAOMOJI_RE, (m: string) => (KAOMOJI_WORD_RE.test(m) || !/[^\x00-\x7F]|[\^_;]/.test(m)) ? m : "");
 }
+// 9.1.10: take out each sentence of a prompt that is about emoticons, emoji or kaomoji. The
+// default templates say "use unique emoticons" and "do not use the same emoticon twice", and
+// those lines tell the model that emoticons are normal. The Location Chat is speech out loud.
+// Run it on a template before its variables go in, so a rule such as "Do NOT use any emoticons." stays.
+function dropEmojiSentences(text: string): string {
+    return String(text || "").replace(/[^.!\n\[\]]*\b(?:emoticons?|emojis?|kaomojis?)\b[^.!\n\]]*[.!]/gi, "")
+        .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
+}
 // Apply the mechanical rules to message text only, never to image prompts.
 function enforceTextRules(text: string, r: TextRules | null | undefined): string {
     if (!text || !r) return text;
