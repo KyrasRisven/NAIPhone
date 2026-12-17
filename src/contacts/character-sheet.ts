@@ -33,6 +33,24 @@ function crushWords(level: number): string {
     if (level <= 9) return "consumed: can hardly think about anything else; everything comes back to them";
     return "absolute obsession: they are the centre of their world, and every thought circles back to them";
 }
+// How a crush shows depends on dominance (1-10). From smitten (5) up, a
+// submissive and a dominant character want the same person very differently.
+// Middle dominance, or a light crush: no extra line.
+function crushStyleWords(level: number, dominance: number | null): string {
+    if (dominance === null || level < 5 || (dominance > 3 && dominance < 8)) return "";
+    const obsessed = level >= 9;
+    if (dominance <= 3) return obsessed
+        ? "Being submissive, it comes out as devotion: they want to belong to them, hang on their every word, need their approval and reassurance, and are anxious about displeasing them or being set aside."
+        : "Being submissive, it comes out as wanting to please: they look to them, defer to them, light up at praise and worry about disappointing them.";
+    return obsessed
+        ? "Being dominant, it comes out as possessiveness: they think of them as theirs, pursue them openly, want to be the one in charge of them, and are jealous and protective of anyone else near them."
+        : "Being dominant, it comes out as pursuit: they make the first move, take the lead with them, and are protective of them.";
+}
+function sheetDominance(sh: CharacterSheet | null | undefined): number | null {
+    const d = sh && sh.stats ? (sh.stats as any).dominance : undefined;
+    return typeof d === "number" ? d : null;
+}
+
 function cleanCrushes(raw: any, allowZero = false): Record<string, number> {
     const out: Record<string, number> = {};
     if (!raw || typeof raw !== "object") return out;
@@ -71,7 +89,11 @@ async function crushBlockFor(contactId: string, name: string): Promise<string> {
     try { if (hexIsActive(await getHex(contactId))) return ""; } catch {}
     const known = new Set((await getChatState()).contacts.map(c => c.lorebookId));
     const bits: string[] = [];
-    for (const id of Object.keys(cr)) if (known.has(id)) bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id])})`);
+    const dom = sheetDominance(sh);
+    for (const id of Object.keys(cr)) if (known.has(id)) {
+        const style = crushStyleWords(cr[id], dom);
+        bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id])}${style ? ". " + style.replace(/\.$/, "") : ""})`);
+    }
     if (!bits.length) return "";
     return `[ ${name} has a crush ${bits.join("; ")}. Let it show in how they talk to or about them, without forcing it into every message. It is a feeling: they are still themselves and decide for themselves what to do about it. ]`;
 }

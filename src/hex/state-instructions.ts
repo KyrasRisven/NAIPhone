@@ -338,15 +338,21 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     {
         const usual = cleanCrushes(_hexSheet?.crushes);
         const set = h.crushes || {};
+        // Their dominance right now (the sheet's, moved by this hex), which
+        // shapes how each crush shows (crushStyleWords).
+        const _domBase = sheetDominance(_hexSheet);
+        const _domShift = h.dials.dominance ? (Math.round(h.dials.dominance * frac) || (h.dials.dominance > 0 ? 1 : -1)) : 0;
+        const dom = _domShift ? hexStatShown(_domBase, _domShift) : _domBase;
+        const styled = (lv: number) => { const s = crushStyleWords(lv, dom); return s ? " " + s : ""; };
         const known = new Set(state.contacts.map(c => c.lorebookId));
         for (const id of Array.from(new Set([...Object.keys(usual), ...Object.keys(set)]))) {
             if (!known.has(id)) continue;   // someone no longer in the story
             const who = id === casterId ? me : await resolveDisplayName(id);
             const base = usual[id] || 0;
-            if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base)} (as usual).`); continue; }
+            if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base)} (as usual).${styled(base)}`); continue; }
             const now = Math.round(base + (set[id] - base) * frac);
             if (now <= 0) lines.push(base ? `- Crush on ${who}: they usually have one (${base}/10). Now it is gone: no romantic pull toward ${who} at all.` : `- No crush on ${who}.`);
-            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now}/10, ${crushWords(now)}. It is a feeling: they still decide for themselves what to do about it.`);
+            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now}/10, ${crushWords(now)}.${styled(now)} It is a feeling: they still decide for themselves what to do about it.`);
         }
     }
     const sub = (x: string) => x.replace(/\{(?:me|caster)\}/gi, me);
