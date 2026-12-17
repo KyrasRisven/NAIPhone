@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.7.0
+version: 1.8.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.7.0)
+// NAIPhone External App: Dressr (v1.8.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.7.0";
+const DRESSR_VERSION = "1.8.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -197,7 +197,24 @@ interface SavedOutfit {
     // 1.7.0: slots the outfit fills in its own way. The outfit's piece for such
     // a slot stays stored, so the player can switch back, but it is not worn.
     slotModes?: Partial<Record<DressrSlot, OutfitSlotMode>>;
+    // 1.8.0: set on a saved set: only accessories, or only intimate pieces.
+    // A set worn alone replaces what is worn in its group and nothing else.
+    kind?: OutfitSetKind;
+    // 1.8.0: a regular outfit's set for its accessories or its intimate slots:
+    // a set's id, or RANDOM_SET_PICK for a random set of that kind.
+    setPicks?: Partial<Record<OutfitSetGroup, string>>;
 }
+
+// 1.8.0
+type OutfitSetKind = "accessory_set" | "intimate_set";
+type OutfitSetGroup = "accessory" | "intimate";
+const OUTFIT_SET_GROUP: Record<OutfitSetKind, OutfitSetGroup> = { accessory_set: "accessory", intimate_set: "intimate" };
+const INTIMATE_SET_SLOTS: DressrSlot[] = ["intimate_top", "intimate_bottom", "lingerie"];
+const RANDOM_SET_PICK = "random";
+const SET_KIND_META: Record<OutfitSetKind, { emoji: string; label: string; plural: string; bg: string }> = {
+    accessory_set: { emoji: "💍", label: "Accessory Set", plural: "Accessory Sets", bg: "rgba(14,165,233,0.25)" },
+    intimate_set: { emoji: "👙", label: "Intimate Set", plural: "Intimate Sets", bg: "rgba(236,72,153,0.25)" }
+};
 
 // 1.7.0: "keep": the pieces worn in that slot stay on. "random": a random piece
 // from the character's closet for that slot (one, for accessories).
@@ -753,12 +770,25 @@ function emptyCustomDraft() {
 let _customDraft = emptyCustomDraft();
 
 // Outfits Tab & Modal Runtime State
-let _selectedOutfitCategoryFilter: "all" | OutfitCategory = "all";
+// 1.8.0: also a set kind, which lists the saved sets of that kind.
+let _selectedOutfitCategoryFilter: "all" | OutfitCategory | OutfitSetKind = "all";
+
+function isSetKindFilter(v: string): v is OutfitSetKind {
+    return v === "accessory_set" || v === "intimate_set";
+}
+
+// The category a new outfit starts with: the category filter, else casual.
+function filterCategoryOrCasual(): OutfitCategory {
+    const f = _selectedOutfitCategoryFilter;
+    return f === "all" || isSetKindFilter(f) ? "casual" : f;
+}
 let _exportDressrScope: "all" | "selected" = "all";
 let _saveOutfitDraft = {
     name: "",
     category: "casual" as OutfitCategory,
-    description: ""
+    description: "",
+    // 1.8.0: "" saves an outfit, a set kind saves a set.
+    kind: "" as "" | OutfitSetKind
 };
 let _genOutfitDraft = {
     category: "casual" as OutfitCategory,
@@ -775,6 +805,9 @@ let _editOutfitDraft: {
     slotTags: Partial<Record<WearKey, { v5Tags: string; suppressTags: string; proseSummary: string }>>;
     // 1.7.0
     slotModes: Partial<Record<DressrSlot, OutfitSlotMode>>;
+    // 1.8.0
+    kind?: OutfitSetKind;
+    setPicks: Partial<Record<OutfitSetGroup, string>>;
 } | null = null;
 
 // RPC Plumbing
@@ -1213,7 +1246,9 @@ function normalizeState(raw: any): DressrState {
                     ...(typeof o.sourceKey === "string" && o.sourceKey.trim() ? { sourceKey: o.sourceKey.trim() } : {}),
                     ...(typeof o.sourceRevision === "string" && o.sourceRevision ? { sourceRevision: o.sourceRevision } : {}),
                     ...(o.wearMode === "patch" || o.wearMode === "override" ? { wearMode: o.wearMode } : {}),
-                    ...sanitizeSlotModes(o.slotModes)
+                    ...sanitizeSlotModes(o.slotModes),
+                    ...sanitizeOutfitKind(o.kind),
+                    ...sanitizeSetPicks(o.setPicks)
                 });
             }
             base.savedOutfits[cid] = cleanList;
@@ -4567,7 +4602,8 @@ async function handleHookWearOutfitCommand(fromScriptId: string, data: any): Pro
     let outfit = (sourceKey ? list.find(o => o.sourceKey === sourceKey) : undefined)
         // 1.1.1: by name only an outfit with no sourceKey (or the same one), so
         // two places that both call their uniform "Staff" do not share one outfit.
-        || (lc ? list.find(o => o.name.toLowerCase() === lc && (!o.sourceKey || !sourceKey || o.sourceKey === sourceKey)) : undefined)
+        // 1.8.0: never a saved set.
+        || (lc ? list.find(o => !isOutfitSet(o) && o.name.toLowerCase() === lc && (!o.sourceKey || !sourceKey || o.sourceKey === sourceKey)) : undefined)
         || null;
     let created = false;
     const isNewWardrobe = !state.wardrobes[cid];
@@ -5030,6 +5066,9 @@ interface ParsedDressrOutfitDef {
     equipped: boolean;
     wearMode?: "override" | "patch";
     slotModes?: Partial<Record<DressrSlot, OutfitSlotMode>>;
+    // 1.8.0: a set's kind, and an outfit's set choices by set name (or "random").
+    kind?: OutfitSetKind;
+    setRefs?: Partial<Record<OutfitSetGroup, string>>;
     // 1.1.1: the app that made the outfit (a Mapr uniform), kept through export.
     sourceKey?: string;
     sourceRevision?: string;
@@ -5367,6 +5406,11 @@ function parseDressrDataBlocksFromText(rawText: string, sourceEntryId: string): 
                 else if (key === "description" || key === "desc") d.description = val;
                 else if (key === "equipped" || key === "active" || key === "default") d.equipped = parseDressrDataBool(val, false);
                 else if (key === "mode" || key === "wear_mode" || key === "layer_mode") d.wearMode = parseOutfitWearMode(val);
+                // 1.8.0: "kind: accessory_set", and "accessory_set: Gold jewelry" (or random).
+                else if (key === "kind" || key === "type") d.kind = sanitizeOutfitKind(val).kind;
+                else if (key === "accessory_set" || key === "intimate_set") {
+                    if (val.trim()) d.setRefs = { ...(d.setRefs || {}), [key === "accessory_set" ? "accessory" : "intimate"]: val.trim() };
+                }
                 // 1.7.0: "keep: footwear, socks" and "random: top, accessory".
                 else if (key === "keep" || key === "keep_slots" || key === "random" || key === "random_slots") {
                     const mode: OutfitSlotMode = key.indexOf("keep") === 0 ? "keep" : "random";
@@ -5688,9 +5732,11 @@ function applyParsedDressrCharacterToState(
         // 1.1.1: each saved outfit matches at most one block of this import, so
         // two outfits with the same name ("Casual Look") stay two outfits.
         const usedOutfitIds = new Set<string>();
+        // 1.8.0: set choices name a set, which may come later in the data.
+        const pendingSetRefs: Array<{ outfit: SavedOutfit; refs: Partial<Record<OutfitSetGroup, string>> }> = [];
         for (const ofDef of parsedChar.outfits) {
-            if (!ofDef.name || (ofDef.items.length === 0 && !ofDef.slotModes)) continue;
-            const cat = sanitizeOutfitCategory(ofDef.category);
+            if (!ofDef.name || (ofDef.items.length === 0 && !ofDef.slotModes && !ofDef.setRefs)) continue;
+            const cat = ofDef.kind === "intimate_set" ? "intimate" : sanitizeOutfitCategory(ofDef.category);
 
             const nameLower = ofDef.name.trim().toLowerCase();
             const srcKey = String(ofDef.sourceKey || "").trim();
@@ -5713,6 +5759,8 @@ function applyParsedDressrCharacterToState(
                 if (!piece.name && !piece.v5Tags) continue;
                 const slot = sanitizeSlot(piece.slot);
                 if (slot === "room_prop") continue;
+                // 1.8.0: a set keeps only the pieces of its group.
+                if (ofDef.kind && !setGroupSlots(OUTFIT_SET_GROUP[ofDef.kind]).includes(slot)) continue;
 
                 const name = (piece.name || piece.v5Tags.split(",")[0] || SLOT_META[slot].label).trim();
                 const v5Tags = cleanTagList(piece.v5Tags || name).join(", ");
@@ -5763,7 +5811,7 @@ function applyParsedDressrCharacterToState(
                 slotItemSnapshots[key] = { ...state.itemsById[itemId] };
             }
 
-            if (Object.keys(slotItemIds).length === 0 && !ofDef.slotModes) continue;
+            if (Object.keys(slotItemIds).length === 0 && !ofDef.slotModes && !ofDef.setRefs) continue;
 
             if (existingOutfit) {
                 if (ofDef.slotModes) existingOutfit.slotModes = { ...ofDef.slotModes };
@@ -5776,6 +5824,8 @@ function applyParsedDressrCharacterToState(
                 if (srcKey) existingOutfit.sourceKey = srcKey;
                 if (ofDef.sourceRevision) existingOutfit.sourceRevision = ofDef.sourceRevision;
                 existingOutfit.updatedAt = nowMs();
+                if (ofDef.kind) existingOutfit.kind = ofDef.kind;
+                if (ofDef.setRefs) pendingSetRefs.push({ outfit: existingOutfit, refs: ofDef.setRefs });
                 recomputeSavedOutfitSummary(state, existingOutfit);
                 outfitsUpdated++;
                 if (ofDef.equipped) equippedOutfitId = existingOutfit.id;
@@ -5798,12 +5848,28 @@ function applyParsedDressrCharacterToState(
                     ...(srcKey ? { sourceKey: srcKey } : {}),
                     ...(ofDef.sourceRevision ? { sourceRevision: ofDef.sourceRevision } : {})
                 };
+                if (ofDef.kind) newOutfit.kind = ofDef.kind;
+                if (ofDef.setRefs) pendingSetRefs.push({ outfit: newOutfit, refs: ofDef.setRefs });
                 recomputeSavedOutfitSummary(state, newOutfit);
                 usedOutfitIds.add(newOutfit.id);
                 savedList.push(newOutfit);
                 outfitsAdded++;
                 if (ofDef.equipped) equippedOutfitId = newOutfit.id;
             }
+        }
+        for (const { outfit, refs } of pendingSetRefs) {
+            if (isOutfitSet(outfit)) continue;
+            const picks: Partial<Record<OutfitSetGroup, string>> = { ...(outfit.setPicks || {}) };
+            for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+                const ref = refs[g];
+                if (!ref) continue;
+                const kind: OutfitSetKind = g === "accessory" ? "accessory_set" : "intimate_set";
+                if (ref.toLowerCase() === RANDOM_SET_PICK) { picks[g] = RANDOM_SET_PICK; continue; }
+                const set = savedList.find(so => so.kind === kind && so.name.trim().toLowerCase() === ref.toLowerCase());
+                if (set) picks[g] = set.id;
+            }
+            if (Object.keys(picks).length) outfit.setPicks = picks;
+            recomputeSavedOutfitSummary(state, outfit);
         }
     }
 
@@ -5997,6 +6063,13 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
             }
             lines.push(`category: ${outfit.category}`);
             if (outfit.wearMode === "patch") lines.push("mode: patch");
+            // 1.8.0
+            if (outfit.kind) lines.push(`kind: ${outfit.kind}`);
+            for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+                const pick = isOutfitSet(outfit) ? "" : outfit.setPicks?.[g];
+                const set = pick && pick !== RANDOM_SET_PICK ? outfits.find(so => so.id === pick) : null;
+                if (pick === RANDOM_SET_PICK || set) lines.push(`${g}_set: ${set ? set.name.replace(/\r?\n/g, " ") : RANDOM_SET_PICK}`);
+            }
             for (const m of ["keep", "random"] as OutfitSlotMode[]) {
                 const sls = OUTFIT_MODE_SLOTS.filter(sl => outfit.slotModes?.[sl] === m);
                 if (sls.length) lines.push(`${m}: ${sls.join(", ")}`);
@@ -6786,8 +6859,8 @@ function recomputeSavedOutfitSummary(state: DressrState, outfit: SavedOutfit): v
         const item = state.itemsById[id] || outfit.slotItemSnapshots[slot];
         if (!item) continue;
         outfit.slotItemSnapshots[slot] = { ...item };
-        // 1.7.0: a keep or random slot does not wear this piece.
-        if (outfit.slotModes?.[wearKeySlot(slot)]) continue;
+        // 1.7.0: a keep or random slot does not wear this piece (1.8.0: nor a set choice).
+        if (outfitIgnoresSlot(outfit, wearKeySlot(slot))) continue;
         if (item.v5Tags) v5Parts.push(item.v5Tags);
         if (item.suppressTags) supParts.push(item.suppressTags);
         proseParts.push(item.proseSummary || item.name);
@@ -6810,46 +6883,63 @@ function recomputeSavedOutfitSummary(state: DressrState, outfit: SavedOutfit): v
 // 1.7.0: slot modes. A "keep" slot keeps what is worn in it, and a piece that
 // would take a kept piece off (EQUIP_TAKES_OFF) stays off. A "random" slot gets
 // a random piece from the closet (pickRandomClosetPiece) after the other pieces.
+// 1.8.0: a saved set worn alone goes through equipSavedSetPieces. A regular
+// outfit's set choice (setPicks) fills its group's slots with the set's pieces,
+// in place of the outfit's own pieces and modes there. When the set cannot be
+// found (deleted, or no set for "random"), the outfit's own pieces apply.
 function equipSavedOutfitPieces(state: DressrState, characterId: string, outfit: SavedOutfit): { itemId: string; name: string; slot: DressrSlot }[] {
+    if (isOutfitSet(outfit)) return equipSavedSetPieces(state, characterId, outfit);
     const w = ensureWardrobe(state, characterId);
     const patch = outfit.wearMode === "patch";
     const modes = outfit.slotModes || {};
+    const sets: Partial<Record<OutfitSetGroup, SavedOutfit>> = {};
+    for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+        const s = resolveSetPick(state, characterId, outfit, g);
+        if (s) sets[g] = s;
+    }
+    const setGroupOf = (slot: DressrSlot): OutfitSetGroup | null => {
+        const g = slotSetGroup(slot);
+        return g && sets[g] ? g : null;
+    };
     // A locked piece stays like a kept one (enforceItemLocks would put it back anyway).
     const kept: Partial<Record<WearKey, string>> = {};
     for (const key of WEAR_KEYS) {
         const id = w.equippedBySlot[key];
-        if (id && key !== "room_prop" && (modes[wearKeySlot(key)] === "keep" || isItemLocked(state, id))) kept[key] = id;
+        const slot = wearKeySlot(key);
+        if (id && key !== "room_prop" && ((modes[slot] === "keep" && !setGroupOf(slot)) || isItemLocked(state, id))) kept[key] = id;
     }
     if (!patch) {
         const keepProp = w.equippedBySlot.room_prop;
         w.equippedBySlot = { ...(keepProp ? { room_prop: keepProp } : {}), ...kept };
+    } else {
+        // A set replaces what is worn in its group.
+        for (const key of WEAR_KEYS) {
+            if (setGroupOf(wearKeySlot(key)) && !kept[key]) delete w.equippedBySlot[key];
+        }
+        compactAccessoryKeys(w.equippedBySlot);
     }
     const keptSlots = new Set<DressrSlot>(Object.keys(kept).map(k => wearKeySlot(k as WearKey)));
     // A kept piece also holds its own slot, except the accessories, which sit side by side.
     const clashesWithKept = (slot: DressrSlot) => (slot !== "accessory" && keptSlots.has(slot)) || (EQUIP_TAKES_OFF[slot] || []).some(s => keptSlots.has(s));
     const out: { itemId: string; name: string; slot: DressrSlot }[] = [];
+    const put = (it: DressrItem, slot: DressrSlot) => {
+        if (patch) equipItemInWardrobe(state, characterId, it.id);
+        else putInWearMap(w.equippedBySlot, slot, it.id);
+        out.push({ itemId: it.id, name: it.name, slot });
+    };
     for (const sl of WEAR_KEYS) {
         if (sl === "room_prop") continue;
-        if (modes[wearKeySlot(sl)]) continue;
-        if (clashesWithKept(wearKeySlot(sl))) continue;
-        const itemId = outfit.slotItemIds[sl];
-        const snapIt = outfit.slotItemSnapshots[sl];
-        if (!itemId && !snapIt) continue;
-        const resolvedId = itemId || snapIt!.id;
-        if (!state.itemsById[resolvedId] && snapIt) {
-            // 1.5.0: a piece made again from the copy in the outfit is not locked.
-            state.itemsById[resolvedId] = { ...snapIt, id: resolvedId, characterId, status: "owned" };
-            delete state.itemsById[resolvedId].lock;
-        }
-        const it = state.itemsById[resolvedId];
-        if (!it) continue;
-        if (!w.ownedItemIds.includes(resolvedId)) w.ownedItemIds.push(resolvedId);
-        if (patch) equipItemInWardrobe(state, characterId, resolvedId);
-        else putInWearMap(w.equippedBySlot, wearKeySlot(sl), resolvedId);
-        out.push({ itemId: resolvedId, name: it.name, slot: wearKeySlot(sl) });
+        const slot = wearKeySlot(sl);
+        const g = setGroupOf(slot);
+        // The set's piece for this key, or the outfit's own.
+        const src = g ? sets[g]! : outfit;
+        if (!g && modes[slot]) continue;
+        if (clashesWithKept(slot)) continue;
+        const it = resolveOutfitPiece(state, characterId, src, sl);
+        if (it) put(it, slot);
     }
     for (const slot of OUTFIT_MODE_SLOTS) {
-        if (modes[slot] !== "random" || clashesWithKept(slot)) continue;
+        if (modes[slot] !== "random" || setGroupOf(slot) || clashesWithKept(slot)) continue;
         // An override outfit's own pieces win: no random top over its dress.
         if (!patch && (EQUIP_TAKES_OFF[slot] || []).some(s => !!w.equippedBySlot[s])) continue;
         const pick = pickRandomClosetPiece(state, characterId, slot);
@@ -6865,6 +6955,44 @@ function equipSavedOutfitPieces(state: DressrState, characterId: string, outfit:
     return out;
 }
 
+// The live piece an outfit (or set) holds under a wear key. A piece that was
+// deleted is made again from the outfit's copy, and it joins the closet.
+function resolveOutfitPiece(state: DressrState, characterId: string, outfit: SavedOutfit, key: WearKey): DressrItem | null {
+    const itemId = outfit.slotItemIds[key];
+    const snapIt = outfit.slotItemSnapshots[key];
+    if (!itemId && !snapIt) return null;
+    const resolvedId = itemId || snapIt!.id;
+    if (!state.itemsById[resolvedId] && snapIt) {
+        // 1.5.0: a piece made again from the copy in the outfit is not locked.
+        state.itemsById[resolvedId] = { ...snapIt, id: resolvedId, characterId, status: "owned" };
+        delete state.itemsById[resolvedId].lock;
+    }
+    const it = state.itemsById[resolvedId];
+    if (!it) return null;
+    const w = ensureWardrobe(state, characterId);
+    if (!w.ownedItemIds.includes(resolvedId)) w.ownedItemIds.push(resolvedId);
+    return it;
+}
+
+// 1.8.0: a set worn alone. Its group comes off first (locked pieces stay), then
+// its pieces go on through equipItemInWardrobe. Nothing else changes.
+function equipSavedSetPieces(state: DressrState, characterId: string, set: SavedOutfit): { itemId: string; name: string; slot: DressrSlot }[] {
+    const w = ensureWardrobe(state, characterId);
+    const slots = setGroupSlots(OUTFIT_SET_GROUP[set.kind!]);
+    for (const key of WEAR_KEYS) {
+        const id = w.equippedBySlot[key];
+        if (id && slots.includes(wearKeySlot(key)) && !isItemLocked(state, id)) delete w.equippedBySlot[key];
+    }
+    compactAccessoryKeys(w.equippedBySlot);
+    const out: { itemId: string; name: string; slot: DressrSlot }[] = [];
+    for (const key of WEAR_KEYS) {
+        if (!slots.includes(wearKeySlot(key))) continue;
+        const it = resolveOutfitPiece(state, characterId, set, key);
+        if (it && equipItemInWardrobe(state, characterId, it.id)) out.push({ itemId: it.id, name: it.name, slot: wearKeySlot(key) });
+    }
+    return out;
+}
+
 // 1.7.0: the slots a saved outfit can give a mode, in Closet order.
 const OUTFIT_MODE_SLOTS: DressrSlot[] = SLOT_ORDER.filter(sl => sl !== "room_prop");
 
@@ -6875,6 +7003,65 @@ function sanitizeSlotModes(raw: any): { slotModes?: Partial<Record<DressrSlot, O
         if (raw[sl] === "keep" || raw[sl] === "random") out[sl] = raw[sl];
     }
     return Object.keys(out).length ? { slotModes: out } : {};
+}
+
+// 1.8.0: saved sets.
+function isOutfitSet(o: SavedOutfit): boolean {
+    return o.kind === "accessory_set" || o.kind === "intimate_set";
+}
+
+function setGroupSlots(group: OutfitSetGroup): DressrSlot[] {
+    return group === "accessory" ? ["accessory"] : INTIMATE_SET_SLOTS;
+}
+
+function slotSetGroup(slot: DressrSlot): OutfitSetGroup | null {
+    if (slot === "accessory") return "accessory";
+    return INTIMATE_SET_SLOTS.includes(slot) ? "intimate" : null;
+}
+
+function sanitizeOutfitKind(raw: any): { kind?: OutfitSetKind } {
+    const v = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (v === "accessory_set" || v === "accessories" || v === "accessory_group") return { kind: "accessory_set" };
+    if (v === "intimate_set" || v === "intimates" || v === "underwear_set" || v === "lingerie_set") return { kind: "intimate_set" };
+    return {};
+}
+
+function sanitizeSetPicks(raw: any): { setPicks?: Partial<Record<OutfitSetGroup, string>> } {
+    if (!raw || typeof raw !== "object") return {};
+    const out: Partial<Record<OutfitSetGroup, string>> = {};
+    for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+        if (typeof raw[g] === "string" && raw[g].trim()) out[g] = raw[g].trim().slice(0, 80);
+    }
+    return Object.keys(out).length ? { setPicks: out } : {};
+}
+
+// A character's saved sets of one kind that have pieces. Intimate sets only
+// while intimate items are allowed for the character.
+function savedSetsOf(state: DressrState, characterId: string, kind: OutfitSetKind): SavedOutfit[] {
+    if (kind === "intimate_set" && !isIntimateAllowed(state, characterId)) return [];
+    return getSavedOutfitsForCharacter(state, characterId)
+        .filter(o => o.kind === kind && WEAR_KEYS.some(k => !!o.slotItemIds[k] || !!o.slotItemSnapshots[k]));
+}
+
+// The set a regular outfit wears for a group this time, or null.
+function resolveSetPick(state: DressrState, characterId: string, outfit: SavedOutfit, group: OutfitSetGroup): SavedOutfit | null {
+    const pick = outfit.setPicks?.[group];
+    if (!pick) return null;
+    const sets = savedSetsOf(state, characterId, group === "accessory" ? "accessory_set" : "intimate_set");
+    if (pick === RANDOM_SET_PICK) return sets.length ? sets[Math.floor(Math.random() * sets.length)] : null;
+    return sets.find(s => s.id === pick) || null;
+}
+
+// 1.7.0 / 1.8.0: true when a regular outfit does not wear its own piece in
+// this slot (a keep or random mode, or a set choice for the slot's group).
+function slotIgnoredBy(modes: Partial<Record<DressrSlot, OutfitSlotMode>> | undefined, picks: Partial<Record<OutfitSetGroup, string>> | undefined, slot: DressrSlot): boolean {
+    if (modes && modes[slot]) return true;
+    const g = slotSetGroup(slot);
+    return !!(g && picks && picks[g]);
+}
+
+function outfitIgnoresSlot(outfit: SavedOutfit, slot: DressrSlot): boolean {
+    return !isOutfitSet(outfit) && slotIgnoredBy(outfit.slotModes, outfit.setPicks, slot);
 }
 
 // 1.7.0: a random owned piece for a slot: not borrowed, not intimate while
@@ -6901,20 +7088,25 @@ function parseOutfitWearMode(raw: any): "override" | "patch" | undefined {
 function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string, outfit: SavedOutfit): boolean {
     const w = state.wardrobes[characterId];
     if (!w) return false;
+    // 1.8.0: a set is worn when all its pieces are worn.
+    if (isOutfitSet(outfit)) {
+        const ids = WEAR_KEYS.map(k => outfit.slotItemIds[k]).filter(Boolean) as string[];
+        return ids.length > 0 && ids.every(id => !!wornKeyOfItem(w.equippedBySlot, id));
+    }
     // 1.4.0: the accessories count as a set, in any order.
-    // 1.7.0: keep and random slots match whatever is worn in them.
-    const modes = outfit.slotModes || {};
-    const outfitAcc = modes.accessory ? [] : accessoryIdsOf(outfit.slotItemIds);
-    const wornAcc = modes.accessory ? [] : accessoryIdsOf(w.equippedBySlot);
-    const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !modes[sl] && !!outfit.slotItemIds[sl]);
+    // 1.7.0: keep and random slots match whatever is worn in them (1.8.0: and set choices).
+    const skip = (sl: DressrSlot) => outfitIgnoresSlot(outfit, sl);
+    const outfitAcc = skip("accessory") ? [] : accessoryIdsOf(outfit.slotItemIds);
+    const wornAcc = skip("accessory") ? [] : accessoryIdsOf(w.equippedBySlot);
+    const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!outfit.slotItemIds[sl]);
     // 1.1.7: an empty override outfit is worn when nothing is worn.
     if (outfitSlots.length === 0 && outfitAcc.length === 0) {
-        return outfit.wearMode !== "patch" && !WEAR_KEYS.some(sl => sl !== "room_prop" && !modes[wearKeySlot(sl)] && !!w.equippedBySlot[sl]);
+        return outfit.wearMode !== "patch" && !WEAR_KEYS.some(sl => sl !== "room_prop" && !skip(wearKeySlot(sl)) && !!w.equippedBySlot[sl]);
     }
     const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.every(id => wornAcc.includes(id));
     // 1.1.0: a patch outfit is worn when its own slots match; other slots are free.
     if (outfit.wearMode === "patch") return ownMatch;
-    const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !modes[sl] && !!w.equippedBySlot[sl]);
+    const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!w.equippedBySlot[sl]);
     if (outfitSlots.length !== equippedWearableSlots.length || outfitAcc.length !== wornAcc.length) return false;
     return ownMatch;
 }
@@ -6924,29 +7116,44 @@ async function saveCurrentOutfitForCharacter(
     characterId: string,
     name: string,
     category: OutfitCategory,
-    description: string
+    description: string,
+    kind?: OutfitSetKind
 ): Promise<{ ok: boolean; outfit?: SavedOutfit; error?: string }> {
     const { wearable, bySlot } = getEquippedItemsForCharacter(state, characterId);
     if (wearable.length === 0) {
         return { ok: false, error: "Equip at least one wearable item before saving an outfit." };
     }
+    // 1.8.0: a set keeps only the pieces of its group. The locked plain
+    // underwear (lockedDefault) is not a stored piece, so it never joins.
+    const groupSlots = kind ? setGroupSlots(OUTFIT_SET_GROUP[kind]) : null;
+    if (kind === "intimate_set" && !isIntimateAllowed(state, characterId)) {
+        return { ok: false, error: "Intimate sets need Adult Content on and an adult character." };
+    }
     const slotItemIds: Partial<Record<WearKey, string>> = {};
     const slotItemSnapshots: Partial<Record<WearKey, DressrItem>> = {};
+    const pieces: DressrItem[] = [];
     for (const sl of WEAR_KEYS) {
         if (sl === "room_prop") continue;
         const it = bySlot[sl];
         if (!it) continue;
+        if (groupSlots && (!groupSlots.includes(wearKeySlot(sl)) || it.lockedDefault || !state.itemsById[it.id])) continue;
         slotItemIds[sl] = it.id;
         slotItemSnapshots[sl] = { ...it };
+        pieces.push(it);
+    }
+    if (kind && pieces.length === 0) {
+        return { ok: false, error: kind === "accessory_set" ? "Put on at least one accessory first." : "Put on at least one intimate piece first." };
     }
 
-    const cleanName = name.trim() || `${OUTFIT_CATEGORY_META[category].label} Outfit`;
+    const setCategory: OutfitCategory = kind === "intimate_set" ? "intimate" : category;
+    const cleanName = name.trim() || (kind ? (kind === "accessory_set" ? "Accessory Set" : "Intimate Set") : `${OUTFIT_CATEGORY_META[category].label} Outfit`);
     const outfit: SavedOutfit = {
         id: makeId("wbout"),
         characterId,
         name: cleanName,
-        category,
-        description: description.trim() || wearable.map(it => it.proseSummary || it.name).join(", "),
+        category: setCategory,
+        ...(kind ? { kind } : {}),
+        description: description.trim() || (kind ? pieces : wearable).map(it => it.proseSummary || it.name).join(", "),
         slotItemIds,
         slotItemSnapshots,
         combinedV5Tags: "",
@@ -6979,16 +7186,16 @@ async function loadSavedOutfitForCharacter(
     // is valid, and wearing it takes everything off.
     const emptyOverride = outfit.wearMode !== "patch" && WEAR_KEYS.every(sl => sl === "room_prop" || !outfit.slotItemIds[sl]);
     // 1.7.0: an outfit of keep and random slots may put nothing new on.
-    const hasModes = Object.keys(outfit.slotModes || {}).length > 0;
+    const hasModes = Object.keys(outfit.slotModes || {}).length > 0 || Object.keys(outfit.setPicks || {}).length > 0;
     if (equippedCount === 0 && !emptyOverride && !hasModes) {
         return { ok: false, error: "This saved outfit has no wearable pieces." };
     }
     const nothingWorn = !WEAR_KEYS.some(sl => sl !== "room_prop" && !!w.equippedBySlot[sl]);
-    if (outfit.wearMode !== "patch" && nothingWorn) w.wornEmpty = true;
-    else delete w.wornEmpty;
+    if (!isOutfitSet(outfit) && outfit.wearMode !== "patch" && nothingWorn) w.wornEmpty = true;
+    else if (!nothingWorn) delete w.wornEmpty;
 
     if (!Array.isArray(w.recentOutfitIds)) w.recentOutfitIds = [];
-    if (!w.recentOutfitIds.includes(outfit.id)) {
+    if (!isOutfitSet(outfit) && !w.recentOutfitIds.includes(outfit.id)) {
         w.recentOutfitIds.push(outfit.id);
     }
 
@@ -7008,6 +7215,13 @@ async function deleteSavedOutfitForCharacter(
     const idx = list.findIndex(o => o.id === outfitId);
     if (idx === -1) return false;
     list.splice(idx, 1);
+    // 1.8.0: outfits that chose this set wear their own pieces again.
+    for (const o of list) {
+        if (!o.setPicks) continue;
+        for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) if (o.setPicks[g] === outfitId) delete o.setPicks[g];
+        if (!Object.keys(o.setPicks).length) delete o.setPicks;
+        recomputeSavedOutfitSummary(state, o);
+    }
     const w = state.wardrobes[characterId];
     if (w && Array.isArray(w.recentOutfitIds)) {
         w.recentOutfitIds = w.recentOutfitIds.filter(id => id !== outfitId);
@@ -7057,7 +7271,7 @@ async function generateOutfitForCharacter(
     }
     if (sleepRule === "nude") {
         const list = getSavedOutfitsForCharacter(state, characterId);
-        let nude = list.find(o => o.category === "sleepwear" && o.wearMode !== "patch" &&
+        let nude = list.find(o => !isOutfitSet(o) && o.category === "sleepwear" && o.wearMode !== "patch" &&
             WEAR_KEYS.every(sl => sl === "room_prop" || !o.slotItemIds[sl]));
         if (!nude) {
             nude = {
@@ -8607,7 +8821,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     // (with End Uniform, in case that app never ends it), and whether the home
     // closet is in reach. Chat replies already use all three.
     const wornOutfit = getSavedOutfitsForCharacter(state, _selectedCharacterId)
-        .find(o => isSavedOutfitCurrentlyEquipped(state, _selectedCharacterId, o));
+        .find(o => !isOutfitSet(o) && isSavedOutfitCurrentlyEquipped(state, _selectedCharacterId, o));
     if (wornOutfit && !w.uniform) {
         summaryChildren.push({ kind: "text", text: `✓ Wearing saved outfit "${wornOutfit.name}"`, style: { fontSize: "11px", fontWeight: "700", color: "#86efac" } });
     }
@@ -9000,12 +9214,16 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
     const visibleCategories = getVisibleOutfitCategories(state);
 
     // Ensure selected category filter is still visible
-    if (_selectedOutfitCategoryFilter !== "all" && !visibleCategories.includes(_selectedOutfitCategoryFilter)) {
+    const filt = _selectedOutfitCategoryFilter;
+    if (isSetKindFilter(filt) ? (filt === "intimate_set" && !allowInt) : (filt !== "all" && !visibleCategories.includes(filt))) {
         _selectedOutfitCategoryFilter = "all";
     }
 
-    const allOutfits = getSavedOutfitsForCharacter(state, _selectedCharacterId)
+    // 1.8.0: the saved sets have their own filter pills, after the categories.
+    const savedAll = getSavedOutfitsForCharacter(state, _selectedCharacterId)
         .filter(o => allowInt || !OUTFIT_CATEGORY_META[o.category].adultOnly);
+    const allOutfits = savedAll.filter(o => !isOutfitSet(o));
+    const setKinds: OutfitSetKind[] = allowInt ? ["accessory_set", "intimate_set"] : ["accessory_set"];
 
     // Top Action Bar: Generate Outfit + Save Currently Equipped
     nodes.push({
@@ -9078,18 +9296,43 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
                     payload: { category: cat },
                     style: UI_STYLES.pillBtn(_selectedOutfitCategoryFilter === cat, cm.bg)
                 };
+            }),
+            ...setKinds.map(k => {
+                const km = SET_KIND_META[k];
+                const cnt = savedAll.filter(o => o.kind === k).length;
+                return {
+                    kind: "button",
+                    text: cnt > 0 ? `${km.emoji} ${km.plural} (${cnt})` : `${km.emoji} ${km.plural}`,
+                    actionId: "set_outfit_category_filter",
+                    payload: { category: k },
+                    style: UI_STYLES.pillBtn(_selectedOutfitCategoryFilter === k, km.bg)
+                };
             })
         ]
     });
 
-    const filteredOutfits = _selectedOutfitCategoryFilter === "all"
+    const curFilter = _selectedOutfitCategoryFilter;
+    const filteredOutfits = curFilter === "all"
         ? allOutfits
-        : allOutfits.filter(o => o.category === _selectedOutfitCategoryFilter);
+        : (isSetKindFilter(curFilter) ? savedAll.filter(o => o.kind === curFilter) : allOutfits.filter(o => o.category === curFilter));
+
+    if (filteredOutfits.length === 0 && isSetKindFilter(curFilter)) {
+        const km = SET_KIND_META[curFilter];
+        nodes.push({
+            kind: "column",
+            style: { ...UI_STYLES.card, alignItems: "center", padding: "18px 12px" },
+            content: [
+                { kind: "text", text: `${km.emoji} No ${km.plural.toLowerCase()} saved for ${charName}`, style: { fontSize: "13px", fontWeight: "700", color: "#f3f4f6" } },
+                { kind: "text", text: `Put the ${curFilter === "accessory_set" ? "accessories" : "intimate pieces"} on in the Closet, then tap "💾 Save Equipped" and choose ${km.label}. An outfit can then wear this set, or a random set, from its 🏷️ Re-tag screen.`, style: { ...UI_STYLES.mutedText, textAlign: "center" } }
+            ]
+        });
+        return nodes;
+    }
 
     if (filteredOutfits.length === 0) {
-        const emptyLabel = _selectedOutfitCategoryFilter === "all"
+        const emptyLabel = curFilter === "all" || isSetKindFilter(curFilter)
             ? `${charName} has no saved outfits yet`
-            : `No ${OUTFIT_CATEGORY_META[_selectedOutfitCategoryFilter].label} outfits saved for ${charName}`;
+            : `No ${OUTFIT_CATEGORY_META[curFilter].label} outfits saved for ${charName}`;
         nodes.push({
             kind: "column",
             style: { ...UI_STYLES.card, alignItems: "center", padding: "18px 12px" },
@@ -9113,8 +9356,8 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
             if (!id) continue;
             const it = state.itemsById[id] || outfit.slotItemSnapshots[sl];
             if (!it) continue;
-            // 1.7.0: a keep or random slot shows its mode instead (below).
-            if (outfit.slotModes?.[wearKeySlot(sl)]) continue;
+            // 1.7.0: a keep or random slot shows its mode instead (below). 1.8.0: so does a set choice.
+            if (outfitIgnoresSlot(outfit, wearKeySlot(sl))) continue;
             pieceLines.push(`${SLOT_META[wearKeySlot(sl)].emoji} ${it.name}`);
             detailTagNodes.push({
                 kind: "text",
@@ -9125,7 +9368,15 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
         const pieceCount = pieceLines.length;
         for (const slot of OUTFIT_MODE_SLOTS) {
             const m = outfit.slotModes?.[slot];
-            if (m) pieceLines.push(`${SLOT_META[slot].emoji} ${m === "keep" ? "📌 keep" : "🎲 random"}`);
+            const g = slotSetGroup(slot);
+            if (m && !(g && outfit.setPicks?.[g])) pieceLines.push(`${SLOT_META[slot].emoji} ${m === "keep" ? "📌 keep" : "🎲 random"}`);
+        }
+        for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+            const pick = isOutfitSet(outfit) ? "" : outfit.setPicks?.[g];
+            if (!pick) continue;
+            const km = SET_KIND_META[g === "accessory" ? "accessory_set" : "intimate_set"];
+            const set = pick === RANDOM_SET_PICK ? null : getSavedOutfitsForCharacter(state, _selectedCharacterId).find(o => o.id === pick);
+            pieceLines.push(`${km.emoji} ${pick === RANDOM_SET_PICK ? `🎲 random ${km.label.toLowerCase()}` : (set ? set.name : "(missing set)")}`);
         }
 
         if (outfit.combinedSuppressTags) {
@@ -9149,7 +9400,7 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
                     content: [
                         {
                             kind: "text",
-                            text: `${cm.emoji} ${outfit.name}`,
+                            text: `${outfit.kind ? SET_KIND_META[outfit.kind].emoji : cm.emoji} ${outfit.name}`,
                             style: { fontSize: "13px", fontWeight: "700", color: "#ffffff", flex: "1" }
                         },
                         ...(isWorn ? [{
@@ -9159,8 +9410,8 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
                         }] : []),
                         {
                             kind: "text",
-                            text: cm.label,
-                            style: { fontSize: "10px", fontWeight: "700", padding: "2px 6px", borderRadius: "6px", background: cm.bg, color: cm.color }
+                            text: outfit.kind ? SET_KIND_META[outfit.kind].label : cm.label,
+                            style: { fontSize: "10px", fontWeight: "700", padding: "2px 6px", borderRadius: "6px", background: outfit.kind ? SET_KIND_META[outfit.kind].bg : cm.bg, color: cm.color }
                         }
                     ]
                 },
@@ -9235,23 +9486,39 @@ async function openSaveOutfitModal(state: DressrState): Promise<void> {
         _saveOutfitDraft.category = categories[0] || "casual";
     }
     const { wearable } = getEquippedItemsForCharacter(state, _selectedCharacterId);
-    const preview = wearable.map(it => `${SLOT_META[it.slot].emoji} ${it.name}`).join(" • ");
+    // 1.8.0: a set shows and keeps only the pieces of its group.
+    const kind = _saveOutfitDraft.kind;
+    const groupSlots = kind ? setGroupSlots(OUTFIT_SET_GROUP[kind]) : null;
+    const shown = groupSlots ? wearable.filter(it => groupSlots.includes(it.slot) && !it.lockedDefault) : wearable;
+    const preview = shown.map(it => `${SLOT_META[it.slot].emoji} ${it.name}`).join(" • ");
+    const kinds: Array<"" | OutfitSetKind> = isIntimateAllowed(state) ? ["", "accessory_set", "intimate_set"] : ["", "accessory_set"];
 
     const content: ExternalUiNode[] = [
         {
             kind: "column",
             style: { gap: "8px", width: "100%" },
             content: [
-                { kind: "text", text: `Save ${charName}'s currently equipped outfit:`, style: UI_STYLES.mutedText },
-                { kind: "text", text: preview || "(No wearable items equipped)", style: { fontSize: "11px", color: "#f9a8d4" } },
+                {
+                    kind: "row",
+                    style: { flexWrap: "wrap", gap: "4px" },
+                    content: kinds.map(k => ({
+                        kind: "button",
+                        text: k ? `${SET_KIND_META[k].emoji} ${SET_KIND_META[k].label}` : "👔 Outfit",
+                        actionId: "so_set_kind",
+                        payload: { kind: k },
+                        style: UI_STYLES.pillBtn(kind === k, k ? SET_KIND_META[k].bg : "rgba(99,102,241,0.25)")
+                    }))
+                },
+                { kind: "text", text: kind ? `Save ${charName}'s worn ${kind === "accessory_set" ? "accessories" : "intimate pieces"} as a set:` : `Save ${charName}'s currently equipped outfit:`, style: UI_STYLES.mutedText },
+                { kind: "text", text: preview || (kind === "accessory_set" ? "(No accessories worn)" : kind ? "(No intimate pieces worn)" : "(No wearable items equipped)"), style: { fontSize: "11px", color: "#f9a8d4" } },
                 {
                     kind: "textInput",
                     fieldKey: "so_name",
                     initialValue: _saveOutfitDraft.name,
-                    placeholder: `Outfit name (e.g., Cozy Sunday ${OUTFIT_CATEGORY_META[_saveOutfitDraft.category].label})`,
+                    placeholder: kind === "accessory_set" ? "Set name (e.g., Gold jewelry)" : kind ? "Set name (e.g., Black lace set)" : `Outfit name (e.g., Cozy Sunday ${OUTFIT_CATEGORY_META[_saveOutfitDraft.category].label})`,
                     style: { width: "100%" }
                 },
-                { kind: "text", text: "Category:", style: { fontSize: "11px", fontWeight: "700" } },
+                ...(kind ? [] : [{ kind: "text", text: "Category:", style: { fontSize: "11px", fontWeight: "700" } },
                 {
                     kind: "row",
                     style: { flexWrap: "wrap", gap: "4px" },
@@ -9265,7 +9532,7 @@ async function openSaveOutfitModal(state: DressrState): Promise<void> {
                             style: UI_STYLES.pillBtn(_saveOutfitDraft.category === cat, cm.bg)
                         };
                     })
-                },
+                }] as ExternalUiNode[]),
                 {
                     kind: "multilineTextInput",
                     fieldKey: "so_desc",
@@ -9278,7 +9545,7 @@ async function openSaveOutfitModal(state: DressrState): Promise<void> {
                     style: { gap: "8px", justifyContent: "flex-end", marginTop: "4px" },
                     content: [
                         { kind: "button", text: "Cancel", actionId: "noop", closeModalId: "save_outfit", style: UI_STYLES.secondaryBtn },
-                        { kind: "button", text: "💾 Save Outfit", actionId: "so_confirm_save", style: UI_STYLES.primaryBtn }
+                        { kind: "button", text: kind ? "💾 Save Set" : "💾 Save Outfit", actionId: "so_confirm_save", style: UI_STYLES.primaryBtn }
                     ]
                 }
             ]
@@ -9373,18 +9640,57 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
     }
 
     // 1.7.0: one row per slot: the outfit's piece (or empty / unchanged), Keep, or Random.
+    // 1.8.0: the accessory row also offers the saved accessory sets, and an
+    // intimate row before the intimate slots offers a random pair or a set.
     const draftModes = _editOutfitDraft.slotModes;
-    const intimateOk = isIntimateAllowed(state, _editOutfitDraft.characterId);
+    const draftPicks = _editOutfitDraft.setPicks;
+    const isSet = !!_editOutfitDraft.kind;
+    const regularOnly = (list: ExternalUiNode[]): ExternalUiNode[] => isSet ? [] : list;
+    const ecid = _editOutfitDraft.characterId;
+    const intimateOk = isIntimateAllowed(state, ecid);
+    const accSets = savedSetsOf(state, ecid, "accessory_set");
+    const intSets = savedSetsOf(state, ecid, "intimate_set");
+    const pickPill = (group: OutfitSetGroup, pick: string, text: string, on: boolean) => ({
+        kind: "button" as const, text, actionId: "eo_set_set_pick", payload: { group, pick },
+        style: { ...UI_STYLES.pillBtn(on, "rgba(236,72,153,0.25)"), padding: "3px 7px", fontSize: "10px" }
+    });
+    const setPills = (group: OutfitSetGroup, sets: SavedOutfit[]) => [
+        ...sets.map(s => pickPill(group, s.id, `${SET_KIND_META[s.kind!].emoji} ${s.name.length > 22 ? s.name.slice(0, 21) + "…" : s.name}`, draftPicks[group] === s.id)),
+        ...(sets.length > 1 ? [pickPill(group, RANDOM_SET_PICK, "🎲 Random set", draftPicks[group] === RANDOM_SET_PICK)] : [])
+    ];
+    const missingPill = (group: OutfitSetGroup) => {
+        const p = draftPicks[group];
+        const sets = group === "accessory" ? accSets : intSets;
+        return p && p !== RANDOM_SET_PICK && !sets.some(s => s.id === p) ? [pickPill(group, p, "(missing set)", true)] : [];
+    };
     const modeRows: ExternalUiNode[] = [];
-    for (const slot of OUTFIT_MODE_SLOTS) {
+    let intimateRowDone = false;
+    for (const slot of isSet ? [] : OUTFIT_MODE_SLOTS) {
+        if (slotSetGroup(slot) === "intimate" && !intimateRowDone && (intimateOk || !!draftPicks.intimate)) {
+            intimateRowDone = true;
+            const pairOn = !draftPicks.intimate && draftModes.intimate_top === "random" && draftModes.intimate_bottom === "random";
+            modeRows.push({
+                kind: "row",
+                style: { alignItems: "center", gap: "4px", flexWrap: "wrap" },
+                content: [
+                    { kind: "text", text: "👙 Intimates", style: { fontSize: "11px", fontWeight: "700", minWidth: "92px" } },
+                    pickPill("intimate", "", "By slot", !draftPicks.intimate && !pairOn),
+                    pickPill("intimate", "pair", "🎲 Random pair", pairOn),
+                    ...setPills("intimate", intSets),
+                    ...missingPill("intimate")
+                ]
+            });
+        }
+        if (slotSetGroup(slot) === "intimate" && draftPicks.intimate) continue;
         const keys = WEAR_KEYS.filter(k => wearKeySlot(k) === slot && !!outfit.slotItemIds[k]);
         const names = keys.map(k => (state.itemsById[outfit.slotItemIds[k]!] || outfit.slotItemSnapshots[k])?.name).filter(Boolean) as string[];
         if (isIntimateSlot(slot) && !intimateOk && names.length === 0 && !draftModes[slot]) continue;
         const pieceText = names.length ? names.join(", ") : (_editOutfitDraft.wearMode === "patch" ? "Unchanged" : "Empty");
         const mode = draftModes[slot] || "";
+        const accPicked = slot === "accessory" && !!draftPicks.accessory;
         const pill = (text: string, m: string, bg: string) => ({
             kind: "button" as const, text, actionId: "eo_set_slot_mode", payload: { slot, mode: m },
-            style: { ...UI_STYLES.pillBtn(mode === m, bg), padding: "3px 7px", fontSize: "10px" }
+            style: { ...UI_STYLES.pillBtn(!accPicked && mode === m, bg), padding: "3px 7px", fontSize: "10px" }
         });
         modeRows.push({
             kind: "row",
@@ -9393,7 +9699,8 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                 { kind: "text", text: `${SLOT_META[slot].emoji} ${SLOT_META[slot].label}`, style: { fontSize: "11px", fontWeight: "700", minWidth: "92px" } },
                 pill(pieceText.length > 28 ? pieceText.slice(0, 27) + "…" : pieceText, "", "rgba(99,102,241,0.25)"),
                 pill("📌 Keep", "keep", "rgba(16,185,129,0.25)"),
-                pill("🎲 Random", "random", "rgba(245,158,11,0.25)")
+                pill("🎲 Random", "random", "rgba(245,158,11,0.25)"),
+                ...(slot === "accessory" ? [...setPills("accessory", accSets), ...missingPill("accessory")] : [])
             ]
         });
     }
@@ -9403,7 +9710,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
         if (sl === "room_prop") continue;
         const id = outfit.slotItemIds[sl];
         if (!id) continue;
-        if (draftModes[wearKeySlot(sl)]) continue;
+        if (!isSet && slotIgnoredBy(draftModes, draftPicks, wearKeySlot(sl))) continue;
         const it = state.itemsById[id] || outfit.slotItemSnapshots[sl];
         if (!it) continue;
         const draftSlot = _editOutfitDraft.slotTags[sl] || {
@@ -9446,7 +9753,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                     placeholder: "Outfit name...",
                     style: { width: "100%" }
                 },
-                { kind: "text", text: "Category:", style: { fontSize: "11px", fontWeight: "700" } },
+                ...regularOnly([{ kind: "text", text: "Category:", style: { fontSize: "11px", fontWeight: "700" } },
                 {
                     kind: "row",
                     style: { flexWrap: "wrap", gap: "4px" },
@@ -9476,7 +9783,14 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                         ? "Only this outfit's slots change. Underwear, socks and other slots it does not list stay on."
                         : "Everything worn comes off first, then this outfit goes on.",
                     style: UI_STYLES.mutedText
-                },
+                }]),
+                ...(isSet ? [{
+                    kind: "text",
+                    text: _editOutfitDraft.kind === "accessory_set"
+                        ? "💍 Accessory set: when put on, it replaces the worn accessories. Outfits can wear it from their SLOTS list."
+                        : "👙 Intimate set: when put on, it replaces the worn intimate pieces. Outfits can wear it from their SLOTS list.",
+                    style: UI_STYLES.mutedText
+                }] as ExternalUiNode[] : []),
                 {
                     kind: "multilineTextInput",
                     fieldKey: "eo_desc",
@@ -9484,13 +9798,13 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                     placeholder: "Outfit description...",
                     style: { width: "100%", minHeight: "44px" }
                 },
-                { kind: "text", text: "SLOTS", style: UI_STYLES.sectionLabel },
+                ...regularOnly([{ kind: "text", text: "SLOTS", style: UI_STYLES.sectionLabel },
                 {
                     kind: "text",
-                    text: "📌 Keep: what is worn in that slot stays on. 🎲 Random: a random piece from the closet for that slot, each time the outfit goes on.",
+                    text: "📌 Keep: what is worn in that slot stays on. 🎲 Random: a random piece from the closet for that slot, each time the outfit goes on. 💍 and 👙 wear a saved set, and 🎲 Random set picks one of them.",
                     style: UI_STYLES.mutedText
                 },
-                { kind: "column", style: { gap: "4px", width: "100%" }, content: modeRows },
+                { kind: "column", style: { gap: "4px", width: "100%" }, content: modeRows }]),
                 {
                     kind: "row",
                     style: { alignItems: "center", justifyContent: "space-between" },
@@ -10786,7 +11100,7 @@ async function handleUiEvent(data: any): Promise<void> {
     // Screen 4B: Outfits Tab & Modal Actions
     if (actionId === "set_outfit_category_filter") {
         const rawCat = String(payload.category || "all");
-        _selectedOutfitCategoryFilter = rawCat === "all" ? "all" : sanitizeOutfitCategory(rawCat);
+        _selectedOutfitCategoryFilter = rawCat === "all" ? "all" : (isSetKindFilter(rawCat) ? rawCat : sanitizeOutfitCategory(rawCat));
         await renderCurrentScreen();
         return;
     }
@@ -10800,24 +11114,30 @@ async function handleUiEvent(data: any): Promise<void> {
             await renderCurrentScreen();
             return;
         }
-        const defaultCat: OutfitCategory = _selectedOutfitCategoryFilter !== "all"
-            ? _selectedOutfitCategoryFilter
-            : "casual";
+        const defaultCat: OutfitCategory = filterCategoryOrCasual();
+        const f = _selectedOutfitCategoryFilter;
         _saveOutfitDraft = {
             name: "",
             category: defaultCat,
-            description: ""
+            description: "",
+            kind: isSetKindFilter(f) ? f : ""
         };
         await openSaveOutfitModal(state);
         return;
     }
 
-    if (actionId === "so_set_category" || actionId === "so_confirm_save") {
+    if (actionId === "so_set_category" || actionId === "so_set_kind" || actionId === "so_confirm_save") {
         if (typeof drafts.so_name === "string") _saveOutfitDraft.name = drafts.so_name;
         if (typeof drafts.so_desc === "string") _saveOutfitDraft.description = drafts.so_desc;
 
         if (actionId === "so_set_category") {
             _saveOutfitDraft.category = sanitizeOutfitCategory(payload.category);
+            await openSaveOutfitModal(state);
+            return;
+        }
+        if (actionId === "so_set_kind") {
+            const k = String(payload.kind || "");
+            _saveOutfitDraft.kind = isSetKindFilter(k) ? k : "";
             await openSaveOutfitModal(state);
             return;
         }
@@ -10827,11 +11147,14 @@ async function handleUiEvent(data: any): Promise<void> {
                 _selectedCharacterId,
                 _saveOutfitDraft.name,
                 _saveOutfitDraft.category,
-                _saveOutfitDraft.description
+                _saveOutfitDraft.description,
+                _saveOutfitDraft.kind || undefined
             );
             await sendToHost({ type: "app:close-modal", modalId: "save_outfit" });
             if (res.ok && res.outfit) {
-                _statusToast = `💾 Saved outfit "${res.outfit.name}" (${OUTFIT_CATEGORY_META[res.outfit.category].label}).`;
+                _statusToast = res.outfit.kind
+                    ? `💾 Saved ${SET_KIND_META[res.outfit.kind].label.toLowerCase()} "${res.outfit.name}".`
+                    : `💾 Saved outfit "${res.outfit.name}" (${OUTFIT_CATEGORY_META[res.outfit.category].label}).`;
             } else {
                 _statusToast = `⚠️ ${res.error || "Could not save outfit."}`;
             }
@@ -10843,9 +11166,7 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "open_gen_outfit_modal") {
         const cid = String(payload.characterId || _selectedCharacterId);
         if (cid) _selectedCharacterId = cid;
-        const defaultCat: OutfitCategory = _selectedOutfitCategoryFilter !== "all"
-            ? _selectedOutfitCategoryFilter
-            : "casual";
+        const defaultCat: OutfitCategory = filterCategoryOrCasual();
         _genOutfitDraft = {
             category: defaultCat,
             themeNotes: "",
@@ -10970,13 +11291,15 @@ async function handleUiEvent(data: any): Promise<void> {
             description: outfit.description,
             wearMode: outfit.wearMode === "patch" ? "patch" : "override",
             slotTags,
-            slotModes: { ...(outfit.slotModes || {}) }
+            slotModes: { ...(outfit.slotModes || {}) },
+            ...(outfit.kind ? { kind: outfit.kind } : {}),
+            setPicks: { ...(outfit.setPicks || {}) }
         };
         await openEditOutfitModal(state);
         return;
     }
 
-    if (actionId === "eo_set_category" || actionId === "eo_set_mode" || actionId === "eo_set_slot_mode" || actionId === "eo_ai_retag" || actionId === "eo_confirm_save") {
+    if (actionId === "eo_set_category" || actionId === "eo_set_mode" || actionId === "eo_set_slot_mode" || actionId === "eo_set_set_pick" || actionId === "eo_ai_retag" || actionId === "eo_confirm_save") {
         if (!_editOutfitDraft) return;
         if (typeof drafts.eo_name === "string") _editOutfitDraft.name = drafts.eo_name;
         if (typeof drafts.eo_desc === "string") _editOutfitDraft.description = drafts.eo_desc;
@@ -11004,6 +11327,32 @@ async function handleUiEvent(data: any): Promise<void> {
             if (sl !== "room_prop") {
                 if (payload.mode === "keep" || payload.mode === "random") _editOutfitDraft.slotModes[sl] = payload.mode;
                 else delete _editOutfitDraft.slotModes[sl];
+                // 1.8.0: a choice for the accessory row replaces its set choice.
+                if (sl === "accessory") delete _editOutfitDraft.setPicks.accessory;
+            }
+            await openEditOutfitModal(state);
+            return;
+        }
+        // 1.8.0: payload { group, pick }: "" for by slot, a set id, "random", or
+        // "pair" (intimate only: random intimate top and bottom).
+        if (actionId === "eo_set_set_pick") {
+            const d = _editOutfitDraft;
+            const group: OutfitSetGroup = payload.group === "intimate" ? "intimate" : "accessory";
+            const pick = String(payload.pick || "");
+            const pairOn = d.slotModes.intimate_top === "random" && d.slotModes.intimate_bottom === "random";
+            delete d.setPicks[group];
+            if (group === "accessory") {
+                if (pick) { d.setPicks.accessory = pick; delete d.slotModes.accessory; }
+            } else if (pick === "pair") {
+                d.slotModes.intimate_top = "random";
+                d.slotModes.intimate_bottom = "random";
+                delete d.slotModes.lingerie;
+            } else if (pick) {
+                d.setPicks.intimate = pick;
+                for (const sl of INTIMATE_SET_SLOTS) delete d.slotModes[sl];
+            } else if (pairOn) {
+                delete d.slotModes.intimate_top;
+                delete d.slotModes.intimate_bottom;
             }
             await openEditOutfitModal(state);
             return;
@@ -11060,9 +11409,12 @@ async function handleUiEvent(data: any): Promise<void> {
                 outfit.category = _editOutfitDraft.category;
                 outfit.description = _editOutfitDraft.description.trim();
                 outfit.wearMode = _editOutfitDraft.wearMode;
-                const modes = sanitizeSlotModes(_editOutfitDraft.slotModes).slotModes;
+                const modes = outfit.kind ? undefined : sanitizeSlotModes(_editOutfitDraft.slotModes).slotModes;
                 if (modes) outfit.slotModes = modes;
                 else delete outfit.slotModes;
+                const picks = outfit.kind ? undefined : sanitizeSetPicks(_editOutfitDraft.setPicks).setPicks;
+                if (picks) outfit.setPicks = picks;
+                else delete outfit.setPicks;
                 for (const sl of WEAR_KEYS) {
                     if (sl === "room_prop") continue;
                     const edited = _editOutfitDraft.slotTags[sl];
@@ -11583,7 +11935,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (cat === "intimate" && !isIntimateAllowed(state, cid)) return;
 
         const saved = getSavedOutfitsForCharacter(state, cid);
-        const matches = saved.filter(o => o.category === cat);
+        // 1.8.0: a place picks outfits, never a set.
+        const matches = saved.filter(o => !isOutfitSet(o) && o.category === cat);
         if (matches.length === 0) return;
 
         const w = ensureWardrobe(state, cid);
