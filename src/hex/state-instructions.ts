@@ -333,27 +333,35 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         if (lv >= HEX_IMPOSSIBLE_AT) impossible = true;
         lines.push(hexViceLine(vc, lv));
     }
+    const _traitsNow = hexTraitsNow(_hexSheet, h, frac);
+    let _anyCrush = false;
     // 9.1.10: crushes. Their usual ones come from the sheet; the hex can raise,
     // lower, add or take one away. A creeping hex moves them a step at a time.
     {
         const usual = cleanCrushes(_hexSheet?.crushes);
         const set = h.crushes || {};
-        // Their dominance right now (the sheet's, moved by this hex), which
-        // shapes how each crush shows (crushStyleWords).
-        const _domBase = sheetDominance(_hexSheet);
-        const _domShift = h.dials.dominance ? (Math.round(h.dials.dominance * frac) || (h.dials.dominance > 0 ? 1 : -1)) : 0;
-        const dom = _domShift ? hexStatShown(_domBase, _domShift) : _domBase;
-        const styled = (lv: number) => { const s = crushStyleWords(lv, dom); return s ? " " + s : ""; };
+        // Their traits right now (the sheet's, moved by this hex), which shape
+        // how each crush shows (src/hex/blends.ts).
+        const styled = (lv: number) => { const s = crushBlendWords(lv, _traitsNow).join(" "); return s ? " " + s : ""; };
         const known = new Set(state.contacts.map(c => c.lorebookId));
         for (const id of Array.from(new Set([...Object.keys(usual), ...Object.keys(set)]))) {
             if (!known.has(id)) continue;   // someone no longer in the story
             const who = id === casterId ? me : await resolveDisplayName(id);
             const base = usual[id] || 0;
+            _anyCrush = _anyCrush || (id in set ? set[id] : base) >= 3;
             if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base)} (as usual).${styled(base)}`); continue; }
             const now = Math.round(base + (set[id] - base) * frac);
             if (now <= 0) lines.push(base ? `- Crush on ${who}: they usually have one (${base}/10). Now it is gone: no romantic pull toward ${who} at all.` : `- No crush on ${who}.`);
             else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now}/10, ${crushWords(now)}.${styled(now)} It is a feeling: they still decide for themselves what to do about it.`);
         }
+    }
+    // 9.1.10: pairs of traits the hex has moved, and drink on top of it all.
+    {
+        const blends = traitBlendLines(_traitsNow, Object.keys(h.dials));
+        if (blends.length) { lines.push("How this comes together:"); for (const b of blends) lines.push(`- ${b}`); }
+        const dr = h.dials.drunk ? Math.max(1, Math.round(h.dials.drunk * frac)) : 0;
+        const dl = drunkBlendLine(dr, _traitsNow, _anyCrush);
+        if (dl) lines.push(`- ${dl}`);
     }
     const sub = (x: string) => x.replace(/\{(?:me|caster)\}/gi, me);
     if ((h.looks || "").trim()) {
