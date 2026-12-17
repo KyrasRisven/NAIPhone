@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.44
+version: 1.0.45
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.44";
+const APP_VERSION = "1.0.45";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -3437,7 +3437,7 @@ async function syncMaprDataFromLorebook(state, opts) {
     const o = opts || {};
     if (state && state.settings && state.settings.ignoreLoreMapData === true && o.allowWhenIgnored !== true) {
         if (!o.quiet) {
-            toast("Ignore <<<MAPR_DATA>>> is enabled in Opts — disable it to parse Map Data.", "info");
+            toast("Ignore <<<MAPR_DATA>>> is enabled in Settings — disable it to parse Map Data.", "info");
         }
         return { found: false, changed: false, ignored: true };
     }
@@ -7743,7 +7743,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
                 return applied.location;
             }
             if (applied && applied.status === "skipped_adult") {
-                if (!o.quiet) toast("Linked Map Data venue is marked Adult (18+). Enable Adult Mode + Private Venues in Opts.", "warning");
+                if (!o.quiet) toast("Linked Map Data venue is marked Adult (18+). Enable Adult Mode + Private Venues in Settings.", "warning");
                 return null;
             }
         }
@@ -7826,7 +7826,7 @@ async function pullSingleLocationFromLorebook(entryId, targetDistrictId, extraNo
         const cat = CATEGORY_MAP[locData.category] ? locData.category : "dining";
         const isAdult = locData.adultOnly === true || cat === "private";
         if (isAdult && !allowPrivate) {
-            toast("This entry was classified as a Private (18+) venue. Enable Adult Mode + Private Venues in Opts first.", "warning");
+            toast("This entry was classified as a Private (18+) venue. Enable Adult Mode + Private Venues in Settings first.", "warning");
             return null;
         }
 
@@ -9817,11 +9817,11 @@ async function syncCharactersToSchedules() {
 
     if (eligibleCount === 0) {
         toast(pinnedCount > 0
-            ? "Everyone with a schedule is pinned (meetup or manual pin) and stays put."
+            ? "Everyone with a schedule is on hold (a meetup or Hold Here) and stays in place."
             : "No characters have a scheduled location for this time block.", pinnedCount > 0 ? "info" : "warning");
         return;
     }
-    const pinNote = pinnedCount > 0 ? (" " + pinnedCount + " pinned character" + (pinnedCount === 1 ? " stays" : "s stay") + " put.") : "";
+    const pinNote = pinnedCount > 0 ? (" " + pinnedCount + " character" + (pinnedCount === 1 ? " is on hold and stays" : "s are on hold and stay") + " in place.") : "";
 
     if (movedCount > 0) {
         await saveState(state);
@@ -11128,8 +11128,39 @@ function uiButton(text, actionId, opts) {
         actionId: actionId,
         closeModalId: o.closeModalId,
         payload: o.payload,
-        style: o.iconId ? o.style : centerSymbolButtonStyle(text, o.style)
+        style: o.iconId ? o.style : centerButtonTextStyle(centerSymbolButtonStyle(text, o.style))
     };
+}
+
+// 1.0.45: button text sits in the center. Before, NovelAI put it at the left
+// edge of a wide button, and only some buttons set their own alignment. A
+// button that sets textAlign or justifyContent keeps its choice (the link-style
+// buttons set "left"). Both properties are set, because the display of a
+// button can be flex or block.
+function centerButtonTextStyle(style) {
+    const st = style || {};
+    if (st.textAlign !== undefined || st.justifyContent !== undefined) return style;
+    return Object.assign({}, st, { textAlign: "center", justifyContent: "center" });
+}
+
+// 1.0.45: one look for every on/off button. The label names the property and
+// is the same in both states. "☑" and a color fill mean on. "☐" and gray mean
+// off. Before, each toggle had its own way to show its state (other words, a
+// check mark, a dash, "ON"/"OFF"). o.color is an "r,g,b" text.
+function uiToggle(label, on, actionId, opts) {
+    const o = opts || {};
+    const c = o.color || "56,189,248";
+    return uiButton((on ? "☑ " : "☐ ") + label, actionId, {
+        payload: o.payload,
+        disabled: o.disabled,
+        style: Object.assign({
+            padding: "4px 8px", margin: "0", fontSize: "0.7em", whiteSpace: "nowrap",
+            fontWeight: on ? "700" : "500",
+            background: on ? ("rgba(" + c + ",0.26)") : "rgba(255,255,255,0.05)",
+            border: on ? ("1px solid rgba(" + c + ",0.8)") : "1px solid rgba(255,255,255,0.16)",
+            color: on ? "#f8fafc" : "#94a3b8"
+        }, o.style || {})
+    });
 }
 
 function uiText(text, style, id) {
@@ -11406,7 +11437,8 @@ function buildTopBarAndTabs(state) {
         { id: "places",  label: "📍 Places" },
         { id: "radar",   label: "👥 Radar" },
         { id: "here",    label: "🧭 Here" },
-        { id: "options", label: "⚙️ Opts" }
+        // 1.0.45: was "⚙️ Opts". The tab ID stays "options".
+        { id: "options", label: "⚙️ Settings" }
     ];
 
     const tabRow = uiRow(tabs.map(function (t) {
@@ -11414,7 +11446,9 @@ function buildTopBarAndTabs(state) {
         return uiButton(t.label, "tab:select", {
             payload: { tab: t.id },
             style: {
-                flex: "1 1 0",
+                // 1.0.45: was "1 1 0" (five equal tabs). The longer "Settings"
+                // label needs a tab that grows from the width of its text.
+                flex: "1 1 auto",
                 minWidth: "0",
                 height: "28px",
                 padding: "0 2px",
@@ -11656,24 +11690,6 @@ function buildMapScreen(state) {
             fontSize: "0.8em", fontWeight: "700", color: "#e2e8f0", margin: "0", flex: "1",
             overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
         }),
-        uiButton(_movePinMode ? "📌 Moving" : "📌 Pin", "map:toggle_move_pin", {
-            style: {
-                fontSize: "0.66em", padding: "2px 6px", height: "23px", margin: "0",
-                borderRadius: "6px",
-                background: _movePinMode ? "rgba(245,158,11,0.3)" : "rgba(255,255,255,0.06)",
-                border: _movePinMode ? "1px solid #f59e0b" : "1px solid rgba(255,255,255,0.14)",
-                color: _movePinMode ? "#fde68a" : "#e2e8f0"
-            }
-        }),
-        uiButton(_moveDistrictMode ? "📐 Dist On" : "📐 Dist", "map:toggle_move_dist", {
-            style: {
-                fontSize: "0.66em", padding: "2px 6px", height: "23px", margin: "0",
-                borderRadius: "6px",
-                background: _moveDistrictMode ? "rgba(16,185,129,0.3)" : "rgba(255,255,255,0.06)",
-                border: _moveDistrictMode ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.14)",
-                color: _moveDistrictMode ? "#a7f3d0" : "#e2e8f0"
-            }
-        }),
         uiButton("✨ Layout", "modal:open_gen_layout", {
             disabled: _isBusy,
             style: {
@@ -11694,16 +11710,18 @@ function buildMapScreen(state) {
                 color: "#bae6fd"
             }
         }),
-        ...(state.mapBackdropImageId ? [uiButton("Grid", "map:clear_backdrop", {
+        // 1.0.45: was "Grid", a word that did not say that the image goes away.
+        // The button now asks first.
+        ...(state.mapBackdropImageId ? [uiButton("🗑️ Remove AI Map", "map:clear_backdrop", {
             style: {
                 fontSize: "0.65em", padding: "2px 5px", height: "23px", margin: "0",
                 borderRadius: "6px",
-                background: "rgba(255,255,255,0.05)",
-                border: "1px solid rgba(255,255,255,0.14)",
-                color: "#cbd5e1"
+                background: "rgba(239,68,68,0.14)",
+                border: "1px solid rgba(239,68,68,0.4)",
+                color: "#fecaca"
             }
         })] : [])
-    ], { alignItems: "center", gap: "4px", width: "100%", margin: "0", flexShrink: "0" });
+    ], { alignItems: "center", gap: "4px", width: "100%", margin: "0", flexShrink: "0", flexWrap: "wrap" });
 
     // 1.0.43: outside the district move mode, a pill puts that district in
     // focus, and "All" shows the whole map again.
@@ -11715,15 +11733,29 @@ function buildMapScreen(state) {
         pageActionId: "districts:page",
         scope: "map",
         page: _mapDistrictPage,
-        pageSize: 3,
-        manageActionId: "modal:open_district_mgr",
-        manageLabel: "🏘️ Manage"
+        pageSize: 3
     });
+
+    // 1.0.45: one row for the edit tools of the map. The two move modes use
+    // the shared toggle look. Before, they were "📌 Pin" / "📌 Moving" and
+    // "📐 Dist" / "📐 Dist On" in the toolbar, and "🏘️ Manage" stood alone on
+    // a line under the district pills.
+    const editToggle = { fontSize: "0.66em", padding: "2px 7px", height: "23px", borderRadius: "6px" };
+    const mapEditRow = uiRow([
+        uiToggle("Move Pins", _movePinMode, "map:toggle_move_pin", { color: "245,158,11", style: editToggle }),
+        uiToggle("Move Districts", _moveDistrictMode, "map:toggle_move_dist", { color: "16,185,129", style: editToggle }),
+        uiButton("🏘️ Manage Districts", "modal:open_district_mgr", {
+            style: Object.assign({}, editToggle, {
+                margin: "0", whiteSpace: "nowrap",
+                background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.16)", color: "#cbd5e1"
+            })
+        })
+    ], { alignItems: "center", gap: "4px", flexWrap: "wrap", width: "100%", margin: "0", flexShrink: "0" });
 
     const out = [mapToolbar];
     const layoutBanner = buildLayoutJobBanner();
     if (layoutBanner) out.push(layoutBanner);
-    out.push(districtBar, mapCanvas);
+    out.push(districtBar, mapEditRow, mapCanvas);
 
     if (protagLoc && isOffMapLocation(protagLoc)) {
         out.push(uiText(
@@ -12023,19 +12055,14 @@ function buildPlacesScreen(state) {
         }));
     }
 
+    const filterPill = function (color) {
+        return { color: color, style: { padding: "2px 8px", height: "22px", minHeight: "22px", fontSize: "0.68em", borderRadius: "999px" } };
+    };
     const togglePills = uiRow([
-        uiButton(_placesOnlyOpen ? "✓ Open Now" : "Open Now", "places:toggle_open", {
-            style: pillStyle(_placesOnlyOpen, "#22c55e")
-        }),
-        uiButton(_placesOnlyOccupied ? "✓ Occupied" : "Occupied", "places:toggle_occupied", {
-            style: pillStyle(_placesOnlyOccupied, "#0ea5e9")
-        }),
-        uiButton(_placesOnlyFav ? "★ Favorites" : "☆ Favorites", "places:toggle_fav", {
-            style: pillStyle(_placesOnlyFav, "#f59e0b")
-        }),
-        uiButton(_placesOnlyHidden ? "✓ 🙈 Hidden" : "🙈 Hidden", "places:toggle_hidden", {
-            style: pillStyle(_placesOnlyHidden, "#94a3b8")
-        })
+        uiToggle("Open Now", _placesOnlyOpen, "places:toggle_open", filterPill("34,197,94")),
+        uiToggle("Occupied", _placesOnlyOccupied, "places:toggle_occupied", filterPill("14,165,233")),
+        uiToggle("Favorites", _placesOnlyFav, "places:toggle_fav", filterPill("245,158,11")),
+        uiToggle("Hidden", _placesOnlyHidden, "places:toggle_hidden", filterPill("148,163,184"))
     ], { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0" });
 
     const allPlaces = getVisibleLocations(state);
@@ -12072,6 +12099,12 @@ function buildPlacesScreen(state) {
                     fontWeight: "700", fontSize: "0.86em", color: isHere ? "#6ee7b7" : "#f8fafc",
                     margin: "0", flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
                 }),
+                // 1.0.45: green "Open" and red "Closed", as on the Map and on Here.
+                // Before, the word sat in the gray detail line.
+                uiText(isOpen ? "● Open" : "● Closed", {
+                    fontSize: "0.66em", fontWeight: "600", color: isOpen ? "#86efac" : "#fca5a5",
+                    margin: "0", flexShrink: "0", whiteSpace: "nowrap"
+                }),
                 uiButton(loc.isFavorite ? "★" : "☆", "loc:toggle_fav", {
                     payload: { locationId: loc.id },
                     style: {
@@ -12089,8 +12122,7 @@ function buildPlacesScreen(state) {
                 (hasLocationUniform(loc) ? " • 👔 Uniform" : "") +
                 (locHasChangeSpot(loc) ? " • 👗 Clothes" : "") +
                 (Array.isArray(loc.residentIds) && loc.residentIds.length > 0 ? (" • 🏠 " + loc.residentIds.length + " res") : "") +
-                " • " + (isOpen ? "Open" : "Closed") +
-                " (" + formatOperatingHours(loc) + ") • " +
+                " • 🕒 " + formatOperatingHours(loc) + " • " +
                 (loc.isIndoor ? "Indoor" : "Outdoor") +
                 (isHere ? " • Current" : (" • ~" + eta + "m")),
                 { fontSize: "0.69em", color: "#94a3b8", margin: "1px 0 3px" }
@@ -12145,7 +12177,7 @@ function buildPlacesScreen(state) {
     if (cards.length === 0) {
         cards.push(uiText(
             allPlaces.length === 0
-                ? "No places yet. Tap + Add, or import the world in ⚙️ Opts › Lorebook Map Data."
+                ? "No places yet. Tap + Add, or import the world in ⚙️ Settings › Lorebook Map Data."
                 : "No places match the search and the filters.",
             { fontSize: "0.8em", color: "#94a3b8", textAlign: "center", padding: "18px 8px", margin: "0", lineHeight: "1.4" }
         ));
@@ -12526,7 +12558,7 @@ function buildRadarScreen(state) {
                                 // 1.0.22: show when the pin ends, so the player knows when they leave.
                                 const pinEnd = pr.pinnedUntilTs;
                                 const pinEndMin = ((pinEnd % 1440) + 1440) % 1440;
-                                badges.push(uiText("📌 Until " + formatHour12(Math.floor(pinEndMin / 60), pinEndMin % 60), { fontSize: "0.66em", color: "#fbbf24", margin: "0" }));
+                                badges.push(uiText("⏸ Held until " + formatHour12(Math.floor(pinEndMin / 60), pinEndMin % 60), { fontSize: "0.66em", color: "#fbbf24", margin: "0" }));
                             }
                             return badges;
                         })())
@@ -12579,7 +12611,8 @@ function buildRadarScreen(state) {
             whiteSpace: "nowrap"
         };
         cardItems.push(uiRow([
-            uiButton("📍 Go To", "radar:goto_char", {
+            // 1.0.45: was "📍 Go To". 📍 now marks only the place of the player.
+            uiButton("🚶 Go To", "radar:goto_char", {
                 payload: { characterId: cid },
                 disabled: !loc || isHidden,
                 style: btnSm
@@ -12592,9 +12625,11 @@ function buildRadarScreen(state) {
                 payload: { characterId: cid, locationId: state.protagonistLocationId },
                 style: Object.assign({}, btnSm, { background: "rgba(168,85,247,0.18)", border: "1px solid rgba(192,132,252,0.4)", color: "#f3e8ff" })
             }),
-            uiButton("↔️", "modal:open_move_char", {
+            // 1.0.45: "↔️ Move" here and on the Here screen. Before, the button was
+            // "↔️" here and "📍" there.
+            uiButton("↔️ Move", "modal:open_move_char", {
                 payload: { characterId: cid },
-                style: { width: "26px", minWidth: "26px", padding: "4px 0", margin: "0", fontSize: "0.7em", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.14)", color: "#cbd5e1" }
+                style: btnSm
             }),
             uiButton("⚙️ Setup", "radar:toggle_setup", {
                 payload: { characterId: cid },
@@ -12640,17 +12675,22 @@ function buildRadarScreen(state) {
 
         if (setupOpen) {
             cardItems.push(uiRow([
-                uiButton(isPinned ? "📌 Unpin" : "📌 Pin", "radar:toggle_pin", {
+                // 1.0.45: was "📌 Pin" / "📌 Unpin". On the Map, "pin" means a place
+                // marker, so this action is now "Hold Here". The stored fields keep
+                // their names (pinnedUntilTs, pinnedAtTs).
+                uiToggle("Hold Here", isPinned, "radar:toggle_pin", {
                     payload: { characterId: cid },
-                    style: Object.assign({}, btnSm, isPinned ? { background: "rgba(245,158,11,0.24)", border: "1px solid #f59e0b", color: "#fef3c7" } : {})
+                    color: "245,158,11",
+                    style: { flex: "1", padding: "4px 2px", fontSize: "0.68em" }
                 }),
                 uiButton("🏠 Home/Work", "modal:open_char_profile", {
                     payload: { characterId: cid },
                     style: Object.assign({}, btnSm, { background: "rgba(16,185,129,0.16)", border: "1px solid rgba(16,185,129,0.42)", color: "#a7f3d0" })
                 }),
-                uiButton(pr && pr.sharingLocation === false ? "📡 GPS: Off" : "📡 GPS: On", "radar:toggle_gps", {
+                uiToggle("GPS", !(pr && pr.sharingLocation === false), "radar:toggle_gps", {
                     payload: { characterId: cid },
-                    style: Object.assign({}, btnSm, { color: pr && pr.sharingLocation === false ? "#f87171" : "#86efac" })
+                    color: "34,197,94",
+                    style: { flex: "1", padding: "4px 2px", fontSize: "0.68em" }
                 })
             ], {
                 gap: "4px", width: "100%", margin: "6px 0 0", padding: "6px 0 0",
@@ -12664,7 +12704,8 @@ function buildRadarScreen(state) {
                         background: "transparent", border: "none", color: "#38bdf8"
                     }
                 }),
-                uiButton("✨ Gen", "radar:gen_schedule", {
+                // 1.0.45: was "✨ Gen".
+                uiButton("✨ Write Schedule", "radar:gen_schedule", {
                     payload: { characterId: cid },
                     disabled: _isBusy,
                     style: {
@@ -12750,7 +12791,7 @@ function buildHereScreen(state) {
         : state.protagonistLocationId;
     const loc = state.locations[locId] || state.locations[Object.keys(state.locations)[0]];
     if (!loc) {
-        return uiCol([uiText("No places yet. Add one in 📍 Places, or import the world in ⚙️ Opts › Lorebook Map Data.", { color: "#94a3b8", padding: "16px" })], { padding: "8px" });
+        return uiCol([uiText("No places yet. Add one in 📍 Places, or import the world in ⚙️ Settings › Lorebook Map Data.", { color: "#94a3b8", padding: "16px" })], { padding: "8px" });
     }
 
     const cat = categoryInfo(loc.category);
@@ -12934,9 +12975,9 @@ function buildHereScreen(state) {
                     })
                 ], { flex: "1", minWidth: "0", gap: "0", margin: "0" }),
                 // 1.0.23: move them to another sub-zone (or place) from here.
-                uiButton("📍", "modal:open_move_char", {
+                uiButton("↔️ Move", "modal:open_move_char", {
                     payload: { characterId: oc.contact.lorebookId },
-                    style: { width: "26px", minWidth: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em", background: "rgba(16,185,129,0.18)", border: "1px solid rgba(52,211,153,0.4)", color: "#d1fae5" }
+                    style: { height: "24px", padding: "0 7px", margin: "0", fontSize: "0.68em", whiteSpace: "nowrap", flexShrink: "0", background: "rgba(16,185,129,0.18)", border: "1px solid rgba(52,211,153,0.4)", color: "#d1fae5" }
                 }),
                 uiButton("💬", "nav:chat", {
                     payload: { contactId: oc.contact.lorebookId },
@@ -13234,6 +13275,10 @@ function buildOptsScreen(state) {
     // 1.0.28: the options are grouped by what they do. Before, one card held
     // fourteen switches.
     return uiCol([
+        // 1.0.45: the Save buttons next to the number fields are gone.
+        uiText("Switches and numbers on this screen save at once. Only the drinking age needs Apply.", {
+            fontSize: "0.68em", color: "#94a3b8", margin: "0 2px", lineHeight: "1.3"
+        }),
         optsCard("📅 Schedules & Movement", "#38bdf8", [
             chk("Move characters by their schedules as the clock runs (checks every " + clampNum(s.scheduleCheckMinutes, 5, 240, 30) + "m and at each slot start)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
             uiRow([
@@ -13242,11 +13287,10 @@ function buildOptsScreen(state) {
                     kind: "numberInput",
                     fieldKey: "opt_schedule_check",
                     initialValue: clampNum(s.scheduleCheckMinutes, 5, 240, 30),
+                    immediate: true,
+                    changeActionId: "opts:save_schedule_check",
                     style: { width: "72px", margin: "0" }
-                },
-                uiButton("Save", "opts:save_schedule_check", {
-                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
-                })
+                }
             ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0 0" }),
             uiText("With many characters, use a higher number. Each check walks through every schedule, so fewer checks keep the phone faster.", {
                 fontSize: "0.66em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
@@ -13258,19 +13302,18 @@ function buildOptsScreen(state) {
                     kind: "numberInput",
                     fieldKey: "opt_sick_chance",
                     initialValue: clampNum(s.sickDayChancePercent, 0, 25, 3),
+                    immediate: true,
+                    changeActionId: "opts:save_sick_chance",
                     style: { width: "72px", margin: "0" }
-                },
-                uiButton("Save", "opts:save_sick_chance", {
-                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
-                })
+                }
             ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0" }),
             chk("Hazardous weather diverts outdoor characters indoors", "weatherDivertsOutdoorCharacters", s.weatherDivertsOutdoorCharacters),
             chk("Move characters when the story or a chat says they moved (short AI call, only when a place is named)", "narrativeMoves", s.narrativeMoves !== false),
-            uiButton("⚡ Sync to Schedules (Teleport to Current Slot)", "radar:teleport_to_schedules", {
+            uiButton("⚡ Send Everyone to Schedule (Current Slot)", "radar:teleport_to_schedules", {
                 disabled: _isBusy,
                 style: { width: "100%", padding: "6px", margin: "6px 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
             }),
-            uiButton("📅 Generate All Character Schedules (from Lore)", "radar:sync_all_schedules", {
+            uiButton("✨ Write All Schedules (AI, from Lore)", "radar:sync_all_schedules", {
                 disabled: _isBusy,
                 style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.42)", color: "#e0f2fe" }
             })
@@ -13286,11 +13329,10 @@ function buildOptsScreen(state) {
                     kind: "numberInput",
                     fieldKey: "opt_map_scale",
                     initialValue: Number(s.mapScaleMinutesPerUnit) || 0.45,
+                    immediate: true,
+                    changeActionId: "opts:save_scale",
                     style: { width: "72px", margin: "0" }
-                },
-                uiButton("Save", "opts:save_scale", {
-                    style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
-                })
+                }
             ], { alignItems: "center", gap: "6px", width: "100%", margin: "0" })
         ]),
 
@@ -13310,7 +13352,9 @@ function buildOptsScreen(state) {
                     initialValue: drinkingAgeSetting(),
                     style: { width: "72px", margin: "0" }
                 },
-                uiButton("Save", "opts:save_drinking_age", {
+                // 1.0.45: this one number keeps a button, because a new age
+                // rewrites stored schedules. A typing error must not do that.
+                uiButton("Apply", "opts:save_drinking_age", {
                     style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
                 })
             ], { alignItems: "center", gap: "6px", width: "100%", margin: "6px 0 0" }),
@@ -13341,7 +13385,7 @@ function buildOptsScreen(state) {
             uiButton("📤 Export Map to <<<MAPR_DATA>>> (Copy to Lorebook)", "modal:open_export_map_data", {
                 style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(129,140,248,0.18)", border: "1px solid rgba(129,140,248,0.45)", color: "#e0e7ff" }
             }),
-            uiButton("📖 Sync World & Locations from Lorebook (AI)", "world:sync_lore", {
+            uiButton("📖 Import World from Lorebook (AI)", "world:sync_lore", {
                 disabled: _isBusy,
                 style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
             })
@@ -13461,28 +13505,31 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         }));
     }
 
+    // 1.0.45: a sub-zone takes two lines. The first line holds the name and
+    // the remove button. The second line holds the entry button, which now says
+    // "Entry: None / Public / Staff" (before: "🚪 —" / "🚪 Entry" / "🚪 Staff"),
+    // and the two toggles (before: "👗 —" / "👗 Change" and "Open" / "🔒 Private").
+    const szBtn = { height: "22px", padding: "0 7px", fontSize: "0.66em" };
     const subZoneRows = _modalLocationSubZones.map(function (sz, idx) {
-        return uiRow([
-            uiText((sz.isIndoor ? "▪ " : "☀ ") + sz.name, { fontSize: "0.74em", color: "#e2e8f0", flex: "1", margin: "0" }),
-            // 1.0.31: entry role (none, public, staff) and changing room.
-            uiButton(sz.entry === "public" ? "🚪 Entry" : (sz.entry === "staff" ? "🚪 Staff" : "🚪 —"), "modal:loc_cycle_sub_entry", {
-                payload: { index: idx },
-                style: { height: "20px", padding: "0 5px", margin: "0", fontSize: "0.66em", background: sz.entry ? "rgba(56,189,248,0.2)" : "rgba(255,255,255,0.06)", border: sz.entry ? "1px solid rgba(56,189,248,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.entry ? "#bae6fd" : "#94a3b8" }
-            }),
-            uiButton(sz.isClothesSource ? "👗 Change" : "👗 —", "modal:loc_toggle_sub_changing", {
-                payload: { index: idx },
-                style: { height: "20px", padding: "0 5px", margin: "0", fontSize: "0.66em", background: sz.isClothesSource ? "rgba(16,185,129,0.22)" : "rgba(255,255,255,0.06)", border: sz.isClothesSource ? "1px solid rgba(16,185,129,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.isClothesSource ? "#d1fae5" : "#94a3b8" }
-            }),
-            // 1.0.24: a private room takes only residents, unless you move someone there yourself.
-            uiButton(sz.isPrivate ? "🔒 Private" : "Open", "modal:loc_toggle_sub_private", {
-                payload: { index: idx },
-                style: { height: "20px", padding: "0 6px", margin: "0", fontSize: "0.68em", background: sz.isPrivate ? "rgba(245,158,11,0.2)" : "rgba(255,255,255,0.06)", border: sz.isPrivate ? "1px solid rgba(245,158,11,0.5)" : "1px solid rgba(255,255,255,0.15)", color: sz.isPrivate ? "#fde68a" : "#cbd5e1" }
-            }),
-            uiButton("✕", "modal:loc_remove_subzone", {
-                payload: { index: idx },
-                style: { width: "22px", minWidth: "22px", height: "20px", padding: "0", margin: "0", fontSize: "0.72em", background: "rgba(239,68,68,0.2)", border: "1px solid rgba(239,68,68,0.45)", color: "#fecaca" }
-            })
-        ], { alignItems: "center", gap: "4px", width: "100%", padding: "2px 0" });
+        return uiCol([
+            uiRow([
+                uiText((sz.isIndoor ? "▪ " : "☀ ") + sz.name, { fontSize: "0.74em", color: "#e2e8f0", flex: "1", margin: "0" }),
+                uiButton("✕", "modal:loc_remove_subzone", {
+                    payload: { index: idx },
+                    style: { width: "22px", minWidth: "22px", height: "20px", padding: "0", margin: "0", fontSize: "0.72em", background: "rgba(239,68,68,0.2)", border: "1px solid rgba(239,68,68,0.45)", color: "#fecaca" }
+                })
+            ], { alignItems: "center", gap: "4px", width: "100%", margin: "0" }),
+            uiRow([
+                // 1.0.31: entry role (none, public, staff) and changing room.
+                uiButton("Entry: " + (sz.entry === "public" ? "Public" : (sz.entry === "staff" ? "Staff" : "None")), "modal:loc_cycle_sub_entry", {
+                    payload: { index: idx },
+                    style: Object.assign({}, szBtn, { margin: "0", whiteSpace: "nowrap", background: sz.entry ? "rgba(56,189,248,0.2)" : "rgba(255,255,255,0.05)", border: sz.entry ? "1px solid rgba(56,189,248,0.5)" : "1px solid rgba(255,255,255,0.16)", color: sz.entry ? "#f8fafc" : "#94a3b8" })
+                }),
+                uiToggle("Changing Room", !!sz.isClothesSource, "modal:loc_toggle_sub_changing", { payload: { index: idx }, color: "16,185,129", style: szBtn }),
+                // 1.0.24: a private room takes only residents, unless you move someone there yourself.
+                uiToggle("Private", !!sz.isPrivate, "modal:loc_toggle_sub_private", { payload: { index: idx }, color: "245,158,11", style: szBtn })
+            ], { alignItems: "center", gap: "4px", flexWrap: "wrap", width: "100%", margin: "0" })
+        ], { gap: "3px", width: "100%", padding: "2px 0", margin: "0" });
     });
     // 1.0.31: each sub-zone shows its V5 tags in a field you can edit. Before,
     // you could set them only when you added the sub-zone.
@@ -13552,26 +13599,16 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
                 style: pillStyle(_modalLocationVenueRole === vr.id, "#10b981")
             });
         }), { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
+        // 1.0.45: the shared toggle look. Before, each button changed its words
+        // ("🏠 Indoors" / "🌲 Outdoors", "🌐 Public" / "🔒 18+", ...), so the label
+        // did not say what a tap does.
         uiRow([
-            uiButton(_modalLocationIndoor ? "🏠 Indoors" : "🌲 Outdoors", "modal:loc_toggle_indoor", {
-                style: { flex: "1", padding: "5px", margin: "0", fontSize: "0.72em", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
-            }),
-            ...(!isOffMapDraft ? [uiButton(_modalLocationHiddenOnMap ? "🙈 Hidden on Map" : "📍 Shown on Map", "modal:loc_toggle_hidden", {
-                style: {
-                    flex: "1", padding: "5px", margin: "0", fontSize: "0.72em",
-                    background: _modalLocationHiddenOnMap ? "rgba(245,158,11,0.24)" : "rgba(255,255,255,0.06)",
-                    border: _modalLocationHiddenOnMap ? "1px solid #f59e0b" : "1px solid rgba(255,255,255,0.16)",
-                    color: _modalLocationHiddenOnMap ? "#fef3c7" : "#e2e8f0"
-                }
-            })] : []),
-            ...(adultVenuesAllowed() ? [uiButton(_modalLocationAdult ? "🔒 18+" : "🌐 Public", "modal:loc_toggle_adult", {
-                style: { padding: "5px 8px", margin: "0", fontSize: "0.72em", background: _modalLocationAdult ? "rgba(244,63,94,0.22)" : "rgba(255,255,255,0.06)", border: _modalLocationAdult ? "1px solid #f43f5e" : "1px solid rgba(255,255,255,0.16)", color: "#f8fafc" }
-            })] : []),
+            uiToggle("Indoors", _modalLocationIndoor, "modal:loc_toggle_indoor", { color: "14,165,233", style: { padding: "5px 8px", fontSize: "0.72em" } }),
+            ...(!isOffMapDraft ? [uiToggle("Hidden on Map", _modalLocationHiddenOnMap, "modal:loc_toggle_hidden", { color: "245,158,11", style: { padding: "5px 8px", fontSize: "0.72em" } })] : []),
+            ...(adultVenuesAllowed() ? [uiToggle("18+ Only", _modalLocationAdult, "modal:loc_toggle_adult", { color: "244,63,94", style: { padding: "5px 8px", fontSize: "0.72em" } })] : []),
             // 1.0.33: places that serve alcohol need the drinking age (Options).
-            uiButton(_modalLocationAlcohol ? "🍸 Alcohol " + drinkingAgeSetting() + "+" : "🥤 No alcohol", "modal:loc_toggle_alcohol", {
-                style: { padding: "5px 8px", margin: "0", fontSize: "0.72em", background: _modalLocationAlcohol ? "rgba(168,85,247,0.22)" : "rgba(255,255,255,0.06)", border: _modalLocationAlcohol ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)", color: "#f8fafc" }
-            })
-        ], { gap: "5px", width: "100%", margin: "0 0 6px" }),
+            uiToggle("Serves Alcohol (" + drinkingAgeSetting() + "+)", _modalLocationAlcohol, "modal:loc_toggle_alcohol", { color: "168,85,247", style: { padding: "5px 8px", fontSize: "0.72em" } })
+        ], { gap: "5px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
         uiRow([
             uiCol([
                 uiText("Open Hour (0-23)", { fontSize: "0.68em", color: "#94a3b8", margin: "0" }),
@@ -13607,13 +13644,9 @@ async function openAddEditLocationModal(locationId, preserveDrafts) {
         ], { gap: "6px", width: "100%", margin: "0 0 6px" })]),
         uiText("Uniforms & Clothes Source", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
         uiRow([
-            uiButton(_modalLocationIsClothesSource ? "👗 Clothes Source: ON" : "👗 Clothes Source: OFF", "modal:loc_toggle_clothes_source", {
-                style: {
-                    flex: "1", padding: "5px 4px", margin: "0", fontSize: "0.7em", fontWeight: _modalLocationIsClothesSource ? "700" : "500",
-                    background: _modalLocationIsClothesSource ? "rgba(16,185,129,0.24)" : "rgba(255,255,255,0.06)",
-                    border: _modalLocationIsClothesSource ? "1px solid #10b981" : "1px solid rgba(255,255,255,0.16)",
-                    color: _modalLocationIsClothesSource ? "#d1fae5" : "#cbd5e1"
-                }
+            uiToggle("Clothes Source", _modalLocationIsClothesSource, "modal:loc_toggle_clothes_source", {
+                color: "16,185,129",
+                style: { flex: "1", padding: "5px 4px" }
             }),
             ...(editing ? [uiButton("👔 Uniforms & Overrides", "modal:loc_open_uniforms", {
                 payload: { locationId: editing.id },
@@ -15797,7 +15830,7 @@ async function openConfirmScheduleOverrideModal(opts) {
                 ),
                 uiText(
                     state.settings.ignoreLoreMapData === true
-                        ? ("Do you want to clear the current schedule and regenerate it with AI? (Ignore <<<MAPR_DATA>>> is enabled in Opts.)")
+                        ? ("Do you want to clear the current schedule and regenerate it with AI? (Ignore <<<MAPR_DATA>>> is enabled in Settings.)")
                         : ("Do you want to clear the current schedule and override it? If schedule data exists for " + charName +
                             " in a <<<MAPR_DATA>>> Lorebook entry, it will be fully loaded (0 AI); otherwise Mapr will regenerate it with AI."),
                     { fontSize: "0.72em", color: "#cbd5e1", margin: "0 0 10px", lineHeight: "1.35" }
@@ -15866,11 +15899,43 @@ async function openConfirmScheduleOverrideModal(opts) {
             ),
             uiText(
                 state.settings.ignoreLoreMapData === true
-                    ? "Choosing 'Override All' will clear existing schedules and regenerate all of them with AI (Ignore <<<MAPR_DATA>>> is enabled in Opts)."
+                    ? "Choosing 'Override All' will clear existing schedules and regenerate all of them with AI (Ignore <<<MAPR_DATA>>> is enabled in Settings)."
                     : "Choosing 'Override All' will clear existing schedules and fully reload any character found in <<<MAPR_DATA>>> (0 AI), then generate the rest with AI.",
                 { fontSize: "0.72em", color: "#cbd5e1", margin: "0 0 10px", lineHeight: "1.35" }
             ),
             uiRow(btnRow, { gap: "5px", width: "100%" })
+        ]
+    }, false);
+}
+
+// 1.0.45: one shared confirm window for an action that deletes something. The
+// red button sends o.actionId again with payload.confirmed = true, so the
+// handler of the action also holds the confirm step.
+async function openConfirmModal(o) {
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "confirm_action",
+        title: o.title,
+        size: "small",
+        replaceExisting: true,
+        content: [
+            uiText(o.text, { fontSize: "0.8em", fontWeight: "700", color: "#fecaca", margin: "0 0 6px", lineHeight: "1.35" }),
+            ...(o.detail ? [uiText(o.detail, { fontSize: "0.72em", color: "#cbd5e1", margin: "0 0 10px", lineHeight: "1.4" })] : []),
+            uiRow([
+                uiButton("Cancel", "noop", {
+                    closeModalId: "confirm_action",
+                    style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em" }
+                }),
+                uiButton(o.confirmLabel, o.actionId, {
+                    closeModalId: "confirm_action",
+                    payload: Object.assign({}, o.payload || {}, { confirmed: true }),
+                    style: {
+                        flex: "1.6", padding: "6px", margin: "0", fontSize: "0.74em", fontWeight: "700",
+                        background: "rgba(220,38,38,0.45)", border: "1px solid #ef4444", color: "#fef2f2"
+                    }
+                })
+            ], { gap: "6px", width: "100%" })
         ]
     }, false);
 }
@@ -16255,6 +16320,16 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "map:clear_backdrop") {
+        if (state.mapBackdropImageId && payload.confirmed !== true) {
+            await openConfirmModal({
+                title: "🗑️ Remove the AI Map?",
+                text: "The AI map image goes away, and the drawn map comes back.",
+                detail: "Mapr also deletes the image from the Gallery. A new AI map needs a new image generation. You cannot undo this step.",
+                confirmLabel: "🗑️ Remove AI Map",
+                actionId: "map:clear_backdrop"
+            });
+            return;
+        }
         if (state.mapBackdropImageId) {
             const old = state.mapBackdropImageId;
             state.mapBackdropImageId = null;
@@ -16412,13 +16487,13 @@ async function handleUiEvent(data) {
             if (pr.pinnedUntilTs && pr.pinnedUntilTs > currTs) {
                 pr.pinnedUntilTs = null;
                 pr.pinnedAtTs = null;
-                toast("Unpinned " + getContactDisplayName(cid) + ".", "info");
+                toast(getContactDisplayName(cid) + " is free to move again.", "info");
             } else {
                 setCharacterPin(state, cid, 240);
                 const pinMin = pr.pinnedUntilTs - currTs;
                 toast(pinMin < 240
-                    ? ("Pinned " + getContactDisplayName(cid) + " until " + formatHour12(Math.floor(((pr.pinnedUntilTs % 1440) + 1440) % 1440 / 60), pr.pinnedUntilTs % 60) + ", when work or school starts.")
-                    : ("Pinned " + getContactDisplayName(cid) + " for 4 hours."), "info");
+                    ? (getContactDisplayName(cid) + " stays here until " + formatHour12(Math.floor(((pr.pinnedUntilTs % 1440) + 1440) % 1440 / 60), pr.pinnedUntilTs % 60) + ", when work or school starts.")
+                    : (getContactDisplayName(cid) + " stays here for 4 hours."), "info");
             }
             await saveState(state);
             await renderApp();
@@ -16628,19 +16703,25 @@ async function handleUiEvent(data) {
         return;
     }
 
+    // 1.0.45: the three number settings below save on each change of the field
+    // (numberInput with immediate). They show no toast and do not draw the
+    // screen again, because a redraw would replace the text in the field while
+    // the player types. A value outside the range saves as the nearest limit.
     if (actionId === "opts:save_scale") {
-        state.settings.mapScaleMinutesPerUnit = clampNum(drafts.opt_map_scale, 0.1, 3.0, 0.45);
-        await saveState(state);
-        toast("Walk scale saved (" + state.settings.mapScaleMinutesPerUnit + " min/unit).", "success");
-        await renderApp();
+        const next = clampNum(typeof value === "number" ? value : drafts.opt_map_scale, 0.1, 3.0, 0.45);
+        if (next !== state.settings.mapScaleMinutesPerUnit) {
+            state.settings.mapScaleMinutesPerUnit = next;
+            await saveState(state);
+        }
         return;
     }
 
     if (actionId === "opts:save_schedule_check") {
-        state.settings.scheduleCheckMinutes = Math.round(clampNum(drafts.opt_schedule_check, 5, 240, 30));
-        await saveState(state);
-        toast("Schedule check interval saved (" + state.settings.scheduleCheckMinutes + "m).", "success");
-        await renderApp();
+        const next = Math.round(clampNum(typeof value === "number" ? value : drafts.opt_schedule_check, 5, 240, 30));
+        if (next !== state.settings.scheduleCheckMinutes) {
+            state.settings.scheduleCheckMinutes = next;
+            await saveState(state);
+        }
         return;
     }
 
@@ -16655,10 +16736,11 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "opts:save_sick_chance") {
-        state.settings.sickDayChancePercent = Math.round(clampNum(drafts.opt_sick_chance, 0, 25, 3));
-        await saveState(state);
-        toast("Weekday sick-day chance saved (" + state.settings.sickDayChancePercent + "%).", "success");
-        await renderApp();
+        const next = Math.round(clampNum(typeof value === "number" ? value : drafts.opt_sick_chance, 0, 25, 3));
+        if (next !== state.settings.sickDayChancePercent) {
+            state.settings.sickDayChancePercent = next;
+            await saveState(state);
+        }
         return;
     }
 
@@ -16706,6 +16788,21 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "opts:restore_all_prompts") {
+        const customCount = Object.keys(state.promptOverrides || {}).length;
+        if (customCount === 0) {
+            toast("All LLM prompts already use the defaults.", "info");
+            return;
+        }
+        if (payload.confirmed !== true) {
+            await openConfirmModal({
+                title: "↺ Restore All Default Prompts?",
+                text: "Mapr deletes your " + customCount + " custom prompt" + (customCount === 1 ? "" : "s") + " and uses the default text again.",
+                detail: "You cannot undo this step. To keep a custom prompt, copy its text first.",
+                confirmLabel: "↺ Restore Defaults",
+                actionId: "opts:restore_all_prompts"
+            });
+            return;
+        }
         state.promptOverrides = {};
         await saveState(state);
         toast("Restored all LLM prompts to defaults.", "info");
@@ -16714,6 +16811,21 @@ async function handleUiEvent(data) {
     }
 
     if (actionId === "opts:purge_postcards") {
+        let imageCount = state.mapBackdropImageId ? 1 : 0;
+        const purgeKeys = Object.keys(state.locations);
+        for (let i = 0; i < purgeKeys.length; i++) {
+            if (state.locations[purgeKeys[i]] && state.locations[purgeKeys[i]].postcardImageId) imageCount++;
+        }
+        if (imageCount > 0 && payload.confirmed !== true) {
+            await openConfirmModal({
+                title: "🧹 Delete Mapr Images?",
+                text: "Mapr deletes " + imageCount + " image" + (imageCount === 1 ? "" : "s") + ": the postcards of the places" + (state.mapBackdropImageId ? " and the AI map" : "") + ".",
+                detail: "Mapr also deletes them from the Gallery. A new postcard or AI map needs a new image generation. You cannot undo this step.",
+                confirmLabel: "🧹 Delete Images",
+                actionId: "opts:purge_postcards"
+            });
+            return;
+        }
         await purgeAllPostcardThumbnails();
         return;
     }
@@ -16892,7 +17004,7 @@ async function handleUiEvent(data) {
 
     if (actionId === "modal:loc_check_map_data") {
         if (state.settings.ignoreLoreMapData === true) {
-            toast("Ignore <<<MAPR_DATA>>> is enabled in Opts — disable it to import Map Data.", "info");
+            toast("Ignore <<<MAPR_DATA>>> is enabled in Settings — disable it to import Map Data.", "info");
             return;
         }
         const nameQuery = String(drafts.loc_name || "").trim();
