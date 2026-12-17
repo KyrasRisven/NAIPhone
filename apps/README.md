@@ -10,3 +10,7 @@ Each folder is an app that runs as its own NovelAI script and plugs into NAIPhon
 | `dressr/` | Closet and Outfit Manager: what each character owns and wears, saved outfits for different occasions, and try-on photos.
 | `mapr/` | Locations: Characters can exist in locations, have schedules, move around, and reject your invites because they're busy (hopefully they won't).
 Bloomr is built into the main script. Kyras's separate Bloomr app is a test build; do not add it alongside the built-in one.
+
+## The App Store list
+
+`apps.json` lists these apps for the phone's 🛍️ App Store screen: id, name, icon, version, file and a one-line description. The build copies it into NAIPhone. When you change an app's version, change it in `apps.json` too; `node tools/check.mjs` fails when they differ. A new app needs a new entry here to show in the store. Set `"adultOnly": true` on an adult-only app, so the store can hide it while adult content is off.

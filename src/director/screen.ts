@@ -24,14 +24,14 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
     // ── Hex shortcut
     if (!contact.isGroup) {
         const _hx = await getHex(contactId);
-        content.push(btn(hexIsActive(_hx) ? `\ud83d\udd2e Hex: ${hexReadout(_hx)}` : `\ud83d\udd2e Hex ${contact.displayName}`, async () => { await close(); await openHexModal(contactId); }));
+        content.push(btn(hexIsActive(_hx) ? `\ud83d\udd2e Hex: ${await hexReadoutFor(contactId, _hx)}` : `\ud83d\udd2e Hex ${contact.displayName}`, async () => { await close(); await openHexModal(contactId); }));
     } else {
         for (const _mid of (contact.memberIds || [])) {
             if (_mid === state.currentPersonaId) continue;
             const _mc = state.contacts.find(c => c.lorebookId === _mid);
             if (!_mc) continue;
             const _hx = await getHex(_mid);
-            content.push(btn(`\ud83d\udd2e Hex ${_mc.displayName}${hexIsActive(_hx) ? ": " + hexReadout(_hx) : ""}`, async () => { await close(); await openHexModal(_mid); }));
+            content.push(btn(`\ud83d\udd2e Hex ${_mc.displayName}${hexIsActive(_hx) ? ": " + await hexReadoutFor(_mid, _hx) : ""}`, async () => { await close(); await openHexModal(_mid); }));
         }
     }
 

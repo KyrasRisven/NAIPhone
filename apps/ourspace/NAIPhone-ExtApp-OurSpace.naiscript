@@ -4632,7 +4632,7 @@ async function handleUiEvent(evt: {
 
 const client = new NAIPhoneExternalAppClient({
     appId: APP_ID,
-    version: "1.11.0",
+    version: "1.11.1",
     label: "OurSpace",
     emoji: "🌟",
     iconBg: "linear-gradient(135deg, #003399, #1d5fd6, #4ea1ff)",

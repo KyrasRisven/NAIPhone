@@ -58,9 +58,9 @@ async function openCharacterPage(lorebookId: string): Promise<void> {
         looks: join([String(c.fullName || "").trim() ? "tags set" : "no tags", ref && ref.image ? "reference photo" : "", sheet?.dailyOutfit ? "daily outfit" : "", c.soloPhotos ? "photos of just them" : "", props.length ? `${props.length} prop${props.length === 1 ? "" : "s"}` : ""]),
         texting: join([verbLabel, c.enableVoice ? "voice only" : "", textRulesActive(rules) ? "texting rules on" : ""]) || "defaults",
         roleplay: roleplayOn(c) ? join(["on", c.narrateActions ? "actions as blurbs" : "", `snapshots through ${pov === "me" ? meName : name}'s eyes`]) : "off",
-        now: join([hexIsActive(hx) ? `hexed: ${hexReadout(hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : "", isToday ? `wearing ${today.tags}` : ""]) || "nothing special",
+        now: join([hexIsActive(hx) ? `hexed: ${await hexReadoutFor(lorebookId, hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : "", isToday ? `wearing ${today.tags}` : ""]) || "nothing special",
         know: join([rels.length ? `${rels.length} relationship${rels.length === 1 ? "" : "s"}` : "no relationships", `${(c.lorebookAwareness || []).length} lorebook${(c.lorebookAwareness || []).length === 1 ? "" : "s"}`, `${(c.chatsAwareness || []).length} chat${(c.chatsAwareness || []).length === 1 ? "" : "s"}`]),
-        social: join([lustron ? `Lustron: ${String(lustron.name || "creator")}` : "", bloomr ? "Bloomr profile" : ""]) || "not on any app",
+        social: NAIPHONE_LITE ? "not in NAIPhone Lite" : join([lustron ? `Lustron: ${String(lustron.name || "creator")}` : "", bloomr ? "Bloomr profile" : ""]) || "not on any app",
     };
     const row = (icon: string, title: string, summary: string, cb: () => Promise<void>) => api.v1.ui.part.button({
         text: `${icon}  ${title}  ›\n${summary}`,
@@ -148,8 +148,8 @@ async function openPlayerPage(): Promise<void> {
             row("\u{1F5BC}\uFE0F", "Looks and photos", join([String(me.fullName || "").trim() ? "tags set" : "no tags", refs[id]?.image ? "reference photo" : ""]), () => go(async () => { _playerPageSection = "looks"; await openUserSettingsModal(); })),
             row("\u{1F4DD}", "Character sheet", sheetHasContent(sheet) ? "filled in" : "empty", () => go(() => openCharacterSheetModal(id, name, back))),
             row("\u{1F4F7}", "Reference photos", refs[id]?.image ? "set" : "none", () => go(() => openPreciseReferenceModal(id, back))),
-            row("\u2728", "Right now", join([hexIsActive(hx) ? `hexed: ${hexReadout(hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : ""]) || "nothing special", () => go(() => openCharacterRightNow(id))),
-            row("\u{1F4F1}", "Bloomr profile", bloomrMine ? "set up" : "not set up", () => go(() => openBloomrMyProfileModal())),
+            row("\u2728", "Right now", join([hexIsActive(hx) ? `hexed: ${await hexReadoutFor(id, hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : ""]) || "nothing special", () => go(() => openCharacterRightNow(id))),
+            ...(NAIPHONE_LITE ? [] : [row("\u{1F4F1}", "Bloomr profile", bloomrMine ? "set up" : "not set up", () => go(() => openBloomrMyProfileModal()))]),
         ]
     }, back);
 }
@@ -198,7 +198,7 @@ async function openCharacterRightNow(lorebookId: string): Promise<void> {
         title: `${name} · Right now`, size: "small",
         content: [
             btn("\u{1F52E} Hex  ›", () => go(() => openHexModal(lorebookId))),
-            line(hexIsActive(hx) ? hexReadout(hx) : "Not hexed."),
+            line(hexIsActive(hx) ? await hexReadoutFor(lorebookId, hx) : "Not hexed."),
             btn(`\u{1FA79} Conditions (${conds.length})  ›`, () => go(() => openConditionsModal(lorebookId, name, back))),
             line(conds.length ? conds.map(x => x.name).join("; ") : "None. Drunk, soaked, hurt, exhausted and so on."),
             btn("\u{1F455} Today's outfit", async () => {
@@ -224,11 +224,14 @@ async function openCharacterSocial(lorebookId: string): Promise<void> {
     const btn = (t: string, cb: () => Promise<void>) => api.v1.ui.part.button({ text: t, style: { width: "100%", padding: "7px 10px", margin: "2px 0", textAlign: "left", fontSize: "0.86em" }, callback: cb });
     const leave = async (fn: () => Promise<void>) => { try { await handle?.close(); } catch {} await fn(); };
     const content: UIPart[] = [];
-    if (lustron && adult) {
+    if (NAIPHONE_LITE) {
+        content.push(line("Lustron and Bloomr are not in NAIPhone Lite. Their pages are kept and come back with the full NAIPhone."));
+    } else if (lustron && adult) {
         content.push(btn(`\u{1F525} Lustron: ${String(lustron.name || "creator")}  \u203a`, () => leave(async () => { _lustronOpenCreatorId = lorebookId; await renderLustronWindow(); })));
         content.push(line(`${(lustron.posts || []).length} posts. Opens their page; switch on Edit mode there to change tags, tiers and spiciness.`));
     } else content.push(line(lustron ? "Has a Lustron page (adult content is switched off)." : "Not a Lustron creator."));
-    if (bloomr) {
+    if (NAIPHONE_LITE) { /* no Bloomr in Lite */ }
+    else if (bloomr) {
         content.push(btn("\u{1F338} Bloomr profile  \u203a", () => leave(async () => { await renderBloomrProfileView(lorebookId); })));
         content.push(btn("\u270F\uFE0F Edit Bloomr profile  \u203a", () => leave(async () => { await openBloomrEditProfileModal(lorebookId); })));
     } else content.push(line("No Bloomr profile."));

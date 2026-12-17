@@ -4,9 +4,9 @@ id: naiphone-ext-discard
 name: NAIPhone External App - Discard (Card Games)
 createdAt: 1796950000000
 updatedAt: 1796950000000
-version: 1.1.0
+version: 1.1.1
 author: Shizuku / External Port
-description: Standalone Discard card games app for NAIPhone v9.2.0+ (naiphone-ext v1.1). Includes Texas Hold'em, Blackjack, Durak, and Strip Poker with full character dialogue, dynamic wardrobe generation, companion bridge portrait & card animations, Clickr credit wagers, and Instructions Manager integration.
+description: Standalone Discard card games app for NAIPhone v9.2.0+ (naiphone-ext v1.1). Includes Texas Hold'em, Blackjack, Durak, and Strip Poker (adult content only) with full character dialogue, dynamic wardrobe generation, companion bridge portrait & card animations, Clickr credit wagers, and Instructions Manager integration.
 memoryLimit: 12
 config:
   - name: app_label
@@ -403,7 +403,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "discard",
-  version: "1.1.0",
+  version: "1.1.1",
   label: "Discard",
   emoji: "♦️",
   homePartId: "chat-sim-home-app-icon-discard",
@@ -6045,6 +6045,10 @@ _discardBusy=false;
 }
 }
 async function discardStartGameFromTitle(gameMode:DiscardGameMode):Promise<void>{
+if(gameMode==="strip poker"&&!(await getHostAdultContentEnabled())){
+api.v1.ui.toast("Strip Poker needs adult content turned on.",{type:"warning"});
+return;
+}
 const data=await getDiscardData();
 const invited=DISCARD_TABLE_SLOTS.map(s=>data.players[s]).filter(Boolean);
 if(invited.length<DISCARD_MIN_INVITES){
@@ -9235,7 +9239,7 @@ const canWager=clickr.clickrScore>=data.wager;
 const invitedCount=DISCARD_TABLE_SLOTS.filter(s=>data.players[s]).length;
 const canPlay=invitedCount>=DISCARD_MIN_INVITES&&canWager;
 const canPlayStrip=canPlay&&adultContentEnabled;
-const stripBtnText=adultContentEnabled?"♠️ PLAY STRIP POKER ♥️":"🔞 PLAY STRIP POKER 🔞";
+const stripBtnText="♠️ PLAY STRIP POKER ♥️";
 const playBtnStyle={
 width:"270px",
 maxWidth:"270px",
@@ -9445,7 +9449,8 @@ style:{
 },
 callback:async()=>{}
 })),
-discardPlayRow("strip",vui.part.button({
+// 1.1.1: Strip Poker is adult-only, so the row is left out while adult content is off.
+...(!adultContentEnabled?[]:[discardPlayRow("strip",vui.part.button({
 id:"discard-play-strip",
 text:stripBtnText,
 disabled: !canPlayStrip,
@@ -9456,7 +9461,7 @@ opacity:canPlayStrip?"1":"0.4",
 },
 callback:async()=>{if(canPlayStrip)
 await discardStartGameFromTitle("strip poker");}
-}),()=>openDiscardStripSettingsModal()),
+}),()=>openDiscardStripSettingsModal())]),
 discardPlayRow("durak",vui.part.button({
 id:"discard-play-durak",
 text:"🔧 PLAY DURAK 🔧",

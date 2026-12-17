@@ -33,7 +33,7 @@ async function _settingsChatScreenPart(): Promise<UIPart> {
         id: "settings-chat-screen-section", title: "Chat screen", initialCollapsed: false, style: { padding: "0" },
         content: [
             tick("Compact view (smaller bubbles and photos)", p.compactMode === true, v => ({ compactMode: v })),
-            tick("Characters see Scrollr posts in chats", p.scrollrVisibility !== false, v => ({ scrollrVisibility: v })),
+            ...(NAIPHONE_LITE ? [] : [tick("Characters see Scrollr posts in chats", p.scrollrVisibility !== false, v => ({ scrollrVisibility: v }))]),
             api.v1.ui.part.text({ text: "Images on or off for the whole story is \"Allow contacts to send images\" below. To ask for a photo with the next reply, use the Director.", style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" } })
         ]
     });
@@ -117,7 +117,7 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
         _settingsRowButton("\u{1F9E0}", "Memory and model", join([`context: ${cs.label}`, mb.label]), () => go(() => openSettingsSection("memory", refresh))),
         _settingsRowButton("\u{1F5BC}\uFE0F", "Pictures", join([`${(p.imageProps || []).length} props`, p.autoViewImage === true ? "photos open by themselves" : "tap to view photos"]), () => go(() => openSettingsSection("pictures", refresh))),
         _settingsRowButton("\u{1F3A8}", "Look", join([`${p.app_columns === 4 ? 4 : 3} columns`, wallpaper ? "your wallpaper" : "default wallpaper"]), () => go(() => openSettingsSection("look", refresh))),
-        _settingsRowButton("\u{1F4F1}", "Apps", join(["Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
+        _settingsRowButton("\u{1F4F1}", "Apps", join([NAIPHONE_LITE ? "App Store, Tempest, add-ons" : "Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
         _settingsRowButton("\u{1F514}", "Sounds and alerts", "background activity per app", () => go(() => openSettingsSection("alerts", refresh))),
         _settingsRowButton("\u{1F4BE}", "Data", "backups, restore, clean up, delete", () => go(() => openSettingsData(refresh))),
         _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and hooks to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
@@ -185,11 +185,14 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
     const go = async (fn: () => Promise<void>) => { try { await handle?.close(); } catch {} await fn(); };
     const app = (icon: string, view: SettingsView, line: string) => _settingsRowButton(icon, SETTINGS_VIEW_TITLE[view], line, () => go(() => openSettingsSection(view, refresh)));
     handle = await navModalOpen({ title: "\u{1F4F1} Apps", size: "small", content: [
-        app("\u{1F4F0}", "app_scrollr", "inbox, server, activity, filters, language"),
-        app("\u{1F497}", "app_bloomr", "language"),
-        app("\u{1F525}", "app_lustron", "language and accounts"),
+        _settingsRowButton("\u{1F6CD}\uFE0F", "App Store", "add-on apps: what's in this story, updates, where to get the rest", () => go(() => openAppStore())),
+        ...(NAIPHONE_LITE ? [] : [
+            app("\u{1F4F0}", "app_scrollr", "inbox, server, activity, filters, language"),
+            app("\u{1F497}", "app_bloomr", "language"),
+            app("\u{1F525}", "app_lustron", "language and accounts")
+        ]),
         app("\u26C5", "app_tempest", "story context"),
-        app("\u{1F5B1}\uFE0F", "app_clickr", "hardcore mode for chats Clickr starts"),
+        ...(NAIPHONE_LITE ? [] : [app("\u{1F5B1}\uFE0F", "app_clickr", "hardcore mode for chats Clickr starts")]),
         ...buildExternalAppsSettingsRows(go),
         _settingsRowButton("\u{1F457}", "Clothing providers (Hook A)", (() => {
             const disabledCount = Object.values((p.hookADisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
@@ -199,7 +202,7 @@ async function openSettingsApps(refresh: () => void): Promise<void> {
             const disabledCount = Object.values((p.hookDDisabledApps || {}) as Record<string, boolean>).filter(Boolean).length;
             return disabledCount > 0 ? `${disabledCount} app${disabledCount === 1 ? "" : "s"} disabled` : "enabled for all apps";
         })(), () => go(() => openHookDLocationSettingsModal(refresh))),
-        _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, "edit any Scrollr, Bloomr or Lustron post or profile, and OurSpace profiles", async () => {
+        _settingsRowButton("\u270F\uFE0F", `Edit mode: ${p.socialEditMode === true ? "on" : "off"}`, NAIPHONE_LITE ? "edit OurSpace profiles" : "edit any Scrollr, Bloomr or Lustron post or profile, and OurSpace profiles", async () => {
             const q = await getPrefs();
             await savePrefs({ ...q, socialEditMode: !((q as any).socialEditMode === true) } as any);
             await go(() => openSettingsApps(refresh));

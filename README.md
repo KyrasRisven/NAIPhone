@@ -7,9 +7,10 @@ Based on Chat Simulator by Davits1, built on NAIPhone V8 by Myrmex.
 ## Install
 
 1. **The script.** In NovelAI, open your story's script settings and add `NAIPhone.naiscript` from the latest release.
-2. **The bridge.** Install [Tampermonkey](https://www.tampermonkey.net/), then add `bridge/NAIPhone-bridge.user.js`. It draws the images and much of the phone's look.
-3. **The story painter.** Also add `bridge/NAIPhone-story-painter.user.js` to Tampermonkey. It puts Camera photos into the story and plays the phone sounds. Without it, Camera photos stay on "Developing" and never appear in the story.
-4. **Apps (optional).** Extra apps are separate scripts. Add each one to the same story the same way, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.
+   - Want a smaller phone? `NAIPhone-Lite.naiscript` is the same phone without Lustron, Scrollr, Clickr and Bloomr. Add one or the other, not both. Your saved posts, profiles and credits in those apps are kept if you switch.
+2. **The bridge.** Install [Tampermonkey](https://www.tampermonkey.net/), then add `bridge/NAIPhone-bridge.user.js`. It draws the images, puts Camera photos into the story, plays the phone sounds, and does much of the phone's look.
+   - Had the separate **Story Painter** userscript from before bridge 8.4.26? It's built into the bridge now, so remove it from Tampermonkey.
+3. **Apps (optional).** Extra apps are separate scripts. The phone's 🛍️ App Store lists them and says which ones need an update. Add each one to the same story the same way, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.
 
 Use the built files from the Releases page. The file in `src/` is the annotated source and is too large for NovelAI.
 
@@ -20,7 +21,7 @@ To try the newest code before a release: open the **Actions** tab, click the new
 | Folder | What it holds |
 | --- | --- |
 | `src/` | `NAIPhone.naiscript`, the annotated source. Edit this one. |
-| `bridge/` | The Tampermonkey userscripts: the bridge (images and the phone's look) and the story painter (Camera photos in the story, phone sounds). |
+| `bridge/` | The Tampermonkey userscript (the bridge): images, Camera photos in the story, phone sounds, and the phone's look. |
 | `apps/` | Apps that run as their own scripts and plug into the phone. |
 | `docs/` | How the external app API works. |
 | `tools/` | Build and checks. |
@@ -33,7 +34,7 @@ npm install
 npm run check
 ```
 
-`npm run check` builds `dist/NAIPhone.naiscript` and runs every release check. See [CONTRIBUTING.md](CONTRIBUTING.md).
+`npm run check` builds `dist/NAIPhone.naiscript` and `dist/NAIPhone-Lite.naiscript` and runs every release check. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 

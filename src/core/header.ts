@@ -3,7 +3,7 @@ compatibilityVersion: naiscript-1.0
 id: chat-simulator-v3
 name: Chat Simulator (Phone) - Codex Fork
 createdAt: 1770950000000
-updatedAt: 1797426914195
+updatedAt: 1797526506556
 version: 9.1.10
 author: Shizuku
 description: Based on Chat Simulator script by Davits1, built on NAIPhone V8 by Myrmex. NAIPhone is a living phone experience for your story, built around messenger chat. Talk in private and group threads, switch POV between characters, and let lore, memory, and story context shape every reply. Enjoy image generation without leaving the conversation as contact send their photos right into the chat. Explore a social network, games and dating app while characters attend to their background activities.
@@ -53,7 +53,7 @@ config:
     prettyName: ――― Phone Sounds ―――
     type: boolean
     default: false
-    description: Play quiet notification sounds for incoming and sent messages, background activity and the camera shutter. Requires the companion "NAIPhone Camera — Story Painter" userscript (v1.5.0 or newer); without it this setting does nothing.
+    description: Play quiet notification sounds for incoming and sent messages, background activity and the camera shutter. Needs the NAIPhone bridge userscript (8.4.26 or newer, which has the sounds built in); without it this setting does nothing.
   - name: v5_image_budget
     prettyName: ――― V5 Image Budget ―――
     type: int

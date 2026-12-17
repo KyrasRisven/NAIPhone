@@ -160,6 +160,8 @@ async function forgetContactData(contactId: string, displayName = ""): Promise<v
         for (const k of ["chat_sim_hex", "snapshot_pov", "rp_conditions", "chat_sim_director", "daily_outfits", "chat_sim_draft_msg"]) {
             if (c[k] && typeof c[k] === "object" && contactId in c[k]) delete c[k][contactId];
         }
+        // 9.1.10: and any hex crush on them.
+        for (const hx of Object.values(c.chat_sim_hex || {}) as any[]) if (hx && hx.crushes && contactId in hx.crushes) delete hx.crushes[contactId];
         const nameLc = String(displayName || "").trim().toLowerCase();
         if (nameLc && c.camera_cast && typeof c.camera_cast === "object") delete c.camera_cast[nameLc];
         await saveAppCache(c);
@@ -184,6 +186,13 @@ async function forgetContactData(contactId: string, displayName = ""): Promise<v
     } catch {}
     try { await pruneOrphanImageRequests(); } catch {}
     try { await saveCharacterSheet(contactId, null); } catch {}
+    // 9.1.10: crushes on them in other characters' sheets.
+    try {
+        const all = await getCharacterSheets();
+        let dirty = false;
+        for (const sh of Object.values(all)) if (sh && sh.crushes && contactId in sh.crushes) { delete sh.crushes[contactId]; dirty = true; }
+        if (dirty) await guardedStoryStorageSet(STORAGE_KEY_SHEETS, all);
+    } catch {}
     try {
         const rel = await getRelationships();
         const kept = rel.filter(r => r.from !== contactId && r.to !== contactId);
