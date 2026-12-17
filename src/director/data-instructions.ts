@@ -71,16 +71,26 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
                     if (ph) out.push(ph);
                 }
             }
+            // 9.1.10: crushBlockFor adds the speaker's usual crushes from their
+            // sheet (empty when a hex is on them, since the hex lists them).
             if (!contact.isGroup) {
                 const hb = await hexInstructionFor(contact.lorebookId, contactName, true, contact.lorebookId);
                 if (hb) out.push(hb);
+                const cb = await crushBlockFor(contact.lorebookId, contactName);
+                if (cb) out.push(cb);
             } else if (_forcedGenSenderId) {
-                const hb = await hexInstructionFor(_forcedGenSenderId, await resolveDisplayName(_forcedGenSenderId), true, contact.lorebookId);
+                const _fn = await resolveDisplayName(_forcedGenSenderId);
+                const hb = await hexInstructionFor(_forcedGenSenderId, _fn, true, contact.lorebookId);
                 if (hb) out.push(hb);
+                const cb = await crushBlockFor(_forcedGenSenderId, _fn);
+                if (cb) out.push(cb);
             } else {
                 for (const mid of (contact.memberIds || [])) {
-                    const hb = await hexInstructionFor(mid, await resolveDisplayName(mid), false, contact.lorebookId);
+                    const _mn = await resolveDisplayName(mid);
+                    const hb = await hexInstructionFor(mid, _mn, false, contact.lorebookId);
                     if (hb) out.push(hb);
+                    const cb = await crushBlockFor(mid, _mn);
+                    if (cb) out.push(cb);
                 }
             }
         } catch (e) { /* a hex is optional, never a blocker */ }

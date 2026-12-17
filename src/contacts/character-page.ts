@@ -58,7 +58,7 @@ async function openCharacterPage(lorebookId: string): Promise<void> {
         looks: join([String(c.fullName || "").trim() ? "tags set" : "no tags", ref && ref.image ? "reference photo" : "", sheet?.dailyOutfit ? "daily outfit" : "", c.soloPhotos ? "photos of just them" : "", props.length ? `${props.length} prop${props.length === 1 ? "" : "s"}` : ""]),
         texting: join([verbLabel, c.enableVoice ? "voice only" : "", textRulesActive(rules) ? "texting rules on" : ""]) || "defaults",
         roleplay: roleplayOn(c) ? join(["on", c.narrateActions ? "actions as blurbs" : "", `snapshots through ${pov === "me" ? meName : name}'s eyes`]) : "off",
-        now: join([hexIsActive(hx) ? `hexed: ${hexReadout(hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : "", isToday ? `wearing ${today.tags}` : ""]) || "nothing special",
+        now: join([hexIsActive(hx) ? `hexed: ${await hexReadoutFor(lorebookId, hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : "", isToday ? `wearing ${today.tags}` : ""]) || "nothing special",
         know: join([rels.length ? `${rels.length} relationship${rels.length === 1 ? "" : "s"}` : "no relationships", `${(c.lorebookAwareness || []).length} lorebook${(c.lorebookAwareness || []).length === 1 ? "" : "s"}`, `${(c.chatsAwareness || []).length} chat${(c.chatsAwareness || []).length === 1 ? "" : "s"}`]),
         social: NAIPHONE_LITE ? "not in NAIPhone Lite" : join([lustron ? `Lustron: ${String(lustron.name || "creator")}` : "", bloomr ? "Bloomr profile" : ""]) || "not on any app",
     };
@@ -148,7 +148,7 @@ async function openPlayerPage(): Promise<void> {
             row("\u{1F5BC}\uFE0F", "Looks and photos", join([String(me.fullName || "").trim() ? "tags set" : "no tags", refs[id]?.image ? "reference photo" : ""]), () => go(async () => { _playerPageSection = "looks"; await openUserSettingsModal(); })),
             row("\u{1F4DD}", "Character sheet", sheetHasContent(sheet) ? "filled in" : "empty", () => go(() => openCharacterSheetModal(id, name, back))),
             row("\u{1F4F7}", "Reference photos", refs[id]?.image ? "set" : "none", () => go(() => openPreciseReferenceModal(id, back))),
-            row("\u2728", "Right now", join([hexIsActive(hx) ? `hexed: ${hexReadout(hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : ""]) || "nothing special", () => go(() => openCharacterRightNow(id))),
+            row("\u2728", "Right now", join([hexIsActive(hx) ? `hexed: ${await hexReadoutFor(id, hx)}` : "", conds.length ? conds.map(x => x.name.split(":")[0]).join(", ") : ""]) || "nothing special", () => go(() => openCharacterRightNow(id))),
             ...(NAIPHONE_LITE ? [] : [row("\u{1F4F1}", "Bloomr profile", bloomrMine ? "set up" : "not set up", () => go(() => openBloomrMyProfileModal()))]),
         ]
     }, back);
@@ -198,7 +198,7 @@ async function openCharacterRightNow(lorebookId: string): Promise<void> {
         title: `${name} · Right now`, size: "small",
         content: [
             btn("\u{1F52E} Hex  ›", () => go(() => openHexModal(lorebookId))),
-            line(hexIsActive(hx) ? hexReadout(hx) : "Not hexed."),
+            line(hexIsActive(hx) ? await hexReadoutFor(lorebookId, hx) : "Not hexed."),
             btn(`\u{1FA79} Conditions (${conds.length})  ›`, () => go(() => openConditionsModal(lorebookId, name, back))),
             line(conds.length ? conds.map(x => x.name).join("; ") : "None. Drunk, soaked, hurt, exhausted and so on."),
             btn("\u{1F455} Today's outfit", async () => {

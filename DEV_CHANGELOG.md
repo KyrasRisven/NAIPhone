@@ -4,6 +4,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
+### Hex: dominance, crushes, 1-10 values
+- `dominance` is a new `SheetStatId` and `HEX_DIALS` entry (min -10), and the sheet-fill prompt rates it.
+- `CharacterSheet.crushes` and `HexState.crushes`: `Record<lorebookId, level>`. The sheet holds 1-10; the hex holds 0-10, where 0 takes away a sheet crush. `cleanCrushes`, `crushWords`, `crushCandidates`, `openCrushPicker` and `crushBlockFor` are in `src/contacts/character-sheet.ts`.
+- `crushBlockFor` puts the speaker's sheet crushes in the reply context (`src/director/data-instructions.ts`, next to the hex block). It returns "" while a hex is active, because `hexInstructionFor` then lists every crush itself, with "normally X; now Y" for the changed ones (moved by the creep fraction). It is not added for the player's own hex block, so a character doesn't learn your crushes.
+- Hex still **stores** each dial as a shift from how the character is written, so presets and older hexes are unchanged. The screen shows `hexStatShown(base, shift)` (sheet value, or 5 when the sheet has none) and turns a typed 1-10 back into a shift with `hexOffsetFromShown` (10 and 1 become +10 and -10, the strongest a preset sets). `hexReadoutFor(contactId, h)` gives "warmth 4→8" for the character page and Director; `hexReadout` (no sheet) is unchanged for the add-on RPCs.
+- A crush on someone who has left the story is skipped. Deleting a contact removes crushes on them from sheets and hexes. Lifting or wearing off a hex clears its crushes.
+- Lorebook data: sheet crushes go in one `sheet.crushes: {json}` line, because keys there lose case and dashes and the ids would not survive.
+
+
 ### App Store
 - `apps/apps.json` is the add-on list: `id` (the `appId` the app registers with), `name`, `emoji`, `version`, `file`, `about`, and `kind: "helper"` for the Generation Helper (found through the helper registry, not `_externalApps`).
 - `tools/join.js` puts the list where `src/external-apps/app-store.ts` has the marker `/*@apps.json*/{}`. In the source the marker is an empty object, so the parts still type-check alone.

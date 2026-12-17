@@ -3,6 +3,9 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.10
+- New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
+- New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
+- Changed: Hex shows the same 1 to 10 values as the character sheet. A character with warmth 4 on their sheet shows 4 in Hex; type 8 and they are at 8. 10 and 1 are as far as Hex goes. Clear a box to put it back. Arousal and Drunk still go from 0 to 10. Your presets and current hexes keep working.
 - New: 🛍️ App Store. A home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link. NovelAI doesn't let a script add another script, so you still import the file yourself.
 - New: NAIPhone Lite, a second download: the same phone without Lustron, Scrollr, Clickr and Bloomr. Use one or the other, not both. Lite keeps those apps' saved posts, profiles and credits, so moving back to the full NAIPhone brings them back as they were. Your home-screen layout is kept too.
 - New: Hide adult-only apps. While adult content is off, Lustron and any add-on marked adult-only no longer show on the home screen or in the App Store. It's on by default; turn it off under Settings › Home Screen Preferences to see them greyed out with 🔞 as before.

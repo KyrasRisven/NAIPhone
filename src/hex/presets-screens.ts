@@ -145,7 +145,7 @@ async function openHexModal(contactId: string): Promise<void> {
             await openHexPresetsModal(contactId, async () => { await openHexModal(contactId); });
         }),
         head("FEELINGS"),
-        small("Type a number. 0 is how they are written; 10 is as far as it goes. 8 and up is beyond anything natural.")
+        small("Their usual 1 to 10 comes from their character sheet. Type a new number to change it, or clear the box to put it back. 10 and 1 are as far as it goes, beyond anything natural. Arousal and Drunk go from 0 to 10.")
     ];
     // 8.51.0: show where they start, from their character sheet.
     let _baseSheet: CharacterSheet | null = null;
@@ -153,8 +153,12 @@ async function openHexModal(contactId: string): Promise<void> {
     for (const d of HEX_DIALS) {
         const v = h.dials[d.id] || 0;
         const _b = _baseSheet && typeof (_baseSheet.stats as any)[d.id] === "number" ? (_baseSheet.stats as any)[d.id] as number : null;
-        const range = (d.min < 0 ? `\u221210 ${d.lowShort} \u2026 +10 ${d.highShort}` : `0 ${d.lowShort} \u2026 10 ${d.highShort}`)
-            + (_b !== null ? `  \u00b7  normally ${_b}/10${v ? `, now ${Math.max(1, Math.min(10, _b + v))}/10` : ""}` : "");
+        // 9.1.10: the sheet's stats show as 1-10 here too (see hexStatShown).
+        const _abs = d.min < 0;
+        const range = _abs
+            ? `1 ${d.lowShort} \u2026 10 ${d.highShort}  \u00b7  ` + (_b !== null ? `normally ${_b}` : "not on their sheet (counted from 5)")
+            : `0 ${d.lowShort} \u2026 10 ${d.highShort}`;
+        const _shown = _abs ? ((v || _b !== null) ? String(hexStatShown(_b, v)) : "") : (v ? String(v) : "");
         content.push(api.v1.ui.part.row({
             style: { gap: "8px", width: "100%", margin: "2px 0", alignItems: "center" },
             content: [
@@ -166,13 +170,16 @@ async function openHexModal(contactId: string): Promise<void> {
                     ]
                 }),
                 api.v1.ui.part.textInput({
-                    initialValue: v ? String(v) : "",
-                    placeholder: "0",
+                    initialValue: _shown,
+                    placeholder: _abs ? "-" : "0",
                     style: { width: "64px", minWidth: "64px", textAlign: "center" },
                     onChange: (raw: string) => {
                         const t = String(raw || "").trim().replace(/[\u2212\u2013]/g, "-");
                         if (t !== "" && !/^[-+]?\d{1,3}$/.test(t)) return;   // wait for a whole number
-                        const n = t === "" ? 0 : Math.max(d.min, Math.min(10, parseInt(t, 10)));
+                        const n = t === "" ? 0
+                            : _abs ? (parseInt(t, 10) < 1 ? NaN : hexOffsetFromShown(_b, Math.min(10, parseInt(t, 10))))
+                            : Math.max(d.min, Math.min(10, parseInt(t, 10)));
+                        if (Number.isNaN(n)) return;   // 1 to 10 only
                         saveLater(cur => {
                             const dials = { ...cur.dials };
                             if (n) dials[d.id] = n; else delete dials[d.id];
@@ -181,6 +188,54 @@ async function openHexModal(contactId: string): Promise<void> {
                     }
                 })
             ]
+        }));
+    }
+    // 9.1.10: crushes. The usual ones are on their sheet; set a level here to
+    // change one, 0 to take it away, or clear the box to put it back.
+    content.push(head("CRUSHES"));
+    content.push(small("1 is butterflies, 10 is absolute obsession, 0 is no crush. Their usual crushes come from their character sheet; clear a box to put it back."));
+    {
+        const usual = cleanCrushes(_baseSheet?.crushes);
+        const ids = Array.from(new Set([...Object.keys(usual), ...Object.keys(h.crushes || {})]))
+            .filter(id => state.contacts.some(c => c.lorebookId === id));
+        for (const cid of ids) {
+            const base = usual[cid] || 0;
+            const cur = cid in (h.crushes || {}) ? h.crushes[cid] : null;
+            content.push(api.v1.ui.part.row({
+                style: { gap: "8px", width: "100%", margin: "2px 0", alignItems: "center" },
+                content: [
+                    api.v1.ui.part.column({
+                        style: { flex: "1", minWidth: "0", gap: "0" },
+                        content: [
+                            api.v1.ui.part.text({ text: await resolveDisplayName(cid), style: { fontSize: "0.86em", fontWeight: cur !== null ? "700" : "400", margin: "0" } }),
+                            api.v1.ui.part.text({ text: base ? `normally ${base}` : "no crush normally", style: { fontSize: "0.68em", opacity: "0.6", margin: "0" } })
+                        ]
+                    }),
+                    api.v1.ui.part.textInput({
+                        initialValue: cur !== null ? String(cur) : base ? String(base) : "",
+                        placeholder: "-",
+                        style: { width: "64px", minWidth: "64px", textAlign: "center" },
+                        onChange: (raw: string) => {
+                            const t = String(raw || "").trim();
+                            if (t !== "" && !/^\d{1,2}$/.test(t)) return;
+                            const n = t === "" ? null : Math.min(10, parseInt(t, 10));
+                            saveLater(c => {
+                                const crushes = { ...(c.crushes || {}) };
+                                if (n === null || n === base) delete crushes[cid]; else crushes[cid] = n;
+                                return { crushes };
+                            });
+                        }
+                    })
+                ]
+            }));
+        }
+        if (ids.length < CRUSH_MAX) content.push(wide("+ Give them a crush", async () => {
+            await _saveChain;
+            await openCrushPicker(`Who should ${contact.displayName} have a crush on?`, contactId, ids, async (id) => {
+                const cur = await getHex(contactId);
+                await setHex(contactId, { crushes: { ...(cur.crushes || {}), [id]: 3 }, wornOff: false, left: restartTimer(cur.durIdx, true) });
+                await reopen();
+            });
         }));
     }
     // 8.41.0: Vices & quirks. Suggestions come from their character sheet.
@@ -395,7 +450,7 @@ async function openHexModal(contactId: string): Promise<void> {
     if (hexIsActive(h)) {
         content.push(wide("Lift the hex", async () => {
             await _saveChain;
-            await setHex(contactId, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
+            await setHex(contactId, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, crushes: {}, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
             api.v1.ui.toast(`${contact.displayName} is back to normal from their next message`, { type: "info" });
             await reopen();
         }));
