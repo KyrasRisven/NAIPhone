@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797525524352
-version: 1.34.0
+updatedAt: 1797526216283
+version: 1.35.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -3363,6 +3363,12 @@ const STREAMR_AGE_HOW = `Enter the age in their character sheet, or write "Age: 
 
 // 1.11.1: The host's age check for several contacts in one call. A failed call counts as "not a known adult".
 async function fetchKnownAdults(ids: string[]): Promise<Record<string, boolean>> {
+  return (await fetchKnownAdultsOrNull(ids)) || {};
+}
+
+// 1.35.0: The same check, with null when the host did not answer. A caller that saves a change based on the
+// answer uses this one, so one slow reply does not count as "not an adult" for good.
+async function fetchKnownAdultsOrNull(ids: string[]): Promise<Record<string, boolean> | null> {
   const clean = Array.from(new Set(ids.filter(Boolean)));
   if (!clean.length) return {};
   try {
@@ -3373,7 +3379,7 @@ async function fetchKnownAdults(ids: string[]): Promise<Record<string, boolean>>
     return out;
   } catch (e) {
     api.v1.error(`[Streamr] age check failed: ${formatExtClientError(e)}`);
-    return {};
+    return null;
   }
 }
 
@@ -3383,7 +3389,10 @@ async function fetchKnownAdults(ids: string[]): Promise<Record<string, boolean>>
 async function enforceStreamAgeGate(stream: ActiveStreamSession, silent: boolean): Promise<boolean> {
   if (stream.spiciness <= STREAMR_ALL_AGES_MAX_SPICE) return false;
   const guests = getStreamGuests(stream);
-  const ok = await fetchKnownAdults([stream.streamerId, ...guests.map((g) => g.id)]);
+  // 1.35.0: No answer stops the beat (the caller catches the error), so nothing changes. Before 1.35.0, no answer
+  // counted as "no adult": the stream went to Chatting at spiciness 2 for good, and every guest left.
+  const ok = await fetchKnownAdultsOrNull([stream.streamerId, ...guests.map((g) => g.id)]);
+  if (!ok) throw new Error(STREAMR_NO_ANSWER);
   let typeChanged = false;
   if (!ok[stream.streamerId]) {
     stream.spiciness = STREAMR_ALL_AGES_MAX_SPICE;
@@ -4005,7 +4014,11 @@ async function fetchHostRoster(): Promise<{
   adultContentEnabled: boolean;
   candidates: HostContactEntry[];
   currentPersonaGender: string;
+  // 1.35.0: true when the contacts call failed. Then adultContentEnabled is false and the list is empty only
+  // because the host did not answer, so callers must not save anything that they base on these values.
+  failed?: boolean;
 }> {
+  let failed = false;
   let currentPersonaId = PROTAGONIST_ID;
   let currentPersonaGender = "";
   let currentPersonaName = "Player";
@@ -4035,7 +4048,9 @@ async function fetchHostRoster(): Promise<{
         avatarColor: String(c.avatarColor || "#7c3aed")
       });
     }
-  } catch {}
+  } catch {
+    failed = true;
+  }
 
   // 1.28.0: Only the host's contacts. Before 1.28.0, every enabled lorebook entry that was not a contact joined
   // the list too, so places and other non-character entries showed up as channels.
@@ -4045,8 +4060,11 @@ async function fetchHostRoster(): Promise<{
     return a.displayName.localeCompare(b.displayName);
   });
 
-  return { currentPersonaId, currentPersonaName, adultContentEnabled, candidates, currentPersonaGender };
+  return { currentPersonaId, currentPersonaName, adultContentEnabled, candidates, currentPersonaGender, ...(failed ? { failed: true } : {}) };
 }
+
+// 1.35.0: The text for a beat or a start that stops because the host did not answer.
+const STREAMR_NO_ANSWER = "The phone did not answer. Nothing changed, so try again.";
 
 function makeFallbackAvatarSvg(name: string, size: number, bg = "#6d28d9"): string {
   const ch = String(name || "?").trim().charAt(0).toUpperCase() || "?";
@@ -4164,6 +4182,12 @@ async function runWhenStreamrIdle(fn: () => Promise<void>, maxWaitSec = 180): Pr
     _streamrBusy = false;
   }
   return true;
+}
+
+// 1.35.0: A beat whose new image failed keeps the old image. The log and the toast say so.
+function noteFailedStreamImage(err: unknown, silent: boolean): void {
+  api.v1.error(`[Streamr] the new stream image failed, so the old image stays: ${formatExtClientError(err)}`);
+  if (!silent) api.v1.ui.toast("The new stream image failed, so the old image stays. Tap 🔄 to try the image again.", { type: "warning" });
 }
 
 function getUndoFrameId(state: StreamrStorageData): string {
@@ -6087,6 +6111,9 @@ async function executeStreamBeat(opts: {
     await ensureStreamerTargetableByHex(stream.streamerId);
 
     const rosterInfo = await fetchHostRoster();
+    // 1.35.0: Stop before any change. Before 1.35.0, a failed contacts call counted as "18+ content off", so the
+    // beat saved the stream at spiciness 1 for good, and the beat had no guests or watchers.
+    if (rosterInfo.failed) throw new Error(STREAMR_NO_ANSWER);
     const playerName = state.settings.playerHandle || rosterInfo.currentPersonaName || "Player";
     const triggerText = opts.playerComment ? opts.playerComment.trim() : "";
     // 1.13.0: Is the player at the streamer's place right now (NAIPhone's Location Chat test)? The room uses the
@@ -7116,27 +7143,36 @@ async function executeStreamBeat(opts: {
 
     if (shouldUpdateImage) {
       const oldFrameId = cur.frameId;
+      const oldFramePrompt = cur.framePrompt;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
       cur.framePrompt = finalImgPrompt;
-      await replaceStreamFrameImage({
-        state: latestState,
-        newFrameId,
-        prompt: finalImgPrompt,
-        aspect: cur.aspect,
-        streamerId: cur.streamerId,
-        streamerName: cur.streamerName,
-        guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
-        forceNewSeed: true,
-        // 1.32.0: "reframe" asks for a new look, so it renews the seed of the setup.
-        ...(latestState.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
-        oldFrameIds: oldFrameId ? [oldFrameId] : [],
-        currentOutfit: cur.currentOutfit,
-        wardrobeHistory: cur.wardrobeHistory,
-        enforceOutfit
-      });
-      // 1.19.0: A "Next beat" angle is used up by this image.
-      if (!streamerFullVt) consumeCameraAngle(cur);
+      // 1.35.0: A failed image keeps the old image, and the beat goes on. Before 1.35.0, the error ended the beat
+      // with no save, but the Hex turns, the wardrobe change and the Needr events of the beat stayed.
+      try {
+        await replaceStreamFrameImage({
+          state: latestState,
+          newFrameId,
+          prompt: finalImgPrompt,
+          aspect: cur.aspect,
+          streamerId: cur.streamerId,
+          streamerName: cur.streamerName,
+          guestIds: getStreamGuests(cur).map((g) => g.id).concat(playerOnCam ? [rosterInfo.currentPersonaId] : []),
+          forceNewSeed: true,
+          // 1.32.0: "reframe" asks for a new look, so it renews the seed of the setup.
+          ...(latestState.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
+          oldFrameIds: oldFrameId ? [oldFrameId] : [],
+          currentOutfit: cur.currentOutfit,
+          wardrobeHistory: cur.wardrobeHistory,
+          enforceOutfit
+        });
+        // 1.19.0: A "Next beat" angle is used up by this image.
+        if (!streamerFullVt) consumeCameraAngle(cur);
+      } catch (imgErr) {
+        cur.frameId = oldFrameId;
+        cur.framePrompt = oldFramePrompt;
+        noteFailedStreamImage(imgErr, opts.silentBackground === true);
+      }
     } else {
       cur.framePrompt = finalImgPrompt;
     }
@@ -8481,6 +8517,11 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
   if (!stream) return;
 
   const rosterInfo = await fetchHostRoster();
+  // 1.35.0: The Director saves the spiciness and the guests from these values, so it opens only with an answer.
+  if (rosterInfo.failed) {
+    api.v1.ui.toast("The phone did not answer, so the Director did not open. Try again.", { type: "warning" });
+    return;
+  }
   let titleDraft = drafts ? drafts.title : stream.title;
   let rigDraft: StreamCameraRig = drafts ? drafts.rig : (stream.cameraRig || "webcam");
   let carryDraft: StreamPhoneCarryMode = drafts ? drafts.carry : (stream.phoneCarryMode || "carrying");
@@ -10471,6 +10512,11 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   // 1.9.7: With debug on, read the lorebook tags now, so the script log shows what the parser found.
   if (enableDebug) await loadAllStreamrTags(true);
   const rosterInfo = await fetchHostRoster();
+  // 1.35.0: No answer: no start. Before 1.35.0, the stream started at spiciness 1 with no guests.
+  if (rosterInfo.failed) {
+    api.v1.ui.toast(STREAMR_NO_ANSWER, { type: "warning" });
+    return false;
+  }
 
   // 1.9.8: The streamer's lorebook tags decide whether this stream can start, and its start values.
   const startClock = await readStreamClockInfo();
@@ -10497,7 +10543,13 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
   // 1.11.1: The age gate. A Lewd stream needs a streamer with a known adult age. Another type above spiciness 2
   // starts at spiciness 2 instead.
   if (effSpice > STREAMR_ALL_AGES_MAX_SPICE || _lobbyCategory === "lewd") {
-    const adult = (await fetchKnownAdults([target.lorebookId]))[target.lorebookId] === true;
+    // 1.35.0: No answer from the age check stops the start, so the toast does not say "no known age" by mistake.
+    const ages = await fetchKnownAdultsOrNull([target.lorebookId]);
+    if (!ages) {
+      api.v1.ui.toast(STREAMR_NO_ANSWER, { type: "warning" });
+      return false;
+    }
+    const adult = ages[target.lorebookId] === true;
     if (!adult) {
       if (_lobbyCategory === "lewd") {
         api.v1.ui.toast(`${target.displayName} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, { type: "warning" });
@@ -18269,6 +18321,11 @@ async function startPlayerHostedStream(): Promise<void> {
     _streamrBusy = false;
     return;
   }
+  // 1.35.0: No answer: no start (see prepareNewLivestream).
+  if (roster.failed) {
+    stop(STREAMR_NO_ANSWER, "warning");
+    return;
+  }
   const pid = roster.currentPersonaId;
   const pname = roster.currentPersonaName || "Player";
   const cat = _glCategory;
@@ -18278,7 +18335,12 @@ async function startPlayerHostedStream(): Promise<void> {
   }
   let spice = roster.adultContentEnabled ? _lobbySpiciness : 1;
   if (spice > STREAMR_ALL_AGES_MAX_SPICE || cat === "lewd") {
-    const adult = (await fetchKnownAdults([pid]))[pid] === true;
+    const ages = await fetchKnownAdultsOrNull([pid]);
+    if (!ages) {
+      stop(STREAMR_NO_ANSWER, "warning");
+      return;
+    }
+    const adult = ages[pid] === true;
     if (!adult) {
       if (cat === "lewd") {
         stop(`${pname} has no known age of 18 or more, and Lewd streams are for adults only. ${STREAMR_AGE_HOW}`, "warning");
@@ -18536,6 +18598,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
   if (_isStreamrOpen) await renderStreamr();
   try {
     const rosterInfo = await fetchHostRoster();
+    // 1.35.0: No answer from the contacts call stops the beat before any change (see executeStreamBeat). It also
+    // keeps a failed call from looking like a persona switch, which ended the stream.
+    if (rosterInfo.failed) throw new Error(STREAMR_NO_ANSWER);
     const st0 = await loadStreamrState();
     if (!st0.activeStream || !st0.activeStream.isPlayerHost) return false;
     // A persona switch ends the stream: it belongs to the persona that started it.
@@ -18937,26 +19002,34 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       // 1.19.0: The camera angle preset. A full VTuber shows an avatar, so it has no angle.
       if (!fullVt) prompt = applyCameraAngleToImagePrompt(prompt, cur.cameraAngleOverride);
       const oldFrameId = cur.frameId;
+      const oldFramePrompt = cur.framePrompt;
       const newFrameId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
       cur.frameId = newFrameId;
       cur.framePrompt = prompt;
-      await replaceStreamFrameImage({
-        state: latest,
-        newFrameId,
-        prompt,
-        aspect: cur.aspect,
-        streamerId: cur.streamerId,
-        streamerName: drawHost ? P : shown,
-        guestIds: imgGuests.map((g) => g.id),
-        forceNewSeed: true,
-        ...(latest.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
-        oldFrameIds: oldFrameId ? [oldFrameId] : [],
-        currentOutfit: fullVt ? "" : cur.currentOutfit,
-        wardrobeHistory: cur.wardrobeHistory,
-        enforceOutfit: !fullVt,
-        avatarOnly: fullVt
-      });
-      if (!fullVt) consumeCameraAngle(cur);
+      // 1.35.0: A failed image keeps the old image, as in the watched beat.
+      try {
+        await replaceStreamFrameImage({
+          state: latest,
+          newFrameId,
+          prompt,
+          aspect: cur.aspect,
+          streamerId: cur.streamerId,
+          streamerName: drawHost ? P : shown,
+          guestIds: imgGuests.map((g) => g.id),
+          forceNewSeed: true,
+          ...(latest.settings.steadySeed !== false ? { seed: streamSeedFor(cur, opts.mode === "reframe") } : {}),
+          oldFrameIds: oldFrameId ? [oldFrameId] : [],
+          currentOutfit: fullVt ? "" : cur.currentOutfit,
+          wardrobeHistory: cur.wardrobeHistory,
+          enforceOutfit: !fullVt,
+          avatarOnly: fullVt
+        });
+        if (!fullVt) consumeCameraAngle(cur);
+      } catch (imgErr) {
+        cur.frameId = oldFrameId;
+        cur.framePrompt = oldFramePrompt;
+        noteFailedStreamImage(imgErr, false);
+      }
     }
     if (discardedUndoFrameId && discardedUndoFrameId !== cur.frameId && discardedUndoFrameId !== String(cur.lastUndo?.frameId || "")) {
       await purgeOldStreamImages([discardedUndoFrameId], latest);
@@ -19707,7 +19780,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.34.0 (no double actions while a beat runs) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.35.0 (a failed call changes nothing) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
