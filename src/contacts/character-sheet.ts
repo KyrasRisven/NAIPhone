@@ -33,24 +33,6 @@ function crushWords(level: number): string {
     if (level <= 9) return "consumed: can hardly think about anything else; everything comes back to them";
     return "absolute obsession: they are the centre of their world, and every thought circles back to them";
 }
-// How a crush shows depends on dominance (1-10). From smitten (5) up, a
-// submissive and a dominant character want the same person very differently.
-// Middle dominance, or a light crush: no extra line.
-function crushStyleWords(level: number, dominance: number | null): string {
-    if (dominance === null || level < 5 || (dominance > 3 && dominance < 8)) return "";
-    const obsessed = level >= 9;
-    if (dominance <= 3) return obsessed
-        ? "Being submissive, it comes out as devotion: they want to belong to them, hang on their every word, need their approval and reassurance, and are anxious about displeasing them or being set aside."
-        : "Being submissive, it comes out as wanting to please: they look to them, defer to them, light up at praise and worry about disappointing them.";
-    return obsessed
-        ? "Being dominant, it comes out as possessiveness: they think of them as theirs, pursue them openly, want to be the one in charge of them, and are jealous and protective of anyone else near them."
-        : "Being dominant, it comes out as pursuit: they make the first move, take the lead with them, and are protective of them.";
-}
-function sheetDominance(sh: CharacterSheet | null | undefined): number | null {
-    const d = sh && sh.stats ? (sh.stats as any).dominance : undefined;
-    return typeof d === "number" ? d : null;
-}
-
 function cleanCrushes(raw: any, allowZero = false): Record<string, number> {
     const out: Record<string, number> = {};
     if (!raw || typeof raw !== "object") return out;
@@ -89,9 +71,10 @@ async function crushBlockFor(contactId: string, name: string): Promise<string> {
     try { if (hexIsActive(await getHex(contactId))) return ""; } catch {}
     const known = new Set((await getChatState()).contacts.map(c => c.lorebookId));
     const bits: string[] = [];
-    const dom = sheetDominance(sh);
+    // 9.1.10: how each crush shows depends on their other traits (src/hex/blends.ts).
+    const traits = hexTraitsNow(sh);
     for (const id of Object.keys(cr)) if (known.has(id)) {
-        const style = crushStyleWords(cr[id], dom);
+        const style = crushBlendWords(cr[id], traits).join(" ");
         bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id])}${style ? ". " + style.replace(/\.$/, "") : ""})`);
     }
     if (!bits.length) return "";
@@ -176,6 +159,8 @@ function compileCharacterSheet(sh: CharacterSheet, fallbackName: string): string
     const stats = SHEET_STAT_IDS.filter(id => typeof (sh.stats || {})[id] === "number")
         .map(id => `${id} ${sh.stats[id]}/10 (${sheetStatWords(id, sh.stats[id] as number)})`);
     if (stats.length) out.push(`Temperament: ${stats.join("; ")}.`);
+    // 9.1.10: pairs of traits that read differently together (src/hex/blends.ts).
+    for (const line of traitBlendLines(hexTraitsNow(sh))) out.push(line);
     const misc: [string, string][] = [["Habits", "habits"], ["Smokes", "smoke"], ["Drinks", "drink"], ["Vices and quirks", "vices"], ["Kinks", "kinks"], ["Abilities", "abilities"], ["Fears", "fears"], ["Motivations", "motivations"], ["Goals", "goals"], ["Hobbies", "hobbies"]];
     for (const [label, k] of misc) if (f(k)) out.push(`${label}: ${f(k)}.`);
     if (f("notes")) out.push(f("notes"));
