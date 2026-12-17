@@ -7,8 +7,9 @@
 // unticked, the lorebook entry is what the model reads and the sheet only
 // feeds those features. Stored per story.
 const STORAGE_KEY_SHEETS = "chat_sim_character_sheets";
-type SheetStatId = "warmth" | "temper" | "confidence" | "jealousy" | "honesty" | "intellect";
-const SHEET_STAT_IDS: SheetStatId[] = ["warmth", "temper", "confidence", "jealousy", "honesty", "intellect"];
+// 9.1.10: dominance (1 submissive … 10 dominant).
+type SheetStatId = "warmth" | "temper" | "confidence" | "dominance" | "jealousy" | "honesty" | "intellect";
+const SHEET_STAT_IDS: SheetStatId[] = ["warmth", "temper", "confidence", "dominance", "jealousy", "honesty", "intellect"];
 type CharacterSheet = {
     replace?: boolean;
     // 8.42.0: made automatically from the lorebook for Hex. Until you save the
@@ -18,7 +19,67 @@ type CharacterSheet = {
     stats: Partial<Record<SheetStatId, number>>;
     // 8.52.0: a new outfit every day, in the style of the clothing field.
     dailyOutfit?: boolean;
+    // 9.1.10: who they have a crush on, by lorebook id: 1 butterflies … 10 absolute obsession.
+    crushes?: Record<string, number>;
 };
+
+// 9.1.10: crushes, on the sheet (how they normally feel) and in Hex (a change).
+const CRUSH_MAX = 12;
+function crushWords(level: number): string {
+    if (level <= 2) return "butterflies: a little flutter around them, a bit flustered, notices them more than they let on";
+    if (level <= 4) return "a real crush: thinks about them often, looks for reasons to talk to them, a little shy about it";
+    if (level <= 6) return "smitten: hard to hide, easily flustered by them, a pang of jealousy when they mention someone else";
+    if (level <= 8) return "infatuated: thinks about them constantly, plans around them and reads into every word they say";
+    if (level <= 9) return "consumed: can hardly think about anything else; everything comes back to them";
+    return "absolute obsession: they are the centre of their world, and every thought circles back to them";
+}
+function cleanCrushes(raw: any, allowZero = false): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (!raw || typeof raw !== "object") return out;
+    for (const id of Object.keys(raw).slice(0, CRUSH_MAX)) {
+        const n = Math.round(Number(raw[id]));
+        if (id && Number.isFinite(n) && n >= (allowZero ? 0 : 1) && n <= 10) out[id] = n;
+    }
+    return out;
+}
+// The other people a crush can be on: contacts (you included), not groups.
+function crushCandidates(state: ChatStorage, selfId: string): ChatContact[] {
+    return state.contacts
+        .filter(c => !c.isGroup && c.inContacts !== false && c.lorebookId !== selfId && c.lorebookId !== SYSTEM_ID)
+        .sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+async function openCrushPicker(title: string, selfId: string, taken: string[], onPick: (id: string) => Promise<void>): Promise<void> {
+    const state = await getChatState();
+    const people = crushCandidates(state, selfId).filter(c => taken.indexOf(c.lorebookId) === -1);
+    let pick: any = null;
+    pick = await navModalOpen({
+        title, size: "small",
+        content: people.length ? people.map(o => api.v1.ui.part.button({
+            text: o.displayName + (o.lorebookId === state.currentPersonaId ? " (you)" : ""),
+            style: { width: "100%", margin: "1px 0" },
+            callback: async () => { try { await pick?.close(); } catch {} await onPick(o.lorebookId); }
+        })) : [api.v1.ui.part.text({ text: "Nobody else to pick.", style: { fontSize: "0.8em", opacity: "0.7" } })]
+    });
+}
+// A character's usual crushes for the model, when no hex is changing them
+// (a hex lists them itself). Empty when the sheet has none.
+async function crushBlockFor(contactId: string, name: string): Promise<string> {
+    let sh: CharacterSheet | null = null;
+    try { sh = await getCharacterSheet(contactId); } catch {}
+    const cr = cleanCrushes(sh?.crushes);
+    if (!Object.keys(cr).length) return "";
+    try { if (hexIsActive(await getHex(contactId))) return ""; } catch {}
+    const known = new Set((await getChatState()).contacts.map(c => c.lorebookId));
+    const bits: string[] = [];
+    // 9.1.10: how each crush shows depends on their other traits (src/hex/blends.ts).
+    const traits = hexTraitsNow(sh);
+    for (const id of Object.keys(cr)) if (known.has(id)) {
+        const style = crushBlendWords(cr[id], traits).join(" ");
+        bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id])}${style ? ". " + style.replace(/\.$/, "") : ""})`);
+    }
+    if (!bits.length) return "";
+    return `[ ${name} has a crush ${bits.join("; ")}. Let it show in how they talk to or about them, without forcing it into every message. It is a feeling: they are still themselves and decide for themselves what to do about it. ]`;
+}
 const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; multi?: boolean; ph?: string }[] }[] = [
     { title: "Basic information", fields: [
         { key: "fullName", label: "Full name" },
@@ -60,7 +121,7 @@ async function getCharacterSheets(): Promise<Record<string, CharacterSheet>> {
 async function getCharacterSheet(lorebookId: string): Promise<CharacterSheet | null> {
     const all = await getCharacterSheets();
     const sh = all[lorebookId];
-    return sh && typeof sh === "object" ? { replace: sh.replace === true, auto: sh.auto === true, fields: sh.fields || {}, stats: sh.stats || {}, dailyOutfit: sh.dailyOutfit === true } : null;
+    return sh && typeof sh === "object" ? { replace: sh.replace === true, auto: sh.auto === true, fields: sh.fields || {}, stats: sh.stats || {}, dailyOutfit: sh.dailyOutfit === true, crushes: cleanCrushes(sh.crushes) } : null;
 }
 async function saveCharacterSheet(lorebookId: string, sheet: CharacterSheet | null): Promise<void> {
     const all = await getCharacterSheets();
@@ -69,7 +130,8 @@ async function saveCharacterSheet(lorebookId: string, sheet: CharacterSheet | nu
 }
 function sheetHasContent(sh: CharacterSheet | null | undefined): boolean {
     if (!sh) return false;
-    return sh.dailyOutfit === true || Object.values(sh.fields || {}).some(v => String(v || "").trim()) || Object.values(sh.stats || {}).some(v => typeof v === "number");
+    return sh.dailyOutfit === true || Object.values(sh.fields || {}).some(v => String(v || "").trim()) || Object.values(sh.stats || {}).some(v => typeof v === "number")
+        || Object.keys(cleanCrushes(sh.crushes)).length > 0;
 }
 function sheetStatWords(id: SheetStatId, v: number): string {
     const d = HEX_DIALS.find(x => x.id === id);
@@ -97,6 +159,8 @@ function compileCharacterSheet(sh: CharacterSheet, fallbackName: string): string
     const stats = SHEET_STAT_IDS.filter(id => typeof (sh.stats || {})[id] === "number")
         .map(id => `${id} ${sh.stats[id]}/10 (${sheetStatWords(id, sh.stats[id] as number)})`);
     if (stats.length) out.push(`Temperament: ${stats.join("; ")}.`);
+    // 9.1.10: pairs of traits that read differently together (src/hex/blends.ts).
+    for (const line of traitBlendLines(hexTraitsNow(sh))) out.push(line);
     const misc: [string, string][] = [["Habits", "habits"], ["Smokes", "smoke"], ["Drinks", "drink"], ["Vices and quirks", "vices"], ["Kinks", "kinks"], ["Abilities", "abilities"], ["Fears", "fears"], ["Motivations", "motivations"], ["Goals", "goals"], ["Hobbies", "hobbies"]];
     for (const [label, k] of misc) if (f(k)) out.push(`${label}: ${f(k)}.`);
     if (f("notes")) out.push(f("notes"));
@@ -365,7 +429,7 @@ async function fillCharacterSheetFromLore(lorebookId: string, name: string, quie
     if (!loreText) { if (!quiet) api.v1.ui.toast("This character has no lorebook text to read.", { type: "warning" }); return null; }
     const _fillAdult = (await getConfigValue("enable_adult_content")) === true;
     const keys = SHEET_SECTIONS.flatMap(sec => sec.fields.map(x => x.key)).filter(k => k !== "kinks" || _fillAdult);
-    const prompt = `Fill in a character sheet for ${name} from their lorebook entry below. Use only what the entry says or clearly implies; leave a field empty if it is unknown. For clothing, include a complete outfit covering both top and bottom (or a full-body garment) when described. Write each field on its own line as KEY: value, using exactly these keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1 = cold, 10 = affectionate; temper 1 = patient, 10 = volatile; confidence 1 = timid, 10 = cocky; jealousy 1 = secure, 10 = possessive; honesty 1 = liar, 10 = can't lie; intellect 1 = dim, 10 = brilliant).\nThe character is an adult. Output only the lines.\n\nLOREBOOK ENTRY:\n${loreText.slice(0, 6000)}`;
+    const prompt = `Fill in a character sheet for ${name} from their lorebook entry below. Use only what the entry says or clearly implies; leave a field empty if it is unknown. For clothing, include a complete outfit covering both top and bottom (or a full-body garment) when described. Write each field on its own line as KEY: value, using exactly these keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1 = cold, 10 = affectionate; temper 1 = patient, 10 = volatile; confidence 1 = timid, 10 = cocky; dominance 1 = submissive, 10 = dominant; jealousy 1 = secure, 10 = possessive; honesty 1 = liar, 10 = can't lie; intellect 1 = dim, 10 = brilliant).\nThe character is an adult. Output only the lines.\n\nLOREBOOK ENTRY:\n${loreText.slice(0, 6000)}`;
     try {
         const gp = await getEffectiveGenParams();
         const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 1100 });
@@ -426,7 +490,8 @@ async function ensureAutoSheetForHex(lorebookId: string, name: string, force = f
         const merged: CharacterSheet = {
             ...have,
             fields: { ...filled.fields, ...Object.fromEntries(Object.entries(have.fields || {}).filter(([, v]) => String(v || "").trim())) },
-            stats: { ...filled.stats, ...(have.stats || {}) }
+            stats: { ...filled.stats, ...(have.stats || {}) },
+            crushes: have.crushes || {}
         };
         await saveCharacterSheet(lorebookId, merged);
         return merged;
@@ -476,7 +541,8 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                     // Only empty fields are filled; nothing you wrote is replaced.
                     fields: { ...filled.fields, ...Object.fromEntries(Object.entries({ ...(cur?.fields || {}), ...draft.fields }).filter(([, v]) => String(v || "").trim())) },
                     stats: { ...filled.stats, ...(cur?.stats || {}), ...draft.stats },
-                    dailyOutfit: (cur && cur.dailyOutfit) || draft.dailyOutfit === true
+                    dailyOutfit: (cur && cur.dailyOutfit) || draft.dailyOutfit === true,
+                    crushes: { ...(cur?.crushes || {}), ...(draft.crushes || {}) }
                 };
                 await saveCharacterSheet(lorebookId, merged);
                 await reopen();
@@ -543,6 +609,41 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                     style: { width: "52px", margin: "0", padding: "4px 6px", textAlign: "center" }
                 })
             ]
+        }));
+    }
+    // 9.1.10: crushes. Adding one saves the sheet so far, so the new row can show.
+    if (part !== "looks") {
+        content.push(api.v1.ui.part.text({ text: "Crushes (1 butterflies \u2026 10 absolute obsession, blank = none)", style: { fontSize: "0.82em", fontWeight: "bold", margin: "10px 0 2px" } }));
+        if (!draft.crushes) draft.crushes = {};
+        for (const cid of Object.keys(draft.crushes)) {
+            content.push(api.v1.ui.part.row({
+                style: { alignItems: "center", gap: "6px", margin: "2px 0" },
+                content: [
+                    api.v1.ui.part.text({ text: await resolveDisplayName(cid), style: { fontSize: "0.82em", flex: "1", margin: "0" } }),
+                    api.v1.ui.part.textInput({
+                        initialValue: String(draft.crushes[cid]),
+                        placeholder: "-",
+                        onChange: (v: string) => {
+                            const n = parseInt(v, 10);
+                            if (!v.trim()) delete draft.crushes![cid];
+                            else if (n >= 1 && n <= 10) draft.crushes![cid] = n;
+                        },
+                        style: { width: "52px", margin: "0", padding: "4px 6px", textAlign: "center" }
+                    })
+                ]
+            }));
+        }
+        if (Object.keys(draft.crushes).length < CRUSH_MAX) content.push(api.v1.ui.part.button({
+            text: "+ Add a crush", style: { width: "100%", padding: "5px", margin: "2px 0 0", fontSize: "0.82em" },
+            callback: async () => {
+                await openCrushPicker(`Who does ${name} have a crush on?`, lorebookId, Object.keys(draft.crushes || {}), async (id) => {
+                    draft.crushes = { ...(draft.crushes || {}), [id]: 3 };
+                    draft.auto = false;
+                    await saveCharacterSheet(lorebookId, draft);
+                    api.v1.ui.toast("Crush added (level 3). The sheet is saved.", { type: "info" });
+                    await reopen();
+                });
+            }
         }));
     }
     content.push(api.v1.ui.part.row({

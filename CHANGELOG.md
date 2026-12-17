@@ -3,6 +3,15 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.10
+- New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
+- New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
+- Changed: Hex shows the same 1 to 10 values as the character sheet. A character with warmth 4 on their sheet shows 4 in Hex; type 8 and they are at 8. 10 and 1 are as far as Hex goes. Clear a box to put it back. Arousal and Drunk still go from 0 to 10. Your presets and current hexes keep working.
+- New: 🛍️ App Store. A home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link. NovelAI doesn't let a script add another script, so you still import the file yourself.
+- New: NAIPhone Lite, a second download: the same phone without Lustron, Scrollr, Clickr and Bloomr. Use one or the other, not both. Lite keeps those apps' saved posts, profiles and credits, so moving back to the full NAIPhone brings them back as they were. Your home-screen layout is kept too.
+- New: Hide adult-only apps. While adult content is off, Lustron and any add-on marked adult-only no longer show on the home screen or in the App Store. It's on by default; turn it off under Settings › Home Screen Preferences to see them greyed out with 🔞 as before.
+- Changed: Discard › Strip Poker is adult-only. While adult content is off, its row is gone from the game list instead of showing greyed out with 🔞 (Discard 1.1.1).
+- Changed: Settings › Sound effects now says it needs the bridge, not the old Story Painter userscript.
+- Fixed: Streamr reported itself to the phone as 1.31.0 while the file was 1.32.0.
 - Streamr › Hide the camera: stream images now show what the phone, webcam or camera sees, without the phone or camera itself in the picture. A mirror shot still shows the phone. Turn it off in Streamr Settings › Display & Chat (Streamr 1.33.0).
 - Fixed: Streamr › a fast double tap no longer does an action twice. ▶ Next, Superchat Send, Go Live, End and Take control now run once, and a Superchat or the remote charges you once. A new tip menu, a new channel gag and your Director edits are no longer lost when a beat runs at the same time. Your own stream pays out its tips once when it ends (Streamr 1.34.0).
 - Fixed: Streamr › when the phone does not answer, a stream moment, the Director and a new stream now stop with a message and change nothing. Before, a stream could drop to spiciness 1 or to Just Chatting for good, and every guest left. A failed stream image now keeps the old image, and the moment still counts (Streamr 1.35.0).
@@ -32,6 +41,9 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Mapr › plain words: V5 Scenery Tags are now Image Tags, Sub-Zones are Rooms & Areas, Clothes Source is Changing Spot, and the <<<MAPR_DATA>>> marker is now named a map data block. The Lorebook Link shows the title of the entry, not its ID. Hook Diagnostics is now a closed Developer Info section in Settings (Mapr 1.0.46).
 - Mapr › buttons are larger and easier to tap, the smallest text is larger, and each tab now opens at its top (Mapr 1.0.46).
 - Fixed: OurSpace › bulletins and wall comments in the background no longer come far more often than Messenger texts or Scrollr posts (OurSpace 1.11.1).
+
+## Bridge 8.4.26
+- Changed: The Story Painter is built into the bridge. A fresh install is now the script plus one userscript. If you still have the separate "NAIPhone — Story Painter & Sounds" in Tampermonkey, remove it; while both are installed only one runs, so nothing is painted twice.
 
 ## 9.1.9
 - Streamr › Steady camera: stream images now keep the same room, camera spot and layout from beat to beat. 🔄 Reroll still gives a new look, and the next images keep that look. Three switches in Streamr Settings › Display & Chat turn each part off: the same image seed, camera and place tags from Streamr instead of the AI, and one fixed camera spot and shot size for new streams. Mid stream, the 🎬 Director changes the Camera View Tags, the Background Tags and the new Image Seed field. 🎲 picks a new seed, and an empty field gives a new seed on the next image (Streamr 1.32.0).

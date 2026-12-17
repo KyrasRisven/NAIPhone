@@ -108,6 +108,8 @@ type UserPrefs = {
     app_order?:              string[]; // Home screen app icon order
     app_columns?:            number;   // Home screen grid columns (3 or 4)
     app_hide?:               string[]; // Hidden home screen apps
+    /** 9.1.10: hide adult-only apps (Lustron, add-ons marked adultOnly) while adult content is off. Default on. */
+    hideAdultApps?:          boolean;
     /** Per-model LLM instruction overrides (user_preferences.llm_instructions) */
     llm_instructions?:       LlmInstructionsStore;
     /** Active category tag in Instructions Manager (single selection) */
@@ -212,7 +214,7 @@ const DEFAULT_THEME = THEMES[0];
 const STORAGE_KEY_PREFS = "user_preferences";
 const STORAGE_KEY_PREFS_BACKUP = "user_preferences_backup";
 
-const HOME_APP_NAMES = ["Messenger", "Scrollr", "Gallery", "Camera", "Tempest", "Bloomr", "Clickr", "Lustron", "Hex", "Plix"] as const;
+const HOME_APP_NAMES = ["Messenger", "Scrollr", "Gallery", "Camera", "Tempest", "Bloomr", "Clickr", "Lustron", "Hex", "Plix", "AppStore"] as const;
 type HomeAppName = typeof HOME_APP_NAMES[number];
 const DEFAULT_HOME_APP_ORDER: HomeAppName[] = [...HOME_APP_NAMES];
 
@@ -246,6 +248,26 @@ function normalizeHomeAppPrefs(prefs: UserPrefs): UserPrefs {
     const hide = (Array.from(new Set(rawHide)) as string[]).filter(n => n !== "Messenger");
     const columns = prefs.app_columns === 4 ? 4 : 3;
     return { ...prefs, app_order: order, app_hide: hide, app_columns: columns };
+}
+
+// 9.1.10: adult-only apps are Lustron and any add-on that registers with adultOnly.
+function isAdultOnlyHomeApp(name: string): boolean {
+    if (name === "Lustron") return true;
+    if (name.startsWith("ext:")) return _externalApps.get(name.slice(4))?.adultOnly === true;
+    return false;
+}
+
+// While adult content is off, adult-only apps are hidden unless the player
+// turned "Hide adult-only apps" off (then they show greyed out with 🔞).
+// NAIPhone Lite leaves these apps out. Their place in a saved home layout is
+// kept, so they come back where they were with the full script.
+const LITE_MISSING_HOME_APPS = ["Scrollr", "Clickr", "Bloomr", "Lustron"];
+function isLiteMissingHomeApp(name: string): boolean {
+    return NAIPHONE_LITE && LITE_MISSING_HOME_APPS.includes(name);
+}
+
+function shouldHideAdultApps(prefs: UserPrefs, adultContentEnabled: boolean): boolean {
+    return !adultContentEnabled && prefs.hideAdultApps !== false;
 }
 
 function moveHomeAppInOrder(order: string[], name: string, direction: "up" | "down"): string[] {

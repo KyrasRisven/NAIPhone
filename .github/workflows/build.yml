@@ -39,6 +39,7 @@ jobs:
         run: |
           mkdir -p out
           cp dist/NAIPhone.naiscript "out/NAIPhone-v${{ steps.ver.outputs.version }}.naiscript"
+          cp dist/NAIPhone-Lite.naiscript "out/NAIPhone-Lite-v${{ steps.ver.outputs.version }}.naiscript"
           cp bridge/*.user.js out/
           for f in apps/*/*.naiscript; do cp "$f" out/; done
 

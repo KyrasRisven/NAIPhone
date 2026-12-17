@@ -203,6 +203,8 @@ async function buildNaiphoneLoreData(): Promise<{ text: string; pics: string | n
             if (sh.dailyOutfit) L.push("sheet.daily_outfit: true");
             for (const k in sh.fields || {}) npdPut(L, "sheet." + k, sh.fields[k], "s");
             for (const k in sh.stats || {}) npdPut(L, "stat." + k, (sh.stats as any)[k], "n");
+            // 9.1.10: one JSON line, since keys here lose their case and dashes and lorebook ids would not survive.
+            npdPut(L, "sheet.crushes", sh.crushes || {}, "j");
         }
         // The entry text and keys let Load make the entry in a story without it.
         const e = byId[c.lorebookId];
@@ -319,7 +321,9 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
                 delete sh.auto;
                 for (const k of sk) {
                     const v = npdGet(r.f[k], "s"), sub = k.slice(k.indexOf(".") + 1);
-                    if (k.indexOf("stat.") === 0) {
+                    if (sub === "crushes") {
+                        sh.crushes = cleanCrushes(npdGet(r.f[k], "j"));
+                    } else if (k.indexOf("stat.") === 0) {
                         const st = SHEET_STAT_IDS.find(x => x === sub), n = parseInt(v, 10);
                         if (st && n >= 1 && n <= 10) sh.stats[st] = n;
                     } else if (sub === "replace") sh.replace = npdGet(v, "b") === true;

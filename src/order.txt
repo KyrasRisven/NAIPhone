@@ -6,6 +6,7 @@ core/constants-storage-keys-update-note.ts
 storage/app-cache-type.ts
 storage/guarded-wrappers.ts
 storage/app-cache-new-message-notice.ts
+lite/stubs.ts
 clickr/points-storage.ts
 images/request-storage.ts
 tokens/counter-output-budget.ts
@@ -55,6 +56,7 @@ clock/hook-b-tick-bus.ts
 clock/time-management.ts
 gallery/hook-c-index-purge-queue.ts
 external-apps/registry-ui.ts
+external-apps/app-store.ts
 external-apps/rpc-requests.ts
 external-apps/incoming-messages.ts
 images/sizes-brackets-import-meta.ts
@@ -108,6 +110,7 @@ messenger/listen-in.ts
 messenger/directing-a-listen-in.ts
 hex/state-instructions.ts
 hex/presets-screens.ts
+hex/blends.ts
 director/screen.ts
 plix/plix.ts
 messenger/group-turn-taking.ts
@@ -138,11 +141,12 @@ messenger/conversation-view.ts
 scrollr/types-drafts.ts
 scrollr/storage.ts
 scrollr/generation-lock.ts
-scrollr/reply-clean-up.ts
+shared/reply-clean-up.ts
 scrollr/post-generation.ts
 scrollr/comment-source-picker.ts
 scrollr/comment-generation.ts
 scrollr/export-insert.ts
+shared/emoji-picker.ts
 scrollr/modals.ts
 scrollr/post-composer.ts
 scrollr/gen-post-options.ts
@@ -151,6 +155,7 @@ lustron/types-state-storage.ts
 lustron/feed-prices-mix.ts
 lustron/edit-write-posts.ts
 lustron/content-settings-polls.ts
+shared/lore-keys.ts
 lustron/post-generation.ts
 lustron/unlocks-post-cards.ts
 lustron/creators.ts

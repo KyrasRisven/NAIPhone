@@ -4,8 +4,46 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
-### Bridge
-- Bridge 8.4.26: keyframes `nai-pace-bar` in `nai-bridge-styles`, for an external app's pace bar (see docs/external-apps.md, Notes). The knob's `top` moves 0% → 70% → 0% in one cycle. `REQUIRED_BRIDGE_VERSION` stays 8.4.17.
+### Hex: dominance, crushes, 1-10 values
+- `dominance` is a new `SheetStatId` and `HEX_DIALS` entry (min -10), and the sheet-fill prompt rates it.
+- `CharacterSheet.crushes` and `HexState.crushes`: `Record<lorebookId, level>`. The sheet holds 1-10; the hex holds 0-10, where 0 takes away a sheet crush. `cleanCrushes`, `crushWords`, `crushCandidates`, `openCrushPicker` and `crushBlockFor` are in `src/contacts/character-sheet.ts`.
+- `crushBlockFor` puts the speaker's sheet crushes in the reply context (`src/director/data-instructions.ts`, next to the hex block). It returns "" while a hex is active, because `hexInstructionFor` then lists every crush itself, with "normally X; now Y" for the changed ones (moved by the creep fraction). It is not added for the player's own hex block, so a character doesn't learn your crushes.
+- Hex still **stores** each dial as a shift from how the character is written, so presets and older hexes are unchanged. The screen shows `hexStatShown(base, shift)` (sheet value, or 5 when the sheet has none) and turns a typed 1-10 back into a shift with `hexOffsetFromShown` (10 and 1 become +10 and -10, the strongest a preset sets). `hexReadoutFor(contactId, h)` gives "warmth 4→8" for the character page and Director; `hexReadout` (no sheet) is unchanged for the add-on RPCs.
+- Trait blends, `src/hex/blends.ts` (not in the player changelog on purpose). A trait counts as high at 8-10 and low at 1-3; anything in the middle adds nothing. `hexTraitsNow(sheet, hex?, frac)` gives the 1-10 traits now.
+  - `crushBlendWords(level, traits)`, from crush 3 up: dominance (from 5: pleasing/devotion vs pursuit/possessiveness), confidence (shy / flirts; timid+dominant = frustrated, cocky+submissive = bratty), jealousy (watchful / trusting), honesty (blurts / hides it behind teasing), low warmth (cold to the one they like).
+  - `traitBlendLines(traits, changed?)`: jealousy+temper, confidence+intellect, warmth+honesty, dominance+temper. Hex only gives pairs that include a trait it moved; the sheet (when it replaces the entry) gives all.
+  - `drunkBlendLine(drunk, traits, hasCrush)`: Drunk 5+ pushes the rest further (crush slips out, shorter temper, sloppy lies or saying too much, shyness loosens).
+- A crush on someone who has left the story is skipped. Deleting a contact removes crushes on them from sheets and hexes. Lifting or wearing off a hex clears its crushes.
+- Lorebook data: sheet crushes go in one `sheet.crushes: {json}` line, because keys there lose case and dashes and the ids would not survive.
+
+
+### App Store
+- `apps/apps.json` is the add-on list: `id` (the `appId` the app registers with), `name`, `emoji`, `version`, `file`, `about`, and `kind: "helper"` for the Generation Helper (found through the helper registry, not `_externalApps`).
+- `tools/join.js` puts the list where `src/external-apps/app-store.ts` has the marker `/*@apps.json*/{}`. In the source the marker is an empty object, so the parts still type-check alone.
+- `src/external-apps/app-store.ts`: `appCatalog`, `compareAppVersions`, `appStoreStatus` (installed version from the registered manifest's `version`, API 1.8), `openAppStore`, `openAppStoreGetModal`. "Get" copies the latest-release link; a script cannot add a script to a story.
+- New home app key `AppStore` in `HOME_APP_NAMES` (added to the end of existing layouts by `normalizeHomeAppPrefs`), and a row at the top of Settings › Apps.
+- `tools/check.mjs` step 7: each `apps.json` entry must name a file that exists, and its version must match the file's header `version:` and the version the app reports (`APP_VERSION`, `DRESSR_VERSION` or the manifest's `version: "…"`). **When you bump an app, bump `apps.json` too.**
+- `apps.json` entries can set `adultOnly: true`. The store also treats an installed app whose manifest has `adultOnly: true` as adult-only.
+
+### Smaller release files
+- `tools/minify.js` (esbuild) makes the release files now, in place of `tools/slim.js`. It strips types and comments, shares repeated style objects (Kyras's 9.1.9 code, moved from `slim.js` to `tools/share-styles.js` so both builds use it), sets `$_p`, `$_u` and `$_v` once for `api.v1.ui.part`, `api.v1.ui` and `api.v1` (about 3,000 uses), and shortens names inside functions. Top-level names and the header stay as they are, so an error from a player's copy still names its function.
+- Full script: 1.894 MB to 1.352 MB. Lite: 1.608 MB to 1.152 MB.
+- `tools/check.mjs` no longer compares the release file token by token with the source (it can't, now that names change). It checks that the header and every top-level name are still there, then runs the type, regex, transpile and size checks as before. The whole check takes seconds instead of about 14 minutes.
+- Debugging: load `dist/NAIPhone.full.naiscript`, or `npm run build:readable` for the old comment-free file (`tools/slim.js`, still checked token by token with `tools/verify.js` if you run it).
+- `esbuild` is a new dev dependency.
+- Help screen: one `helpRow` helper for its 17 icon rows.
+
+### NAIPhone Lite
+- `node tools/join.js --lite` builds Lite. It leaves out `src/lustron/`, `src/scrollr/`, `src/clickr/` and `src/bloomr/` except their storage and types (`LITE_KEEPS` in `tools/join.js`), adds `src/lite/` (stand-ins for the screens and helpers the rest of the script still names), sets `NAIPHONE_LITE` to true, and adds " Lite" to the header name. The script id stays `chat-simulator-v3`, so Lite is a drop-in swap with the same storage.
+- `src/lite/` is left out of the full build. **Adding a call from core into one of the four apps?** Either guard it with `NAIPHONE_LITE` or add a stand-in to `src/lite/stubs.ts`; `npm run check` type-checks both builds and fails on a missing name.
+- Guards: the home screen and the layout list skip the four apps (`isLiteMissingHomeApp`; the saved order is not changed, and moving an app steps over them), Settings › Apps and Chat screen hide their rows, background Scrollr and Lustron activity is off, the Scrollr and Bloomr context blocks return "", the character page hides the social app buttons and the gallery hides Share to Scrollr.
+- Shared helpers moved out of the app folders so Lite keeps them: `src/shared/reply-clean-up.ts` (was `scrollr/reply-clean-up.ts`; `cleanScrollrText`, used by the Camera), `src/shared/emoji-picker.ts` (`openScrollrEmojiModal` and `COMMON_EMOJIS` from `scrollr/modals.ts`; used by Messenger), `src/shared/lore-keys.ts` (`buildLoreKeysByIdFromEntries` from `lustron/post-generation.ts`; used by images, the Camera and Messenger). Same code, same place in the build order.
+- `npm run build` makes `dist/NAIPhone-Lite.naiscript` too, `tools/check.mjs` runs steps 0 to 6 for both builds, and the Actions artifact has both.
+- Add-ons that use Clickr credits (Discard) still work in Lite: the credits are kept and chats still earn them; only the Clickr screen is gone.
+
+### Hide adult-only apps
+- `UserPrefs.hideAdultApps` (undefined counts as on). `shouldHideAdultApps(prefs, adult)` is true when adult content is off and the switch is on; `isAdultOnlyHomeApp(name)` is Lustron or an `ext:` app with `adultOnly`. The home screen adds those to its hidden set for that render only, so `app_hide` is not changed. The App Store filters the same way. The home-screen backup and restore carry the switch.
+- Streamr's manifest said `version: "1.31.0"` while its header said 1.32.0. Set to 1.32.0.
 
 ### Apps
 - OurSpace 1.11.1: `onBackgroundTick` rolls `min(30, 5 × probabilityFactor)` % before it generates, like Streamr. Before, every tick that the host gave OurSpace (weight 18) ended in a generation.
@@ -40,6 +78,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
   - `enforceTextRules` with `emoji: "never"` runs on every old line in the transcript and on the reply, whatever the speaker's `textRules`.
   - `syncStreamToLocationChat` strips emoji from `speech` and `guestSpeakers` text.
 - Roleplay and action bubbles are forced: every speaker gets `blurbInstruction(..., inPerson)` and `extractReplyBlurb` with `guess = true`, whatever their `narrateActions` and `allowRoleplay`. The persona block gets `allowRoleplay` false, so it has no *sighs* line.
+
+## Bridge 8.4.26
+- The Story Painter (1.6.1) is appended to the end of `bridge/NAIPhone-bridge.user.js` unchanged, after the bridge's own IIFE, with a header comment. `bridge/NAIPhone-story-painter.user.js` is removed. The painter's `window.__naiCamPainterLoaded` guard means an old standalone copy and the bridge copy never both run (both are `@grant none`, so they share `window`).
+- keyframes `nai-pace-bar` in `nai-bridge-styles`, for an external app's pace bar (see docs/external-apps.md, Notes). The knob's `top` moves 0% → 70% → 0% in one cycle. `REQUIRED_BRIDGE_VERSION` stays 8.4.17.
 
 ## 9.1.9
 
