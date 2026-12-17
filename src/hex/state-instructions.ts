@@ -16,6 +16,8 @@ const HEX_DIALS: HexDial[] = [
     { id: "warmth", label: "Warmth", min: -10, lowShort: "cold", highShort: "affectionate", low: "cold, distant and curt with people", high: "warm, affectionate and openly fond" },
     { id: "temper", label: "Temper", min: -10, lowShort: "patient", highShort: "volatile", low: "unusually patient and almost impossible to rile", high: "volatile, irritable and quick to snap" },
     { id: "confidence", label: "Confidence", min: -10, lowShort: "timid", highShort: "cocky", low: "timid, hesitant and second-guessing everything", high: "cocky, brazen and sure of themselves" },
+    // 9.1.10
+    { id: "dominance", label: "Dominance", min: -10, lowShort: "submissive", highShort: "dominant", low: "submissive: defers to others, follows rather than leads, and likes being told what to do", high: "dominant: takes charge, leads, and expects others to follow" },
     { id: "jealousy", label: "Jealousy", min: -10, lowShort: "secure", highShort: "possessive", low: "secure and unbothered by rivals", high: "possessive and quick to jealousy" },
     { id: "honesty", label: "Honesty", min: -10, lowShort: "liar", highShort: "can't lie", low: "evasive, lying easily and smoothly", high: "compulsively honest; at the top they cannot get a lie out at all, even when they try" },
     { id: "intellect", label: "Intellect", min: -10, lowShort: "dim", highShort: "brilliant", low: "dim-witted, slow on the uptake and easily confused", high: "brilliant, razor-sharp, far quicker than anyone around them" },
@@ -59,6 +61,9 @@ interface HexState {
     looks: string;
     // Leave their Precise Reference photo out while hexed (it shows the old look).
     looksNoRef: boolean;
+    // 9.1.10: crush levels the hex sets, by lorebook id: 1-10, or 0 = the hex
+    // takes away a crush their sheet gives them. Their usual crushes are on the sheet.
+    crushes: Record<string, number>;
 }
 
 // 8.41.0: Vices & quirks. crave = a stronger pull; cant = still wants it but
@@ -116,7 +121,8 @@ async function getHex(contactId: string): Promise<HexState> {
             .map((x: any) => ({ name: String(x.name).trim().slice(0, 80), mode: x.mode, level: Math.max(1, Math.min(10, Math.round(Number(x.level) || 5))) }))
             .filter((x: HexVice) => hexLineIsAdultSafe(x.name)) : [],
         looks: typeof m.looks === "string" && hexLineIsAdultSafe(m.looks) ? m.looks.slice(0, 300) : "",
-        looksNoRef: m.looksNoRef === true
+        looksNoRef: m.looksNoRef === true,
+        crushes: cleanCrushes(m.crushes, true)
     };
 }
 
@@ -207,7 +213,8 @@ function hexBlockedCount(h: HexState): number {
     return hexLines(h.facts).length + hexLines(h.rules).length - hexFactLines(h).length - hexRuleLines(h).length;
 }
 function hexIsActive(h: HexState): boolean {
-    return Object.keys(h.dials).length > 0 || hexFactLines(h).length > 0 || hexRuleLines(h).length > 0 || (h.vices || []).length > 0 || !!(h.looks || "").trim();
+    return Object.keys(h.dials).length > 0 || hexFactLines(h).length > 0 || hexRuleLines(h).length > 0 || (h.vices || []).length > 0 || !!(h.looks || "").trim()
+        || Object.keys(h.crushes || {}).length > 0;
 }
 function hexCreepFraction(h: HexState): number {
     return h.creepIdx ? Math.max(1, h.creepStep) / HEX_CREEP_STEPS : 1;
@@ -221,11 +228,45 @@ function hexReadout(h: HexState): string {
         bits.push(d.id === "drunk" ? HEX_DRUNK[v] : `${v > 0 ? d.highShort : d.lowShort} ${Math.abs(v)}`);
     }
     for (const v of h.vices || []) bits.push(`${v.name} ${v.mode === "crave" ? "\u2191" : v.mode === "cant" ? "\u2717" : "\u2205"}${v.level}`);
+    const cr = Object.keys(h.crushes || {}).length;
+    if (cr) bits.push(`${cr} crush${cr === 1 ? "" : "es"}`);
     const f = hexFactLines(h).length, r = hexRuleLines(h).length;
     if (f) bits.push(`${f} change${f === 1 ? "" : "s"}`);
     if (r) bits.push(`${r} rule${r === 1 ? "" : "s"}`);
     if (h.creepIdx) bits.push(`${Math.round(hexCreepFraction(h) * 100)}% in`);
     return bits.join(" · ");
+}
+
+// 9.1.10: the Hex screen shows and takes the sheet's 1-10 values, but a hex
+// still stores how far it moves them (so presets and older hexes still work).
+// No sheet value: counted from 5, the middle.
+function hexStatShown(base: number | null, offset: number): number {
+    return Math.max(1, Math.min(10, (base === null ? 5 : base) + (offset || 0)));
+}
+// A typed 1-10 back to a shift. 10 and 1 go as far as a hex goes (±10), even
+// from a usual 4, so "10" means the same as a preset at its strongest.
+function hexOffsetFromShown(base: number | null, shown: number): number {
+    const b = base === null ? 5 : base;
+    if (shown === b) return 0;
+    if (shown >= 10) return 10;
+    if (shown <= 1) return -10;
+    return shown - b;
+}
+// The readout with the 1-10 values, for screens that have the sheet to hand.
+async function hexReadoutFor(contactId: string, h: HexState): Promise<string> {
+    let sh: CharacterSheet | null = null;
+    try { sh = await getCharacterSheet(contactId); } catch {}
+    const bits: string[] = [];
+    for (const d of HEX_DIALS) {
+        const v = h.dials[d.id];
+        if (!v) continue;
+        if (d.id === "drunk") { bits.push(HEX_DRUNK[v]); continue; }
+        if (d.min === 0) { bits.push(`${d.highShort} ${v}`); continue; }
+        const b = sh && typeof (sh.stats as any)[d.id] === "number" ? (sh.stats as any)[d.id] as number : null;
+        bits.push(`${d.label.toLowerCase()} ${b === null ? "" : b + "\u2192"}${hexStatShown(b, v)}`);
+    }
+    const rest = hexReadout({ ...h, dials: {} });
+    return [bits.join(" · "), rest].filter(Boolean).join(" · ");
 }
 
 // Quoted words in a rule ("good girl") are its trigger. When the player's
@@ -292,6 +333,28 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         if (lv >= HEX_IMPOSSIBLE_AT) impossible = true;
         lines.push(hexViceLine(vc, lv));
     }
+    // 9.1.10: crushes. Their usual ones come from the sheet; the hex can raise,
+    // lower, add or take one away. A creeping hex moves them a step at a time.
+    {
+        const usual = cleanCrushes(_hexSheet?.crushes);
+        const set = h.crushes || {};
+        // Their dominance right now (the sheet's, moved by this hex), which
+        // shapes how each crush shows (crushStyleWords).
+        const _domBase = sheetDominance(_hexSheet);
+        const _domShift = h.dials.dominance ? (Math.round(h.dials.dominance * frac) || (h.dials.dominance > 0 ? 1 : -1)) : 0;
+        const dom = _domShift ? hexStatShown(_domBase, _domShift) : _domBase;
+        const styled = (lv: number) => { const s = crushStyleWords(lv, dom); return s ? " " + s : ""; };
+        const known = new Set(state.contacts.map(c => c.lorebookId));
+        for (const id of Array.from(new Set([...Object.keys(usual), ...Object.keys(set)]))) {
+            if (!known.has(id)) continue;   // someone no longer in the story
+            const who = id === casterId ? me : await resolveDisplayName(id);
+            const base = usual[id] || 0;
+            if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base)} (as usual).${styled(base)}`); continue; }
+            const now = Math.round(base + (set[id] - base) * frac);
+            if (now <= 0) lines.push(base ? `- Crush on ${who}: they usually have one (${base}/10). Now it is gone: no romantic pull toward ${who} at all.` : `- No crush on ${who}.`);
+            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now}/10, ${crushWords(now)}.${styled(now)} It is a feeling: they still decide for themselves what to do about it.`);
+        }
+    }
     const sub = (x: string) => x.replace(/\{(?:me|caster)\}/gi, me);
     if ((h.looks || "").trim()) {
         lines.push(creeping
@@ -336,7 +399,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         }
         if (h.left !== null) {
             const left = h.left - 1;
-            if (left <= 0) Object.assign(patch, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
+            if (left <= 0) Object.assign(patch, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, crushes: {}, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
             else patch.left = left;
         }
         if (Object.keys(patch).length) await setHex(contactId, patch);
