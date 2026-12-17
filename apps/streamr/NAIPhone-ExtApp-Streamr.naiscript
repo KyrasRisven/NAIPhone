@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797526216283
-version: 1.35.0
+updatedAt: 1797526506214
+version: 1.36.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -9901,19 +9901,24 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
             style: { padding: "6px 10px", margin: "0", background: "#450a0a", border: "1px solid #991b1b", color: "#fecaca", fontSize: "0.78em" },
             callback: async () => {
               if (blockedByActiveBeat()) return;
-              const st = await loadStreamrState();
-              // 1.8.6: Also purge the rewind frame.
-              const oldIds = [...getStreamFrameIds(st.activeStream), ...(st.pendingPurgeIds || [])].filter(Boolean);
-              if (st.activeStream) await redressStreamerInCloset(st.activeStream);
-              // 1.13.0: the Location Chat learns that the stream ended.
-              if (st.activeStream) await noticeStreamEndInRoom(st.activeStream);
-              st.activeStream = null;
-              await purgeOldStreamImages(oldIds, st);
-              await saveStreamrState(st);
-              await syncStreamrStoryContext(st);
-              _streamrViewMode = "lobby";
               if (modalHandle) await modalHandle.close();
-              api.v1.ui.toast("Stream ended. Its images are deleted.", { type: "info" });
+              // 1.36.0: A live stream ends through the End button's steps: the payout and recap of your own stream,
+              // the channel history, the channel gag and the Needr note. Before 1.36.0, this button skipped them.
+              if ((await loadStreamrState()).activeStream) {
+                await endCurrentLivestream();
+                return;
+              }
+              if (!claimStreamrBusy("plan")) return;
+              try {
+                // No live stream: delete the images that still wait for a purge.
+                const st = await loadStreamrState();
+                await purgeOldStreamImages((st.pendingPurgeIds || []).filter(Boolean), st);
+                await saveStreamrState(st);
+              } finally {
+                _streamrBusy = false;
+              }
+              _streamrViewMode = "lobby";
+              api.v1.ui.toast("No stream was live. Old stream images are deleted.", { type: "info" });
               if (_isStreamrOpen) await renderStreamr();
             }
           }),
@@ -19780,7 +19785,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.35.0 (a failed call changes nothing) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.36.0 (End & Purge ends a stream the normal way) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
