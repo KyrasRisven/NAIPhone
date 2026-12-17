@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797526752663
-version: 1.37.0
+updatedAt: 1797526911362
+version: 1.38.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -2614,6 +2614,11 @@ type BeatUndoSnapshot = {
   stealthActive?: boolean;
   // 1.21.0: The toy before the beat.
   activeToy?: InteractiveToyState;
+  // 1.38.0: A noise reaction that waits for the next beat, the VTuber model's emotion, and the mic state of the last
+  // line. Before 1.38.0, a rewind lost a waiting reaction and kept the undone beat's emotion and mic state.
+  noiseReaction?: StreamNoiseReaction | null;
+  modelEmotion?: string;
+  speechMuted?: boolean;
 };
 
 
@@ -6051,7 +6056,10 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     stealthSuspicion: s.stealthSuspicion || 0,
     stealthLocationId: s.stealthLocationId || "",
     stealthActive: s.stealthActive === true,
-    activeToy: normalizeToy(s.activeToy)
+    activeToy: normalizeToy(s.activeToy),
+    noiseReaction: s.noiseReaction ? { ...s.noiseReaction, cues: [...(s.noiseReaction.cues || [])] } : null,
+    modelEmotion: s.modelEmotion || "",
+    speechMuted: s.speechMuted === true
   };
 }
 
@@ -13087,6 +13095,26 @@ async function openTipMenuEditor(): Promise<void> {
                   }
                   const reached = advanceGoalLadder(cur);
                   if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+                  // 1.38.0: A rewind keeps the edited tiers. A tier keeps its done state from before the beat, so a
+                  // tier that the undone beat reached is open again. Before 1.38.0, a rewind brought back the old tiers.
+                  const snap = cur.lastUndo;
+                  if (snap) {
+                    const oldLad = snap.goalLadder || [];
+                    snap.goalLadder = lad.map((t) => {
+                      const old = oldLad.find((o) => o.id === t.id);
+                      return { ...t, completed: old ? old.completed : t.completed };
+                    });
+                    const sg = snap.goal;
+                    if (sg?.ladderStepId) {
+                      const tier = lad.find((t) => t.id === sg.ladderStepId);
+                      if (tier) {
+                        sg.label = tier.label;
+                        sg.targetCredits = tier.targetCredits;
+                      } else {
+                        delete sg.ladderStepId;
+                      }
+                    }
+                  }
                 }
                 await saveStreamrState(x);
                 await pushStreamStateToHost(x);
@@ -13568,6 +13596,9 @@ async function openStreamMoodModal(): Promise<void> {
                 bodyProps: Array.from(new Set(props.split(",").map(normalizeMoodProp).filter(Boolean))).slice(0, MOOD_MAX_PROPS)
               };
               cur.moodState = next;
+              // 1.38.0: A rewind keeps a mood that the player set after the beat. Before 1.38.0, the rewind brought back
+              // the mood from before the beat, but Needr kept the hand change below.
+              if (cur.lastUndo) cur.lastUndo.moodState = normalizeStreamMood(next);
               // A hand change of a Needr-backed arousal goes to Needr too. A rewind does not take it back.
               if (!cur.isPlayerHost && next.needrSynced && adult && next.arousal !== before.arousal) {
                 await sendNeedrEvent(cur.streamerId, "arousal_delta", { delta: next.arousal - before.arousal, why: "Stream Director" });
@@ -14639,19 +14670,19 @@ async function openEndStreamSheet(nextTarget?: HostContactEntry): Promise<void> 
 }
 
 async function rewindLastBeat(): Promise<void> {
-  if (_streamrBusy) return;
-  const state = await loadStreamrState();
-  const cur = state.activeStream;
-  if (!cur || !cur.lastUndo) {
-    api.v1.ui.toast("Nothing to rewind.", { type: "info" });
-    return;
-  }
-  const snap = cur.lastUndo;
   // 1.8.6: Block other actions while the rewind refunds credits and moves the clock, so a second click
   // cannot refund twice.
-  _streamrBusy = true;
-  _streamrBusyKind = "beat";
+  // 1.38.0: The flag is set before the first wait (see claimStreamrBusy).
+  if (!claimStreamrBusy("beat", true)) return;
+  let rewound = false;
   try {
+    const state = await loadStreamrState();
+    const cur = state.activeStream;
+    if (!cur || !cur.lastUndo) {
+      api.v1.ui.toast("Nothing to rewind.", { type: "info" });
+      return;
+    }
+    const snap = cur.lastUndo;
     cur.title = snap.title;
     cur.cameraRig = snap.cameraRig || "webcam";
     cur.phoneCarryMode = snap.phoneCarryMode || "carrying";
@@ -14752,12 +14783,18 @@ async function rewindLastBeat(): Promise<void> {
     if (typeof snap.stealthSuspicion === "number") Object.assign(cur, normalizeStealthFields({ ...snap, offCamTease: cur.offCamTease }));
     // 1.21.0: The toy as before the beat.
     if (snap.activeToy !== undefined) Object.assign(cur, normalizeToyFields(snap));
+    // 1.38.0: The noise reaction, the model emotion and the mic state as before the beat.
+    if (snap.noiseReaction !== undefined) cur.noiseReaction = snap.noiseReaction;
+    if (typeof snap.modelEmotion === "string") cur.modelEmotion = snap.modelEmotion;
+    if (typeof snap.speechMuted === "boolean") cur.speechMuted = snap.speechMuted;
     cur.lastUndo = null;
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
+    rewound = true;
   } finally {
     _streamrBusy = false;
   }
+  if (!rewound) return;
   api.v1.ui.toast("Rewound last stream beat.", { type: "info" });
   await renderStreamr();
 }
@@ -19819,7 +19856,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.37.0 (outfit and image tag fixes) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.38.0 (rewind keeps your own edits) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
