@@ -100,6 +100,10 @@ Defines a named outfit saved to the character's **👔 Outfits** tab. Matching a
 | `description` | `desc` | String | Short description of the look. |
 | `equipped` | `active`, `default` | Bool | If `true`, Dressr automatically equips this outfit after parsing. |
 | `mode` | `wear_mode`, `layer_mode` | `override` \| `patch` | `override` (default) takes off everything worn first. `patch` changes only the slots this outfit lists, so underwear and other unlisted pieces stay on. |
+| `keep` | `keep_slots` | Slot list | Slots whose worn pieces stay on when the outfit goes on, such as `keep: footwear, socks`. A piece of the outfit that would take a kept piece off stays off. `keep: accessory` keeps every worn accessory. |
+| `random` | `random_slots` | Slot list | Slots that get a random piece from the character's closet each time the outfit goes on, such as `random: top, accessory`. Borrowed pieces are never picked, and intimate pieces only with Adult Content on. `accessory` adds one accessory that is not on yet. |
+
+An outfit piece in a `keep` or `random` slot stays in the outfit, but it is not worn. An outfit may have only `keep` and `random` lines and no pieces.
 
 Inside an `[OUTFIT]` block, you can define its pieces either with **shorthand slot lines** (`top: Name | v5_tags | suppress | prose`) or with full **`[OUTFIT_ITEM: slot]`** sub-blocks.
 
