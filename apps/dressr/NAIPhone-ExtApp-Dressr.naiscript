@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.13.0
+version: 1.13.1
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.13.0)
+// NAIPhone External App: Dressr (v1.13.1)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.13.0";
+const DRESSR_VERSION = "1.13.1";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -831,7 +831,10 @@ let _editOutfitDraft: {
 
 // RPC Plumbing
 let _rpcCounter = 0;
-const _pendingRpcs = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void }>();
+// 1.13.1: arm() starts the timeout again. "token" makes an older timer do nothing.
+const _pendingRpcs = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; arm?: (ms: number) => void; timeoutMs?: number }>();
+// 1.13.1: the longest wait in NAIPhone's line before a call starts (host 9.1.11+).
+const RPC_QUEUE_LIMIT_MS = 15 * 60 * 1000;
 let _stateCache: DressrState | null = null;
 let _saveQueue: Promise<void> = Promise.resolve();
 let _initialized = false;
@@ -1440,16 +1443,22 @@ async function broadcastHostDiscover(): Promise<void> {
 function callHostRpc(method: string, params: Record<string, any> = {}, timeoutMs = 45000): Promise<any> {
     return new Promise((resolve, reject) => {
         const requestId = `wb_rpc_${++_rpcCounter}_${Date.now().toString(36)}`;
-        _pendingRpcs.set(requestId, { resolve, reject });
-        try {
-            api.v1.timers.setTimeout(() => {
-                const entry = _pendingRpcs.get(requestId);
-                if (entry) {
-                    _pendingRpcs.delete(requestId);
-                    entry.reject(new Error(`RPC timeout: ${method}`));
-                }
-            }, timeoutMs);
-        } catch { }
+        let token = 0;
+        const entry = {
+            resolve, reject, timeoutMs,
+            arm: (ms: number) => {
+                const mine = ++token;
+                try {
+                    api.v1.timers.setTimeout(() => {
+                        if (mine !== token || _pendingRpcs.get(requestId) !== entry) return;
+                        _pendingRpcs.delete(requestId);
+                        reject(new Error(`RPC timeout: ${method}`));
+                    }, ms);
+                } catch { }
+            }
+        };
+        _pendingRpcs.set(requestId, entry);
+        entry.arm(timeoutMs);
         sendToHost({
             type: "rpc:request",
             requestId,
@@ -12915,6 +12924,18 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
 
     if (fromScriptId && (msgType === "host:ready" || msgType === "naiphone:core:ready" || msgType === "app:registered" || msgType === "naiphone:provider:ack")) {
         _hostScriptId = fromScriptId;
+    }
+
+    // 1.13.1: the host says that the call waits in line ("queued") or runs
+    // ("started"). The timeout counts from "started", so time in line does not
+    // make the call fail while the host still runs it later.
+    if (msgType === "rpc:progress") {
+        const pending = _pendingRpcs.get(String(data.requestId || ""));
+        if (pending && pending.arm) {
+            if (data.stage === "queued") pending.arm(RPC_QUEUE_LIMIT_MS);
+            else if (data.stage === "started") pending.arm(pending.timeoutMs || 45000);
+        }
+        return;
     }
 
     // RPC Response

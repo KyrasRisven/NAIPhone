@@ -266,6 +266,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 await reply(false, undefined, "Missing messages");
                 return;
             }
+            // 9.1.11: rpc:progress tells the app when its call waits in line ("queued")
+            // and when it runs ("started"). An app timeout that counted the time in
+            // line gave up while Core still ran the call later, so that AI
+            // generation went to waste. The app now counts its timeout from "started".
+            const progress = (stage: string) => sendToExternalScript(fromScriptId, { type: "rpc:progress", requestId, stage }).catch(() => { });
+            await progress("queued");
             if (params.waitForIdle !== false) {
                 const waitStart = Date.now();
                 while (anyGenerationInProgress() && Date.now() - waitStart < 120000) {
@@ -274,7 +280,16 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const baseGen = await getEffectiveGenParams();
             const mergedParams = { ...baseGen, ...(params.params && typeof params.params === "object" ? params.params : {}) };
-            const resp = await runSideGeneration(() => routedGenerate(messages, mergedParams));
+            const resp = await runSideGeneration(async () => {
+                // 9.1.11: the wait for NovelAI's input allowance counts as time in
+                // line too. With helper scripts on, a helper may serve the call, so
+                // there is no wait here.
+                if (!(await isPhoneHelpersEnabled())) {
+                    try { await waitForInputAllowance(messages); } catch (e) { }
+                }
+                await progress("started");
+                return routedGenerate(messages, mergedParams);
+            });
             const rawText = String(resp?.choices?.[0]?.text || "");
             if (typeof params.logSource === "string" && params.logSource.trim()) {
                 await appendOutputTokenUsage(rawText, mergedParams.model, params.logSource.trim());

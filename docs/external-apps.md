@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.8`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.10`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.7`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -40,6 +40,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `app:set-context` | Add a block to the story context: `header`, `body`, `enabled`, `priority`. Since 1.9 also `sections: [{ characterId, body }]` (up to 200) and `sharedBody`. With `sections`, each section goes in only while its character is in the scene: the persona, a character whose lorebook keys (or first name, for an entry with no keys) appear in the last 3000 characters of the story, or a character at the persona's place (only while Hook D is on for the app). `sharedBody` always goes in. A host older than 1.9 ignores both and uses `body`, so send all the text in `body` too. |
 | `app:unregister` | Remove the app. |
 | `rpc:request` | Call a host method (below). Answered by `rpc:response` with the same `requestId`, `ok`, and `result` or `error`. |
+| `rpc:progress` (from the host, since 1.10) | Sent for `budgetGenerate`, with the same `requestId` and a `stage`. `"queued"` comes first: the call waits in NAIPhone's line, behind the phone's own generations, other apps' calls and NovelAI's input allowance. `"started"` comes when the call leaves the line. Start your timeout at `"started"`, and allow a long wait (Dressr uses 15 minutes) after `"queued"`. A timeout that also counts the time in line gives up while NAIPhone still runs the call later, so that generation goes to waste. An older host sends no `rpc:progress`, so keep your normal timeout until one comes. |
 
 ## UI nodes
 
@@ -188,7 +189,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `getLlmInstruction` / `getLlmInstructions` | `key`, `modelCode`, `vars` / `items` | the user's current text for a prompt |
 | `getRoleplayContextBundle` | `participantIds`, `speakerId`, `appId`, `include…` flags (`includeLocations` default `true`), `storyMaxTokens` | lore, story, environment, hex, `locationByContactId`, and relationship context |
 | `isGenerationBusy` | | `busy` |
-| `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget, helpers, and logging |
+| `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget, helpers, and logging. Calls from all apps run one at a time, in order of arrival. Since 1.10 the host sends `rpc:progress` while the call waits and when it starts |
 | `resolveImageGenMeta` | `targets` | photo metadata for the bridge |
 | `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `skipLocation` (since 1.4: no location from the location provider), the Hook A/D switches of the calling app apply (since 9.1.6), `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
 | `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |

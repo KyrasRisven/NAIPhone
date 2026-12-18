@@ -4,7 +4,7 @@ id: naiphone-ext-needr
 name: NAIPhone ExtApp — Needr
 createdAt: 1797200000000
 updatedAt: 1797200000000
-version: 1.3.0
+version: 1.3.1
 author: Kyras
 description: Needs tracker external app for NAIPhone. Tracks hunger, social need, tiredness, intimacy and arousal for each character on the phone's clock, from Mapr presence and from story passages, and shares them with Mapr so the needs shape where characters go and which room they use.
 memoryLimit: 8
@@ -22,7 +22,7 @@ memoryLimit: 8
 // needs only bias choices in other apps and the story context.
 
 const APP_ID = "needr";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
@@ -444,28 +444,41 @@ async function sendDirect(scriptId, payload) {
     }
 }
 
+// 1.3.1: the longest wait in the host's line before an AI call starts.
+const RPC_QUEUE_LIMIT_MS = 15 * 60 * 1000;
+
 function rpcCall(method, params, timeoutMs) {
     const reqId = "needr_rpc_" + Date.now() + "_" + (++_rpcSeq);
     const ms = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 90000;
     return new Promise(function (resolve, reject) {
         let settled = false;
-        const timerId = setScriptTimer(function () {
-            if (settled) return;
-            settled = true;
-            _pendingRpcs.delete(reqId);
-            reject(new Error("RPC timeout: " + method));
-        }, ms);
+        // 1.3.1: the host sends rpc:progress (host 9.1.11+) while an AI call waits
+        // in its line ("queued") and when it starts ("started"). The timeout counts
+        // from "started", so time in line does not end a call that the host still
+        // runs later.
+        // arm() starts the timeout again. An older timer does nothing.
+        let token = 0;
+        const arm = function (wait) {
+            const mine = ++token;
+            setScriptTimer(function () {
+                if (settled || mine !== token) return;
+                settled = true;
+                _pendingRpcs.delete(reqId);
+                reject(new Error("RPC timeout: " + method));
+            }, wait);
+        };
+        arm(ms);
         _pendingRpcs.set(reqId, {
+            arm: arm,
+            timeoutMs: ms,
             resolve: function (val) {
                 if (settled) return;
                 settled = true;
-                clearScriptTimer(timerId);
                 resolve(val);
             },
             reject: function (err) {
                 if (settled) return;
                 settled = true;
-                clearScriptTimer(timerId);
                 reject(err);
             }
         });
@@ -2232,6 +2245,16 @@ async function handleIncomingMessage(arg0, arg1) {
         if (state.lastTimestamp === null) state.lastTimestamp = _clock.currTs || 0;
         await announceBus();
         await afterChange(state, true);
+        return;
+    }
+
+    // 1.3.1: see rpcCall.
+    if (t === "rpc:progress") {
+        const pending = _pendingRpcs.get(String(data.requestId || ""));
+        if (pending && pending.arm) {
+            if (data.stage === "queued") pending.arm(RPC_QUEUE_LIMIT_MS);
+            else if (data.stage === "started") pending.arm(pending.timeoutMs);
+        }
         return;
     }
 

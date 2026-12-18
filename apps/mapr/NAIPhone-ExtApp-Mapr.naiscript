@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.55
+version: 1.0.56
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.55";
+const APP_VERSION = "1.0.56";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -5440,28 +5440,41 @@ async function sendToHost(payload, preferDirect) {
     }
 }
 
+// 1.0.56: the longest wait in the host's line before an AI call starts.
+const RPC_QUEUE_LIMIT_MS = 15 * 60 * 1000;
+
 function rpcCall(method, params, timeoutMs) {
     const reqId = "mapr_rpc_" + Date.now() + "_" + (++_rpcSeq);
     const ms = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 90000;
     return new Promise(function (resolve, reject) {
         let settled = false;
-        const timerId = setScriptTimer(function () {
-            if (settled) return;
-            settled = true;
-            _pendingRpcs.delete(reqId);
-            reject(new Error("RPC timeout: " + method));
-        }, ms);
+        // 1.0.56: the host sends rpc:progress (host 9.1.11+) while an AI call waits
+        // in its line ("queued") and when it starts ("started"). The timeout counts
+        // from "started", so time in line does not end a call that the host still
+        // runs later.
+        // arm() starts the timeout again. An older timer does nothing.
+        let token = 0;
+        const arm = function (wait) {
+            const mine = ++token;
+            setScriptTimer(function () {
+                if (settled || mine !== token) return;
+                settled = true;
+                _pendingRpcs.delete(reqId);
+                reject(new Error("RPC timeout: " + method));
+            }, wait);
+        };
+        arm(ms);
         _pendingRpcs.set(reqId, {
+            arm: arm,
+            timeoutMs: ms,
             resolve: function (val) {
                 if (settled) return;
                 settled = true;
-                clearScriptTimer(timerId);
                 resolve(val);
             },
             reject: function (err) {
                 if (settled) return;
                 settled = true;
-                clearScriptTimer(timerId);
                 reject(err);
             }
         });
@@ -20772,6 +20785,16 @@ async function handleIncomingMessage(arg0, arg1) {
     }
 
     // ── RPC Response ────────────────────────────────────────────────────────
+    // 1.0.56: see rpcCall.
+    if (msgType === "rpc:progress") {
+        const pending = _pendingRpcs.get(String(data.requestId || ""));
+        if (pending && pending.arm) {
+            if (data.stage === "queued") pending.arm(RPC_QUEUE_LIMIT_MS);
+            else if (data.stage === "started") pending.arm(pending.timeoutMs);
+        }
+        return;
+    }
+
     if (msgType === "rpc:response") {
         const pending = _pendingRpcs.get(String(data.requestId || ""));
         if (pending) {

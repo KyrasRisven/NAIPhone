@@ -4,7 +4,7 @@ id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
 updatedAt: 1797800000000
-version: 1.43.0
+version: 1.43.1
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -148,7 +148,7 @@ class NAIPhoneExternalAppClient {
   private lastHostConnectedAt = 0;
   private pendingRpcs = new Map<
     string,
-    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any }
+    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any; arm?: (ms: number) => any; timeoutMs?: number }
   >();
   private openHandler: ((reason: string, hostCtx: any, params?: Record<string, any>) => Promise<void>) | null = null;
   private leaveHandler: ((nextScreen: string, hostCtx: any) => Promise<void>) | null = null;
@@ -384,13 +384,24 @@ class NAIPhoneExternalAppClient {
   async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
     const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
-      const timer = api.v1.timers.setTimeout(() => {
-        if (this.pendingRpcs.has(requestId)) {
-          this.pendingRpcs.delete(requestId);
-          reject(new Error(`NAIPhone RPC "${method}" timed out`));
-        }
-      }, timeoutMs);
-      this.pendingRpcs.set(requestId, { resolve, reject, timer });
+      // 1.43.1: the host sends rpc:progress (host 9.1.11+) while an AI call waits
+      // in its line ("queued") and when it starts ("started"). The timeout counts
+      // from "started", so time in line does not end a call that the host still
+      // runs later.
+      // arm() starts the timeout again. An older timer does nothing.
+      let token = 0;
+      const arm = (wait: number): any => {
+        const mine = ++token;
+        return api.v1.timers.setTimeout(() => {
+          if (mine !== token) return;
+          if (this.pendingRpcs.has(requestId)) {
+            this.pendingRpcs.delete(requestId);
+            reject(new Error(`NAIPhone RPC "${method}" timed out`));
+          }
+        }, wait);
+      };
+      const timer = arm(timeoutMs);
+      this.pendingRpcs.set(requestId, { resolve, reject, timer, arm, timeoutMs });
       this.sendToHost({
         type: "rpc:request",
         requestId,
@@ -461,6 +472,15 @@ class NAIPhoneExternalAppClient {
       }
       return;
     }
+    // 1.43.1: see rpc().
+    if (t === "rpc:progress") {
+      const pending = this.pendingRpcs.get(String(data.requestId || ""));
+      if (pending && pending.arm) {
+        if (data.stage === "queued") pending.timer = pending.arm(15 * 60 * 1000);
+        else if (data.stage === "started") pending.timer = pending.arm(pending.timeoutMs || 15000);
+      }
+      return;
+    }
     if (t === "rpc:response") {
       const reqId = String(data.requestId || "");
       const pending = this.pendingRpcs.get(reqId);
@@ -523,7 +543,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.43.0",
+  version: "1.43.1",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
