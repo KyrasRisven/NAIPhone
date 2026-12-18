@@ -26,10 +26,9 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     };
 
     const formatMessageEntry = async (msg: ChatMessage): Promise<string> => {
-        if (msg.senderId === SYSTEM_ID) {
-            const systemText = getActiveMsgText(msg).trim();
-            return systemText ? `[ system block ]\n${systemText}` : `[ system block ]`;
-        }
+        // 9.1.11: a system block goes in as its text alone. The old
+        // "[ system block ]" header line only cost tokens.
+        if (msg.senderId === SYSTEM_ID) return getActiveMsgText(msg).trim();
 
         const speakerName = msg.senderNameFallback
             ? cleanNameForContext(msg.senderNameFallback) || msg.senderNameFallback
