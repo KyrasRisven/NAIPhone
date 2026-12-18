@@ -16,6 +16,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Dressr › Opts › Live Sync. With it on, Dressr writes each change of a base outfit or a saved outfit to the <<<DRESSR_DATA>>> blocks of the Lorebook. Each character's closet stays in the entry that holds it, and Dressr writes only the closets that changed. A character with no closet in the Lorebook yet gets one. When a closet is gone from Dressr, Opts asks before Dressr removes it from the Lorebook. NovelAI asks you once for the permission to edit the Lorebook (Dressr 1.10.0).
 - Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
 - New: Settings › Memory and model › Phone time in the story. Turn it on, and the story knows the time on the phone clock, plus the date when the date is on. It needs the phone clock. It is off at first.
+- New: Streamr › the streamr: tags of a character can now sit in a separate Lorebook entry. Add for=Name to the tags of that entry. One entry can name several characters, and the character's own entry wins when both set the same tag (Streamr 1.42.0).
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.

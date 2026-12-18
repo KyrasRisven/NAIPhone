@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797527836877
-version: 1.41.0
+updatedAt: 1797700000000
+version: 1.42.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -523,7 +523,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.41.0",
+  version: "1.42.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -2994,6 +2994,42 @@ function streamrTagsFor(tags: StreamrTags | null | undefined, scope?: string): S
   };
 }
 
+// 1.42.0: Joins the tags of a linked entry ("for=Name") into a character's tags. The character's own entry wins
+// for a tag that both set. Neither input changes.
+function mergeStreamrTagSets(own: StreamrTags, extra: StreamrTags): StreamrTags {
+  const scoped: Record<string, StreamrTags> = { ...extra.scoped };
+  for (const [sc, sub] of Object.entries(own.scoped)) scoped[sc] = extra.scoped[sc] ? mergeStreamrTagSets(sub, extra.scoped[sc]) : sub;
+  return {
+    keys: new Set<string>([...extra.keys, ...own.keys]),
+    values: { ...extra.values, ...own.values },
+    scoped
+  };
+}
+
+// 1.42.0: The entry ID that one "for=" value names: an entry ID, a full entry name, or a first name that only one
+// entry has. Linked entries never count as a target. "" when no entry or more than one entry matches.
+function findTagOwnerId(value: string, names: Record<string, string>, skip: Set<string>): string {
+  const raw = String(value || "").trim();
+  if (names[raw] !== undefined && !skip.has(raw)) return raw;
+  const want = raw.toLowerCase();
+  if (!want) return "";
+  const ids = Object.keys(names).filter((id) => !skip.has(id));
+  const full = ids.filter((id) => names[id].trim().toLowerCase() === want);
+  if (full.length) return full.length === 1 ? full[0] : "";
+  const first = ids.filter((id) => names[id].trim().toLowerCase().split(/\s+/)[0] === want);
+  return first.length === 1 ? first[0] : "";
+}
+
+// 1.42.0: The character IDs that a linked entry names in its "for=" tag. Unknown names are left out.
+function linkedTagTargets(tags: StreamrTags, names: Record<string, string>, skip: Set<string>): string[] {
+  const out: string[] = [];
+  for (const v of tags.values["for"] || []) {
+    const id = findTagOwnerId(v, names, skip);
+    if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
 function hasStreamrTags(tags: StreamrTags | null | undefined): boolean {
   return !!tags && (tags.keys.size > 0 || Object.keys(tags.scoped).length > 0);
 }
@@ -3013,6 +3049,9 @@ function describeStreamrTags(tags: StreamrTags, prefix = ""): string {
 }
 
 // The tags in each character's own lorebook entry (entry ID = contact ID), read once a minute at most.
+// 1.42.0: A separate entry can also hold a character's tags. Its tags then include "for=Name" (or a comma list of
+// names). Streamr joins its other tags into each named character's tags, and the character's own entry wins for a
+// tag that both set. A linked entry is never a character of its own.
 // 1.11.4: The read also fills _loreNameById, even with the tags turned off in Settings.
 const STREAMR_TAG_CACHE_MS = 60000;
 let _streamrTagCache: { at: number; byId: Record<string, StreamrTags> } | null = null;
@@ -3030,6 +3069,7 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
   if (tagsOff && Object.keys(_loreNameById).length) return {};
   if (!force && _streamrTagCache && Date.now() - _streamrTagCache.at < STREAMR_TAG_CACHE_MS) return _streamrTagCache.byId;
   const byId: Record<string, StreamrTags> = {};
+  const linked: { id: string; tags: StreamrTags }[] = [];
   try {
     const res = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: false }, 12000);
     const entries = Array.isArray(res?.entries) ? res.entries : [];
@@ -3042,7 +3082,20 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
       // for the story AI and still have phone rules.
       if (!id || !/streamr\s*:/i.test(text)) continue;
       const tags = parseStreamrTags(text);
-      if (hasStreamrTags(tags)) byId[id] = tags;
+      if (!hasStreamrTags(tags)) continue;
+      if (tags.keys.has("for")) linked.push({ id, tags });
+      else byId[id] = tags;
+    }
+    const linkedIds = new Set<string>(linked.map((l) => l.id));
+    for (const l of linked) {
+      const rest: StreamrTags = { keys: new Set<string>(l.tags.keys), values: { ...l.tags.values }, scoped: l.tags.scoped };
+      rest.keys.delete("for");
+      delete rest.values["for"];
+      const targets = linkedTagTargets(l.tags, names, linkedIds);
+      if (enableDebug && targets.length < (l.tags.values["for"] || []).length) {
+        api.v1.log(`[Streamr] tags in entry ${names[l.id] || l.id}: a "for=" name matches no single character entry (${(l.tags.values["for"] || []).join(", ")})`);
+      }
+      for (const tid of targets) byId[tid] = byId[tid] ? mergeStreamrTagSets(byId[tid], rest) : rest;
     }
     _streamrTagCache = { at: Date.now(), byId };
     _loreNameById = names;
@@ -15482,10 +15535,34 @@ function rewriteVtuberTags(text: string, newLine: string): string {
   return out.join("\n");
 }
 
+// 1.42.0: The entry that holds a character's VTuber tags. That is the entry with the VTuber tags now: the
+// character's own entry first, then a linked entry ("for=") that names this character only. With no VTuber tags
+// yet, a linked entry that names this character only gets them, so all tags stay in one place. Else the own entry.
+// A linked entry that names more characters never gets them, because the tags would then apply to all.
+function findVtuberTagEntry(entries: any[], charId: string): any | null {
+  const own = entries.find((x: any) => x && x.id === charId) || null;
+  const hasVt = (e: any) => [...parseStreamrTags(String(e?.text || "")).keys].some((k) => VTUBER_TAG_KEYS.includes(k));
+  if (own && hasVt(own)) return own;
+  const names: Record<string, string> = {};
+  for (const e of entries) if (e && e.id && e.displayName) names[String(e.id)] = String(e.displayName);
+  const linked = entries
+    .filter((e: any) => e && e.id && /streamr\s*:/i.test(String(e.text || "")))
+    .map((e: any) => ({ e, tags: parseStreamrTags(String(e.text || "")) }))
+    .filter((x) => x.tags.keys.has("for"));
+  const skip = new Set<string>(linked.map((x) => String(x.e.id)));
+  const solo = linked.filter((x) => {
+    const t = linkedTagTargets(x.tags, names, skip);
+    return t.length === 1 && t[0] === charId;
+  });
+  const soloVt = solo.find((x) => [...x.tags.keys].some((k) => VTUBER_TAG_KEYS.includes(k)));
+  if (soloVt) return soloVt.e;
+  return solo.length ? solo[0].e : own;
+}
+
 async function readCharacterEntryText(charId: string): Promise<{ found: boolean; text: string }> {
   try {
     const entries: any[] = (await (api.v1 as any).lorebook.entries()) || [];
-    const e = entries.find((x: any) => x && x.id === charId);
+    const e = findVtuberTagEntry(entries, charId);
     return e ? { found: true, text: String(e.text || "") } : { found: false, text: "" };
   } catch {
     return { found: false, text: "" };
@@ -15502,14 +15579,14 @@ async function saveVtuberDraftToLorebook(charId: string, d: VtuberDraft): Promis
       return false;
     }
     const entries: any[] = (await lb.entries()) || [];
-    const e = entries.find((x: any) => x && x.id === charId);
+    const e = findVtuberTagEntry(entries, charId);
     if (!e) {
       api.v1.ui.toast("This character has no lorebook entry of their own, so Streamr cannot save the VTuber settings.", { type: "error" });
       return false;
     }
     const oldText = String(e.text || "");
     const text = rewriteVtuberTags(oldText, buildVtuberTagLine(d));
-    if (text !== oldText) await lb.updateEntry(charId, { text });
+    if (text !== oldText) await lb.updateEntry(String(e.id), { text });
     await loadAllStreamrTags(true);
     _lobbyDataCache = null;
     api.v1.ui.toast("Saved the VTuber settings in the lorebook entry.", { type: "success" });
@@ -20063,7 +20140,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.41.0 (missing features) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.42.0 (tags in a linked entry) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

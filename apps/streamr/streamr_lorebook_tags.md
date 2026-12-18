@@ -1,6 +1,6 @@
 # Streamr lorebook tags
 
-Streamr reads `streamr:` tags from a character's own lorebook entry. The first version of this list (for Streamr 1.9.7) was a proposal. This version describes what Streamr 1.12.11 does with each tag. Streamr builds every part of the proposal since 1.10.0.
+Streamr reads `streamr:` tags from a character's own lorebook entry, or from a separate entry that names the character (see "Tags in a separate entry"). The first version of this list (for Streamr 1.9.7) was a proposal. This version describes what Streamr 1.12.11 does with each tag. Streamr builds every part of the proposal since 1.10.0.
 
 ## Decisions
 
@@ -23,6 +23,18 @@ These answers apply to the whole list:
 - A value with spaces uses quotes (`greeting="hi chat!"`) or underscores (`games=stardew_valley`). The app turns underscores into spaces, except inside quotes.
 - A `scope.` prefix limits a tag to one scope: `lewd.max_spiciness=3`. A scoped value replaces the plain value inside that scope.
 - Tag names are not case sensitive.
+
+## Tags in a separate entry
+
+The tags can sit in a separate lorebook entry instead of the character's own entry (since Streamr 1.42.0).
+
+- Add `for=Name` to the tags of the separate entry: `## streamr: for=Chloe schedule=night games=minecraft`
+- `for=` takes an entry name, a first name that only one entry has, or an entry ID. A comma list gives the same tags to more characters: `for=Chloe,Maya`.
+- A name with spaces uses quotes or underscores: `for="Chloe Park"` or `for=Chloe_Park`.
+- When the character's own entry and a separate entry set the same tag, the character's own entry wins.
+- A separate entry is never a character of its own. It can stay disabled, because a disabled entry still counts.
+- With debug on, the log names each `for=` value that matches no single character entry.
+- The VTuber edit screen saves to the entry that holds the VTuber tags now. With no VTuber tags yet, it saves to a separate entry that names only this character, if one exists. Else it saves to the character's own entry.
 
 ## How the app reads the tags
 

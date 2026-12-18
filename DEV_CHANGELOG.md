@@ -4,6 +4,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Streamr 1.42.0: tags in a linked entry
+- `loadAllStreamrTags` puts an entry with a `for` tag into a `linked` list instead of `byId`. After the loop, `linkedTagTargets` resolves each `for` value with `findTagOwnerId` (entry ID, full `displayName`, or a first name that only one entry has, linked entries skipped), and `mergeStreamrTagSets` joins the other tags in. The character's own values win, scope by scope.
+- `findVtuberTagEntry` picks the entry that the VTuber edit screen reads and saves: the own entry with VTuber tags, then a linked entry that names only this character (with VTuber tags first), then the own entry. `saveVtuberDraftToLorebook` now calls `updateEntry` with that entry's ID.
+
 ### WebP contact pictures
 - `AppCache.avatar_webp` stores the Data Management checkbox. `avatarUploadAccept()` (`src/core/utilities-modals.ts`) returns `"image/*,.naiphone-webp"` when it is true, else `"image/*"`. The three contact picture uploads use it: `uploadAvatar`, My Name in the settings modal, and Profile Picture in `user-settings-help.ts`. Wallpaper, Scrollr and reference image uploads do not.
 - NovelAI's `file.prompt` copies `accept` onto a hidden `<input type=file>` and reads `input.files` in its own `change` listener on that input. The extra accept entry is the signal for the bridge. No script-to-bridge part is needed, and without the bridge the upload works as before.
