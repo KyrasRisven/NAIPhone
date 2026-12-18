@@ -21,6 +21,11 @@ function isMessengerInboxEligible(contact: ChatContact): boolean {
     return contact.messengerInboxActivity !== false;
 }
 
+// 9.1.11: the relative weight of a contact in the background Messenger pick (character sheet).
+function messengerInboxRateOf(contact: ChatContact): number {
+    return normalizeActivityRate(contact.messengerInboxRate);
+}
+
 function buildMessengerIdleTranscriptAppend(state: ChatStorage, threadId: string, personaName: string): string {
     if (!state.virtualClock?.enabled) return "";
     const thread = state.threads[threadId] || [];

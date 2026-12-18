@@ -501,6 +501,15 @@ async function ensureAutoSheetForHex(lorebookId: string, name: string, force = f
     return auto;
 }
 
+// 9.1.11: the words for a messengerInboxRate step on the character sheet.
+function messengerInboxRateLabel(rate: number): string {
+    if (rate <= 25) return "Very rarely (a quarter as often as normal)";
+    if (rate <= 50) return "Rarely (half as often as normal)";
+    if (rate <= 100) return "Normal";
+    if (rate <= 200) return "Often (twice as often as normal)";
+    return "Very often (four times as often as normal)";
+}
+
 // 8.70.0: part = "who" shows the personality side and the stats (Identity on the
 // character page); "looks" shows appearance and clothing; no part shows it all.
 const SHEET_LOOK_SECTIONS = ["Physical appearance"];
@@ -509,6 +518,25 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
     const draft: CharacterSheet = existing || { replace: false, fields: {}, stats: {} };
     let handle: any = null;
     const reopen = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part); };
+    // 9.1.11: texts out of the blue. The two values live on the contact (messengerInboxActivity,
+    // messengerInboxRate), not in the sheet: the Messenger filter in Settings › Background Activity shows the
+    // same toggle, and a sheet with no other content is deleted on Save. Not for you or a group.
+    const _inboxState = part === "looks" ? null : await getChatState();
+    const _inboxContact = _inboxState && lorebookId !== PROTAGONIST_ID && lorebookId !== _inboxState.currentPersonaId
+        ? _inboxState.contacts.find(c => c.lorebookId === lorebookId && !c.isGroup) : undefined;
+    const inboxDraft = { on: _inboxContact?.messengerInboxActivity !== false, rate: normalizeActivityRate(_inboxContact?.messengerInboxRate) };
+    const _inboxStart = inboxDraft.on + ":" + inboxDraft.rate;
+    // Writes onto a fresh copy of the state, and only after a change, so a reply that arrives
+    // while the sheet is open is not lost.
+    const saveInboxDraft = async () => {
+        if (!_inboxContact || inboxDraft.on + ":" + inboxDraft.rate === _inboxStart) return;
+        const fresh = await getChatState();
+        const c = fresh.contacts.find(x => x.lorebookId === lorebookId && !x.isGroup);
+        if (!c) return;
+        if (inboxDraft.on) delete c.messengerInboxActivity; else c.messengerInboxActivity = false;
+        if (inboxDraft.rate === 100) delete c.messengerInboxRate; else c.messengerInboxRate = inboxDraft.rate;
+        await saveChatState(fresh);
+    };
     const content: UIPart[] = [
         api.v1.ui.part.text({
             text: "Appearance becomes this character's Camera look (unless the Camera Cast sets one), and the stats are where Hex starts from. Leave anything blank.",
@@ -545,6 +573,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                     crushes: { ...(cur?.crushes || {}), ...(draft.crushes || {}) }
                 };
                 await saveCharacterSheet(lorebookId, merged);
+                await saveInboxDraft();
                 await reopen();
             }
         })
@@ -640,10 +669,36 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                     draft.crushes = { ...(draft.crushes || {}), [id]: 3 };
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, draft);
+                    await saveInboxDraft();
                     api.v1.ui.toast("Crush added (level 3). The sheet is saved.", { type: "info" });
                     await reopen();
                 });
             }
+        }));
+    }
+    if (_inboxContact) {
+        content.push(api.v1.ui.part.text({ text: "Texts out of the blue", style: { fontSize: "0.82em", fontWeight: "bold", margin: "10px 0 2px" } }));
+        content.push(api.v1.ui.part.checkboxInput({
+            label: `${name} may text you first`,
+            initialValue: inboxDraft.on,
+            onChange: (v: boolean) => { inboxDraft.on = v; }
+        }));
+        const _rateReadout = "sheet-inbox-rate-readout";
+        content.push(api.v1.ui.part.sliderInput({
+            label: "How often",
+            initialValue: Math.max(0, ACTIVITY_RATE_STEPS.indexOf(inboxDraft.rate)),
+            min: 0, max: ACTIVITY_RATE_STEPS.length - 1, step: 1,
+            style: { width: "100%", margin: "2px 0 0" },
+            onChange: (v: number) => {
+                const i = Math.max(0, Math.min(ACTIVITY_RATE_STEPS.length - 1, Math.round(Number(v) || 0)));
+                inboxDraft.rate = ACTIVITY_RATE_STEPS[i];
+                void api.v1.ui.updateParts([{ id: _rateReadout, text: messengerInboxRateLabel(inboxDraft.rate) } as any]);
+            }
+        }));
+        content.push(api.v1.ui.part.text({ id: _rateReadout, text: messengerInboxRateLabel(inboxDraft.rate), style: { fontSize: "0.75em", opacity: "0.75", margin: "0 0 2px" } }));
+        content.push(api.v1.ui.part.text({
+            text: "Ticked: from time to time, background activity lets them start a chat by themselves. \"How often\" compares them with your other contacts and matters only while the box is ticked. The filter button next to Messenger in Settings › Background Activity shows the same box.",
+            style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 4px", lineHeight: "1.4" }
         }));
     }
     content.push(api.v1.ui.part.row({
@@ -655,6 +710,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 callback: async () => {
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
+                    await saveInboxDraft();
                     // 9.1.6: a sheet with no personality or background text goes after the entry (loreEntriesForContext).
                     api.v1.ui.toast(!draft.replace ? "Sheet saved." : sheetCanReplaceEntry(draft) ? "Sheet saved. It now stands in for the lorebook entry." : "Sheet saved. It has no personality or background text, so it goes after the lorebook entry.", { type: "success" });
                     try { await handle?.close(); } catch {}

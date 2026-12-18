@@ -33,6 +33,9 @@ type ChatContact = {
     scrollrActivity?: boolean; // default undefined/true = eligible for background Scrollr posts/comments
     lustronActivity?: boolean; // default undefined/true = eligible for background Lustron posts
     messengerInboxActivity?: boolean; // default undefined/true = eligible for background messenger inbox
+    // 9.1.11: how often background activity picks this contact for a message, in percent of
+    // the others (ACTIVITY_RATE_STEPS). Missing = 100. Set on the character sheet.
+    messengerInboxRate?: number;
     emojiType?: 'eastern' | 'unicode' | 'western' | 'simple' | null;
     emojiFrequency?: number; // -1..3, -1 = Auto
     appendLoreTraits?: boolean; // default true

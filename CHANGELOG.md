@@ -8,6 +8,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Mapr › Planr: Mapr now tells Planr the schedule of a character. So a contact with a work shift or a class at the time of a community event can say no. It needs Planr 1.3.0 or newer (Mapr 1.0.48).
 - Mapr › Planr: Mapr now gives Planr its list of places and rooms. The plan editor of Planr offers them, and a plan with a picked place always finds that place in Mapr. It needs Planr 1.4.0 or newer (Mapr 1.0.49).
 - Mapr › Planr: a host of a plan now goes to the plan also on a sick day. Before, a sick day sent every character home. Other attendees still stay home when they are sick. It needs Planr 1.5.0 or newer (Mapr 1.0.50).
+- New: Character sheet › Texts out of the blue. Untick "may text you first" and this character no longer starts a chat by themselves. "How often" makes them text you first more or less often than your other contacts, from very rarely to very often.
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.

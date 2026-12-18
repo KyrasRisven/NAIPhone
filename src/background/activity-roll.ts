@@ -30,36 +30,47 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
         }
     }
 
-    const weighted: string[] = [];
-    const pushTwice = (id: string) => { weighted.push(id, id); };
+    // 9.1.11: tickets per contact (2 each, 2 more for a relationship, an empty thread or a
+    // recent chat), then times the contact's rate from the character sheet (25..400 %).
+    // Before, this was a list with one entry per ticket and a uniform pick.
+    const tickets = new Map<string, number>();
+    const addTickets = (id: string) => { tickets.set(id, (tickets.get(id) || 0) + 2); };
 
-    for (const c of personalContacts) pushTwice(c.lorebookId);
+    for (const c of personalContacts) addTickets(c.lorebookId);
     for (const c of personalContacts) {
-        if (relationshipIds.has(c.lorebookId)) pushTwice(c.lorebookId);
+        if (relationshipIds.has(c.lorebookId)) addTickets(c.lorebookId);
     }
     for (const c of personalContacts) {
-        if (emptyThreadIds.has(c.lorebookId)) pushTwice(c.lorebookId);
+        if (emptyThreadIds.has(c.lorebookId)) addTickets(c.lorebookId);
     }
     for (const id of recentChats) {
-        if (personalContacts.some(c => c.lorebookId === id)) pushTwice(id);
+        if (personalContacts.some(c => c.lorebookId === id)) addTickets(id);
     }
 
-    let contactWeighted = weighted;
-    if (activeScreenId) {
-        const activeIsGroup = groupPool.some(g => g.lorebookId === activeScreenId);
-        if (!activeIsGroup) {
-            contactWeighted = weighted.filter(id => id !== activeScreenId);
-        }
-    }
+    // The tickets hold only personal contacts, so an open group chat removes nobody here.
+    if (activeScreenId) tickets.delete(activeScreenId);
 
     if (groupPool.length > 0 && api.v1.random.int(1, 100) <= 25) {
         const g = groupPool[api.v1.random.int(0, groupPool.length - 1)];
         return { contactId: g.lorebookId, isGroup: true };
     }
 
-    if (!contactWeighted.length) return null;
-    const pickId = contactWeighted[api.v1.random.int(0, contactWeighted.length - 1)];
-    return { contactId: pickId, isGroup: false };
+    const pool: { id: string; w: number }[] = [];
+    let total = 0;
+    for (const c of personalContacts) {
+        const n = tickets.get(c.lorebookId) || 0;
+        if (!n) continue;
+        const w = n * messengerInboxRateOf(c);
+        pool.push({ id: c.lorebookId, w });
+        total += w;
+    }
+    if (!total) return null;
+    let roll = api.v1.random.int(1, total);
+    for (const p of pool) {
+        roll -= p.w;
+        if (roll <= 0) return { contactId: p.id, isGroup: false };
+    }
+    return { contactId: pool[pool.length - 1].id, isGroup: false };
 }
 
 async function triggerBackgroundMessengerActivity(probabilityFactor: number): Promise<void> {

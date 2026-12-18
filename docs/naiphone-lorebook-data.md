@@ -99,6 +99,7 @@ Every section can have `lorebook_id` (alias `id`), the id of the character's lor
 | `soloPhotos` | true/false | `true` makes photos from this character show only this character. |
 | `appendLoreTraits` | true/false | `false` stops NAIPhone from adding the appearance fields of the character sheet to pictures. |
 | `scrollrActivity`, `lustronActivity`, `messengerInboxActivity` | true/false | `false` stops this character from posting in Scrollr, posting in Lustron, or starting chats by itself. |
+| `messengerInboxRate` | number | How often this character starts a chat by itself, compared with the other contacts: `25` very rarely, `50` rarely, `100` normal, `200` often, `400` very often. Other numbers count as `100`. It matters only while `messengerInboxActivity` is not `false`. |
 | `lorebookAwareness` | list | Ids of other lorebook entries that this character knows about. |
 | `chatsAwareness` | list | Ids of chats that this character knows about. Save writes these ids. An AI should leave this field out. |
 | `keys` | list | The keys of the lorebook entry. Load uses this field only when it makes the entry. |
@@ -109,6 +110,8 @@ Save leaves out group chats. For your own profile, Save writes only `avatarDecry
 ### 5.3 Character sheet fields (`sheet.<field>` and `stat.<id>`)
 
 A contact section can also hold the character sheet: the form in **Character page › Character sheet**. Each sheet field is one line that starts with `sheet.`. The part after the dot ignores case, `_` and `-`, so `sheet.hairColor` and `sheet.hair_color` are the same field.
+
+The character sheet also shows two contact fields from the table above: `messengerInboxActivity` ("may text you first") and `messengerInboxRate` ("how often"). Write them as contact fields, without `sheet.`.
 
 NAIPhone uses the sheet in these places:
 
