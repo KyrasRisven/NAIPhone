@@ -132,6 +132,8 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 
 When **Auto-equip matching Saved Outfit on Mapr location arrival** is enabled in Dressr **⚙️ Opts**, Dressr listens for Mapr's Hook D `suggestedOutfitCategory` whenever a character arrives at a location and automatically equips their first saved `[OUTFIT]` whose `category` matches (as long as no higher-priority Mapr location uniform is active).
 
+With **Generate a missing outfit with AI** on (Dressr 1.13.0, default `Off`), a character who arrives at a place whose category has no saved outfit gets one from ✨ Generate Outfit. The place name goes to the model as a note. One generation runs at a time. With Auto-equip on, the new outfit goes on if the character is still at a place of that category. Each new outfit uses one AI generation, and a failed one waits 30 minutes before the same character and category try again. A character in a uniform, or in an outfit from another app, gets no new outfit.
+
 ### Category Mapping Reference
 
 | Mapr Venue / Hint (`outfit_hint`) | Matched Dressr `[OUTFIT]` `category` |
