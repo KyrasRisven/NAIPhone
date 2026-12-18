@@ -112,6 +112,7 @@ messenger/directing-a-listen-in.ts
 hex/state-instructions.ts
 hex/presets-screens.ts
 hex/blends.ts
+hex/changes.ts
 director/screen.ts
 plix/plix.ts
 messenger/group-turn-taking.ts
