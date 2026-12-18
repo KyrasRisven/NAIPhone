@@ -12,6 +12,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### Thought bubble
 - `src/messenger/conversation-view.ts`: a 💭 button over the header avatar toggles `AppCache.chat_sim_thought_peek[threadId]`; while open, `_thoughtStrip` shows `threadThoughts[threadId]` under the header (stale note, lock for 1:1, ×). Opening it marks the thought read (`chat_sim_thoughts_read`), so the red dot clears.
 
+### Hex: stronger at the ends
+- Testing showed hexed extremes coming out mild, most with thoughts on. Four things pulled them back to normal: the thought reasoned from the written description (the cot prompt asks for "personality"), a trait at 10 or 1 only said "completely shifted", the block's last line said "they are still entirely themselves … can refuse anything they would have refused before", and the Xialong anchor repeated the written description as the very last thing read.
+- Now: the hex block tells the thought to come from who they are now, at full strength; a trait at 10 or 1 adds that it colours every message; the last line keeps only the consent rule; and the Xialong anchor points at the hex instead of the description while a hex is active.
+
 ### Hex 11 and characters switching scenes
 - `HEX_BEYOND = 11`. Trait dials (min -10) now store -11..11; ±11 shows as 11 or 0 (`hexStatShown`, `hexOffsetFromShown`), and `HexDial.beyondHigh` / `beyondLow` say what it means. Hex crushes go to 11 (`cleanCrushes(raw, true, HEX_BEYOND)`, `crushWords(11)`), with an 11-only dominance blend. The sheet stays 1-10. A creeping hex reaches 11 only at full strength.
 - With anything at 11, the hex block adds that it overrides their judgement and can include breaking the law, and its last line becomes: it drives their choices on that front, and a hex never changes what they consent to.

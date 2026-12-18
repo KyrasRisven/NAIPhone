@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.10
+- Changed: Hex at 10 (or 1) is much stronger, and hexed characters stay changed when thoughts (⚡) are on.
 - New: Ending a conversation. Chat menu › 🚪 End the conversation, or a character can end it themselves (Settings › Roleplay, on by default). A "left the chat" line goes in. If they left, they won't answer until later; if you left, typing brings you back. The bar above the input picks it up later: choose how much time passes, then they text first or you do. Undo puts it back.
 - New: 💭 on a character's picture at the top of a chat. Tap it to show their last thought just under the header, and tap again (or ×) to hide it. The lock there keeps them on that thought, the same as in the chat menu. It shows while thoughts (⚡) are on, or when there is a thought to see.
 - New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
