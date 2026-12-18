@@ -4,6 +4,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
+### Hex 11 and characters switching scenes
+- `HEX_BEYOND = 11`. Trait dials (min -10) now store -11..11; ±11 shows as 11 or 0 (`hexStatShown`, `hexOffsetFromShown`), and `HexDial.beyondHigh` / `beyondLow` say what it means. Hex crushes go to 11 (`cleanCrushes(raw, true, HEX_BEYOND)`, `crushWords(11)`), with an 11-only dominance blend. The sheet stays 1-10. A creeping hex reaches 11 only at full strength.
+- With anything at 11, the hex block adds that it overrides their judgement and can include breaking the law, and its last line becomes: it drives their choices on that front, and a hex never changes what they consent to.
+- `rp_npc_scene` (off by default), Settings › Roleplay. One-to-one chats only (not the location chat, not when replying as you), whether or not roleplay is on: `sceneSwitchInstruction` asks for a last line `MODE: in person` or `MODE: texting`. `extractModeMarker` always takes the line out; with the switch on and a real change, `setChatSceneMode` runs after the reply is saved, so the "together now" blurb lands after their message.
+
 ### Hex: dominance, crushes, 1-10 values
 - `dominance` is a new `SheetStatId` and `HEX_DIALS` entry (min -10), and the sheet-fill prompt rates it.
 - `CharacterSheet.crushes` and `HexState.crushes`: `Record<lorebookId, level>`. The sheet holds 1-10; the hex holds 0-10, where 0 takes away a sheet crush. `cleanCrushes`, `crushWords`, `crushCandidates`, `openCrushPicker` and `crushBlockFor` are in `src/contacts/character-sheet.ts`.

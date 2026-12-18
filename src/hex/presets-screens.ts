@@ -145,7 +145,7 @@ async function openHexModal(contactId: string): Promise<void> {
             await openHexPresetsModal(contactId, async () => { await openHexModal(contactId); });
         }),
         head("FEELINGS"),
-        small("Their usual 1 to 10 comes from their character sheet. Type a new number to change it, or clear the box to put it back. 10 and 1 are as far as it goes, beyond anything natural. Arousal and Drunk go from 0 to 10.")
+        small("Their usual 1 to 10 comes from their character sheet. Type a new number to change it, or clear the box to put it back. 11 (or 0 at the low end) is beyond reason: a delusion or compulsion that overrides their judgement, and they may break the law over it. Arousal and Drunk go from 0 to 10.")
     ];
     // 8.51.0: show where they start, from their character sheet.
     let _baseSheet: CharacterSheet | null = null;
@@ -156,7 +156,7 @@ async function openHexModal(contactId: string): Promise<void> {
         // 9.1.10: the sheet's stats show as 1-10 here too (see hexStatShown).
         const _abs = d.min < 0;
         const range = _abs
-            ? `1 ${d.lowShort} \u2026 10 ${d.highShort}  \u00b7  ` + (_b !== null ? `normally ${_b}` : "not on their sheet (counted from 5)")
+            ? `0 \u00b7 1 ${d.lowShort} \u2026 10 ${d.highShort} \u00b7 11  \u00b7  ` + (_b !== null ? `normally ${_b}` : "not on their sheet (counted from 5)")
             : `0 ${d.lowShort} \u2026 10 ${d.highShort}`;
         const _shown = _abs ? ((v || _b !== null) ? String(hexStatShown(_b, v)) : "") : (v ? String(v) : "");
         content.push(api.v1.ui.part.row({
@@ -177,9 +177,9 @@ async function openHexModal(contactId: string): Promise<void> {
                         const t = String(raw || "").trim().replace(/[\u2212\u2013]/g, "-");
                         if (t !== "" && !/^[-+]?\d{1,3}$/.test(t)) return;   // wait for a whole number
                         const n = t === "" ? 0
-                            : _abs ? (parseInt(t, 10) < 1 ? NaN : hexOffsetFromShown(_b, Math.min(10, parseInt(t, 10))))
+                            : _abs ? (parseInt(t, 10) < 0 ? NaN : hexOffsetFromShown(_b, Math.min(11, parseInt(t, 10))))
                             : Math.max(d.min, Math.min(10, parseInt(t, 10)));
-                        if (Number.isNaN(n)) return;   // 1 to 10 only
+                        if (Number.isNaN(n)) return;   // 0 to 11 only
                         saveLater(cur => {
                             const dials = { ...cur.dials };
                             if (n) dials[d.id] = n; else delete dials[d.id];
@@ -193,7 +193,7 @@ async function openHexModal(contactId: string): Promise<void> {
     // 9.1.10: crushes. The usual ones are on their sheet; set a level here to
     // change one, 0 to take it away, or clear the box to put it back.
     content.push(head("CRUSHES"));
-    content.push(small("1 is butterflies, 10 is absolute obsession, 0 is no crush. Their usual crushes come from their character sheet; clear a box to put it back."));
+    content.push(small("1 is butterflies, 10 is absolute obsession, 0 is no crush. 11 is a deranged obsession: they would break the law over them. Their usual crushes come from their character sheet; clear a box to put it back."));
     {
         const usual = cleanCrushes(_baseSheet?.crushes);
         const ids = Array.from(new Set([...Object.keys(usual), ...Object.keys(h.crushes || {})]))
@@ -218,7 +218,7 @@ async function openHexModal(contactId: string): Promise<void> {
                         onChange: (raw: string) => {
                             const t = String(raw || "").trim();
                             if (t !== "" && !/^\d{1,2}$/.test(t)) return;
-                            const n = t === "" ? null : Math.min(10, parseInt(t, 10));
+                            const n = t === "" ? null : Math.min(11, parseInt(t, 10));
                             saveLater(c => {
                                 const crushes = { ...(c.crushes || {}) };
                                 if (n === null || n === base) delete crushes[cid]; else crushes[cid] = n;

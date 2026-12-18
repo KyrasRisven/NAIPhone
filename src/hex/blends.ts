@@ -32,14 +32,17 @@ function crushBlendWords(level: number, t: HexTraits): string[] {
     const out: string[] = [];
     if (level < 3) return out;
     const obsessed = level >= 9;
+    // 9.1.10: at 11 (Hex only) dominance decides what they would do for, or to get, them.
+    if (level >= 11 && _lo(t.dominance)) out.push("Being submissive, there is nothing they would not do for them, the law included, and they abase themselves completely to be wanted.");
+    else if (level >= 11 && _hi(t.dominance)) out.push("Being dominant, they set out to make them theirs, and will scheme, threaten rivals or break the law to do it.");
     // Dominance, from smitten up.
-    if (level >= 5 && _lo(t.dominance)) out.push(obsessed
+    if (level >= 5 && level < 11 && _lo(t.dominance)) out.push(obsessed
         ? "Being submissive, it comes out as devotion: they want to belong to them, hang on their every word, need their approval and reassurance, and are anxious about displeasing them or being set aside."
         : "Being submissive, it comes out as wanting to please: they look to them, defer to them, light up at praise and worry about disappointing them.");
     // Dominant but timid: the pull is there and they can't act on it, so the
     // confidence line below says it, not the pursuing one.
     const timidDom = _lo(t.confidence) && _hi(t.dominance);
-    if (level >= 5 && _hi(t.dominance) && !timidDom) out.push(obsessed
+    if (level >= 5 && level < 11 && _hi(t.dominance) && !timidDom) out.push(obsessed
         ? "Being dominant, it comes out as possessiveness: they think of them as theirs, pursue them openly, want to be the one in charge of them, and are jealous and protective of anyone else near them."
         : "Being dominant, it comes out as pursuit: they make the first move, take the lead with them, and are protective of them.");
     // Confidence, and confidence against dominance.
