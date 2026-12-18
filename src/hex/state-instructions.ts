@@ -338,8 +338,12 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             // 8.40.0: with a character sheet, say where they started and where they are now.
             const base = _hexSheet && typeof _hexSheet.stats[d.id as SheetStatId] === "number" ? _hexSheet.stats[d.id as SheetStatId] as number : null;
             const now = base !== null ? Math.max(1, Math.min(10, base + v)) : null;
+            // 9.1.10: at the end of the scale (10 or 1), say outright that it is
+            // extreme. "Completely shifted" alone still came out moderate.
+            const atEnd = now !== null ? (now >= 10 || now <= 1) : Math.abs(v) >= 9;
             lines.push(`- ${d.label}: ${HEX_STRENGTH[Math.abs(v)]} shifted toward ${v > 0 ? d.high : d.low}.` +
-                (base !== null ? ` Normally ${base}/10 (${sheetStatWords(d.id as SheetStatId, base)}); now ${now}/10 (${sheetStatWords(d.id as SheetStatId, now as number)}).` : ""));
+                (base !== null ? ` Normally ${base}/10 (${sheetStatWords(d.id as SheetStatId, base)}); now ${now}/10 (${sheetStatWords(d.id as SheetStatId, now as number)}).` : "") +
+                (atEnd ? " This is the extreme: it colours how they think, talk and act in every message, not a mild or occasional version of it." : ""));
         }
     }
     for (const vc of h.vices || []) {
@@ -443,12 +447,15 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         creeping && justCrept && h.awareness !== "unaware" ? "It has just crept further, and they can feel it." : "",
         impossible ? "Some of this goes beyond what a person could naturally be. Write it as literally true; do not soften it toward realism." : "",
         beyond ? "Anything BEYOND REASON is no longer a personality trait but a delusion or a compulsion that overrides their judgement. They act on it, cross lines they never would, and that can include breaking the law. Play it to the hilt." : "",
+        // 9.1.10: with thoughts on, the thought came first and reasoned from
+        // their written description, and the reply followed the thought.
+        `If you write a private thought first, think it as the ${name} of right now, at full strength. Their written description no longer applies wherever this changes it.`,
         awareness,
         others,
         `${name} is an adult and stays an adult. No change makes them, or anyone, younger than an adult.`,
         beyond
             ? "Where something is beyond reason, it drives their choices on that front; everywhere else they are still themselves. A hex never changes what they consent to: nothing sexual happens with them that they would have refused. ]"
-            : "They are still entirely themselves: their will, opinions and choices are their own, and they can refuse anything they would have refused before. A hex changes what they feel or what is true of them, never what they consent to. ]"
+            : "A hex changes what they feel and what is true of them, never what they consent to: nothing sexual happens with them that they would have refused. ]"
     ].filter(Boolean).join("\n");
 }
 

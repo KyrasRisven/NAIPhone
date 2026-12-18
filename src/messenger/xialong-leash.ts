@@ -18,9 +18,13 @@ async function xialongAnchor(contact: ChatContact, contactName: string, personaN
         core = String((e && e.text) || "").replace(/\s+/g, " ").trim().slice(0, 320);
         if (core.length === 320) core = core.replace(/\s+\S*$/, "") + "…";
     } catch { }
+    // 9.1.10: a hexed character is not their written self, so repeating that
+    // description as the last thing read pulled them back. Point to the hex instead.
+    let hexed = false;
+    try { hexed = hexIsActive(await getHex(contact.lorebookId)); } catch { }
     return [
         `[ FINAL CHECK. You are ${contactName}, texting ${personaName}.`,
-        core ? `${contactName}: ${core}` : "",
+        hexed ? `${contactName} is under the HEX described above: play who they are now, at full strength, not their usual self.` : core ? `${contactName}: ${core}` : "",
         `Stay in ${contactName}'s voice and keep everything that has happened in the story and this chat in mind. Follow the direction notes above.`,
         `Output ONLY the text message itself: no name, no time, no thoughts, no notes, no image tags unless sending a picture, and nothing from ${personaName}. ]`
     ].filter(Boolean).join("\n");
