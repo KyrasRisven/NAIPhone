@@ -1969,6 +1969,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         await saveAppCache(_pc);
         await renderChatWindow(contactId, isTyping);
     };
+    // 9.1.10: 🔮 on the avatar's top corner while they are hexed; opens the quick panel.
+    let _hexBadge: HexState | null = null;
+    try { if (contactId && !contact.isGroup) { const _hb = await getHex(contactId); if (hexIsActive(_hb)) _hexBadge = _hb; } } catch { }
     let _thoughtStrip: UIPart | null = null;
     if (_thoughtPeekOpen && _thoughtPeekShown) {
         const _tObj = ((await getChatState()).threadThoughts || {})[threadId];
@@ -2495,6 +2498,20 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                             else await openCharacterPage(contact.lorebookId);
                                         }
                                     }),
+                                    ...(_hexBadge ? [api.v1.ui.part.button({
+                                        text: "\u{1F52E}",
+                                        style: {
+                                            width: "24px", minWidth: "24px", height: "24px", flexShrink: "0",
+                                            marginLeft: "-20px", marginRight: "-4px", alignSelf: "flex-start", marginTop: "2px",
+                                            padding: "0", borderRadius: "50%", fontSize: "13px", lineHeight: "1",
+                                            display: "flex", alignItems: "center", justifyContent: "center",
+                                            background: "rgba(20,20,28,0.9)",
+                                            // amber while it is still arriving (creeping or a gradual change)
+                                            border: `1.5px solid ${(_hexBadge.creepIdx && _hexBadge.creepStep < HEX_CREEP_STEPS) || _hexBadge.pending ? "#f5b342" : "#a855f7"}`,
+                                            position: "relative", zIndex: "3", cursor: "pointer"
+                                        },
+                                        callback: async () => { await openHexQuickPanel(contactId); }
+                                    })] : []),
                                     // 9.1.10: 💭 on the avatar's corner: open or close their last thought.
                                     ...(_thoughtPeekShown ? [api.v1.ui.part.button({
                                         text: "\u{1F4AD}",

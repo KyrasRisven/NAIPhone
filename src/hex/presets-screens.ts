@@ -109,7 +109,8 @@ async function openHexModal(contactId: string): Promise<void> {
             const cur = await getHex(contactId);
             const patch = mutate(cur);
             const next = { ...cur, ...patch };
-            await setHex(contactId, { ...patch, wornOff: false, left: restartTimer(cur.durIdx, hexIsActive(next)) });
+            // 9.1.10: editing a running hex keeps its timer (hexTimerFor).
+            await setHex(contactId, { ...patch, wornOff: false, left: hexTimerFor(cur, next), aftermath: hexIsActive(next) ? null : cur.aftermath });
         }).catch(() => {});
     };
     const content: any[] = [
@@ -151,7 +152,8 @@ async function openHexModal(contactId: string): Promise<void> {
     let _baseSheet: CharacterSheet | null = null;
     try { _baseSheet = await getCharacterSheet(contactId); } catch {}
     for (const d of HEX_DIALS) {
-        const v = h.dials[d.id] || 0;
+        // 9.1.10: a gradual change shows where it is headed.
+        const v = (h.pending && d.id in h.pending.dials ? h.pending.dials[d.id] : h.dials[d.id]) || 0;
         const _b = _baseSheet && typeof (_baseSheet.stats as any)[d.id] === "number" ? (_baseSheet.stats as any)[d.id] as number : null;
         // 9.1.10: the sheet's stats show as 1-10 here too (see hexStatShown).
         const _abs = d.min < 0;
@@ -180,11 +182,8 @@ async function openHexModal(contactId: string): Promise<void> {
                             : _abs ? (parseInt(t, 10) < 0 ? NaN : hexOffsetFromShown(_b, Math.min(11, parseInt(t, 10))))
                             : Math.max(d.min, Math.min(10, parseInt(t, 10)));
                         if (Number.isNaN(n)) return;   // 0 to 11 only
-                        saveLater(cur => {
-                            const dials = { ...cur.dials };
-                            if (n) dials[d.id] = n; else delete dials[d.id];
-                            return { dials };
-                        });
+                        // 9.1.10: through applyHexChange (timer kept, change noticed, pace).
+                        _saveChain = _saveChain.then(() => applyHexChange(contactId, { dials: { [d.id]: n } })).catch(() => {});
                     }
                 })
             ]
@@ -200,7 +199,7 @@ async function openHexModal(contactId: string): Promise<void> {
             .filter(id => state.contacts.some(c => c.lorebookId === id));
         for (const cid of ids) {
             const base = usual[cid] || 0;
-            const cur = cid in (h.crushes || {}) ? h.crushes[cid] : null;
+            const cur = h.pending && cid in h.pending.crushes ? h.pending.crushes[cid] : cid in (h.crushes || {}) ? h.crushes[cid] : null;
             content.push(api.v1.ui.part.row({
                 style: { gap: "8px", width: "100%", margin: "2px 0", alignItems: "center" },
                 content: [
@@ -219,11 +218,7 @@ async function openHexModal(contactId: string): Promise<void> {
                             const t = String(raw || "").trim();
                             if (t !== "" && !/^\d{1,2}$/.test(t)) return;
                             const n = t === "" ? null : Math.min(11, parseInt(t, 10));
-                            saveLater(c => {
-                                const crushes = { ...(c.crushes || {}) };
-                                if (n === null || n === base) delete crushes[cid]; else crushes[cid] = n;
-                                return { crushes };
-                            });
+                            _saveChain = _saveChain.then(() => applyHexChange(contactId, { crushes: { [cid]: n } })).catch(() => {});
                         }
                     })
                 ]
@@ -233,7 +228,7 @@ async function openHexModal(contactId: string): Promise<void> {
             await _saveChain;
             await openCrushPicker(`Who should ${contact.displayName} have a crush on?`, contactId, ids, async (id) => {
                 const cur = await getHex(contactId);
-                await setHex(contactId, { crushes: { ...(cur.crushes || {}), [id]: 3 }, wornOff: false, left: restartTimer(cur.durIdx, true) });
+                await applyHexChange(contactId, { crushes: { [id]: 3 } });
                 await reopen();
             });
         }));
@@ -274,7 +269,7 @@ async function openHexModal(contactId: string): Promise<void> {
                             const rest = now.vices.filter(v => v.name.toLowerCase() !== name.toLowerCase());
                             const vices = next ? [...rest, { name, mode: next as HexViceMode, level: ex ? ex.level : 6 }] : rest;
                             const nextState = { ...now, vices };
-                            await setHex(contactId, { vices, wornOff: false, left: restartTimer(now.durIdx, hexIsActive(nextState)) });
+                            await setHex(contactId, { vices, wornOff: false, left: hexTimerFor(now, nextState) });
                             await reopen();
                         }
                     }),
@@ -310,7 +305,7 @@ async function openHexModal(contactId: string): Promise<void> {
                         const now = await getHex(contactId);
                         if (now.vices.some(v => v.name.toLowerCase() === nm.toLowerCase())) { await reopen(); return; }
                         const vices = [...now.vices, { name: nm, mode: "crave" as HexViceMode, level: 6 }];
-                        await setHex(contactId, { vices, wornOff: false, left: restartTimer(now.durIdx, true) });
+                        await setHex(contactId, { vices, wornOff: false, left: hexTimerFor(now, { ...now, vices }), aftermath: null });
                         await reopen();
                     }
                 })
@@ -424,6 +419,36 @@ async function openHexModal(contactId: string): Promise<void> {
         await setHex(contactId, { durIdx: nd, left: restartTimer(nd, hexIsActive(cur)) });
         await reopen();
     }));
+    // 9.1.10: more time without starting over.
+    if (h.left !== null && hexIsActive(h) && HEX_DURATIONS[h.durIdx].replies) content.push(wide(`Make it last ${HEX_DURATIONS[h.durIdx].replies} more replies`, async () => {
+        await _saveChain;
+        const cur = await getHex(contactId);
+        await setHex(contactId, { left: (cur.left || 0) + (HEX_DURATIONS[cur.durIdx].replies || 0) });
+        await reopen();
+    }));
+    // 9.1.10: how a change to a running hex arrives.
+    content.push(wide(HEX_PACE[h.pace].label, async () => {
+        await _saveChain;
+        const cur = await getHex(contactId);
+        await setHex(contactId, { pace: (cur.pace + 1) % HEX_PACE.length });
+        await reopen();
+    }));
+    if (h.pending) content.push(small(`A change is still arriving: ${h.pending.steps} more repl${h.pending.steps === 1 ? "y" : "ies"} to get there.`));
+    // 9.1.10: break condition.
+    content.push(head("WHAT BREAKS IT"));
+    content.push(small("Optional. When this happens in the chat, the hex ends and they have to live with what they did under it."));
+    content.push(api.v1.ui.part.textInput({
+        initialValue: h.breakWhen,
+        placeholder: "e.g. a kiss from {me}, saying sorry, sunrise",
+        style: { width: "100%" },
+        onChange: (v: string) => { saveLater(() => ({ breakWhen: String(v || "").slice(0, 200) })); }
+    }));
+    content.push(wide(h.breakKnown ? "They know what breaks it" : "They don't know what breaks it", async () => {
+        await _saveChain;
+        const cur = await getHex(contactId);
+        await setHex(contactId, { breakKnown: !cur.breakKnown });
+        await reopen();
+    }));
     if (!contact.isGroup) {
         content.push(wide("✨ Let it hit them now", async () => {
             if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }
@@ -433,7 +458,7 @@ async function openHexModal(contactId: string): Promise<void> {
             const how = h.awareness === "aware"
                 ? `${contact.displayName} feels the hex take hold right now and knows it is not natural. Their next message reacts to it in character: alarm, delight, suspicion, defiance, or trying to hide it.`
                 : h.awareness === "uneasy"
-                    ? `${contact.displayName} suddenly, inexplicably feels different right now. Their next message shows it, and they may say they feel off.`
+                    ? `${contact.displayName} suddenly, inexplicably feels different right now. Their next message shows it in how they act.`
                     : `${contact.displayName}'s next message simply shows how they are now, unprompted.`;
             if (_currentScreen && _currentScreen.startsWith("ext:")) {
                 const _extId = _currentScreen.slice(4);
@@ -450,7 +475,7 @@ async function openHexModal(contactId: string): Promise<void> {
     if (hexIsActive(h)) {
         content.push(wide("Lift the hex", async () => {
             await _saveChain;
-            await setHex(contactId, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, crushes: {}, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
+            await endHex(contactId, "lifted by " + _casterName);   // 9.1.10: leaves an aftermath
             api.v1.ui.toast(`${contact.displayName} is back to normal from their next message`, { type: "info" });
             await reopen();
         }));

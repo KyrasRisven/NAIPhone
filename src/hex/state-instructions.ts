@@ -68,7 +68,23 @@ interface HexState {
     // 9.1.10: crush levels the hex sets, by lorebook id: 1-10, or 0 = the hex
     // takes away a crush their sheet gives them. Their usual crushes are on the sheet.
     crushes: Record<string, number>;
+    // 9.1.10 (src/hex/changes.ts): what ends it, and whether they know.
+    breakWhen: string; breakKnown: boolean;
+    // How a change to a running hex arrives: 0 at once, else over HEX_PACE[i].replies.
+    pace: number;
+    // Targets a gradual change is still moving toward, and replies left to get there.
+    pending: { dials: Record<string, number>; crushes: Record<string, number>; steps: number } | null;
+    // What just changed in a running hex, for the next reply only ("Confidence: 8 → 10").
+    changed: string[];
+    // After it ends: what it was, how it ended, and replies left to deal with it.
+    aftermath: { what: string; how: string; left: number; total: number } | null;
 }
+const HEX_PACE: { label: string; replies: number }[] = [
+    { label: "Changes land at once", replies: 0 },
+    { label: "Changes arrive over 3 replies", replies: 3 },
+    { label: "Changes arrive over 6 replies", replies: 6 }
+];
+const HEX_AFTERMATH_REPLIES = 3;
 
 // 8.41.0: Vices & quirks. crave = a stronger pull; cant = still wants it but
 // cannot (the alcoholic who reaches for the glass and can't); gone = the urge
@@ -127,7 +143,17 @@ async function getHex(contactId: string): Promise<HexState> {
             .filter((x: HexVice) => hexLineIsAdultSafe(x.name)) : [],
         looks: typeof m.looks === "string" && hexLineIsAdultSafe(m.looks) ? m.looks.slice(0, 300) : "",
         looksNoRef: m.looksNoRef === true,
-        crushes: cleanCrushes(m.crushes, true, HEX_BEYOND)
+        crushes: cleanCrushes(m.crushes, true, HEX_BEYOND),
+        breakWhen: typeof m.breakWhen === "string" && hexLineIsAdultSafe(m.breakWhen) ? m.breakWhen.slice(0, 200) : "",
+        breakKnown: m.breakKnown === true,
+        pace: typeof m.pace === "number" ? Math.abs(m.pace) % HEX_PACE.length : 0,
+        pending: m.pending && typeof m.pending === "object" && Number(m.pending.steps) > 0
+            ? { dials: m.pending.dials && typeof m.pending.dials === "object" ? m.pending.dials : {}, crushes: cleanCrushes(m.pending.crushes, true, HEX_BEYOND), steps: Math.round(Number(m.pending.steps)) }
+            : null,
+        changed: Array.isArray(m.changed) ? m.changed.filter((x: any) => typeof x === "string").slice(0, 12) : [],
+        aftermath: m.aftermath && typeof m.aftermath === "object" && Number(m.aftermath.left) > 0
+            ? { what: String(m.aftermath.what || "").slice(0, 400), how: String(m.aftermath.how || "").slice(0, 200), left: Math.round(Number(m.aftermath.left)), total: Math.round(Number(m.aftermath.total)) || HEX_AFTERMATH_REPLIES }
+            : null
     };
 }
 
@@ -299,13 +325,25 @@ function hexTriggeredRules(rules: string[], playerText: string): string[] {
 // "wears off" timer and the creep. threadContactId finds the player's latest
 // message, for triggers.
 async function hexInstructionFor(contactId: string, name: string, consume: boolean, threadContactId?: string): Promise<string> {
-    const h = await getHex(contactId);
+    let h = await getHex(contactId);
     if (!hexIsActive(h)) {
+        // 9.1.10: aftermath. For a few replies after a hex ends they are back to
+        // themselves but remember how they were, and that shows.
+        if (h.aftermath) {
+            const a = h.aftermath;
+            if (consume) await setHex(contactId, { aftermath: a.left > 1 ? { ...a, left: a.left - 1 } : null, wornOff: false });
+            if (a.left === a.total) {
+                return `[ AFTERMATH. The hex on ${name} has just ended (${a.how}). They are back to their usual self, and they remember everything they said and did under it${a.what ? ` (${a.what})` : ""}. `
+                    + (h.awareness === "unaware"
+                        ? "To them it was just them, which may now sit oddly, as if they were not quite themselves. "
+                        : "")
+                    + `Show how they deal with it in how they act: embarrassed, angry, relieved, shaken, defensive, or quietly missing it, as fits them and how far it went. Don't have them explain or announce it. ]`;
+            }
+            return `[ ${name} came out from under a hex only recently and is still dealing with how they acted under it, a little less with each message. Show it, don't explain it. ]`;
+        }
         if (h.wornOff && consume) {
             await setHex(contactId, { wornOff: false });
-            return h.awareness === "unaware"
-                ? `[ ${name} is back to exactly how they were before. ]`
-                : `[ The hex on ${name} has just lifted. They are back to exactly how they were before, and ${h.awareness === "aware" ? "they can feel it let go of them" : "the strange feeling is gone"}. ]`;
+            return `[ ${name} is back to exactly how they were before. ]`;
         }
         return "";
     }
@@ -321,6 +359,13 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     let beyond = false;   // 9.1.10: something is at 11 (or 0)
     let _hexSheet: CharacterSheet | null = null;
     try { _hexSheet = await getCharacterSheet(contactId); } catch {}
+    // 9.1.10: a gradual change takes its step before this reply, so the reply
+    // already shows the new value and hears what moved.
+    if (consume && h.pending) {
+        const step = await hexPendingStep(h, _hexSheet);
+        await setHex(contactId, { ...step.patch, changed: [...h.changed, ...step.lines].slice(-12) });
+        h = await getHex(contactId);
+    }
     for (const d of HEX_DIALS) {
         const target = h.dials[d.id];
         if (!target) continue;
@@ -415,9 +460,21 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         }
     }
 
+    // 9.1.10: what just changed (an edit to the running hex, or a step of a
+    // gradual one), and what breaks it.
+    const _changedNow = h.changed.slice();
+    if (_changedNow.length) lines.push(`Just changed: ${_changedNow.join("; ")}. Let it show right away in how they act.`);
+    if (h.breakWhen.trim()) {
+        lines.push(h.breakKnown
+            ? `They know the hex ends if: ${sub(h.breakWhen.trim())}. They may want that or avoid it, as fits who they are now.`
+            : `(They don't know this.) The hex ends if: ${sub(h.breakWhen.trim())}.`);
+        lines.push(`If that happens in ${me}'s last message or in this reply, add one last line on its own: HEX BROKEN`);
+    }
+
     let justCrept = false;
     if (consume) {
         const patch: Partial<HexState> = {};
+        if (_changedNow.length) patch.changed = [];
         if (h.creepIdx && h.creepStep < HEX_CREEP_STEPS) {
             const every = HEX_CREEP[h.creepIdx].every;
             const count = h.creepCount + 1;
@@ -426,7 +483,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         }
         if (h.left !== null) {
             const left = h.left - 1;
-            if (left <= 0) Object.assign(patch, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, crushes: {}, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
+            if (left <= 0) Object.assign(patch, await hexEndPatch(contactId, h, "it wore off"));
             else patch.left = left;
         }
         if (Object.keys(patch).length) await setHex(contactId, patch);
@@ -434,9 +491,9 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
 
     const cause = await hexCausePhrase(h.cause, me);
     const awareness = h.awareness === "aware"
-        ? `They KNOW something supernatural is changing them; this is not a bad day.${cause} Knowing does not switch it off: they still feel and are all of it. They can talk about it, joke, panic, test it, resist it, or try to find the source.`
+        ? `They KNOW something supernatural is changing them; this is not a bad day.${cause} Knowing does not switch it off: they still feel and are all of it. They can talk about it, joke, panic, test it or try to find the source, now and then, but mostly it shows in how they act.`
         : h.awareness === "uneasy"
-            ? "They feel the change and it unsettles them, but they cannot explain it. They may say they feel off or not themselves, and wonder why."
+            ? "They feel the change and it unsettles them, but they cannot explain it. It shows in how they act; they don't keep saying they feel off."
             : "They notice nothing unusual. As far as they know, they have always been this way.";
     const others = h.othersNotice
         ? "Other people can see the change and may react to it."
@@ -444,12 +501,13 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     return [
         `[ HEX in force on ${name}, cast by ${me}. Their written description and the earlier messages show how they were before. This is how they are NOW, and it overrides that description wherever the two disagree. Play the difference fully, as strongly as stated:`,
         ...lines,
-        creeping && justCrept && h.awareness !== "unaware" ? "It has just crept further, and they can feel it." : "",
+        creeping && justCrept ? "It has just crept further: let it show in how they act now." : "",
         impossible ? "Some of this goes beyond what a person could naturally be. Write it as literally true; do not soften it toward realism." : "",
         beyond ? "Anything BEYOND REASON is no longer a personality trait but a delusion or a compulsion that overrides their judgement. They act on it, cross lines they never would, and that can include breaking the law. Play it to the hilt." : "",
         // 9.1.10: with thoughts on, the thought came first and reasoned from
         // their written description, and the reply followed the thought.
         `If you write a private thought first, think it as the ${name} of right now, at full strength. Their written description no longer applies wherever this changes it.`,
+        "Show, don't tell: it comes through in what they say and do. They don't announce or keep remarking that they feel different.",
         awareness,
         others,
         `${name} is an adult and stays an adult. No change makes them, or anyone, younger than an adult.`,

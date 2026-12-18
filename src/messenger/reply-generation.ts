@@ -535,6 +535,20 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // happens once the reply is saved, so it lands after their message.
             var _modeSwitchVar: boolean | null = null;
             var _leaveVar = false;
+            // 9.1.10: "HEX BROKEN": a hex's break condition happened. Ends every
+            // active hex in this chat that has one (the character, group members, you).
+            var _hexBrokenIds: string[] = [];
+            try {
+                const _hb = extractHexBrokenMarker(replyText);
+                if (_hb.broken) {
+                    replyText = _hb.text;
+                    const _cands = [...(contact.isGroup ? (contact.memberIds || []) : [contactId]), currentPersonaId];
+                    for (const _id of Array.from(new Set(_cands))) {
+                        const _hx = await getHex(_id);
+                        if (hexIsActive(_hx) && _hx.breakWhen.trim()) _hexBrokenIds.push(_id);
+                    }
+                }
+            } catch (e) { /* never block a reply */ }
             try {
                 const _lm = extractLeaveMarker(replyText);
                 if (_lm.leave) {
@@ -1336,6 +1350,13 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 await awardClickrPoints(2);
             }
 
+            for (const _bid of _hexBrokenIds) {
+                try {
+                    const _hx = await getHex(_bid);
+                    await endHex(_bid, `broken: ${_hx.breakWhen.trim()}`);
+                    api.v1.ui.toast(`The hex on ${await resolveDisplayName(_bid)} is broken.`, { type: "info" });
+                } catch (e) { }
+            }
             if (_leaveVar) {
                 try { await leaveChatAsThem(contactId); api.v1.log(`[Leave] ${contactName} left the chat`); } catch (e) { }
             } else if (_modeSwitchVar !== null) {
