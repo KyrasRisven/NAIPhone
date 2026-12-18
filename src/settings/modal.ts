@@ -2295,6 +2295,8 @@ async function openSettingsModal(
         })());
 
     let _avatarWebp = (await getAppCache()).avatar_webp === true;
+    let _npdMem = await npdMemIsOn();
+    let _npdAutoSave = await npdAutoSaveMinutes();
     const _buildDataManagementSection = (): UIPart | null => {
         const _isHome = _currentScreen === "home";
         const _isScrollr = _currentScreen === "scrollr";
@@ -3175,7 +3177,35 @@ async function openSettingsModal(
                 label: "Load changed lorebook data when the phone opens",
                 initialValue: _npdAuto,
                 onChange: async (v: boolean) => { _npdAuto = v; const ac = await getAppCache(); ac.npd_auto = v; await saveAppCache(ac); }
-            })
+            }),
+            // 9.1.11: see "lorebook data in memory" in storage/lorebook-data.ts.
+            api.v1.ui.part.checkboxInput({
+                label: "Keep lorebook data out of the story file",
+                initialValue: _npdMem,
+                onChange: async (v: boolean) => {
+                    _npdMem = v;
+                    try { await npdMemRebase(v); }
+                    catch (e) { api.v1.error("[NAIPhone] lorebook data switch failed", e); api.v1.ui.toast("Could not rewrite the phone data. Details are in the console.", { type: "error" }); return; }
+                    if (!v) api.v1.ui.toast("The phone data is back in the story file.", { type: "success" });
+                    else if (!(await npdReadLorebook()).recs.length) api.v1.ui.toast("There is no lorebook data yet. Press Save to Lorebook, and that data leaves the story file.", { type: "warning" });
+                    else api.v1.ui.toast("Data that matches the lorebook entry now stays out of the story file.", { type: "success" });
+                }
+            }),
+            api.v1.ui.part.text({ text: "Each session, the phone reads contacts, character sheets, Bloomr and Lustron profiles and profile pictures from the lorebook data, and the story file keeps only what differs. A change that you make in the phone stays in the story file until you press Save to Lorebook. Do not delete the \"NAIPhone Data\" entries while this is on.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } }),
+            // 9.1.11: timed Save to Lorebook (npdAutoSaveTick in storage/lorebook-data.ts).
+            api.v1.ui.part.sliderInput({
+                label: "Auto-save to Lorebook",
+                initialValue: Math.max(0, NPD_AUTOSAVE_STEPS.indexOf(_npdAutoSave)),
+                min: 0, max: NPD_AUTOSAVE_STEPS.length - 1, step: 1,
+                style: { width: "100%", margin: "6px 0 0" },
+                onChange: async (v: number) => {
+                    _npdAutoSave = NPD_AUTOSAVE_STEPS[Math.max(0, Math.min(NPD_AUTOSAVE_STEPS.length - 1, Math.round(Number(v) || 0)))];
+                    void api.v1.ui.updateParts([{ id: "npd-autosave-readout", text: npdAutoSaveLabel(_npdAutoSave) } as any]);
+                    await npdSetAutoSaveMinutes(_npdAutoSave);
+                }
+            }),
+            api.v1.ui.part.text({ id: "npd-autosave-readout", text: npdAutoSaveLabel(_npdAutoSave), style: { fontSize: "0.75em", opacity: "0.75", margin: "0 0 2px" } }),
+            api.v1.ui.part.text({ text: "Saves to the lorebook by itself after this many real minutes, only when the phone data changed. It waits while a generation runs. It needs the lorebook permission from one Save by hand. If the lorebook data changed outside the phone, it waits until you Load or Save by hand.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } })
         ];
 
         // 9.1.11: the bridge turns uploaded contact pictures into WebP (see avatarUploadAccept).

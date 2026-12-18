@@ -135,7 +135,12 @@ async function renderPhoneHome(): Promise<void> {
     // 9.1.5: once per session, load <<<NAIPHONE_DATA>>> blocks that changed.
     if (!_npdAutoChecked) {
         _npdAutoChecked = true;
-        try { _npdAuto = (await getAppCache()).npd_auto !== false; if (_npdAuto) await importNaiphoneLoreData(true); }
+        try {
+            // 9.1.11: with lorebook data in memory, read the blocks now, changed or not.
+            if (await npdMemIsOn()) await npdMemSnap();
+            _npdAuto = (await getAppCache()).npd_auto !== false;
+            if (_npdAuto) await importNaiphoneLoreData(true);
+        }
         catch (e) { api.v1.error("[NAIPhone] lorebook data auto-load failed", e); }
     }
     const clockState = await getChatState();

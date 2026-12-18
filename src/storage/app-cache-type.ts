@@ -55,6 +55,8 @@ type AppCache = {
     _imageBase64PurgedOnLoad?:  boolean;
     npd_hash?:                  string;  // 9.1.5: hash of the <<<NAIPHONE_DATA>>> blocks last loaded or saved
     npd_auto?:                  boolean; // 9.1.5: false = do not load them when the phone opens
+    npd_mem?:                   boolean; // 9.1.11: true = values equal to those blocks stay out of the story storage (storage/lorebook-data.ts)
+    npd_autosave?:              number;  // 9.1.11: real minutes between timed Saves to the lorebook, 0 = off
     avatar_webp?:               boolean; // 9.1.11: true = the bridge turns uploaded contact pictures into WebP
 };
 

@@ -108,8 +108,17 @@ async function guardedStorageGetOrDefault<T = any>(key: string, defaultValue: T)
     const value = await guardedStorageGet<T>(key);
     return value === null || value === undefined ? defaultValue : value;
 }
-const guardedStoryStorageGet = _makeGuardedGetter(_rawStoryStorageGet, _corruptStoryStorageWarnedKeys, "STORY STORAGE", _selfHealingStoryStorageKeys);
-const guardedStoryStorageSet = _makeGuardedSetter(_rawStoryStorageSet);
+const _guardedStoryStorageGetInner = _makeGuardedGetter(_rawStoryStorageGet, _corruptStoryStorageWarnedKeys, "STORY STORAGE", _selfHealingStoryStorageKeys);
+const _guardedStoryStorageSetInner = _makeGuardedSetter(_rawStoryStorageSet);
+// 9.1.11: lorebook data in memory (storage/lorebook-data.ts). Reads of the
+// contact list, character sheets, Bloomr and Lustron fill in values from the
+// <<<NAIPHONE_DATA>>> blocks, and writes leave out values equal to the blocks.
+async function guardedStoryStorageGet<T = any>(key: string): Promise<T | null> {
+    return npdMemDecode(key, await _guardedStoryStorageGetInner<T>(key));
+}
+async function guardedStoryStorageSet(key: string, value: any): Promise<void> {
+    await _guardedStoryStorageSetInner(key, await npdMemEncode(key, value));
+}
 const guardedHistoryStorageGet = _makeGuardedGetter(_rawHistoryStorageGet, _corruptHistoryStorageWarnedKeys, "HISTORY STORAGE");
 const guardedHistoryStorageSet = _makeGuardedSetter(_rawHistoryStorageSet);
 
