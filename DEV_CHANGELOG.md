@@ -4,6 +4,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
+### Leaving a chat
+- `src/messenger/leaving.ts`: `AppCache.chat_sim_left[threadId] = { by: "you" | "them", at }`, one-to-one chats only. `chatLeftGate` runs at the top of `generateChatReply`: they left → your message is saved with no reply (`skipAI`); you left → your message clears it; idle, background and plain "reply" calls stop; any call with an instruction (time skip, Director) goes ahead.
+- The character leaves with a last line `LEAVE` (`rp_npc_leave`, on by default; offered only while texting, since `MODE: texting` covers leaving in person). `leaveChatAsThem` runs after the reply is saved.
+- `buildChatLeftBar` above the input: a span (cycles `TIME_SKIP_SPANS`), "They text first" / "I text first" (`performChatTimeSkip(..., opener)`, new `opener` argument; "you" skips the opening reply), and Undo. `performChatTimeSkip` clears `chat_sim_left` for the chat.
+
 ### Thought bubble
 - `src/messenger/conversation-view.ts`: a 💭 button over the header avatar toggles `AppCache.chat_sim_thought_peek[threadId]`; while open, `_thoughtStrip` shows `threadThoughts[threadId]` under the header (stale note, lock for 1:1, ×). Opening it marks the thought read (`chat_sim_thoughts_read`), so the red dot clears.
 

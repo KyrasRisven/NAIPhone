@@ -19,6 +19,15 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             skipAI = true;
         }
     }
+    // 9.1.10: a chat you or they left (messenger/leaving.ts).
+    if (contactId !== LOCATION_CHAT_ID && !isRetry && !skipAI) {
+        try {
+            const _lv = await chatLeftGate(contactId, contextOptions?.replyAsPersona === true ? "" : userMessage, transientInstruction,
+                contextOptions?.backgroundActivity === true || idleToken !== undefined);
+            if (_lv === "stop") return;
+            if (_lv === "quiet") skipAI = true;
+        } catch { }
+    }
     isGeneratingChat = true;
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;
@@ -247,6 +256,13 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     : _tsRule;
             }
         } catch (e) { /* style is a preference, never a blocker */ }
+        // 9.1.10: the character may end the conversation (texting only; in person, MODE covers leaving).
+        try {
+            if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && !_inPersonTx && await getRpSwitch("rp_npc_leave")) {
+                const _lvi = leaveInstruction(String(contact.displayName || "They"));
+                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_lvi}` : _lvi;
+            }
+        } catch (e) { /* never block a reply */ }
         // 9.1.10: the character may move the chat in person or back to texting
         // (Settings › Roleplay). Works whether or not roleplay is on for this chat.
         try {
@@ -518,6 +534,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // 9.1.10: "MODE: in person" / "MODE: texting". Taken out here; the switch
             // happens once the reply is saved, so it lands after their message.
             var _modeSwitchVar: boolean | null = null;
+            var _leaveVar = false;
+            try {
+                const _lm = extractLeaveMarker(replyText);
+                if (_lm.leave) {
+                    replyText = _lm.text;
+                    _leaveVar = !contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_leave");
+                }
+            } catch (e) { /* never block a reply */ }
             try {
                 const _mm = extractModeMarker(replyText);
                 if (_mm.text !== replyText) {
@@ -1312,7 +1336,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 await awardClickrPoints(2);
             }
 
-            if (_modeSwitchVar !== null) {
+            if (_leaveVar) {
+                try { await leaveChatAsThem(contactId); api.v1.log(`[Leave] ${contactName} left the chat`); } catch (e) { }
+            } else if (_modeSwitchVar !== null) {
                 try {
                     await setChatSceneMode(contactId, _modeSwitchVar);
                     api.v1.log(`[Scene] ${contactName} took the chat ${_modeSwitchVar ? "in person" : "back to texting"}`);

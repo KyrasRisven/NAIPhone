@@ -351,6 +351,14 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                             await openStoryHubModal(contact);
                         }),
                         _tcRow("\u{1F50D}", "Under the hood", "time stamps, view the full context", _tcGo("hood")),
+                        // 9.1.10: end the conversation (messenger/leaving.ts).
+                        ...(contact.isGroup || contactId === LOCATION_CHAT_ID ? [] : [_tcRow("\u{1F6AA}", "End the conversation", "you leave the chat; pick it up later after a time skip", async () => {
+                            try { thoughtModalHandle?.close(); } catch {}
+                            const _lf = await chatLeftFor(contactId);
+                            if (_lf.left) { api.v1.ui.toast("Someone already left this chat. Use the bar above the input.", { type: "info" }); return; }
+                            await leaveChatAsYou(contactId);
+                            await renderChatWindow(contactId, false);
+                        })]),
                         api.v1.ui.part.text({ text: "Images, compact view, swipe controls and Scrollr in chats are in Settings \u203a Chats.", style: { fontSize: "0.68em", opacity: "0.45", margin: "8px 0 4px", textAlign: "center", lineHeight: "1.4" } })
                     ];
                     thoughtModalHandle = await navModalOpen({
