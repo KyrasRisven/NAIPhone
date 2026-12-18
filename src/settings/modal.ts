@@ -2287,6 +2287,7 @@ async function openSettingsModal(
             ];
         })());
 
+    let _avatarWebp = (await getAppCache()).avatar_webp === true;
     const _buildDataManagementSection = (): UIPart | null => {
         const _isHome = _currentScreen === "home";
         const _isScrollr = _currentScreen === "scrollr";
@@ -3170,6 +3171,16 @@ async function openSettingsModal(
             })
         ];
 
+        // 9.1.11: the bridge turns uploaded contact pictures into WebP (see avatarUploadAccept).
+        const _avatarWebpRows: UIPart[] = [
+            api.v1.ui.part.checkboxInput({
+                label: "Convert uploaded contact pictures to WebP",
+                initialValue: _avatarWebp,
+                onChange: async (v: boolean) => { _avatarWebp = v; const ac = await getAppCache(); ac.avatar_webp = v; await saveAppCache(ac); }
+            }),
+            api.v1.ui.part.text({ text: "WebP files are smaller, so more pictures fit under the 300 KB limit. Needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } })
+        ];
+
         return collapsibleSection(
             "settings-data-management-section",
             "Data Management",
@@ -3183,6 +3194,7 @@ async function openSettingsModal(
                     ...(_isChatLike ? [_contactsRow] : []),
                     ...(_currentScreen === "contacts" ? [_resetContextDepsRow, _manageLocalContextRow, _manageLanguagePrefsRow, _redefineGendersRow] : [])
                 ]),
+                ..._avatarWebpRows,
                 ..._loreDataRows
             ],
             true
@@ -3210,7 +3222,7 @@ async function openSettingsModal(
                             text: "📤 Upload",
                             style: { fontSize: "0.78em", padding: "8px", height: "24px", whiteSpace: "nowrap", margin: "0" },
                             callback: async () => {
-                                const fileData = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+                                const fileData = await api.v1.file.prompt({ accept: await avatarUploadAccept(), readAs: "dataURL" });
                                 if (!fileData) return;
                                 if (fileData.length * 0.75 > 300 * 1024) {
                                     api.v1.ui.toast("Image too large! Maximum size is 300KB.", { type: "error" }); return;

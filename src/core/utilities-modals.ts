@@ -103,9 +103,19 @@ async function switchPersonaModal() {
     });
 }
 
+// 9.1.11: the "accept" value for a contact picture upload. NovelAI copies it onto
+// the hidden <input type=file> that file.prompt makes. With "Convert uploaded
+// contact pictures to WebP" on (Data Management), the extra ".naiphone-webp"
+// entry tells the bridge (8.4.27+) to swap the picked file for a WebP copy before
+// NovelAI reads it. No real file has that extension, so the picker is unchanged.
+// Without the bridge, the upload works as before.
+async function avatarUploadAccept(): Promise<string> {
+    return (await getAppCache()).avatar_webp === true ? "image/*,.naiphone-webp" : "image/*";
+}
+
 // Prompts the user to pick an image file, enforces 300 KB limit, then stores it as avatar data URL.
 async function uploadAvatar(contactId: string) {
-    const fileData = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+    const fileData = await api.v1.file.prompt({ accept: await avatarUploadAccept(), readAs: "dataURL" });
     if (!fileData) return;
     
     const sizeInBytes = fileData.length * 0.75;

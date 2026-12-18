@@ -194,7 +194,7 @@ async function openUserSettingsModal(): Promise<void> {
                     }),
                     api.v1.ui.part.button({ text: "📤 Upload", style: { flexGrow: 1, marginTop: "0", padding: "8px", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
                         callback: async () => {
-                            const fd = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+                            const fd = await api.v1.file.prompt({ accept: await avatarUploadAccept(), readAs: "dataURL" });
                             if (!fd) return;
                             if (fd.length * 0.75 > 300 * 1024) { api.v1.ui.toast("Max 300 KB.", { type: "error" }); return; }
                             const s = await getChatState();

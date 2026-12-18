@@ -2,6 +2,12 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.11
+- New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.
+
+## Bridge 8.4.27
+- New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.
+
 ## 9.1.10
 - New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
 - New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.

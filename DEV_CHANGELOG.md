@@ -2,6 +2,17 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.11
+
+### WebP contact pictures
+- `AppCache.avatar_webp` stores the Data Management checkbox. `avatarUploadAccept()` (`src/core/utilities-modals.ts`) returns `"image/*,.naiphone-webp"` when it is true, else `"image/*"`. The three contact picture uploads use it: `uploadAvatar`, My Name in the settings modal, and Profile Picture in `user-settings-help.ts`. Wallpaper, Scrollr and reference image uploads do not.
+- NovelAI's `file.prompt` copies `accept` onto a hidden `<input type=file>` and reads `input.files` in its own `change` listener on that input. The extra accept entry is the signal for the bridge. No script-to-bridge part is needed, and without the bridge the upload works as before.
+- `REQUIRED_BRIDGE_VERSION` stays 8.4.17.
+
+## Bridge 8.4.27
+- A capture-phase `change` listener on `window` acts on file inputs whose `accept` has `.naiphone-webp`. It stops the first `change` with `stopImmediatePropagation`, puts a WebP copy (canvas `toBlob`, quality 0.85) on `input.files` through `DataTransfer`, sets `data-nai-webp="done"`, and fires `change` again for NovelAI.
+- `fileToWebp` keeps the original file for GIF, SVG and WebP, when `toBlob` returns another type (Safari returns PNG), and when the WebP copy is not smaller. A toast shows the result.
+
 ## 9.1.10
 
 ### Hex: dominance, crushes, 1-10 values

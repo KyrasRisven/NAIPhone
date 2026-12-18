@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.26
+// @version      8.4.27
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1103,7 +1103,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.26';
+    const BRIDGE_VERSION = '8.4.27';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8147,6 +8147,63 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             dbg('keep PNG previews: ' + on);
         } catch (_) {}
     }, 2000);
+
+    // 8.4.27: contact pictures as WebP. NovelAI's api.v1.file.prompt makes a hidden
+    // <input type=file>, copies the script's "accept" value onto it, and reads
+    // input.files in its own "change" listener on the input. With the phone
+    // setting "Convert uploaded contact pictures to WebP" on, the script adds
+    // ".naiphone-webp" to "accept" for contact picture uploads. This listener on
+    // window, capture phase, runs before NovelAI's listener: it stops the first
+    // "change", puts a WebP copy of the file on the input, then fires "change"
+    // again for NovelAI. The file stays as it is when the browser cannot make
+    // WebP (Safari returns a PNG instead), when the WebP copy is not smaller, for
+    // GIF (WebP from a canvas loses the animation) and for SVG.
+    const WEBP_ACCEPT_MARK = '.naiphone-webp';
+    const WEBP_QUALITY = 0.85;
+    function fileToWebp(file) {
+        return new Promise((resolve) => {
+            const type = String(file.type || '').toLowerCase();
+            if (!type.startsWith('image/') || type === 'image/webp' || type === 'image/gif' || type === 'image/svg+xml') { resolve(file); return; }
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+                try {
+                    const c = document.createElement('canvas');
+                    c.width = img.naturalWidth; c.height = img.naturalHeight;
+                    c.getContext('2d').drawImage(img, 0, 0);
+                    URL.revokeObjectURL(url);
+                    c.toBlob((blob) => {
+                        if (!blob || blob.type !== 'image/webp') { toast('This browser cannot make WebP, so the picture stays as it is', '#78350f'); resolve(file); return; }
+                        if (blob.size >= file.size) { toast('WebP was not smaller, so the picture stays as it is', '#1a1a2e'); resolve(file); return; }
+                        const name = String(file.name || 'picture').replace(/\.[^.]*$/, '') + '.webp';
+                        toast('Picture as WebP: ' + Math.round(file.size / 1024) + ' KB to ' + Math.round(blob.size / 1024) + ' KB', '#166534');
+                        resolve(new File([blob], name, { type: 'image/webp', lastModified: file.lastModified }));
+                    }, 'image/webp', WEBP_QUALITY);
+                } catch (e) { URL.revokeObjectURL(url); console.warn('[NAI Bridge] WebP conversion failed:', e); resolve(file); }
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
+            img.src = url;
+        });
+    }
+    window.addEventListener('change', (e) => {
+        const input = e.target;
+        if (!(input instanceof HTMLInputElement) || input.type !== 'file') return;
+        if (!String(input.accept || '').split(',').some(a => a.trim() === WEBP_ACCEPT_MARK)) return;
+        // The second "change" (fired below) goes through to NovelAI.
+        if (input.dataset.naiWebp === 'done') return;
+        const files = input.files;
+        if (!files || files.length === 0) return;
+        e.stopImmediatePropagation();
+        input.dataset.naiWebp = 'done';
+        (async () => {
+            try {
+                const dt = new DataTransfer();
+                for (const f of Array.from(files)) dt.items.add(await fileToWebp(f));
+                input.files = dt.files;
+            } catch (err) { console.warn('[NAI Bridge] WebP upload swap failed:', err); }
+            input.dispatchEvent(new Event('change'));
+        })();
+    }, true);
 
     // 8.4.22: voice messages with the browser's voice. With the phone setting
     // "Read voice messages with the browser's voice" on, the script writes

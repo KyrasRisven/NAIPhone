@@ -55,6 +55,7 @@ type AppCache = {
     _imageBase64PurgedOnLoad?:  boolean;
     npd_hash?:                  string;  // 9.1.5: hash of the <<<NAIPHONE_DATA>>> blocks last loaded or saved
     npd_auto?:                  boolean; // 9.1.5: false = do not load them when the phone opens
+    avatar_webp?:               boolean; // 9.1.11: true = the bridge turns uploaded contact pictures into WebP
 };
 
 type TokenCounterEntry = {
