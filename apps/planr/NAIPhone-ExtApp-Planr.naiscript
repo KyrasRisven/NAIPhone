@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1797500000000
-version: 1.0.0
+updatedAt: 1797600000000
+version: 1.1.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -18,6 +18,11 @@ memoryLimit: 8
 // 1.0.0: phase 1 only. The player adds plans by hand, and birthdays come from
 // the lorebook. Planr does not read chats or the story yet (phase 2), no
 // character texts first (phase 3), and Mapr does not read the plans (phase 4).
+//
+// 1.1.0: a contact's name in the title or the note of a plan adds that contact
+// to the plan. Other scripts can read the plans over the plans bus
+// (naiphone:plans:*, see apps/planr/Planr-Plans-Bus.md), so that they can tell
+// a character where the character must be, and when.
 //
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
@@ -34,12 +39,18 @@ memoryLimit: 8
 //   time Planr saw, so a plan fires again after an undo or a clock set-back.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
 const STORAGE_KEY_STATE = "planr_state_v1";
 const SCHEMA_VERSION = 1;
+// Plans bus (apps/planr/Planr-Plans-Bus.md). Bump when a message changes shape.
+// The field is plansApiVersion: the envelope already uses apiVersion for the host API.
+const PLANS_API_VERSION = "1.0";
+// The snapshot holds plans from now to this far ahead (spec section 8).
+const SNAPSHOT_AHEAD_MIN = 2 * 1440;
+const MAX_QUERY_DAYS = 60;
 const CONTEXT_HEADER = "[ 📅 Plans ]";
 const CONTEXT_PRIORITY = 44;
 
@@ -95,6 +106,7 @@ let _clock = { currTs: 0, hour: 9, minute: 0, dateOn: false, month: 5, day: 9, k
 let _loreEvents = [];
 let _loreAt = 0;
 let _lastContextBody = null;
+let _lastSnapshotSig = null;
 let _tickQueue = Promise.resolve();
 
 // UI state
@@ -289,7 +301,7 @@ function parseMonthDay(raw) {
 // from chats and the story.
 
 function defaultSettings() {
-    return { addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true };
+    return { addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true, sharePlans: true };
 }
 
 function isYearlyKind(kind) {
@@ -500,6 +512,28 @@ async function sendToHost(payload, preferDirect) {
         if (_hostScriptId && typeof msgApi.send === "function") await msgApi.send(_hostScriptId, envelope);
     } catch (e) {
         logError("sendToHost failed (" + String(payload && payload.type || "unknown") + ")", e);
+    }
+}
+
+// The plans bus goes to every script. No targetScriptId, so each script accepts it.
+async function broadcastBus(payload) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    try {
+        await msgApi.broadcast(buildEnvelope(payload, ""));
+    } catch (e) {
+        logError("broadcast failed (" + String(payload && payload.type || "unknown") + ")", e);
+    }
+}
+
+async function sendDirect(scriptId, payload) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi || !scriptId) return;
+    try {
+        if (typeof msgApi.send === "function") await msgApi.send(scriptId, buildEnvelope(payload, scriptId));
+        else if (typeof msgApi.broadcast === "function") await msgApi.broadcast(buildEnvelope(payload, scriptId));
+    } catch (e) {
+        logError("send failed (" + String(payload && payload.type || "unknown") + ")", e);
     }
 }
 
@@ -734,6 +768,201 @@ async function refreshLore(force) {
     if (ok) _loreEvents = out;
 }
 
+// ── Name mentions (1.1.0) ───────────────────────────────────────────────────
+// Contact ids whose name stands in the text as a whole word. The full display
+// name always counts. A first name counts only when one contact has it.
+function isWordChar(ch) {
+    return !!ch && /[a-z0-9\u00c0-\uffff]/i.test(ch);
+}
+
+function hasWholeWord(textLower, wordLower) {
+    if (!wordLower) return false;
+    let from = 0;
+    while (true) {
+        const i = textLower.indexOf(wordLower, from);
+        if (i === -1) return false;
+        if (!isWordChar(textLower.charAt(i - 1)) && !isWordChar(textLower.charAt(i + wordLower.length))) return true;
+        from = i + 1;
+    }
+}
+
+function findMentionedContacts(text) {
+    const t = String(text || "").toLowerCase();
+    if (!t.trim()) return [];
+    const contacts = getPickContacts();
+    const firstCount = {};
+    const firstOf = function (c) { return String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0] || ""; };
+    contacts.forEach(function (c) { const f = firstOf(c); if (f) firstCount[f] = (firstCount[f] || 0) + 1; });
+    const out = [];
+    contacts.forEach(function (c) {
+        const full = String(c.displayName || "").trim().toLowerCase();
+        const first = firstOf(c);
+        if (hasWholeWord(t, full) || (first.length >= 3 && firstCount[first] === 1 && hasWholeWord(t, first))) out.push(c.lorebookId);
+    });
+    return out;
+}
+
+// ============================================================================
+// Plans Bus (naiphone:plans:*, apps/planr/Planr-Plans-Bus.md)
+// ============================================================================
+// Other scripts read the plans here: Mapr, the host, or any app that wants to
+// tell a character where the character must be. Planr only answers. What a
+// reader does with a plan is the reader's work.
+
+function joinNames(names) {
+    if (names.length <= 1) return names.join("");
+    return names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+}
+
+// "today at 19:00", "tomorrow at 09:00", "on Fri, Mar 20 at 12:00", "in 4 days at 10:00".
+function whenText(occ) {
+    const rel = occ.dayNum - todayNum();
+    let day;
+    if (Math.abs(rel) <= 1) day = relativeDayText(occ.dayNum).toLowerCase();
+    else if (_clock.dateOn) {
+        const md = mdOfDayNum(occ.dayNum);
+        day = "on " + WEEKDAY_SHORT[dowOf(occ.dayNum)] + ", " + MONTH_SHORT[md.month - 1] + " " + md.day;
+    } else day = relativeDayText(occ.dayNum);
+    return occ.allDay ? day : (day + " at " + formatTime(occ.ts));
+}
+
+// One sentence for one attendee, ready for a prompt:
+// "Mira is expected at Blue Door Café today at 19:00 for "Coffee" (meetup) with Kai and Tom."
+function expectedTextFor(occ, cid) {
+    const ev = occ.ev;
+    const others = [_persona.displayName || "the player"].concat(
+        ev.attendeeIds.filter(function (x) { return x !== cid && x !== _persona.personaId; }).map(displayName));
+    let line = displayName(cid) + (occurrenceStatus(occ) === "now" ? " is expected now" : " is expected");
+    if (ev.placeText) line += " at " + ev.placeText;
+    line += " " + whenText(occ) + " for \"" + (ev.title || KIND_META[ev.kind].label) + "\" (" + KIND_META[ev.kind].label.toLowerCase() + ")";
+    line += " with " + joinNames(others) + ".";
+    return line;
+}
+
+function planRecord(occ) {
+    const ev = occ.ev;
+    const ids = ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; });
+    const expected = {};
+    if (!occ.allDay) ids.forEach(function (cid) { expected[cid] = expectedTextFor(occ, cid); });
+    return {
+        id: ev.id,
+        // One plan can come on many days (weekly, yearly). This id names one of them.
+        occurrenceId: ev.id + "@" + occ.dayNum,
+        kind: ev.kind,
+        title: ev.title || KIND_META[ev.kind].label,
+        note: ev.note,
+        atTs: occ.ts,
+        durationMin: occ.allDay ? DAY_MINUTES : ev.durationMin,
+        allDay: occ.allDay,
+        repeat: ev.repeat,
+        attendeeIds: ids,
+        attendeeNames: ids.map(displayName),
+        placeText: ev.placeText,
+        // Phase 4 fills these from Mapr places.
+        locationId: "",
+        subZoneId: "",
+        status: occurrenceStatus(occ),
+        source: ev.source,
+        whenText: whenText(occ),
+        // By attendee id. Empty for an all-day plan: no one is expected at a place for a birthday.
+        expectedText: expected
+    };
+}
+
+// Plans that touch the time range fromTs to toTs, oldest first.
+// opts: characterIds (only plans with one of these), includeAllDay,
+// includeCancelled, includeDone, attendeesOnly.
+function listPlanRecords(state, fromTs, toTs, opts) {
+    const o = opts || {};
+    const want = Array.isArray(o.characterIds) && o.characterIds.length ? o.characterIds.map(String) : null;
+    // One day back, so that a plan that started yesterday and still runs is in.
+    const occs = listOccurrences(state, dayNumOf(fromTs) - 1, dayNumOf(toTs));
+    const out = [];
+    for (let i = 0; i < occs.length; i++) {
+        const occ = occs[i];
+        if (occ.allDay && !o.includeAllDay) continue;
+        const end = occ.ts + (occ.allDay ? DAY_MINUTES : occ.ev.durationMin);
+        if (occ.ts > toTs || end < fromTs) continue;
+        const st = occurrenceStatus(occ);
+        if (st === "cancelled" && !o.includeCancelled) continue;
+        if ((st === "done" || st === "missed") && !o.includeDone) continue;
+        const rec = planRecord(occ);
+        if (o.attendeesOnly && !rec.attendeeIds.length) continue;
+        if (want && !rec.attendeeIds.some(function (cid) { return want.indexOf(cid) !== -1; })) continue;
+        out.push(rec);
+    }
+    return out;
+}
+
+function groupByCharacter(plans) {
+    const out = {};
+    plans.forEach(function (p) {
+        p.attendeeIds.forEach(function (cid) { (out[cid] = out[cid] || []).push(p.occurrenceId); });
+    });
+    return out;
+}
+
+async function announcePlansBus() {
+    await broadcastBus({ type: "naiphone:plans:ready", providerId: APP_ID, scriptId: getSelfScriptId(), version: APP_VERSION, plansApiVersion: PLANS_API_VERSION });
+}
+
+// Sends the plans with attendees from now to 2 days ahead, when they changed.
+async function pushPlansSnapshot(state, force) {
+    const now = _clock.currTs || 0;
+    const plans = state.settings.sharePlans && _clock.known
+        ? listPlanRecords(state, now, now + SNAPSHOT_AHEAD_MIN, { attendeesOnly: true })
+        : [];
+    const sig = JSON.stringify(plans);
+    if (!force && sig === _lastSnapshotSig) return;
+    _lastSnapshotSig = sig;
+    await broadcastBus({
+        type: "naiphone:plans:pushSnapshot",
+        providerId: APP_ID,
+        plansApiVersion: PLANS_API_VERSION,
+        currTimestamp: now,
+        personaId: _persona.personaId,
+        plans: plans,
+        byCharacter: groupByCharacter(plans)
+    });
+}
+
+async function handlePlansQuery(d, fromId) {
+    const state = await loadState();
+    const now = _clock.currTs || 0;
+    const reply = {
+        type: "naiphone:plans:result",
+        requestId: String(d.requestId || ""),
+        providerId: APP_ID,
+        plansApiVersion: PLANS_API_VERSION,
+        ok: true,
+        currTimestamp: now,
+        personaId: _persona.personaId,
+        plans: [],
+        byCharacter: {}
+    };
+    if (!state.settings.sharePlans) {
+        reply.ok = false;
+        reply.error = "sharing_off";
+    } else if (!_clock.known) {
+        reply.ok = false;
+        reply.error = "clock_unknown";
+    } else {
+        const fromTs = typeof d.fromTs === "number" && isFinite(d.fromTs) ? d.fromTs : now;
+        let toTs = typeof d.toTs === "number" && isFinite(d.toTs) ? d.toTs : fromTs + SNAPSHOT_AHEAD_MIN;
+        toTs = Math.max(fromTs, Math.min(toTs, fromTs + MAX_QUERY_DAYS * DAY_MINUTES));
+        const ids = Array.isArray(d.characterIds) ? d.characterIds : (d.characterId ? [d.characterId] : null);
+        reply.plans = listPlanRecords(state, fromTs, toTs, {
+            characterIds: ids,
+            includeAllDay: d.includeAllDay === true,
+            includeCancelled: d.includeCancelled === true,
+            includeDone: d.includeDone === true
+        });
+        reply.byCharacter = groupByCharacter(reply.plans);
+    }
+    if (fromId) await sendDirect(fromId, reply);
+    else await broadcastBus(reply);
+}
+
 // ============================================================================
 // Story Context
 // ============================================================================
@@ -802,6 +1031,7 @@ async function syncContext(state) {
 async function afterChange(state) {
     await saveState(state);
     await syncContext(state);
+    await pushPlansSnapshot(state, false);
     // A clock tick must not redraw the editor: the redraw would move the cursor.
     if (_isOpen && _screen !== "edit") await renderApp();
 }
@@ -1222,6 +1452,7 @@ function buildEditScreen(state) {
     }
 
     items.push(sectionTitle("With"));
+    items.push(helpText("A contact's name in the title or the note also adds that contact."));
     const contacts = getPickContacts();
     if (!contacts.length) items.push(helpText("No contacts yet."));
     else {
@@ -1302,6 +1533,14 @@ function commitEdit(state) {
         ev.atTs = dn * DAY_MINUTES + e.hour * 60 + e.minute;
         if (ev.status === "missed" && ev.atTs > now) ev.status = "confirmed";
     }
+    // 1.1.0: a contact named in the title or the note joins the plan. Only names
+    // that are new in the text count, so the player can remove such a contact
+    // again without a change to the text.
+    const oldText = old ? (old.title + "\n" + old.note) : "";
+    const before = findMentionedContacts(oldText);
+    findMentionedContacts(ev.title + "\n" + ev.note).forEach(function (cid) {
+        if (before.indexOf(cid) === -1 && ev.attendeeIds.indexOf(cid) === -1 && ev.attendeeIds.length < 12) ev.attendeeIds.push(cid);
+    });
     const clean = normalizeEvent(ev);
     if (!clean) return "The plan could not be saved.";
     const idx = state.events.findIndex(function (x) { return x.id === clean.id; });
@@ -1344,6 +1583,7 @@ function buildSettingsScreen(state) {
         pick("allDayHour", [[7, "07:00"], [9, "09:00"], [12, "12:00"], [18, "18:00"]]),
         chk("Notice on the day before", "dayBefore", "Birthdays and anniversaries also give a notice one day early."),
         chk("Sound with a notice", "sound", "Plays the phone's notice sound with each banner."),
+        chk("Share plans with other apps", "sharePlans", "Other apps can read who is expected where and when, so that characters know their plans."),
         chk("Read birthdays from the lorebook", "loreTags", "Reads \"## planr:birthday=03-14\" and \"## planr:anniversary=06-02\" lines, and \"Birthday:\" lines, from character entries."),
         uiText("Planr " + APP_VERSION + ". " + state.events.length + " plan" + (state.events.length === 1 ? "" : "s") + ", " + _loreEvents.length + " from the lorebook. Clock date: " + (_clock.dateOn ? "on" : "off") + ".",
             { fontSize: "0.64em", color: "#64748b", margin: "12px 0 0" })
@@ -1515,7 +1755,7 @@ async function handleUiEvent(data) {
 
     if (actionId === "set:toggle") {
         const key = String(payload.key || "");
-        if (["addContext", "dayBefore", "loreTags", "sound"].indexOf(key) === -1) return;
+        if (["addContext", "dayBefore", "loreTags", "sound", "sharePlans"].indexOf(key) === -1) return;
         state.settings[key] = data.value === true;
         if (key === "loreTags" && state.settings.loreTags) await refreshLore(true);
         await afterChange(state);
@@ -1566,8 +1806,10 @@ async function handleIncomingMessage(arg0, arg1) {
         _hostConnected = true;
         // The host keeps context blocks in memory only, so send the block again.
         _lastContextBody = null;
+        _lastSnapshotSig = null;
         await refreshContacts(true);
         await refreshLore(true);
+        await announcePlansBus();
         await syncClockNow();
         return;
     }
@@ -1587,6 +1829,8 @@ async function handleIncomingMessage(arg0, arg1) {
         if (!data.requestId) enqueueTick(data);
         return;
     }
+
+    if (t === "naiphone:plans:query") { await handlePlansQuery(data, fromId); return; }
 
     if (t === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
@@ -1643,5 +1887,5 @@ async function handleIncomingMessage(arg0, arg1) {
     setScriptTimer(function () {
         if (!_hostConnected) discoverHost().catch(function () {});
     }, 1500);
-    logInfo("Planr v" + APP_VERSION + " initialized.");
+    logInfo("Planr v" + APP_VERSION + " initialized (plans bus " + PLANS_API_VERSION + ").");
 })();
