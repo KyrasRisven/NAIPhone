@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1797600000000
-version: 1.1.0
+updatedAt: 1797700000000
+version: 1.2.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -24,6 +24,10 @@ memoryLimit: 8
 // (naiphone:plans:*, see apps/planr/Planr-Plans-Bus.md), so that they can tell
 // a character where the character must be, and when.
 //
+// 1.2.0: a plan can be a community event (a festival, a party, a game night).
+// As the plan comes near, Planr asks the AI once for each contact whether that
+// contact plans to attend. A contact who says yes counts as an attendee.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -39,7 +43,7 @@ memoryLimit: 8
 //   time Planr saw, so a plan fires again after an undo or a clock set-back.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -51,6 +55,12 @@ const PLANS_API_VERSION = "1.0";
 // The snapshot holds plans from now to this far ahead (spec section 8).
 const SNAPSHOT_AHEAD_MIN = 2 * 1440;
 const MAX_QUERY_DAYS = 60;
+// 1.2.0: community events. One AI call per contact and plan, this many per clock tick at most.
+const RSVP_MAX_PER_TICK = 2;
+const RSVP_MAX_TOKENS = 150;
+const RSVP_LORE_CHARS = 1500;
+// After this many failed calls in one session, Planr stops asking that contact for that plan.
+const RSVP_MAX_FAILS = 2;
 const CONTEXT_HEADER = "[ 📅 Plans ]";
 const CONTEXT_PRIORITY = 44;
 
@@ -107,6 +117,10 @@ let _loreEvents = [];
 let _loreAt = 0;
 let _lastContextBody = null;
 let _lastSnapshotSig = null;
+// Lorebook text of each contact, for the attendance question.
+let _loreTextById = {};
+let _rsvpBusy = false;
+const _rsvpFails = {};
 let _tickQueue = Promise.resolve();
 
 // UI state
@@ -301,11 +315,26 @@ function parseMonthDay(raw) {
 // from chats and the story.
 
 function defaultSettings() {
-    return { addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true, sharePlans: true };
+    return { addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true, sharePlans: true, askCommunity: true, askLeadMin: 1440, askMaxContacts: 8 };
 }
 
 function isYearlyKind(kind) {
     return kind === "birthday" || kind === "anniversary";
+}
+
+// Answers of the contacts for one day of a community event:
+// { forTs: start of that day's plan, answers: { contactId: { a: "yes" | "no" | "maybe", why, ts } } }.
+function normalizeRsvp(raw) {
+    const r = raw && typeof raw === "object" ? raw : null;
+    if (!r || typeof r.forTs !== "number" || !isFinite(r.forTs)) return null;
+    const answers = {};
+    const src = r.answers && typeof r.answers === "object" ? r.answers : {};
+    Object.keys(src).forEach(function (cid) {
+        const x = src[cid];
+        if (!x || ["yes", "no", "maybe"].indexOf(x.a) === -1) return;
+        answers[cid] = { a: x.a, why: String(x.why || "").slice(0, 140), ts: typeof x.ts === "number" && isFinite(x.ts) ? x.ts : 0 };
+    });
+    return { forTs: r.forTs, answers: answers };
 }
 
 function normalizeEvent(raw) {
@@ -326,8 +355,12 @@ function normalizeEvent(raw) {
         source: typeof r.source === "string" && r.source ? r.source : "player",
         status: ["confirmed", "missed", "cancelled"].indexOf(r.status) !== -1 ? r.status : "confirmed",
         remindMin: clampInt(r.remindMin, 0, MAX_REMIND_MIN, 0),
-        createdTs: typeof r.createdTs === "number" && isFinite(r.createdTs) ? r.createdTs : 0
+        createdTs: typeof r.createdTs === "number" && isFinite(r.createdTs) ? r.createdTs : 0,
+        // 1.2.0: open to every contact. Not for birthdays and anniversaries.
+        community: !yearly && r.community === true,
+        rsvp: null
     };
+    if (ev.community) ev.rsvp = normalizeRsvp(r.rsvp);
     if (yearly) {
         ev.month = clampInt(r.month, 1, 12, 1);
         ev.day = clampInt(r.day, 1, MONTH_DAYS[ev.month - 1], 1);
@@ -341,6 +374,9 @@ function normalizeState(raw) {
     s.contextDays = clampInt(s.contextDays, 1, 7, 2);
     s.defaultRemind = clampInt(s.defaultRemind, 0, MAX_REMIND_MIN, 30);
     s.allDayHour = clampInt(s.allDayHour, 0, 23, 9);
+    s.askLeadMin = clampInt(s.askLeadMin, 60, 7 * DAY_MINUTES, 1440);
+    // 0 means all contacts.
+    s.askMaxContacts = clampInt(s.askMaxContacts, 0, 30, 8);
     const events = (Array.isArray(r.events) ? r.events : []).map(normalizeEvent).filter(Boolean).slice(-MAX_EVENTS);
     return {
         // A later change of shape needs a migration here, by schemaVersion.
@@ -465,7 +501,30 @@ function shiftEvents(state, delta) {
         if (ev.repeat === "yearly") continue;
         ev.atTs += delta;
         ev.createdTs += delta;
+        if (ev.rsvp) {
+            ev.rsvp.forTs += delta;
+            Object.keys(ev.rsvp.answers).forEach(function (cid) { ev.rsvp.answers[cid].ts += delta; });
+        }
     }
+}
+
+// The answers that belong to this day of the plan, by contact id.
+function rsvpAnswers(occ) {
+    const ev = occ.ev;
+    return ev.community && ev.rsvp && ev.rsvp.forTs === occ.ts ? ev.rsvp.answers : {};
+}
+
+function rsvpIds(occ, answer) {
+    const answers = rsvpAnswers(occ);
+    return Object.keys(answers).filter(function (cid) { return answers[cid].a === answer; });
+}
+
+// The characters of this day of the plan: the picked contacts, then the
+// contacts who said yes to a community event. Never the player.
+function occAttendeeIds(occ) {
+    const ids = occ.ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; });
+    rsvpIds(occ, "yes").forEach(function (cid) { if (ids.indexOf(cid) === -1) ids.push(cid); });
+    return ids;
 }
 
 // ============================================================================
@@ -716,6 +775,7 @@ async function refreshLore(force) {
     if (!force && Date.now() - _loreAt < 300000) return;
     _loreAt = Date.now();
     const out = [];
+    const textById = {};
     const hasBirthday = {};
     const nameOf = function (e) {
         const c = getContact(e.id);
@@ -754,13 +814,17 @@ async function refreshLore(force) {
         const entries = res && Array.isArray(res.entries) ? res.entries : [];
         for (let i = 0; i < entries.length; i++) {
             const e = entries[i];
-            if (!e || !e.id || hasBirthday[e.id]) continue;
+            if (!e || !e.id) continue;
             const text = String(e.text || "");
             if (/^\s*##\s*APP IGNORE/i.test(text)) continue;
+            // 1.2.0: the text of each contact, without comment lines, for the attendance question.
+            if (getContact(e.id)) textById[e.id] = text.split("\n").filter(function (ln) { return !/^\s*##/.test(ln); }).join("\n").trim().slice(0, RSVP_LORE_CHARS);
+            if (hasBirthday[e.id]) continue;
             const m = text.match(BIRTHDAY_FIELD_RE);
             const bd = m ? parseMonthDay(m[1]) : null;
             if (bd) out.push(loreEvent(e.id, "birthday", bd, nameOf(e), ""));
         }
+        _loreTextById = textById;
     } catch (e) {
         logError("getLorebookEntries (sheets) failed", e);
     }
@@ -831,7 +895,7 @@ function whenText(occ) {
 function expectedTextFor(occ, cid) {
     const ev = occ.ev;
     const others = [_persona.displayName || "the player"].concat(
-        ev.attendeeIds.filter(function (x) { return x !== cid && x !== _persona.personaId; }).map(displayName));
+        occAttendeeIds(occ).filter(function (x) { return x !== cid; }).map(displayName));
     let line = displayName(cid) + (occurrenceStatus(occ) === "now" ? " is expected now" : " is expected");
     if (ev.placeText) line += " at " + ev.placeText;
     line += " " + whenText(occ) + " for \"" + (ev.title || KIND_META[ev.kind].label) + "\" (" + KIND_META[ev.kind].label.toLowerCase() + ")";
@@ -841,7 +905,10 @@ function expectedTextFor(occ, cid) {
 
 function planRecord(occ) {
     const ev = occ.ev;
-    const ids = ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; });
+    const ids = occAttendeeIds(occ);
+    const answers = rsvpAnswers(occ);
+    const rsvp = {};
+    Object.keys(answers).forEach(function (cid) { rsvp[cid] = { answer: answers[cid].a, reason: answers[cid].why }; });
     const expected = {};
     if (!occ.allDay) ids.forEach(function (cid) { expected[cid] = expectedTextFor(occ, cid); });
     return {
@@ -864,6 +931,9 @@ function planRecord(occ) {
         status: occurrenceStatus(occ),
         source: ev.source,
         whenText: whenText(occ),
+        // 1.2.0: a community event is open to every contact. rsvp holds each answer so far, by contact id.
+        community: ev.community === true,
+        rsvp: rsvp,
         // By attendee id. Empty for an all-day plan: no one is expected at a place for a birthday.
         expectedText: expected
     };
@@ -969,7 +1039,7 @@ async function handlePlansQuery(d, fromId) {
 
 function describeOccurrence(occ, isNow) {
     const ev = occ.ev;
-    const names = attendeeNames(ev);
+    const names = occAttendeeIds(occ).map(displayName);
     const rel = relativeDayText(occ.dayNum);
     const dayText = rel.charAt(0).toUpperCase() + rel.slice(1);
     if (occ.allDay) {
@@ -986,6 +1056,12 @@ function describeOccurrence(occ, isNow) {
     if (names.length) line += " with " + names.join(", ");
     if (ev.placeText) line += ", at " + ev.placeText;
     line += ".";
+    if (ev.community) {
+        line += " Community event, open to everyone.";
+        const no = rsvpIds(occ, "no").map(displayName), maybe = rsvpIds(occ, "maybe").map(displayName);
+        if (maybe.length) line += " Not sure yet: " + joinNames(maybe) + ".";
+        if (no.length) line += " Not coming: " + joinNames(no) + ".";
+    }
     if (ev.note) line += " " + ev.note;
     return line;
 }
@@ -1113,7 +1189,8 @@ async function processClockTick(d) {
     if (prev !== null && state.lastDateOn !== null && state.lastDateOn !== _clock.dateOn) {
         // The player turned the clock date on or off, and the host timestamp
         // jumped. Move the plans by the same jump. No reminder fires for it.
-        shiftEvents(state, curr - prev);
+        // Whole days only, so that no plan changes its time of day.
+        shiftEvents(state, Math.round((curr - prev) / DAY_MINUTES) * DAY_MINUTES);
         prev = curr;
     } else if (prev !== null && _clock.dateOn && curr < prev - 300 * DAY_MINUTES) {
         // New Year: the host timestamp started again at 0. A set-back of the
@@ -1126,6 +1203,132 @@ async function processClockTick(d) {
     tidyEvents(state);
     if (prev !== null && curr > prev) await fireNotices(state, prev, curr);
     await afterChange(state);
+    // Not awaited: an AI call can take a long time, and the next tick must not wait.
+    runRsvpRound(state, "").catch(function (e) { logError("attendance round failed", e); });
+}
+
+// ============================================================================
+// Community Events: who plans to attend (1.2.0)
+// ============================================================================
+// Planr asks the AI once for each contact and each day of a community event.
+// The questions start askLeadMin before the plan and spread over that time,
+// so that not every contact answers at the same moment. At most
+// RSVP_MAX_PER_TICK calls run per clock tick. A stored answer stays when the
+// clock goes back: an undo does not cost a second call.
+
+function rsvpAnswerLabel(a) {
+    return a === "yes" ? "plans to come" : (a === "no" ? "does not plan to come" : "is not sure yet");
+}
+
+// Contacts that Planr can still ask for this day of the plan.
+function rsvpOpenContacts(state, occ) {
+    const ev = occ.ev;
+    const answers = rsvpAnswers(occ);
+    return getPickContacts().filter(function (c) {
+        const cid = c.lorebookId;
+        return ev.attendeeIds.indexOf(cid) === -1 && !answers[cid] && (_rsvpFails[ev.id + "|" + cid] || 0) < RSVP_MAX_FAILS;
+    });
+}
+
+function parseRsvpReply(text) {
+    const out = String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    const m = out.match(/\b(yes|no|maybe)\b/i);
+    if (!m) return null;
+    let why = out.slice(m.index + m[0].length).replace(/^[\s\-–—:,.]+/, "").split("\n")[0].trim();
+    if (why.length > 140) why = why.slice(0, 137) + "...";
+    return { a: m[1].toLowerCase(), why: why };
+}
+
+async function askRsvp(occ, cid) {
+    const ev = occ.ev;
+    const name = displayName(cid);
+    const player = _persona.displayName || "the player";
+    const going = occAttendeeIds(occ).map(displayName);
+    const lore = _loreTextById[cid] || "";
+    const system = "You decide whether one character of a story plans to attend an event. Stay true to the character's personality, habits, duties and relationships. " +
+        "Answer with one line and nothing else: YES, NO or MAYBE, then \" - \", then a reason of 12 words or fewer from the character's view.";
+    const user = "Character: " + name + "\n" +
+        (lore ? ("About " + name + ":\n" + lore + "\n\n") : "") +
+        "Event: " + (ev.title || KIND_META[ev.kind].label) + " (" + KIND_META[ev.kind].label.toLowerCase() + ", a community event, open to everyone)\n" +
+        "When: " + whenText(occ) + ", a " + WEEKDAY_SHORT[dowOf(occ.dayNum)] + (ev.durationMin > 0 ? (", for " + formatDuration(ev.durationMin)) : "") + "\n" +
+        "Where: " + (ev.placeText || "not set") + "\n" +
+        (ev.note ? ("Details: " + ev.note + "\n") : "") +
+        "On the calendar of: " + player + "\n" +
+        "Going so far: " + joinNames([player].concat(going)) + "\n" +
+        "The time now: " + formatTime(_clock.currTs || 0) + "\n\n" +
+        "Does " + name + " plan to attend?";
+    const res = await rpcCall("budgetGenerate", {
+        messages: [{ role: "system", content: system }, { role: "user", content: user }],
+        params: { max_tokens: RSVP_MAX_TOKENS },
+        waitForIdle: true,
+        logSource: "Planr Attendance"
+    }, 180000);
+    return parseRsvpReply((res && (res.cleanedText || res.text)) || "");
+}
+
+// forceEventId: ask every open contact of that plan now ("Ask now" in the editor).
+async function runRsvpRound(state, forceEventId) {
+    if (_rsvpBusy || !_clock.known) return;
+    if (!forceEventId && !state.settings.askCommunity) return;
+    _rsvpBusy = true;
+    let calls = 0;
+    try {
+        const s = state.settings;
+        const lead = forceEventId ? MAX_QUERY_DAYS * DAY_MINUTES : s.askLeadMin;
+        const startNow = _clock.currTs || 0;
+        const seen = {};
+        const occs = listOccurrences(state, dayNumOf(startNow) - 1, dayNumOf(startNow + lead)).filter(function (occ) {
+            const ev = occ.ev;
+            if (!ev.community || occ.allDay || seen[ev.id]) return false;
+            if (forceEventId && ev.id !== forceEventId) return false;
+            const st = occurrenceStatus(occ);
+            if (st !== "confirmed" && st !== "now") return false;
+            if (occ.ts - lead > startNow) return false;
+            // Only the next day of a weekly plan.
+            seen[ev.id] = true;
+            return true;
+        });
+        for (let i = 0; i < occs.length; i++) {
+            const occ = occs[i];
+            // The stored answers belong to an older day of the plan: start again.
+            if (!occ.ev.rsvp || occ.ev.rsvp.forTs !== occ.ts) occ.ev.rsvp = { forTs: occ.ts, answers: {} };
+            while (true) {
+                if (!forceEventId && calls >= RSVP_MAX_PER_TICK) return;
+                // The plan can change while a call runs, so read the plan again each time.
+                const ev = findEvent(state, occ.ev.id);
+                if (!ev || !ev.community || !ev.rsvp || ev.rsvp.forTs !== occ.ts || ev.status === "cancelled") break;
+                const live = { ev: ev, ts: occ.ts, dayNum: occ.dayNum, allDay: false };
+                const open = rsvpOpenContacts(state, live);
+                const asked = Object.keys(ev.rsvp.answers).length;
+                // askMaxContacts 0: no limit, Planr asks every contact.
+                const limit = s.askMaxContacts > 0 ? s.askMaxContacts : Infinity;
+                if (!open.length || asked >= limit) break;
+                if (!forceEventId) {
+                    // Spread the questions: all are out when 3/4 of the lead time is over.
+                    const total = Math.min(limit, asked + open.length);
+                    const progress = clampNum(((_clock.currTs || 0) - (occ.ts - lead)) / (lead * 0.75), 0, 1, 1);
+                    if (asked >= Math.max(1, Math.ceil(total * progress))) break;
+                }
+                const cid = open[0].lorebookId;
+                calls++;
+                let answer = null;
+                try {
+                    answer = await askRsvp(live, cid);
+                } catch (e) {
+                    logError("attendance question failed (" + displayName(cid) + ")", e);
+                }
+                if (!answer) { _rsvpFails[ev.id + "|" + cid] = (_rsvpFails[ev.id + "|" + cid] || 0) + 1; continue; }
+                const target = findEvent(state, ev.id);
+                if (!target || !target.community || !target.rsvp || target.rsvp.forTs !== occ.ts) break;
+                target.rsvp.answers[cid] = { a: answer.a, why: answer.why, ts: _clock.currTs || 0 };
+                toast("📅 " + displayName(cid) + " " + rsvpAnswerLabel(answer.a) + ": " + (target.title || "community event"), "info");
+                await saveState(state);
+            }
+        }
+    } finally {
+        _rsvpBusy = false;
+        if (calls) await afterChange(state);
+    }
 }
 
 // ============================================================================
@@ -1188,15 +1391,16 @@ function occurrenceRow(occ) {
     const ev = occ.ev;
     const st = occurrenceStatus(occ);
     const faded = st === "cancelled" || st === "done" || st === "missed";
-    const names = attendeeNames(ev);
+    const names = occAttendeeIds(occ).map(displayName);
     const subParts = [];
+    if (ev.community) subParts.push("🎪 community");
     if (names.length) subParts.push(names.join(", "));
     if (ev.placeText) subParts.push("📍 " + ev.placeText);
     if (ev.repeat === "weekly") subParts.push("weekly");
     if (ev.source === "lorebook") subParts.push("lorebook");
     if (STATUS_NOTE[st] && !(occ.allDay && st !== "cancelled")) subParts.push(STATUS_NOTE[st]);
     const timeText = occ.allDay ? "all day" : formatTime(occ.ts);
-    const avatars = ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; }).slice(0, 2).map(function (cid) {
+    const avatars = occAttendeeIds(occ).slice(0, 2).map(function (cid) {
         return { kind: "image", src: avatarSrc(getContact(cid), displayName(cid)), style: { width: "24px", height: "24px", borderRadius: "12px", objectFit: "cover", flexShrink: "0", margin: "0 0 0 -6px" } };
     });
     return uiRow([
@@ -1351,7 +1555,8 @@ function startEdit(state, ev, dayNum) {
         _edit = {
             id: ev.id, kind: ev.kind, title: ev.title, note: ev.note, month: md.month, day: md.day, daysFromToday: dn - today,
             hour: Math.floor(minOfDay / 60), minute: minOfDay % 60, durationMin: ev.durationMin, repeat: ev.repeat,
-            attendeeIds: ev.attendeeIds.slice(), placeText: ev.placeText, remindMin: ev.remindMin, status: ev.status
+            attendeeIds: ev.attendeeIds.slice(), placeText: ev.placeText, remindMin: ev.remindMin, status: ev.status,
+            community: ev.community === true
         };
     } else {
         const dn = typeof dayNum === "number" ? dayNum : today;
@@ -1361,7 +1566,8 @@ function startEdit(state, ev, dayNum) {
         _edit = {
             id: "", kind: "meetup", title: "", note: "", month: md.month, day: md.day, daysFromToday: dn - today,
             hour: hour, minute: 0, durationMin: KIND_META.meetup.duration, repeat: "none",
-            attendeeIds: [], placeText: "", remindMin: state.settings.defaultRemind, status: "confirmed"
+            attendeeIds: [], placeText: "", remindMin: state.settings.defaultRemind, status: "confirmed",
+            community: false
         };
     }
     _editBack = _screen === "month" ? "month" : "agenda";
@@ -1463,6 +1669,19 @@ function buildEditScreen(state) {
     }
 
     if (!yearly) {
+        items.push(sectionTitle("Community event"));
+        items.push({ kind: "checkboxInput", fieldKey: "ed_community", label: "Open to every contact", initialValue: e.community === true, changeActionId: "ed:community", style: { background: "transparent", border: "none", margin: "0" } });
+        items.push(helpText("As the plan comes near, Planr asks the AI once for each contact whether that contact plans to attend. Each question is one small generation."));
+        const saved = e.id ? findEvent(state, e.id) : null;
+        if (e.community && saved && saved.community) {
+            const answers = saved.rsvp ? saved.rsvp.answers : {};
+            const marks = { yes: "✅", no: "❌", maybe: "❔" };
+            Object.keys(answers).forEach(function (cid) {
+                items.push(uiText(marks[answers[cid].a] + " " + displayName(cid) + (answers[cid].why ? (": " + answers[cid].why) : ""), { fontSize: "0.72em", color: COLOR_TEXT, margin: "0 0 2px" }));
+            });
+            if (!Object.keys(answers).length) items.push(helpText("No answers yet."));
+            items.push(uiButton(_rsvpBusy ? "Asking…" : "Ask now", "ed:ask_now", { disabled: _rsvpBusy, style: chipStyle(false, { margin: "4px 0 0" }) }));
+        }
         items.push(sectionTitle("Place"));
         items.push(field("textInput", "ed_place", e.placeText, { placeholder: "Blue Door Café", style: { width: "100%" } }));
     }
@@ -1507,7 +1726,10 @@ function commitEdit(state) {
         source: old ? old.source : "player",
         status: e.status,
         remindMin: yearly ? 0 : e.remindMin,
-        createdTs: old ? old.createdTs : now
+        createdTs: old ? old.createdTs : now,
+        community: !yearly && e.community === true,
+        // The answers stay. runRsvpRound drops them when the plan moves to another time.
+        rsvp: old && old.rsvp ? old.rsvp : null
     };
     if (yearly || _clock.dateOn) {
         if (e.day > MONTH_DAYS[e.month - 1]) return MONTH_LONG[e.month - 1] + " has " + MONTH_DAYS[e.month - 1] + " days.";
@@ -1583,6 +1805,12 @@ function buildSettingsScreen(state) {
         pick("allDayHour", [[7, "07:00"], [9, "09:00"], [12, "12:00"], [18, "18:00"]]),
         chk("Notice on the day before", "dayBefore", "Birthdays and anniversaries also give a notice one day early."),
         chk("Sound with a notice", "sound", "Plays the phone's notice sound with each banner."),
+        chk("Ask contacts about community events", "askCommunity", "One small generation for each contact and community event. Off: no contact answers on their own."),
+        uiText("Start to ask this long before a community event", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "4px 0 4px" }),
+        pick("askLeadMin", [[360, "6 h"], [1440, "1 day"], [2880, "2 days"]]),
+        uiText("Contacts to ask for each community event, at most", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "8px 0 4px" }),
+        pick("askMaxContacts", [[4, "4"], [8, "8"], [12, "12"], [20, "20"], [0, "All contacts"]]),
+        helpText("\"All contacts\" costs one generation for each contact in your list."),
         chk("Share plans with other apps", "sharePlans", "Other apps can read who is expected where and when, so that characters know their plans."),
         chk("Read birthdays from the lorebook", "loreTags", "Reads \"## planr:birthday=03-14\" and \"## planr:anniversary=06-02\" lines, and \"Birthday:\" lines, from character entries."),
         uiText("Planr " + APP_VERSION + ". " + state.events.length + " plan" + (state.events.length === 1 ? "" : "s") + ", " + _loreEvents.length + " from the lorebook. Clock date: " + (_clock.dateOn ? "on" : "off") + ".",
@@ -1697,6 +1925,15 @@ async function handleUiEvent(data) {
             await renderApp();
             return;
         }
+        if (actionId === "ed:community") { _edit.community = data.value === true; await renderApp(); return; }
+        if (actionId === "ed:ask_now") {
+            const saved = findEvent(state, _edit.id);
+            if (!saved || !saved.community) { toast("Save the plan first.", "info"); return; }
+            if (_rsvpBusy) { toast("Planr already asks the contacts.", "info"); return; }
+            toast("Planr asks the contacts now. The answers show in the agenda.", "info");
+            runRsvpRound(state, saved.id).catch(function (e) { logError("attendance round failed", e); });
+            return;
+        }
         if (actionId === "ed:repeat") { _edit.repeat = payload.repeat === "weekly" ? "weekly" : "none"; await renderApp(); return; }
         if (actionId === "ed:remind") { _edit.remindMin = clampInt(payload.min, 0, MAX_REMIND_MIN, 0); await renderApp(); return; }
         if (actionId === "ed:att") {
@@ -1755,7 +1992,7 @@ async function handleUiEvent(data) {
 
     if (actionId === "set:toggle") {
         const key = String(payload.key || "");
-        if (["addContext", "dayBefore", "loreTags", "sound", "sharePlans"].indexOf(key) === -1) return;
+        if (["addContext", "dayBefore", "loreTags", "sound", "sharePlans", "askCommunity"].indexOf(key) === -1) return;
         state.settings[key] = data.value === true;
         if (key === "loreTags" && state.settings.loreTags) await refreshLore(true);
         await afterChange(state);
@@ -1766,6 +2003,8 @@ async function handleUiEvent(data) {
         if (key === "contextDays") state.settings.contextDays = clampInt(payload.value, 1, 7, 2);
         else if (key === "defaultRemind") state.settings.defaultRemind = clampInt(payload.value, 0, MAX_REMIND_MIN, 30);
         else if (key === "allDayHour") state.settings.allDayHour = clampInt(payload.value, 0, 23, 9);
+        else if (key === "askLeadMin") state.settings.askLeadMin = clampInt(payload.value, 60, 7 * DAY_MINUTES, 1440);
+        else if (key === "askMaxContacts") state.settings.askMaxContacts = clampInt(payload.value, 0, 30, 8);
         else return;
         await afterChange(state);
         return;

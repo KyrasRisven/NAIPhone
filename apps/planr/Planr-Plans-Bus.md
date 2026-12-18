@@ -1,6 +1,6 @@
 # Planr plans bus (`naiphone:plans:*`, version 1.0)
 
-**Target version:** Planr 1.1.0 and later.
+**Target version:** Planr 1.1.0 and later. The `community` and `rsvp` fields need Planr 1.2.0.
 
 Planr shares its plans with other scripts over NovelAI's script messaging (`api.v1.messaging`). A reader can be Mapr, the main NAIPhone script, or any external app. The reader learns which characters are expected, where, and when. What the reader does with a plan is the reader's work: for example, it can add a line to a chat prompt or move a character to the place.
 
@@ -57,11 +57,13 @@ Each entry of `plans` is one plan on one day.
 | `durationMin` | Length in minutes. 0 is a point in time. 1440 for an all-day plan. |
 | `allDay` | True for a birthday or an anniversary. |
 | `repeat` | `none`, `weekly` or `yearly`. |
-| `attendeeIds`, `attendeeNames` | The characters in the plan, without the player. |
+| `attendeeIds`, `attendeeNames` | The characters in the plan, without the player. For a community event, this list also holds each contact who said yes. |
 | `placeText` | The place as words, or an empty string. |
 | `locationId`, `subZoneId` | Empty strings in 1.0. A later version fills them with Mapr places. |
 | `status` | `confirmed` (in the future), `now` (in progress), `done`, `missed` or `cancelled`. |
 | `source` | `player` or `lorebook`. |
+| `community` | True for a community event: a plan that is open to every contact (since Planr 1.2.0). |
+| `rsvp` | The answers so far for a community event, by character id: `{ answer: "yes" \| "no" \| "maybe", reason }`. An empty object for other plans. A contact with no entry has no answer yet. |
 | `whenText` | The time as words, relative to the phone's clock: `today at 19:30`. |
 | `expectedText` | One sentence for each attendee, by character id, ready for a prompt. Empty for an all-day plan. |
 
@@ -89,7 +91,19 @@ if (data.type === "naiphone:plans:result" && data.requestId === "q1" && data.ok)
 }
 ```
 
-## 5. How contacts get into a plan
+## 5. Community events (since Planr 1.2.0)
+
+The player can mark a plan as a community event in the editor (**Open to every contact**). Birthdays and anniversaries cannot be community events.
+
+- As the plan comes near, Planr asks the AI once for each contact whether that contact plans to attend. Each question is one small generation through the host's `budgetGenerate`.
+- The questions start 1 day before the plan (a setting: 6 hours, 1 day or 2 days). Planr spreads them over that time, with 2 questions per clock tick at most.
+- Planr asks 8 contacts at most for each community event (a setting: 4, 8, 12, 20 or all contacts). It does not ask a contact that the player picked under **With**.
+- A contact who says yes joins `attendeeIds` and gets an `expectedText` sentence. A contact who says no or maybe stays out of `attendeeIds`, and the answer is in `rsvp`.
+- Each new answer changes the snapshot, so Planr sends a new `naiphone:plans:pushSnapshot`.
+- A weekly community event gets new questions for each week. When the player moves a plan to another time, the old answers go.
+- The **Ask now** button in the editor asks every open contact at once.
+
+## 6. How contacts get into a plan
 
 - The player picks contacts under **With** in the plan editor.
 - A contact's name in the title or the note of a plan also adds that contact when the player saves. The full name always counts. A first name counts only when one contact has it.
