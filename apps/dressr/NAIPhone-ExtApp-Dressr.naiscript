@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.9.0
+version: 1.10.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.9.0)
+// NAIPhone External App: Dressr (v1.10.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.9.0";
+const DRESSR_VERSION = "1.10.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -157,6 +157,8 @@ interface DressrSettings {
     ignoreLoreDressrData: boolean;
     /** 1.5.0: lets the player unlock a piece that a script locked */
     allowForceUnlock: boolean;
+    /** 1.10.0: write closet changes to the Dressr Data blocks of the Lorebook */
+    liveSyncLoreDressrData: boolean;
 }
 
 interface ExternalOutfitOverrideInfo {
@@ -237,6 +239,8 @@ interface WornUniformState {
 interface DressrState {
     version: number;
     lastDressrDataHash: string;
+    // 1.10.0: what Live Sync last saw of each character (see "Live Sync to the Lorebook").
+    liveSyncKnown?: Record<string, string>;
     itemsById: Record<string, DressrItem>;
     wardrobes: Record<string, CharacterWardrobeState>;
     savedOutfits: Record<string, SavedOutfit[]>;
@@ -612,7 +616,8 @@ const DEFAULT_SETTINGS: DressrSettings = {
     autoMatchLocationOutfits: false,
     autoParseLoreDressrData: true,
     ignoreLoreDressrData: false,
-    allowForceUnlock: false
+    allowForceUnlock: false,
+    liveSyncLoreDressrData: false
 };
 
 const DEFAULT_PROMPTS: Record<DressrPromptKey, { label: string; description: string; template: string }> = {
@@ -1109,6 +1114,11 @@ function normalizeState(raw: any): DressrState {
     if (!raw || typeof raw !== "object") return base;
     base.version = 2;
     base.lastDressrDataHash = typeof raw.lastDressrDataHash === "string" ? raw.lastDressrDataHash : "";
+    if (raw.liveSyncKnown && typeof raw.liveSyncKnown === "object" && !Array.isArray(raw.liveSyncKnown)) {
+        const known: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw.liveSyncKnown)) if (typeof v === "string" && v) known[k] = v;
+        base.liveSyncKnown = known;
+    }
     // 1.1.0: wishlists, gift checkout and shipping are gone; Dressr only manages closets.
     // Migration from version 1: wishlisted and refused items are dropped, and a gift that
     // was paid for but not yet unboxed goes straight into the character's closet.
@@ -1326,7 +1336,8 @@ async function loadStateFromStorage(): Promise<DressrState> {
     return _stateCache;
 }
 
-async function saveState(state: DressrState): Promise<void> {
+// 1.10.0: skipLiveSync for the save of a Live Sync pass itself.
+async function saveState(state: DressrState, skipLiveSync = false): Promise<void> {
     if (_stateLoadFailed && state !== _stateCache) {
         api.v1.error("[Dressr] Save skipped: the stored closet could not be read, and this save would overwrite it.");
         return;
@@ -1342,6 +1353,7 @@ async function saveState(state: DressrState): Promise<void> {
         }
     });
     await _saveQueue;
+    if (!skipLiveSync) scheduleLiveDressrSync();
 }
 
 function getEffectivePrompt(state: DressrState, key: DressrPromptKey): string {
@@ -6001,6 +6013,93 @@ async function syncDressrDataFromLorebook(
     };
 }
 
+// 1.10.0: the lines of one character's section, from "[CHARACTER: name]" to
+// the end of its last outfit, or [] when the character has nothing to write.
+// Live Sync leaves out "equipped: true", so a change of clothes writes nothing.
+function dressrDataCharacterLines(state: DressrState, cid: string, withEquipped: boolean): string[] {
+    const lines: string[] = [];
+    const w = state.wardrobes[cid];
+    const baseItems = (w?.baseItemIds || [])
+        .map(id => state.itemsById[id])
+        .filter((it): it is DressrItem => !!it && it.slot !== "room_prop");
+    const outfits = getSavedOutfitsForCharacter(state, cid);
+
+    if (baseItems.length === 0 && outfits.length === 0) return [];
+
+    const charName = getContactName(cid);
+    lines.push(`[CHARACTER: ${charName}]`);
+    if (cid && cid !== charName) lines.push(`lorebook_entry: ${cid}`);
+    if (w) {
+        if (w.stickyAcrossApps === false) lines.push("sticky_across_apps: false");
+        if (w.intimateTopAppliesWhenUnknown === true) lines.push("intimate_top_when_unknown: true");
+    }
+    lines.push("");
+
+    // 1. Base Outfit Items
+    for (const it of baseItems) {
+        lines.push(`[BASE_ITEM: ${it.slot}]`);
+        lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+        if (it.tier && it.tier !== "everyday" && !isIntimateSlot(it.slot)) lines.push(`tier: ${it.tier}`);
+        if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+        if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+        if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+        if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+        lines.push(...formatCoverageConfigLines(it.coverageConfig));
+        lines.push("");
+    }
+
+    // 2. Saved Outfits
+    for (const outfit of outfits) {
+        const isEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit);
+        const oName = outfit.name.replace(/\r?\n/g, " ");
+        // 1.1.1: a "/" in the header means "Character / Outfit", and "]" ends
+        // the header, so such names go on a name: line instead.
+        if (/[\/\[\]]/.test(oName)) {
+            lines.push("[OUTFIT]");
+            lines.push(`name: ${oName}`);
+        } else {
+            lines.push(`[OUTFIT: ${oName}]`);
+        }
+        lines.push(`category: ${outfit.category}`);
+        if (outfit.wearMode === "patch") lines.push("mode: patch");
+        // 1.8.0
+        if (outfit.kind) lines.push(`kind: ${outfit.kind}`);
+        for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+            const pick = isOutfitSet(outfit) ? "" : outfit.setPicks?.[g];
+            const set = pick && pick !== RANDOM_SET_PICK ? outfits.find(so => so.id === pick) : null;
+            if (pick === RANDOM_SET_PICK || set) lines.push(`${g}_set: ${set ? set.name.replace(/\r?\n/g, " ") : RANDOM_SET_PICK}`);
+        }
+        for (const m of ["keep", "random"] as OutfitSlotMode[]) {
+            const sls = OUTFIT_MODE_SLOTS.filter(sl => outfit.slotModes?.[sl] === m);
+            if (sls.length) lines.push(`${m}: ${sls.join(", ")}`);
+        }
+        if (outfit.sourceKey) lines.push(`source: ${outfit.sourceKey}`);
+        if (outfit.sourceRevision) lines.push(`source_revision: ${outfit.sourceRevision}`);
+        if (outfit.description) lines.push(`description: ${outfit.description.replace(/\r?\n/g, " ")}`);
+        if (withEquipped && isEquipped) lines.push("equipped: true");
+        lines.push("");
+
+        for (const sl of WEAR_KEYS) {
+            if (sl === "room_prop") continue;
+            const itemId = outfit.slotItemIds[sl];
+            if (!itemId) continue;
+            const it = state.itemsById[itemId] || outfit.slotItemSnapshots[sl];
+            if (!it) continue;
+            lines.push(`[OUTFIT_ITEM: ${wearKeySlot(sl)}]`);
+            lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+            if (it.tier && it.tier !== "everyday" && !isIntimateSlot(wearKeySlot(sl))) lines.push(`tier: ${it.tier}`);
+            if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+            if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+            if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+            if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+            lines.push(...formatCoverageConfigLines(it.coverageConfig));
+            lines.push("");
+        }
+    }
+
+    return lines;
+}
+
 function serializeStateToDressrData(state: DressrState, filterCharId?: string): string {
     const lines: string[] = [];
     lines.push("## APP IGNORE");
@@ -6020,87 +6119,9 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
 
     let exportedChars = 0;
     for (const cid of allCharIds) {
-        const w = state.wardrobes[cid];
-        const baseItems = (w?.baseItemIds || [])
-            .map(id => state.itemsById[id])
-            .filter((it): it is DressrItem => !!it && it.slot !== "room_prop");
-        const outfits = getSavedOutfitsForCharacter(state, cid);
-
-        if (baseItems.length === 0 && outfits.length === 0) {
-            continue;
-        }
-
-        const charName = getContactName(cid);
-        lines.push(`[CHARACTER: ${charName}]`);
-        if (cid && cid !== charName) lines.push(`lorebook_entry: ${cid}`);
-        if (w) {
-            if (w.stickyAcrossApps === false) lines.push("sticky_across_apps: false");
-            if (w.intimateTopAppliesWhenUnknown === true) lines.push("intimate_top_when_unknown: true");
-        }
-        lines.push("");
-
-        // 1. Base Outfit Items
-        for (const it of baseItems) {
-            lines.push(`[BASE_ITEM: ${it.slot}]`);
-            lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
-            if (it.tier && it.tier !== "everyday" && !isIntimateSlot(it.slot)) lines.push(`tier: ${it.tier}`);
-            if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
-            if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
-            if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
-            if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
-            lines.push(...formatCoverageConfigLines(it.coverageConfig));
-            lines.push("");
-        }
-
-        // 2. Saved Outfits
-        for (const outfit of outfits) {
-            const isEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit);
-            const oName = outfit.name.replace(/\r?\n/g, " ");
-            // 1.1.1: a "/" in the header means "Character / Outfit", and "]" ends
-            // the header, so such names go on a name: line instead.
-            if (/[\/\[\]]/.test(oName)) {
-                lines.push("[OUTFIT]");
-                lines.push(`name: ${oName}`);
-            } else {
-                lines.push(`[OUTFIT: ${oName}]`);
-            }
-            lines.push(`category: ${outfit.category}`);
-            if (outfit.wearMode === "patch") lines.push("mode: patch");
-            // 1.8.0
-            if (outfit.kind) lines.push(`kind: ${outfit.kind}`);
-            for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
-                const pick = isOutfitSet(outfit) ? "" : outfit.setPicks?.[g];
-                const set = pick && pick !== RANDOM_SET_PICK ? outfits.find(so => so.id === pick) : null;
-                if (pick === RANDOM_SET_PICK || set) lines.push(`${g}_set: ${set ? set.name.replace(/\r?\n/g, " ") : RANDOM_SET_PICK}`);
-            }
-            for (const m of ["keep", "random"] as OutfitSlotMode[]) {
-                const sls = OUTFIT_MODE_SLOTS.filter(sl => outfit.slotModes?.[sl] === m);
-                if (sls.length) lines.push(`${m}: ${sls.join(", ")}`);
-            }
-            if (outfit.sourceKey) lines.push(`source: ${outfit.sourceKey}`);
-            if (outfit.sourceRevision) lines.push(`source_revision: ${outfit.sourceRevision}`);
-            if (outfit.description) lines.push(`description: ${outfit.description.replace(/\r?\n/g, " ")}`);
-            if (isEquipped) lines.push("equipped: true");
-            lines.push("");
-
-            for (const sl of WEAR_KEYS) {
-                if (sl === "room_prop") continue;
-                const itemId = outfit.slotItemIds[sl];
-                if (!itemId) continue;
-                const it = state.itemsById[itemId] || outfit.slotItemSnapshots[sl];
-                if (!it) continue;
-                lines.push(`[OUTFIT_ITEM: ${wearKeySlot(sl)}]`);
-                lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
-                if (it.tier && it.tier !== "everyday" && !isIntimateSlot(wearKeySlot(sl))) lines.push(`tier: ${it.tier}`);
-                if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
-                if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
-                if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
-                if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
-                lines.push(...formatCoverageConfigLines(it.coverageConfig));
-                lines.push("");
-            }
-        }
-
+        const charLines = dressrDataCharacterLines(state, cid, true);
+        if (!charLines.length) continue;
+        lines.push(...charLines);
         exportedChars++;
     }
 
@@ -6111,6 +6132,542 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
 
     lines.push(DRESSR_DATA_END);
     return lines.join("\n");
+}
+
+// ── Live Sync to the Lorebook (1.10.0) ──────────────────────────────────────
+// With the setting "liveSyncLoreDressrData" on, Dressr writes closet changes
+// to the <<<DRESSR_DATA>>> blocks of the Lorebook, like Live Sync in Mapr.
+// A "thing" is one character's section: "[CHARACTER: name]" with its base
+// items and saved outfits. Dressr writes only the section of a character whose
+// data changed, and all other text of the entry stays as it is.
+// state.liveSyncKnown[key] is "<hash of the section>:<hash of entry ID and
+// section header>", key "c:<character ID>". A character with a section but no
+// value yet is only recorded (no write), so a section that the author wrote
+// and Dressr did not change is never written. A character with no section
+// gets one in the one Dressr Data entry, or in a new disabled entry
+// "Dressr Data: <name>" when the Lorebook has several Dressr Data entries or none.
+// A removed character keeps its section until the player answers in Opts.
+
+const LIVE_SYNC_DELAY_MS = 3000;
+const LIVE_SYNC_ENTRY_PREFIX = "Dressr Data: ";
+const LIVE_SYNC_PERMISSION_REASON = "Dressr writes closet changes to the Dressr Data entries of the Lorebook.";
+
+let _liveSyncTimer: any = null;
+let _liveSyncRunning = false;
+let _liveSyncAgain = false;
+// note: the last result, for Opts. heldBack: the keys of removed characters
+// whose sections wait for an answer, joined by "|".
+const _liveSyncInfo = { note: "", heldBack: "" };
+
+type LiveSyncThing = { hash: string; lines: string[]; name: string };
+
+// The section of each character that has something to write.
+function liveSyncThingMap(state: DressrState): Record<string, LiveSyncThing> {
+    const ids = new Set<string>();
+    for (const c of _contacts) ids.add(c.lorebookId);
+    for (const cid of Object.keys(state.wardrobes || {})) ids.add(cid);
+    for (const cid of Object.keys(state.savedOutfits || {})) ids.add(cid);
+    const out: Record<string, LiveSyncThing> = {};
+    for (const cid of ids) {
+        if (!cid) continue;
+        const lines = dressrDataCharacterLines(state, cid, false);
+        while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+        if (!lines.length) continue;
+        out["c:" + cid] = { hash: computeDressrDataHash(lines.join("\n")), lines, name: getContactName(cid) };
+    }
+    return out;
+}
+
+function liveSyncHolderHash(entryId: string, header: string): string {
+    return computeDressrDataHash(String(entryId || "") + "|" + String(header || "").trim());
+}
+
+// Keys that Live Sync knows, for characters with nothing left to write.
+function liveSyncGoneKeys(state: DressrState, cur: Record<string, LiveSyncThing>): string[] {
+    return Object.keys(state.liveSyncKnown || {}).filter(k => !cur[k]);
+}
+
+// True when every section is as Live Sync last saw it.
+function liveSyncNothingToDo(state: DressrState, cur: Record<string, LiveSyncThing>): boolean {
+    const known = state.liveSyncKnown || {};
+    for (const k of Object.keys(cur)) {
+        if (!known[k] || known[k].split(":")[0] !== cur[k].hash) return false;
+    }
+    return liveSyncGoneKeys(state, cur).every(k => _liveSyncInfo.heldBack.split("|").indexOf(k) !== -1);
+}
+
+function dressrDataBlockRegex(): RegExp {
+    return /<<<DRESSR_DATA>>>([\s\S]*?)(?:<<<END_DRESSR_DATA>>>|$)/gi;
+}
+
+// One part of a block body, in order. owner -1: text that Live Sync keeps as
+// it is (lines before the first character, and sections that name another
+// character, such as "[OUTFIT: Ann / Gym]"). Otherwise the index of the
+// character chunk that the lines belong to. A plain section after such a
+// detached section still belongs to the character above, as in the import,
+// so one chunk can own more than one segment.
+type LiveSyncSegment = { owner: number; lines: string[] };
+type LiveSyncChunk = { header: string; lines: string[]; key: string; act: "keep" | "replace" | "gone" | "drop" };
+
+function splitDressrDataBody(body: string): { segments: LiveSyncSegment[]; chunks: LiveSyncChunk[] } {
+    const segments: LiveSyncSegment[] = [];
+    const chunks: LiveSyncChunk[] = [];
+    let curChunk = -1;
+    let seg: LiveSyncSegment | null = null;
+    // True while the lines belong to a detached section or its pieces.
+    let detached = false;
+    const open = (owner: number) => {
+        if (!seg || seg.owner !== owner) {
+            seg = { owner, lines: [] };
+            segments.push(seg);
+        }
+    };
+    for (const raw of String(body || "").split(/\r?\n/)) {
+        const m = raw.trim().match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
+        if (m) {
+            const kind = m[1].trim().toUpperCase();
+            const arg = String(m[2] || "").trim();
+            const isChar = kind === "CHARACTER" || kind === "CHAR" || kind === "WARDROBE" || ((kind === "BASE_OUTFIT" || kind === "BASE") && !!arg);
+            if (isChar) {
+                chunks.push({ header: raw.trim(), lines: [], key: "", act: "keep" });
+                curChunk = chunks.length - 1;
+                detached = false;
+                seg = null;
+            } else if (kind === "OUTFIT_ITEM" || kind === "PIECE") {
+                // A piece follows its outfit, unless it names another outfit.
+                if (arg.indexOf("/") !== -1) detached = true;
+            } else {
+                detached = arg.indexOf("/") !== -1 || curChunk < 0;
+            }
+        }
+        const owner = detached || curChunk < 0 ? -1 : curChunk;
+        open(owner);
+        seg!.lines.push(raw);
+        if (owner >= 0) chunks[owner].lines.push(raw);
+    }
+    return { segments, chunks };
+}
+
+// The character of a chunk, by the rules of the import. "" when unknown.
+function resolveDressrDataChunkKey(ch: LiveSyncChunk, entryId: string, entries: any[]): string {
+    const parsed = parseDressrDataBlocksFromText(`${DRESSR_DATA_START}\n${ch.lines.join("\n")}\n${DRESSR_DATA_END}`, entryId);
+    const pc = parsed.characters[0];
+    if (!pc) return "";
+    const cid = resolveCharacterIdForDressrData(pc, entries);
+    return cid ? "c:" + cid : "";
+}
+
+async function liveSyncAllowed(ask: boolean): Promise<boolean> {
+    try {
+        const p = (api.v1 as any).permissions;
+        if (!p || typeof p.has !== "function") return true;
+        if (await p.has("lorebookEdit")) return true;
+        if (!ask || typeof p.request !== "function") return false;
+        return !!(await p.request("lorebookEdit", LIVE_SYNC_PERMISSION_REASON));
+    } catch {
+        return false;
+    }
+}
+
+type LiveSyncResult = { ok: boolean; wrote: number; made: number; removed: number; heldBack: number; failed: number; note: string };
+
+function liveSyncCountText(res: LiveSyncResult): string {
+    const bits: string[] = [];
+    if (res.wrote > 0) bits.push(`changed ${res.wrote} ${res.wrote === 1 ? "entry" : "entries"}`);
+    if (res.made > 0) bits.push(`made ${res.made} ${res.made === 1 ? "entry" : "entries"}`);
+    if (res.removed > 0) bits.push(`removed ${res.removed} ${res.removed === 1 ? "entry" : "entries"}`);
+    return bits.length ? `Lorebook: ${bits.join(", ")}.` : "The Lorebook needed no change.";
+}
+
+// One pass. opts.full writes the section of every character again.
+// opts.removeGone: "apply" removes the sections of removed characters, "keep"
+// leaves them and forgets those characters. opts.ask may ask for the
+// permission (only from an action of the player).
+async function runLiveDressrSync(state: DressrState, opts?: { full?: boolean; removeGone?: "apply" | "keep"; ask?: boolean }): Promise<LiveSyncResult> {
+    const o = opts || {};
+    const res: LiveSyncResult = { ok: false, wrote: 0, made: 0, removed: 0, heldBack: 0, failed: 0, note: "" };
+    if (state.settings.liveSyncLoreDressrData !== true) return res;
+    // The names in the sections come from the contact list of the phone.
+    if (!_contactsLoaded) {
+        res.note = "wait";
+        return res;
+    }
+    if (!state.liveSyncKnown) state.liveSyncKnown = {};
+    const known = state.liveSyncKnown;
+    const cur = liveSyncThingMap(state);
+    let stateDirty = false;
+
+    if (o.removeGone === "keep") {
+        for (const k of liveSyncGoneKeys(state, cur)) delete known[k];
+        stateDirty = true;
+        _liveSyncInfo.heldBack = "";
+    }
+    if (!o.full && !o.removeGone && liveSyncNothingToDo(state, cur)) {
+        res.ok = true;
+        return res;
+    }
+
+    const lb = (api.v1 as any).lorebook;
+    if (!lb || typeof lb.entries !== "function" || !(await liveSyncAllowed(o.ask === true))) {
+        _liveSyncInfo.note = "Dressr has no permission to edit the Lorebook. Turn Live Sync off and on again to give it.";
+        res.note = "permission";
+        if (stateDirty) await saveState(state);
+        return res;
+    }
+
+    const entries: any[] = ((await lb.entries()) || []).filter((e: any) => e && e.id);
+    // In step: the closet holds what the blocks say, so the next open reads nothing again.
+    const inStep = collectDressrDataFromEntries(entries).hash === state.lastDressrDataHash;
+    const goneKeys = liveSyncGoneKeys(state, cur);
+    const goneFound: Record<string, boolean> = {};
+    const held: Record<string, boolean> = {};
+    const plans: Array<{ entry: any; blocks: Array<{ segments: LiveSyncSegment[]; chunks: LiveSyncChunk[] }> }> = [];
+    const catCount: Record<string, number> = {};
+
+    // 1. Read every Dressr Data entry and decide what happens to each section.
+    for (const e of entries) {
+        if (!hasDressrDataBlock(e.text)) continue;
+        const plan = { entry: e, blocks: [] as Array<{ segments: LiveSyncSegment[]; chunks: LiveSyncChunk[] }> };
+        const rx = dressrDataBlockRegex();
+        let m: RegExpExecArray | null;
+        while ((m = rx.exec(String(e.text || ""))) !== null) plan.blocks.push(splitDressrDataBody(String(m[1] || "")));
+        for (const blk of plan.blocks) {
+            for (const ch of blk.chunks) {
+                const key = resolveDressrDataChunkKey(ch, String(e.id), entries);
+                const holder = liveSyncHolderHash(String(e.id), ch.header);
+                // The section of a character who is gone. A match with a
+                // character who still has data wins over it.
+                const goneKey = key && cur[key] ? "" : (goneKeys.find(g => String(known[g]).split(":")[1] === holder) || "");
+                if (goneKey) {
+                    ch.act = "gone";
+                    ch.key = goneKey;
+                    goneFound[goneKey] = true;
+                    continue;
+                }
+                if (!key || !cur[key]) continue;
+                ch.key = key;
+                const k = known[key];
+                if (held[key]) {
+                    // 1.10.0: a second section of the same character. The first
+                    // one gets all of the character's data, so this one goes.
+                    if (o.full || (k && k.split(":")[0] !== cur[key].hash)) ch.act = "drop";
+                    continue;
+                }
+                if (o.full || (k && k.split(":")[0] !== cur[key].hash)) {
+                    ch.act = "replace";
+                } else if (k !== cur[key].hash + ":" + holder) {
+                    // First sight of this section (or it moved): record it, write nothing.
+                    known[key] = cur[key].hash + ":" + holder;
+                    stateDirty = true;
+                }
+                held[key] = true;
+            }
+        }
+        plans.push(plan);
+        const cat = String(e.category || "");
+        catCount[cat] = (catCount[cat] || 0) + 1;
+    }
+
+    // 2. Removed characters. One with no section left is forgotten. A section
+    // goes only after the player says so in Opts.
+    const applyGone: Record<string, boolean> = {};
+    const waiting: string[] = [];
+    for (const g of goneKeys) {
+        if (!goneFound[g]) {
+            delete known[g];
+            stateDirty = true;
+        } else if (o.removeGone === "apply") {
+            applyGone[g] = true;
+        } else {
+            waiting.push(g);
+        }
+    }
+    res.heldBack = waiting.length;
+
+    // 3. Characters with no section in the Lorebook.
+    const freshKeys = Object.keys(cur).filter(k => !held[k]);
+    const newEntries: Array<{ id: string; displayName: string; text: string; keys: string[] }> = [];
+    const entryNote = "# Keep this entry disabled, with no keys. Dressr Live Sync keeps it in step with the closets.";
+    const makeEntry = (title: string, keys: string[]) => {
+        const body: string[] = [];
+        keys.forEach((k, i) => {
+            if (i > 0) body.push("");
+            body.push(...cur[k].lines);
+        });
+        newEntries.push({
+            id: api.v1.uuid(),
+            displayName: LIVE_SYNC_ENTRY_PREFIX + String(title || "Closets").replace(/[\r\n]+/g, " ").trim(),
+            text: `## APP IGNORE\n${DRESSR_DATA_START}\n${entryNote}\n\n${body.join("\n")}\n${DRESSR_DATA_END}`,
+            keys
+        });
+    };
+    const appendTo: Array<{ planIndex: number; key: string }> = [];
+    if (freshKeys.length > 0) {
+        if (plans.length === 1) {
+            for (const k of freshKeys) appendTo.push({ planIndex: 0, key: k });
+        } else {
+            for (const k of freshKeys) makeEntry(cur[k].name || k.slice(2), [k]);
+        }
+    }
+
+    // 4. Build the new text of each entry that changes, then write.
+    const after: any[] = [];
+    const setKnown: Array<{ key: string; entryId: string; header: string }> = [];
+    for (let p = 0; p < plans.length; p++) {
+        const plan = plans[p];
+        const e = plan.entry;
+        const appendKeys = appendTo.filter(a => a.planIndex === p).map(a => a.key);
+        let changes = appendKeys.length > 0;
+        let left = 0;
+        for (const blk of plan.blocks) {
+            for (const ch of blk.chunks) {
+                if (ch.act === "gone" && !applyGone[ch.key]) ch.act = "keep";
+                if (ch.act !== "keep") changes = true;
+                if (ch.act !== "gone" && ch.act !== "drop") left++;
+            }
+        }
+        if (!changes) {
+            after.push(e);
+            continue;
+        }
+        const firstSeen: string[] = [];
+        let bi = 0;
+        const build = (whole: string): string => {
+            const blk = plan.blocks[bi];
+            const isLast = bi === plan.blocks.length - 1;
+            bi++;
+            if (!blk) return whole;
+            const out: string[] = [];
+            let touched = false;
+            const written = new Set<number>();
+            for (const seg of blk.segments) {
+                const ch = seg.owner >= 0 ? blk.chunks[seg.owner] : null;
+                if (!ch || ch.act === "keep") {
+                    out.push(...seg.lines);
+                    continue;
+                }
+                touched = true;
+                if (ch.act !== "replace" || written.has(seg.owner)) continue;
+                written.add(seg.owner);
+                while (out.length && !out[out.length - 1].trim()) out.pop();
+                if (out.length) out.push("");
+                out.push(...cur[ch.key].lines, "");
+                firstSeen.push(ch.key);
+            }
+            if (isLast && appendKeys.length) {
+                touched = true;
+                while (out.length && !out[out.length - 1].trim()) out.pop();
+                for (const k of appendKeys) {
+                    if (out.length) out.push("");
+                    out.push(...cur[k].lines);
+                    firstSeen.push(k);
+                }
+            }
+            if (!touched) return whole;
+            while (out.length && !out[0].trim()) out.shift();
+            while (out.length && !out[out.length - 1].trim()) out.pop();
+            return `${DRESSR_DATA_START}\n${out.join("\n")}${out.length ? "\n" : ""}${DRESSR_DATA_END}`;
+        };
+        let text = String(e.text || "");
+        text = text.replace(dressrDataBlockRegex(), build);
+        const rest = text.replace(dressrDataBlockRegex(), "").replace(/^[ \t]*##[ \t]*APP[ \t]+IGNORE[ \t]*$/gim, "").trim();
+        try {
+            if (left === 0 && !appendKeys.length && !rest) {
+                // The entry held only removed characters, so nothing is left to keep.
+                await lb.removeEntry(e.id);
+                res.removed++;
+            } else if (text === String(e.text || "")) {
+                after.push(e);
+            } else {
+                if (typeof lb.updateEntry === "function") {
+                    await lb.updateEntry(e.id, { text });
+                } else {
+                    await lb.removeEntry(e.id);
+                    await lb.createEntry({ ...e, text });
+                }
+                res.wrote++;
+                after.push({ ...e, text });
+            }
+            for (const blk of plan.blocks) for (const ch of blk.chunks) if (ch.act === "gone") delete known[ch.key];
+            for (const k of firstSeen) setKnown.push({ key: k, entryId: String(e.id), header: cur[k].lines[0] });
+            stateDirty = true;
+        } catch (err) {
+            api.v1.error(`[Dressr] Live Sync could not write the entry ${String(e.displayName || e.id)}: ${formatErr(err)}`);
+            res.failed++;
+            after.push(e);
+        }
+    }
+    let bestCat = "";
+    for (const c of Object.keys(catCount)) if (c && (!bestCat || catCount[c] > catCount[bestCat])) bestCat = c;
+    for (const ne of newEntries) {
+        const rec: any = { id: ne.id, displayName: ne.displayName, text: ne.text, keys: [], enabled: false, forceActivation: false };
+        if (bestCat) rec.category = bestCat;
+        try {
+            await lb.createEntry(rec);
+            res.made++;
+            after.push(rec);
+            for (const k of ne.keys) setKnown.push({ key: k, entryId: ne.id, header: cur[k].lines[0] });
+            stateDirty = true;
+        } catch (err) {
+            api.v1.error(`[Dressr] Live Sync could not make the entry ${ne.displayName}: ${formatErr(err)}`);
+            res.failed++;
+        }
+    }
+    for (const sk of setKnown) known[sk.key] = cur[sk.key].hash + ":" + liveSyncHolderHash(sk.entryId, sk.header);
+
+    // 5. Keep the "in step" mark, so the next open does not read the same data again.
+    if (res.wrote + res.made + res.removed > 0 && inStep) {
+        state.lastDressrDataHash = collectDressrDataFromEntries(after).hash;
+    }
+    const oldHeld = _liveSyncInfo.heldBack;
+    _liveSyncInfo.heldBack = waiting.join("|");
+    if (res.failed > 0) {
+        _liveSyncInfo.note = `Dressr could not write ${res.failed} ${res.failed === 1 ? "entry" : "entries"}. See the script log.`;
+    } else if (res.wrote + res.made + res.removed > 0) {
+        _liveSyncInfo.note = "Last write: " + liveSyncCountText(res).replace(/^Lorebook: /, "");
+    } else if (_liveSyncInfo.note.indexOf("Last write") !== 0) {
+        _liveSyncInfo.note = "";
+    }
+    if (res.heldBack > 0 && _liveSyncInfo.heldBack !== oldHeld && !o.removeGone) {
+        try { api.v1.ui.toast(`Dressr Live Sync: ${res.heldBack} removed ${res.heldBack === 1 ? "closet is" : "closets are"} still in the Lorebook. See Opts in Dressr.`, { type: "info" }); } catch { }
+    }
+    res.ok = res.failed === 0;
+    if (stateDirty) await saveState(state, true);
+    return res;
+}
+
+// Runs one pass, never two at the same time. null: another pass was at work.
+async function liveDressrSyncNow(state: DressrState, opts?: { full?: boolean; removeGone?: "apply" | "keep"; ask?: boolean }): Promise<LiveSyncResult | null> {
+    if (_liveSyncRunning) {
+        _liveSyncAgain = true;
+        return null;
+    }
+    _liveSyncRunning = true;
+    try {
+        return await runLiveDressrSync(state, opts);
+    } catch (e) {
+        api.v1.error(`[Dressr] Live Sync failed: ${formatErr(e)}`);
+        _liveSyncInfo.note = "The last write to the Lorebook failed. See the script log.";
+        return null;
+    } finally {
+        _liveSyncRunning = false;
+        if (_liveSyncAgain) {
+            _liveSyncAgain = false;
+            scheduleLiveDressrSync();
+        }
+    }
+}
+
+// Each save of the state calls this. The pass runs once, a short time after the last save.
+function scheduleLiveDressrSync(): void {
+    const st = _stateCache;
+    if (!st || st.settings.liveSyncLoreDressrData !== true) return;
+    if (_liveSyncRunning) {
+        _liveSyncAgain = true;
+        return;
+    }
+    try {
+        if (_liveSyncTimer != null) api.v1.timers.clearTimeout(_liveSyncTimer);
+    } catch { }
+    _liveSyncTimer = api.v1.timers.setTimeout(() => {
+        _liveSyncTimer = null;
+        // A long job (an import, a base outfit from the AI) saves half-made data. Wait for its end.
+        if (_busyMessage) {
+            scheduleLiveDressrSync();
+            return;
+        }
+        loadState()
+            .then(state => liveDressrSyncNow(state, {}))
+            .then(res => {
+                if (res && (res.wrote + res.made + res.removed + res.heldBack + res.failed) > 0 && _isOpen && _activeScreen === "options") {
+                    return renderCurrentScreen();
+                }
+            })
+            .catch(e => api.v1.error(`[Dressr] Live Sync timer failed: ${formatErr(e)}`));
+    }, LIVE_SYNC_DELAY_MS);
+}
+
+// The Live Sync rows of the Opts screen.
+function buildLiveSyncOptsRows(state: DressrState): ExternalUiNode[] {
+    const on = state.settings.liveSyncLoreDressrData === true;
+    const rows: ExternalUiNode[] = [{
+        kind: "checkboxInput",
+        fieldKey: "opt_liveSyncLoreDressrData",
+        label: "Live Sync: write each closet change to the <<<DRESSR_DATA>>> blocks of the Lorebook",
+        initialValue: on,
+        changeActionId: "toggle_setting",
+        payload: { key: "liveSyncLoreDressrData" }
+    }];
+    if (!on) return rows;
+    rows.push({
+        kind: "text",
+        text: "Dressr writes the section of a character when their base outfit or saved outfits change. What a character wears now is not written. A new character gets a section in your Dressr Data entry, or an entry of their own when the Lorebook has several Dressr Data entries." +
+            (_liveSyncInfo.note ? " " + _liveSyncInfo.note : ""),
+        style: UI_STYLES.mutedText
+    });
+    const waiting = _liveSyncInfo.heldBack ? _liveSyncInfo.heldBack.split("|").length : 0;
+    if (waiting > 0) {
+        rows.push({
+            kind: "text",
+            text: `${waiting} removed ${waiting === 1 ? "closet is" : "closets are"} still in the Lorebook. Remove ${waiting === 1 ? "its section" : "their sections"} there too?`,
+            style: { fontSize: "11px", color: "#fde68a" }
+        });
+        rows.push({
+            kind: "row",
+            style: { gap: "6px", flexWrap: "wrap" },
+            content: [
+                { kind: "button", text: "Remove from Lorebook", actionId: "live_sync_gone_apply", style: UI_STYLES.dangerBtn },
+                { kind: "button", text: "Keep in Lorebook", actionId: "live_sync_gone_keep", style: UI_STYLES.secondaryBtn }
+            ]
+        });
+    }
+    rows.push({ kind: "button", text: "📝 Write all closets to the Lorebook now", actionId: "open_live_sync_full", style: UI_STYLES.secondaryBtn });
+    return rows;
+}
+
+async function openConfirmLiveSyncFullModal(): Promise<void> {
+    await sendToHost({
+        type: "app:open-modal",
+        modalId: "confirm_live_sync_full",
+        title: "📝 Write all closets?",
+        size: "small",
+        replaceExisting: true,
+        content: [
+            {
+                kind: "text",
+                text: "Dressr writes the section of every character into the Lorebook again. The comments and the line order inside these sections go back to the form that Dressr writes, and \"equipped: true\" lines go. Text outside the sections stays.",
+                style: UI_STYLES.mutedText
+            },
+            {
+                kind: "row",
+                style: { gap: "8px", justifyContent: "flex-end", marginTop: "4px" },
+                content: [
+                    { kind: "button", text: "Cancel", actionId: "noop", closeModalId: "confirm_live_sync_full", style: UI_STYLES.secondaryBtn },
+                    { kind: "button", text: "📝 Write all", actionId: "confirm_live_sync_full", closeModalId: "confirm_live_sync_full", style: UI_STYLES.primaryBtn }
+                ]
+            }
+        ]
+    });
+}
+
+// The Live Sync actions of the Opts screen. True when the action was one of them.
+async function handleLiveSyncAction(actionId: string, state: DressrState): Promise<boolean> {
+    if (actionId === "open_live_sync_full") {
+        await openConfirmLiveSyncFullModal();
+        return true;
+    }
+    let opts: { full?: boolean; removeGone?: "apply" | "keep"; ask?: boolean } | null = null;
+    if (actionId === "confirm_live_sync_full") opts = { full: true, ask: true };
+    else if (actionId === "live_sync_gone_apply") opts = { removeGone: "apply", ask: true };
+    else if (actionId === "live_sync_gone_keep") opts = { removeGone: "keep", ask: true };
+    if (!opts) return false;
+    await ensureContactsLoaded();
+    const res = await liveDressrSyncNow(state, opts);
+    if (!res) _statusToast = "Live Sync is at work. Try again in a moment.";
+    else if (res.note === "permission") _statusToast = "❌ Dressr needs the permission to edit the Lorebook for Live Sync.";
+    else _statusToast = res.ok ? `📝 ${liveSyncCountText(res)}` : `❌ ${_liveSyncInfo.note}`;
+    await renderCurrentScreen();
+    return true;
 }
 
 async function fetchCharacterLoreAndClothingText(characterId: string): Promise<{
@@ -9933,6 +10490,8 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                     changeActionId: "toggle_setting",
                     payload: { key: "ignoreLoreDressrData" }
                 },
+                // 1.10.0
+                ...buildLiveSyncOptsRows(state),
                 // 1.5.0
                 {
                     kind: "checkboxInput",
@@ -10570,6 +11129,10 @@ async function purgeAllDressrData(state: DressrState): Promise<void> {
     state.wardrobes = {};
     state.savedOutfits = {};
     state.lastDressrDataHash = "";
+    // 1.10.0: Live Sync goes off, and the Lorebook keeps its Dressr Data.
+    state.settings.liveSyncLoreDressrData = false;
+    delete state.liveSyncKnown;
+    _liveSyncInfo.heldBack = "";
 
     // 1.2.0: tell other apps that the coverage is gone, then forget it.
     for (const cid of wardrobeCharIds) {
@@ -11631,6 +12194,20 @@ async function handleUiEvent(data: any): Promise<void> {
             if (key === "storyContextSyncEnabled" || key === "storyContextSceneOnly") {
                 await syncDressrStoryContext(state);
             }
+            // 1.10.0: turning Live Sync on asks for the permission, then writes
+            // the closets that have no section yet.
+            if (key === "liveSyncLoreDressrData" && value) {
+                if (!(await liveSyncAllowed(true))) {
+                    state.settings.liveSyncLoreDressrData = false;
+                    await saveState(state, true);
+                    _statusToast = "❌ Dressr needs the permission to edit the Lorebook for Live Sync.";
+                } else {
+                    await ensureContactsLoaded();
+                    const res = await liveDressrSyncNow(state, {});
+                    _statusToast = res && res.ok ? `📝 Live Sync is on. ${liveSyncCountText(res)}` : "📝 Live Sync is on.";
+                }
+            }
+            if (key === "liveSyncLoreDressrData" && !value) _liveSyncInfo.heldBack = "";
         }
         await renderCurrentScreen();
         return;
@@ -11712,6 +12289,9 @@ async function handleUiEvent(data: any): Promise<void> {
         await openConfirmPurgeAllDataModal(state);
         return;
     }
+
+    // 1.10.0
+    if (await handleLiveSyncAction(actionId, state)) return;
 
     if (actionId === "confirm_purge_all_data") {
         if (_busyMessage) return;
