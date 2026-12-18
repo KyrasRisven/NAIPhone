@@ -57,7 +57,8 @@ Each entry of `plans` is one plan on one day.
 | `durationMin` | Length in minutes. 0 is a point in time. 1440 for an all-day plan. |
 | `allDay` | True for a birthday or an anniversary. |
 | `repeat` | `none`, `weekly` or `yearly`. |
-| `attendeeIds`, `attendeeNames` | The characters in the plan, without the player. For a community event, this list also holds each contact who said yes. |
+| `attendeeIds`, `attendeeNames` | The characters in the plan, without the player. For a community event, this list also holds each contact who said yes. Each host that is a character is in this list too. |
+| `hostIds`, `hostNames` | The hosts of the plan (since Planr 1.5.0). A host runs the event and is there for certain. This list can hold `personaId`, when the player hosts. Empty for a plan with no host. |
 | `placeText` | The place as words, or an empty string. |
 | `locationId`, `subZoneId` | Ids of the location provider's place and room, when the player picked a known place in the editor (since Planr 1.4.0). Empty strings for a place as words only. |
 | `status` | `confirmed` (in the future), `now` (in progress), `done`, `missed` or `cancelled`. |
@@ -166,7 +167,17 @@ Each entry of `locations`:
 - Planr keeps 80 places and 12 rooms per place at most.
 - When the player types another place after a pick, the plan loses the ids and keeps the words.
 
-## 8. How contacts get into a plan
+## 8. Hosts (since Planr 1.5.0)
+
+The player can set hosts for a plan in the editor (**Hosts**), from the contacts and the player. Birthdays and anniversaries have no hosts.
+
+- A host runs the event and is there for certain. A reader must treat a host as present at the plan whatever else is true: a routine, another duty, a sick day, a need.
+- Each host that is a character is in `attendeeIds`, and gets an `expectedText` sentence of its own: `Mira will host "Night market" (meetup) at Harbor Square today at 20:00, runs the event and is there for certain, with Kai and Tom.`
+- The sentence of each other attendee ends with `Hosted by Mira.`
+- Planr never asks a host the attendance question of a community event. The question to each other contact names the hosts.
+- The story context names the hosts and says that the hosts are there for certain.
+
+## 9. How contacts get into a plan
 
 - The player picks contacts under **With** in the plan editor.
 - A contact's name in the title or the note of a plan also adds that contact when the player saves. The full name always counts. A first name counts only when one contact has it.

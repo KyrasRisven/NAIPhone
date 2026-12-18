@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1797900000000
-version: 1.4.0
+updatedAt: 1798000000000
+version: 1.5.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -36,6 +36,10 @@ memoryLimit: 8
 // naiphone:location:listQuery. The editor then offers these places, and a plan
 // keeps the id of the picked place, so that the provider knows the exact place.
 //
+// 1.5.0: a plan can have hosts. A host runs the event and is there for certain:
+// a host always counts as an attendee, never gets the attendance question, and
+// the story context, the question and the plans bus all name the hosts.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -51,7 +55,7 @@ memoryLimit: 8
 //   time Planr saw, so a plan fires again after an undo or a clock set-back.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.5.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -381,6 +385,8 @@ function normalizeEvent(raw) {
         durationMin: clampInt(r.durationMin, 0, 7 * DAY_MINUTES, 0),
         repeat: yearly ? "yearly" : (r.repeat === "weekly" ? "weekly" : "none"),
         attendeeIds: Array.isArray(r.attendeeIds) ? r.attendeeIds.map(String).filter(Boolean).slice(0, 12) : [],
+        // 1.5.0: the characters who run the event, with no limit. The player's persona id can be in this list.
+        hostIds: !yearly && Array.isArray(r.hostIds) ? r.hostIds.map(String).filter(Boolean) : [],
         placeText: String(r.placeText || "").slice(0, 80),
         // 1.4.0: the place of a location provider (Mapr), when the player picked one.
         locationId: yearly ? "" : String(r.locationId || "").slice(0, 80),
@@ -541,6 +547,29 @@ function shiftEvents(state, delta) {
     }
 }
 
+// 1.5.0: the hosts of a plan without the player, and whether the player hosts.
+function hostContactIds(ev) {
+    return (ev.hostIds || []).filter(function (cid) { return cid !== _persona.personaId; });
+}
+
+function playerHosts(ev) {
+    return (ev.hostIds || []).indexOf(_persona.personaId) !== -1;
+}
+
+// The characters that the player put into the plan: the hosts first, then the
+// contacts under "With". Never the player.
+function planPeopleIds(ev) {
+    const ids = hostContactIds(ev);
+    ev.attendeeIds.forEach(function (cid) { if (cid !== _persona.personaId && ids.indexOf(cid) === -1) ids.push(cid); });
+    return ids;
+}
+
+// "Mira and Tom" or "Kai and Mira" (with the player), for "Hosted by".
+function hostNamesText(ev) {
+    const names = (playerHosts(ev) ? [_persona.displayName || "the player"] : []).concat(hostContactIds(ev).map(displayName));
+    return joinNames(names);
+}
+
 // The answers that belong to this day of the plan, by contact id.
 function rsvpAnswers(occ) {
     const ev = occ.ev;
@@ -555,7 +584,7 @@ function rsvpIds(occ, answer) {
 // The characters of this day of the plan: the picked contacts, then the
 // contacts who said yes to a community event. Never the player.
 function occAttendeeIds(occ) {
-    const ids = occ.ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; });
+    const ids = planPeopleIds(occ.ev);
     rsvpIds(occ, "yes").forEach(function (cid) { if (ids.indexOf(cid) === -1) ids.push(cid); });
     return ids;
 }
@@ -752,7 +781,7 @@ function displayName(cid) {
 }
 
 function attendeeNames(ev) {
-    return ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; }).map(displayName);
+    return planPeopleIds(ev).map(displayName);
 }
 
 // ── Lorebook birthdays (spec section 5.3) ───────────────────────────────────
@@ -929,10 +958,20 @@ function expectedTextFor(occ, cid) {
     const ev = occ.ev;
     const others = [_persona.displayName || "the player"].concat(
         occAttendeeIds(occ).filter(function (x) { return x !== cid; }).map(displayName));
-    let line = displayName(cid) + (occurrenceStatus(occ) === "now" ? " is expected now" : " is expected");
+    const what = "\"" + (ev.title || KIND_META[ev.kind].label) + "\" (" + KIND_META[ev.kind].label.toLowerCase() + ")";
+    const isNow = occurrenceStatus(occ) === "now";
+    let line;
+    if (hostContactIds(ev).indexOf(cid) !== -1) {
+        // 1.5.0: a host runs the event and cannot stay away.
+        line = displayName(cid) + (isNow ? " hosts " : " will host ") + what;
+        if (ev.placeText) line += " at " + ev.placeText;
+        line += " " + whenText(occ) + ", runs the event and is there for certain, with " + joinNames(others) + ".";
+        return line;
+    }
+    line = displayName(cid) + (isNow ? " is expected now" : " is expected");
     if (ev.placeText) line += " at " + ev.placeText;
-    line += " " + whenText(occ) + " for \"" + (ev.title || KIND_META[ev.kind].label) + "\" (" + KIND_META[ev.kind].label.toLowerCase() + ")";
-    line += " with " + joinNames(others) + ".";
+    line += " " + whenText(occ) + " for " + what + " with " + joinNames(others) + ".";
+    if ((ev.hostIds || []).length) line += " Hosted by " + hostNamesText(ev) + ".";
     return line;
 }
 
@@ -957,6 +996,9 @@ function planRecord(occ) {
         repeat: ev.repeat,
         attendeeIds: ids,
         attendeeNames: ids.map(displayName),
+        // 1.5.0: who runs the event. A host is there for certain. The list can hold personaId.
+        hostIds: (ev.hostIds || []).slice(),
+        hostNames: (ev.hostIds || []).map(displayName),
         placeText: ev.placeText,
         // 1.4.0: ids of the location provider's place, or empty strings for a place as words only.
         locationId: ev.locationId || "",
@@ -1089,6 +1131,7 @@ function describeOccurrence(occ, isNow) {
     if (names.length) line += " with " + names.join(", ");
     if (ev.placeText) line += ", at " + ev.placeText;
     line += ".";
+    if ((ev.hostIds || []).length) line += " Hosted by " + hostNamesText(ev) + ": the " + (ev.hostIds.length === 1 ? "host runs the event and is" : "hosts run the event and are") + " there for certain.";
     if (ev.community) {
         line += " Community event, open to everyone.";
         const no = rsvpIds(occ, "no").map(displayName), maybe = rsvpIds(occ, "maybe").map(displayName);
@@ -1159,7 +1202,7 @@ function collectNotices(state, fromTs, toTs) {
     const firstDay = Math.max(dayNumOf(fromTs), dayNumOf(toTs) - 3);
     const occs = listOccurrences(state, firstDay, lastDay);
     const add = function (ts, label, ev) {
-        if (ts > fromTs && ts <= toTs) out.push({ ts: ts, label: label, contactId: attendeeNames(ev).length ? ev.attendeeIds[0] : "" });
+        if (ts > fromTs && ts <= toTs) out.push({ ts: ts, label: label, contactId: planPeopleIds(ev)[0] || "" });
     };
     for (let i = 0; i < occs.length; i++) {
         const occ = occs[i], ev = occ.ev;
@@ -1259,7 +1302,7 @@ function rsvpOpenContacts(state, occ) {
     const answers = rsvpAnswers(occ);
     return getPickContacts().filter(function (c) {
         const cid = c.lorebookId;
-        return ev.attendeeIds.indexOf(cid) === -1 && !answers[cid] && (_rsvpFails[ev.id + "|" + cid] || 0) < RSVP_MAX_FAILS;
+        return ev.attendeeIds.indexOf(cid) === -1 && (ev.hostIds || []).indexOf(cid) === -1 && !answers[cid] && (_rsvpFails[ev.id + "|" + cid] || 0) < RSVP_MAX_FAILS;
     });
 }
 
@@ -1414,6 +1457,7 @@ async function askRsvp(occ, cid) {
         "When: " + whenText(occ) + ", a " + WEEKDAY_SHORT[dowOf(occ.dayNum)] + (ev.durationMin > 0 ? (", for " + formatDuration(ev.durationMin)) : "") + "\n" +
         "Where: " + (ev.placeText || "not set") + "\n" +
         (ev.note ? ("Details: " + ev.note + "\n") : "") +
+        ((ev.hostIds || []).length ? ("Hosted by: " + hostNamesText(ev) + (ev.hostIds.length === 1 ? " (runs the event and is there for certain)\n" : " (run the event and are there for certain)\n")) : "") +
         "On the calendar of: " + player + "\n" +
         "Going so far: " + joinNames([player].concat(going)) + "\n" +
         scheduleBlock +
@@ -1556,6 +1600,7 @@ function occurrenceRow(occ) {
     const names = occAttendeeIds(occ).map(displayName);
     const subParts = [];
     if (ev.community) subParts.push("🎪 community");
+    if ((ev.hostIds || []).length) subParts.push("👑 " + hostNamesText(ev));
     if (names.length) subParts.push(names.join(", "));
     if (ev.placeText) subParts.push("📍 " + ev.placeText);
     if (ev.repeat === "weekly") subParts.push("weekly");
@@ -1718,7 +1763,8 @@ function startEdit(state, ev, dayNum) {
             id: ev.id, kind: ev.kind, title: ev.title, note: ev.note, month: md.month, day: md.day, daysFromToday: dn - today,
             hour: Math.floor(minOfDay / 60), minute: minOfDay % 60, durationMin: ev.durationMin, repeat: ev.repeat,
             attendeeIds: ev.attendeeIds.slice(), placeText: ev.placeText, remindMin: ev.remindMin, status: ev.status,
-            community: ev.community === true, locationId: ev.locationId || "", subZoneId: ev.subZoneId || ""
+            community: ev.community === true, locationId: ev.locationId || "", subZoneId: ev.subZoneId || "",
+            hostIds: (ev.hostIds || []).slice()
         };
     } else {
         const dn = typeof dayNum === "number" ? dayNum : today;
@@ -1729,7 +1775,7 @@ function startEdit(state, ev, dayNum) {
             id: "", kind: "meetup", title: "", note: "", month: md.month, day: md.day, daysFromToday: dn - today,
             hour: hour, minute: 0, durationMin: KIND_META.meetup.duration, repeat: "none",
             attendeeIds: [], placeText: "", remindMin: state.settings.defaultRemind, status: "confirmed",
-            community: false, locationId: "", subZoneId: ""
+            community: false, locationId: "", subZoneId: "", hostIds: []
         };
     }
     _editBack = _screen === "month" ? "month" : "agenda";
@@ -1825,9 +1871,23 @@ function buildEditScreen(state) {
     if (!contacts.length) items.push(helpText("No contacts yet."));
     else {
         items.push(uiRow(contacts.map(function (c) {
-            const on = e.attendeeIds.indexOf(c.lorebookId) !== -1;
-            return uiButton((on ? "✓ " : "") + c.displayName, "ed:att", { payload: { cid: c.lorebookId }, style: chipStyle(on) });
+            // A host is in the plan already.
+            const host = !yearly && e.hostIds.indexOf(c.lorebookId) !== -1;
+            const on = host || e.attendeeIds.indexOf(c.lorebookId) !== -1;
+            return uiButton((host ? "👑 " : (on ? "✓ " : "")) + c.displayName, "ed:att", { payload: { cid: c.lorebookId }, disabled: host, style: chipStyle(on) });
         }), { width: "100%", flexWrap: "wrap", gap: "4px" }));
+    }
+
+    if (!yearly) {
+        // 1.5.0
+        items.push(sectionTitle("Hosts"));
+        items.push(helpText("A host runs the event and is there for certain. The story AI and other apps learn who the hosts are."));
+        const hostChip = function (cid, label) {
+            const on = e.hostIds.indexOf(cid) !== -1;
+            return uiButton((on ? "👑 " : "") + label, "ed:host", { payload: { cid: cid }, style: chipStyle(on) });
+        };
+        items.push(uiRow([hostChip(_persona.personaId, "You")].concat(contacts.map(function (c) { return hostChip(c.lorebookId, c.displayName); })),
+            { width: "100%", flexWrap: "wrap", gap: "4px" }));
     }
 
     if (!yearly) {
@@ -1907,6 +1967,7 @@ function commitEdit(state) {
         durationMin: yearly ? 0 : e.durationMin,
         repeat: yearly ? "yearly" : e.repeat,
         attendeeIds: e.attendeeIds.slice(),
+        hostIds: yearly ? [] : e.hostIds.slice(),
         placeText: yearly ? "" : String(e.placeText || "").trim(),
         locationId: yearly ? "" : e.locationId,
         subZoneId: yearly ? "" : e.subZoneId,
@@ -2154,6 +2215,14 @@ async function handleUiEvent(data) {
             const i = _edit.attendeeIds.indexOf(cid);
             if (i !== -1) _edit.attendeeIds.splice(i, 1);
             else if (cid && _edit.attendeeIds.length < 12) _edit.attendeeIds.push(cid);
+            await renderApp();
+            return;
+        }
+        if (actionId === "ed:host") {
+            const cid = String(payload.cid || "");
+            const i = _edit.hostIds.indexOf(cid);
+            if (i !== -1) _edit.hostIds.splice(i, 1);
+            else if (cid) _edit.hostIds.push(cid);
             await renderApp();
             return;
         }
