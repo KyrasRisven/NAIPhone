@@ -40,6 +40,7 @@ ui/back-navigation.ts
 messenger/chat-import-export.ts
 contacts/delete.ts
 messenger/blurbs.ts
+messenger/leaving.ts
 messenger/composer-attachments-emoji.ts
 images/bridge-purge-by-id.ts
 hooks/types-registries.ts

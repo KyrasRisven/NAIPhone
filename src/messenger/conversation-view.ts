@@ -2544,6 +2544,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _inputPlaceholder = _isEaves ? "Direct the next message, or write a line and tap a name\u2026" : "Type a message...";
     // Scene bar: a listen-in thread is run from here. The player is not in it.
     const _eavesBar: UIPart[] = [];
+    // 9.1.10: someone left this chat: who, and how to pick it up later.
+    let _leftBar: UIPart | null = null;
+    try { if (contactId) _leftBar = await buildChatLeftBar(contactId, isTyping); } catch { }
     if (_isEaves) {
         const _evState = await getChatState();
         const _evBtn = (text: string, cb: () => Promise<void>) => api.v1.ui.part.button({
@@ -3109,6 +3112,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 }),
                 api.v1.ui.part.column({ style: { flexShrink: 0 }, content: [
                     ...(_eavesBar.length ? [api.v1.ui.part.row({ style: { gap: "5px", padding: "6px 0 0", margin: "0", width: "100%" }, content: _eavesBar })] : []),
+                    ...(_leftBar ? [_leftBar] : []),
                     api.v1.ui.part.row({ id: "chat-sim-input-row", style: { paddingTop: "8px", paddingBottom: "0", margin: "0", alignItems: "center", gap: "6px" }, content: footerRowContent })
                 ]})
             ]
