@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.27
+// @version      8.4.28
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1103,7 +1103,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.27';
+    const BRIDGE_VERSION = '8.4.28';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8204,6 +8204,124 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             input.dispatchEvent(new Event('change'));
         })();
     }, true);
+
+    // 8.4.28: import several scripts at once. NovelAI's Import button in the User
+    // Scripts window lets you pick several files, but inside a story NovelAI keeps
+    // only the last file while it asks "Where do you want to add this script?".
+    // So when you pick 2 or more files there, the bridge stops NovelAI's "change"
+    // and gives NovelAI one file at a time. For each file it waits until NovelAI's
+    // prompts close. The first "To My Account" / "To This Story" prompt waits for
+    // your click, and the bridge clicks the same button for every later file.
+    // "Script Already Exists" with Upgrade or Replace: the bridge clicks it.
+    // Downgrade, and any other prompt, waits for your click. A prompt counts as
+    // the choice prompt by its English question, or else by its shape (exactly 2
+    // buttons, each with an icon, a title and a description). NovelAI renders
+    // "To My Account" as the first button and "To This Story" as the second, so
+    // the bridge stores the button index, not the text.
+    (function scriptBatchImport() {
+        let _feeding = false;   // true while the bridge itself fires "change"
+        let _running = false;
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const isScriptInput = (el) => el instanceof HTMLInputElement && el.type === 'file'
+            && /naiscript/.test(el.accept || '') && !!el.closest('[role="dialog"]');
+        const findScriptInput = () => Array.from(document.querySelectorAll('input[type="file"]')).find(isScriptInput) || null;
+        // Open NovelAI prompts: every visible dialog except the User Scripts window.
+        const openPrompts = (host) => Array.from(document.querySelectorAll('[role="dialog"]'))
+            .filter(d => d !== host && !d.querySelector('input[type="file"]') && String(d.innerText || '').trim());
+        const isChoicePrompt = (d) => {
+            const btns = d.querySelectorAll('button');
+            if (btns.length !== 2) return false;
+            return /where do you want to add this script/i.test(d.innerText || '')
+                || Array.from(btns).every(b => b.children.length >= 3);
+        };
+        const isAutoConfirm = (d) => {
+            const btns = d.querySelectorAll('button');
+            const last = btns[btns.length - 1];
+            return btns.length === 2 && /script already exists/i.test(d.innerText || '')
+                && /^(upgrade|replace)$/i.test(String(last && last.textContent || '').trim());
+        };
+        // Resolves with the index of the button that you click in the prompt, or
+        // -1 when the prompt closes without a click on one of its buttons.
+        const waitUserChoice = (p) => new Promise((resolve) => {
+            const btns = Array.from(p.querySelectorAll('button'));
+            const onClick = (e) => {
+                const i = btns.findIndex(b => b.contains(e.target));
+                if (i >= 0) { cleanup(); resolve(i); }
+            };
+            const timer = setInterval(() => { if (!p.isConnected) { cleanup(); resolve(-1); } }, 200);
+            function cleanup() { document.removeEventListener('click', onClick, true); clearInterval(timer); }
+            document.addEventListener('click', onClick, true);
+        });
+
+        async function runBatch(host, files) {
+            _running = true;
+            let choice = -1;
+            try {
+                toast('Import of ' + files.length + ' scripts: choose where the first one goes', '#1e3a5f');
+                for (let n = 0; n < files.length; n++) {
+                    const input = findScriptInput();
+                    if (!host.isConnected || !input) { toast('Script import stopped: the User Scripts window closed', '#7f1d1d'); return; }
+                    const dt = new DataTransfer();
+                    dt.items.add(files[n]);
+                    _feeding = true;
+                    try { input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); }
+                    finally { _feeding = false; }
+                    // Wait until this file's prompts close. A file with no prompt
+                    // (outside a story, or a file that NovelAI rejects) waits 1.5 s.
+                    let quiet = 0, seen = false;
+                    for (;;) {
+                        await sleep(150);
+                        if (!host.isConnected) break;
+                        const prompts = openPrompts(host);
+                        if (prompts.length === 0) {
+                            quiet += 150;
+                            if (quiet >= (seen ? 600 : 1500)) break;
+                            continue;
+                        }
+                        quiet = 0; seen = true;
+                        const p = prompts[prompts.length - 1];
+                        if (p.dataset.naiBatch === 'clicked') continue;
+                        if (isChoicePrompt(p)) {
+                            if (choice < 0) {
+                                p.dataset.naiBatch = 'clicked';
+                                choice = await waitUserChoice(p);
+                                if (choice < 0) { toast('Script import stopped: no place chosen', '#7f1d1d'); return; }
+                            } else {
+                                p.dataset.naiBatch = 'clicked';
+                                const btn = p.querySelectorAll('button')[choice];
+                                if (btn) btn.click();
+                            }
+                        } else if (isAutoConfirm(p)) {
+                            p.dataset.naiBatch = 'clicked';
+                            const btns = p.querySelectorAll('button');
+                            btns[btns.length - 1].click();
+                        }
+                    }
+                }
+                toast('Script import done: ' + files.length + ' files', '#166534');
+            } catch (e) {
+                console.warn('[NAI Bridge] script import failed:', e);
+                toast('Script import stopped: ' + String(e).slice(0, 80), '#7f1d1d');
+            } finally {
+                _running = false;
+            }
+        }
+
+        window.addEventListener('change', (e) => {
+            if (_feeding) return;
+            const input = e.target;
+            if (!isScriptInput(input)) return;
+            if (_running) {
+                e.stopImmediatePropagation();
+                toast('Wait until the script import ends', '#78350f');
+                return;
+            }
+            const files = input.files;
+            if (!files || files.length < 2) return;
+            e.stopImmediatePropagation();
+            runBatch(input.closest('[role="dialog"]'), Array.from(files));
+        }, true);
+    })();
 
     // 8.4.22: voice messages with the browser's voice. With the phone setting
     // "Read voice messages with the browser's voice" on, the script writes
