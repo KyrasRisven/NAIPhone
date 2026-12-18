@@ -343,6 +343,21 @@ Do not use a rule for an item that a character always has, such as glasses, a ch
 
 `always_hijab` and `always_headscarf` are the exception, because they change how the rest of the outfit looks and Dressr checks them in code. A character who keeps a head covering on in every scene can also have it in the appearance tags.
 
+### Rules in Dressr Data and in the Closet
+
+Dressr 1.11.0 also keeps rules of its own for each character. They apply on top of the rules in the character's own lorebook entry.
+
+* In a `<<<DRESSR_DATA>>>` block, put the `## dressr:` lines in the character's part, after `[CHARACTER: Name]`. The import reads every such line of that character.
+* In the Closet, open **📏 Dress Rules**, type the rules without the `dressr:` prefix (`no_bra never_skirts pool.never_bikinis`) and tap **💾 Save Rules**.
+* Export and Live Sync write these rules as one `## dressr:` line under `[CHARACTER: Name]`.
+* A character's part with no `## dressr:` lines keeps the rules that Dressr has. To remove every rule, clear the field in the Closet.
+
+```text
+[CHARACTER: Ann]
+lorebook_entry: ann
+## dressr:no_bra dressr:pool.never_bikinis dressr:never_color=pink,yellow
+```
+
 ### Other apps
 
 The `## app:rule` form is open to other apps. An app reads only the lines that use its own prefix, so `## mapr:...` lines do not affect Dressr.

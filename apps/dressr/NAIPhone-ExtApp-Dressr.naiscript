@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.10.0
+version: 1.11.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.10.0)
+// NAIPhone External App: Dressr (v1.11.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.10.0";
+const DRESSR_VERSION = "1.11.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -142,6 +142,11 @@ interface CharacterWardrobeState {
     // "default". Before, "default" told other apps that Dressr had no outfit,
     // so a Mapr scene photo drew the lore clothes on a nude character.
     wornEmpty?: boolean;
+    // 1.11.0: dress rules kept in Dressr ("no_bra", "pool.never_bikinis",
+    // "never_color=pink,yellow"), from the "## dressr:" lines of the character's
+    // Dressr Data section or from the Closet. They apply on top of the rules in
+    // the character's own lorebook entry, and export and Live Sync write them.
+    dressRules?: string[];
 }
 
 interface DressrSettings {
@@ -1196,6 +1201,7 @@ function normalizeState(raw: any): DressrState {
                 ...(ww.storyOnly === true ? { storyOnly: true } : {}),
                 // 1.1.7: keep the "wears an empty outfit" flag across loads.
                 ...(ww.wornEmpty === true ? { wornEmpty: true } : {}),
+                ...(Array.isArray(ww.dressRules) && sanitizeDressRuleTokens(ww.dressRules).length ? { dressRules: sanitizeDressRuleTokens(ww.dressRules) } : {}),
                 recentOutfitIds: Array.isArray(ww.recentOutfitIds) ? Array.from(new Set(ww.recentOutfitIds.map((x: any) => String(x || "").trim()).filter(Boolean))) : [],
                 lastTryOnPhotoId: typeof ww.lastTryOnPhotoId === "string" && ww.lastTryOnPhotoId ? ww.lastTryOnPhotoId : null,
                 lastTryOnPrompt: typeof ww.lastTryOnPrompt === "string" && ww.lastTryOnPrompt ? ww.lastTryOnPrompt : null,
@@ -1814,6 +1820,39 @@ function newDressRules(): DressRules {
     return { keys: new Set(), values: {} };
 }
 
+// 1.11.0: clean rule words, as "## dressr:" holds them without the prefix:
+// "no_bra", "pool.never_bikinis", "never_color=pink,yellow". The name part is
+// lower case, and each word appears once.
+const DRESS_RULE_TOKEN_RE = /^[a-z_]+(?:\.[a-z_]+)?(?:=[^\s#]+)?$/;
+function sanitizeDressRuleTokens(raw: any): string[] {
+    const list = Array.isArray(raw) ? raw : String(raw || "").split(/\s+/);
+    const out: string[] = [];
+    for (const r of list) {
+        let t = String(r || "").trim().replace(/^#+/, "").replace(/^(?:dressr|dress):/i, "");
+        const eq = t.indexOf("=");
+        t = eq >= 0 ? t.slice(0, eq).toLowerCase() + t.slice(eq) : t.toLowerCase();
+        if (t && DRESS_RULE_TOKEN_RE.test(t) && out.indexOf(t) < 0) out.push(t);
+        if (out.length >= 60) break;
+    }
+    return out;
+}
+
+// The rule words of a "## dressr:" line, or [] for any other line.
+function dressRuleTokensOfLine(line: string): string[] {
+    if (!/^\s*##/.test(line)) return [];
+    const words: string[] = [];
+    DRESS_RULE_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = DRESS_RULE_RE.exec(line)) !== null) words.push(m[1] + (m[2] ? "=" + m[2] : ""));
+    return sanitizeDressRuleTokens(words);
+}
+
+// One "## dressr:" line for the rule words, or "" when there are none.
+function dressRuleLine(tokens: string[] | undefined): string {
+    const t = sanitizeDressRuleTokens(tokens || []);
+    return t.length ? "## " + t.map(x => "dressr:" + x).join(" ") : "";
+}
+
 function parseDressRules(text: string): DressRules {
     const rules = newDressRules();
     for (const line of String(text || "").split("\n")) {
@@ -1856,7 +1895,9 @@ function dressRulesFor(rules: DressRules | undefined, category: OutfitCategory |
 const _dressRulesCache: Record<string, { at: number; rules: DressRules }> = {};
 
 function rememberDressRules(characterId: string, text: string): DressRules {
-    const rules = parseDressRules(text);
+    // 1.11.0: the rules kept in Dressr apply too.
+    const own = dressRuleLine(_stateCache?.wardrobes?.[characterId]?.dressRules);
+    const rules = parseDressRules(own ? `${text}\n${own}` : text);
     _dressRulesCache[characterId] = { at: nowMs(), rules };
     return rules;
 }
@@ -5097,6 +5138,8 @@ interface ParsedDressrCharacterDef {
     resolvedLorebookEntryId: string;
     stickyAcrossApps: boolean | null;
     intimateTopWhenUnknown: boolean | null;
+    // 1.11.0: the words of its "## dressr:" lines, or null when it has none.
+    dressRules: string[] | null;
     baseItems: ParsedDressrItemDef[];
     outfits: ParsedDressrOutfitDef[];
     _sourceEntryId: string;
@@ -5244,6 +5287,7 @@ function createEmptyParsedDressrChar(charRef: string, sourceEntryId: string): Pa
         resolvedLorebookEntryId: "",
         stickyAcrossApps: null,
         intimateTopWhenUnknown: null,
+        dressRules: null,
         baseItems: [],
         outfits: [],
         _sourceEntryId: sourceEntryId
@@ -5281,6 +5325,11 @@ function parseDressrDataBlocksFromText(rawText: string, sourceEntryId: string): 
         for (let i = 0; i < lines.length; i++) {
             const trimmed = lines[i].trim();
             if (!trimmed) continue;
+            // 1.11.0: a "## dressr:" line in a character's part holds dress rules.
+            if (curChar && trimmed.indexOf("##") === 0) {
+                const ruleWords = dressRuleTokensOfLine(trimmed);
+                if (ruleWords.length) curChar.dressRules = sanitizeDressRuleTokens([...(curChar.dressRules || []), ...ruleWords]);
+            }
             if (trimmed.charAt(0) === "#" || trimmed.indexOf("//") === 0) continue;
 
             const secMatch = trimmed.match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
@@ -5527,6 +5576,7 @@ function collectDressrDataFromEntries(allEntries: any[]): DressrDataCollection {
                 if (pc.name && !target.name) target.name = pc.name;
                 if (pc.stickyAcrossApps !== null) target.stickyAcrossApps = pc.stickyAcrossApps;
                 if (pc.intimateTopWhenUnknown !== null) target.intimateTopWhenUnknown = pc.intimateTopWhenUnknown;
+                if (pc.dressRules) target.dressRules = sanitizeDressRuleTokens([...(target.dressRules || []), ...pc.dressRules]);
                 target.baseItems.push(...pc.baseItems);
                 target.outfits.push(...pc.outfits);
             }
@@ -5643,6 +5693,12 @@ function applyParsedDressrCharacterToState(
     }
     if (parsedChar.intimateTopWhenUnknown !== null) {
         w.intimateTopAppliesWhenUnknown = parsedChar.intimateTopWhenUnknown;
+    }
+    // 1.11.0: a section with rule lines sets the rules. A section with none
+    // keeps the rules that Dressr has, so an older section does not clear them.
+    if (parsedChar.dressRules && parsedChar.dressRules.length) {
+        w.dressRules = parsedChar.dressRules.slice();
+        delete _dressRulesCache[cid];
     }
 
     let baseAdded = 0;
@@ -6024,7 +6080,8 @@ function dressrDataCharacterLines(state: DressrState, cid: string, withEquipped:
         .filter((it): it is DressrItem => !!it && it.slot !== "room_prop");
     const outfits = getSavedOutfitsForCharacter(state, cid);
 
-    if (baseItems.length === 0 && outfits.length === 0) return [];
+    const ruleLine = dressRuleLine(w?.dressRules);
+    if (baseItems.length === 0 && outfits.length === 0 && !ruleLine) return [];
 
     const charName = getContactName(cid);
     lines.push(`[CHARACTER: ${charName}]`);
@@ -6033,6 +6090,7 @@ function dressrDataCharacterLines(state: DressrState, cid: string, withEquipped:
         if (w.stickyAcrossApps === false) lines.push("sticky_across_apps: false");
         if (w.intimateTopAppliesWhenUnknown === true) lines.push("intimate_top_when_unknown: true");
     }
+    if (ruleLine) lines.push(ruleLine);
     lines.push("");
 
     // 1. Base Outfit Items
@@ -9569,6 +9627,21 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         ));
     }
 
+    // 1.11.0: the dress rules kept in Dressr. Export and Live Sync write them
+    // to the character's Dressr Data section.
+    const ruleCount = (w.dressRules || []).length;
+    summaryChildren.push({
+        kind: "collapsibleSection",
+        title: ruleCount ? `📏 Dress Rules (${ruleCount})` : "📏 Dress Rules",
+        initialCollapsed: true,
+        style: { width: "100%" },
+        content: [
+            { kind: "text", text: "Rules for generated pieces, separated by spaces, such as: no_bra never_skirts pool.never_bikinis never_color=pink,yellow. The \"## dressr:\" lines in the character's lorebook entry apply too.", style: UI_STYLES.mutedText },
+            { kind: "textInput", fieldKey: `dress_rules_${_selectedCharacterId}`, initialValue: (w.dressRules || []).join(" "), placeholder: "no_bra never_skirts", style: { width: "100%" } },
+            { kind: "button", text: "💾 Save Rules", actionId: "save_dress_rules", payload: { characterId: _selectedCharacterId }, style: UI_STYLES.secondaryBtn }
+        ]
+    });
+
     summaryChildren.push({
         kind: "collapsibleSection",
         title: "Active Snapshot Tags & Coverage (Hook A)",
@@ -11535,6 +11608,27 @@ async function handleUiEvent(data: any): Promise<void> {
         await saveState(state);
         await pushOutfitSnapshotForCharacter(state, cid);
         _statusToast = `Reset ${getContactName(cid)} to base outfit.`;
+        await renderCurrentScreen();
+        return;
+    }
+
+    // 1.11.0
+    if (actionId === "save_dress_rules") {
+        const cid = String(payload.characterId || _selectedCharacterId);
+        const raw = drafts[`dress_rules_${cid}`];
+        if (cid && typeof raw === "string") {
+            const w = ensureWardrobe(state, cid);
+            const words = sanitizeDressRuleTokens(raw);
+            if (words.length) w.dressRules = words;
+            else delete w.dressRules;
+            w.updatedAt = nowMs();
+            delete _dressRulesCache[cid];
+            await saveState(state);
+            const typed = raw.trim() ? raw.trim().split(/\s+/).length : 0;
+            _statusToast = words.length < typed
+                ? `📏 Saved ${words.length} rule(s). Some words were not rules and were left out.`
+                : `📏 Saved ${words.length} rule(s) for ${getContactName(cid)}.`;
+        }
         await renderCurrentScreen();
         return;
     }
