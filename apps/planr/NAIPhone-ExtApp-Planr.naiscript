@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1797800000000
-version: 1.3.0
+updatedAt: 1797900000000
+version: 1.4.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -32,6 +32,10 @@ memoryLimit: 8
 // and after the event. Planr asks a schedule app (Mapr) for it over
 // naiphone:schedule:query. With no answer, the question goes out without it.
 //
+// 1.4.0: Planr asks a location provider (Mapr) for its list of places over
+// naiphone:location:listQuery. The editor then offers these places, and a plan
+// keeps the id of the picked place, so that the provider knows the exact place.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -47,7 +51,7 @@ memoryLimit: 8
 //   time Planr saw, so a plan fires again after an undo or a clock set-back.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.4.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -72,6 +76,12 @@ const SCHEDULE_AFTER_MIN = 120;
 const SCHEDULE_WAIT_MS = 1500;
 const SCHEDULE_RETRY_MS = 600000;
 const MAX_SCHEDULE_LINES = 8;
+// 1.4.0: list of places from a location provider. The wait for the answer, the
+// age at which Planr asks again, and the most places and rooms that Planr keeps.
+const PLACES_WAIT_MS = 1500;
+const PLACES_MAX_AGE_MS = 60000;
+const MAX_PLACES = 80;
+const MAX_SUBZONES = 12;
 const CONTEXT_HEADER = "[ 📅 Plans ]";
 const CONTEXT_PRIORITY = 44;
 
@@ -134,6 +144,12 @@ let _rsvpBusy = false;
 const _pendingSchedules = new Map();
 // Date.now() of the last schedule query with no answer. 0: ask.
 let _scheduleMissAt = 0;
+// 1.4.0: places of the location provider: [{ id, name, areaName, category, subZones: [{ id, name }] }].
+let _places = [];
+let _placesProviderId = "";
+let _placesAt = 0;
+let _placesRequest = null;
+const _pendingPlaces = new Map();
 const _rsvpFails = {};
 let _tickQueue = Promise.resolve();
 
@@ -366,6 +382,9 @@ function normalizeEvent(raw) {
         repeat: yearly ? "yearly" : (r.repeat === "weekly" ? "weekly" : "none"),
         attendeeIds: Array.isArray(r.attendeeIds) ? r.attendeeIds.map(String).filter(Boolean).slice(0, 12) : [],
         placeText: String(r.placeText || "").slice(0, 80),
+        // 1.4.0: the place of a location provider (Mapr), when the player picked one.
+        locationId: yearly ? "" : String(r.locationId || "").slice(0, 80),
+        subZoneId: yearly || !r.locationId ? "" : String(r.subZoneId || "").slice(0, 80),
         source: typeof r.source === "string" && r.source ? r.source : "player",
         status: ["confirmed", "missed", "cancelled"].indexOf(r.status) !== -1 ? r.status : "confirmed",
         remindMin: clampInt(r.remindMin, 0, MAX_REMIND_MIN, 0),
@@ -939,9 +958,9 @@ function planRecord(occ) {
         attendeeIds: ids,
         attendeeNames: ids.map(displayName),
         placeText: ev.placeText,
-        // Phase 4 fills these from Mapr places.
-        locationId: "",
-        subZoneId: "",
+        // 1.4.0: ids of the location provider's place, or empty strings for a place as words only.
+        locationId: ev.locationId || "",
+        subZoneId: ev.subZoneId || "",
         status: occurrenceStatus(occ),
         source: ev.source,
         whenText: whenText(occ),
@@ -1242,6 +1261,79 @@ function rsvpOpenContacts(state, occ) {
         const cid = c.lorebookId;
         return ev.attendeeIds.indexOf(cid) === -1 && !answers[cid] && (_rsvpFails[ev.id + "|" + cid] || 0) < RSVP_MAX_FAILS;
     });
+}
+
+// ── Places of a location provider (1.4.0) ───────────────────────────────────
+// naiphone:location:listQuery / naiphone:location:listResult, see section 7 of
+// apps/planr/Planr-Plans-Bus.md. One request at a time. The answer fills _places.
+function normalizePlaces(list) {
+    const out = [];
+    const src = Array.isArray(list) ? list : [];
+    for (let i = 0; i < src.length && out.length < MAX_PLACES; i++) {
+        const l = src[i];
+        if (!l || typeof l !== "object") continue;
+        const id = String(l.id || l.locationId || "").trim();
+        const name = String(l.name || l.locationName || "").trim().slice(0, 60);
+        if (!id || !name) continue;
+        const zones = [];
+        const zs = Array.isArray(l.subZones) ? l.subZones : [];
+        for (let k = 0; k < zs.length && zones.length < MAX_SUBZONES; k++) {
+            const zid = String((zs[k] && zs[k].id) || "").trim();
+            const zname = String((zs[k] && zs[k].name) || "").trim().slice(0, 40);
+            if (zid && zname) zones.push({ id: zid, name: zname });
+        }
+        out.push({ id: id, name: name, areaName: String(l.areaName || "").trim().slice(0, 40), category: String(l.category || "").trim().slice(0, 24), subZones: zones });
+    }
+    out.sort(function (a, b) { return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : (a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0); });
+    return out;
+}
+
+// Resolves to true when the list changed. With no answer, the last list stays.
+function requestPlaces(force) {
+    if (_placesRequest) return _placesRequest;
+    if (!force && Date.now() - _placesAt < PLACES_MAX_AGE_MS) return Promise.resolve(false);
+    _placesAt = Date.now();
+    const reqId = "planr_places_" + Date.now() + "_" + (++_rpcSeq);
+    _placesRequest = new Promise(function (resolve) {
+        const finish = function (changed) {
+            _pendingPlaces.delete(reqId);
+            _placesRequest = null;
+            resolve(changed);
+        };
+        const timerId = setScriptTimer(function () { finish(false); }, PLACES_WAIT_MS);
+        _pendingPlaces.set(reqId, function (data) {
+            clearScriptTimer(timerId);
+            if (!data || data.ok === false) { finish(false); return; }
+            const next = normalizePlaces(data.locations);
+            const changed = JSON.stringify(next) !== JSON.stringify(_places);
+            _places = next;
+            _placesProviderId = String(data.providerId || "");
+            finish(changed);
+        });
+        broadcastBus({ type: "naiphone:location:listQuery", requestId: reqId, requesterId: APP_ID });
+    });
+    return _placesRequest;
+}
+
+// Asks for the places in the background and draws the screen again when the list changed.
+function refreshPlacesInBackground(force) {
+    requestPlaces(force).then(function (changed) {
+        if (changed && _isOpen) return renderApp();
+    }).catch(function (e) { logError("place list failed", e); });
+}
+
+function findPlace(id) {
+    for (let i = 0; i < _places.length; i++) if (_places[i].id === id) return _places[i];
+    return null;
+}
+
+// The words for a picked place: "Blue Door Café" or "Blue Door Café (Back Patio)".
+function placeLabel(place, subZoneId) {
+    if (!place) return "";
+    for (let i = 0; i < place.subZones.length; i++) {
+        if (place.subZones[i].id === subZoneId) return place.name + " (" + place.subZones[i].name + ")";
+    }
+    return place.name;
 }
 
 // ── Schedule of a contact (1.3.0) ───────────────────────────────────────────
@@ -1626,7 +1718,7 @@ function startEdit(state, ev, dayNum) {
             id: ev.id, kind: ev.kind, title: ev.title, note: ev.note, month: md.month, day: md.day, daysFromToday: dn - today,
             hour: Math.floor(minOfDay / 60), minute: minOfDay % 60, durationMin: ev.durationMin, repeat: ev.repeat,
             attendeeIds: ev.attendeeIds.slice(), placeText: ev.placeText, remindMin: ev.remindMin, status: ev.status,
-            community: ev.community === true
+            community: ev.community === true, locationId: ev.locationId || "", subZoneId: ev.subZoneId || ""
         };
     } else {
         const dn = typeof dayNum === "number" ? dayNum : today;
@@ -1637,7 +1729,7 @@ function startEdit(state, ev, dayNum) {
             id: "", kind: "meetup", title: "", note: "", month: md.month, day: md.day, daysFromToday: dn - today,
             hour: hour, minute: 0, durationMin: KIND_META.meetup.duration, repeat: "none",
             attendeeIds: [], placeText: "", remindMin: state.settings.defaultRemind, status: "confirmed",
-            community: false
+            community: false, locationId: "", subZoneId: ""
         };
     }
     _editBack = _screen === "month" ? "month" : "agenda";
@@ -1754,6 +1846,29 @@ function buildEditScreen(state) {
         }
         items.push(sectionTitle("Place"));
         items.push(field("textInput", "ed_place", e.placeText, { placeholder: "Blue Door Café", style: { width: "100%" } }));
+        // 1.4.0: places of the location provider. A picked place fills the text and keeps its id.
+        const picked = e.locationId ? findPlace(e.locationId) : null;
+        if (e.locationId) {
+            items.push(uiRow([
+                uiText("📍 Linked to a known place" + (picked ? (": " + placeLabel(picked, e.subZoneId)) : ""), { flex: "1", fontSize: "0.7em", color: "#86efac", margin: "0" }),
+                uiButton("Unlink", "ed:place_clear", { style: chipStyle(false, { padding: "3px 8px", fontSize: "0.66em" }) })
+            ], { width: "100%", alignItems: "center", gap: "6px", margin: "4px 0 0" }));
+        }
+        if (picked && picked.subZones.length) {
+            items.push(uiRow([uiButton("Anywhere there", "ed:place_zone", { payload: { id: "" }, style: chipStyle(!e.subZoneId) })].concat(picked.subZones.map(function (z) {
+                return uiButton(z.name, "ed:place_zone", { payload: { id: z.id }, style: chipStyle(e.subZoneId === z.id) });
+            })), { width: "100%", flexWrap: "wrap", gap: "4px", margin: "4px 0 0" }));
+        }
+        if (_places.length) {
+            items.push({
+                kind: "collapsibleSection", title: "Known places (" + _places.length + ")", initialCollapsed: true, style: { width: "100%", margin: "6px 0 0" },
+                content: [uiRow(_places.map(function (pl) {
+                    return uiButton(pl.name + (pl.areaName ? (" · " + pl.areaName) : ""), "ed:place_pick", { payload: { id: pl.id }, style: chipStyle(e.locationId === pl.id) });
+                }), { width: "100%", flexWrap: "wrap", gap: "4px" })]
+            });
+        } else {
+            items.push(helpText("With a map app such as Mapr, its places show here to pick."));
+        }
     }
 
     items.push(sectionTitle("Note"));
@@ -1793,6 +1908,8 @@ function commitEdit(state) {
         repeat: yearly ? "yearly" : e.repeat,
         attendeeIds: e.attendeeIds.slice(),
         placeText: yearly ? "" : String(e.placeText || "").trim(),
+        locationId: yearly ? "" : e.locationId,
+        subZoneId: yearly ? "" : e.subZoneId,
         source: old ? old.source : "player",
         status: e.status,
         remindMin: yearly ? 0 : e.remindMin,
@@ -1801,6 +1918,11 @@ function commitEdit(state) {
         // The answers stay. runRsvpRound drops them when the plan moves to another time.
         rsvp: old && old.rsvp ? old.rsvp : null
     };
+    // The player typed another place after the pick: the link to the known place goes.
+    if (ev.locationId) {
+        const pl = findPlace(ev.locationId);
+        if (!ev.placeText || (pl && ev.placeText.toLowerCase().indexOf(pl.name.toLowerCase()) === -1)) { ev.locationId = ""; ev.subZoneId = ""; }
+    }
     if (yearly || _clock.dateOn) {
         if (e.day > MONTH_DAYS[e.month - 1]) return MONTH_LONG[e.month - 1] + " has " + MONTH_DAYS[e.month - 1] + " days.";
     }
@@ -1967,6 +2089,7 @@ async function handleUiEvent(data) {
         await refreshContacts(false);
         startEdit(state, null, typeof payload.dayNum === "number" ? payload.dayNum : undefined);
         await renderApp();
+        refreshPlacesInBackground(false);
         return;
     }
     if (actionId === "ev:open") {
@@ -1976,6 +2099,7 @@ async function handleUiEvent(data) {
         await refreshContacts(false);
         startEdit(state, ev);
         await renderApp();
+        refreshPlacesInBackground(false);
         return;
     }
 
@@ -1991,6 +2115,25 @@ async function handleUiEvent(data) {
             if (!_edit.id) _edit.durationMin = KIND_META[kind].duration;
             _edit.kind = kind;
             // The field set changes with the kind, so send the values again.
+            _editFresh = true;
+            await renderApp();
+            return;
+        }
+        if (actionId === "ed:place_pick" || actionId === "ed:place_zone" || actionId === "ed:place_clear") {
+            if (actionId === "ed:place_clear") { _edit.locationId = ""; _edit.subZoneId = ""; }
+            else if (actionId === "ed:place_pick") {
+                const pl = findPlace(String(payload.id || ""));
+                if (!pl) return;
+                _edit.locationId = pl.id;
+                _edit.subZoneId = "";
+                _edit.placeText = placeLabel(pl, "");
+            } else {
+                const pl = findPlace(_edit.locationId);
+                if (!pl) return;
+                _edit.subZoneId = String(payload.id || "");
+                _edit.placeText = placeLabel(pl, _edit.subZoneId);
+            }
+            // The place text changed in code, so send the field values again.
             _editFresh = true;
             await renderApp();
             return;
@@ -2120,6 +2263,7 @@ async function handleIncomingMessage(arg0, arg1) {
         await refreshLore(true);
         await announcePlansBus();
         await syncClockNow();
+        refreshPlacesInBackground(true);
         return;
     }
 
@@ -2136,6 +2280,12 @@ async function handleIncomingMessage(arg0, arg1) {
     if (t === "naiphone:clock:tick") {
         // A tick with a requestId answers another script's getState request.
         if (!data.requestId) enqueueTick(data);
+        return;
+    }
+
+    if (t === "naiphone:location:listResult") {
+        const cb = _pendingPlaces.get(String(data.requestId || ""));
+        if (cb) cb(data);
         return;
     }
 

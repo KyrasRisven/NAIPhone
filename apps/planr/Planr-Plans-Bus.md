@@ -59,7 +59,7 @@ Each entry of `plans` is one plan on one day.
 | `repeat` | `none`, `weekly` or `yearly`. |
 | `attendeeIds`, `attendeeNames` | The characters in the plan, without the player. For a community event, this list also holds each contact who said yes. |
 | `placeText` | The place as words, or an empty string. |
-| `locationId`, `subZoneId` | Empty strings in 1.0. A later version fills them with Mapr places. |
+| `locationId`, `subZoneId` | Ids of the location provider's place and room, when the player picked a known place in the editor (since Planr 1.4.0). Empty strings for a place as words only. |
 | `status` | `confirmed` (in the future), `now` (in progress), `done`, `missed` or `cancelled`. |
 | `source` | `player` or `lorebook`. |
 | `community` | True for a community event: a plan that is open to every contact (since Planr 1.2.0). |
@@ -139,7 +139,34 @@ Tom's schedule around the event:
 - 21:00 to 23:00 (during the event): free time
 ```
 
-## 7. How contacts get into a plan
+## 7. Location list messages (since Planr 1.4.0)
+
+Planr asks a location provider (Mapr) for its list of places. The plan editor then shows the places under **Known places**. A picked place fills the place text, and the plan keeps the ids in `locationId` and `subZoneId`. So a reader of the plans bus gets the exact place, not only words.
+
+These messages are not part of the plans bus. Any app can send the query, and any location provider can answer.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:location:listQuery` | Reader → Broadcast | `{ requestId, requesterId }` |
+| `naiphone:location:listResult` | Location provider → Reader | `{ requestId, providerId, ok, error?, locations }` |
+
+Each entry of `locations`:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Id of the place. This is the `locationId` of Hook D snapshots. |
+| `name` | Name of the place. |
+| `areaName` | District or area, or an empty string. |
+| `category` | Kind of place, such as `home`, `dining` or `outdoors`. |
+| `subZones` | Rooms or spots of the place: `[{ id, name }]`. Can be empty. |
+
+- The provider sends the result directly to the script that asked.
+- A provider can leave out a place that the player must not see, such as a hidden place.
+- Planr asks when it registers and each time the editor opens, at most once per minute. It waits 1.5 seconds. With no answer, the last list stays.
+- Planr keeps 80 places and 12 rooms per place at most.
+- When the player types another place after a pick, the plan loses the ids and keeps the words.
+
+## 8. How contacts get into a plan
 
 - The player picks contacts under **With** in the plan editor.
 - A contact's name in the title or the note of a plan also adds that contact when the player saves. The full name always counts. A first name counts only when one contact has it.
