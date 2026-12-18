@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797700000000
-version: 1.42.0
+updatedAt: 1797800000000
+version: 1.43.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -523,7 +523,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.42.0",
+  version: "1.43.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -2650,6 +2650,9 @@ type StreamerChannelProfile = {
   // 1.8.7: true when the roster came from the built-in fallback list because the generation failed.
   // ensureStreamerChannelProfile tries again later instead of keeping the fallback list forever.
   isFallback?: boolean;
+  // 1.43.0: true when the roster came from a <<<STREAMR_DATA>>> block. Such a roster counts with fewer than 30
+  // viewers, so Streamr does not make a new one over it.
+  fromLore?: boolean;
 };
 
 type ChannelMemoryRecord = {
@@ -2906,6 +2909,12 @@ type StreamrSettings = {
   useLorebookTags: boolean;
   // 1.11.4: The most lorebook text (in estimated tokens) that one Streamr AI call sends. 0 means no limit.
   loreTokenCap: number;
+  // 1.43.0: Read the <<<STREAMR_DATA>>> blocks when Streamr opens and they changed. True by default.
+  readStreamrData: boolean;
+  // 1.43.0: Write the Tags menu changes to the ## streamr: tags in the Lorebook. False by default.
+  syncTagEdits: boolean;
+  // 1.43.0: Live Sync: write each roster and channel lore change to the <<<STREAMR_DATA>>> blocks. False by default.
+  liveSyncStreamrData: boolean;
   promptOverrides: Record<string, string>;
 };
 
@@ -3030,6 +3039,12 @@ function linkedTagTargets(tags: StreamrTags, names: Record<string, string>, skip
   return out;
 }
 
+// 1.43.0: The channel of a [CHANNEL: Name] section. The player's main persona has no entry, so its channel goes by
+// its ID (__PROTAGONIST__).
+function streamrDataSectionId(name: string, names: Record<string, string>, skip: Set<string>): string {
+  return String(name || "").trim() === PROTAGONIST_ID ? PROTAGONIST_ID : findTagOwnerId(name, names, skip);
+}
+
 function hasStreamrTags(tags: StreamrTags | null | undefined): boolean {
   return !!tags && (tags.keys.size > 0 || Object.keys(tags.scoped).length > 0);
 }
@@ -3059,17 +3074,51 @@ let _streamrTagCache: { at: number; byId: Record<string, StreamrTags> } | null =
 // "--- Character: Name ---" blocks of the streamer and guests, because those blocks carry the entry name.
 let _loreNameById: Record<string, string> = {};
 
+// 1.43.0: Where each character's tags come from, from the last good read. The 🏷️ Tags menu shows it, and the tag
+// sync uses it to decide where a change goes. own: the character's own entry (outside any data block). data: the
+// "## streamr:" lines in the character's [CHANNEL] sections of <<<STREAMR_DATA>>> blocks. linked: entries with
+// "for=" that name the character (solo: the entry names this character only).
+type StreamrTagLayers = {
+  own: StreamrTags | null;
+  data: StreamrTags[];
+  linked: { entryId: string; entryName: string; solo: boolean; tags: StreamrTags }[];
+};
+let _tagLayers: Record<string, StreamrTagLayers> = {};
+// 1.43.0: The Tags menu changes that the Lorebook does not hold yet (see StreamrStorageData.tagEdits). Each load
+// of the state fills it.
+let _tagEditsCache: Record<string, Record<string, string | null>> = {};
+let _tagsOffNow = false;
+
+function tagLayersFor(id: string): StreamrTagLayers {
+  return _tagLayers[id] || (_tagLayers[id] = { own: null, data: [], linked: [] });
+}
+
+// 1.43.0: The tags from the Lorebook, with the Tags menu changes on top. A change wins over every lorebook source.
 async function loadAllStreamrTags(force = false): Promise<Record<string, StreamrTags>> {
+  const lore = await readLoreStreamrTags(force);
+  if (_tagsOffNow) return lore;
+  const ids = Object.keys(_tagEditsCache).filter((id) => Object.keys(_tagEditsCache[id] || {}).length);
+  if (!ids.length) return lore;
+  const out: Record<string, StreamrTags> = { ...lore };
+  for (const id of ids) out[id] = applyStreamrTagEdits(lore[id] || newStreamrTags(), _tagEditsCache[id]);
+  return out;
+}
+
+async function readLoreStreamrTags(force = false): Promise<Record<string, StreamrTags>> {
   // 1.10.0: The Settings toggle turns every tag off. The cache stays, so the tags come back at once when the toggle
   // is on again.
   let tagsOff = false;
   try {
     tagsOff = (await loadStreamrState()).settings.useLorebookTags === false;
   } catch {}
+  _tagsOffNow = tagsOff;
   if (tagsOff && Object.keys(_loreNameById).length) return {};
   if (!force && _streamrTagCache && Date.now() - _streamrTagCache.at < STREAMR_TAG_CACHE_MS) return _streamrTagCache.byId;
   const byId: Record<string, StreamrTags> = {};
   const linked: { id: string; tags: StreamrTags }[] = [];
+  const dataSecs: { name: string; tags: StreamrTags }[] = [];
+  const layers: Record<string, StreamrTagLayers> = {};
+  const layer = (id: string) => layers[id] || (layers[id] = { own: null, data: [], linked: [] });
   try {
     const res = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: false }, 12000);
     const entries = Array.isArray(res?.entries) ? res.entries : [];
@@ -3081,12 +3130,31 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
       // 1.11.2: A disabled entry still counts, the same as in Dressr and Mapr: a character can keep their entry off
       // for the story AI and still have phone rules.
       if (!id || !/streamr\s*:/i.test(text)) continue;
-      const tags = parseStreamrTags(text);
+      // 1.43.0: The tags inside a data block belong to the section's channel, not to the entry.
+      for (const blk of readStreamrDataBlocks(text)) {
+        for (const sec of blk.sections) {
+          const t = parseStreamrTags(sec.lines.slice(1).join("\n"));
+          if (hasStreamrTags(t)) dataSecs.push({ name: sec.name, tags: t });
+        }
+      }
+      const tags = parseStreamrTags(stripStreamrDataBlocks(text));
       if (!hasStreamrTags(tags)) continue;
       if (tags.keys.has("for")) linked.push({ id, tags });
       else byId[id] = tags;
     }
+    for (const [id, t] of Object.entries(byId)) layer(id).own = t;
     const linkedIds = new Set<string>(linked.map((l) => l.id));
+    // 1.43.0: The order of the sources: own entry, then the data sections, then the linked entries. An earlier
+    // source wins for a tag that more than one sets.
+    for (const d of dataSecs) {
+      const tid = streamrDataSectionId(d.name, names, linkedIds);
+      if (!tid) {
+        if (enableDebug) api.v1.log(`[Streamr] a [CHANNEL: ${d.name}] section with tags matches no single character entry`);
+        continue;
+      }
+      layer(tid).data.push(d.tags);
+      byId[tid] = byId[tid] ? mergeStreamrTagSets(byId[tid], d.tags) : d.tags;
+    }
     for (const l of linked) {
       const rest: StreamrTags = { keys: new Set<string>(l.tags.keys), values: { ...l.tags.values }, scoped: l.tags.scoped };
       rest.keys.delete("for");
@@ -3095,10 +3163,14 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
       if (enableDebug && targets.length < (l.tags.values["for"] || []).length) {
         api.v1.log(`[Streamr] tags in entry ${names[l.id] || l.id}: a "for=" name matches no single character entry (${(l.tags.values["for"] || []).join(", ")})`);
       }
-      for (const tid of targets) byId[tid] = byId[tid] ? mergeStreamrTagSets(byId[tid], rest) : rest;
+      for (const tid of targets) {
+        layer(tid).linked.push({ entryId: l.id, entryName: names[l.id] || l.id, solo: targets.length === 1, tags: rest });
+        byId[tid] = byId[tid] ? mergeStreamrTagSets(byId[tid], rest) : rest;
+      }
     }
     _streamrTagCache = { at: Date.now(), byId };
     _loreNameById = names;
+    _tagLayers = layers;
     if (tagsOff) return {};
     if (enableDebug) {
       for (const [id, t] of Object.entries(byId)) {
@@ -3120,6 +3192,666 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
 async function getStreamrTags(characterId: string): Promise<StreamrTags> {
   const all = await loadAllStreamrTags();
   return all[characterId] || newStreamrTags();
+}
+
+// 1.43.0: A copy that a change can edit without a change to the cached tags.
+function cloneStreamrTags(t: StreamrTags): StreamrTags {
+  const scoped: Record<string, StreamrTags> = {};
+  for (const [k, v] of Object.entries(t.scoped)) scoped[k] = cloneStreamrTags(v);
+  return { keys: new Set<string>(t.keys), values: { ...t.values }, scoped };
+}
+
+// 1.43.0: True when the tags set this key. A key with a scope ("lewd.max_spiciness") looks in that scope only.
+function hasScopedTag(t: StreamrTags | null | undefined, key: string): boolean {
+  if (!t) return false;
+  const dot = key.indexOf(".");
+  if (dot < 0) return t.keys.has(key);
+  const sub = t.scoped[key.slice(0, dot)];
+  return !!sub && sub.keys.has(key.slice(dot + 1));
+}
+
+function deleteScopedTag(t: StreamrTags, key: string): void {
+  const dot = key.indexOf(".");
+  const target = dot < 0 ? t : t.scoped[key.slice(0, dot)];
+  const name = dot < 0 ? key : key.slice(dot + 1);
+  if (!target) return;
+  target.keys.delete(name);
+  delete target.values[name];
+}
+
+// 1.43.0: The Tags menu changes on top of the tags. A change holds one tag in the form of a "## streamr:" word
+// ("lewd.max_spiciness=3"), or null for "not set".
+function applyStreamrTagEdits(base: StreamrTags, edits: Record<string, string | null>): StreamrTags {
+  let t = cloneStreamrTags(base);
+  for (const [key, token] of Object.entries(edits || {})) {
+    deleteScopedTag(t, key);
+    if (token !== null) t = mergeStreamrTagSets(parseStreamrTags(`## streamr: ${token}`), t);
+  }
+  return t;
+}
+
+// ── Streamr Data in the Lorebook (1.43.0) ───────────────────────────────────
+// A <<<STREAMR_DATA>>> block holds one [CHANNEL: Name] section for each channel: "## streamr:" tag lines, the
+// symbols and viewers of the 30-viewer roster, and the channel lore gags. apps/streamr/streamr_lorebook_data_format.md
+// describes the form. Streamr reads the blocks when it opens and the blocks changed. Two Settings options write back:
+// "syncTagEdits" sends the Tags menu changes to the tags, and "liveSyncStreamrData" writes each roster and lore change
+// to the sections. Streamr never removes a section by itself.
+const STREAMR_DATA_START = "<<<STREAMR_DATA>>>";
+const STREAMR_DATA_END = "<<<END_STREAMR_DATA>>>";
+const STREAMR_DATA_ENTRY_PREFIX = "Streamr Data: ";
+const STREAMR_DATA_HEADER_RE = /^\s*\[\s*(CHANNEL|CHARACTER|STREAMER)\s*:\s*([^\]]+)\]\s*$/i;
+const STREAMR_DATA_LINE_RE = /^\s*(symbols|viewer|gag)\s*:\s*(.*)$/i;
+const STREAMR_LORE_SYNC_DELAY_MS = 3000;
+
+function streamrDataBlockRegex(): RegExp {
+  return /<<<STREAMR_DATA>>>([\s\S]*?)(?:<<<END_STREAMR_DATA>>>|$)/gi;
+}
+
+function hasStreamrDataBlock(text: string): boolean {
+  return /<<<STREAMR_DATA>>>/i.test(String(text || ""));
+}
+
+function stripStreamrDataBlocks(text: string): string {
+  return String(text || "").replace(streamrDataBlockRegex(), "");
+}
+
+// One section: lines[0] is the header line.
+type StreamrDataSection = { name: string; lines: string[] };
+// pre: the lines before the first section. Streamr keeps them as they are.
+type StreamrDataBlock = { pre: string[]; sections: StreamrDataSection[] };
+
+function splitStreamrDataBody(body: string): StreamrDataBlock {
+  const blk: StreamrDataBlock = { pre: [], sections: [] };
+  let cur: StreamrDataSection | null = null;
+  for (const raw of String(body || "").split(/\r?\n/)) {
+    const m = raw.match(STREAMR_DATA_HEADER_RE);
+    if (m) {
+      cur = { name: m[2].trim(), lines: [raw.trim()] };
+      blk.sections.push(cur);
+    } else if (cur) {
+      cur.lines.push(raw);
+    } else {
+      blk.pre.push(raw);
+    }
+  }
+  return blk;
+}
+
+function joinStreamrDataBody(blk: StreamrDataBlock): string {
+  const out: string[] = [...blk.pre];
+  for (const s of blk.sections) {
+    const lines = s.lines.slice();
+    while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    if (out.length) out.push("");
+    out.push(...lines);
+  }
+  while (out.length && !out[0].trim()) out.shift();
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return out.join("\n");
+}
+
+function readStreamrDataBlocks(text: string): StreamrDataBlock[] {
+  const out: StreamrDataBlock[] = [];
+  const rx = streamrDataBlockRegex();
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(String(text || ""))) !== null) out.push(splitStreamrDataBody(String(m[1] || "")));
+  return out;
+}
+
+type StreamrDataGag = { label: string; hint: string; origin: string; pinned: boolean };
+type ParsedStreamrSection = {
+  symbols: string[];
+  viewers: StreamViewerProfileEntry[];
+  gags: StreamrDataGag[];
+  hasViewers: boolean;
+  hasGags: boolean;
+};
+
+// The roster and lore lines of one section. A viewer's symbol comes from the symbols line, in any order.
+function parseStreamrDataSection(sec: StreamrDataSection): ParsedStreamrSection {
+  const out: ParsedStreamrSection = { symbols: [], viewers: [], gags: [], hasViewers: false, hasGags: false };
+  for (const line of sec.lines.slice(1)) {
+    const m = line.match(STREAMR_DATA_LINE_RE);
+    if (!m) continue;
+    const kind = m[1].toLowerCase();
+    const cells = m[2].split("|").map((c) => c.trim());
+    if (kind === "symbols") {
+      out.symbols = cells.filter(Boolean).slice(0, 3);
+    } else if (kind === "viewer") {
+      const hRaw = (cells[0] || "").replace(/\s+/g, "_").slice(0, 32);
+      if (!hRaw) continue;
+      // The same "@" form as loadStreamrState, so the next Live Sync pass sees no change.
+      const handle = hRaw.startsWith("@") ? hRaw : `@${hRaw}`;
+      const tier: "power" | "regular" = /^p/i.test(cells[1] || "") ? "power" : "regular";
+      const b = (cells[2] || "").toLowerCase();
+      const badge: StreamViewerProfileEntry["badge"] = b === "mod" || b === "vip" || b === "sub" || b === "none" ? b : tier === "power" ? "vip" : "none";
+      const n = Number(cells[3]);
+      const slot: -1 | 0 | 1 | 2 = n === 1 ? 0 : n === 2 ? 1 : n === 3 ? 2 : -1;
+      out.viewers.push({
+        handle, tier, badge, symbol: "", symbolSlot: slot, color: colorForSymbolSlot(slot),
+        personaDescription: (cells[4] || "").slice(0, 400),
+        typingStyle: (cells[5] || "").slice(0, 200)
+      });
+      out.hasViewers = true;
+    } else {
+      const label = (cells[0] || "").replace(/\s+/g, " ").slice(0, 90);
+      if (!label) continue;
+      out.gags.push({ label, hint: cells[1] || "", origin: cells[2] || "", pinned: /^pinned$/i.test(cells[3] || "") });
+      out.hasGags = true;
+    }
+  }
+  return out;
+}
+
+function cleanStreamrDataCell(v: string): string {
+  return String(v || "").replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// The roster and lore lines that Streamr writes for one channel. A fallback roster (the generation failed) is
+// left out, because it is not the channel's real roster.
+function streamrDataLinesFor(state: StreamrStorageData, id: string): string[] {
+  const out: string[] = [];
+  const prof = state.streamProfiles[id];
+  if (prof && !prof.isFallback && prof.viewers.length) {
+    out.push(`symbols: ${prof.symbolEmojis.join(" | ")}`);
+    for (const v of prof.viewers) {
+      out.push(`viewer: ${cleanStreamrDataCell(v.handle)} | ${v.tier} | ${v.badge} | ${v.symbolSlot >= 0 ? v.symbolSlot + 1 : "-"} | ${cleanStreamrDataCell(v.personaDescription)} | ${cleanStreamrDataCell(v.typingStyle)}`);
+    }
+  }
+  for (const g of state.channelLore[id] || []) {
+    out.push(`gag: ${cleanStreamrDataCell(g.label)} | ${cleanStreamrDataCell(g.triggerHint)} | ${cleanStreamrDataCell(g.originDate)}${g.pinned ? " | pinned" : ""}`);
+  }
+  return out;
+}
+
+function streamrTextHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+// The names for "[CHANNEL: Name]" and the entries that never count as a channel (entries with "for=").
+function streamrDataNameMap(entries: any[]): { names: Record<string, string>; skip: Set<string> } {
+  const names: Record<string, string> = {};
+  const skip = new Set<string>();
+  for (const e of entries) {
+    const id = String(e?.id || "");
+    if (!id) continue;
+    if (e.displayName) names[id] = String(e.displayName);
+    const text = String(e.text || "");
+    if (/streamr\s*:/i.test(text) && parseStreamrTags(stripStreamrDataBlocks(text)).keys.has("for")) skip.add(id);
+  }
+  return { names, skip };
+}
+
+// Every data block in the Lorebook, with the channel of each section, and one hash of all the blocks.
+function collectStreamrData(entries: any[]): { hash: string; found: { id: string; name: string; sec: StreamrDataSection }[] } {
+  const { names, skip } = streamrDataNameMap(entries);
+  const bodies: string[] = [];
+  const found: { id: string; name: string; sec: StreamrDataSection }[] = [];
+  for (const e of entries) {
+    const text = String(e?.text || "");
+    if (!hasStreamrDataBlock(text)) continue;
+    const rx = streamrDataBlockRegex();
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(text)) !== null) {
+      bodies.push(String(m[1] || ""));
+      for (const sec of splitStreamrDataBody(String(m[1] || "")).sections) {
+        const id = streamrDataSectionId(sec.name, names, skip);
+        if (id) found.push({ id, name: sec.name, sec });
+        else if (enableDebug) api.v1.log(`[Streamr] Streamr Data: [CHANNEL: ${sec.name}] matches no single character entry`);
+      }
+    }
+  }
+  return { hash: bodies.length ? streamrTextHash(bodies.join("\n\u0000\n")) : "", found };
+}
+
+// Puts the roster and lore of the sections into the state. Returns the IDs of the channels that changed.
+function applyStreamrDataToState(st: StreamrStorageData, found: { id: string; name: string; sec: StreamrDataSection }[]): string[] {
+  const changed: string[] = [];
+  const now = Date.now();
+  for (const f of found) {
+    const p = parseStreamrDataSection(f.sec);
+    if (p.hasViewers) {
+      const old = st.streamProfiles[f.id];
+      const fb = pickFallbackEmojiTrio(old?.streamerName || f.name);
+      const symbols: [string, string, string] = p.symbols.length >= 3
+        ? [p.symbols[0], p.symbols[1], p.symbols[2]]
+        : (old ? old.symbolEmojis : fb);
+      const viewers = p.viewers.slice(0, 30).map((v) => ({ ...v, symbol: v.symbolSlot >= 0 ? symbols[v.symbolSlot as 0 | 1 | 2] : "" }));
+      st.streamProfiles[f.id] = {
+        streamerId: f.id,
+        streamerName: old?.streamerName || f.name,
+        symbolEmojis: symbols,
+        viewers,
+        createdAt: old?.createdAt || now,
+        updatedAt: now,
+        isFallback: false,
+        fromLore: true
+      };
+      if (!changed.includes(f.id)) changed.push(f.id);
+    }
+    if (p.hasGags) {
+      const old = st.channelLore[f.id] || [];
+      st.channelLore[f.id] = p.gags.slice(0, LORE_MAX).map((g) => {
+        const o = old.find((x) => x.label.toLowerCase() === g.label.toLowerCase());
+        return o ? { ...o, label: g.label, triggerHint: g.hint.slice(0, 80), originDate: g.origin.slice(0, 40), pinned: g.pinned } : newChannelMeme(g.label, g.hint, g.origin, g.pinned);
+      });
+      if (!changed.includes(f.id)) changed.push(f.id);
+    }
+  }
+  return changed;
+}
+
+// Reads the blocks into the state when they changed since the last read (or always with force). Returns the
+// number of channels that changed, or -1 when Streamr could not read now (a beat holds the state).
+async function importStreamrData(force = false): Promise<number> {
+  const st0 = await loadStreamrState();
+  if (!force && st0.settings.readStreamrData === false) return 0;
+  let entries: any[] = [];
+  try {
+    entries = (((await (api.v1 as any).lorebook.entries()) || []) as any[]).filter((e: any) => e && e.id);
+  } catch (e) {
+    api.v1.error(`[Streamr] reading Streamr Data failed: ${formatExtClientError(e)}`);
+    return 0;
+  }
+  const { hash, found } = collectStreamrData(entries);
+  if (!force && hash === (st0.lastStreamrDataHash || "")) return 0;
+  let count = 0;
+  const ran = await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const changed = applyStreamrDataToState(st, found);
+    st.lastStreamrDataHash = hash;
+    const known = st.liveSyncKnown || (st.liveSyncKnown = {});
+    for (const id of changed) known[id] = streamrTextHash(streamrDataLinesFor(st, id).join("\n"));
+    await saveStreamrState(st, true);
+    count = changed.length;
+  }, force ? 30 : 0);
+  if (!ran) return -1;
+  if (count > 0) _lobbyDataCache = null;
+  return count;
+}
+
+// ── Writes to the Lorebook ──
+let _loreSyncTimer: any = null;
+let _loreSyncRunning = false;
+let _loreSyncAgain = false;
+// The result of the last pass, for ⚙️ Settings.
+const _loreSyncInfo = { note: "" };
+
+// Takes the tag words of these keys out of "##" lines. Other words on the lines stay.
+function removeStreamrTagWords(lines: string[], keys: Set<string>): string[] {
+  if (!keys.size) return lines;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (!/^\s*##/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    const lineForm = line.match(STREAMR_TAG_LINE_RE);
+    if (lineForm) {
+      const rest = lineForm[1].replace(/(^|[\s,;])streamr:/gi, "$1");
+      const kept: string[] = [];
+      let removed = false;
+      STREAMR_TAG_TOKEN_RE.lastIndex = 0;
+      let t: RegExpExecArray | null;
+      while ((t = STREAMR_TAG_TOKEN_RE.exec(rest)) !== null) {
+        if (keys.has(t[1].toLowerCase())) removed = true;
+        else kept.push(t[0]);
+      }
+      if (!removed) out.push(line);
+      else if (kept.length) out.push(`## streamr: ${kept.join(" ")}`);
+      continue;
+    }
+    let removed = false;
+    const cleaned = line.replace(STREAMR_TAG_INLINE_RE, (m: string, name: string) => {
+      if (!keys.has(String(name).toLowerCase())) return m;
+      removed = true;
+      return /^[\s,;]/.test(m) ? m[0] : "";
+    });
+    if (!removed) out.push(line);
+    else if (cleaned.replace(/^\s*##\s*/, "").trim()) out.push(cleaned);
+  }
+  return out;
+}
+
+// Adds tag words to the first "## streamr:" line, or as a new line at insertAt (-1: after the last line with text).
+function addStreamrTagWords(lines: string[], words: string[], insertAt: number): string[] {
+  if (!words.length) return lines;
+  const out = lines.slice();
+  const i = out.findIndex((l) => STREAMR_TAG_LINE_RE.test(l));
+  if (i >= 0) {
+    out[i] = `${out[i].replace(/\s+$/, "")} ${words.join(" ")}`;
+    return out;
+  }
+  let at = insertAt;
+  if (at < 0) {
+    at = out.length;
+    while (at > 0 && !out[at - 1].trim()) at--;
+  }
+  out.splice(Math.min(at, out.length), 0, `## streamr: ${words.join(" ")}`);
+  return out;
+}
+
+// The tag changes of one entry's text outside its data blocks. The blocks stay as they are.
+function editStreamrTagsOutsideBlocks(text: string, remove: Set<string>, add: string[]): string {
+  const blocks: string[] = [];
+  const masked = String(text || "").replace(streamrDataBlockRegex(), (m: string) => {
+    blocks.push(m);
+    return `\u0001${blocks.length - 1}\u0001`;
+  });
+  const lines = addStreamrTagWords(removeStreamrTagWords(masked.split("\n"), remove), add, -1);
+  return lines.join("\n").replace(/\u0001(\d+)\u0001/g, (_m: string, i: string) => blocks[Number(i)]);
+}
+
+type StreamrTagOps = { remove: Set<string>; add: string[] };
+type StreamrLoreSyncResult = { ok: boolean; wrote: number; made: number; failed: number; note: string };
+
+function streamrLoreSyncCountText(res: StreamrLoreSyncResult): string {
+  const bits: string[] = [];
+  if (res.wrote > 0) bits.push(`changed ${res.wrote} ${res.wrote === 1 ? "entry" : "entries"}`);
+  if (res.made > 0) bits.push(`made ${res.made} ${res.made === 1 ? "entry" : "entries"}`);
+  return bits.length ? `Lorebook: ${bits.join(", ")}.` : "The Lorebook needed no change.";
+}
+
+async function streamrLorePermission(ask: boolean): Promise<boolean> {
+  try {
+    const p = (api.v1 as any).permissions;
+    if (!p || typeof p.has !== "function") return true;
+    if (await p.has("lorebookEdit")) return true;
+    if (!ask || typeof p.request !== "function") return false;
+    return !!(await p.request("lorebookEdit", "Streamr writes your Tags menu changes and the channel rosters and lore to the Lorebook."));
+  } catch {
+    return false;
+  }
+}
+
+// One pass. opts.full writes the roster and lore of every channel (also with Live Sync off), and opts.ask may ask
+// for the permission (only from an action of the player).
+async function runStreamrLoreSync(opts: { full?: boolean; ask?: boolean } = {}): Promise<StreamrLoreSyncResult> {
+  const res: StreamrLoreSyncResult = { ok: false, wrote: 0, made: 0, failed: 0, note: "" };
+  const state = await loadStreamrState();
+  const tagSync = state.settings.syncTagEdits === true;
+  const live = state.settings.liveSyncStreamrData === true || opts.full === true;
+  const edits: Record<string, Record<string, string | null>> = {};
+  if (tagSync) {
+    for (const [c, m] of Object.entries(state.tagEdits || {})) if (Object.keys(m || {}).length) edits[c] = { ...m };
+  }
+  const known = state.liveSyncKnown || {};
+  const cur: Record<string, { hash: string; lines: string[] }> = {};
+  if (live) {
+    for (const id of new Set<string>([...Object.keys(state.streamProfiles), ...Object.keys(state.channelLore)])) {
+      const lines = streamrDataLinesFor(state, id);
+      if (lines.length) cur[id] = { hash: streamrTextHash(lines.join("\n")), lines };
+    }
+  }
+  const liveIds = Object.keys(cur).filter((id) => opts.full || known[id] !== cur[id].hash);
+  if (!Object.keys(edits).length && !liveIds.length) {
+    res.ok = true;
+    return res;
+  }
+  const lb: any = (api.v1 as any).lorebook;
+  if (!lb || typeof lb.entries !== "function" || !(await streamrLorePermission(opts.ask === true))) {
+    _loreSyncInfo.note = "Streamr has no permission to edit the Lorebook. Save ⚙️ Settings with a write option on to give it.";
+    res.note = "permission";
+    return res;
+  }
+  const entries: any[] = (((await lb.entries()) || []) as any[]).filter((e: any) => e && e.id);
+  const inStep = collectStreamrData(entries).hash === (state.lastStreamrDataHash || "");
+  const { names, skip } = streamrDataNameMap(entries);
+
+  // 1. A model of each entry: the tags outside the blocks, and the blocks with the channel of each section.
+  type SecRef = { entry: number; block: number; sec: number; id: string };
+  const models = entries.map((e) => {
+    const text = String(e.text || "");
+    return {
+      e,
+      text,
+      outside: parseStreamrTags(stripStreamrDataBlocks(text)),
+      blocks: readStreamrDataBlocks(text),
+      outsideOps: null as StreamrTagOps | null,
+      // The channels whose changes this entry holds. A failed write keeps their changes for the next pass.
+      ids: new Set<string>()
+    };
+  });
+  const secRefs: SecRef[] = [];
+  models.forEach((m, ei) => m.blocks.forEach((b, bi) => b.sections.forEach((s, si) => {
+    const id = streamrDataSectionId(s.name, names, skip);
+    if (id) secRefs.push({ entry: ei, block: bi, sec: si, id });
+  })));
+  const secOps = new Map<string, StreamrTagOps>();
+  const secKey = (r: SecRef) => `${r.entry}:${r.block}:${r.sec}`;
+  const opsOf = (map: Map<string, StreamrTagOps>, k: string) => {
+    let o = map.get(k);
+    if (!o) {
+      o = { remove: new Set<string>(), add: [] };
+      map.set(k, o);
+    }
+    return o;
+  };
+  const outsideOpsOf = (ei: number, c: string) => {
+    models[ei].ids.add(c);
+    return models[ei].outsideOps || (models[ei].outsideOps = { remove: new Set<string>(), add: [] });
+  };
+  const secOpsOf = (r: SecRef, c: string) => {
+    models[r.entry].ids.add(c);
+    return opsOf(secOps, secKey(r));
+  };
+  // New sections, by channel: tag words and the roster and lore lines.
+  const fresh: Record<string, { words: string[]; lines: string[] }> = {};
+  const freshOf = (id: string) => fresh[id] || (fresh[id] = { words: [], lines: [] });
+
+  // 2. The tag changes. A tag goes where it is now (own entry, then a linked entry for this character only, then the
+  // data section), or into the channel's data section. A linked entry that names more characters never changes.
+  const resolved: Record<string, Record<string, string | null>> = {};
+  for (const [c, m] of Object.entries(edits)) {
+    const ownIdx = models.findIndex((x) => String(x.e.id) === c && !skip.has(c));
+    const soloIdx = models
+      .map((x, i) => ({ x, i }))
+      .filter(({ x }) => skip.has(String(x.e.id)) && (() => { const t = linkedTagTargets(x.outside, names, skip); return t.length === 1 && t[0] === c; })())
+      .map(({ i }) => i);
+    const secs = secRefs.filter((r) => r.id === c);
+    for (const [key, token] of Object.entries(m)) {
+      const k = key.toLowerCase();
+      const secHas = (r: SecRef) => hasScopedTag(parseStreamrTags(models[r.entry].blocks[r.block].sections[r.sec].lines.slice(1).join("\n")), k);
+      const ownHas = ownIdx >= 0 && hasScopedTag(models[ownIdx].outside, k);
+      const soloWith = soloIdx.filter((i) => hasScopedTag(models[i].outside, k));
+      const secWith = secs.filter(secHas);
+      if (ownHas) outsideOpsOf(ownIdx, c).remove.add(k);
+      for (const i of soloWith) outsideOpsOf(i, c).remove.add(k);
+      for (const r of secWith) secOpsOf(r, c).remove.add(k);
+      if (token !== null) {
+        if (ownHas) outsideOpsOf(ownIdx, c).add.push(token);
+        else if (soloWith.length) outsideOpsOf(soloWith[0], c).add.push(token);
+        else if (secs.length) secOpsOf(secWith[0] || secs[0], c).add.push(token);
+        else freshOf(c).words.push(token);
+      }
+      (resolved[c] || (resolved[c] = {}))[key] = token;
+    }
+  }
+
+  // 3. Live Sync: the roster and lore lines of each channel that changed.
+  const newKnown: Record<string, string> = {};
+  const liveSec = new Map<string, string[]>();
+  const dropData = new Set<string>();
+  for (const id of liveIds) {
+    const secs = secRefs.filter((r) => r.id === id);
+    if (!secs.length) {
+      freshOf(id).lines = cur[id].lines;
+    } else {
+      liveSec.set(secKey(secs[0]), cur[id].lines);
+      models[secs[0].entry].ids.add(id);
+      // A second section of the same channel keeps its tags and comments, and loses its roster and lore lines.
+      for (const r of secs.slice(1)) {
+        dropData.add(secKey(r));
+        models[r.entry].ids.add(id);
+      }
+    }
+    newKnown[id] = cur[id].hash;
+  }
+
+  // 4. New sections: into the one entry with data blocks, or a new disabled entry for each channel.
+  const dataEntryIdx = models.map((m, i) => (m.blocks.length ? i : -1)).filter((i) => i >= 0);
+  const sectionText = (id: string): string[] => {
+    const f = fresh[id];
+    let header = names[id] || state.streamProfiles[id]?.streamerName || state.playerProfiles[id]?.displayName || id;
+    if (streamrDataSectionId(header, names, skip) !== id) header = id;
+    return [`[CHANNEL: ${header.replace(/[\[\]\r\n]+/g, " ").trim()}]`, ...(f.words.length ? [`## streamr: ${f.words.join(" ")}`] : []), ...f.lines];
+  };
+  const newEntries: { displayName: string; text: string; ids: string[] }[] = [];
+  const appendIds: string[] = [];
+  for (const id of Object.keys(fresh)) {
+    if (dataEntryIdx.length === 1) {
+      appendIds.push(id);
+      models[dataEntryIdx[0]].ids.add(id);
+    } else {
+      const nm = (names[id] || state.streamProfiles[id]?.streamerName || state.playerProfiles[id]?.displayName || "Channel").replace(/[\r\n]+/g, " ").trim();
+      newEntries.push({
+        displayName: STREAMR_DATA_ENTRY_PREFIX + nm,
+        text: `## APP IGNORE\n${STREAMR_DATA_START}\n# Keep this entry disabled, with no keys. Streamr keeps it in step with the app.\n\n${sectionText(id).join("\n")}\n${STREAMR_DATA_END}`,
+        ids: [id]
+      });
+    }
+  }
+
+  // 5. Build the new text of each entry that changes, then write.
+  const after: any[] = [];
+  const failed = new Set<string>();
+  for (let ei = 0; ei < models.length; ei++) {
+    const m = models[ei];
+    let text = m.text;
+    if (m.blocks.length) {
+      let bi = 0;
+      text = text.replace(streamrDataBlockRegex(), (whole: string) => {
+        const idx = bi++;
+        const blk = m.blocks[idx];
+        if (!blk) return whole;
+        let touched = false;
+        blk.sections.forEach((s, si) => {
+          const k = `${ei}:${idx}:${si}`;
+          const ops = secOps.get(k);
+          const liveLines = liveSec.get(k);
+          if (!ops && !liveLines && !dropData.has(k)) return;
+          let body = s.lines.slice(1);
+          if (ops) body = addStreamrTagWords(removeStreamrTagWords(body, ops.remove), ops.add, 0);
+          if (liveLines || dropData.has(k)) {
+            body = body.filter((l) => !STREAMR_DATA_LINE_RE.test(l));
+            while (body.length && !body[body.length - 1].trim()) body.pop();
+            if (liveLines) body.push(...liveLines);
+          }
+          const next = [s.lines[0], ...body];
+          if (next.join("\n") !== s.lines.join("\n")) {
+            s.lines = next;
+            touched = true;
+          }
+        });
+        if (idx === m.blocks.length - 1 && dataEntryIdx.length === 1 && dataEntryIdx[0] === ei && appendIds.length) {
+          for (const id of appendIds) blk.sections.push({ name: id, lines: sectionText(id) });
+          touched = true;
+        }
+        return touched ? `${STREAMR_DATA_START}\n${joinStreamrDataBody(blk)}\n${STREAMR_DATA_END}` : whole;
+      });
+    }
+    if (m.outsideOps) text = editStreamrTagsOutsideBlocks(text, m.outsideOps.remove, m.outsideOps.add);
+    if (text === m.text) {
+      after.push(m.e);
+      continue;
+    }
+    try {
+      await lb.updateEntry(String(m.e.id), { text });
+      res.wrote++;
+      after.push({ ...m.e, text });
+    } catch (err) {
+      api.v1.error(`[Streamr] writing the entry ${String(m.e.displayName || m.e.id)} failed: ${formatExtClientError(err)}`);
+      res.failed++;
+      after.push(m.e);
+      // The tag changes and roster lines of this entry stay for the next pass.
+      for (const id of m.ids) failed.add(id);
+    }
+  }
+  let bestCat = "";
+  for (const i of dataEntryIdx) {
+    const c = String(models[i].e.category || "");
+    if (c) bestCat = c;
+  }
+  for (const ne of newEntries) {
+    const rec: any = { id: api.v1.uuid(), displayName: ne.displayName, text: ne.text, keys: [], enabled: false, forceActivation: false };
+    if (bestCat) rec.category = bestCat;
+    try {
+      await lb.createEntry(rec);
+      res.made++;
+      after.push(rec);
+    } catch (err) {
+      api.v1.error(`[Streamr] making the entry ${ne.displayName} failed: ${formatExtClientError(err)}`);
+      res.failed++;
+      for (const id of ne.ids) failed.add(id);
+    }
+  }
+
+  // 6. Keep what went through. A failed write keeps its tag changes and roster hashes for the next pass.
+  const newHash = inStep && res.wrote + res.made > 0 ? collectStreamrData(after).hash : "";
+  await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const ed = st.tagEdits || (st.tagEdits = {});
+    for (const [c, m] of Object.entries(resolved)) {
+      if (failed.has(c) || !ed[c]) continue;
+      for (const [k, tok] of Object.entries(m)) if (ed[c][k] === tok) delete ed[c][k];
+      if (!Object.keys(ed[c]).length) delete ed[c];
+    }
+    const kn = st.liveSyncKnown || (st.liveSyncKnown = {});
+    for (const [id, h] of Object.entries(newKnown)) if (!failed.has(id)) kn[id] = h;
+    for (const id of Object.keys(kn)) if (!st.streamProfiles[id] && !st.channelLore[id]) delete kn[id];
+    if (newHash) st.lastStreamrDataHash = newHash;
+    await saveStreamrState(st, true);
+  });
+  _streamrTagCache = null;
+  _lobbyDataCache = null;
+  if (res.failed > 0) _loreSyncInfo.note = `Streamr could not write ${res.failed} ${res.failed === 1 ? "entry" : "entries"}. See the script log.`;
+  else if (res.wrote + res.made > 0) _loreSyncInfo.note = "Last write: " + streamrLoreSyncCountText(res).replace(/^Lorebook: /, "");
+  res.ok = res.failed === 0;
+  return res;
+}
+
+// Runs one pass, never two at the same time. null: another pass was at work.
+async function streamrLoreSyncNow(opts: { full?: boolean; ask?: boolean } = {}): Promise<StreamrLoreSyncResult | null> {
+  if (_loreSyncRunning) {
+    _loreSyncAgain = true;
+    return null;
+  }
+  _loreSyncRunning = true;
+  try {
+    return await runStreamrLoreSync(opts);
+  } catch (e) {
+    api.v1.error(`[Streamr] writing to the Lorebook failed: ${formatExtClientError(e)}`);
+    _loreSyncInfo.note = "The last write to the Lorebook failed. See the script log.";
+    return null;
+  } finally {
+    _loreSyncRunning = false;
+    if (_loreSyncAgain) {
+      _loreSyncAgain = false;
+      scheduleStreamrLoreSync();
+    }
+  }
+}
+
+// Each save of the state calls this. The pass runs once, a short time after the last save.
+function scheduleStreamrLoreSync(state?: StreamrStorageData): void {
+  if (state && state.settings.syncTagEdits !== true && state.settings.liveSyncStreamrData !== true) return;
+  if (_loreSyncRunning) {
+    _loreSyncAgain = true;
+    return;
+  }
+  try {
+    if (_loreSyncTimer != null) api.v1.timers.clearTimeout(_loreSyncTimer);
+  } catch {}
+  _loreSyncTimer = api.v1.timers.setTimeout(() => {
+    _loreSyncTimer = null;
+    streamrLoreSyncNow({}).catch((e) => api.v1.error(`[Streamr] the Lorebook write timer failed: ${formatExtClientError(e)}`));
+  }, STREAMR_LORE_SYNC_DELAY_MS);
 }
 
 // ── Tag meanings (1.9.8) ────────────────────────────────────────────────────
@@ -3431,7 +4163,8 @@ const _loreCapWarned = new Set<string>();
 // 1.11.4: The bundle's lore within the player's lore limit. "warnKey" (such as the stream start time) shows the
 // message once per stream. Without a key, only the debug log says what was left out.
 async function cappedBundleLore(bundle: any, first: { id: string; name: string }[], warnKey = ""): Promise<string> {
-  const raw = String(bundle?.loreContext || "").trim();
+  // 1.43.0: A <<<STREAMR_DATA>>> block in an enabled entry is app data, not lore for the AI.
+  const raw = stripStreamrDataBlocks(String(bundle?.loreContext || "")).trim();
   if (!raw) return "";
   const cap = (await loadStreamrState()).settings.loreTokenCap;
   if (cap <= 0) return raw;
@@ -3650,6 +4383,14 @@ type StreamrStorageData = {
   channelLore: Record<string, ChannelMeme[]>;
   settings: StreamrSettings;
   missedRecap?: MissedStreamRecap | null;
+  // 1.43.0: The Tags menu changes by character ID, then by tag key (with its scope, such as "lewd.max_spiciness").
+  // A value is one "## streamr:" word, or null for "not set". A change wins over the Lorebook until the tag sync
+  // writes it there (see runStreamrLoreSync).
+  tagEdits?: Record<string, Record<string, string | null>>;
+  // 1.43.0: The hash of all <<<STREAMR_DATA>>> blocks at the last read or write (see importStreamrData).
+  lastStreamrDataHash?: string;
+  // 1.43.0: The hash of the roster and lore lines that Live Sync last wrote or read, by channel ID.
+  liveSyncKnown?: Record<string, string>;
 };
 
 // Ephemeral RAM state: holds ONLY the single current active frame metadata
@@ -3756,6 +4497,9 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     loreTokenCap: STREAMR_LORE_CAP_CHOICES.some((c) => c.tokens === rawSettings.loreTokenCap)
       ? rawSettings.loreTokenCap
       : STREAMR_LORE_CAP_DEFAULT,
+    readStreamrData: rawSettings.readStreamrData !== false,
+    syncTagEdits: rawSettings.syncTagEdits === true,
+    liveSyncStreamrData: rawSettings.liveSyncStreamrData === true,
     promptOverrides
   };
   // 1.32.0: buildCameraViewTags reads this switch, and it has no state of its own.
@@ -4018,7 +4762,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
           viewers: finalizedViewers,
           createdAt: Number(p.createdAt) || Date.now(),
           updatedAt: Number(p.updatedAt) || Date.now(),
-          isFallback: p.isFallback === true
+          isFallback: p.isFallback === true,
+          ...(p.fromLore === true ? { fromLore: true } : {})
         };
       }
     }
@@ -4062,14 +4807,36 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       if (n.length) channelLore[oid] = n;
     }
   }
-  return { activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, channelLore, settings, missedRecap };
+  const tagEdits: Record<string, Record<string, string | null>> = {};
+  if (raw && raw.tagEdits && typeof raw.tagEdits === "object") {
+    for (const [cid, m] of Object.entries(raw.tagEdits as Record<string, any>)) {
+      if (!m || typeof m !== "object") continue;
+      const out: Record<string, string | null> = {};
+      for (const [k, v] of Object.entries(m as Record<string, any>)) {
+        if (v === null || typeof v === "string") out[String(k).toLowerCase()] = v === null ? null : String(v);
+      }
+      if (Object.keys(out).length) tagEdits[cid] = out;
+    }
+  }
+  _tagEditsCache = tagEdits;
+  const liveSyncKnown: Record<string, string> = {};
+  if (raw && raw.liveSyncKnown && typeof raw.liveSyncKnown === "object") {
+    for (const [k, v] of Object.entries(raw.liveSyncKnown as Record<string, any>)) if (typeof v === "string") liveSyncKnown[k] = v;
+  }
+  return {
+    activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, channelLore, settings, missedRecap,
+    tagEdits, lastStreamrDataHash: typeof raw?.lastStreamrDataHash === "string" ? raw.lastStreamrDataHash : "", liveSyncKnown
+  };
 }
 
-async function saveStreamrState(state: StreamrStorageData): Promise<void> {
+// 1.43.0: skipLoreSync: the save of a Lorebook pass, which needs no new pass.
+async function saveStreamrState(state: StreamrStorageData, skipLoreSync = false): Promise<void> {
   if (state.activeStream && state.activeStream.chatLog.length > 36) {
     state.activeStream.chatLog = state.activeStream.chatLog.slice(-36);
   }
   await api.v1.storyStorage.set(STORAGE_KEY_STREAMR, JSON.stringify(state));
+  _tagEditsCache = state.tagEdits || {};
+  if (!skipLoreSync) scheduleStreamrLoreSync(state);
 }
 
 // ============================================================================
@@ -5648,7 +6415,9 @@ async function ensureStreamerChannelProfile(
 ): Promise<StreamerChannelProfile> {
   const state = await loadStreamrState();
   const existing = state.streamProfiles[streamerId];
-  const existingUsable = !!existing && Array.isArray(existing.viewers) && existing.viewers.length >= 30;
+  // 1.43.0: A roster from the Lorebook counts with any number of viewers.
+  const existingUsable = !!existing && Array.isArray(existing.viewers) &&
+    (existing.viewers.length >= 30 || (existing.fromLore === true && existing.viewers.length > 0));
   if (existingUsable && !force) {
     if (!existing.isFallback) return existing;
     if (Date.now() - (existing.updatedAt || 0) < FALLBACK_ROSTER_RETRY_MS) return existing;
@@ -9575,6 +10344,9 @@ type StreamrSettingsDrafts = {
   playerEnds: boolean;
   useTags: boolean;
   loreCap: number;
+  readData: boolean;
+  tagSync: boolean;
+  liveSync: boolean;
 };
 
 // 1.22.0: The open group of the Settings modal (one at a time). A fresh Settings modal opens Display & Chat.
@@ -9617,6 +10389,9 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let playerEnds = drafts ? drafts.playerEnds : state.settings.playerEndsStream;
   let useTags = drafts ? drafts.useTags : state.settings.useLorebookTags;
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
+  let readData = drafts ? drafts.readData : state.settings.readStreamrData;
+  let tagSync = drafts ? drafts.tagSync : state.settings.syncTagEdits;
+  let liveSync = drafts ? drafts.liveSync : state.settings.liveSyncStreamrData;
   let modalHandle: any = null;
   // 1.22.0: A group of settings that folds. Streamr keeps the open group itself, because each tap on a choice
   // redraws the modal, and a redraw resets a host collapsible section to its first state.
@@ -9636,7 +10411,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap, readData, tagSync, liveSync
   });
 
   modalHandle = await extNavModalOpen({
@@ -10029,6 +10804,53 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                 onChange: (v) => { autoReact = v; }
               })
       ]),
+      // 1.43.0: The <<<STREAMR_DATA>>> blocks and the writes to the Lorebook.
+      ...cfgGroup("lorebook", "\u{1F4DA} Lorebook Data", [
+              vui.part.checkboxInput({
+                label: "Read <<<STREAMR_DATA>>> blocks (rosters, channel lore and tags) when Streamr opens",
+                initialValue: readData,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { readData = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Write Tags menu changes to the ## streamr: tags in the Lorebook",
+                initialValue: tagSync,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { tagSync = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Live Sync: write each roster and channel lore change to the <<<STREAMR_DATA>>> blocks",
+                initialValue: liveSync,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { liveSync = v; }
+              }),
+              vui.part.text({
+                text: "A tag change goes to the entry that holds the tag now, or to the channel's section in a <<<STREAMR_DATA>>> block. A channel with no section gets one in your Streamr Data entry, or a new disabled entry. NovelAI asks you once for the permission to edit the Lorebook." +
+                  (_loreSyncInfo.note ? " " + _loreSyncInfo.note : ""),
+                style: { fontSize: "0.68em", opacity: "0.6", color: "#fff", margin: "2px 0 6px", whiteSpace: "normal" }
+              }),
+              vui.part.row({
+                style: { gap: "6px", flexWrap: "wrap", margin: "0 0 6px" },
+                content: [
+                  vui.part.button({
+                    text: "\u{1F4E5} Read the Lorebook now",
+                    style: { height: "26px", padding: "0 9px", margin: "0", fontSize: "0.74em", borderRadius: "6px", color: "#fff", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)" },
+                    callback: async () => {
+                      const n = await importStreamrData(true);
+                      api.v1.ui.toast(n < 0 ? "A stream moment is at work. Try again in a moment." : `Streamr read ${n} ${n === 1 ? "channel" : "channels"} from the Lorebook.`, { type: "info" });
+                    }
+                  }),
+                  vui.part.button({
+                    text: "\u{1F4DD} Write all channels now",
+                    style: { height: "26px", padding: "0 9px", margin: "0", fontSize: "0.74em", borderRadius: "6px", color: "#fff", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)" },
+                    callback: async () => {
+                      const r = await streamrLoreSyncNow({ full: true, ask: true });
+                      api.v1.ui.toast(!r ? "Streamr is already writing to the Lorebook. Try again in a moment." : r.note === "permission" ? "Streamr needs the permission to edit the Lorebook." : r.ok ? streamrLoreSyncCountText(r) : _loreSyncInfo.note, { type: r && r.ok ? "success" : "info" });
+                    }
+                  })
+                ]
+              })
+      ]),
       vui.part.button({
         text: `📝 LLM Prompts (${Object.keys(state.settings.promptOverrides || {}).length}/${STREAMR_PROMPT_UI_META.length} custom)`,
         style: {
@@ -10120,6 +10942,14 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.playerEndsStream = playerEnds;
               st.settings.useLorebookTags = useTags;
               st.settings.loreTokenCap = loreCap;
+              // 1.43.0: A write option that turns on asks for the permission now, from this tap.
+              const writeOn = (tagSync && !st.settings.syncTagEdits) || (liveSync && !st.settings.liveSyncStreamrData);
+              st.settings.readStreamrData = readData;
+              st.settings.syncTagEdits = tagSync;
+              st.settings.liveSyncStreamrData = liveSync;
+              if (writeOn && !(await streamrLorePermission(true))) {
+                api.v1.ui.toast("Without the permission to edit the Lorebook, Streamr cannot write there.", { type: "warning" });
+              }
               _lobbyAspect = defAspect;
               _lobbySpiciness = st.settings.defaultSpiciness;
               await saveStreamrState(st);
@@ -15587,6 +16417,14 @@ async function saveVtuberDraftToLorebook(charId: string, d: VtuberDraft): Promis
     const oldText = String(e.text || "");
     const text = rewriteVtuberTags(oldText, buildVtuberTagLine(d));
     if (text !== oldText) await lb.updateEntry(String(e.id), { text });
+    // 1.43.0: The saved VTuber tags replace the Tags menu changes to the same tags.
+    const st = await loadStreamrState();
+    const ed = (st.tagEdits || {})[charId];
+    if (ed && VTUBER_TAG_KEYS.some((k) => k in ed)) {
+      for (const k of VTUBER_TAG_KEYS) delete ed[k];
+      if (!Object.keys(ed).length) delete st.tagEdits![charId];
+      await saveStreamrState(st);
+    }
     await loadAllStreamrTags(true);
     _lobbyDataCache = null;
     api.v1.ui.toast("Saved the VTuber settings in the lorebook entry.", { type: "success" });
@@ -15596,6 +16434,205 @@ async function saveVtuberDraftToLorebook(charId: string, d: VtuberDraft): Promis
     api.v1.ui.toast(`Streamr could not save the lorebook entry: ${formatExtClientError(err)}`, { type: "error" });
     return false;
   }
+}
+
+// ── Tags menu (1.43.0) ──────────────────────────────────────────────────────
+// Every streamr: tag of one character as a switch, a choice or a field, for all streams or for one scope. Each change
+// saves in Streamr (StreamrStorageData.tagEdits) and wins over the Lorebook at once. With "syncTagEdits" on in
+// Settings, the next Lorebook pass writes the change and drops it from tagEdits (see runStreamrLoreSync).
+const STREAMR_TAG_GROUPS: { id: string; title: string; keys: string[] }[] = [
+  { id: "when", title: "\u{1F552} When and how long", keys: ["never_streams", "never_background", "bg_chance", "schedule", "days", "duration", "overstays", "early_end", "ends_on_harassment"] },
+  { id: "content", title: "\u{1F3AC} Stream types and content", keys: ["styles", "never_styles", "favorite_style", "games", "topics", "avoid_topics", "max_spiciness", "min_spiciness", "never_lewd", "lewd_private_only", "never_undresses", "never_shows_face", "hard_limits"] },
+  { id: "persona", title: "\u{1F3AD} On stream", keys: ["stage_persona", "title_style", "greeting", "signoff", "catchphrase", "language", "handle", "noise", "hex_reaction"] },
+  { id: "guests", title: "\u{1F91D} Guests", keys: ["declines", "declines_when", "streams_from", "never_streams_from", "joins_streams", "guest_stays", "invites_guests", "wants_from_guests", "affection_focus", "max_guests", "streams_with", "never_streams_with"] },
+  { id: "chat", title: "\u{1F4AC} Audience and chat", keys: ["audience", "fanbase", "chat_mood", "mods", "crowd_tips", "sub_emojis", "polls", "goals", "goal_ideas"] },
+  { id: "camera", title: "\u{1F4F7} Camera and room", keys: ["camera", "phone_hold", "aspect", "setup", "room"] },
+  { id: "vtuber", title: "\u{1F399}️ VTuber", keys: ["vtuber", "vtuber_name", "avatar", "avatar_style", "avatar_outfits", "avatar_lore", "face_reveal", "hand_cam"] }
+];
+let _tagsOpenGroup = "when";
+let _tagsScope = "";
+
+// The tag word for a value. A text value goes in quotes. A list keeps its commas, and spaces become underscores.
+function streamrTagWord(key: string, spec: string, vals: string[]): string | null {
+  if (spec === "flag") return vals[0] === "false" ? `${key}=false` : key;
+  if (spec === "text") {
+    const v = vals.join(", ").replace(/\s+/g, " ").trim();
+    return v ? `${key}=${quoteTagValue(v)}` : null;
+  }
+  const items = vals.map((v) => v.trim().replace(/[#;"'=]/g, "").replace(/\s+/g, "_")).filter(Boolean);
+  return items.length ? `${key}=${items.join(",")}` : null;
+}
+
+// Where the value of a key comes from, for the label next to it.
+function streamrTagSourceLabel(charId: string, key: string): string {
+  const ed = _tagEditsCache[charId] || {};
+  if (key in ed) return "✎ changed here";
+  const L = _tagLayers[charId];
+  if (!L) return "";
+  if (hasScopedTag(L.own, key)) return "own entry";
+  if (L.data.some((t) => hasScopedTag(t, key))) return "Streamr Data";
+  const l = L.linked.find((x) => hasScopedTag(x.tags, key));
+  return l ? `${l.entryName}${l.solo ? "" : " (shared)"}` : "";
+}
+
+async function openStreamrTagsModal(charId: string, charName: string): Promise<void> {
+  const load = async () => {
+    await loadStreamrState();
+    const all = await loadAllStreamrTags();
+    return all[charId] || newStreamrTags();
+  };
+  let eff = await load();
+  let state = await loadStreamrState();
+  const textDrafts: Record<string, string> = {};
+  let modalHandle: any = null;
+  const redo = async () => {
+    state = await loadStreamrState();
+    eff = await load();
+    if (modalHandle) await modalHandle.refresh();
+  };
+  const setTag = async (key: string, word: string | null | undefined) => {
+    if (blockedByActiveBeat()) return;
+    const st = await loadStreamrState();
+    const ed = st.tagEdits || (st.tagEdits = {});
+    const m = ed[charId] || (ed[charId] = {});
+    if (word === undefined) delete m[key];
+    else m[key] = word;
+    if (!Object.keys(m).length) delete ed[charId];
+    await saveStreamrState(st);
+    _lobbyDataCache = null;
+    await redo();
+  };
+  const chip = (text: string, active: boolean, onTap: () => any) => vui.part.button({
+    text,
+    style: {
+      padding: "2px 8px", height: "24px", margin: "0", fontSize: "0.72em",
+      background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+      border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+      borderRadius: "6px", color: "#fff"
+    },
+    callback: async () => { await onTap(); }
+  });
+  const chipRow = (items: ExtUiNode[]) => vui.part.row({ style: { gap: "4px", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-start", margin: "2px 0 0" }, content: items });
+
+  const tagRow = (k: string): ExtUiNode => {
+    const spec = STREAMR_TAG_SPECS[k];
+    const key = _tagsScope ? `${_tagsScope}.${k}` : k;
+    const lvl: StreamrTags | undefined = _tagsScope ? eff.scoped[_tagsScope] : eff;
+    const has = !!lvl && lvl.keys.has(k);
+    const vals = lvl ? (lvl.values[k] || []) : [];
+    const src = streamrTagSourceLabel(charId, key);
+    const edited = key in (_tagEditsCache[charId] || {});
+    const head = vui.part.row({
+      style: { gap: "6px", alignItems: "center", justifyContent: "flex-start", margin: "8px 0 0" },
+      content: [
+        vui.part.text({ text: k.replace(/_/g, " "), style: { fontSize: "0.76em", fontWeight: "bold", color: "#fff", margin: "0" } }),
+        ...(src ? [vui.part.text({ text: src, style: { fontSize: "0.62em", color: edited ? "#fde68a" : "#c4b5fd", margin: "0" } })] : []),
+        ...(edited ? [chip("↺", false, async () => { await setTag(key, undefined); })] : [])
+      ]
+    });
+    let control: ExtUiNode;
+    if (spec === "flag") {
+      const on = has && tagFlag(lvl!, k);
+      control = chipRow([
+        chip("Not set", !has, async () => { await setTag(key, null); }),
+        chip("On", has && on, async () => { await setTag(key, key); }),
+        chip("Off", has && !on, async () => { await setTag(key, `${key}=false`); })
+      ]);
+    } else if (spec.startsWith("enum:") || spec.startsWith("num:") || spec === "chance" || spec === "audience") {
+      let options: string[];
+      if (spec.startsWith("enum:")) options = spec.slice(5).split("|");
+      else if (spec.startsWith("num:")) {
+        const [lo, hi] = spec.slice(4).split("-").map(Number);
+        options = [];
+        for (let n = lo; n <= hi; n++) options.push(String(n));
+      } else if (spec === "chance") options = ["never", "low", "normal", "high"];
+      else options = Object.keys(STREAMR_AUDIENCE_SIZES);
+      const curVal = tagNorm(vals[0] || "");
+      const known = !has || options.includes(curVal);
+      control = chipRow([
+        chip("Not set", !has, async () => { await setTag(key, null); }),
+        ...options.map((o) => chip(o.replace(/_/g, " "), has && curVal === o, async () => { await setTag(key, `${key}=${o}`); })),
+        ...(!known ? [vui.part.text({ text: `now: ${vals.join(", ")}`, style: { fontSize: "0.66em", color: "#fde68a", margin: "0" } })] : [])
+      ]);
+    } else if (spec.startsWith("enumlist:")) {
+      const options = spec.slice(9).split("|");
+      const curList = vals.map(tagNorm);
+      control = chipRow([
+        chip("Not set", !has, async () => { await setTag(key, null); }),
+        ...options.map((o) => chip(o.replace(/_/g, " "), curList.includes(o), async () => {
+          const next = curList.includes(o) ? curList.filter((x) => x !== o) : [...curList, o];
+          await setTag(key, next.length ? `${key}=${next.join(",")}` : null);
+        }))
+      ]);
+    } else {
+      const shown = spec === "text" ? vals.join(", ") : vals.join(", ");
+      if (!(key in textDrafts)) textDrafts[key] = shown;
+      const apply = async () => {
+        const v = String(textDrafts[key] || "").trim();
+        const parts = spec === "text" ? [v] : v.split(",");
+        await setTag(key, v ? streamrTagWord(key, spec, parts) : null);
+        delete textDrafts[key];
+      };
+      control = vui.part.row({
+        style: { gap: "4px", alignItems: "center", justifyContent: "flex-start", margin: "2px 0 0", width: "100%" },
+        content: [
+          vui.part.textInput({
+            fieldKey: `streamr_tag_${key}`,
+            initialValue: textDrafts[key],
+            placeholder: spec === "range" ? "minutes, such as 60 or 45-120" : spec === "list" ? "a comma list" : "",
+            style: { flexGrow: "1", padding: "4px 7px", fontSize: "0.76em" },
+            onChange: (v) => { textDrafts[key] = v; },
+            onSubmit: async (v) => { textDrafts[key] = v; await apply(); }
+          }),
+          chip("✓ Set", false, apply)
+        ]
+      });
+    }
+    return vui.part.column({ style: { gap: "0", margin: "0", alignItems: "stretch", width: "100%" }, content: [head, control] });
+  };
+
+  const build = (): ExtUiNode[] => {
+    const tagSync = state.settings.syncTagEdits === true;
+    const pending = Object.keys(_tagEditsCache[charId] || {}).length;
+    const groups = STREAMR_TAG_GROUPS.slice();
+    const listed = new Set<string>(groups.flatMap((g) => g.keys));
+    const other = Object.keys(STREAMR_TAG_SPECS).filter((k) => !listed.has(k));
+    if (other.length) groups.push({ id: "other", title: "➕ Other", keys: other });
+    const nodes: ExtUiNode[] = [
+      vui.part.text({
+        text: tagSync
+          ? "Each change goes to the Lorebook a few seconds later: to the entry that holds the tag now, or to this channel's <<<STREAMR_DATA>>> section."
+          : `Changes stay in Streamr and win over the Lorebook. To write them to the ## streamr: tags, turn on "Write Tags menu changes" in ⚙️ Settings › \u{1F4DA} Lorebook Data.${pending ? ` ${pending} ${pending === 1 ? "change waits" : "changes wait"}.` : ""}`,
+        style: { fontSize: "0.68em", opacity: "0.7", color: "#fff", margin: "0 0 6px", whiteSpace: "normal" }
+      }),
+      ...(state.settings.useLorebookTags === false ? [vui.part.text({
+        text: "Lorebook tags are off in ⚙️ Settings, so streams ignore these tags until you turn them on.",
+        style: { fontSize: "0.68em", color: "#fbbf24", margin: "0 0 6px", whiteSpace: "normal" }
+      })] : []),
+      vui.part.text({ text: "For which streams", style: { fontSize: "0.7em", opacity: "0.7", color: "#fff", margin: "0" } }),
+      chipRow([
+        chip("All streams", !_tagsScope, async () => { _tagsScope = ""; await redo(); }),
+        ...STREAMR_TAG_SCOPES.map((sc) => chip(sc, _tagsScope === sc, async () => { _tagsScope = sc; await redo(); }))
+      ])
+    ];
+    for (const g of groups) {
+      nodes.push(vui.part.button({
+        text: `${_tagsOpenGroup === g.id ? "▾" : "▸"} ${g.title}`,
+        style: {
+          width: "100%", height: "28px", padding: "0 8px", margin: "8px 0 0", textAlign: "left", fontSize: "0.78em", fontWeight: "bold",
+          borderRadius: "7px", color: "#fff", background: _tagsOpenGroup === g.id ? "rgba(145,70,255,0.22)" : "rgba(255,255,255,0.05)",
+          border: _tagsOpenGroup === g.id ? "1px solid rgba(168,85,247,0.55)" : "1px solid rgba(255,255,255,0.12)"
+        },
+        callback: async () => {
+          _tagsOpenGroup = _tagsOpenGroup === g.id ? "" : g.id;
+          if (modalHandle) await modalHandle.refresh();
+        }
+      }));
+      if (_tagsOpenGroup === g.id) nodes.push(...g.keys.filter((k) => STREAMR_TAG_SPECS[k]).map(tagRow));
+    }
+    return nodes;
+  };
+  modalHandle = await extNavModalOpen({ title: `\u{1F3F7}️ ${charName}'s Tags`, size: "medium", build });
 }
 
 function aspectDimensions(aspect: StreamAspect): { width: number; height: number; ratio: string; label: string } {
@@ -17877,7 +18914,9 @@ async function renderStreamrEditView(): Promise<void> {
         content: [
           vui.part.text({ text: "Channel Community", style: { fontSize: "0.72em", opacity: "0.7", margin: "0", color: "#fff" } }),
           chip("\u{1F465} 30-Viewer Roster", false, async () => { await openChannelProfileModal(c.lorebookId, c.displayName); }),
-          chip("\u{1F4DC} Channel Lore", false, async () => { await openChannelLoreModal(c.lorebookId, d.name.trim() || c.displayName, false); })
+          chip("\u{1F4DC} Channel Lore", false, async () => { await openChannelLoreModal(c.lorebookId, d.name.trim() || c.displayName, false); }),
+          // 1.43.0
+          chip("\u{1F3F7}\uFE0F Tags", false, async () => { await openStreamrTagsModal(c.lorebookId, c.displayName); })
         ]
       }),
       ...(!_editEntryFound ? [vui.part.text({
@@ -19878,6 +20917,13 @@ extClient.onOpen(async (reason, _hostCtx, openParams) => {
   await syncStreamrManifestConfig();
   // 1.9.2: A background stream whose time ran out while the app was closed ends now, before the first render.
   await checkBackgroundAutoEnd();
+  // 1.43.0: Read the <<<STREAMR_DATA>>> blocks when they changed. A running beat skips the read until the next open.
+  try {
+    const n = await importStreamrData(false);
+    if (n > 0) api.v1.ui.toast(`Streamr read ${n} ${n === 1 ? "channel" : "channels"} from the Lorebook.`, { type: "info" });
+  } catch (e) {
+    api.v1.error(`[Streamr] reading Streamr Data failed: ${formatExtClientError(e)}`);
+  }
   const st = await loadStreamrState();
   if (reason === "launch") {
     _lobbyAspect = st.settings.defaultAspect;
@@ -20140,7 +21186,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.42.0 (tags in a linked entry) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.43.0 (Streamr Data and the Tags menu) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

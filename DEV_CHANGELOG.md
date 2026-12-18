@@ -4,6 +4,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Streamr 1.43.0: Streamr Data and the Tags menu
+- `loadAllStreamrTags` now reads three layers: the own entry (with the data blocks stripped), the `## streamr:` lines in `[CHANNEL]` sections of `<<<STREAMR_DATA>>>` blocks, then the linked entries. `_tagLayers` keeps each layer for the Tags menu. The `tagEdits` of the state go on top (`applyStreamrTagEdits`, `null` = not set).
+- `importStreamrData` reads the symbols, `viewer:` and `gag:` lines into `streamerProfiles` (`fromLore: true`, gag use counts kept). A text hash (`lastStreamrDataHash`) skips the import when nothing changed. `ensureStreamerChannelProfile` keeps a roster from the Lorebook with fewer than 30 viewers. `cappedBundleLore` strips the blocks from the story context.
+- `runStreamrLoreSync` writes after a 3 s delay. A tag change goes to the own entry, else a linked entry that names only this channel, else the data section, else a new section. Live Sync rewrites the roster and gag lines of the first section. A new section goes into the one data entry, or into a new disabled `Streamr Data: Name` entry when there are zero or several. A failed write keeps the changes of that channel.
+- `[CHANNEL: __PROTAGONIST__]` is the section of the main persona (`streamrDataSectionId`).
+- New settings: `readStreamrData` (on), `syncTagEdits` and `liveSyncStreamrData` (off). New state: `tagEdits`, `lastStreamrDataHash`, `liveSyncKnown`.
+
 ### Streamr 1.42.0: tags in a linked entry
 - `loadAllStreamrTags` puts an entry with a `for` tag into a `linked` list instead of `byId`. After the loop, `linkedTagTargets` resolves each `for` value with `findTagOwnerId` (entry ID, full `displayName`, or a first name that only one entry has, linked entries skipped), and `mergeStreamrTagSets` joins the other tags in. The character's own values win, scope by scope.
 - `findVtuberTagEntry` picks the entry that the VTuber edit screen reads and saves: the own entry with VTuber tags, then a linked entry that names only this character (with VTuber tags first), then the own entry. `saveVtuberDraftToLorebook` now calls `updateEntry` with that entry's ID.

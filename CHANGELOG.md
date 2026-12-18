@@ -22,6 +22,9 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
 - New: Settings › Memory and model › Phone time in the story. Turn it on, and the story knows the time on the phone clock, plus the date when the date is on. It needs the phone clock. It is off at first.
 - New: Streamr › the streamr: tags of a character can now sit in a separate Lorebook entry. Add for=Name to the tags of that entry. One entry can name several characters, and the character's own entry wins when both set the same tag (Streamr 1.42.0).
+- New: Streamr › 🏷️ Tags, on the edit page of each channel: every streamr: tag as a switch, a choice or a field. Pick All streams or one stream type, such as gaming. Each tap saves, and ↺ undoes a change.
+- New: Streamr › <<<STREAMR_DATA>>> blocks in the Lorebook. A [CHANNEL: Name] section holds the channel's streamr: tags, its symbols, its viewers and its running gags. Streamr reads these blocks when it opens, so a channel gets its viewers with no AI generation. See streamr_lorebook_data_format.md.
+- New: Streamr › Settings › 📚 Lorebook Data. "Write Tags menu changes" writes each change in 🏷️ Tags to the Lorebook. The change goes to the entry that holds the tag now, or else to the channel's section in a <<<STREAMR_DATA>>> block. "Live Sync" writes each change of the viewers and the running gags to the blocks. Both are off at first, and NovelAI asks you once for the permission to edit the Lorebook (Streamr 1.43.0).
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.

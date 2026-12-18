@@ -36,6 +36,22 @@ The tags can sit in a separate lorebook entry instead of the character's own ent
 - With debug on, the log names each `for=` value that matches no single character entry.
 - The VTuber edit screen saves to the entry that holds the VTuber tags now. With no VTuber tags yet, it saves to a separate entry that names only this character, if one exists. Else it saves to the character's own entry.
 
+## Tags in Streamr Data and the Tags menu
+
+Since Streamr 1.43.0, a `## streamr:` line can also sit in a character's `[CHANNEL: Name]` section of a `<<<STREAMR_DATA>>>` block. [streamr_lorebook_data_format.md](streamr_lorebook_data_format.md) describes these blocks.
+
+- When more than one place sets the same tag, the first place in this list wins:
+  1. The character's own entry.
+  2. The character's `[CHANNEL]` section.
+  3. A separate entry with `for=`.
+- The 🏷️ Tags button on the character's ✏️ page opens the Tags menu. The menu shows every tag as a switch, a choice or a field, for all streams or for one scope. Next to each tag, the menu shows where its value comes from.
+- A change in the Tags menu saves in Streamr at once, and it wins over the Lorebook.
+- With "Write Tags menu changes to the ## streamr: tags in the Lorebook" on in ⚙️ Settings › 📚 Lorebook Data, Streamr writes each change to the Lorebook a few seconds later:
+  - It goes to the place that holds the tag now: the own entry, a separate entry that names only this character, or the `[CHANNEL]` section.
+  - A tag that no place holds yet goes into the character's `[CHANNEL]` section. A character with no section gets one.
+  - A separate entry that names more than one character never changes. So "Not set" cannot remove a tag that comes from such an entry. Set the tag to another value, or use "Off" for a flag.
+- With the option off, the changes stay in Streamr. The ↺ button next to a tag drops its change.
+
 ## How the app reads the tags
 
 - With "Use streamr: tags from lorebook entries" off in Settings, the app ignores every tag.

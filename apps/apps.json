@@ -29,7 +29,7 @@
       "id": "streamr",
       "name": "Streamr",
       "emoji": "📺",
-      "version": "1.42.0",
+      "version": "1.43.0",
       "file": "apps/streamr/NAIPhone-ExtApp-Streamr.naiscript",
       "about": "Livestreams: watch characters broadcast live with webcam pictures and a chat you can join."
     },
