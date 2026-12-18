@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1797700000000
-version: 1.2.0
+updatedAt: 1797800000000
+version: 1.3.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -28,6 +28,10 @@ memoryLimit: 8
 // As the plan comes near, Planr asks the AI once for each contact whether that
 // contact plans to attend. A contact who says yes counts as an attendee.
 //
+// 1.3.0: the attendance question holds the contact's schedule before, during
+// and after the event. Planr asks a schedule app (Mapr) for it over
+// naiphone:schedule:query. With no answer, the question goes out without it.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -43,7 +47,7 @@ memoryLimit: 8
 //   time Planr saw, so a plan fires again after an undo or a clock set-back.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -61,6 +65,13 @@ const RSVP_MAX_TOKENS = 150;
 const RSVP_LORE_CHARS = 1500;
 // After this many failed calls in one session, Planr stops asking that contact for that plan.
 const RSVP_MAX_FAILS = 2;
+// 1.3.0: schedule in the attendance question. Minutes before and after the event,
+// the wait for the schedule app, and the pause after a query with no answer.
+const SCHEDULE_BEFORE_MIN = 180;
+const SCHEDULE_AFTER_MIN = 120;
+const SCHEDULE_WAIT_MS = 1500;
+const SCHEDULE_RETRY_MS = 600000;
+const MAX_SCHEDULE_LINES = 8;
 const CONTEXT_HEADER = "[ 📅 Plans ]";
 const CONTEXT_PRIORITY = 44;
 
@@ -120,6 +131,9 @@ let _lastSnapshotSig = null;
 // Lorebook text of each contact, for the attendance question.
 let _loreTextById = {};
 let _rsvpBusy = false;
+const _pendingSchedules = new Map();
+// Date.now() of the last schedule query with no answer. 0: ask.
+let _scheduleMissAt = 0;
 const _rsvpFails = {};
 let _tickQueue = Promise.resolve();
 
@@ -1230,6 +1244,52 @@ function rsvpOpenContacts(state, occ) {
     });
 }
 
+// ── Schedule of a contact (1.3.0) ───────────────────────────────────────────
+// naiphone:schedule:query / naiphone:schedule:result, see section 6 of
+// apps/planr/Planr-Plans-Bus.md. Returns { segments, dayNote } or null.
+function requestSchedule(cid, fromTs, toTs) {
+    // No schedule app answered a short time ago: do not wait again for each contact.
+    if (_scheduleMissAt && Date.now() - _scheduleMissAt < SCHEDULE_RETRY_MS) return Promise.resolve(null);
+    const reqId = "planr_sched_" + Date.now() + "_" + (++_rpcSeq);
+    return new Promise(function (resolve) {
+        const timerId = setScriptTimer(function () {
+            _pendingSchedules.delete(reqId);
+            _scheduleMissAt = Date.now();
+            resolve(null);
+        }, SCHEDULE_WAIT_MS);
+        _pendingSchedules.set(reqId, function (data) {
+            clearScriptTimer(timerId);
+            _pendingSchedules.delete(reqId);
+            _scheduleMissAt = 0;
+            const all = data && data.ok !== false && data.schedules && typeof data.schedules === "object" ? data.schedules : null;
+            const one = all && all[cid] && typeof all[cid] === "object" ? all[cid] : null;
+            resolve(one ? { segments: Array.isArray(one.segments) ? one.segments : [], dayNote: String(one.dayNote || "") } : null);
+        });
+        broadcastBus({ type: "naiphone:schedule:query", requestId: reqId, requesterId: APP_ID, characterIds: [cid], fromTs: fromTs, toTs: toTs });
+    });
+}
+
+// The schedule as prompt lines, each with its place in time relative to the event:
+// "- 17:00 to 21:00 (during the event): Harbor Diner, dinner shift [work]"
+function scheduleLines(sched, occ) {
+    const ev = occ.ev;
+    const evStart = occ.ts, evEnd = occ.ts + Math.max(ev.durationMin, 1);
+    const lines = [];
+    const segs = sched.segments.filter(function (g) {
+        return g && typeof g.startTs === "number" && typeof g.endTs === "number" && g.endTs > g.startTs;
+    }).sort(function (a, b) { return a.startTs - b.startTs; });
+    for (let i = 0; i < segs.length && lines.length < MAX_SCHEDULE_LINES; i++) {
+        const g = segs[i];
+        // This event itself, when the schedule app already holds it as a plan.
+        if (g.planId && g.planId === ev.id) continue;
+        const rel = g.endTs <= evStart ? "before the event" : (g.startTs >= evEnd ? "after the event" : "during the event");
+        const what = [String(g.locationName || "").trim(), String(g.activity || "").trim()].filter(Boolean).join(", ").slice(0, 120);
+        const tag = g.kind === "work" || g.kind === "school" ? (" [" + g.kind + "]") : (g.kind === "plan" ? " [other plan]" : (g.isCommitment ? " [duty]" : ""));
+        lines.push("- " + formatTime(g.startTs) + " to " + formatTime(g.endTs) + " (" + rel + "): " + (g.free || !what ? "free time" : (what + tag)));
+    }
+    return lines;
+}
+
 function parseRsvpReply(text) {
     const out = String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
     const m = out.match(/\b(yes|no|maybe)\b/i);
@@ -1245,7 +1305,16 @@ async function askRsvp(occ, cid) {
     const player = _persona.displayName || "the player";
     const going = occAttendeeIds(occ).map(displayName);
     const lore = _loreTextById[cid] || "";
+    // 1.3.0: the contact's schedule around the event, when a schedule app answers.
+    let scheduleBlock = "";
+    const sched = await requestSchedule(cid, occ.ts - SCHEDULE_BEFORE_MIN, occ.ts + Math.max(ev.durationMin, 60) + SCHEDULE_AFTER_MIN);
+    if (sched) {
+        const lines = scheduleLines(sched, occ);
+        if (sched.dayNote) lines.unshift("- That day: " + sched.dayNote.slice(0, 160));
+        if (lines.length) scheduleBlock = name + "'s schedule around the event:\n" + lines.join("\n") + "\n";
+    }
     const system = "You decide whether one character of a story plans to attend an event. Stay true to the character's personality, habits, duties and relationships. " +
+        (scheduleBlock ? "Take the character's schedule into account: a duty such as work or school during the event usually means NO or MAYBE, unless this character would skip the duty. " : "") +
         "Answer with one line and nothing else: YES, NO or MAYBE, then \" - \", then a reason of 12 words or fewer from the character's view.";
     const user = "Character: " + name + "\n" +
         (lore ? ("About " + name + ":\n" + lore + "\n\n") : "") +
@@ -1255,6 +1324,7 @@ async function askRsvp(occ, cid) {
         (ev.note ? ("Details: " + ev.note + "\n") : "") +
         "On the calendar of: " + player + "\n" +
         "Going so far: " + joinNames([player].concat(going)) + "\n" +
+        scheduleBlock +
         "The time now: " + formatTime(_clock.currTs || 0) + "\n\n" +
         "Does " + name + " plan to attend?";
     const res = await rpcCall("budgetGenerate", {
@@ -2066,6 +2136,12 @@ async function handleIncomingMessage(arg0, arg1) {
     if (t === "naiphone:clock:tick") {
         // A tick with a requestId answers another script's getState request.
         if (!data.requestId) enqueueTick(data);
+        return;
+    }
+
+    if (t === "naiphone:schedule:result") {
+        const cb = _pendingSchedules.get(String(data.requestId || ""));
+        if (cb) cb(data);
         return;
     }
 

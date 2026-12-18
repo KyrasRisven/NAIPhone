@@ -103,7 +103,43 @@ The player can mark a plan as a community event in the editor (**Open to every c
 - A weekly community event gets new questions for each week. When the player moves a plan to another time, the old answers go.
 - The **Ask now** button in the editor asks every open contact at once.
 
-## 6. How contacts get into a plan
+## 6. Schedule messages (since Planr 1.3.0)
+
+Before each attendance question, Planr asks for the contact's schedule around the event. Planr puts the answer into the question, so that a contact with a work shift at that time can say no. A schedule app (Mapr) answers. Planr waits 1.5 seconds. With no answer, the question goes out without a schedule, and Planr does not ask for a schedule again for 10 minutes.
+
+These messages are not part of the plans bus. Any app can send the query, and any schedule app can answer.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:schedule:query` | Reader → Broadcast | `{ requestId, requesterId, characterIds, fromTs, toTs }` |
+| `naiphone:schedule:result` | Schedule app → Reader | `{ requestId, providerId, ok, error?, currTimestamp, schedules }` |
+
+- `fromTs` and `toTs` are minutes on the Hook B scale. Planr asks from 3 hours before the event to 2 hours after its end.
+- `schedules` maps each character id to `{ segments, dayNote? }`. Leave out a character that the app does not track.
+- `dayNote` is a short text for a state of the whole day, such as `out sick, rests at home` or `day off`.
+- Each entry of `segments` is one stretch of time:
+
+| Field | Meaning |
+| --- | --- |
+| `startTs`, `endTs` | Start and end, cut to the range of the query. |
+| `free` | True when the character has nothing fixed in this stretch. |
+| `locationId`, `locationName` | The place, when the stretch has one. |
+| `activity` | What the character does there, as short text. |
+| `kind` | `work`, `school`, `plan` (a Planr plan), `routine` or `free`. |
+| `isCommitment` | True when the character cannot easily leave (work, school). |
+| `planId` | For `kind: "plan"`, the `id` of the Planr plan. Planr skips the segment of the event that it asks about. |
+
+The schedule app sends the result directly to the script that asked.
+
+Example of the lines in the question:
+
+```
+Tom's schedule around the event:
+- 17:00 to 21:00 (during the event): Harbor Diner, dinner shift [work]
+- 21:00 to 23:00 (during the event): free time
+```
+
+## 7. How contacts get into a plan
 
 - The player picks contacts under **With** in the plan editor.
 - A contact's name in the title or the note of a plan also adds that contact when the player saves. The full name always counts. A first name counts only when one contact has it.
