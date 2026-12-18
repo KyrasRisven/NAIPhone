@@ -1,13 +1,21 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.28
+// @version      8.4.29
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
 // @license      MIT
 // @require      https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js
+// @updateURL    https://mpotts93.github.io/NAIPhone/latest/NAIPhone-bridge.user.js
+// @downloadURL  https://mpotts93.github.io/NAIPhone/latest/NAIPhone-bridge.user.js
 // ==/UserScript==
+
+// 8.4.29: Tampermonkey updates the bridge from @updateURL / @downloadURL, once a
+// day by default, when the @version there is higher. The link points at GitHub
+// Pages: the workflow .github/workflows/pages.yml copies the bridge out of each
+// new release zip to that place. So the release zip must hold this file under
+// the exact name "NAIPhone-bridge.user.js".
 
 /* global JSZip */
 
@@ -1103,7 +1111,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.28';
+    const BRIDGE_VERSION = '8.4.29';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8321,6 +8329,197 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             e.stopImmediatePropagation();
             runBatch(input.closest('[role="dialog"]'), Array.from(files));
         }, true);
+
+        // 8.4.29: "Latest release" button under Import / New in the User Scripts
+        // window. It reads the newest release from GitHub Pages (the workflow
+        // .github/workflows/pages.yml copies the release zip there, because the
+        // release files on github.com send no CORS header). It opens the zip with
+        // JSZip, lists its .naiscript files, and imports the ticked ones through
+        // runBatch above, so the first place prompt still waits for your click.
+        // A tick is on at first for a script that is in this window with a lower
+        // version. If the window has no NAIPhone at all, the full NAIPhone is
+        // ticked. Files with the same script ID (NAIPhone and NAIPhone Lite)
+        // exclude each other, because the second one would replace the first.
+        const RELEASE_BASE = 'https://mpotts93.github.io/NAIPhone/latest/';
+        const MAIN_SCRIPT_ID = 'chat-simulator-v3';
+        const headerOf = (text) => {
+            const m = /^\s*\/\*---\r?\n([\s\S]*?)---\*\//.exec(text);
+            if (!m) return null;
+            const g = (k) => {
+                const r = new RegExp('^' + k + ':[ \\t]*(.*?)[ \\t]*\\r?$', 'm').exec(m[1]);
+                return r ? r[1].replace(/^["']|["']$/g, '') : '';
+            };
+            return { id: g('id'), name: g('name'), version: g('version') };
+        };
+        const cmpVer = (a, b) => {
+            const pa = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+            const pb = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+                const d = (pa[i] || 0) - (pb[i] || 0);
+                if (d) return d > 0 ? 1 : -1;
+            }
+            return 0;
+        };
+        // Name -> version of the scripts that the window lists, from the rows
+        // "Name" + "v1.2.3 • Author".
+        const installedScripts = (host) => {
+            const out = new Map();
+            host.querySelectorAll('div').forEach((el) => {
+                if (el.children.length) return;
+                const m = /^v(\S+) • /.exec(String(el.textContent || ''));
+                const nameEl = m && el.previousElementSibling;
+                if (nameEl) out.set(String(nameEl.textContent || '').trim(), m[1]);
+            });
+            return out;
+        };
+        async function loadRelease() {
+            const infoRes = await fetch(RELEASE_BASE + 'latest.json', { cache: 'no-store' });
+            if (!infoRes.ok) throw new Error('latest.json: HTTP ' + infoRes.status);
+            const info = await infoRes.json();
+            const zipRes = await fetch(RELEASE_BASE + (info.zip || 'NAIPhone.zip'), { cache: 'no-store' });
+            if (!zipRes.ok) throw new Error('zip: HTTP ' + zipRes.status);
+            const zip = await JSZip.loadAsync(await zipRes.arrayBuffer());
+            const scripts = [];
+            let bridgeVersion = '';
+            for (const f of Object.values(zip.files)) {
+                if (f.dir) continue;
+                const base = f.name.split('/').pop();
+                if (/bridge.*\.user\.js$/i.test(base)) {
+                    const m = /@version\s+(\S+)/.exec((await f.async('string')).slice(0, 2000));
+                    if (m) bridgeVersion = m[1];
+                    continue;
+                }
+                if (!/\.naiscript$/i.test(base)) continue;
+                const text = await f.async('string');
+                const h = headerOf(text);
+                if (h && h.id) scripts.push(Object.assign({ file: base, text }, h));
+            }
+            scripts.sort((a, b) => (a.id === MAIN_SCRIPT_ID ? 0 : 1) - (b.id === MAIN_SCRIPT_ID ? 0 : 1) || a.name.localeCompare(b.name));
+            return { info, scripts, bridgeVersion };
+        }
+        function showReleasePicker(host, rel) {
+            const have = installedScripts(host);
+            const ov = document.createElement('div');
+            ov.setAttribute('data-nai-release-picker', '1');
+            ov.style.cssText = 'position:fixed;inset:0;z-index:1000000;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;';
+            const box = document.createElement('div');
+            box.style.cssText = 'background:#1a1a2e;color:#fff;border-radius:10px;padding:16px;max-width:520px;width:92vw;max-height:85vh;overflow:auto;font-size:14px;box-shadow:0 4px 24px rgba(0,0,0,0.7);';
+            const title = document.createElement('div');
+            title.textContent = (rel.info.name || rel.info.tag || 'Latest release') + ': choose the scripts';
+            title.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:6px;';
+            box.appendChild(title);
+            if (rel.bridgeVersion) {
+                const b = document.createElement('div');
+                b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
+                const newer = cmpVer(rel.bridgeVersion, BRIDGE_VERSION) > 0;
+                b.textContent = 'Bridge in this release: ' + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
+                    + (newer ? 'Tampermonkey updates the bridge by itself within a day. To update now: ' : '');
+                if (newer) {
+                    const a = document.createElement('a');
+                    a.href = RELEASE_BASE + 'NAIPhone-bridge.user.js';
+                    a.target = '_blank';
+                    a.rel = 'noopener';
+                    a.textContent = 'install the new bridge';
+                    a.style.color = '#93c5fd';
+                    b.appendChild(a);
+                }
+                box.appendChild(b);
+            }
+            const rows = [];
+            const anyMain = rel.scripts.some(s => s.id === MAIN_SCRIPT_ID && have.has(s.name));
+            for (const s of rel.scripts) {
+                const inst = have.get(s.name);
+                const row = document.createElement('label');
+                row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid rgba(255,255,255,0.08);cursor:pointer;';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                // NovelAI's page style makes an input fill its row, so the size is set here.
+                cb.style.cssText = 'width:16px;height:16px;min-width:16px;flex:0 0 16px;margin:0;';
+                cb.checked = inst ? cmpVer(s.version, inst) > 0
+                    : (!anyMain && s.id === MAIN_SCRIPT_ID && !/lite/i.test(s.name));
+                const txt = document.createElement('span');
+                txt.style.cssText = 'flex:1 1 auto;min-width:0;line-height:1.3;';
+                txt.textContent = s.name + ' ' + s.version;
+                const st = document.createElement('span');
+                st.style.cssText = 'font-size:12px;opacity:0.7;white-space:nowrap;';
+                st.textContent = !inst ? 'new' : cmpVer(s.version, inst) > 0 ? 'you have ' + inst : cmpVer(s.version, inst) < 0 ? 'you have ' + inst + ' (newer)' : 'up to date';
+                row.append(cb, txt, st);
+                box.appendChild(row);
+                rows.push({ s, cb });
+            }
+            const btnRow = document.createElement('div');
+            btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
+            const mk = (label, bg) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = label;
+                b.style.cssText = 'padding:6px 14px;border-radius:6px;border:1px solid rgba(255,255,255,0.3);background:' + bg + ';color:#fff;cursor:pointer;font-size:14px;';
+                return b;
+            };
+            const cancel = mk('Cancel', 'transparent');
+            const go = mk('', '#166534');
+            const refresh = () => {
+                const n = rows.filter(r => r.cb.checked).length;
+                go.textContent = 'Import ' + n;
+                go.disabled = n === 0;
+                go.style.opacity = n === 0 ? '0.5' : '1';
+            };
+            rows.forEach((r) => r.cb.addEventListener('change', () => {
+                if (r.cb.checked) rows.forEach(o => { if (o !== r && o.s.id === r.s.id) o.cb.checked = false; });
+                refresh();
+            }));
+            refresh();
+            const close = () => ov.remove();
+            cancel.addEventListener('click', close);
+            ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
+            go.addEventListener('click', () => {
+                const files = rows.filter(r => r.cb.checked).map(r => new File([r.s.text], r.s.file, { type: '' }));
+                close();
+                if (!files.length) return;
+                if (_running) { toast('Wait until the script import ends', '#78350f'); return; }
+                runBatch(host, files);
+            });
+            btnRow.append(cancel, go);
+            box.appendChild(btnRow);
+            ov.appendChild(box);
+            document.body.appendChild(ov);
+        }
+        let _releaseBusy = false;
+        setInterval(() => {
+            try {
+                const input = findScriptInput();
+                const host = input && input.closest('[role="dialog"]');
+                if (!host || host.querySelector('[data-nai-release-btn]')) return;
+                const imp = host.querySelector('button[title="Import Script"]')
+                    || Array.from(host.querySelectorAll('button')).find(b => String(b.textContent || '').trim() === 'Import');
+                if (!imp || !imp.parentElement) return;
+                const wrap = document.createElement('div');
+                wrap.style.cssText = 'display:flex;margin:6px 0;';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.setAttribute('data-nai-release-btn', '1');
+                btn.className = imp.className;
+                btn.title = 'Import scripts from the newest NAIPhone release';
+                btn.textContent = '⬇ Latest release';
+                btn.style.cssText = 'flex:1 1 0%;width:100%;justify-content:center;font-size:0.875rem;';
+                btn.addEventListener('click', async () => {
+                    if (_releaseBusy || _running) return;
+                    _releaseBusy = true;
+                    btn.textContent = 'Loading…';
+                    try {
+                        showReleasePicker(host, await loadRelease());
+                    } catch (e) {
+                        console.warn('[NAI Bridge] latest release failed:', e);
+                        toast('Could not load the latest release: ' + String(e && e.message || e).slice(0, 80), '#7f1d1d');
+                    } finally {
+                        _releaseBusy = false;
+                        btn.textContent = '⬇ Latest release';
+                    }
+                });
+                wrap.appendChild(btn);
+                imp.parentElement.insertAdjacentElement('afterend', wrap);
+            } catch (_) {}
+        }, 1000);
     })();
 
     // 8.4.22: voice messages with the browser's voice. With the phone setting

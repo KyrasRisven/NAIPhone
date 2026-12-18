@@ -1,0 +1,78 @@
+# Publishes the newest release on GitHub Pages, so the bridge can download it.
+#
+# The release files themselves (github.com/.../releases/download/...) come from a
+# server that sends no CORS header, so a script in the NovelAI page cannot read
+# them. GitHub Pages sends "Access-Control-Allow-Origin: *". This workflow copies
+# the release zip to Pages, without a new build, so Pages holds the same bytes:
+#
+#   https://<owner>.github.io/<repo>/latest/NAIPhone.zip           the release zip
+#   https://<owner>.github.io/<repo>/latest/NAIPhone-bridge.user.js the bridge from that zip
+#   https://<owner>.github.io/<repo>/latest/latest.json             tag, name, date, zip size
+#
+# The bridge reads latest.json and NAIPhone.zip ("Latest release" in NovelAI's
+# User Scripts window), and Tampermonkey updates the bridge from
+# NAIPhone-bridge.user.js (@updateURL).
+#
+# One-time setup by the repo owner: Settings > Pages > Build and deployment >
+# Source: "GitHub Actions". Each release needs one .zip file attached, with
+# NAIPhone-bridge.user.js and the .naiscript files at its top level. To publish
+# again by hand (for example after the zip was added late), run this workflow from
+# the Actions tab.
+name: Publish release to Pages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Download the release zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG:-}" ]; then
+            TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          fi
+          echo "Release $TAG"
+          mkdir -p dl site/latest
+          # A zip that is uploaded right after "Publish" can come a little late.
+          for i in $(seq 1 20); do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir dl --clobber && ls dl/*.zip >/dev/null 2>&1 && break
+            echo "No zip on $TAG yet, try $i of 20"
+            sleep 15
+          done
+          zip=$(ls dl/*.zip | head -n 1)
+          cp "$zip" site/latest/NAIPhone.zip
+          unzip -o -j "$zip" NAIPhone-bridge.user.js -d site/latest
+          name=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name -q .name)
+          date=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json publishedAt -q .publishedAt)
+          size=$(stat -c %s site/latest/NAIPhone.zip)
+          TAG="$TAG" NAME="$name" DATE="$date" SIZE="$size" python3 -c 'import json,os; print(json.dumps({"tag": os.environ["TAG"], "name": os.environ["NAME"], "publishedAt": os.environ["DATE"], "zip": "NAIPhone.zip", "zipBytes": int(os.environ["SIZE"])}))' > site/latest/latest.json
+          cat site/latest/latest.json
+          printf '<!doctype html><meta charset="utf-8"><title>NAIPhone</title><p>NAIPhone %s: <a href="latest/NAIPhone.zip">NAIPhone.zip</a>, <a href="latest/NAIPhone-bridge.user.js">bridge</a>.</p>\n' "$TAG" > site/index.html
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

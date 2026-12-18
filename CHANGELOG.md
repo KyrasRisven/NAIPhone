@@ -30,6 +30,10 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Streamr › <<<STREAMR_DATA>>> blocks in the Lorebook. A [CHANNEL: Name] section holds the channel's streamr: tags, its symbols, its viewers and its running gags. Streamr reads these blocks when it opens, so a channel gets its viewers with no AI generation. See streamr_lorebook_data_format.md.
 - New: Streamr › Settings › 📚 Lorebook Data. "Write Tags menu changes" writes each change in 🏷️ Tags to the Lorebook. The change goes to the entry that holds the tag now, or else to the channel's section in a <<<STREAMR_DATA>>> block. "Live Sync" writes each change of the viewers and the running gags to the blocks. Both are off at first, and NovelAI asks you once for the permission to edit the Lorebook (Streamr 1.43.0).
 
+## Bridge 8.4.29
+- New: Tampermonkey now updates the bridge by itself when a new NAIPhone release comes out, by default once a day. Install this version once by hand, and the next versions come on their own. To check at once, use "Check for userscript updates" in the Tampermonkey menu.
+- New: ⬇ Latest release in NovelAI's User Scripts window. It lists the scripts in the newest NAIPhone release, with the version that you have. Scripts with a newer version are ticked. Tick what you want and tap Import. NAIPhone and NAIPhone Lite cannot both be ticked. The import then works like a batch import: you choose To My Account or To This Story once.
+
 ## Bridge 8.4.28
 - New: Import several scripts at once. In NovelAI's User Scripts window, tap Import and select all the files, such as NAIPhone and its add-on apps. Choose To My Account or To This Story for the first file, and the bridge uses that choice for the rest. It also confirms Upgrade and Replace when a script already exists. A downgrade still waits for your click.
 
