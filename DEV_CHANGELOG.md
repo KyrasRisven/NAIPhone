@@ -4,6 +4,14 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
+### Hex: changing it mid-way, breaking it, aftermath, 🔮
+- New `HexState` fields: `breakWhen`, `breakKnown`, `pace` (`HEX_PACE`), `pending` ({dials, crushes, steps}), `changed` (lines for the next reply), `aftermath` ({what, how, left, total}).
+- `src/hex/changes.ts`: `applyHexChange` is the one way to change traits and crushes. A running hex keeps its timer (`hexTimerFor`) and records `changed` ("Confidence: 8 → 10"); with a pace it sets `pending` targets instead. `hexPendingStep` runs at the start of a consumed `hexInstructionFor`, stepping in the 0-11 numbers the player sees, so the reply shows the new value and hears the step. Other Hex-screen edits keep the timer too.
+- `hexEndPatch` / `endHex`: wear-off, Lift and a break leave `aftermath` for `HEX_AFTERMATH_REPLIES` (3) replies: a full note, then two lighter ones. Replaces the old one-line `wornOff` note.
+- Break condition: the hex block gives it (known or not) and asks for a last line `HEX BROKEN`; `extractHexBrokenMarker` in reply-generation ends every active hex in the chat that has a break condition (the character, group members, you).
+- 🔮 badge on the header avatar (top corner; amber while creeping or a change is arriving) opens `openHexQuickPanel`.
+- Show, don't tell: the awareness, creep and "let it hit" wording now say it shows in how they act, and the block adds a line against announcing it.
+
 ### Leaving a chat
 - `src/messenger/leaving.ts`: `AppCache.chat_sim_left[threadId] = { by: "you" | "them", at }`, one-to-one chats only. `chatLeftGate` runs at the top of `generateChatReply`: they left → your message is saved with no reply (`skipAI`); you left → your message clears it; idle, background and plain "reply" calls stop; any call with an instruction (time skip, Director) goes ahead.
 - The character leaves with a last line `LEAVE` (`rp_npc_leave`, on by default; offered only while texting, since `MODE: texting` covers leaving in person). `leaveChatAsThem` runs after the reply is saved.
