@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.50
+version: 1.0.51
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.50";
+const APP_VERSION = "1.0.51";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -583,6 +583,8 @@ const DEFAULT_SETTINGS = {
     notifyOnMeetupArrival: true,
     autoParseLoreMapData: true,
     ignoreLoreMapData: false,
+    // 1.0.51: write each map change to the map data blocks of the Lorebook.
+    liveSyncLoreMapData: false,
     // 1.0.20: hand uniforms to the closet app (Dressr) as saved outfits.
     uniformsToWardrobe: true,
     // 1.0.23: move characters (and the player) when the story or a chat says so.
@@ -790,6 +792,14 @@ let _modalOverrideUniformMode = "override";
 let _modalOverrideSuppress = "";
 let _modalOverridePieces = {};
 let _loreEntriesCache = [];
+// 1.0.51: Live Sync. _contactsLoadedOnce: the contact list came from the host at
+// least once, so the names in a section are right. heldBack: the removed
+// things that wait for an answer of the player, as sorted keys joined by "|".
+let _contactsLoadedOnce = false;
+let _liveSyncTimer = null;
+let _liveSyncRunning = false;
+let _liveSyncAgain = false;
+let _liveSyncInfo = { note: "", heldBack: "" };
 let _loreSearchQuery = "";
 let _loreShowDisabled = false;
 let _lorePickerPage = 0;
@@ -3586,6 +3596,258 @@ async function syncMaprDataFromLorebook(state, opts) {
     };
 }
 
+// 1.0.51: one function for each kind of section, so Live Sync can write the
+// section of one thing. Each returns the lines of the section, with no blank
+// line at the end. A line break inside a value would break the format, so
+// mapDataCleanLines turns it into a space.
+function mapDataCleanLines(lines) {
+    return lines.map(function (l) { return String(l).replace(/\s*[\r\n]+\s*/g, " "); });
+}
+
+function mapDataWorldLines(state) {
+    if (!state.worldName) return null;
+    return mapDataCleanLines(["[WORLD]", "name: " + state.worldName]);
+}
+
+function mapDataDistrictLines(d) {
+    const lines = [];
+    lines.push("[DISTRICT: " + d.id + "]");
+    lines.push("name: " + d.name);
+    if (d.description) lines.push("description: " + d.description);
+    if (d.color) lines.push("color: " + d.color);
+    if (d.bounds) {
+        lines.push(
+            "bounds: " + Math.round(d.bounds.x) + ", " + Math.round(d.bounds.y) + ", " +
+            Math.round(d.bounds.w) + ", " + Math.round(d.bounds.h)
+        );
+    }
+    return mapDataCleanLines(lines);
+}
+
+function mapDataLocationLines(state, loc) {
+    const lines = [];
+    ensureLocationUniformStructures(loc);
+    lines.push("[LOCATION: " + loc.id + "]");
+    lines.push("name: " + loc.name);
+    if (loc.lorebookEntryId) lines.push("lorebook_entry: " + loc.lorebookEntryId);
+    if (loc.districtId) lines.push("district: " + loc.districtId);
+    lines.push("category: " + loc.category);
+    lines.push("role: " + inferVenueRole(loc));
+    lines.push("indoor: " + (loc.isIndoor !== false ? "true" : "false"));
+    if (loc.adultOnly) lines.push("adult: true");
+    if (typeof loc.servesAlcohol === "boolean") lines.push("alcohol: " + (loc.servesAlcohol ? "true" : "false"));
+    if (loc.isClothesSource) lines.push("clothes_source: true");
+    if (loc.size && normalizeLocationSize(loc.size) !== "medium") lines.push("size: " + normalizeLocationSize(loc.size));
+    if (isOffMapLocation(loc)) {
+        lines.push("off_map: true");
+        lines.push("off_map_distance: " + getOffMapDistanceUnits(loc));
+    } else {
+        lines.push("coords: " + Math.round(loc.x) + ", " + Math.round(loc.y));
+        if (loc.hiddenOnMap) lines.push("hidden_on_map: true");
+    }
+    lines.push("hours: " + clampNum(loc.openHour, 0, 23, 0) + "-" + clampNum(loc.closeHour, 1, 24, 24));
+    if (loc.suggestedOutfitCategory) lines.push("outfit_hint: " + loc.suggestedOutfitCategory);
+    if (loc.isFavorite) lines.push("favorite: true");
+    if (loc.description) lines.push("description: " + loc.description.replace(/\r?\n/g, " "));
+    if (loc.proseSummary && loc.proseSummary !== loc.name) lines.push("prose: " + loc.proseSummary.replace(/\r?\n/g, " "));
+
+    const residents = getPersonalContacts()
+        .filter(function (c) { return findHomeLocationForCharacter(state, c.lorebookId) === loc.id; })
+        .map(function (c) { return c.displayName; });
+    const workers = getContactsByRoleAtLocation(state, loc.id, "staff").map(function (c) { return c.displayName; });
+    const students = getContactsByRoleAtLocation(state, loc.id, "students").map(function (c) { return c.displayName; });
+    if (residents.length > 0) lines.push("residents: " + residents.join(", "));
+    if (workers.length > 0) lines.push("workers: " + workers.join(", "));
+    if (students.length > 0) lines.push("students: " + students.join(", "));
+
+    if (loc.v5BaseTags) lines.push("v5_base: " + loc.v5BaseTags);
+    if (loc.v5DayTags) lines.push("v5_day: " + loc.v5DayTags);
+    if (loc.v5NightTags) lines.push("v5_night: " + loc.v5NightTags);
+    if (loc.v5WeatherIndoorTags) lines.push("v5_weather_in: " + loc.v5WeatherIndoorTags);
+    if (loc.v5WeatherOutdoorTags) lines.push("v5_weather_out: " + loc.v5WeatherOutdoorTags);
+
+    for (let s = 0; s < (loc.subZones || []).length; s++) {
+        const sz = loc.subZones[s];
+        lines.push("");
+        lines.push("[SUBZONE: " + sz.id + "]");
+        lines.push("name: " + sz.name);
+        lines.push("indoor: " + (sz.isIndoor !== false ? "true" : "false"));
+        if (sz.isPrivate === true) lines.push("private: true");
+        if (sz.entry === "public" || sz.entry === "staff") lines.push("entry: " + sz.entry);
+        if (sz.isClothesSource === true) lines.push("clothes_source: true");
+        if (sz.proseSummary && sz.proseSummary !== sz.name) lines.push("prose: " + sz.proseSummary);
+        if (sz.v5Tags) lines.push("v5_tags: " + sz.v5Tags);
+    }
+
+    const roleIds = ["all", "staff", "students"];
+    for (let r = 0; r < roleIds.length; r++) {
+        const rid = roleIds[r];
+        const slot = loc.uniformSlots[rid];
+        if (!isUniformSlotConfigured(slot)) continue;
+        lines.push("");
+        lines.push("[UNIFORM: " + rid + "]");
+        lines.push("enabled: true");
+        if (slot.name) lines.push("name: " + slot.name);
+        lines.push("mode: " + normalizeUniformMode(slot.uniformMode));
+        lines.push("tier: " + normalizeUniformTier(slot.tier));
+        if (slot.v5Tags) lines.push("v5_tags: " + slot.v5Tags);
+        if (slot.prose) lines.push("prose: " + slot.prose);
+        if (slot.suppressTags) lines.push("suppress: " + slot.suppressTags);
+        uniformPieceList(slot.pieces).forEach(function (p) { lines.push(p.slot + ": " + p.tags); });
+    }
+
+    const ovKeys = Object.keys(loc.uniformOverrides || {});
+    for (let o = 0; o < ovKeys.length; o++) {
+        const cid = ovKeys[o];
+        const ov = loc.uniformOverrides[cid];
+        if (!ov || ov.mode === "default") continue;
+        const charLabel = (cid === _personaInfo.personaId || cid === "__PROTAGONIST__")
+            ? "protagonist"
+            : getContactDisplayName(cid);
+        lines.push("");
+        lines.push("[UNIFORM_OVERRIDE: " + String(charLabel).replace(/[\[\]\r\n]/g, " ").trim() + "]");
+        lines.push("mode: " + ov.mode);
+        if (ov.mode === "custom") {
+            if (ov.name) lines.push("name: " + ov.name);
+            lines.push("layer_mode: " + normalizeUniformMode(ov.uniformMode));
+            lines.push("tier: " + normalizeUniformTier(ov.tier));
+            if (ov.v5Tags) lines.push("v5_tags: " + ov.v5Tags);
+            if (ov.prose) lines.push("prose: " + ov.prose);
+            if (ov.suppressTags) lines.push("suppress: " + ov.suppressTags);
+            uniformPieceList(ov.pieces).forEach(function (p) { lines.push(p.slot + ": " + p.tags); });
+        }
+    }
+    return mapDataCleanLines(lines);
+}
+
+// null: the character has no home, work, school or schedule to write.
+function mapDataCharacterLines(state, cid) {
+    const lines = [];
+    const sch = state.schedules[cid];
+    if (!sch) return null;
+    const wdKeys = Object.keys(sch.weekday || {});
+    const weKeys = Object.keys(sch.weekend || {});
+    const hasAssignments = !!(
+        sch.homeLocationId ||
+        sch.workLocationId ||
+        sch.schoolLocationId ||
+        sch.loreHomeHint ||
+        sch.loreWorkSchoolHint
+    );
+    const hasExtras = (sch.weekdayTimed || []).length > 0 || (sch.weekendTimed || []).length > 0 || (sch.overrides || []).length > 0;
+    if (!hasAssignments && !hasExtras && wdKeys.length === 0 && weKeys.length === 0) return null;
+
+    const charName = getContactDisplayName(cid);
+    lines.push("[CHARACTER: " + String(charName).replace(/[\[\]\r\n]/g, " ").trim() + "]");
+    if (cid && cid !== charName) lines.push("lorebook_entry: " + cid);
+    if (sch.homeLocationId && state.locations[sch.homeLocationId]) {
+        lines.push("home: " + sch.homeLocationId);
+        if (sch.homeLocked === false) lines.push("home_locked: false");
+    }
+    if (sch.workLocationId && state.locations[sch.workLocationId]) {
+        lines.push("work: " + sch.workLocationId);
+        if (sch.workLocked === false) lines.push("work_locked: false");
+    }
+    if (sch.schoolLocationId && state.locations[sch.schoolLocationId]) {
+        lines.push("school: " + sch.schoolLocationId);
+        if (sch.schoolLocked === false) lines.push("school_locked: false");
+    }
+    if (sch.goesToSchool === true) lines.push("goes_to_school: true");
+    if (sch.nightClasses === true) lines.push("night_classes: true");
+    if (sch.loreHomeHint) lines.push("lore_home_hint: " + sch.loreHomeHint.replace(/\r?\n/g, " "));
+    if (sch.loreWorkSchoolHint) lines.push("lore_work_school_hint: " + sch.loreWorkSchoolHint.replace(/\r?\n/g, " "));
+
+    // 1.0.26: one slot as "place / room | activity | probability | detours".
+    const formatSlotValue = function (slot) {
+        const locRef = slot.locationId + (slot.subZoneId ? (" / " + slot.subZoneId) : "");
+        const act = String(slot.activity || "").replace(/\|/g, "-").replace(/\r?\n/g, " ").trim();
+        const prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
+        const detourParts = [];
+        if (Array.isArray(slot.detourOptions)) {
+            for (let di = 0; di < slot.detourOptions.length; di++) {
+                const dOpt = slot.detourOptions[di];
+                if (!dOpt || !dOpt.locationId || !state.locations[dOpt.locationId]) continue;
+                const dLocRef = dOpt.locationId + (dOpt.subZoneId ? (" / " + dOpt.subZoneId) : "");
+                const dAct = String(dOpt.activity || "").replace(/[|;:]/g, "-").replace(/\r?\n/g, " ").trim();
+                detourParts.push(dAct ? (dLocRef + ":" + dAct) : dLocRef);
+            }
+        }
+        const hasDetours = detourParts.length > 0;
+        const probSuffix = (Math.abs(prob - 0.9) > 0.001 || hasDetours) ? (" | " + Number(prob.toFixed(2))) : "";
+        const detourSuffix = hasDetours ? (" | " + detourParts.join("; ")) : "";
+        return locRef + " | " + (act || ("At " + state.locations[slot.locationId].name)) + probSuffix + detourSuffix;
+    };
+    const hhmm = function (m) {
+        const h = Math.floor(m / 60);
+        const mi = m % 60;
+        return (h < 10 ? "0" : "") + h + ":" + (mi < 10 ? "0" : "") + mi;
+    };
+    // Block lines, then timed lines ("09:15-11:00: ...").
+    const slotLines = function (dayMap, timed) {
+        const outLines = [];
+        for (let b = 0; b < TIME_BLOCKS.length; b++) {
+            const bid = TIME_BLOCKS[b].id;
+            const slot = dayMap && dayMap[bid];
+            if (!slot || !slot.locationId || !state.locations[slot.locationId]) continue;
+            outLines.push(bid + ": " + formatSlotValue(slot));
+        }
+        (Array.isArray(timed) ? timed : []).forEach(function (t) {
+            if (!t || !state.locations[t.locationId]) return;
+            outLines.push(hhmm(t.startMin) + "-" + hhmm(t.endMin) + ": " + formatSlotValue(t));
+        });
+        return outLines;
+    };
+    const formatDaySlots = function (dayLabel, dayMap, timed) {
+        const outLines = slotLines(dayMap, timed);
+        if (outLines.length > 0) {
+            lines.push("");
+            lines.push("[" + dayLabel + "]");
+            for (let k = 0; k < outLines.length; k++) lines.push(outLines[k]);
+        }
+    };
+
+    formatDaySlots("WEEKDAY", sch.weekday, sch.weekdayTimed);
+    formatDaySlots("WEEKEND", sch.weekend, sch.weekendTimed);
+    (Array.isArray(sch.overrides) ? sch.overrides : []).forEach(function (ov) {
+        const r = ov.rule || {};
+        lines.push("");
+        lines.push("[SCHEDULE_OVERRIDE: " + String(ov.name || "Override").replace(/[\]\r\n]/g, " ") + "]");
+        if (r.type === "weekdays") lines.push("days: " + (r.days || []).map(function (d) { return WEEKDAY_SHORT[d]; }).join(", "));
+        else if (r.type === "dates") lines.push("dates: " + (r.dates || []).join(", "));
+        else if (r.type === "months") lines.push("months: " + (r.months || []).map(function (m) { return MONTH_SHORT[m - 1]; }).join(", "));
+        else if (r.type === "seasons") lines.push("seasons: " + (r.seasons || []).join(", "));
+        if (ov.replaceDay) lines.push("whole_day: yes");
+        if (ov.enabled === false) lines.push("active: no");
+        slotLines(ov.blocks, ov.timed).forEach(function (l) { lines.push(l); });
+    });
+    return mapDataCleanLines(lines);
+}
+
+// Every thing that the export writes, in the order of the export.
+// key: "world", "d:<district ID>", "l:<place ID>", "c:<character ID>".
+function listMapDataThings(state) {
+    const out = [];
+    const add = function (key, kind, name, lines) {
+        if (lines && lines.length > 0) out.push({ key: key, kind: kind, name: String(name || ""), lines: lines });
+    };
+    add("world", "world", state.worldName, mapDataWorldLines(state));
+    const dKeys = Object.keys(state.districts || {});
+    for (let i = 0; i < dKeys.length; i++) {
+        const d = state.districts[dKeys[i]];
+        if (d) add("d:" + d.id, "district", d.name, mapDataDistrictLines(d));
+    }
+    const lKeys = Object.keys(state.locations || {});
+    for (let i = 0; i < lKeys.length; i++) {
+        const loc = state.locations[lKeys[i]];
+        if (loc) add("l:" + loc.id, "location", loc.name, mapDataLocationLines(state, loc));
+    }
+    const sKeys = Object.keys(state.schedules || {});
+    for (let i = 0; i < sKeys.length; i++) {
+        if (state.schedules[sKeys[i]]) add("c:" + sKeys[i], "character", getContactDisplayName(sKeys[i]), mapDataCharacterLines(state, sKeys[i]));
+    }
+    return out;
+}
+
 function serializeStateToMaprData(state) {
     const lines = [];
     lines.push("## APP IGNORE");
@@ -3593,233 +3855,711 @@ function serializeStateToMaprData(state) {
     lines.push("# Paste into a DISABLED Lorebook entry (Enabled: Off, no keys, Force Activation: Off)");
     lines.push("# Invisible to the story AI — parsed directly by Mapr with 0 LLM calls.");
     lines.push("");
-
-    if (state.worldName) {
-        lines.push("[WORLD]");
-        lines.push("name: " + state.worldName);
+    const things = listMapDataThings(state);
+    for (let i = 0; i < things.length; i++) {
+        for (let l = 0; l < things[i].lines.length; l++) lines.push(things[i].lines[l]);
         lines.push("");
     }
-
-    const dKeys = Object.keys(state.districts || {});
-    for (let i = 0; i < dKeys.length; i++) {
-        const d = state.districts[dKeys[i]];
-        if (!d) continue;
-        lines.push("[DISTRICT: " + d.id + "]");
-        lines.push("name: " + d.name);
-        if (d.description) lines.push("description: " + d.description);
-        if (d.color) lines.push("color: " + d.color);
-        if (d.bounds) {
-            lines.push(
-                "bounds: " + Math.round(d.bounds.x) + ", " + Math.round(d.bounds.y) + ", " +
-                Math.round(d.bounds.w) + ", " + Math.round(d.bounds.h)
-            );
-        }
-        lines.push("");
-    }
-
-    const lKeys = Object.keys(state.locations || {});
-    for (let i = 0; i < lKeys.length; i++) {
-        const loc = state.locations[lKeys[i]];
-        if (!loc) continue;
-        ensureLocationUniformStructures(loc);
-        lines.push("[LOCATION: " + loc.id + "]");
-        lines.push("name: " + loc.name);
-        if (loc.lorebookEntryId) lines.push("lorebook_entry: " + loc.lorebookEntryId);
-        if (loc.districtId) lines.push("district: " + loc.districtId);
-        lines.push("category: " + loc.category);
-        lines.push("role: " + inferVenueRole(loc));
-        lines.push("indoor: " + (loc.isIndoor !== false ? "true" : "false"));
-        if (loc.adultOnly) lines.push("adult: true");
-        if (typeof loc.servesAlcohol === "boolean") lines.push("alcohol: " + (loc.servesAlcohol ? "true" : "false"));
-        if (loc.isClothesSource) lines.push("clothes_source: true");
-        if (loc.size && normalizeLocationSize(loc.size) !== "medium") lines.push("size: " + normalizeLocationSize(loc.size));
-        if (isOffMapLocation(loc)) {
-            lines.push("off_map: true");
-            lines.push("off_map_distance: " + getOffMapDistanceUnits(loc));
-        } else {
-            lines.push("coords: " + Math.round(loc.x) + ", " + Math.round(loc.y));
-            if (loc.hiddenOnMap) lines.push("hidden_on_map: true");
-        }
-        lines.push("hours: " + clampNum(loc.openHour, 0, 23, 0) + "-" + clampNum(loc.closeHour, 1, 24, 24));
-        if (loc.suggestedOutfitCategory) lines.push("outfit_hint: " + loc.suggestedOutfitCategory);
-        if (loc.isFavorite) lines.push("favorite: true");
-        if (loc.description) lines.push("description: " + loc.description.replace(/\r?\n/g, " "));
-        if (loc.proseSummary && loc.proseSummary !== loc.name) lines.push("prose: " + loc.proseSummary.replace(/\r?\n/g, " "));
-
-        const residents = getPersonalContacts()
-            .filter(function (c) { return findHomeLocationForCharacter(state, c.lorebookId) === loc.id; })
-            .map(function (c) { return c.displayName; });
-        const workers = getContactsByRoleAtLocation(state, loc.id, "staff").map(function (c) { return c.displayName; });
-        const students = getContactsByRoleAtLocation(state, loc.id, "students").map(function (c) { return c.displayName; });
-        if (residents.length > 0) lines.push("residents: " + residents.join(", "));
-        if (workers.length > 0) lines.push("workers: " + workers.join(", "));
-        if (students.length > 0) lines.push("students: " + students.join(", "));
-
-        if (loc.v5BaseTags) lines.push("v5_base: " + loc.v5BaseTags);
-        if (loc.v5DayTags) lines.push("v5_day: " + loc.v5DayTags);
-        if (loc.v5NightTags) lines.push("v5_night: " + loc.v5NightTags);
-        if (loc.v5WeatherIndoorTags) lines.push("v5_weather_in: " + loc.v5WeatherIndoorTags);
-        if (loc.v5WeatherOutdoorTags) lines.push("v5_weather_out: " + loc.v5WeatherOutdoorTags);
-
-        for (let s = 0; s < (loc.subZones || []).length; s++) {
-            const sz = loc.subZones[s];
-            lines.push("");
-            lines.push("[SUBZONE: " + sz.id + "]");
-            lines.push("name: " + sz.name);
-            lines.push("indoor: " + (sz.isIndoor !== false ? "true" : "false"));
-            if (sz.isPrivate === true) lines.push("private: true");
-            if (sz.entry === "public" || sz.entry === "staff") lines.push("entry: " + sz.entry);
-            if (sz.isClothesSource === true) lines.push("clothes_source: true");
-            if (sz.proseSummary && sz.proseSummary !== sz.name) lines.push("prose: " + sz.proseSummary);
-            if (sz.v5Tags) lines.push("v5_tags: " + sz.v5Tags);
-        }
-
-        const roleIds = ["all", "staff", "students"];
-        for (let r = 0; r < roleIds.length; r++) {
-            const rid = roleIds[r];
-            const slot = loc.uniformSlots[rid];
-            if (!isUniformSlotConfigured(slot)) continue;
-            lines.push("");
-            lines.push("[UNIFORM: " + rid + "]");
-            lines.push("enabled: true");
-            if (slot.name) lines.push("name: " + slot.name);
-            lines.push("mode: " + normalizeUniformMode(slot.uniformMode));
-            lines.push("tier: " + normalizeUniformTier(slot.tier));
-            if (slot.v5Tags) lines.push("v5_tags: " + slot.v5Tags);
-            if (slot.prose) lines.push("prose: " + slot.prose);
-            if (slot.suppressTags) lines.push("suppress: " + slot.suppressTags);
-            uniformPieceList(slot.pieces).forEach(function (p) { lines.push(p.slot + ": " + p.tags); });
-        }
-
-        const ovKeys = Object.keys(loc.uniformOverrides || {});
-        for (let o = 0; o < ovKeys.length; o++) {
-            const cid = ovKeys[o];
-            const ov = loc.uniformOverrides[cid];
-            if (!ov || ov.mode === "default") continue;
-            const charLabel = (cid === _personaInfo.personaId || cid === "__PROTAGONIST__")
-                ? "protagonist"
-                : getContactDisplayName(cid);
-            lines.push("");
-            lines.push("[UNIFORM_OVERRIDE: " + charLabel + "]");
-            lines.push("mode: " + ov.mode);
-            if (ov.mode === "custom") {
-                if (ov.name) lines.push("name: " + ov.name);
-                lines.push("layer_mode: " + normalizeUniformMode(ov.uniformMode));
-                lines.push("tier: " + normalizeUniformTier(ov.tier));
-                if (ov.v5Tags) lines.push("v5_tags: " + ov.v5Tags);
-                if (ov.prose) lines.push("prose: " + ov.prose);
-                if (ov.suppressTags) lines.push("suppress: " + ov.suppressTags);
-                uniformPieceList(ov.pieces).forEach(function (p) { lines.push(p.slot + ": " + p.tags); });
-            }
-        }
-        lines.push("");
-    }
-
-    const sKeys = Object.keys(state.schedules || {});
-    for (let i = 0; i < sKeys.length; i++) {
-        const cid = sKeys[i];
-        const sch = state.schedules[cid];
-        if (!sch) continue;
-        const wdKeys = Object.keys(sch.weekday || {});
-        const weKeys = Object.keys(sch.weekend || {});
-        const hasAssignments = !!(
-            sch.homeLocationId ||
-            sch.workLocationId ||
-            sch.schoolLocationId ||
-            sch.loreHomeHint ||
-            sch.loreWorkSchoolHint
-        );
-        const hasExtras = (sch.weekdayTimed || []).length > 0 || (sch.weekendTimed || []).length > 0 || (sch.overrides || []).length > 0;
-        if (!hasAssignments && !hasExtras && wdKeys.length === 0 && weKeys.length === 0) continue;
-
-        const charName = getContactDisplayName(cid);
-        lines.push("[CHARACTER: " + charName + "]");
-        if (cid && cid !== charName) lines.push("lorebook_entry: " + cid);
-        if (sch.homeLocationId && state.locations[sch.homeLocationId]) {
-            lines.push("home: " + sch.homeLocationId);
-            if (sch.homeLocked === false) lines.push("home_locked: false");
-        }
-        if (sch.workLocationId && state.locations[sch.workLocationId]) {
-            lines.push("work: " + sch.workLocationId);
-            if (sch.workLocked === false) lines.push("work_locked: false");
-        }
-        if (sch.schoolLocationId && state.locations[sch.schoolLocationId]) {
-            lines.push("school: " + sch.schoolLocationId);
-            if (sch.schoolLocked === false) lines.push("school_locked: false");
-        }
-        if (sch.goesToSchool === true) lines.push("goes_to_school: true");
-        if (sch.nightClasses === true) lines.push("night_classes: true");
-        if (sch.loreHomeHint) lines.push("lore_home_hint: " + sch.loreHomeHint.replace(/\r?\n/g, " "));
-        if (sch.loreWorkSchoolHint) lines.push("lore_work_school_hint: " + sch.loreWorkSchoolHint.replace(/\r?\n/g, " "));
-
-        // 1.0.26: one slot as "place / room | activity | probability | detours".
-        const formatSlotValue = function (slot) {
-            const locRef = slot.locationId + (slot.subZoneId ? (" / " + slot.subZoneId) : "");
-            const act = String(slot.activity || "").replace(/\|/g, "-").replace(/\r?\n/g, " ").trim();
-            const prob = clampNum(slot.probability, 0.05, 1.0, 0.9);
-            const detourParts = [];
-            if (Array.isArray(slot.detourOptions)) {
-                for (let di = 0; di < slot.detourOptions.length; di++) {
-                    const dOpt = slot.detourOptions[di];
-                    if (!dOpt || !dOpt.locationId || !state.locations[dOpt.locationId]) continue;
-                    const dLocRef = dOpt.locationId + (dOpt.subZoneId ? (" / " + dOpt.subZoneId) : "");
-                    const dAct = String(dOpt.activity || "").replace(/[|;:]/g, "-").replace(/\r?\n/g, " ").trim();
-                    detourParts.push(dAct ? (dLocRef + ":" + dAct) : dLocRef);
-                }
-            }
-            const hasDetours = detourParts.length > 0;
-            const probSuffix = (Math.abs(prob - 0.9) > 0.001 || hasDetours) ? (" | " + Number(prob.toFixed(2))) : "";
-            const detourSuffix = hasDetours ? (" | " + detourParts.join("; ")) : "";
-            return locRef + " | " + (act || ("At " + state.locations[slot.locationId].name)) + probSuffix + detourSuffix;
-        };
-        const hhmm = function (m) {
-            const h = Math.floor(m / 60);
-            const mi = m % 60;
-            return (h < 10 ? "0" : "") + h + ":" + (mi < 10 ? "0" : "") + mi;
-        };
-        // Block lines, then timed lines ("09:15-11:00: ...").
-        const slotLines = function (dayMap, timed) {
-            const outLines = [];
-            for (let b = 0; b < TIME_BLOCKS.length; b++) {
-                const bid = TIME_BLOCKS[b].id;
-                const slot = dayMap && dayMap[bid];
-                if (!slot || !slot.locationId || !state.locations[slot.locationId]) continue;
-                outLines.push(bid + ": " + formatSlotValue(slot));
-            }
-            (Array.isArray(timed) ? timed : []).forEach(function (t) {
-                if (!t || !state.locations[t.locationId]) return;
-                outLines.push(hhmm(t.startMin) + "-" + hhmm(t.endMin) + ": " + formatSlotValue(t));
-            });
-            return outLines;
-        };
-        const formatDaySlots = function (dayLabel, dayMap, timed) {
-            const outLines = slotLines(dayMap, timed);
-            if (outLines.length > 0) {
-                lines.push("");
-                lines.push("[" + dayLabel + "]");
-                for (let k = 0; k < outLines.length; k++) lines.push(outLines[k]);
-            }
-        };
-
-        formatDaySlots("WEEKDAY", sch.weekday, sch.weekdayTimed);
-        formatDaySlots("WEEKEND", sch.weekend, sch.weekendTimed);
-        (Array.isArray(sch.overrides) ? sch.overrides : []).forEach(function (ov) {
-            const r = ov.rule || {};
-            lines.push("");
-            lines.push("[SCHEDULE_OVERRIDE: " + String(ov.name || "Override").replace(/[\]\r\n]/g, " ") + "]");
-            if (r.type === "weekdays") lines.push("days: " + (r.days || []).map(function (d) { return WEEKDAY_SHORT[d]; }).join(", "));
-            else if (r.type === "dates") lines.push("dates: " + (r.dates || []).join(", "));
-            else if (r.type === "months") lines.push("months: " + (r.months || []).map(function (m) { return MONTH_SHORT[m - 1]; }).join(", "));
-            else if (r.type === "seasons") lines.push("seasons: " + (r.seasons || []).join(", "));
-            if (ov.replaceDay) lines.push("whole_day: yes");
-            if (ov.enabled === false) lines.push("active: no");
-            slotLines(ov.blocks, ov.timed).forEach(function (l) { lines.push(l); });
-        });
-        lines.push("");
-    }
-
     lines.push(MAPR_DATA_END);
     return lines.join("\n");
+}
+
+// ── Live Sync to the Lorebook (1.0.51) ──────────────────────────────────────
+// With the setting "liveSyncLoreMapData" on, Mapr writes map changes to the
+// map data blocks of the Lorebook. A "thing" is the world name, a district, a
+// place or a character. Each thing stays in the entry that holds its section.
+// Mapr writes only the section of a thing that changed, and all other text of
+// the entry stays as it is. A new thing goes into the one map data entry, or
+// into an entry of its own when the Lorebook has several map data entries.
+// state.liveSyncKnown[key] is "<hash of the section>:<hash of entry ID and
+// section header>". Keys: "world", "d:<district ID>", "l:<place ID>",
+// "c:<character ID>". A thing with no value yet is only recorded (no write),
+// so a section that did not change is never written.
+
+const LIVE_SYNC_DELAY_MS = 3000;
+// More removed places and districts than this in one pass wait for an answer
+// of the player. A removed character always waits, because a schedule holds
+// much work of the author.
+const LIVE_SYNC_DELETE_CAP = 3;
+const LIVE_SYNC_ENTRY_PREFIX = "Mapr Data: ";
+const LIVE_SYNC_PERMISSION_REASON = "Mapr writes map changes to the map data entries of the Lorebook.";
+
+function normalizeLiveSyncKnown(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i++) {
+        if (typeof raw[keys[i]] === "string" && raw[keys[i]]) out[keys[i]] = raw[keys[i]];
+    }
+    return out;
+}
+
+function liveSyncHolderHash(entryId, header) {
+    return computeMapDataHash(String(entryId || "") + "|" + String(header || "").trim());
+}
+
+function mapDataBlockRegex() {
+    return /<<<MAPR_DATA>>>([\s\S]*?)(?:<<<END_MAPR_DATA>>>|$)/gi;
+}
+
+// Splits the body of one block. "pre" holds the lines before the first
+// section. Each chunk is one top-level section with its raw lines, so a chunk
+// that Mapr does not write stays as the author wrote it. A sub-section with no
+// fitting parent ("other") is kept raw.
+function splitMapDataBody(body) {
+    const rawLines = String(body || "").split(/\r?\n/);
+    const pre = [];
+    const chunks = [];
+    let cur = null;
+    for (let i = 0; i < rawLines.length; i++) {
+        const raw = rawLines[i];
+        const trimmed = raw.trim();
+        const m = trimmed.match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
+        if (m) {
+            const kind = m[1].trim().toUpperCase();
+            const arg = String(m[2] || "").trim();
+            let top = "";
+            if (kind === "WORLD") top = "world";
+            else if (kind === "DISTRICT") top = "district";
+            else if (kind === "LOCATION" || kind === "PLACE") top = "location";
+            else if (kind === "CHARACTER" || kind === "CHAR" || kind === "SCHEDULE") top = "character";
+            if (top) {
+                cur = { kind: top, arg: arg, header: trimmed, name: "", entryRef: "", inSub: false, lines: [raw] };
+                chunks.push(cur);
+                continue;
+            }
+            const locSub = kind === "SUBZONE" || kind === "SUB_ZONE" || kind === "ZONE" ||
+                kind === "UNIFORM" || kind === "UNIFORM_OVERRIDE" || kind === "OVERRIDE";
+            const dayKind = kind === "WEEKDAY" || kind === "WEEKEND";
+            const charSub = (dayKind && !arg) || kind === "SCHEDULE_OVERRIDE";
+            // "[SUBZONE: place / room]" names its own place, so it is not a part of this chunk.
+            const fits = !!cur && (
+                (locSub && cur.kind === "location" && arg.indexOf("/") === -1) ||
+                (charSub && cur.kind === "character")
+            );
+            if ((locSub || dayKind || charSub) && !fits) {
+                cur = { kind: "other", arg: arg, header: trimmed, name: "", entryRef: "", inSub: true, lines: [raw] };
+                chunks.push(cur);
+                continue;
+            }
+            if (cur) {
+                cur.inSub = true;
+                cur.lines.push(raw);
+            } else {
+                pre.push(raw);
+            }
+            continue;
+        }
+        if (!cur) {
+            pre.push(raw);
+            continue;
+        }
+        cur.lines.push(raw);
+        if (cur.inSub || !trimmed || trimmed.charAt(0) === "#" || trimmed.indexOf("//") === 0) continue;
+        const ci = trimmed.indexOf(":");
+        if (ci === -1) continue;
+        const key = trimmed.slice(0, ci).trim().toLowerCase().replace(/[\s\-]+/g, "_");
+        const val = trimmed.slice(ci + 1).trim();
+        if (!val) continue;
+        const isChar = cur.kind === "character";
+        if (!cur.name && (key === "name" || key === "title" || (isChar && (key === "character" || key === "char" || key === "contact")))) {
+            cur.name = val;
+        } else if (!cur.entryRef && (
+            key === "lorebook_entry" || key === "lorebook_id" || key === "lorebook_entry_id" ||
+            (!isChar && (key === "lore_entry" || key === "linked_entry")) ||
+            (isChar && (key === "character_id" || key === "contact_id" || key === "char_id" || key === "id"))
+        )) {
+            cur.entryRef = val;
+        }
+    }
+    return { pre: pre, chunks: chunks };
+}
+
+// The key of the thing that a chunk describes, or "" when the map has no such
+// thing. The rules are the rules of the Map Data import.
+function resolveMapDataChunkKey(state, ch, entries) {
+    if (!ch) return "";
+    if (ch.kind === "world") return "world";
+    if (ch.kind === "district") {
+        const ref = ch.arg || ch.name;
+        if (!ref) return "";
+        const did = slugify(ref, "dist");
+        return state.districts[did] ? ("d:" + did) : "";
+    }
+    if (ch.kind === "location") {
+        const name = String(ch.name || ch.arg || "").trim();
+        if (!name) return "";
+        const baseId = slugify(ch.arg || name, "loc");
+        if (state.locations[baseId]) return "l:" + baseId;
+        // The matches below are by link or by name, so they are weaker than the ID.
+        ch.weak = true;
+        const lKeys = Object.keys(state.locations);
+        if (ch.entryRef) {
+            const m = resolveLorebookEntryByRef(ch.entryRef, entries);
+            const eid = m ? m.id : ch.entryRef;
+            for (let i = 0; i < lKeys.length; i++) {
+                if (state.locations[lKeys[i]].lorebookEntryId === eid) return "l:" + lKeys[i];
+            }
+        }
+        const lower = name.toLowerCase();
+        for (let i = 0; i < lKeys.length; i++) {
+            if (String(state.locations[lKeys[i]].name || "").trim().toLowerCase() === lower) return "l:" + lKeys[i];
+        }
+        return "";
+    }
+    if (ch.kind === "character") {
+        const ref = ch.entryRef || ch.arg || ch.name;
+        const m = ref ? resolveLorebookEntryByRef(ref, entries) : null;
+        const cid = resolveCharacterIdForMapData({
+            resolvedLorebookEntryId: m ? m.id : (ch.entryRef || ""),
+            lorebookEntryRef: ch.entryRef,
+            charRef: ch.arg || ch.entryRef || ch.name,
+            name: ch.name || ch.arg
+        }, entries);
+        return cid ? ("c:" + cid) : "";
+    }
+    return "";
+}
+
+// A fresh place section lists only the residents, workers and students that
+// are contacts of the phone. A name of the old section that is no contact
+// stays, so the people that the phone does not know are not lost.
+function keepUnknownPeopleLines(freshLines, oldLines) {
+    const out = freshLines.slice();
+    const fields = ["residents", "workers", "students"];
+    const fieldOf = function (line) {
+        const t = String(line || "").trim();
+        const ci = t.indexOf(":");
+        if (ci === -1) return null;
+        const k = t.slice(0, ci).trim().toLowerCase();
+        return fields.indexOf(k) === -1 ? null : { key: k, names: parseMapDataCsv(t.slice(ci + 1)) };
+    };
+    // Only the lines of the place itself, not of its rooms and uniforms.
+    const topLines = function (lines) {
+        const res = [];
+        for (let i = 1; i < lines.length; i++) {
+            if (/^\s*\[/.test(lines[i])) break;
+            res.push(i);
+        }
+        return res;
+    };
+    const oldTop = topLines(oldLines);
+    for (let f = 0; f < fields.length; f++) {
+        let oldNames = [];
+        for (let i = 0; i < oldTop.length; i++) {
+            const hit = fieldOf(oldLines[oldTop[i]]);
+            if (hit && hit.key === fields[f]) oldNames = oldNames.concat(hit.names);
+        }
+        const unknown = oldNames.filter(function (n) { return n && !matchContactIdByName(n); });
+        if (unknown.length === 0) continue;
+        const freshTop = topLines(out);
+        let at = -1;
+        let names = [];
+        for (let i = 0; i < freshTop.length; i++) {
+            const hit = fieldOf(out[freshTop[i]]);
+            if (hit && hit.key === fields[f]) {
+                at = freshTop[i];
+                names = hit.names;
+            }
+        }
+        for (let u = 0; u < unknown.length; u++) {
+            const low = unknown[u].toLowerCase();
+            if (!names.some(function (n) { return String(n).toLowerCase() === low; })) names.push(unknown[u]);
+        }
+        const line = fields[f] + ": " + names.join(", ");
+        if (at !== -1) {
+            out[at] = line;
+        } else {
+            // After the last line of the place itself.
+            const insertAt = freshTop.length > 0 ? (freshTop[freshTop.length - 1] + 1) : 1;
+            let pos = insertAt;
+            while (pos > 1 && !String(out[pos - 1] || "").trim()) pos--;
+            out.splice(pos, 0, line);
+        }
+    }
+    return out;
+}
+
+function liveSyncThingMap(state) {
+    const things = listMapDataThings(state);
+    const cur = {};
+    for (let i = 0; i < things.length; i++) {
+        const t = things[i];
+        cur[t.key] = { key: t.key, kind: t.kind, name: t.name, lines: t.lines, hash: computeMapDataHash(t.lines.join("\n")) };
+    }
+    return cur;
+}
+
+// The keys of the known things that the map no longer has.
+function liveSyncGoneKeys(state, cur) {
+    return Object.keys(state.liveSyncKnown || {}).filter(function (k) { return !cur[k]; }).sort();
+}
+
+function liveSyncNothingToDo(state, cur) {
+    const known = state.liveSyncKnown || {};
+    const keys = Object.keys(cur);
+    for (let i = 0; i < keys.length; i++) {
+        const k = known[keys[i]];
+        if (!k || k.split(":")[0] !== cur[keys[i]].hash) return false;
+    }
+    return liveSyncGoneKeys(state, cur).join("|") === _liveSyncInfo.heldBack;
+}
+
+async function liveSyncAllowed(ask) {
+    try {
+        const p = api.v1.permissions;
+        if (!p || typeof p.has !== "function") return true;
+        if (await p.has("lorebookEdit")) return true;
+        if (!ask || typeof p.request !== "function") return false;
+        return !!(await p.request("lorebookEdit", LIVE_SYNC_PERMISSION_REASON));
+    } catch (e) {
+        return false;
+    }
+}
+
+function liveSyncCountText(res) {
+    const bits = [];
+    if (res.wrote > 0) bits.push("changed " + res.wrote + " " + (res.wrote === 1 ? "entry" : "entries"));
+    if (res.made > 0) bits.push("made " + res.made + " " + (res.made === 1 ? "entry" : "entries"));
+    if (res.removed > 0) bits.push("removed " + res.removed + " " + (res.removed === 1 ? "entry" : "entries"));
+    return bits.length > 0 ? ("Lorebook: " + bits.join(", ") + ".") : "The Lorebook needed no change.";
+}
+
+// One pass. opts.full writes every section that the Lorebook holds.
+// opts.removeGone: "apply" removes the sections of all removed things,
+// "keep" leaves them and forgets the removed things. opts.ask may ask for the
+// permission (only from an action of the player).
+async function runLiveMapSync(state, opts) {
+    const o = opts || {};
+    const res = { ok: false, wrote: 0, made: 0, removed: 0, heldBack: 0, failed: 0, note: "" };
+    if (!state || !state.settings || state.settings.liveSyncLoreMapData !== true) return res;
+    // The names of the characters come from the contact list of the phone.
+    if (!_contactsLoadedOnce) {
+        res.note = "wait";
+        return res;
+    }
+    if (!state.liveSyncKnown) state.liveSyncKnown = {};
+    const known = state.liveSyncKnown;
+    const cur = liveSyncThingMap(state);
+    let stateDirty = false;
+
+    if (o.removeGone === "keep") {
+        const drop = liveSyncGoneKeys(state, cur);
+        for (let i = 0; i < drop.length; i++) delete known[drop[i]];
+        if (drop.length > 0) stateDirty = true;
+        _liveSyncInfo.heldBack = "";
+    }
+    if (!o.full && !o.removeGone && liveSyncNothingToDo(state, cur)) {
+        res.ok = true;
+        return res;
+    }
+
+    const lb = api.v1.lorebook;
+    if (!lb || typeof lb.entries !== "function" || !(await liveSyncAllowed(o.ask === true))) {
+        _liveSyncInfo.note = "Mapr has no permission to edit the Lorebook. Turn Live Sync off and on again to give it.";
+        res.note = "permission";
+        if (stateDirty && _stateCache === state) await saveState(state);
+        return res;
+    }
+
+    const entries = ((await lb.entries()) || []).filter(function (e) { return e && e.id; });
+    // In step: the map holds what the blocks say, so the next open has nothing to read.
+    const inStep = collectMaprDataFromEntries(entries).hash === state.lastMapDataHash;
+    const goneKeys = liveSyncGoneKeys(state, cur);
+    const goneFound = {};
+    const held = {};
+    const plans = [];
+    const catCount = {};
+    let districtPlan = null;
+
+    // 1. Read every map data entry and decide what happens to each section.
+    for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (!hasMaprDataBlock(e.text)) continue;
+        const plan = { entry: e, blocks: [] };
+        const rx = mapDataBlockRegex();
+        let m;
+        while ((m = rx.exec(String(e.text || ""))) !== null) {
+            plan.blocks.push(splitMapDataBody(String(m[1] || "")));
+        }
+        for (let b = 0; b < plan.blocks.length; b++) {
+            const chunks = plan.blocks[b].chunks;
+            for (let c = 0; c < chunks.length; c++) {
+                const ch = chunks[c];
+                ch.act = "keep";
+                ch.key = "";
+                if (ch.kind === "other") continue;
+                const key = resolveMapDataChunkKey(state, ch, entries);
+                const holder = liveSyncHolderHash(e.id, ch.header);
+                // The section of a thing that is gone from the map. Only an exact ID
+                // match of a thing of the map wins over it.
+                let goneKey = "";
+                if (!(key && cur[key] && ch.weak !== true)) {
+                    for (let g = 0; g < goneKeys.length; g++) {
+                        if (String(known[goneKeys[g]]).split(":")[1] === holder) {
+                            goneKey = goneKeys[g];
+                            break;
+                        }
+                    }
+                }
+                if (goneKey) {
+                    ch.act = "gone";
+                    ch.key = goneKey;
+                    goneFound[goneKey] = true;
+                    continue;
+                }
+                if (key && cur[key]) {
+                    ch.key = key;
+                    const k = known[key];
+                    if (o.full || (k && k.split(":")[0] !== cur[key].hash)) {
+                        ch.act = "replace";
+                    } else if (!held[key] && k !== (cur[key].hash + ":" + holder)) {
+                        // First sight of this thing (or its section moved): record it, write nothing.
+                        known[key] = cur[key].hash + ":" + holder;
+                        stateDirty = true;
+                    }
+                    held[key] = true;
+                    if (!districtPlan && (ch.kind === "world" || ch.kind === "district")) districtPlan = plan;
+                }
+            }
+        }
+        plans.push(plan);
+        const cat = String(e.category || "");
+        catCount[cat] = (catCount[cat] || 0) + 1;
+    }
+
+    // 2. Removed things. A removed thing with no section left is forgotten.
+    const goneList = [];
+    for (let g = 0; g < goneKeys.length; g++) {
+        if (goneFound[goneKeys[g]]) {
+            goneList.push(goneKeys[g]);
+        } else {
+            delete known[goneKeys[g]];
+            stateDirty = true;
+        }
+    }
+    const applyGone = {};
+    if (o.removeGone === "apply") {
+        for (let g = 0; g < goneList.length; g++) applyGone[goneList[g]] = true;
+    } else {
+        const auto = goneList.filter(function (k) { return k.charAt(0) !== "c"; });
+        if (auto.length <= LIVE_SYNC_DELETE_CAP) {
+            for (let g = 0; g < auto.length; g++) applyGone[auto[g]] = true;
+        }
+    }
+    const waiting = goneList.filter(function (k) { return !applyGone[k]; });
+    res.heldBack = waiting.length;
+
+    // 3. Things with no section in the Lorebook.
+    const freshKeys = Object.keys(cur).filter(function (k) { return !held[k]; });
+    const newEntries = [];
+    const appendTo = function (plan, key) {
+        if (plan.blocks.length === 0) plan.blocks.push({ pre: [], chunks: [] });
+        plan.blocks[plan.blocks.length - 1].chunks.push({ kind: "new", act: "new", key: key, header: cur[key].lines[0], lines: [] });
+    };
+    const entryNote = "# Keep this entry disabled, with no keys. Mapr Live Sync keeps it in step with the map.";
+    const makeEntry = function (title, keys) {
+        const body = [];
+        for (let i = 0; i < keys.length; i++) {
+            if (i > 0) body.push("");
+            for (let l = 0; l < cur[keys[i]].lines.length; l++) body.push(cur[keys[i]].lines[l]);
+        }
+        newEntries.push({
+            id: makeUuid(),
+            displayName: LIVE_SYNC_ENTRY_PREFIX + String(title || "Map").replace(/[\r\n]+/g, " ").trim(),
+            text: "## APP IGNORE\n" + MAPR_DATA_START + "\n" + entryNote + "\n\n" + body.join("\n") + "\n" + MAPR_DATA_END,
+            keys: keys
+        });
+    };
+    if (freshKeys.length > 0) {
+        if (plans.length === 0) {
+            makeEntry(state.worldName || "Map", freshKeys);
+        } else if (plans.length === 1) {
+            for (let i = 0; i < freshKeys.length; i++) appendTo(plans[0], freshKeys[i]);
+        } else {
+            const worldKeys = freshKeys.filter(function (k) { return k === "world" || k.charAt(0) === "d"; });
+            if (worldKeys.length > 0 && districtPlan) {
+                for (let i = 0; i < worldKeys.length; i++) appendTo(districtPlan, worldKeys[i]);
+            } else if (worldKeys.length > 0) {
+                makeEntry((state.worldName || "Map") + " (world)", worldKeys);
+            }
+            for (let i = 0; i < freshKeys.length; i++) {
+                const k = freshKeys[i];
+                if (k === "world" || k.charAt(0) === "d") continue;
+                makeEntry(cur[k].name || k.slice(2), [k]);
+            }
+        }
+    }
+
+    // 4. Build the new text of each entry that changes, then write.
+    const after = [];
+    const setKnown = [];
+    for (let p = 0; p < plans.length; p++) {
+        const plan = plans[p];
+        const e = plan.entry;
+        let changes = false;
+        let left = 0;
+        const firstSeen = [];
+        for (let b = 0; b < plan.blocks.length; b++) {
+            const chunks = plan.blocks[b].chunks;
+            for (let c = 0; c < chunks.length; c++) {
+                const ch = chunks[c];
+                if (ch.act === "gone" && !applyGone[ch.key]) ch.act = "keep";
+                if (ch.act !== "keep") changes = true;
+                if (ch.act !== "gone") left++;
+            }
+        }
+        if (!changes) {
+            after.push(e);
+            continue;
+        }
+        let bi = 0;
+        const build = function (whole) {
+            const blk = plan.blocks[bi++];
+            if (!blk) return whole;
+            let touched = false;
+            const out = blk.pre.slice();
+            for (let c = 0; c < blk.chunks.length; c++) {
+                const ch = blk.chunks[c];
+                if (ch.act === "gone") {
+                    touched = true;
+                    continue;
+                }
+                if (ch.act === "replace" || ch.act === "new") {
+                    touched = true;
+                    if (out.length > 0 && String(out[out.length - 1]).trim() !== "") out.push("");
+                    const freshLines = ch.act === "replace" && ch.kind === "location"
+                        ? keepUnknownPeopleLines(cur[ch.key].lines, ch.lines)
+                        : cur[ch.key].lines;
+                    for (let l = 0; l < freshLines.length; l++) out.push(freshLines[l]);
+                    out.push("");
+                    if (firstSeen.indexOf(ch.key) === -1) firstSeen.push(ch.key);
+                    continue;
+                }
+                for (let l = 0; l < ch.lines.length; l++) out.push(ch.lines[l]);
+            }
+            if (!touched) return whole;
+            while (out.length > 0 && !String(out[0]).trim()) out.shift();
+            while (out.length > 0 && !String(out[out.length - 1]).trim()) out.pop();
+            return MAPR_DATA_START + "\n" + out.join("\n") + (out.length > 0 ? "\n" : "") + MAPR_DATA_END;
+        };
+        let text = String(e.text || "");
+        if (mapDataBlockRegex().test(text)) {
+            text = text.replace(mapDataBlockRegex(), build);
+        }
+        const rest = text.replace(mapDataBlockRegex(), "").replace(/^[ \t]*##[ \t]*APP[ \t]+IGNORE[ \t]*$/gim, "").trim();
+        try {
+            if (left === 0 && !rest) {
+                // The entry held only removed things, so nothing is left to keep.
+                await lb.removeEntry(e.id);
+                res.removed++;
+            } else if (text === String(e.text || "")) {
+                // The fresh sections are the text that the entry has. Nothing to write.
+                after.push(e);
+            } else {
+                if (typeof lb.updateEntry === "function") {
+                    await lb.updateEntry(e.id, { text: text });
+                } else {
+                    await lb.removeEntry(e.id);
+                    await lb.createEntry(Object.assign({}, e, { text: text }));
+                }
+                res.wrote++;
+                after.push(Object.assign({}, e, { text: text }));
+            }
+            for (let b = 0; b < plan.blocks.length; b++) {
+                const chunks = plan.blocks[b].chunks;
+                for (let c = 0; c < chunks.length; c++) {
+                    if (chunks[c].act === "gone") delete known[chunks[c].key];
+                }
+            }
+            for (let k = 0; k < firstSeen.length; k++) setKnown.push({ key: firstSeen[k], entryId: e.id });
+            stateDirty = true;
+        } catch (err) {
+            logError("Live Sync could not write the entry " + String(e.displayName || e.id), err);
+            res.failed++;
+            after.push(e);
+        }
+    }
+    let bestCat = "";
+    const cats = Object.keys(catCount);
+    for (let i = 0; i < cats.length; i++) {
+        if (cats[i] && (!bestCat || catCount[cats[i]] > catCount[bestCat])) bestCat = cats[i];
+    }
+    for (let n = 0; n < newEntries.length; n++) {
+        const ne = newEntries[n];
+        const rec = { id: ne.id, displayName: ne.displayName, text: ne.text, keys: [], enabled: false, forceActivation: false };
+        if (bestCat) rec.category = bestCat;
+        try {
+            await lb.createEntry(rec);
+            res.made++;
+            after.push(rec);
+            for (let k = 0; k < ne.keys.length; k++) setKnown.push({ key: ne.keys[k], entryId: ne.id });
+            stateDirty = true;
+        } catch (err) {
+            logError("Live Sync could not make the entry " + ne.displayName, err);
+            res.failed++;
+        }
+    }
+    for (let i = 0; i < setKnown.length; i++) {
+        const sk = setKnown[i];
+        known[sk.key] = cur[sk.key].hash + ":" + liveSyncHolderHash(sk.entryId, cur[sk.key].lines[0]);
+    }
+
+    // 5. Keep the "in step" mark, so the next open does not read the same data again.
+    if (res.wrote + res.made + res.removed > 0) {
+        _loreEntriesCache = [];
+        if (inStep) state.lastMapDataHash = collectMaprDataFromEntries(after).hash;
+    }
+    const oldHeld = _liveSyncInfo.heldBack;
+    _liveSyncInfo.heldBack = liveSyncGoneKeys(state, cur).join("|");
+    if (res.failed > 0) {
+        _liveSyncInfo.note = "Mapr could not write " + res.failed + " " + (res.failed === 1 ? "entry" : "entries") + ". See the script log.";
+    } else if (res.wrote + res.made + res.removed > 0) {
+        _liveSyncInfo.note = "Last write: " + liveSyncCountText(res).replace(/^Lorebook: /, "");
+    } else if (_liveSyncInfo.note.indexOf("Last write") !== 0) {
+        _liveSyncInfo.note = "";
+    }
+    if (res.heldBack > 0 && _liveSyncInfo.heldBack !== oldHeld && !o.removeGone) {
+        toast("Live Sync: " + res.heldBack + " removed " + (res.heldBack === 1 ? "thing is" : "things are") + " still in the Lorebook. See Settings in Mapr.", "info");
+    }
+    res.ok = res.failed === 0;
+    if (stateDirty && _stateCache === state) await saveState(state);
+    return res;
+}
+
+// Runs one pass, never two at the same time. null: another pass was at work.
+async function liveMapSyncNow(state, opts) {
+    if (_liveSyncRunning) {
+        _liveSyncAgain = true;
+        return null;
+    }
+    _liveSyncRunning = true;
+    try {
+        return await runLiveMapSync(state, opts);
+    } catch (e) {
+        logError("Live Sync failed", e);
+        _liveSyncInfo.note = "The last write to the Lorebook failed. See the script log.";
+        return null;
+    } finally {
+        _liveSyncRunning = false;
+        if (_liveSyncAgain) {
+            _liveSyncAgain = false;
+            scheduleLiveMapSync();
+        }
+    }
+}
+
+// Each save of the state calls this. The pass runs once, a short time after the last save.
+function scheduleLiveMapSync() {
+    const st = _stateCache;
+    if (!st || !st.settings || st.settings.liveSyncLoreMapData !== true) return;
+    if (_liveSyncRunning) {
+        _liveSyncAgain = true;
+        return;
+    }
+    if (_liveSyncTimer != null) clearScriptTimer(_liveSyncTimer);
+    _liveSyncTimer = setScriptTimer(function () {
+        _liveSyncTimer = null;
+        // A long job (an import, a schedule from the AI) saves half-made data. Wait for its end.
+        if (_isBusy) {
+            scheduleLiveMapSync();
+            return;
+        }
+        loadState().then(function (state) {
+            return liveMapSyncNow(state, {});
+        }).then(function (res) {
+            if (res && (res.wrote + res.made + res.removed + res.heldBack + res.failed) > 0 && _isOpen && _activeScreen === "options") {
+                return renderApp();
+            }
+        }).catch(function (e) {
+            logError("Live Sync timer failed", e);
+        });
+    }, LIVE_SYNC_DELAY_MS);
+}
+
+function liveSyncWaitingCount(state) {
+    return _liveSyncInfo.heldBack ? _liveSyncInfo.heldBack.split("|").length : 0;
+}
+
+// The rows of Live Sync on the Settings screen.
+function buildLiveSyncOptsRows(state, chk) {
+    const on = state.settings.liveSyncLoreMapData === true;
+    const small = { fontSize: "0.7em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3" };
+    const rows = [
+        chk("Live Sync: write each map change to the map data blocks of the Lorebook", "liveSyncLoreMapData", on)
+    ];
+    if (!on) return rows;
+    rows.push(uiText(
+        "Mapr writes the section of a place, district or character when it changes. A new one gets a section in your map data entry, or an entry of its own when the Lorebook has several map data entries." +
+        (_liveSyncInfo.note ? (" " + _liveSyncInfo.note) : ""),
+        small
+    ));
+    const waiting = liveSyncWaitingCount(state);
+    if (waiting > 0) {
+        rows.push(uiText(
+            waiting + " removed " + (waiting === 1 ? "thing is" : "things are") + " still in the Lorebook. Remove " + (waiting === 1 ? "its section" : "their sections") + " there too?",
+            { fontSize: "0.72em", color: "#fde68a", margin: "2px 0 4px", lineHeight: "1.3" }
+        ));
+        rows.push(uiRow([
+            uiButton("Remove from Lorebook", "opts:live_sync_gone_apply", {
+                style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em", fontWeight: "600", background: "rgba(239,68,68,0.16)", border: "1px solid rgba(239,68,68,0.42)", color: "#fecaca" }
+            }),
+            uiButton("Keep in Lorebook", "opts:live_sync_gone_keep", {
+                style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em" }
+            })
+        ], { gap: "6px", width: "100%", margin: "0 0 5px" }));
+    }
+    rows.push(uiButton("📝 Write the whole map to the Lorebook now", "modal:open_live_sync_full", {
+        style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", fontWeight: "600", background: "rgba(20,184,166,0.2)", border: "1px solid rgba(45,212,191,0.48)", color: "#ccfbf1" }
+    }));
+    return rows;
+}
+
+async function openConfirmLiveSyncFullModal() {
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "confirm_live_sync_full",
+        title: "📝 Write the whole map?",
+        size: "small",
+        replaceExisting: true,
+        content: [
+            uiText(
+                "Mapr writes every place, district and character of the map into its section of the Lorebook again. The comments and the line order inside these sections go back to the form that Mapr writes. Text outside the sections stays.",
+                { fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 10px", lineHeight: "1.4" }
+            ),
+            uiRow([
+                uiButton("Cancel", "noop", {
+                    closeModalId: "confirm_live_sync_full",
+                    style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em" }
+                }),
+                uiButton("📝 Write all", "opts:confirm_live_sync_full", {
+                    closeModalId: "confirm_live_sync_full",
+                    style: { flex: "1.4", padding: "6px", margin: "0", fontSize: "0.74em", fontWeight: "700", background: "rgba(20,184,166,0.3)", border: "1px solid rgba(45,212,191,0.6)", color: "#ccfbf1" }
+                })
+            ], { gap: "6px", width: "100%" })
+        ]
+    }, false);
+}
+
+// The Live Sync actions of the Settings screen. True when the action was one of them.
+async function handleLiveSyncAction(actionId, state) {
+    let opts = null;
+    if (actionId === "modal:open_live_sync_full") {
+        await openConfirmLiveSyncFullModal();
+        return true;
+    }
+    if (actionId === "opts:confirm_live_sync_full") opts = { full: true, ask: true };
+    else if (actionId === "opts:live_sync_gone_apply") opts = { removeGone: "apply", ask: true };
+    else if (actionId === "opts:live_sync_gone_keep") opts = { removeGone: "keep", ask: true };
+    if (!opts) return false;
+    await refreshHostContactsAndClock(state);
+    const res = await liveMapSyncNow(state, opts);
+    if (!res) toast("Live Sync is at work. Try again in a moment.", "info");
+    else if (res.note === "permission") toast("Mapr needs the permission to edit the Lorebook.", "error");
+    else toast(liveSyncCountText(res), res.ok ? "success" : "error");
+    await renderApp();
+    return true;
 }
 
 // ============================================================================
@@ -4048,6 +4788,8 @@ function normalizeState(raw) {
         lastWorldTimestamp: clampNum(raw.lastWorldTimestamp, 0, 1000000000, 540),
         lastScheduleEvalTs: (typeof raw.lastScheduleEvalTs === "number" && isFinite(raw.lastScheduleEvalTs)) ? raw.lastScheduleEvalTs : null,
         lastMapDataHash: typeof raw.lastMapDataHash === "string" ? raw.lastMapDataHash : "",
+        // 1.0.51: what Live Sync last saw of each thing (see "Live Sync to the Lorebook").
+        liveSyncKnown: normalizeLiveSyncKnown(raw.liveSyncKnown),
         worldName: typeof raw.worldName === "string" && raw.worldName.trim() ? raw.worldName.trim() : "Local Map",
         mapBackdropImageId: typeof raw.mapBackdropImageId === "string" && raw.mapBackdropImageId.trim() ? raw.mapBackdropImageId.trim() : null,
         mapBackdropPrompt: typeof raw.mapBackdropPrompt === "string" && raw.mapBackdropPrompt.trim() ? raw.mapBackdropPrompt.trim() : null,
@@ -4590,6 +5332,8 @@ async function _loadStateFromStorage() {
 function saveState(state) {
     _stateCache = state;
     const serialized = JSON.stringify(state);
+    // 1.0.51: a map change goes to the Lorebook a short time after the save.
+    scheduleLiveMapSync();
     _saveQueue = _saveQueue
         .catch(function () {})
         .then(async function () {
@@ -5396,6 +6140,7 @@ async function refreshHostContactsAndClock(state) {
         const res = await rpcCall("getContacts", { includeHidden: false, avatarSize: 40 }, 15000);
         if (res && Array.isArray(res.contacts)) {
             _contactsCache = res.contacts;
+            _contactsLoadedOnce = true;
             _adultContentEnabled = res.adultContentEnabled === true;
             await refreshAdultFlags();
             _personaInfo = {
@@ -11441,9 +12186,16 @@ async function clearAllMapData() {
     _moveDistrictMode = false;
     _lastInviteBanner = "";
 
+    // 1.0.51: Live Sync goes off. If it stayed on, the next pass would take the
+    // cleared places out of the Lorebook too.
+    const hadLiveSync = state.settings.liveSyncLoreMapData === true;
+    state.settings.liveSyncLoreMapData = false;
+    state.liveSyncKnown = {};
+    _liveSyncInfo = { note: "", heldBack: "" };
+
     await saveState(state);
     await syncHostContextAndHooks(state);
-    toast("🗑️ Cleared all Mapr locations, districts, and schedules.", "info");
+    toast("🗑️ Cleared all Mapr locations, districts, and schedules." + (hadLiveSync ? " Live Sync is now off, and the Lorebook keeps its map data." : ""), "info");
     if (_isOpen) await renderApp();
 }
 
@@ -14124,9 +14876,10 @@ function buildOptsScreen(state) {
             }),
             uiButton("📖 Import World from Lorebook (AI)", "world:sync_lore", {
                 disabled: _isBusy,
-                style: { width: "100%", padding: "6px", margin: "0", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
+                style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
             })
-        ]),
+        // 1.0.51: the Live Sync rows.
+        ].concat(buildLiveSyncOptsRows(state, chk))),
 
         uiCol([
             {
@@ -17510,6 +18263,22 @@ async function handleUiEvent(data) {
             if (k === "uniformsToWardrobe" && value !== true) {
                 await reclaimWardrobeUniforms(state);
             }
+            // 1.0.51: on asks for the Lorebook permission and runs the first pass.
+            // Each switch starts with no memory, so nothing of an older run is removed.
+            if (k === "liveSyncLoreMapData") {
+                state.liveSyncKnown = {};
+                _liveSyncInfo = { note: "", heldBack: "" };
+                if (value === true) {
+                    if (!(await liveSyncAllowed(true))) {
+                        state.settings[k] = false;
+                        toast("Mapr needs the permission to edit the Lorebook for Live Sync.", "error");
+                    } else {
+                        await refreshHostContactsAndClock(state);
+                        const syncRes = await liveMapSyncNow(state, { ask: true });
+                        toast("Live Sync is on." + (syncRes && (syncRes.wrote + syncRes.made) > 0 ? (" " + liveSyncCountText(syncRes)) : ""), "success");
+                    }
+                }
+            }
             // 1.0.47: off drops the saved plans, on asks Planr at once.
             if (k === "followPlanrPlans") {
                 state.lastScheduleEvalTs = null;
@@ -17526,6 +18295,9 @@ async function handleUiEvent(data) {
         }
         return;
     }
+
+    // 1.0.51: the Live Sync buttons.
+    if (await handleLiveSyncAction(actionId, state)) return;
 
     if (actionId === "opts:set_travel_mode") {
         const m = String(payload.mode || "walk");

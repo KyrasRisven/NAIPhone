@@ -480,3 +480,20 @@ night: rabbit_house / upstairs_rooms | Reviewing lecture notes | 0.9
 late_night: rabbit_house / upstairs_rooms | Sleeping | 0.95
 <<<END_MAPR_DATA>>>
 ```
+
+---
+
+## 6. Live Sync (v1.0.51+)
+
+Turn on **Settings › Lorebook Map Data › Live Sync**, and Mapr writes each map change to the map data blocks of the Lorebook. NovelAI asks once for the permission **Modify Lorebook Entries**.
+
+* **One section for each thing.** A thing is the `[WORLD]` name, a `[DISTRICT]`, a `[LOCATION]` with its rooms and uniforms, or a `[CHARACTER]` with its schedule. A thing stays in the entry that holds its section.
+* **Only the changed section.** Mapr writes the section of a thing again when the thing changes in Mapr. All other sections, the comments above the first section, and the text outside the block stay as they are.
+* **The form that Mapr writes.** A written section has the line order of **📤 Export Map Data**. Default values go (`size: medium`, a probability of `0.9`), and `hours: 24h` becomes `hours: 0-24`. Comments inside this section go too.
+* **New things.** With one map data entry, a new thing gets a section in this entry. With several map data entries, a new place or character gets a disabled entry of its own, `Mapr Data: <name>`, in the category that most map data entries use. With no map data entry, Mapr makes one entry for the whole map.
+* **Removed things.** When you delete a place or a district in Mapr, its section leaves the Lorebook. An entry that held nothing else goes too. More than 3 removed places at once, and each removed character schedule, wait for your answer in **Settings** (**Remove from Lorebook** or **Keep in Lorebook**).
+* **First pass.** When you turn Live Sync on, Mapr only records what the map holds, and it adds the things that the Lorebook does not have. After that, Mapr writes a section when its thing changes. **📝 Write the whole map to the Lorebook now** writes every section at once.
+* **What Mapr leaves alone.** A section of a thing that is not on the map stays as it is (for example an adult place while adult content is off). So does a sub-section that names its own place or character, such as `[SUBZONE: place / room]` or `[WEEKDAY: name]`.
+* **People.** A name in `residents`, `workers` or `students` that is no contact of the phone stays in the line.
+* **Your own edits.** After you edit a section by hand, tap **📦 Read Map Data from Lorebook** before you change the same thing in Mapr. If you do not, the next write of this section replaces your edit.
+* **🗑️ Clear All Map Data** turns Live Sync off, so the Lorebook keeps its map data.
