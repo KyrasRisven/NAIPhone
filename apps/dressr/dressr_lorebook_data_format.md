@@ -351,6 +351,7 @@ Dressr 1.11.0 also keeps rules of its own for each character. They apply on top 
 * In the Closet, open **📏 Dress Rules**, type the rules without the `dressr:` prefix (`no_bra never_skirts pool.never_bikinis`) and tap **💾 Save Rules**.
 * Export and Live Sync write these rules as one `## dressr:` line under `[CHARACTER: Name]`.
 * A character's part with no `## dressr:` lines keeps the rules that Dressr has. To remove every rule, clear the field in the Closet.
+* **⚙️ Opts › 📏 Open Dress Rules** (Dressr 1.12.0) shows every rule of this page as a switch, a choice or a field, for the selected character. Pick **All outfits** or one outfit category at the top: a category's rules get that category's prefix, such as `pool.never_heels`. Words that the page has no control for go in **Other rules**. The page also lists the rules of the character's own lorebook entry, which you edit in that entry. The page writes aliases in their main form: `braless` becomes `no_bra`, and `no_underwear` becomes `no_bra` and `no_panties`.
 
 ```text
 [CHARACTER: Ann]

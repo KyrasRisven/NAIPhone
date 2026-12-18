@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.11.0
+version: 1.12.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.11.0)
+// NAIPhone External App: Dressr (v1.12.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.11.0";
+const DRESSR_VERSION = "1.12.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -744,6 +744,9 @@ let _contacts: ContactSummary[] = [];
 const CHAR_SELECTOR_PAGE_SIZE = 6;
 
 let _activeScreen: DressrScreen = "closet";
+// 1.12.0: the Dress Rules page of Opts, and the scope it shows ("" = all outfits).
+let _optionsPage: "main" | "rules" = "main";
+let _rulesScope: "" | OutfitCategory = "";
 let _selectedCharacterId = "";
 let _characterSearchQuery = "";
 let _characterPage = 0;
@@ -1853,6 +1856,162 @@ function dressRuleLine(tokens: string[] | undefined): string {
     return t.length ? "## " + t.map(x => "dressr:" + x).join(" ") : "";
 }
 
+// ── Dress rule editor (1.12.0) ───────────────────────────────────────────────
+// The Dress Rules page in Opts edits w.dressRules with switches, choices and
+// fields. A rule word is "[category.]name[=value]". The page works on one
+// scope at a time: "" for all outfits, or one outfit category.
+
+// The canonical scope of a category prefix, or null when it is no category.
+function dressRuleScope(raw: string): OutfitCategory | null {
+    const c = raw.toLowerCase();
+    return DRESS_CATEGORY_ALIASES[c] || (OUTFIT_CATEGORY_META[c as OutfitCategory] ? c as OutfitCategory : null);
+}
+
+function splitDressRuleWord(t: string): { scope: string; name: string; value: string } | null {
+    const m = /^(?:([a-z_]+)\.)?([a-z_]+)(?:=(.*))?$/.exec(t);
+    if (!m) return null;
+    let scope = "";
+    if (m[1]) {
+        const sc = dressRuleScope(m[1]);
+        if (!sc) return null;
+        scope = sc;
+    }
+    let name = canonDressRule(m[2]);
+    name = DRESS_SLEEP_ALIASES[name] || name;
+    return { scope, name, value: m[3] || "" };
+}
+
+function joinDressRuleWord(scope: string, name: string, value: string): string {
+    return (scope ? scope + "." : "") + name + (value ? "=" + value : "");
+}
+
+// The words in canonical form: aliases become their rule name, and
+// "no_underwear" / "always_underwear" become their two parts, so the page can
+// switch the bra and the bottoms one at a time. A word that the page cannot
+// read stays as it is.
+function canonDressRuleWords(words: string[] | undefined): string[] {
+    const out: string[] = [];
+    const add = (t: string) => { if (out.indexOf(t) < 0) out.push(t); };
+    for (const t of sanitizeDressRuleTokens(words || [])) {
+        const p = splitDressRuleWord(t);
+        if (!p) { add(t); continue; }
+        if (p.name === "no_underwear") { add(joinDressRuleWord(p.scope, "no_bra", "")); add(joinDressRuleWord(p.scope, "no_panties", "")); continue; }
+        if (p.name === "always_underwear") { add(joinDressRuleWord(p.scope, "always_bra", "")); add(joinDressRuleWord(p.scope, "always_panties", "")); continue; }
+        add(joinDressRuleWord(p.scope, p.name, p.value));
+    }
+    return out;
+}
+
+// name -> value ("" for a plain rule) of the words in one scope.
+function dressRulesInScope(words: string[] | undefined, scope: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const t of canonDressRuleWords(words)) {
+        const p = splitDressRuleWord(t);
+        if (!p || p.scope !== scope) continue;
+        out[p.name] = out[p.name] && p.value ? out[p.name] + "," + p.value : (out[p.name] || p.value);
+    }
+    return out;
+}
+
+// Removes the words with these names in the scope, then adds the new words.
+function replaceDressRuleWords(words: string[] | undefined, scope: string, names: string[], add: string[]): string[] {
+    const kept = canonDressRuleWords(words).filter(t => {
+        const p = splitDressRuleWord(t);
+        return !p || p.scope !== scope || names.indexOf(p.name) < 0;
+    });
+    return sanitizeDressRuleTokens([...kept, ...add.map(a => (scope ? scope + "." : "") + a)]);
+}
+
+// "hot pink, lime green" -> "hot_pink,lime_green".
+function dressRuleValueOfText(text: string): string {
+    return String(text || "").split(",").map(s => s.trim().toLowerCase().replace(/\s+/g, "_").replace(/[#=]/g, "")).filter(Boolean).join(",");
+}
+
+type DressRuleChoice = { id: string; label: string; options: Array<[string, string]> };
+type DressRuleGroup = {
+    title: string;
+    adult?: boolean;
+    allOnly?: boolean;
+    note?: string;
+    toggles?: Array<[string, string]>;
+    choices?: DressRuleChoice[];
+    texts?: Array<[string, string, string]>;
+};
+
+// Every rule that Dressr knows. A choice option is a whole word, such as
+// "presents=feminine". A text field is a rule with a value list.
+const DRESS_RULE_GROUPS: DressRuleGroup[] = [
+    {
+        title: "👙 Underwear", adult: true,
+        choices: [
+            { id: "bra", label: "Bra", options: [["", "Default"], ["no_bra", "Never"], ["always_bra", "Always"]] },
+            { id: "panties", label: "Underwear bottoms", options: [["", "Default"], ["no_panties", "Never"], ["always_panties", "Always"]] }
+        ],
+        toggles: [["never_thongs", "No thongs"], ["never_lingerie", "No lingerie"]]
+    },
+    {
+        title: "👗 Garments",
+        toggles: [
+            ["never_skirts", "No skirts"], ["never_short_skirts", "No short skirts"], ["never_dresses", "No dresses"],
+            ["never_pants", "No pants"], ["never_jeans", "No jeans"], ["never_shorts", "No shorts"],
+            ["never_crop_tops", "No crop tops"], ["never_sleeveless", "No sleeveless"], ["never_hoodies", "No hoodies"],
+            ["never_hats", "No hats"], ["never_ties", "No ties"], ["never_bikinis", "No bikinis"],
+            ["never_socks", "No socks"], ["never_stockings", "No stockings"]
+        ],
+        choices: [{ id: "bottom", label: "Always wears", options: [["", "Default"], ["always_skirts", "Skirts"], ["always_pants", "Pants"], ["always_dresses", "Dresses"]] }]
+    },
+    {
+        title: "👠 Shoes",
+        toggles: [["never_heels", "No heels"], ["never_boots", "No boots"], ["never_sandals", "No sandals"], ["barefoot_at_home", "Barefoot at home"]],
+        choices: [{ id: "shoes", label: "Shoes are always", options: [["", "Default"], ["always_heels", "Heels"], ["always_flats", "Flats"], ["always_boots", "Boots"], ["always_sneakers", "Sneakers"]] }]
+    },
+    {
+        title: "🧶 Materials",
+        toggles: [["never_leather", "No leather"], ["never_fur", "No fur"], ["never_wool", "No wool"], ["never_silk", "No silk"], ["never_latex", "No latex"]]
+    },
+    {
+        title: "🎨 Colors & Patterns",
+        toggles: [["never_prints", "Solid colors only"], ["never_logos", "No logos"]],
+        texts: [["never_color", "Never these colors", "pink, yellow"], ["only_colors", "Only these colors", "black, grey, purple"], ["colors", "Prefers these colors", "black, navy"]]
+    },
+    {
+        title: "🧕 Modesty",
+        toggles: [["modest", "Modest"], ["always_long_sleeves", "Always long sleeves"]],
+        choices: [{ id: "head", label: "Head covering", options: [["", "None"], ["always_hijab", "Hijab"], ["always_headscarf", "Headscarf"]] }]
+    },
+    {
+        title: "🌙 Sleep", adult: true, allOnly: true, note: "Only for Sleepwear outfits, with adult content on.",
+        choices: [{ id: "sleep", label: "Sleeps", options: [["", "Default"], ["sleeps_nude", "Nude"], ["sleeps_underwear", "In underwear"], ["sleeps_bottoms", "In bottoms only"]] }],
+        texts: [["sleeps_in", "Sleeps in", "oversized tee"]]
+    },
+    {
+        title: "✨ Style",
+        choices: [{ id: "presents", label: "Presents", options: [["", "Default"], ["presents=masculine", "Masculine"], ["presents=feminine", "Feminine"], ["presents=androgynous", "Androgynous"]] }],
+        texts: [["style", "Style", "dark academia"]]
+    }
+];
+
+function dressRuleNameOf(word: string): string {
+    const i = word.indexOf("=");
+    return i < 0 ? word : word.slice(0, i);
+}
+
+// The names that the page shows. Every other word goes in "Other rules".
+function knownDressRuleNames(): string[] {
+    const out: string[] = [];
+    for (const g of DRESS_RULE_GROUPS) {
+        for (const t of g.toggles || []) out.push(t[0]);
+        for (const c of g.choices || []) for (const o of c.options) if (o[0]) out.push(dressRuleNameOf(o[0]));
+        for (const x of g.texts || []) out.push(x[0]);
+    }
+    return out;
+}
+
+function findDressRuleChoice(id: string): DressRuleChoice | null {
+    for (const g of DRESS_RULE_GROUPS) for (const c of g.choices || []) if (c.id === id) return c;
+    return null;
+}
+
 function parseDressRules(text: string): DressRules {
     const rules = newDressRules();
     for (const line of String(text || "").split("\n")) {
@@ -1894,7 +2053,11 @@ function dressRulesFor(rules: DressRules | undefined, category: OutfitCategory |
 
 const _dressRulesCache: Record<string, { at: number; rules: DressRules }> = {};
 
+// 1.12.0: the rule words of each character's own lorebook entry, for the Dress Rules page.
+const _entryDressRuleWords: Record<string, string[]> = {};
+
 function rememberDressRules(characterId: string, text: string): DressRules {
+    _entryDressRuleWords[characterId] = sanitizeDressRuleTokens(String(text || "").split("\n").reduce((acc: string[], l) => acc.concat(dressRuleTokensOfLine(l)), []));
     // 1.11.0: the rules kept in Dressr apply too.
     const own = dressRuleLine(_stateCache?.wardrobes?.[characterId]?.dressRules);
     const rules = parseDressRules(own ? `${text}\n${own}` : text);
@@ -9638,7 +9801,15 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         content: [
             { kind: "text", text: "Rules for generated pieces, separated by spaces, such as: no_bra never_skirts pool.never_bikinis never_color=pink,yellow. The \"## dressr:\" lines in the character's lorebook entry apply too.", style: UI_STYLES.mutedText },
             { kind: "textInput", fieldKey: `dress_rules_${_selectedCharacterId}`, initialValue: (w.dressRules || []).join(" "), placeholder: "no_bra never_skirts", style: { width: "100%" } },
-            { kind: "button", text: "💾 Save Rules", actionId: "save_dress_rules", payload: { characterId: _selectedCharacterId }, style: UI_STYLES.secondaryBtn }
+            {
+                kind: "row",
+                style: { gap: "6px", flexWrap: "wrap" },
+                content: [
+                    { kind: "button", text: "💾 Save Rules", actionId: "save_dress_rules", payload: { characterId: _selectedCharacterId }, style: UI_STYLES.secondaryBtn },
+                    // 1.12.0
+                    { kind: "button", text: "⚙️ All rule options", actionId: "open_rules_page", payload: { characterId: _selectedCharacterId }, style: UI_STYLES.secondaryBtn }
+                ]
+            }
         ]
     });
 
@@ -10485,9 +10656,221 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
 // Screen 5: Options & Overridable LLM Prompts
 // =============================================================================
 
+// 1.12.0: the Dress Rules page of Opts, for the selected character.
+function buildDressRulesScreen(state: DressrState): ExternalUiNode[] {
+    const nodes: ExternalUiNode[] = [
+        {
+            kind: "row",
+            style: { gap: "6px", alignItems: "center" },
+            content: [
+                { kind: "button", text: "← Opts", actionId: "close_rules_page", style: UI_STYLES.secondaryBtn },
+                { kind: "text", text: "📏 DRESS RULES", style: { ...UI_STYLES.sectionLabel, margin: "0" } }
+            ]
+        },
+        buildCharacterSelectorBar(state)
+    ];
+    const cid = _selectedCharacterId;
+    if (!cid) {
+        nodes.push({ kind: "text", text: "Pick a character to set their dress rules.", style: UI_STYLES.mutedText });
+        return nodes;
+    }
+    const w = state.wardrobes[cid];
+    const words = canonDressRuleWords(w?.dressRules);
+    const allowInt = isIntimateAllowed(state, cid);
+    const scope = _rulesScope;
+    const have = dressRulesInScope(words, scope);
+    const countIn = (sc: string) => Object.keys(dressRulesInScope(words, sc)).length;
+    const pill = (on: boolean, bg?: string) => ({ ...UI_STYLES.pillBtn(on, bg), padding: "3px 7px", fontSize: "10px" });
+
+    nodes.push({
+        kind: "column",
+        style: UI_STYLES.card,
+        content: [
+            { kind: "text", text: `Rules for the pieces that Dressr generates for ${getContactName(cid)}. Each tap saves. With Live Sync on, the rules go to the character's Dressr Data section.`, style: UI_STYLES.mutedText },
+            { kind: "text", text: "Applies to:", style: { fontSize: "11px", fontWeight: "700" } },
+            {
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "4px" },
+                content: [
+                    { kind: "button", text: `All outfits${countIn("") ? ` (${countIn("")})` : ""}`, actionId: "rules_set_scope", payload: { scope: "" }, style: pill(scope === "") },
+                    ...(Object.keys(OUTFIT_CATEGORY_META) as OutfitCategory[])
+                        .filter(c => allowInt || !OUTFIT_CATEGORY_META[c].adultOnly)
+                        .map(c => {
+                            const n = countIn(c);
+                            return { kind: "button" as const, text: `${OUTFIT_CATEGORY_META[c].emoji} ${OUTFIT_CATEGORY_META[c].label}${n ? ` (${n})` : ""}`, actionId: "rules_set_scope", payload: { scope: c }, style: pill(scope === c, OUTFIT_CATEGORY_META[c].bg) };
+                        })
+                ]
+            },
+            {
+                kind: "text",
+                text: scope
+                    ? `These rules apply only to ✨ Generate Outfit in ${OUTFIT_CATEGORY_META[scope].label}, on top of the rules for all outfits.`
+                    : "These rules apply to every piece that Dressr generates. Base from Lore and the per-slot ✨ Gen use only these.",
+                style: UI_STYLES.mutedText
+            },
+            ...((_entryDressRuleWords[cid] || []).length ? [{
+                kind: "text" as const,
+                text: `In the character's lorebook entry (edit them there): ${_entryDressRuleWords[cid].join(" ")}`,
+                style: { fontSize: "10px", color: "#fde68a" }
+            }] : [])
+        ]
+    });
+
+    for (const g of DRESS_RULE_GROUPS) {
+        if (g.adult && !allowInt) continue;
+        if (g.allOnly && scope) continue;
+        const content: ExternalUiNode[] = [{ kind: "text", text: g.title, style: { fontSize: "12px", fontWeight: "700" } }];
+        if (g.note) content.push({ kind: "text", text: g.note, style: UI_STYLES.mutedText });
+        for (const c of g.choices || []) {
+            const cur = c.options.find(o => o[0] && (o[0].indexOf("=") < 0 ? have[o[0]] !== undefined : have[dressRuleNameOf(o[0])] === o[0].slice(o[0].indexOf("=") + 1)));
+            const curVal = cur ? cur[0] : "";
+            content.push({
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "4px", alignItems: "center" },
+                content: [
+                    { kind: "text", text: c.label, style: { fontSize: "11px", minWidth: "96px" } },
+                    ...c.options.map(o => ({ kind: "button" as const, text: o[1], actionId: "rules_set_choice", payload: { choice: c.id, word: o[0] }, style: pill(curVal === o[0], "rgba(16,185,129,0.3)") }))
+                ]
+            });
+        }
+        if (g.toggles && g.toggles.length) {
+            content.push({
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "4px" },
+                content: g.toggles.map(t => {
+                    const on = have[t[0]] !== undefined;
+                    return { kind: "button" as const, text: (on ? "☑ " : "☐ ") + t[1], actionId: "rules_toggle", payload: { name: t[0] }, style: pill(on, "rgba(239,68,68,0.3)") };
+                })
+            });
+        }
+        for (const x of g.texts || []) {
+            content.push({ kind: "text", text: x[1] + ":", style: { fontSize: "11px" } });
+            content.push({
+                kind: "textInput",
+                fieldKey: `rt_${cid}_${scope || "all"}_${x[0]}`,
+                initialValue: String(have[x[0]] || "").split(",").map(v => v.replace(/_/g, " ")).filter(Boolean).join(", "),
+                placeholder: x[2],
+                style: { width: "100%" }
+            });
+        }
+        if ((g.texts || []).length) {
+            content.push({ kind: "button", text: "💾 Save", actionId: "rules_save_text", payload: { group: g.title }, style: UI_STYLES.secondaryBtn });
+        }
+        nodes.push({ kind: "column", style: UI_STYLES.card, content });
+    }
+
+    // Words that the page has no control for, such as "never_capes".
+    const known = knownDressRuleNames();
+    const other = words.filter(t => {
+        const p = splitDressRuleWord(t);
+        return p ? p.scope === scope && known.indexOf(p.name) < 0 : !scope;
+    }).map(t => {
+        const p = splitDressRuleWord(t);
+        return p ? joinDressRuleWord("", p.name, p.value) : t;
+    });
+    nodes.push({
+        kind: "column",
+        style: UI_STYLES.card,
+        content: [
+            { kind: "text", text: "📝 Other rules", style: { fontSize: "12px", fontWeight: "700" } },
+            { kind: "text", text: "Any other words, separated by spaces, such as never_capes. The model gets each one as a hard rule, with _ read as a space.", style: UI_STYLES.mutedText },
+            { kind: "textInput", fieldKey: `rt_${cid}_${scope || "all"}__other`, initialValue: other.join(" "), placeholder: "never_capes always_red_lipstick", style: { width: "100%" } },
+            { kind: "button", text: "💾 Save", actionId: "rules_save_other", style: UI_STYLES.secondaryBtn }
+        ]
+    });
+    const line = dressRuleLine(w?.dressRules);
+    nodes.push({ kind: "text", text: line ? `Dressr Data line: ${line}` : "No rules kept in Dressr yet.", style: { fontSize: "10px", color: "#94a3b8" } });
+    return nodes;
+}
+
+// 1.12.0: the actions of the Dress Rules page. True when the action was one of them.
+async function handleDressRulesAction(actionId: string, payload: any, drafts: any, state: DressrState): Promise<boolean> {
+    if (actionId === "open_rules_page") {
+        if (payload.characterId) _selectedCharacterId = String(payload.characterId);
+        _activeScreen = "options";
+        _optionsPage = "rules";
+        _statusToast = "";
+        if (_selectedCharacterId) await getDressRules(_selectedCharacterId);
+        await renderCurrentScreen();
+        return true;
+    }
+    if (actionId === "close_rules_page") {
+        _optionsPage = "main";
+        await renderCurrentScreen();
+        return true;
+    }
+    if (actionId === "rules_set_scope") {
+        const sc = String(payload.scope || "");
+        _rulesScope = sc && dressRuleScope(sc) ? dressRuleScope(sc)! : "";
+        await renderCurrentScreen();
+        return true;
+    }
+    const edits = ["rules_toggle", "rules_set_choice", "rules_save_text", "rules_save_other"];
+    if (edits.indexOf(actionId) < 0) return false;
+    const cid = _selectedCharacterId;
+    if (!cid) return true;
+    const w = ensureWardrobe(state, cid);
+    const scope = _rulesScope;
+    let words = canonDressRuleWords(w.dressRules);
+    const field = (key: string) => drafts[`rt_${cid}_${scope || "all"}_${key}`];
+    if (actionId === "rules_toggle") {
+        const name = String(payload.name || "");
+        if (knownDressRuleNames().indexOf(name) < 0) return true;
+        const on = dressRulesInScope(words, scope)[name] !== undefined;
+        words = replaceDressRuleWords(words, scope, [name], on ? [] : [name]);
+    } else if (actionId === "rules_set_choice") {
+        const c = findDressRuleChoice(String(payload.choice || ""));
+        if (!c) return true;
+        const word = String(payload.word || "");
+        if (word && !c.options.some(o => o[0] === word)) return true;
+        const names = c.options.filter(o => o[0]).map(o => dressRuleNameOf(o[0]));
+        words = replaceDressRuleWords(words, scope, names, word ? [word] : []);
+    } else if (actionId === "rules_save_text") {
+        for (const g of DRESS_RULE_GROUPS) {
+            if (g.title !== payload.group) continue;
+            for (const x of g.texts || []) {
+                const raw = field(x[0]);
+                if (typeof raw !== "string") continue;
+                const v = dressRuleValueOfText(raw);
+                words = replaceDressRuleWords(words, scope, [x[0]], v ? [`${x[0]}=${v}`] : []);
+            }
+        }
+    } else {
+        const raw = field("_other");
+        if (typeof raw !== "string") return true;
+        const known = knownDressRuleNames();
+        // The old other words of this scope go, then the typed words come in.
+        // A typed word that the page shows elsewhere (no_bra) is kept too.
+        const keep = words.filter(t => {
+            const p = splitDressRuleWord(t);
+            return p ? p.scope !== scope || known.indexOf(p.name) >= 0 : !!scope;
+        });
+        const typed = sanitizeDressRuleTokens(raw).map(t => (scope ? scope + "." : "") + t.replace(/^[a-z_]+\./, ""));
+        words = sanitizeDressRuleTokens([...keep, ...typed]);
+    }
+    words = canonDressRuleWords(words);
+    if (words.length) w.dressRules = words;
+    else delete w.dressRules;
+    w.updatedAt = nowMs();
+    delete _dressRulesCache[cid];
+    await saveState(state);
+    await renderCurrentScreen();
+    return true;
+}
+
 function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
     const s = state.settings;
     const nodes: ExternalUiNode[] = [
+        // 1.12.0
+        {
+            kind: "column",
+            style: UI_STYLES.card,
+            content: [
+                { kind: "text", text: "CHARACTER DRESS RULES", style: UI_STYLES.sectionLabel },
+                { kind: "text", text: "Every rule that Dressr knows, as switches for each character and each outfit category: underwear, garments, shoes, materials, colors, modesty, sleep and style.", style: UI_STYLES.mutedText },
+                { kind: "button", text: "📏 Open Dress Rules", actionId: "open_rules_page", style: UI_STYLES.primaryBtn }
+            ]
+        },
         {
             kind: "column",
             style: UI_STYLES.card,
@@ -11246,7 +11629,7 @@ async function renderCurrentScreen(forceOpen = false): Promise<void> {
     let bodyNodes: ExternalUiNode[] = [];
     if (_activeScreen === "closet") bodyNodes = buildClosetScreen(state);
     else if (_activeScreen === "outfits") bodyNodes = buildOutfitsScreen(state);
-    else bodyNodes = buildOptionsScreen(state);
+    else bodyNodes = _optionsPage === "rules" ? buildDressRulesScreen(state) : buildOptionsScreen(state);
 
     const root: ExternalUiNode = {
         kind: "column",
@@ -11301,6 +11684,7 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "nav_screen") {
         const next = String(payload.screen || "closet") as DressrScreen;
         _activeScreen = next;
+        _optionsPage = "main";
         _statusToast = "";
         await renderCurrentScreen();
         return;
@@ -11309,6 +11693,8 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "select_character") {
         _selectedCharacterId = String(payload.characterId || "");
         _statusToast = "";
+        // 1.12.0: the Dress Rules page shows the rules of the lorebook entry.
+        if (_optionsPage === "rules" && _selectedCharacterId) await getDressRules(_selectedCharacterId);
         await renderCurrentScreen();
         return;
     }
@@ -11611,6 +11997,9 @@ async function handleUiEvent(data: any): Promise<void> {
         await renderCurrentScreen();
         return;
     }
+
+    // 1.12.0
+    if (await handleDressRulesAction(actionId, payload, drafts, state)) return;
 
     // 1.11.0
     if (actionId === "save_dress_rules") {
