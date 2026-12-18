@@ -7,6 +7,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Mapr › Planr plans: Mapr now reads the plans that you make in Planr. Once an hour, and when a plan changes, Mapr asks Planr for the plans of the next 24 hours. A character with a plan leaves in time, stays at the place of the plan, and returns to the usual schedule when the plan is over. The plan needs a place name that Mapr knows. Calls and all-day plans do not move a character. Turn it off in Mapr › Settings › Schedules & Movement (Mapr 1.0.47).
 - Mapr › Planr: Mapr now tells Planr the schedule of a character. So a contact with a work shift or a class at the time of a community event can say no. It needs Planr 1.3.0 or newer (Mapr 1.0.48).
 - Mapr › Planr: Mapr now gives Planr its list of places and rooms. The plan editor of Planr offers them, and a plan with a picked place always finds that place in Mapr. It needs Planr 1.4.0 or newer (Mapr 1.0.49).
+- Mapr › Planr: a host of a plan now goes to the plan also on a sick day. Before, a sick day sent every character home. Other attendees still stay home when they are sick. It needs Planr 1.5.0 or newer (Mapr 1.0.50).
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.

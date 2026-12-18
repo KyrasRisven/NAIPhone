@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.49
+version: 1.0.50
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.49";
+const APP_VERSION = "1.0.50";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -5730,6 +5730,8 @@ function getScheduleSegments(state, cid, fromOff, toOff) {
 // Times count minutes on the clock tick scale (currTimestamp). The override
 // applies from leaveTs (the start minus the walk) to endTs, above every layer
 // of the schedule, and the tick removes it when its time is over.
+// 1.0.50: an entry of a host of the plan (hostIds, Planr 1.5.0) also has
+// host: true. A host is there for certain, so that plan wins over a sick day.
 
 function normalizePlanOverrides(list, locations) {
     if (!Array.isArray(list)) return [];
@@ -5742,7 +5744,7 @@ function normalizePlanOverrides(list, locations) {
         const endTs = Number(p.endTs);
         if (!locId || !locations[locId] || !isFinite(startTs) || !isFinite(endTs) || endTs <= startTs) continue;
         const leaveTs = Number(p.leaveTs);
-        out.push({
+        const entry = {
             id: String(p.id || ("plan" + i)),
             planId: String(p.planId || ""),
             kind: String(p.kind || "meetup"),
@@ -5754,7 +5756,10 @@ function normalizePlanOverrides(list, locations) {
             subZoneId: typeof p.subZoneId === "string" && p.subZoneId.trim() ? p.subZoneId.trim() : null,
             activity: String(p.activity || "").slice(0, 140),
             placeText: String(p.placeText || "").slice(0, 80)
-        });
+        };
+        // 1.0.50: only a host has the key, so the saved plans of other characters keep their shape.
+        if (p.host === true) entry.host = true;
+        out.push(entry);
     }
     out.sort(function (a, b) { return a.startTs - b.startTs; });
     return out;
@@ -5794,7 +5799,8 @@ function findPlanSlotAt(state, cid, clockObj, minuteOfDay, dayOffset) {
                 probability: 1,
                 _key: "plan:" + p.id,
                 _overrideId: null,
-                _plan: p.id
+                _plan: p.id,
+                _planHost: p.host === true // 1.0.50
             };
         }
     }
@@ -5938,8 +5944,11 @@ async function applyPlanrPlans(data) {
         // The plan list of Planr looks 2 days ahead and an answer 1 day. Keep
         // the same range for both, so the saved set does not change each time.
         if (endTs <= now || startTs - now > PLAN_LOOK_AHEAD_MINUTES) continue;
-        const cids = (Array.isArray(p.attendeeIds) ? p.attendeeIds : []).map(String)
-            .filter(function (cid) { return !!state.presence[cid]; });
+        // 1.0.50: the hosts of the plan (Planr 1.5.0). The list can hold the
+        // player. A host counts as an attendee, also when attendeeIds lacks it.
+        const hostIds = (Array.isArray(p.hostIds) ? p.hostIds : []).map(String);
+        const cids = (Array.isArray(p.attendeeIds) ? p.attendeeIds : []).map(String).concat(hostIds)
+            .filter(function (cid, idx, all) { return !!state.presence[cid] && all.indexOf(cid) === idx; });
         if (cids.length === 0) continue;
         const place = findPlanPlace(state, p);
         if (!place) {
@@ -5954,6 +5963,7 @@ async function applyPlanrPlans(data) {
             const cid = cids[c];
             // The age rules of the place still apply.
             if (!adultPlaceAllowedFor(cid, place.loc)) continue;
+            const isHost = hostIds.indexOf(cid) !== -1;
             (raw[cid] = raw[cid] || []).push({
                 id: occId,
                 planId: String(p.id || ""),
@@ -5964,8 +5974,9 @@ async function applyPlanrPlans(data) {
                 leaveTs: startTs - planLeadMinutes(state, cid, place.loc, startTs),
                 locationId: place.loc.id,
                 subZoneId: place.subZoneId,
-                activity: activity,
-                placeText: String(p.placeText || "")
+                activity: isHost ? (activity.slice(0, 125) + ", as the host") : activity,
+                placeText: String(p.placeText || ""),
+                host: isHost
             });
         }
     }
@@ -6286,8 +6297,11 @@ function getUpcomingBlockPlans(state, cid, maxHours) {
 function computePinUntilTs(state, cid, minutes) {
     const now = _clockInfo.currTimestamp || 0;
     let until = now + minutes;
-    if (isCharacterSickToday(state, cid)) return until;
-    const next = getUpcomingBlockPlans(state, cid, Math.ceil(minutes / 60) + 1).find(function (b) { return b.isCommitment; });
+    // 1.0.50: on a sick day, only a plan that the character hosts ends the pin.
+    const sick = isCharacterSickToday(state, cid);
+    const next = getUpcomingBlockPlans(state, cid, Math.ceil(minutes / 60) + 1).find(function (b) {
+        return b.isCommitment && (!sick || b.slot._planHost === true);
+    });
     if (next && next.startTs > now && next.startTs < until) until = next.startTs;
     return until;
 }
@@ -6304,9 +6318,10 @@ function setCharacterPin(state, cid, minutes) {
 function commitmentBreaksPin(state, cid) {
     const pr = state.presence[cid];
     if (!pr || !pr.pinnedUntilTs) return false;
-    if (isCharacterSickToday(state, cid)) return false;
     const cur = getCurrentBlockPlan(state, cid);
     if (!cur || !cur.isCommitment || pr.locationId === cur.loc.id) return false;
+    // 1.0.50: a sick day keeps the pin, but not against a plan that the character hosts.
+    if (isCharacterSickToday(state, cid) && cur.slot._planHost !== true) return false;
     const pinnedAt = typeof pr.pinnedAtTs === "number" ? pr.pinnedAtTs : (pr.pinnedUntilTs - 120);
     return cur.startTs > pinnedAt;
 }
@@ -6324,13 +6339,15 @@ function describeSchedulePlans(state, cid) {
     const sick = isCharacterSickToday(state, cid);
     if (cur && cur.isCommitment) {
         const until = formatMinuteOfDay(cur.endMin);
-        if (sick) bits.push("out sick, missing " + describeSlotPlan(cur));
+        // 1.0.50: a host goes also on a sick day.
+        if (sick && cur.slot._planHost !== true) bits.push("out sick, missing " + describeSlotPlan(cur));
         else if (pr && pr.locationId === cur.loc.id) bits.push("busy at " + describeSlotPlan(cur) + " until " + until);
         else bits.push("due now at " + describeSlotPlan(cur) + " until " + until);
     }
     const upcoming = getUpcomingBlockPlans(state, cid, 10);
     const nextCommit = upcoming.find(function (b) { return b.isCommitment; });
-    if (nextCommit && !sick) bits.push("must be at " + describeSlotPlan(nextCommit) + " by " + formatMinuteOfDay(nextCommit.startMin));
+    const nextDue = sick ? upcoming.find(function (b) { return b.isCommitment && b.slot._planHost === true; }) : nextCommit;
+    if (nextDue) bits.push("must be at " + describeSlotPlan(nextDue) + " by " + formatMinuteOfDay(nextDue.startMin));
     const nextCasual = upcoming.find(function (b) { return !b.isCommitment; });
     if (nextCasual && (!nextCommit || nextCasual.startTs < nextCommit.startTs) && nextCasual.startTs - (_clockInfo.currTimestamp || 0) <= 300) {
         bits.push("casual plans at " + describeSlotPlan(nextCasual) + " from " + formatMinuteOfDay(nextCasual.startMin));
@@ -7227,8 +7244,9 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
 
     // 1.0.47: a Planr plan has no detour roll and no day off. Only a sick day
     // keeps the character home, at any hour.
+    // 1.0.50: a host of the plan goes also on a sick day.
     if (slot._plan) {
-        if (dayOv && dayOv.type === "sick" && homeLoc) {
+        if (dayOv && dayOv.type === "sick" && homeLoc && !slot._planHost) {
             return {
                 targetLoc: homeLoc,
                 targetSubId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null,
