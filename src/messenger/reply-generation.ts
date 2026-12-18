@@ -247,6 +247,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     : _tsRule;
             }
         } catch (e) { /* style is a preference, never a blocker */ }
+        // 9.1.10: the character may move the chat in person or back to texting
+        // (Settings › Roleplay). Works whether or not roleplay is on for this chat.
+        try {
+            if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_scene")) {
+                const _ssi = sceneSwitchInstruction(String(contact.displayName || "They"), await resolveDisplayName(currentPersonaId), _inPersonTx);
+                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ssi}` : _ssi;
+            }
+        } catch (e) { /* never block a reply */ }
         // 8.66.0: the scene card, for one-to-one roleplay chats.
         try {
             if (!contact.isGroup && !replyAsPersona && roleplayOn(contact)) {
@@ -507,6 +515,17 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 replyText = replyText.replace(/[ \t]*\u27eaSTREAM_END\u27eb?[ \t]*/g, " ").replace(/[ \t]+\n/g, "\n").trim();
                 _streamEndAsked = true;
             }
+            // 9.1.10: "MODE: in person" / "MODE: texting". Taken out here; the switch
+            // happens once the reply is saved, so it lands after their message.
+            var _modeSwitchVar: boolean | null = null;
+            try {
+                const _mm = extractModeMarker(replyText);
+                if (_mm.text !== replyText) {
+                    replyText = _mm.text;
+                    if (_mm.inPerson !== null && _mm.inPerson !== _inPersonTx && !contact.isGroup && !replyAsPersona
+                        && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_scene")) _modeSwitchVar = _mm.inPerson;
+                }
+            } catch (e) { /* never block a reply */ }
             // 9.0.1: a hex they cast on you.
             var _hexCastVar: { text: string; source: string } | null = null;
             try {
@@ -1293,6 +1312,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 await awardClickrPoints(2);
             }
 
+            if (_modeSwitchVar !== null) {
+                try {
+                    await setChatSceneMode(contactId, _modeSwitchVar);
+                    api.v1.log(`[Scene] ${contactName} took the chat ${_modeSwitchVar ? "in person" : "back to texting"}`);
+                } catch (e) { /* the reply is saved either way */ }
+            }
             if (onSuccess) await onSuccess(contactId, markedText);
             // Story arc: is the current beat done? Every few replies, not awaited.
             if (finalSenderId !== currentPersonaId && finalSenderId !== SYSTEM_ID) {

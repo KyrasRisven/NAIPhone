@@ -26,6 +26,7 @@ type CharacterSheet = {
 // 9.1.10: crushes, on the sheet (how they normally feel) and in Hex (a change).
 const CRUSH_MAX = 12;
 function crushWords(level: number): string {
+    if (level >= 11) return "a deranged obsession: nothing else matters, and they would lie, steal, stalk or break the law to have them or keep them";
     if (level <= 2) return "butterflies: a little flutter around them, a bit flustered, notices them more than they let on";
     if (level <= 4) return "a real crush: thinks about them often, looks for reasons to talk to them, a little shy about it";
     if (level <= 6) return "smitten: hard to hide, easily flustered by them, a pang of jealousy when they mention someone else";
@@ -33,12 +34,12 @@ function crushWords(level: number): string {
     if (level <= 9) return "consumed: can hardly think about anything else; everything comes back to them";
     return "absolute obsession: they are the centre of their world, and every thought circles back to them";
 }
-function cleanCrushes(raw: any, allowZero = false): Record<string, number> {
+function cleanCrushes(raw: any, allowZero = false, max = 10): Record<string, number> {
     const out: Record<string, number> = {};
     if (!raw || typeof raw !== "object") return out;
     for (const id of Object.keys(raw).slice(0, CRUSH_MAX)) {
         const n = Math.round(Number(raw[id]));
-        if (id && Number.isFinite(n) && n >= (allowZero ? 0 : 1) && n <= 10) out[id] = n;
+        if (id && Number.isFinite(n) && n >= (allowZero ? 0 : 1) && n <= max) out[id] = n;
     }
     return out;
 }
