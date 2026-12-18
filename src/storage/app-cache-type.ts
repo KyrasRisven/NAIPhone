@@ -41,6 +41,7 @@ type AppCache = {
     chat_sim_force_scroll_bottom?: Record<string, boolean>; // contactId → one-shot force scroll to bottom
     chat_sim_thought_frozen?:   Record<string, boolean>; // threadId → freeze current thought reuse
     chat_sim_thoughts_read?:    Record<string, string | null>; // threadId → last read thought
+    chat_sim_thought_peek?:     Record<string, boolean>; // 9.1.10: threadId → the thought bubble under the header is open
     scrollr_current_page?:      number;  // Current Scrollr feed page (1-indexed)
     new_message_notice_contact_id?: string;
     new_message_notice_label?:      string;

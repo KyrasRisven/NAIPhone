@@ -3,6 +3,7 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.10
+- New: 💭 on a character's picture at the top of a chat. Tap it to show their last thought just under the header, and tap again (or ×) to hide it. The lock there keeps them on that thought, the same as in the chat menu. It shows while thoughts (⚡) are on, or when there is a thought to see.
 - New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
 - New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
 - New: Hex goes to 11. Type 11 in a Hex trait (or 0 at the low end) for "beyond reason": confidence 11 thinks they are a god, temper 11 is pure rage, a crush at 11 is a deranged obsession. It overrides their judgement, and they may break the law over it. The character sheet still goes from 1 to 10.
