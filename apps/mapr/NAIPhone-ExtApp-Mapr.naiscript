@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.48
+version: 1.0.49
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.48";
+const APP_VERSION = "1.0.49";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -6157,6 +6157,69 @@ async function handleScheduleQuery(data, fromId) {
         else if (typeof msgApi.broadcast === "function") await msgApi.broadcast(reply);
     } catch (e) {
         logError("schedule answer failed", e);
+    }
+}
+
+// ── Place list answer (1.0.49) ──────────────────────────────────────────────
+// Another app asks for the places of the map (naiphone:location:listQuery, see
+// section 7 of apps/planr/Planr-Plans-Bus.md). The Planr editor offers them,
+// and a plan then carries locationId and subZoneId, which findPlanPlace reads
+// before it tries the words. Mapr answers straight to the script that asked.
+function buildPlaceListAnswer(state) {
+    const locs = (state && state.locations) || {};
+    const districts = (state && state.districts) || {};
+    const out = [];
+    const ids = Object.keys(locs);
+    for (let i = 0; i < ids.length; i++) {
+        const loc = locs[ids[i]];
+        const name = loc ? String(loc.name || "").trim() : "";
+        if (!name) continue;
+        // Adult places stay out while adult venues are off, as on the map.
+        if ((loc.adultOnly === true || loc.category === "private") && !adultVenuesAllowed()) continue;
+        const dist = loc.districtId ? districts[loc.districtId] : null;
+        const zones = [];
+        const zs = Array.isArray(loc.subZones) ? loc.subZones : [];
+        for (let k = 0; k < zs.length; k++) {
+            const zid = zs[k] ? String(zs[k].id || "").trim() : "";
+            const zname = zs[k] ? String(zs[k].name || "").trim() : "";
+            if (zid && zname) zones.push({ id: zid, name: zname });
+        }
+        out.push({
+            id: String(loc.id || ids[i]),
+            name: name,
+            areaName: dist ? String(dist.name || "").trim() : "",
+            category: String(loc.category || ""),
+            subZones: zones
+        });
+    }
+    // By name, so that a reader that keeps only the first entries keeps the
+    // same ones each time.
+    out.sort(function (a, b) {
+        const x = a.name.toLowerCase(), y = b.name.toLowerCase();
+        return x < y ? -1 : (x > y ? 1 : 0);
+    });
+    return out;
+}
+
+async function handleLocationListQuery(data, fromId) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    const requestId = String(data.requestId || "");
+    if (!msgApi || !fromId || !requestId) return;
+    const reply = {
+        type: "naiphone:location:listResult",
+        protocol: APP_PROTOCOL,
+        senderScriptId: getSelfScriptId(),
+        targetScriptId: fromId,
+        requestId: requestId,
+        providerId: APP_ID,
+        ok: true,
+        locations: buildPlaceListAnswer(await loadState())
+    };
+    try {
+        if (typeof msgApi.send === "function") await msgApi.send(fromId, reply);
+        else if (typeof msgApi.broadcast === "function") await msgApi.broadcast(reply);
+    } catch (e) {
+        logError("place list answer failed", e);
     }
 }
 
@@ -19363,6 +19426,11 @@ async function handleIncomingMessage(arg0, arg1) {
     // 1.0.48: another app asks for schedules (Planr, before an attendance question).
     if (msgType === "naiphone:schedule:query") {
         await handleScheduleQuery(data, fromId);
+        return;
+    }
+    // 1.0.49: another app asks for the places of the map (the Planr editor).
+    if (msgType === "naiphone:location:listQuery") {
+        await handleLocationListQuery(data, fromId);
         return;
     }
 
