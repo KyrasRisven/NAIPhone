@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.54
+version: 1.0.55
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.54";
+const APP_VERSION = "1.0.55";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -596,6 +596,9 @@ const DEFAULT_SETTINGS = {
     // 1.0.54: an AI call picks what a character does in a time block that
     // the schedule leaves empty. One call for each character and block.
     aiRollEmptySlots: false,
+    // 1.0.55: at most this many AI rolls in one time block of one day, for all
+    // characters together (0 = no limit).
+    aiRollEmptySlotsMax: 3,
     sickDayChancePercent: 3,
     weatherDivertsOutdoorCharacters: true,
     advanceClockOnProtagonistTravel: true,
@@ -8655,6 +8658,9 @@ async function processClockTick(payload) {
         }
     }
 
+    // 1.0.55: start the AI rolls for empty slots, up to the cap.
+    flushEmptySlotRolls(state);
+
     if (dirty || reason !== "sync") {
         await saveState(state);
         await syncHostContextAndHooks(state);
@@ -11881,12 +11887,75 @@ function emptySlotRollWanted(state, cid, key) {
     return !getCurrentScheduledSlot(state, cid, _clockInfo.clock);
 }
 
+// 1.0.55: the schedule check of a tick only collects the characters with an
+// empty slot. flushEmptySlotRolls then starts at most the cap of the setting.
+let _emptySlotRollCandidates = [];
+let _emptySlotCapLogged = "";
+
+function emptySlotRollCap(state) {
+    return Math.round(clampNum(state && state.settings ? state.settings.aiRollEmptySlotsMax : 3, 0, 30, 3));
+}
+
+// 1.0.55: the rolls of this day and block so far: stored ones (also failed
+// ones) and running ones. A character counts once.
+function emptySlotRollsUsed(state, key) {
+    const ids = {};
+    const rolls = state.aiSlotRolls || {};
+    const rIds = Object.keys(rolls);
+    for (let i = 0; i < rIds.length; i++) {
+        const r = rolls[rIds[i]];
+        if (r && r.dayKey === key.dayKey && r.blockId === key.blockId) ids[rIds[i]] = true;
+    }
+    const tail = "@" + key.dayKey + ":" + key.blockId;
+    const pIds = Object.keys(_emptySlotRollPending);
+    for (let i = 0; i < pIds.length; i++) {
+        const p = pIds[i];
+        if (p.length > tail.length && p.slice(p.length - tail.length) === tail) ids[p.slice(0, p.length - tail.length)] = true;
+    }
+    return Object.keys(ids).length;
+}
+
 function queueEmptySlotRoll(state, cid) {
     if (!_hostConnected) return;
+    if (_emptySlotRollCandidates.indexOf(cid) === -1) _emptySlotRollCandidates.push(cid);
+}
+
+// 1.0.55: starts the rolls of the collected characters, in a random order, up
+// to the cap for this block. The others stay where they are. They can get a
+// roll in a later check of this block only when a roll fails to start.
+function flushEmptySlotRolls(state) {
+    const list = _emptySlotRollCandidates;
+    _emptySlotRollCandidates = [];
+    if (list.length === 0) return;
     const key = currentEmptySlotKey();
-    if (!emptySlotRollWanted(state, cid, key)) return;
+    const wanted = list.filter(function (cid) {
+        return emptySlotRollWanted(state, cid, key) && !_emptySlotRollPending[cid + "@" + key.dayKey + ":" + key.blockId];
+    });
+    if (wanted.length === 0) return;
+    const cap = emptySlotRollCap(state);
+    let room = cap > 0 ? Math.max(0, cap - emptySlotRollsUsed(state, key)) : wanted.length;
+    for (let i = wanted.length - 1; i > 0; i--) {
+        const j = randInt(0, i);
+        const t = wanted[i];
+        wanted[i] = wanted[j];
+        wanted[j] = t;
+    }
+    let started = 0;
+    for (let i = 0; i < wanted.length && started < room; i++) {
+        if (startEmptySlotRoll(state, wanted[i], key)) started++;
+    }
+    const left = wanted.length - started;
+    const logKey = key.dayKey + ":" + key.blockId;
+    if (left > 0 && _emptySlotCapLogged !== logKey) {
+        _emptySlotCapLogged = logKey;
+        logInfo("Free time: " + left + " character(s) get no AI roll in this time block (limit " + cap + ").");
+    }
+}
+
+function startEmptySlotRoll(state, cid, key) {
+    if (!emptySlotRollWanted(state, cid, key)) return false;
     const pendKey = cid + "@" + key.dayKey + ":" + key.blockId;
-    if (_emptySlotRollPending[pendKey]) return;
+    if (_emptySlotRollPending[pendKey]) return false;
     _emptySlotRollPending[pendKey] = true;
     const run = async function () {
         try {
@@ -11898,6 +11967,7 @@ function queueEmptySlotRoll(state, cid) {
     _emptySlotRollQueue = _emptySlotRollQueue.then(run, run).catch(function (e) {
         logError("empty slot roll failed", e);
     });
+    return true;
 }
 
 // The own lorebook entry of the character, short: no comment lines and no
@@ -15279,6 +15349,20 @@ function buildOptsScreen(state) {
             }),
             chk("Enable schedule probability rolls & realistic detours / sick days", "enableScheduleDetours", s.enableScheduleDetours),
             chk("AI roll for empty schedule slots: when the schedule of a character has nothing for a time block, the AI picks a place and an activity (one AI call for each character and block)", "aiRollEmptySlots", s.aiRollEmptySlots === true),
+            uiRow([
+                uiText("Max rolls per time slot (0 = no limit)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
+                {
+                    kind: "numberInput",
+                    fieldKey: "opt_roll_max",
+                    initialValue: emptySlotRollCap(state),
+                    immediate: true,
+                    changeActionId: "opts:save_roll_max",
+                    style: { width: "72px", margin: "0" }
+                }
+            ], { alignItems: "center", gap: "6px", width: "100%", margin: "2px 0" }),
+            uiText("When more characters reach an empty time slot, Mapr picks this many at random. The others stay where they are.", {
+                fontSize: "0.66em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
+            }),
             uiRow([
                 uiText("Weekday Sick-Day Chance (0-25%)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
                 {
@@ -18837,6 +18921,16 @@ async function handleUiEvent(data) {
         await applyNonAdultScheduleRules(state);
         toast("Local drinking age saved (" + state.settings.drinkingAge + ").", "success");
         await renderApp();
+        return;
+    }
+
+    // 1.0.55: the cap of the AI rolls for empty slots.
+    if (actionId === "opts:save_roll_max") {
+        const next = Math.round(clampNum(typeof value === "number" ? value : drafts.opt_roll_max, 0, 30, 3));
+        if (next !== state.settings.aiRollEmptySlotsMax) {
+            state.settings.aiRollEmptySlotsMax = next;
+            await saveState(state);
+        }
         return;
     }
 
