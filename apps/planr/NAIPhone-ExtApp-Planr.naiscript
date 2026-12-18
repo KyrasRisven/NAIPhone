@@ -1,0 +1,1647 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-planr
+name: NAIPhone ExtApp — Planr
+createdAt: 1797500000000
+updatedAt: 1797500000000
+version: 1.0.0
+author: Kyras
+description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
+memoryLimit: 8
+---*/
+
+// ============================================================================
+// NAIPhone External App: Planr (calendar and plans)
+// Protocol: naiphone-ext/1.0 | Spec: docs/planr-spec.md, phase 1
+// ============================================================================
+//
+// 1.0.0: phase 1 only. The player adds plans by hand, and birthdays come from
+// the lorebook. Planr does not read chats or the story yet (phase 2), no
+// character texts first (phase 3), and Mapr does not read the plans (phase 4).
+//
+// Time model (read this before a change to any timestamp code):
+// - The phone's clock (Hook B) is the only source of time. One day is 1440.
+// - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
+//   So a timestamp and a date are the same thing, and the timestamp starts
+//   again at 0 on January 1. Planr stores a plan of next year as
+//   timestamp + YEAR_MINUTES, and takes YEAR_MINUTES off every plan when the
+//   clock passes New Year (see shiftEvents).
+// - With the clock date OFF, the timestamp only counts days. No month or day
+//   exists, so yearly plans (birthdays) do not fire.
+// - When the player turns the clock date on or off, the host timestamp jumps.
+//   Planr then moves every plan by the same jump, so "in 3 days" stays true.
+// - Planr never stores "fired". Each tick compares plan times with the last
+//   time Planr saw, so a plan fires again after an undo or a clock set-back.
+
+const APP_ID = "planr";
+const APP_VERSION = "1.0.0";
+const APP_PROTOCOL = "naiphone-ext/1.0";
+const APP_API_VERSION = "1.8";
+const HOOKS_API_VERSION = "1.7";
+const STORAGE_KEY_STATE = "planr_state_v1";
+const SCHEMA_VERSION = 1;
+const CONTEXT_HEADER = "[ 📅 Plans ]";
+const CONTEXT_PRIORITY = 44;
+
+const DAY_MINUTES = 1440;
+const YEAR_DAYS = 365;
+const YEAR_MINUTES = YEAR_DAYS * DAY_MINUTES;
+// The host uses these month lengths (no leap day), see getMaxDaysInMonth.
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+const AGENDA_DAYS = 7;
+const LATER_DAYS = 60;
+const MAX_LATER_ROWS = 8;
+const PAST_DAYS = 7;
+// A one-time plan this far in the past leaves the list.
+const PRUNE_MINUTES = 30 * DAY_MINUTES;
+const MAX_EVENTS = 300;
+// Spec section 3: a large clock jump reacts to the 2 newest plans only.
+const MAX_NOTICES_PER_TICK = 2;
+const MAX_REMIND_MIN = 2 * DAY_MINUTES;
+const MAX_CONTEXT_LINES = 8;
+
+const KIND_IDS = ["meetup", "date", "call", "deadline", "reminder", "birthday", "anniversary"];
+const KIND_META = {
+    meetup:      { label: "Meetup",      emoji: "🤝", duration: 60 },
+    date:        { label: "Date",        emoji: "💕", duration: 120 },
+    call:        { label: "Call",        emoji: "📞", duration: 0 },
+    deadline:    { label: "Deadline",    emoji: "⏰", duration: 0 },
+    reminder:    { label: "Reminder",    emoji: "🔔", duration: 0 },
+    birthday:    { label: "Birthday",    emoji: "🎂", duration: 0 },
+    anniversary: { label: "Anniversary", emoji: "💍", duration: 0 }
+};
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _isOpen = false;
+let _stateCache = null;
+let _stateLoadPromise = null;
+let _saveQueue = Promise.resolve();
+const _pendingRpcs = new Map();
+let _rpcSeq = 0;
+let _contactsCache = [];
+let _contactsAt = 0;
+let _persona = { personaId: "__PROTAGONIST__", displayName: "Player" };
+// known: false until the host sent one clock reading.
+let _clock = { currTs: 0, hour: 9, minute: 0, dateOn: false, month: 5, day: 9, known: false };
+let _loreEvents = [];
+let _loreAt = 0;
+let _lastContextBody = null;
+let _tickQueue = Promise.resolve();
+
+// UI state
+let _screen = "agenda";
+// Month tab: months ahead of the current month (0 to 11), and the picked day.
+let _viewMonthOffset = 0;
+let _selectedDayNum = null;
+// Editor: the plan in work, the screen to go back to, and whether the next
+// draw must send the field values (see buildEditScreen).
+let _edit = null;
+let _editBack = "agenda";
+let _editFresh = false;
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+function getSelfScriptId() {
+    try {
+        if (api && api.v1 && api.v1.script && typeof api.v1.script.id === "string" && api.v1.script.id.trim()) {
+            return api.v1.script.id.trim();
+        }
+    } catch (e) {}
+    return "naiphone-ext-planr";
+}
+
+function setScriptTimer(fn, ms) {
+    try {
+        if (api && api.v1 && api.v1.timers && typeof api.v1.timers.setTimeout === "function") {
+            return api.v1.timers.setTimeout(fn, ms);
+        }
+    } catch (e) {}
+    return setTimeout(fn, ms);
+}
+
+// api.v1.timers.setTimeout returns a Promise of the id (see Mapr 1.0.20).
+function clearScriptTimer(id) {
+    if (id == null) return;
+    Promise.resolve(id).then(function (n) {
+        if (typeof n !== "number") return;
+        if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+            return api.v1.timers.clearTimeout(n);
+        }
+        clearTimeout(n);
+    }).catch(function () {});
+}
+
+function toast(msg, type) {
+    try {
+        if (api && api.v1 && api.v1.ui && typeof api.v1.ui.toast === "function") {
+            api.v1.ui.toast(String(msg || ""), { type: type || "info" });
+        }
+    } catch (e) {}
+}
+
+function logInfo(msg) {
+    try {
+        if (api && api.v1 && typeof api.v1.log === "function") api.v1.log("[Planr] " + String(msg || ""));
+    } catch (e) {}
+}
+
+function logError(msg, err) {
+    try {
+        if (api && api.v1 && typeof api.v1.error === "function") {
+            let detail = "";
+            if (err instanceof Error) detail = err.message || err.name || "Error";
+            else if (typeof err === "string") detail = err;
+            else if (err) { try { detail = JSON.stringify(err); } catch (e2) { detail = String(err); } }
+            api.v1.error("[Planr] " + String(msg || "") + (detail ? (": " + detail) : ""));
+        }
+    } catch (e) {}
+}
+
+function clampNum(v, lo, hi, fallback) {
+    const n = Number(v);
+    if (!isFinite(n)) return fallback;
+    return Math.max(lo, Math.min(hi, n));
+}
+
+function clampInt(v, lo, hi, fallback) {
+    return Math.round(clampNum(v, lo, hi, fallback));
+}
+
+function mod(n, m) {
+    return ((n % m) + m) % m;
+}
+
+function pad2(n) {
+    return (n < 10 ? "0" : "") + n;
+}
+
+// ============================================================================
+// Time & Dates
+// ============================================================================
+
+function dayNumOf(ts) {
+    return Math.floor(ts / DAY_MINUTES);
+}
+
+function todayNum() {
+    return dayNumOf(_clock.currTs || 0);
+}
+
+// Day of the year, 0 for January 1.
+function doyOf(month, day) {
+    let d = day - 1;
+    for (let i = 0; i < month - 1; i++) d += MONTH_DAYS[i];
+    return d;
+}
+
+function mdOfDayNum(dayNum) {
+    let d = mod(dayNum, YEAR_DAYS);
+    for (let m = 0; m < 12; m++) {
+        if (d < MONTH_DAYS[m]) return { month: m + 1, day: d + 1 };
+        d -= MONTH_DAYS[m];
+    }
+    return { month: 12, day: 31 };
+}
+
+// Weekday (0 = Sunday). This is the same rule as getCalendarInfo in Mapr
+// (apps/mapr), so that "Friday" is the same day in both apps. Change both
+// copies together.
+function dowOf(dayNum) {
+    const n = _clock.dateOn ? mod(dayNum, YEAR_DAYS) : dayNum;
+    return new Date(2026, 0, 1 + n).getDay();
+}
+
+function formatTime(minuteOfDay) {
+    const x = mod(Math.floor(minuteOfDay), DAY_MINUTES);
+    return pad2(Math.floor(x / 60)) + ":" + pad2(x % 60);
+}
+
+function formatDuration(min) {
+    if (min >= DAY_MINUTES && min % DAY_MINUTES === 0) return (min / DAY_MINUTES) + (min === DAY_MINUTES ? " day" : " days");
+    if (min >= 60 && min % 60 === 0) return (min / 60) + " h";
+    return min + " min";
+}
+
+function relativeDayText(dayNum) {
+    const rel = dayNum - todayNum();
+    if (rel === 0) return "Today";
+    if (rel === 1) return "Tomorrow";
+    if (rel === -1) return "Yesterday";
+    return rel > 0 ? ("in " + rel + " days") : ((-rel) + " days ago");
+}
+
+// "Today · Fri, Mar 14" with the clock date on, "Fri · in 3 days" with it off.
+function dayLabel(dayNum) {
+    const rel = dayNum - todayNum();
+    const dow = WEEKDAY_SHORT[dowOf(dayNum)];
+    if (_clock.dateOn) {
+        const md = mdOfDayNum(dayNum);
+        const dateText = dow + ", " + MONTH_SHORT[md.month - 1] + " " + md.day;
+        return Math.abs(rel) <= 1 ? (relativeDayText(dayNum) + " · " + dateText) : dateText;
+    }
+    return Math.abs(rel) <= 1 ? (relativeDayText(dayNum) + " · " + dow) : (dow + " · " + relativeDayText(dayNum));
+}
+
+// "03-14", "3/14", "March 14", "14 Mar", "Mar 14th". Two numbers mean month, then day.
+function parseMonthDay(raw) {
+    let s = String(raw || "").trim().toLowerCase().replace(/^"+|"+$/g, "");
+    if (!s) return null;
+    let month = 0, day = 0;
+    // "1998-03-14": the year goes, and the rest is month and day.
+    let m = s.match(/^\d{4}-(\d{1,2})-(\d{1,2})$/);
+    if (m) s = m[1] + "-" + m[2];
+    // Any other year ("March 14, 1998") must not count as the day.
+    s = s.replace(/\d{3,}/g, " ").trim();
+    m = s.match(/^(\d{1,2})\s*[-\/.]\s*(\d{1,2})$/);
+    if (m) {
+        month = Number(m[1]);
+        day = Number(m[2]);
+        if (month > 12 && day <= 12) { const t = month; month = day; day = t; }
+    } else {
+        for (let i = 0; i < 12; i++) {
+            if (s.indexOf(MONTH_SHORT[i].toLowerCase()) !== -1) { month = i + 1; break; }
+        }
+        m = s.match(/(\d{1,2})(?:st|nd|rd|th)?(?!\d)/);
+        if (m) day = Number(m[1]);
+    }
+    if (!(month >= 1 && month <= 12) || !(day >= 1)) return null;
+    // The host has no leap day, so February 29 turns into February 28.
+    day = Math.min(day, MONTH_DAYS[month - 1]);
+    return { month: month, day: day };
+}
+
+// ============================================================================
+// State (planr_state_v1 in storyStorage)
+// ============================================================================
+// Spec section 4: plans that the player types stay in storyStorage, so that an
+// undo of the story does not delete them. Phase 2 adds historyStorage for plans
+// from chats and the story.
+
+function defaultSettings() {
+    return { addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true };
+}
+
+function isYearlyKind(kind) {
+    return kind === "birthday" || kind === "anniversary";
+}
+
+function normalizeEvent(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    if (typeof r.id !== "string" || !r.id) return null;
+    const kind = KIND_IDS.indexOf(r.kind) !== -1 ? r.kind : "reminder";
+    const yearly = isYearlyKind(kind);
+    const ev = {
+        id: r.id,
+        kind: kind,
+        title: String(r.title || "").slice(0, 80),
+        note: String(r.note || "").slice(0, 400),
+        atTs: typeof r.atTs === "number" && isFinite(r.atTs) ? Math.round(r.atTs) : 0,
+        durationMin: clampInt(r.durationMin, 0, 7 * DAY_MINUTES, 0),
+        repeat: yearly ? "yearly" : (r.repeat === "weekly" ? "weekly" : "none"),
+        attendeeIds: Array.isArray(r.attendeeIds) ? r.attendeeIds.map(String).filter(Boolean).slice(0, 12) : [],
+        placeText: String(r.placeText || "").slice(0, 80),
+        source: typeof r.source === "string" && r.source ? r.source : "player",
+        status: ["confirmed", "missed", "cancelled"].indexOf(r.status) !== -1 ? r.status : "confirmed",
+        remindMin: clampInt(r.remindMin, 0, MAX_REMIND_MIN, 0),
+        createdTs: typeof r.createdTs === "number" && isFinite(r.createdTs) ? r.createdTs : 0
+    };
+    if (yearly) {
+        ev.month = clampInt(r.month, 1, 12, 1);
+        ev.day = clampInt(r.day, 1, MONTH_DAYS[ev.month - 1], 1);
+    }
+    return ev;
+}
+
+function normalizeState(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const s = Object.assign(defaultSettings(), r.settings && typeof r.settings === "object" ? r.settings : {});
+    s.contextDays = clampInt(s.contextDays, 1, 7, 2);
+    s.defaultRemind = clampInt(s.defaultRemind, 0, MAX_REMIND_MIN, 30);
+    s.allDayHour = clampInt(s.allDayHour, 0, 23, 9);
+    const events = (Array.isArray(r.events) ? r.events : []).map(normalizeEvent).filter(Boolean).slice(-MAX_EVENTS);
+    return {
+        // A later change of shape needs a migration here, by schemaVersion.
+        schemaVersion: SCHEMA_VERSION,
+        settings: s,
+        events: events,
+        // The last host time and date mode that Planr saw. null: no tick yet.
+        lastTs: typeof r.lastTs === "number" && isFinite(r.lastTs) ? r.lastTs : null,
+        lastDateOn: typeof r.lastDateOn === "boolean" ? r.lastDateOn : null
+    };
+}
+
+function loadState() {
+    if (_stateCache) return Promise.resolve(_stateCache);
+    if (!_stateLoadPromise) {
+        _stateLoadPromise = (async function () {
+            let raw = null;
+            try {
+                raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
+            } catch (e) {
+                logError("storyStorage.get failed", e);
+            }
+            if (typeof raw === "string") {
+                try { raw = JSON.parse(raw); } catch (e) { raw = null; }
+            }
+            return normalizeState(raw);
+        })().then(function (st) {
+            if (!_stateCache) _stateCache = st;
+            _stateLoadPromise = null;
+            return _stateCache;
+        }, function (e) {
+            _stateLoadPromise = null;
+            throw e;
+        });
+    }
+    return _stateLoadPromise;
+}
+
+function saveState(state) {
+    _stateCache = state;
+    const serialized = JSON.stringify(state);
+    _saveQueue = _saveQueue.catch(function () {}).then(async function () {
+        try {
+            await api.v1.storyStorage.set(STORAGE_KEY_STATE, serialized);
+        } catch (e) {
+            logError("storyStorage.set failed", e);
+        }
+    });
+    return _saveQueue;
+}
+
+function newEventId() {
+    return "ev_" + Date.now().toString(36) + "_" + Math.floor(Math.random() * 46656).toString(36);
+}
+
+function findEvent(state, id) {
+    for (let i = 0; i < state.events.length; i++) if (state.events[i].id === id) return state.events[i];
+    for (let i = 0; i < _loreEvents.length; i++) if (_loreEvents[i].id === id) return _loreEvents[i];
+    return null;
+}
+
+function allEvents(state) {
+    return state.settings.loreTags ? state.events.concat(_loreEvents) : state.events;
+}
+
+// ============================================================================
+// Occurrences
+// ============================================================================
+// An occurrence is one plan on one day: { ev, ts, dayNum, allDay }.
+
+function occurrenceOn(ev, dayNum) {
+    if (ev.repeat === "yearly") {
+        if (!_clock.dateOn) return null;
+        const md = mdOfDayNum(dayNum);
+        if (md.month !== ev.month || md.day !== ev.day) return null;
+        return { ev: ev, ts: dayNum * DAY_MINUTES, dayNum: dayNum, allDay: true };
+    }
+    const startDay = dayNumOf(ev.atTs);
+    if (ev.repeat === "weekly") {
+        if (dayNum < startDay || dowOf(dayNum) !== dowOf(startDay)) return null;
+        return { ev: ev, ts: dayNum * DAY_MINUTES + mod(ev.atTs, DAY_MINUTES), dayNum: dayNum, allDay: false };
+    }
+    return dayNum === startDay ? { ev: ev, ts: ev.atTs, dayNum: dayNum, allDay: false } : null;
+}
+
+function listOccurrences(state, fromDay, toDay) {
+    const out = [];
+    const events = allEvents(state);
+    for (let d = fromDay; d <= toDay; d++) {
+        for (let i = 0; i < events.length; i++) {
+            const occ = occurrenceOn(events[i], d);
+            if (occ) out.push(occ);
+        }
+    }
+    out.sort(function (a, b) {
+        if (a.dayNum !== b.dayNum) return a.dayNum - b.dayNum;
+        if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+        return a.ts - b.ts;
+    });
+    return out;
+}
+
+// "cancelled", "missed", "done", "now" or "confirmed". Planr works the status
+// out from the clock each time, so a plan in the future again is "confirmed".
+function occurrenceStatus(occ) {
+    const now = _clock.currTs || 0;
+    const ev = occ.ev;
+    if (ev.status === "cancelled") return "cancelled";
+    if (occ.allDay) {
+        const t = todayNum();
+        return occ.dayNum < t ? "done" : (occ.dayNum === t ? "now" : "confirmed");
+    }
+    if (occ.ts > now) return "confirmed";
+    if (ev.repeat === "none" && ev.status === "missed") return "missed";
+    return occ.ts + ev.durationMin > now ? "now" : "done";
+}
+
+// Moves every plan with a timestamp by delta minutes (New Year, date mode change).
+function shiftEvents(state, delta) {
+    for (let i = 0; i < state.events.length; i++) {
+        const ev = state.events[i];
+        if (ev.repeat === "yearly") continue;
+        ev.atTs += delta;
+        ev.createdTs += delta;
+    }
+}
+
+// ============================================================================
+// Host Messaging & RPC
+// ============================================================================
+
+function unwrapEnvelope(arg0, arg1) {
+    if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
+        return { fromScriptId: arg0, data: arg1 };
+    }
+    if (arg0 && typeof arg0 === "object") {
+        const payload = (arg0.data && typeof arg0.data === "object")
+            ? arg0.data
+            : ((arg0.payload && typeof arg0.payload === "object") ? arg0.payload : arg0);
+        const from = String(arg0.fromScriptId || arg0.senderScriptId || arg0.senderId || (payload && payload.senderScriptId) || "");
+        return { fromScriptId: from, data: payload };
+    }
+    return null;
+}
+
+function buildEnvelope(payload, targetScriptId) {
+    return Object.assign({}, payload, {
+        protocol: APP_PROTOCOL,
+        apiVersion: APP_API_VERSION,
+        extHooksVersion: HOOKS_API_VERSION,
+        senderScriptId: getSelfScriptId(),
+        targetScriptId: targetScriptId || undefined
+    });
+}
+
+async function sendToHost(payload, preferDirect) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi) return;
+    const envelope = buildEnvelope(payload, _hostScriptId);
+    try {
+        if (preferDirect && _hostScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(_hostScriptId, envelope);
+            return;
+        }
+        if (typeof msgApi.broadcast === "function") {
+            await msgApi.broadcast(envelope);
+            return;
+        }
+        if (_hostScriptId && typeof msgApi.send === "function") await msgApi.send(_hostScriptId, envelope);
+    } catch (e) {
+        logError("sendToHost failed (" + String(payload && payload.type || "unknown") + ")", e);
+    }
+}
+
+function rpcCall(method, params, timeoutMs) {
+    const reqId = "planr_rpc_" + Date.now() + "_" + (++_rpcSeq);
+    const ms = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 90000;
+    return new Promise(function (resolve, reject) {
+        let settled = false;
+        const timerId = setScriptTimer(function () {
+            if (settled) return;
+            settled = true;
+            _pendingRpcs.delete(reqId);
+            reject(new Error("RPC timeout: " + method));
+        }, ms);
+        _pendingRpcs.set(reqId, {
+            resolve: function (val) {
+                if (settled) return;
+                settled = true;
+                clearScriptTimer(timerId);
+                resolve(val);
+            },
+            reject: function (err) {
+                if (settled) return;
+                settled = true;
+                clearScriptTimer(timerId);
+                reject(err);
+            }
+        });
+        sendToHost({ type: "rpc:request", requestId: reqId, method: method, params: params || {} }, false);
+    });
+}
+
+async function registerAppWithHost() {
+    await sendToHost({
+        type: "app:register",
+        manifest: {
+            appId: APP_ID,
+            version: APP_VERSION,
+            label: "Planr",
+            emoji: "📅",
+            iconBg: "linear-gradient(135deg, #2563eb, #4f46e5, #7c3aed)",
+            iconShadow: "0 4px 12px rgba(79,70,229,0.45)",
+            homePartId: "chat-sim-home-app-icon-planr",
+            adultOnly: false,
+            hasSettings: true,
+            settingsSummary: "Calendar: plans, birthdays and reminders",
+            hasBackgroundActivity: false,
+            skipCachedLaunchRender: true
+        }
+    }, false);
+}
+
+async function discoverHost() {
+    await sendToHost({ type: "host:discover" }, false);
+    await registerAppWithHost();
+}
+
+// ============================================================================
+// Contacts, Clock & Lorebook
+// ============================================================================
+
+async function refreshContacts(force) {
+    if (!force && Date.now() - _contactsAt < 120000 && _contactsCache.length) return;
+    _contactsAt = Date.now();
+    try {
+        const res = await rpcCall("getContacts", { includeHidden: true, avatarSize: 40 }, 15000);
+        if (res && Array.isArray(res.contacts)) {
+            _contactsCache = res.contacts;
+            _persona = {
+                personaId: res.currentPersonaId || "__PROTAGONIST__",
+                displayName: res.currentPersonaDisplayName || res.protagonistDisplayName || "Player"
+            };
+        }
+    } catch (e) {
+        logError("getContacts failed", e);
+    }
+}
+
+function readClockPayload(d) {
+    const c = d && d.clock && typeof d.clock === "object" ? d.clock : {};
+    _clock = {
+        currTs: clampNum(d && d.currTimestamp, -1e12, 1e12, _clock.currTs),
+        hour: typeof c.hour === "number" ? c.hour : _clock.hour,
+        minute: typeof c.minute === "number" ? c.minute : _clock.minute,
+        dateOn: c.enableDate === true,
+        month: clampInt(c.month, 1, 12, _clock.month),
+        day: clampInt(c.day, 1, 31, _clock.day),
+        known: true
+    };
+}
+
+async function fetchClockState() {
+    try {
+        const res = await rpcCall("getClockState", {}, 15000);
+        return res && res.clock ? res : null;
+    } catch (e) {
+        logError("getClockState failed", e);
+        return null;
+    }
+}
+
+// Characters the player can pick as attendees: listed contacts, no groups, not the persona.
+function getPickContacts() {
+    const out = [];
+    for (let i = 0; i < _contactsCache.length; i++) {
+        const c = _contactsCache[i];
+        if (!c || c.isGroup || !c.lorebookId || c.inContacts === false) continue;
+        if (c.lorebookId === "__PROTAGONIST__" || c.lorebookId === "__SYSTEM__") continue;
+        if (c.lorebookId === _persona.personaId) continue;
+        out.push(c);
+    }
+    return out;
+}
+
+function getContact(cid) {
+    for (let i = 0; i < _contactsCache.length; i++) if (_contactsCache[i].lorebookId === cid) return _contactsCache[i];
+    return null;
+}
+
+function displayName(cid) {
+    if (cid === _persona.personaId) return _persona.displayName || "Player";
+    const c = getContact(cid);
+    return c ? (c.displayName || cid) : cid;
+}
+
+function attendeeNames(ev) {
+    return ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; }).map(displayName);
+}
+
+// ── Lorebook birthdays (spec section 5.3) ───────────────────────────────────
+// A lorebook line that starts with "##" is a NovelAI comment. Planr reads
+// "planr:" words on such lines:
+//   ## planr:birthday=03-14
+//   ## planr:anniversary=06-02 planr:anniversary_note="first date"
+// A "Birthday: March 14" line (entry text or character sheet) also counts.
+const PLANR_TAG_RE = /(?:^|[\s,;])planr:([a-zA-Z_]+)(?:=("[^"]*"|[^\s#]+))?/gi;
+const BIRTHDAY_FIELD_RE = /^[ \t\-*]*(?:birthday|birth ?date|date of birth)[ \t]*[:=][ \t]*(.+)$/im;
+
+function parsePlanrTags(text) {
+    const out = {};
+    const lines = String(text || "").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        if (!/^\s*##/.test(lines[i])) continue;
+        PLANR_TAG_RE.lastIndex = 0;
+        let m;
+        while ((m = PLANR_TAG_RE.exec(lines[i])) !== null) {
+            const key = String(m[1] || "").toLowerCase();
+            const val = m[2] === undefined ? "" : String(m[2]).replace(/^"|"$/g, "");
+            if (!(key in out)) out[key] = val;
+        }
+    }
+    return out;
+}
+
+function loreEvent(entryId, kind, md, name, note) {
+    const own = entryId === _persona.personaId;
+    const title = kind === "birthday"
+        ? (own ? "Your birthday" : (name + "'s birthday"))
+        : ("Anniversary with " + name);
+    return {
+        id: "lb:" + entryId + ":" + kind,
+        kind: kind,
+        title: title,
+        note: String(note || "").slice(0, 200),
+        atTs: 0,
+        month: md.month,
+        day: md.day,
+        durationMin: 0,
+        repeat: "yearly",
+        attendeeIds: [entryId],
+        placeText: "",
+        source: "lorebook",
+        status: "confirmed",
+        remindMin: 0,
+        createdTs: 0
+    };
+}
+
+async function refreshLore(force) {
+    if (!force && Date.now() - _loreAt < 300000) return;
+    _loreAt = Date.now();
+    const out = [];
+    const hasBirthday = {};
+    const nameOf = function (e) {
+        const c = getContact(e.id);
+        return (c && c.displayName) || e.displayName || "Someone";
+    };
+    let ok = false;
+    try {
+        const res = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 15000);
+        const entries = res && Array.isArray(res.entries) ? res.entries : [];
+        ok = true;
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            if (!e || !e.id) continue;
+            const text = String(e.text || "");
+            // Data entries of NAIPhone, Mapr and Dressr start with this line.
+            if (/^\s*##\s*APP IGNORE/i.test(text)) continue;
+            const tags = text.indexOf("planr:") !== -1 ? parsePlanrTags(text) : {};
+            let bd = tags.birthday ? parseMonthDay(tags.birthday) : null;
+            if (!bd) {
+                const m = text.match(BIRTHDAY_FIELD_RE);
+                if (m) bd = parseMonthDay(m[1]);
+            }
+            if (bd) {
+                hasBirthday[e.id] = true;
+                out.push(loreEvent(e.id, "birthday", bd, nameOf(e), tags.birthday_note));
+            }
+            const an = tags.anniversary ? parseMonthDay(tags.anniversary) : null;
+            if (an && e.id !== _persona.personaId) out.push(loreEvent(e.id, "anniversary", an, nameOf(e), tags.anniversary_note));
+        }
+    } catch (e) {
+        logError("getLorebookEntries failed", e);
+    }
+    // The character sheet can hold a birthday that the entry text does not.
+    try {
+        const res = await rpcCall("getLorebookEntries", { useCharacterSheets: true }, 15000);
+        const entries = res && Array.isArray(res.entries) ? res.entries : [];
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            if (!e || !e.id || hasBirthday[e.id]) continue;
+            const text = String(e.text || "");
+            if (/^\s*##\s*APP IGNORE/i.test(text)) continue;
+            const m = text.match(BIRTHDAY_FIELD_RE);
+            const bd = m ? parseMonthDay(m[1]) : null;
+            if (bd) out.push(loreEvent(e.id, "birthday", bd, nameOf(e), ""));
+        }
+    } catch (e) {
+        logError("getLorebookEntries (sheets) failed", e);
+    }
+    // A failed request keeps the last list.
+    if (ok) _loreEvents = out;
+}
+
+// ============================================================================
+// Story Context
+// ============================================================================
+
+function describeOccurrence(occ, isNow) {
+    const ev = occ.ev;
+    const names = attendeeNames(ev);
+    const rel = relativeDayText(occ.dayNum);
+    const dayText = rel.charAt(0).toUpperCase() + rel.slice(1);
+    if (occ.allDay) {
+        // "Your birthday" is for the screen. The story AI needs the name.
+        const own = ev.source === "lorebook" && ev.kind === "birthday" && ev.attendeeIds[0] === _persona.personaId;
+        let line = dayText + ": " + (own ? ((_persona.displayName || "The player") + "'s birthday") : ev.title);
+        if (ev.note) line += " (" + ev.note + ")";
+        return line + ".";
+    }
+    let line = (isNow ? "Now, since " : (dayText + " at ")) + formatTime(occ.ts) + ": " + (ev.title || KIND_META[ev.kind].label);
+    line += " (" + KIND_META[ev.kind].label.toLowerCase();
+    if (ev.durationMin > 0) line += ", " + formatDuration(ev.durationMin);
+    line += ")";
+    if (names.length) line += " with " + names.join(", ");
+    if (ev.placeText) line += ", at " + ev.placeText;
+    line += ".";
+    if (ev.note) line += " " + ev.note;
+    return line;
+}
+
+function buildContextBody(state) {
+    if (!state.settings.addContext || !_clock.known) return "";
+    const now = _clock.currTs || 0;
+    const today = todayNum();
+    const lines = [];
+    // Spec section 6: a missed plan stays in the context for one day.
+    for (let i = 0; i < state.events.length; i++) {
+        const ev = state.events[i];
+        if (ev.repeat !== "none" || ev.status !== "missed") continue;
+        if (ev.atTs > now || ev.atTs <= now - DAY_MINUTES) continue;
+        const names = attendeeNames(ev);
+        lines.push((_persona.displayName || "The player") + " missed a plan (" + relativeDayText(dayNumOf(ev.atTs)).toLowerCase() + " at " +
+            formatTime(ev.atTs) + "): " + (ev.title || KIND_META[ev.kind].label) + (names.length ? (" with " + names.join(", ")) : "") + ".");
+    }
+    const occs = listOccurrences(state, today, today + state.settings.contextDays - 1);
+    for (let i = 0; i < occs.length; i++) {
+        const st = occurrenceStatus(occs[i]);
+        if (st === "cancelled" || st === "done" || st === "missed") continue;
+        lines.push(describeOccurrence(occs[i], st === "now"));
+    }
+    if (!lines.length) return "";
+    return ["Plans on " + (_persona.displayName || "the player") + "'s calendar:"].concat(lines.slice(0, MAX_CONTEXT_LINES)).join("\n");
+}
+
+async function syncContext(state) {
+    const body = buildContextBody(state);
+    if (body === _lastContextBody) return;
+    _lastContextBody = body;
+    await sendToHost({
+        type: "app:set-context",
+        appId: APP_ID,
+        header: CONTEXT_HEADER,
+        body: body,
+        enabled: !!body,
+        priority: CONTEXT_PRIORITY
+    }, false);
+}
+
+async function afterChange(state) {
+    await saveState(state);
+    await syncContext(state);
+    // A clock tick must not redraw the editor: the redraw would move the cursor.
+    if (_isOpen && _screen !== "edit") await renderApp();
+}
+
+// ============================================================================
+// Clock Ticks (Hook B) & Reminders
+// ============================================================================
+
+// Every notice with a time in (fromTs, toTs]: { ts, label, contactId }.
+function collectNotices(state, fromTs, toTs) {
+    const out = [];
+    const s = state.settings;
+    // A reminder can come up to MAX_REMIND_MIN before its plan, so look ahead.
+    const lastDay = dayNumOf(toTs) + Math.ceil(MAX_REMIND_MIN / DAY_MINUTES) + 1;
+    // A jump of many days only needs the newest days.
+    const firstDay = Math.max(dayNumOf(fromTs), dayNumOf(toTs) - 3);
+    const occs = listOccurrences(state, firstDay, lastDay);
+    const add = function (ts, label, ev) {
+        if (ts > fromTs && ts <= toTs) out.push({ ts: ts, label: label, contactId: attendeeNames(ev).length ? ev.attendeeIds[0] : "" });
+    };
+    for (let i = 0; i < occs.length; i++) {
+        const occ = occs[i], ev = occ.ev;
+        if (ev.status === "cancelled") continue;
+        const emoji = KIND_META[ev.kind].emoji;
+        const title = ev.title || KIND_META[ev.kind].label;
+        if (occ.allDay) {
+            const at = occ.ts + s.allDayHour * 60;
+            add(at, emoji + " Today: " + title, ev);
+            if (s.dayBefore) add(at - DAY_MINUTES, emoji + " Tomorrow: " + title, ev);
+        } else {
+            add(occ.ts, emoji + " Now: " + title, ev);
+            if (ev.remindMin > 0) add(occ.ts - ev.remindMin, emoji + " In " + formatDuration(ev.remindMin) + ": " + title, ev);
+        }
+    }
+    out.sort(function (a, b) { return a.ts - b.ts; });
+    return out;
+}
+
+async function fireNotices(state, fromTs, toTs) {
+    const all = collectNotices(state, fromTs, toTs);
+    if (!all.length) return;
+    const notices = all.slice(-MAX_NOTICES_PER_TICK);
+    for (let i = 0; i < notices.length; i++) toast(notices[i].label, "info");
+    // The phone shows one banner at a time, so the newest notice gets the banner.
+    const top = notices[notices.length - 1];
+    const label = top.label + (all.length > 1 ? (" (+" + (all.length - 1) + " more)") : "");
+    try {
+        const params = { label: label, playSound: state.settings.sound };
+        if (top.contactId) params.contactId = top.contactId;
+        await rpcCall("notifyBanner", params, 15000);
+    } catch (e) {
+        logError("notifyBanner failed", e);
+    }
+}
+
+function tidyEvents(state) {
+    const now = _clock.currTs || 0;
+    state.events = state.events.filter(function (ev) {
+        // A "missed" mark on a plan that lies in the future again makes no sense.
+        if (ev.status === "missed" && ev.atTs > now) ev.status = "confirmed";
+        return !(ev.repeat === "none" && ev.atTs + ev.durationMin < now - PRUNE_MINUTES);
+    });
+}
+
+function enqueueTick(data) {
+    _tickQueue = _tickQueue.catch(function () {}).then(function () {
+        return processClockTick(data);
+    }).catch(function (e) { logError("clock tick failed", e); });
+    return _tickQueue;
+}
+
+async function processClockTick(d) {
+    const state = await loadState();
+    readClockPayload(d);
+    const curr = _clock.currTs;
+    await refreshContacts(false);
+    await refreshLore(false);
+    let prev = state.lastTs;
+    if (prev !== null && state.lastDateOn !== null && state.lastDateOn !== _clock.dateOn) {
+        // The player turned the clock date on or off, and the host timestamp
+        // jumped. Move the plans by the same jump. No reminder fires for it.
+        shiftEvents(state, curr - prev);
+        prev = curr;
+    } else if (prev !== null && _clock.dateOn && curr < prev - 300 * DAY_MINUTES) {
+        // New Year: the host timestamp started again at 0. A set-back of the
+        // date by more than 300 days looks the same, and gets the same answer.
+        shiftEvents(state, -YEAR_MINUTES);
+        prev -= YEAR_MINUTES;
+    }
+    state.lastTs = curr;
+    state.lastDateOn = _clock.dateOn;
+    tidyEvents(state);
+    if (prev !== null && curr > prev) await fireNotices(state, prev, curr);
+    await afterChange(state);
+}
+
+// ============================================================================
+// UI
+// ============================================================================
+
+const COLOR_TEXT = "#eef2ff";
+const COLOR_DIM = "#a5b4fc";
+const COLOR_MUTED = "#94a3b8";
+const COLOR_ACCENT = "#6366f1";
+
+function uiButton(text, actionId, opts) {
+    const o = opts || {};
+    return { kind: "button", id: o.id, text: text, disabled: o.disabled === true, actionId: actionId, closeModalId: o.closeModalId, payload: o.payload, style: o.style };
+}
+function uiText(text, style) { return { kind: "text", text: String(text || ""), style: style || {} }; }
+function uiRow(content, style) { return { kind: "row", style: style || {}, content: content || [] }; }
+function uiCol(content, style) { return { kind: "column", style: style || {}, content: content || [] }; }
+function uiBox(content, style) { return { kind: "box", style: style || {}, content: content || [] }; }
+
+function chipStyle(active, extra) {
+    return Object.assign({
+        margin: "0", padding: "5px 8px", fontSize: "0.72em", fontWeight: active ? "700" : "500",
+        background: active ? "rgba(99,102,241,0.38)" : "rgba(255,255,255,0.05)",
+        border: "1px solid " + (active ? COLOR_ACCENT : "rgba(255,255,255,0.14)"), color: COLOR_TEXT
+    }, extra || {});
+}
+
+function sectionTitle(text) {
+    return uiText(text, { fontSize: "0.76em", fontWeight: "700", color: COLOR_DIM, margin: "10px 0 4px" });
+}
+
+function helpText(text) {
+    return uiText(text, { fontSize: "0.66em", color: COLOR_MUTED, margin: "0 0 6px" });
+}
+
+function tabsRow() {
+    const tab = function (id, label) {
+        const active = _screen === id || (_screen === "edit" && _editBack === id);
+        return uiButton(label, "tab:" + id, { style: chipStyle(active, { flex: "1", padding: "6px", fontSize: "0.78em" }) });
+    };
+    return uiRow([tab("agenda", "📅 Agenda"), tab("month", "🗓️ Month"), tab("settings", "⚙️ Settings")],
+        { gap: "6px", width: "100%", padding: "8px", boxSizing: "border-box" });
+}
+
+function avatarSrc(c, name) {
+    if (c && c.avatar) return c.avatar;
+    const n = String((c && c.displayName) || name || "?").trim();
+    const letter = (n.charAt(0) || "?").toUpperCase().replace(/[<>&"']/g, "?");
+    let hue = 0;
+    for (let i = 0; i < n.length; i++) hue = (hue * 31 + n.charCodeAt(i)) % 360;
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="hsl(' + hue + ',55%,38%)"/>' +
+        '<text x="32" y="42" font-size="30" font-family="sans-serif" fill="#fff" text-anchor="middle">' + letter + '</text></svg>';
+    return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+
+const STATUS_NOTE = { cancelled: "cancelled", missed: "missed", done: "done", now: "now" };
+
+function occurrenceRow(occ) {
+    const ev = occ.ev;
+    const st = occurrenceStatus(occ);
+    const faded = st === "cancelled" || st === "done" || st === "missed";
+    const names = attendeeNames(ev);
+    const subParts = [];
+    if (names.length) subParts.push(names.join(", "));
+    if (ev.placeText) subParts.push("📍 " + ev.placeText);
+    if (ev.repeat === "weekly") subParts.push("weekly");
+    if (ev.source === "lorebook") subParts.push("lorebook");
+    if (STATUS_NOTE[st] && !(occ.allDay && st !== "cancelled")) subParts.push(STATUS_NOTE[st]);
+    const timeText = occ.allDay ? "all day" : formatTime(occ.ts);
+    const avatars = ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId; }).slice(0, 2).map(function (cid) {
+        return { kind: "image", src: avatarSrc(getContact(cid), displayName(cid)), style: { width: "24px", height: "24px", borderRadius: "12px", objectFit: "cover", flexShrink: "0", margin: "0 0 0 -6px" } };
+    });
+    return uiRow([
+        uiText(timeText, { width: "50px", flexShrink: "0", fontSize: "0.72em", fontWeight: "700", color: st === "now" ? "#fde68a" : COLOR_DIM, margin: "0" }),
+        uiCol([
+            uiText(KIND_META[ev.kind].emoji + " " + (ev.title || KIND_META[ev.kind].label), {
+                fontSize: "0.82em", fontWeight: "700", color: COLOR_TEXT, margin: "0", textDecoration: st === "cancelled" ? "line-through" : "none"
+            }),
+            ...(subParts.length ? [uiText(subParts.join(" · "), { fontSize: "0.66em", color: st === "missed" ? "#fca5a5" : COLOR_MUTED, margin: "0" })] : [])
+        ], { flex: "1", minWidth: "0", gap: "1px", margin: "0" }),
+        uiRow(avatars, { margin: "0 2px 0 6px", flexShrink: "0" }),
+        uiButton("›", "ev:open", { payload: { id: ev.id }, style: chipStyle(false, { padding: "4px 10px", fontSize: "0.8em" }) })
+    ], {
+        width: "100%", alignItems: "center", gap: "6px", padding: "7px 9px", margin: "0 0 5px", borderRadius: "10px", boxSizing: "border-box",
+        background: "rgba(20,22,48,0.8)", border: "1px solid " + (st === "now" ? "rgba(253,230,138,0.55)" : "rgba(255,255,255,0.1)"), opacity: faded ? "0.6" : "1"
+    });
+}
+
+function dayHeader(dayNum) {
+    return uiText(dayLabel(dayNum), { fontSize: "0.74em", fontWeight: "700", color: dayNum === todayNum() ? "#c7d2fe" : COLOR_DIM, margin: "8px 0 4px" });
+}
+
+function newPlanButton(label, dayNum) {
+    return uiButton(label, "ev:new", {
+        payload: typeof dayNum === "number" ? { dayNum: dayNum } : {},
+        style: { width: "100%", margin: "0 0 4px", padding: "8px", fontSize: "0.8em", fontWeight: "700", background: "rgba(99,102,241,0.45)", border: "1px solid " + COLOR_ACCENT, color: COLOR_TEXT }
+    });
+}
+
+function buildAgendaScreen(state) {
+    const items = [newPlanButton("＋ New plan")];
+    if (!_clock.known) items.push(helpText("Planr waits for the phone's clock."));
+    const today = todayNum();
+    const occs = listOccurrences(state, today, today + AGENDA_DAYS);
+    const byDay = {};
+    occs.forEach(function (o) { (byDay[o.dayNum] = byDay[o.dayNum] || []).push(o); });
+    for (let d = today; d <= today + AGENDA_DAYS; d++) {
+        const list = byDay[d] || [];
+        if (!list.length && d !== today) continue;
+        items.push(dayHeader(d));
+        if (!list.length) items.push(helpText("Nothing planned."));
+        list.forEach(function (o) { items.push(occurrenceRow(o)); });
+    }
+    const later = listOccurrences(state, today + AGENDA_DAYS + 1, today + LATER_DAYS).filter(function (o) {
+        return o.ev.status !== "cancelled";
+    });
+    if (later.length) {
+        items.push(sectionTitle("Later"));
+        // A weekly plan shows once here, with its next day.
+        const seen = {};
+        let rows = 0;
+        for (let i = 0; i < later.length && rows < MAX_LATER_ROWS; i++) {
+            if (seen[later[i].ev.id]) continue;
+            seen[later[i].ev.id] = true;
+            items.push(uiText(dayLabel(later[i].dayNum), { fontSize: "0.66em", color: COLOR_MUTED, margin: "2px 0" }));
+            items.push(occurrenceRow(later[i]));
+            rows++;
+        }
+    }
+    const past = listOccurrences(state, today - PAST_DAYS, today - 1).filter(function (o) { return !o.allDay; }).reverse();
+    if (past.length) {
+        items.push({
+            kind: "collapsibleSection", title: "Earlier (" + past.length + ")", initialCollapsed: true, style: { width: "100%", margin: "10px 0 0" },
+            content: past.map(function (o) {
+                return uiCol([uiText(dayLabel(o.dayNum), { fontSize: "0.66em", color: COLOR_MUTED, margin: "2px 0" }), occurrenceRow(o)], { width: "100%" });
+            })
+        });
+    }
+    if (!_clock.dateOn && state.settings.loreTags && _loreEvents.length) {
+        items.push(helpText("🎂 " + _loreEvents.length + " lorebook date" + (_loreEvents.length === 1 ? "" : "s") + " with date unknown. Turn on the clock date in the phone's settings to use birthdays."));
+    }
+    return uiCol(items, { width: "100%", padding: "0 8px 10px", boxSizing: "border-box" });
+}
+
+// The day number of a month and day on the Month tab. A month before the
+// current month means that month of next year.
+function gridDayNum(month, day) {
+    const yearStart = Math.floor(todayNum() / YEAR_DAYS) * YEAR_DAYS;
+    const cur = mdOfDayNum(todayNum()).month;
+    return yearStart + doyOf(month, day) + (month < cur ? YEAR_DAYS : 0);
+}
+
+function buildMonthScreen(state) {
+    if (!_clock.dateOn) {
+        return uiCol([
+            uiText("The month view needs the clock date.", { fontSize: "0.82em", fontWeight: "700", color: COLOR_TEXT, margin: "8px 0 4px" }),
+            helpText("Turn on the date for the clock in the phone's settings. Until then, use the Agenda. It counts days from today.")
+        ], { width: "100%", padding: "0 12px 12px", boxSizing: "border-box" });
+    }
+    const today = todayNum();
+    const curMonth = mdOfDayNum(today).month;
+    const month = mod(curMonth - 1 + _viewMonthOffset, 12) + 1;
+    const first = gridDayNum(month, 1);
+    const count = MONTH_DAYS[month - 1];
+    const occs = listOccurrences(state, first, first + count - 1).filter(function (o) { return o.ev.status !== "cancelled"; });
+    const byDay = {};
+    occs.forEach(function (o) { (byDay[o.dayNum] = byDay[o.dayNum] || []).push(o); });
+    if (_selectedDayNum === null || _selectedDayNum < first || _selectedDayNum >= first + count) {
+        _selectedDayNum = today >= first && today < first + count ? today : first;
+    }
+    const items = [];
+    const navStyle = chipStyle(false, { padding: "5px 12px", fontSize: "0.8em" });
+    items.push(uiRow([
+        uiButton("‹", "month:prev", { disabled: _viewMonthOffset <= 0, style: navStyle }),
+        uiText(MONTH_LONG[month - 1] + (month < curMonth ? " (next year)" : ""), { flex: "1", textAlign: "center", fontSize: "0.86em", fontWeight: "700", color: COLOR_TEXT, margin: "0" }),
+        uiButton("›", "month:next", { disabled: _viewMonthOffset >= 11, style: navStyle })
+    ], { width: "100%", alignItems: "center", gap: "6px", margin: "0 0 6px" }));
+    const cellBase = { flex: "1 1 0", minWidth: "0", margin: "0", boxSizing: "border-box" };
+    items.push(uiRow(WEEKDAY_SHORT.map(function (w) {
+        return uiText(w, Object.assign({ textAlign: "center", fontSize: "0.62em", color: COLOR_MUTED }, cellBase));
+    }), { width: "100%", gap: "3px", margin: "0 0 3px" }));
+    let cells = [];
+    for (let i = 0; i < dowOf(first); i++) cells.push(uiBox([], Object.assign({ padding: "0" }, cellBase)));
+    const flush = function () {
+        while (cells.length < 7) cells.push(uiBox([], Object.assign({ padding: "0" }, cellBase)));
+        items.push(uiRow(cells, { width: "100%", gap: "3px", margin: "0 0 3px" }));
+        cells = [];
+    };
+    for (let d = 1; d <= count; d++) {
+        const dn = first + d - 1;
+        const has = !!byDay[dn];
+        const isToday = dn === today, isSel = dn === _selectedDayNum;
+        cells.push(uiButton(d + (has ? " •" : ""), "month:day", {
+            payload: { dayNum: dn },
+            style: Object.assign({
+                padding: "7px 0", fontSize: "0.7em", fontWeight: has || isToday ? "700" : "400",
+                background: isSel ? "rgba(99,102,241,0.5)" : (has ? "rgba(99,102,241,0.18)" : "rgba(255,255,255,0.04)"),
+                border: "1px solid " + (isToday ? "#fde68a" : (isSel ? COLOR_ACCENT : "rgba(255,255,255,0.1)")),
+                color: dn < today ? COLOR_MUTED : COLOR_TEXT
+            }, cellBase)
+        }));
+        if (cells.length === 7) flush();
+    }
+    if (cells.length) flush();
+    items.push(dayHeader(_selectedDayNum));
+    const list = byDay[_selectedDayNum] || [];
+    if (!list.length) items.push(helpText("Nothing planned."));
+    list.forEach(function (o) { items.push(occurrenceRow(o)); });
+    items.push(newPlanButton("＋ New plan on this day", _selectedDayNum));
+    return uiCol(items, { width: "100%", padding: "0 8px 10px", boxSizing: "border-box" });
+}
+
+// ── Editor ──────────────────────────────────────────────────────────────────
+
+function startEdit(state, ev, dayNum) {
+    const today = todayNum();
+    const nowMin = mod(_clock.currTs || 0, DAY_MINUTES);
+    if (ev) {
+        const dn = ev.repeat === "yearly" ? today : dayNumOf(ev.atTs);
+        const md = ev.repeat === "yearly" ? { month: ev.month, day: ev.day } : mdOfDayNum(dn);
+        const minOfDay = mod(ev.atTs, DAY_MINUTES);
+        _edit = {
+            id: ev.id, kind: ev.kind, title: ev.title, note: ev.note, month: md.month, day: md.day, daysFromToday: dn - today,
+            hour: Math.floor(minOfDay / 60), minute: minOfDay % 60, durationMin: ev.durationMin, repeat: ev.repeat,
+            attendeeIds: ev.attendeeIds.slice(), placeText: ev.placeText, remindMin: ev.remindMin, status: ev.status
+        };
+    } else {
+        const dn = typeof dayNum === "number" ? dayNum : today;
+        const md = mdOfDayNum(dn);
+        // The next full hour, or 12:00 for another day.
+        const hour = dn === today ? Math.min(23, Math.floor(nowMin / 60) + 1) : 12;
+        _edit = {
+            id: "", kind: "meetup", title: "", note: "", month: md.month, day: md.day, daysFromToday: dn - today,
+            hour: hour, minute: 0, durationMin: KIND_META.meetup.duration, repeat: "none",
+            attendeeIds: [], placeText: "", remindMin: state.settings.defaultRemind, status: "confirmed"
+        };
+    }
+    _editBack = _screen === "month" ? "month" : "agenda";
+    _editFresh = true;
+    _screen = "edit";
+}
+
+// Copies the typed field values from the host into the plan in work.
+function mergeEditDrafts(drafts) {
+    if (!_edit || !drafts) return;
+    if (typeof drafts.ed_title === "string") _edit.title = drafts.ed_title;
+    if (typeof drafts.ed_note === "string") _edit.note = drafts.ed_note;
+    if (typeof drafts.ed_place === "string") _edit.placeText = drafts.ed_place;
+    const num = function (key, field, lo, hi) {
+        if (typeof drafts[key] === "number" && isFinite(drafts[key])) _edit[field] = clampInt(drafts[key], lo, hi, _edit[field]);
+    };
+    num("ed_month", "month", 1, 12);
+    num("ed_day", "day", 1, 31);
+    num("ed_days", "daysFromToday", -PAST_DAYS, 3650);
+    num("ed_hour", "hour", 0, 23);
+    num("ed_minute", "minute", 0, 59);
+    num("ed_duration", "durationMin", 0, 7 * DAY_MINUTES);
+}
+
+const REMIND_CHOICES = [[0, "None"], [10, "10 min"], [30, "30 min"], [60, "1 h"], [DAY_MINUTES, "1 day"]];
+
+function buildEditScreen(state) {
+    const e = _edit;
+    const yearly = isYearlyKind(e.kind);
+    // The first draw sends the field values. A later draw sends none, so the
+    // host keeps what the player typed since then.
+    const fresh = _editFresh;
+    const field = function (kind, key, value, extra) {
+        const node = Object.assign({ kind: kind, fieldKey: key }, extra || {});
+        if (fresh) node.initialValue = value;
+        return node;
+    };
+    const numField = function (label, key, value, min, max) {
+        return uiCol([
+            uiText(label, { fontSize: "0.66em", color: COLOR_MUTED, margin: "0 0 2px" }),
+            field("numberInput", key, value, { min: min, max: max, step: 1, style: { width: "100%" } })
+        ], { flex: "1", minWidth: "0", margin: "0" });
+    };
+    const items = [];
+    items.push(uiRow([
+        uiButton("‹ Back", "ed:cancel", { style: chipStyle(false) }),
+        uiText(e.id ? "Edit plan" : "New plan", { flex: "1", textAlign: "center", fontSize: "0.86em", fontWeight: "700", color: COLOR_TEXT, margin: "0" }),
+        uiButton("Save", "ed:save", { style: chipStyle(true) })
+    ], { width: "100%", alignItems: "center", gap: "6px", margin: "0 0 4px" }));
+
+    items.push(sectionTitle("Kind"));
+    items.push(uiRow(KIND_IDS.map(function (k) {
+        return uiButton(KIND_META[k].emoji + " " + KIND_META[k].label, "ed:kind", { payload: { kind: k }, style: chipStyle(e.kind === k) });
+    }), { width: "100%", flexWrap: "wrap", gap: "4px" }));
+
+    items.push(sectionTitle("Title"));
+    items.push(field("textInput", "ed_title", e.title, { placeholder: yearly ? "Mira's birthday" : "Coffee with Mira", style: { width: "100%" } }));
+
+    items.push(sectionTitle("When"));
+    if (yearly) {
+        if (!_clock.dateOn) items.push(uiText("⚠️ The clock date is off. This plan shows as \"date unknown\" until you turn the date on in the phone's settings.", { fontSize: "0.68em", color: "#fde68a", margin: "0 0 4px" }));
+        items.push(uiRow([numField("Month", "ed_month", e.month, 1, 12), numField("Day", "ed_day", e.day, 1, 31)], { width: "100%", gap: "6px" }));
+        items.push(helpText("Every year, all day."));
+    } else {
+        if (_clock.dateOn) {
+            items.push(uiRow([
+                numField("Month", "ed_month", e.month, 1, 12), numField("Day", "ed_day", e.day, 1, 31),
+                numField("Hour", "ed_hour", e.hour, 0, 23), numField("Minute", "ed_minute", e.minute, 0, 59)
+            ], { width: "100%", gap: "6px" }));
+            items.push(helpText("A date before today means that date of next year."));
+        } else {
+            items.push(uiRow([
+                numField("Days from today", "ed_days", e.daysFromToday, -PAST_DAYS, 3650),
+                numField("Hour", "ed_hour", e.hour, 0, 23), numField("Minute", "ed_minute", e.minute, 0, 59)
+            ], { width: "100%", gap: "6px" }));
+            items.push(helpText("0 is today, 1 is tomorrow. The clock date is off, so Planr counts days."));
+        }
+        items.push(uiRow([numField("Length in minutes (0: a point in time)", "ed_duration", e.durationMin, 0, 7 * DAY_MINUTES)], { width: "100%" }));
+        items.push(sectionTitle("Repeat"));
+        items.push(uiRow([
+            uiButton("Once", "ed:repeat", { payload: { repeat: "none" }, style: chipStyle(e.repeat !== "weekly") }),
+            uiButton("Every week", "ed:repeat", { payload: { repeat: "weekly" }, style: chipStyle(e.repeat === "weekly") })
+        ], { width: "100%", gap: "4px" }));
+        items.push(sectionTitle("Reminder before the plan"));
+        items.push(uiRow(REMIND_CHOICES.map(function (c) {
+            return uiButton(c[1], "ed:remind", { payload: { min: c[0] }, style: chipStyle(e.remindMin === c[0]) });
+        }), { width: "100%", flexWrap: "wrap", gap: "4px" }));
+    }
+
+    items.push(sectionTitle("With"));
+    const contacts = getPickContacts();
+    if (!contacts.length) items.push(helpText("No contacts yet."));
+    else {
+        items.push(uiRow(contacts.map(function (c) {
+            const on = e.attendeeIds.indexOf(c.lorebookId) !== -1;
+            return uiButton((on ? "✓ " : "") + c.displayName, "ed:att", { payload: { cid: c.lorebookId }, style: chipStyle(on) });
+        }), { width: "100%", flexWrap: "wrap", gap: "4px" }));
+    }
+
+    if (!yearly) {
+        items.push(sectionTitle("Place"));
+        items.push(field("textInput", "ed_place", e.placeText, { placeholder: "Blue Door Café", style: { width: "100%" } }));
+    }
+
+    items.push(sectionTitle("Note"));
+    items.push(field("multilineTextInput", "ed_note", e.note, { placeholder: "The story AI reads this note too.", style: { width: "100%", minHeight: "54px" } }));
+
+    if (e.id) {
+        const ev = findEvent(state, e.id);
+        const actions = [];
+        if (ev && ev.repeat === "none" && ev.atTs <= (_clock.currTs || 0) && ev.status !== "cancelled") {
+            actions.push(ev.status === "missed"
+                ? uiButton("Mark as done", "ed:status", { payload: { status: "confirmed" }, style: chipStyle(false, { flex: "1" }) })
+                : uiButton("Mark as missed", "ed:status", { payload: { status: "missed" }, style: chipStyle(false, { flex: "1" }) }));
+        }
+        actions.push(e.status === "cancelled"
+            ? uiButton("Restore plan", "ed:status", { payload: { status: "confirmed" }, style: chipStyle(false, { flex: "1" }) })
+            : uiButton("Cancel plan", "ed:status", { payload: { status: "cancelled" }, style: chipStyle(false, { flex: "1" }) }));
+        actions.push(uiButton("Delete", "ed:delete_ask", { style: chipStyle(false, { flex: "1", background: "rgba(159,18,57,0.5)", border: "1px solid #f43f5e" }) }));
+        items.push(uiRow(actions, { width: "100%", gap: "6px", margin: "14px 0 0" }));
+    }
+    return uiCol(items, { width: "100%", padding: "0 10px 14px", boxSizing: "border-box" });
+}
+
+// Writes the plan in work into the state. Returns an error text, or "".
+function commitEdit(state) {
+    const e = _edit;
+    const yearly = isYearlyKind(e.kind);
+    const old = e.id ? findEvent(state, e.id) : null;
+    const now = _clock.currTs || 0;
+    const today = todayNum();
+    const ev = {
+        id: e.id || newEventId(),
+        kind: e.kind,
+        title: String(e.title || "").trim() || KIND_META[e.kind].label,
+        note: String(e.note || "").trim(),
+        atTs: 0,
+        durationMin: yearly ? 0 : e.durationMin,
+        repeat: yearly ? "yearly" : e.repeat,
+        attendeeIds: e.attendeeIds.slice(),
+        placeText: yearly ? "" : String(e.placeText || "").trim(),
+        source: old ? old.source : "player",
+        status: e.status,
+        remindMin: yearly ? 0 : e.remindMin,
+        createdTs: old ? old.createdTs : now
+    };
+    if (yearly || _clock.dateOn) {
+        if (e.day > MONTH_DAYS[e.month - 1]) return MONTH_LONG[e.month - 1] + " has " + MONTH_DAYS[e.month - 1] + " days.";
+    }
+    if (yearly) {
+        ev.month = e.month;
+        ev.day = e.day;
+    } else {
+        let dn;
+        if (_clock.dateOn) {
+            const oldDn = old && old.repeat !== "yearly" ? dayNumOf(old.atTs) : null;
+            const oldMd = oldDn !== null ? mdOfDayNum(oldDn) : null;
+            if (oldMd && oldMd.month === e.month && oldMd.day === e.day) {
+                // Same date as before: keep the day, so a past plan stays in the past.
+                dn = oldDn;
+            } else {
+                dn = Math.floor(today / YEAR_DAYS) * YEAR_DAYS + doyOf(e.month, e.day);
+                if (dn < today) dn += YEAR_DAYS;
+            }
+        } else {
+            dn = today + e.daysFromToday;
+        }
+        ev.atTs = dn * DAY_MINUTES + e.hour * 60 + e.minute;
+        if (ev.status === "missed" && ev.atTs > now) ev.status = "confirmed";
+    }
+    const clean = normalizeEvent(ev);
+    if (!clean) return "The plan could not be saved.";
+    const idx = state.events.findIndex(function (x) { return x.id === clean.id; });
+    if (idx !== -1) state.events[idx] = clean;
+    else {
+        if (state.events.length >= MAX_EVENTS) return "The calendar is full (" + MAX_EVENTS + " plans). Delete a plan first.";
+        state.events.push(clean);
+    }
+    return "";
+}
+
+function leaveEdit() {
+    _screen = _editBack;
+    _edit = null;
+    _editFresh = false;
+}
+
+// ── Settings ────────────────────────────────────────────────────────────────
+
+function buildSettingsScreen(state) {
+    const s = state.settings;
+    const chk = function (label, key, help) {
+        return uiCol([
+            { kind: "checkboxInput", fieldKey: "set_" + key, label: label, initialValue: s[key] === true, changeActionId: "set:toggle", payload: { key: key }, style: { background: "transparent", border: "none", margin: "0" } },
+            uiText(help, { fontSize: "0.66em", color: COLOR_MUTED, margin: "0 0 6px 24px" })
+        ], { width: "100%" });
+    };
+    const pick = function (key, choices) {
+        return uiRow(choices.map(function (c) {
+            return uiButton(c[1], "set:pick", { payload: { key: key, value: c[0] }, style: chipStyle(s[key] === c[0]) });
+        }), { width: "100%", flexWrap: "wrap", gap: "4px", margin: "0 0 4px" });
+    };
+    const items = [
+        chk("Add plans to story context", "addContext", "The story AI reads the plans that come soon, and a missed plan for one day."),
+        uiText("Days of plans in the story context", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "4px 0 4px" }),
+        pick("contextDays", [[1, "Today"], [2, "2 days"], [3, "3 days"], [7, "7 days"]]),
+        uiText("Reminder for a new plan", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "8px 0 4px" }),
+        pick("defaultRemind", REMIND_CHOICES),
+        uiText("Hour of the notice for birthdays and anniversaries", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "8px 0 4px" }),
+        pick("allDayHour", [[7, "07:00"], [9, "09:00"], [12, "12:00"], [18, "18:00"]]),
+        chk("Notice on the day before", "dayBefore", "Birthdays and anniversaries also give a notice one day early."),
+        chk("Sound with a notice", "sound", "Plays the phone's notice sound with each banner."),
+        chk("Read birthdays from the lorebook", "loreTags", "Reads \"## planr:birthday=03-14\" and \"## planr:anniversary=06-02\" lines, and \"Birthday:\" lines, from character entries."),
+        uiText("Planr " + APP_VERSION + ". " + state.events.length + " plan" + (state.events.length === 1 ? "" : "s") + ", " + _loreEvents.length + " from the lorebook. Clock date: " + (_clock.dateOn ? "on" : "off") + ".",
+            { fontSize: "0.64em", color: "#64748b", margin: "12px 0 0" })
+    ];
+    return uiCol(items, { width: "100%", padding: "0 12px 12px", boxSizing: "border-box" });
+}
+
+async function renderApp() {
+    const state = await loadState();
+    let body;
+    if (_screen === "edit" && _edit) body = buildEditScreen(state);
+    else if (_screen === "settings") body = buildSettingsScreen(state);
+    else if (_screen === "month") body = buildMonthScreen(state);
+    else { _screen = "agenda"; body = buildAgendaScreen(state); }
+    // A fresh editor also clears the host's field values of the last plan.
+    const resetDrafts = _editFresh && _screen === "edit";
+    _editFresh = false;
+    const root = uiCol([
+        tabsRow(),
+        uiCol([body], { flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", width: "100%", margin: "0", padding: "0", justifyContent: "flex-start" })
+    ], {
+        height: "100%", width: "100%", display: "flex", flexDirection: "column", margin: "0", padding: "0",
+        background: "linear-gradient(170deg, #0b1026 0%, #111436 60%, #0a0d22 100%)", color: COLOR_TEXT
+    });
+    await sendToHost({
+        type: "app:render",
+        appId: APP_ID,
+        windowTitle: "📅 Planr",
+        statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true, showLastChat: true },
+        bodyStyle: { flexGrow: "1", minHeight: "0", overflow: "hidden", display: "flex", flexDirection: "column", width: "100%", margin: "0", padding: "0" },
+        resetDrafts: resetDrafts,
+        root: root
+    }, false);
+}
+
+async function openLoreModal(ev) {
+    const when = MONTH_LONG[ev.month - 1] + " " + ev.day + ", every year";
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "lore_event",
+        title: KIND_META[ev.kind].emoji + " " + ev.title,
+        size: "small",
+        replaceExisting: true,
+        content: [
+            uiText(when + (_clock.dateOn ? "" : " (date unknown while the clock date is off)"), { fontSize: "0.8em", color: COLOR_TEXT, margin: "0 0 6px" }),
+            ...(ev.note ? [uiText(ev.note, { fontSize: "0.74em", color: COLOR_DIM, margin: "0 0 6px" })] : []),
+            uiText("This date comes from the lorebook. To change it, change the \"planr:\" line or the \"Birthday:\" line in the character's entry.", { fontSize: "0.7em", color: COLOR_MUTED, margin: "0 0 8px" }),
+            uiButton("OK", "noop", { closeModalId: "lore_event", style: { width: "100%", margin: "0", padding: "6px" } })
+        ]
+    }, false);
+}
+
+async function handleUiEvent(data) {
+    const actionId = String((data && data.actionId) || "");
+    const payload = data && data.payload && typeof data.payload === "object" ? data.payload : {};
+    const drafts = data && data.drafts && typeof data.drafts === "object" ? data.drafts : {};
+    if (!actionId || actionId === "noop") return;
+    const state = await loadState();
+
+    if (actionId.indexOf("tab:") === 0) {
+        const tab = actionId.slice(4);
+        _screen = tab === "month" || tab === "settings" ? tab : "agenda";
+        _edit = null;
+        if (_screen === "month") { _viewMonthOffset = 0; _selectedDayNum = null; }
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "month:prev" || actionId === "month:next") {
+        _viewMonthOffset = clampInt(_viewMonthOffset + (actionId === "month:next" ? 1 : -1), 0, 11, 0);
+        _selectedDayNum = null;
+        await renderApp();
+        return;
+    }
+    if (actionId === "month:day") {
+        if (typeof payload.dayNum === "number") _selectedDayNum = payload.dayNum;
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "ev:new") {
+        await refreshContacts(false);
+        startEdit(state, null, typeof payload.dayNum === "number" ? payload.dayNum : undefined);
+        await renderApp();
+        return;
+    }
+    if (actionId === "ev:open") {
+        const ev = findEvent(state, String(payload.id || ""));
+        if (!ev) { await renderApp(); return; }
+        if (ev.source === "lorebook") { await openLoreModal(ev); return; }
+        await refreshContacts(false);
+        startEdit(state, ev);
+        await renderApp();
+        return;
+    }
+
+    if (actionId.indexOf("ed:") === 0) {
+        if (!_edit) { _screen = "agenda"; await renderApp(); return; }
+        mergeEditDrafts(drafts);
+
+        if (actionId === "ed:cancel") { leaveEdit(); await renderApp(); return; }
+        if (actionId === "ed:kind") {
+            const kind = String(payload.kind || "");
+            if (KIND_IDS.indexOf(kind) === -1) return;
+            // A new plan takes the usual length of the new kind.
+            if (!_edit.id) _edit.durationMin = KIND_META[kind].duration;
+            _edit.kind = kind;
+            // The field set changes with the kind, so send the values again.
+            _editFresh = true;
+            await renderApp();
+            return;
+        }
+        if (actionId === "ed:repeat") { _edit.repeat = payload.repeat === "weekly" ? "weekly" : "none"; await renderApp(); return; }
+        if (actionId === "ed:remind") { _edit.remindMin = clampInt(payload.min, 0, MAX_REMIND_MIN, 0); await renderApp(); return; }
+        if (actionId === "ed:att") {
+            const cid = String(payload.cid || "");
+            const i = _edit.attendeeIds.indexOf(cid);
+            if (i !== -1) _edit.attendeeIds.splice(i, 1);
+            else if (cid && _edit.attendeeIds.length < 12) _edit.attendeeIds.push(cid);
+            await renderApp();
+            return;
+        }
+        if (actionId === "ed:status") {
+            const st = String(payload.status || "");
+            if (["confirmed", "missed", "cancelled"].indexOf(st) === -1) return;
+            _edit.status = st;
+            const err = commitEdit(state);
+            if (err) { toast(err, "error"); return; }
+            leaveEdit();
+            await afterChange(state);
+            return;
+        }
+        if (actionId === "ed:save") {
+            const err = commitEdit(state);
+            if (err) { toast(err, "error"); return; }
+            toast("Plan saved.", "success");
+            leaveEdit();
+            await afterChange(state);
+            return;
+        }
+        if (actionId === "ed:delete_ask") {
+            await sendToHost({
+                type: "app:open-modal",
+                appId: APP_ID,
+                modalId: "delete_confirm",
+                title: "Delete this plan?",
+                size: "small",
+                replaceExisting: true,
+                content: [
+                    uiText("\"" + (_edit.title || KIND_META[_edit.kind].label) + "\" leaves the calendar. You cannot undo this.", { fontSize: "0.76em", color: COLOR_TEXT, margin: "0 0 8px" }),
+                    uiRow([
+                        uiButton("Delete", "ed:delete", { closeModalId: "delete_confirm", style: { flex: "1", margin: "0", padding: "6px", background: "#9f1239", border: "1px solid #f43f5e", color: "#fff1f2" } }),
+                        uiButton("Keep", "noop", { closeModalId: "delete_confirm", style: { flex: "1", margin: "0", padding: "6px" } })
+                    ], { width: "100%", gap: "6px" })
+                ]
+            }, false);
+            return;
+        }
+        if (actionId === "ed:delete") {
+            const id = _edit.id;
+            state.events = state.events.filter(function (x) { return x.id !== id; });
+            leaveEdit();
+            await afterChange(state);
+            return;
+        }
+        return;
+    }
+
+    if (actionId === "set:toggle") {
+        const key = String(payload.key || "");
+        if (["addContext", "dayBefore", "loreTags", "sound"].indexOf(key) === -1) return;
+        state.settings[key] = data.value === true;
+        if (key === "loreTags" && state.settings.loreTags) await refreshLore(true);
+        await afterChange(state);
+        return;
+    }
+    if (actionId === "set:pick") {
+        const key = String(payload.key || "");
+        if (key === "contextDays") state.settings.contextDays = clampInt(payload.value, 1, 7, 2);
+        else if (key === "defaultRemind") state.settings.defaultRemind = clampInt(payload.value, 0, MAX_REMIND_MIN, 30);
+        else if (key === "allDayHour") state.settings.allDayHour = clampInt(payload.value, 0, 23, 9);
+        else return;
+        await afterChange(state);
+        return;
+    }
+}
+
+// ============================================================================
+// Incoming Message Router & Initialization
+// ============================================================================
+
+// Reads the clock from the host and handles it like a tick, so that a plan
+// that came due while the script did not run still gives its notice.
+async function syncClockNow() {
+    const res = await fetchClockState();
+    if (res) await enqueueTick(res);
+}
+
+async function handleIncomingMessage(arg0, arg1) {
+    const env = unwrapEnvelope(arg0, arg1);
+    if (!env || !env.data) return;
+    const data = env.data;
+    const t = String(data.type || "");
+    const selfId = getSelfScriptId();
+    const fromId = String(env.fromScriptId || data.senderScriptId || "").trim();
+    if (fromId === selfId) return;
+    if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId) return;
+    const isHookMsg = t.indexOf("naiphone:") === 0;
+    if (data.protocol !== APP_PROTOCOL && !isHookMsg) return;
+
+    if (t === "host:ready" || t === "naiphone:core:ready") {
+        _hostScriptId = String(data.hostScriptId || data.coreScriptId || fromId || _hostScriptId);
+        await registerAppWithHost();
+        return;
+    }
+
+    if (t === "app:registered" && data.appId === APP_ID) {
+        _hostScriptId = String(data.hostScriptId || fromId || _hostScriptId);
+        _hostConnected = true;
+        // The host keeps context blocks in memory only, so send the block again.
+        _lastContextBody = null;
+        await refreshContacts(true);
+        await refreshLore(true);
+        await syncClockNow();
+        return;
+    }
+
+    if (t === "rpc:response") {
+        const pending = _pendingRpcs.get(String(data.requestId || ""));
+        if (pending) {
+            _pendingRpcs.delete(String(data.requestId || ""));
+            if (data.ok) pending.resolve(data.result);
+            else pending.reject(new Error(String(data.error || "RPC failed")));
+        }
+        return;
+    }
+
+    if (t === "naiphone:clock:tick") {
+        // A tick with a requestId answers another script's getState request.
+        if (!data.requestId) enqueueTick(data);
+        return;
+    }
+
+    if (t === "app:open" && data.appId === APP_ID) {
+        _isOpen = true;
+        _hostConnected = true;
+        if (_screen === "edit") leaveEdit();
+        if (data.params && typeof data.params.tab === "string") {
+            _screen = ["month", "settings"].indexOf(data.params.tab) !== -1 ? data.params.tab : "agenda";
+        }
+        await refreshContacts(true);
+        await refreshLore(true);
+        const res = await fetchClockState();
+        // The tick handler saves, sends the context and draws the screen.
+        if (res) await enqueueTick(res);
+        else await renderApp();
+        return;
+    }
+
+    if (t === "app:leave" && data.appId === APP_ID) {
+        _isOpen = false;
+        if (_screen === "edit") leaveEdit();
+        return;
+    }
+
+    if (t === "app:open-settings" && data.appId === APP_ID) {
+        _isOpen = true;
+        _edit = null;
+        _screen = "settings";
+        await renderApp();
+        return;
+    }
+
+    if (t === "app:event" && data.appId === APP_ID) {
+        await handleUiEvent(data);
+        return;
+    }
+}
+
+(function initPlanr() {
+    try {
+        if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
+            api.v1.messaging.onMessage(function (a, b) {
+                handleIncomingMessage(a, b).catch(function (err) { logError("handleIncomingMessage failed", err); });
+            });
+        }
+    } catch (e) {
+        logError("messaging.onMessage registration failed", e);
+    }
+    try {
+        if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+            api.v1.hooks.register("onScriptsLoaded", async function () { await discoverHost(); });
+        }
+    } catch (e) {}
+    discoverHost().catch(function (err) { logError("Initial host discovery failed", err); });
+    setScriptTimer(function () {
+        if (!_hostConnected) discoverHost().catch(function () {});
+    }, 1500);
+    logInfo("Planr v" + APP_VERSION + " initialized.");
+})();

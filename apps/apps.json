@@ -50,6 +50,14 @@
       "about": "Card games with your characters: Texas Hold'em, Blackjack, Durak, with dialogue and portraits. Strip Poker too, when adult content is on."
     },
     {
+      "id": "planr",
+      "name": "Planr",
+      "emoji": "📅",
+      "version": "1.0.0",
+      "file": "apps/planr/NAIPhone-ExtApp-Planr.naiscript",
+      "about": "Calendar: plans, birthdays and deadlines on the phone's clock, with reminders. The story knows the plans that come soon."
+    },
+    {
       "id": "helper",
       "kind": "helper",
       "name": "Generation Helper",
