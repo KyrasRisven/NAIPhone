@@ -192,7 +192,7 @@ evening: home | Having dinner
 
 ### Profile Schedule Tags (`## mapr:`, v1.0.31+)
 
-Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write each tag on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the tags do not change the story. Dressr reads `## dressr:` lines in the same way, and each app reads only its own prefix.
+Mapr reads schedule tags from a character's **own lorebook entry**, from a map data block, or from any other entry that names the character (see "Where a tag line can sit"). Write each tag on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the tags do not change the story. Dressr reads `## dressr:` lines in the same way, and each app reads only its own prefix.
 
 ```text
 ## mapr:likes=corner_cafe,central_park mapr:avoids_category=nightlife
@@ -203,6 +203,37 @@ Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write
 * Words are not case-sensitive. A value list uses commas, and `_` stands for a space.
 * A place is a location ID or the exact location name: `likes=corner_cafe` and `likes=Corner_Cafe` both work.
 * A person is a contact name, a first name or a lorebook ID.
+
+#### Where a tag line can sit (v1.0.53+)
+
+Mapr finds the character of a tag line with these rules, in this order:
+
+1. **`mapr:for=Name` on the line.** The tags of the line are for this character, in any entry. A comma list names more characters: `mapr:for=Maya,Harper`. Use `_` for a space in a name: `mapr:for=Maya_Castellano`.
+2. **Inside a `[CHARACTER]` section of a map data block.** The tags are for the character of this section. The section starts at the `[CHARACTER: name]` line and ends at the next `[CHARACTER]`, `[LOCATION]`, `[DISTRICT]` or `[WORLD]` line.
+3. **Below a `mapr:for=` line.** A tag line with no `for=` takes the names of the last `mapr:for=` line above it in the same entry.
+4. **An entry with one `[CHARACTER]` section.** A tag line anywhere in this entry is for this character, also above the section or below the block.
+5. **The character's own entry.** A tag line there is for this character, as before.
+
+```text
+## APP IGNORE
+<<<MAPR_DATA>>>
+[CHARACTER: Maya]
+## mapr:likes=corner_cafe mapr:weekend.wanderer
+[WEEKDAY]
+morning: town_university | Morning classes
+
+[CHARACTER: Harper]
+## mapr:homebody mapr:avoids_category=nightlife
+<<<END_MAPR_DATA>>>
+## mapr:for=Lily mapr:early_bird
+## mapr:for=Maya,Harper mapr:never=bars
+```
+
+* In a block with several characters, put the tag line **below** the `[CHARACTER: name]` line. A line above this line is a part of the section before it.
+* When two places set the same tag for a character, the character's own entry wins. Place lists and people lists add up.
+* A `mapr:for=` name that matches nobody gives no tags. Mapr writes this name to the script log.
+* The entry can stay disabled. A disabled entry still counts.
+* **Live Sync** keeps a `## mapr:` line when it writes a section again. The line then sits below the first line of the section.
 * Each tag changes the random choices of Tier A and Tier B. The tags also go to the schedule LLM as hard rules, so a new ✨ schedule follows them too.
 * Mapr rereads the tags at most once a minute. A block that already started keeps its choice, so a new tag shows from the next block.
 
@@ -489,7 +520,7 @@ Turn on **Settings › Lorebook Map Data › Live Sync**, and Mapr writes each m
 
 * **One section for each thing.** A thing is the `[WORLD]` name, a `[DISTRICT]`, a `[LOCATION]` with its rooms and uniforms, or a `[CHARACTER]` with its schedule. A thing stays in the entry that holds its section.
 * **Only the changed section.** Mapr writes the section of a thing again when the thing changes in Mapr. All other sections, the comments above the first section, and the text outside the block stay as they are.
-* **The form that Mapr writes.** A written section has the line order of **📤 Export Map Data**. Default values go (`size: medium`, a probability of `0.9`), and `hours: 24h` becomes `hours: 0-24`. Comments inside this section go too.
+* **The form that Mapr writes.** A written section has the line order of **📤 Export Map Data**. Default values go (`size: medium`, a probability of `0.9`), and `hours: 24h` becomes `hours: 0-24`. Comments inside this section go too, except `## mapr:` tag lines (v1.0.53+).
 * **New things.** With one map data entry, a new thing gets a section in this entry. With several map data entries, a new place or character gets a disabled entry of its own, `Mapr Data: <name>`, in the category that most map data entries use. With no map data entry, Mapr makes one entry for the whole map.
 * **Removed things.** When you delete a place or a district in Mapr, its section leaves the Lorebook. An entry that held nothing else goes too. More than 3 removed places at once, and each removed character schedule, wait for your answer in **Settings** (**Remove from Lorebook** or **Keep in Lorebook**).
 * **First pass.** When you turn Live Sync on, Mapr only records what the map holds, and it adds the things that the Lorebook does not have. After that, Mapr writes a section when its thing changes. **📝 Write the whole map to the Lorebook now** writes every section at once.

@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.52
+version: 1.0.53
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.52";
+const APP_VERSION = "1.0.53";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -4024,6 +4024,18 @@ function resolveMapDataChunkKey(state, ch, entries) {
     return "";
 }
 
+// 1.0.53: a "## mapr:" tag line of the old section stays, below the header
+// line. The map does not hold the tags, so a fresh section has none.
+function keepMaprTagLines(freshLines, oldLines) {
+    const tags = [];
+    for (let i = 1; i < oldLines.length; i++) {
+        const t = String(oldLines[i] || "").trim();
+        if (/^##/.test(t) && /mapr:/i.test(t) && tags.indexOf(t) === -1) tags.push(t);
+    }
+    if (tags.length === 0) return freshLines;
+    return freshLines.slice(0, 1).concat(tags, freshLines.slice(1));
+}
+
 // A fresh place section lists only the residents, workers and students that
 // are contacts of the phone. A name of the old section that is no contact
 // stays, so the people that the phone does not know are not lost.
@@ -4331,9 +4343,11 @@ async function runLiveMapSync(state, opts) {
                 if (ch.act === "replace" || ch.act === "new") {
                     touched = true;
                     if (out.length > 0 && String(out[out.length - 1]).trim() !== "") out.push("");
-                    const freshLines = ch.act === "replace" && ch.kind === "location"
+                    let freshLines = ch.act === "replace" && ch.kind === "location"
                         ? keepUnknownPeopleLines(cur[ch.key].lines, ch.lines)
                         : cur[ch.key].lines;
+                    // 1.0.53: the tag lines of the old section stay.
+                    if (ch.act === "replace") freshLines = keepMaprTagLines(freshLines, ch.lines);
                     for (let l = 0; l < freshLines.length; l++) out.push(freshLines[l]);
                     out.push("");
                     if (firstSeen.indexOf(ch.key) === -1) firstSeen.push(ch.key);
@@ -7486,14 +7500,21 @@ function isLocationAllowedForDetour(state, cid, sch, loc, hour, hazardous, allow
 
 // ── Profile schedule tags (1.0.31) ──────────────────────────────────────────
 // A lorebook line that starts with "##" is a NovelAI comment, so the story AI
-// never reads it. Mapr reads "mapr:" words on those lines in a character's own
-// entry, and they bias that character's scheduler, for example:
+// never reads it. Mapr reads "mapr:" words on those lines, and they bias the
+// scheduler of one character, for example:
 //   ## mapr:likes=corner_cafe,central_park mapr:avoids_category=nightlife
 //   ## mapr:routine=strict mapr:weekend.wanderer mapr:evening.goes_to=nightlife
 // A "weekday."/"weekend." or time-block prefix limits a tag to those times.
 // The most specific tag wins: a time block beats a day type, which beats no
 // prefix. Every tag also goes to the schedule LLM as a hard rule.
 // Dressr reads "dressr:" words on the same kind of line. Each app reads only its own.
+// 1.0.53: the character of a tag line (see maprTagLinesByOwner):
+// 1. "mapr:for=Name" on the line names the character (a comma list names more).
+// 2. A line inside a [CHARACTER] section of a map data block: that character.
+// 3. A line below a "mapr:for=" line of the same entry: the names of that line.
+// 4. An entry whose map data holds one [CHARACTER] section: that character.
+// 5. Else the entry itself, so a character's own entry works as before.
+// The own entry of a character wins for a tag that two places set.
 let _maprRulesById = {};
 let _maprRulesAt = 0;
 let _maprRulesSig = "";
@@ -7601,21 +7622,145 @@ function maprRulesFor(cid, block, isWknd) {
     return r;
 }
 
-// 1.0.31: reads the tags from every raw lorebook entry, keyed by entry id.
+// 1.0.53: joins two tag sets of one character. b wins for a tag that both set.
+// Place and people lists add up, as in _mergeMaprRules. The scopes stay.
+function joinMaprRules(a, b) {
+    const out = _mergeMaprRules(a, b);
+    const scopes = Object.keys(a.scoped).concat(Object.keys(b.scoped));
+    for (let i = 0; i < scopes.length; i++) {
+        const s = scopes[i];
+        if (out.scoped[s]) continue;
+        out.scoped[s] = (a.scoped[s] && b.scoped[s]) ? _mergeMaprRules(a.scoped[s], b.scoped[s]) : (a.scoped[s] || b.scoped[s]);
+    }
+    return out;
+}
+
+// 1.0.53: the character ids that a "for=" value names. A name is a lorebook
+// ID, a contact name or a first name. "_" stands for a space. A name that
+// matches nobody goes to misses.
+function maprTagOwnerIds(rawList, entries, misses) {
+    const out = [];
+    const parts = String(rawList || "").split(",");
+    for (let i = 0; i < parts.length; i++) {
+        const raw = parts[i].trim().replace(/^["']+|["']+$/g, "");
+        if (!raw) continue;
+        const name = raw.replace(/_/g, " ");
+        const id = resolveCharacterIdForMapData({ resolvedLorebookEntryId: "", lorebookEntryRef: raw, charRef: name, name: name }, entries);
+        if (!id) { if (misses && misses.indexOf(raw) === -1) misses.push(raw); continue; }
+        if (out.indexOf(id) === -1) out.push(id);
+    }
+    return out;
+}
+
+// 1.0.53: the tag lines of one entry, sorted by the character that they are
+// for: { characterId: [lines] }. The rules are in the comment at the top of
+// this part. A "mapr:for=" word is cut from the line, so it is no tag.
+function maprTagLinesByOwner(e, entries, misses) {
+    const text = String(e.text || "");
+    // owner: a character id, "" for no section, null for a [CHARACTER] section of nobody known.
+    const items = [];
+    const sectionOwners = [];
+    let unknownSections = 0;
+    const plain = function (s) {
+        const ls = String(s || "").split(/\r?\n/);
+        for (let i = 0; i < ls.length; i++) items.push({ line: ls[i], owner: "" });
+    };
+    const rx = mapDataBlockRegex();
+    let last = 0;
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+        plain(text.slice(last, m.index));
+        const parts = splitMapDataBody(m[1]);
+        for (let i = 0; i < parts.pre.length; i++) items.push({ line: parts.pre[i], owner: "" });
+        for (let c = 0; c < parts.chunks.length; c++) {
+            const ch = parts.chunks[c];
+            let owner = "";
+            if (ch.kind === "character") {
+                // A character chunk needs no map, so an empty one does.
+                const key = resolveMapDataChunkKey({ districts: {}, locations: {} }, ch, entries);
+                owner = key ? key.slice(2) : null;
+                if (!key) unknownSections++;
+                else if (sectionOwners.indexOf(owner) === -1) sectionOwners.push(owner);
+            }
+            for (let l = 0; l < ch.lines.length; l++) items.push({ line: ch.lines[l], owner: owner });
+        }
+        last = m.index + m[0].length;
+        if (m[0].length === 0) rx.lastIndex++;
+    }
+    plain(text.slice(last));
+
+    // The character of a line with no other owner.
+    let entryOwner = e.id;
+    if (sectionOwners.length === 1 && unknownSections === 0) {
+        const contacts = getPersonalContacts();
+        let isContact = false;
+        for (let i = 0; i < contacts.length; i++) if (contacts[i].lorebookId === e.id) isContact = true;
+        if (!isContact) entryOwner = sectionOwners[0];
+    }
+
+    const out = {};
+    const forRe = /(^|[\s,;])mapr:for=([^\s#]*)/gi;
+    let forOwners = null;
+    for (let i = 0; i < items.length; i++) {
+        const line = items[i].line;
+        if (!/^\s*##/.test(line) || !/mapr:/i.test(line)) continue;
+        let owners = null;
+        let named = null;
+        forRe.lastIndex = 0;
+        let fm;
+        while ((fm = forRe.exec(line)) !== null) named = (named || []).concat(maprTagOwnerIds(fm[2], entries, misses));
+        if (named) {
+            owners = named;
+            forOwners = named;
+        } else if (items[i].owner === null) {
+            owners = [];
+        } else if (items[i].owner) {
+            owners = [items[i].owner];
+        } else {
+            owners = forOwners || [entryOwner];
+        }
+        const clean = line.replace(forRe, "$1");
+        for (let o = 0; o < owners.length; o++) {
+            if (!out[owners[o]]) out[owners[o]] = [];
+            out[owners[o]].push(clean);
+        }
+    }
+    return out;
+}
+
+// 1.0.31: reads the tags from every raw lorebook entry, keyed by character id.
 // It runs at most once a minute (real time), and only when schedules run.
+// 1.0.53: a tag line can also sit in a map data block or in another entry.
 function rememberMaprRulesFromEntries(entries) {
     const out = {};
     const list = Array.isArray(entries) ? entries : [];
+    // own: tags from the own entry of the character. They win over the others.
+    const own = {};
+    const others = {};
+    const misses = [];
     for (let i = 0; i < list.length; i++) {
         const e = list[i];
         if (!e || !e.id || String(e.text || "").indexOf("mapr:") === -1) continue;
-        const r = parseMaprRules(e.text);
-        if (Object.keys(r.keys).length || Object.keys(r.scoped).length) out[e.id] = r;
+        const byOwner = maprTagLinesByOwner(e, list, misses);
+        const ids = Object.keys(byOwner);
+        for (let k = 0; k < ids.length; k++) {
+            const r = parseMaprRules(byOwner[ids[k]].join("\n"));
+            if (!Object.keys(r.keys).length && !Object.keys(r.scoped).length) continue;
+            const bucket = ids[k] === e.id ? own : others;
+            bucket[ids[k]] = bucket[ids[k]] ? joinMaprRules(bucket[ids[k]], r) : r;
+        }
+    }
+    const allIds = Object.keys(others).concat(Object.keys(own));
+    for (let i = 0; i < allIds.length; i++) {
+        const id = allIds[i];
+        if (out[id]) continue;
+        out[id] = (others[id] && own[id]) ? joinMaprRules(others[id], own[id]) : (own[id] || others[id]);
     }
     // Log only when the tagged characters change, so the console stays quiet.
-    const sig = Object.keys(out).sort().map(function (id) { return id + ":" + Object.keys(out[id].keys).sort().join("+") + "/" + Object.keys(out[id].scoped).sort().join("+"); }).join(",");
+    const sig = Object.keys(out).sort().map(function (id) { return id + ":" + Object.keys(out[id].keys).sort().join("+") + "/" + Object.keys(out[id].scoped).sort().join("+"); }).join(",") + "|" + misses.join(",");
     if (sig !== _maprRulesSig) {
         _maprRulesSig = sig;
+        if (misses.length) logInfo("Schedule tags: \"mapr:for=\" names nobody known: " + misses.join(", "));
         logInfo("Schedule tags for " + Object.keys(out).length + " character(s): " +
             Object.keys(out).map(function (id) { return getContactDisplayName(id) + " (" + Object.keys(out[id].keys).concat(Object.keys(out[id].scoped).map(function (k) { return k + ".*"; })).join(", ") + ")"; }).join("; "));
     }
