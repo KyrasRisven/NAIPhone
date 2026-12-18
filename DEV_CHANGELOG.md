@@ -4,6 +4,9 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.10
 
+### Thought bubble
+- `src/messenger/conversation-view.ts`: a 💭 button over the header avatar toggles `AppCache.chat_sim_thought_peek[threadId]`; while open, `_thoughtStrip` shows `threadThoughts[threadId]` under the header (stale note, lock for 1:1, ×). Opening it marks the thought read (`chat_sim_thoughts_read`), so the red dot clears.
+
 ### Hex 11 and characters switching scenes
 - `HEX_BEYOND = 11`. Trait dials (min -10) now store -11..11; ±11 shows as 11 or 0 (`hexStatShown`, `hexOffsetFromShown`), and `HexDial.beyondHigh` / `beyondLow` say what it means. Hex crushes go to 11 (`cleanCrushes(raw, true, HEX_BEYOND)`, `crushWords(11)`), with an 11-only dominance blend. The sheet stays 1-10. A creeping hex reaches 11 only at full strength.
 - With anything at 11, the hex block adds that it overrides their judgement and can include breaking the law, and its last line becomes: it drives their choices on that front, and a hex never changes what they consent to.
