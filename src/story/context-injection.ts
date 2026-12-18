@@ -128,11 +128,25 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     };
 };
 
+// 9.1.11: Settings › Memory and model › Phone time in the story. The story gets
+// the phone-clock time, and the date when the date is on. It needs the phone
+// clock: with the clock off, the phone shows the real time, which is not story time.
+// It goes in also with the phone history off (Story Context Injection: MANUAL).
+async function storyTimeLorebookEntry(): Promise<any> {
+    const prefs = await getPrefs();
+    if (prefs.storyContextTime !== true) return null;
+    const vc = (await getChatState()).virtualClock;
+    if (!vc || !vc.enabled) return null;
+    const date = prefs.enableDate === true ? `, ${getMonthName(prefs.currentMonth ?? 5)} ${prefs.currentDay ?? 9}` : "";
+    return { name: "🕒 Phone Time", content: `[ Current time: ${formatClockTime(vc)}${date} ]`, appearWithPermanent: true, active: true };
+}
 
 // Phone history, plus the story arc (and a waiting note from Plix) when the
 // story arc steers the story text. The arc goes in even with phone history off.
 const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     const base: any = await _phoneHistoryContextBuild(params);
+    let timeEntry: any = null;
+    try { timeEntry = await storyTimeLorebookEntry(); } catch (e) { timeEntry = null; }
     let arcEntry: any = null;
     try {
         arcEntry = await storyArcLorebookEntry();
@@ -141,7 +155,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
             if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`;
         }
     } catch (e) { arcEntry = null; }
-    if (!arcEntry) return base;
-    const entries = [...((base && base.temporaryLorebookEntries) || []), arcEntry];
+    if (!arcEntry && !timeEntry) return base;
+    const entries = [...((base && base.temporaryLorebookEntries) || []), ...(timeEntry ? [timeEntry] : []), ...(arcEntry ? [arcEntry] : [])];
     return { ...(base || {}), temporaryLorebookEntries: entries };
 };

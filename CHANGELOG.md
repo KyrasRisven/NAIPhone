@@ -13,6 +13,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Messenger › the chats that the story sees now take less room. A system block goes in as its text alone, with no extra label line above it.
 - New: Dressr › the story now hears only about the clothes of the characters in the scene: you, the people that the last part of the story names, and the people at your place in Mapr. Before, every closet went into each generation. Turn it off in Dressr's Options with "Only the characters in the scene" (Dressr 1.9.0).
 - Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
+- New: Settings › Memory and model › Phone time in the story. Turn it on, and the story knows the time on the phone clock, plus the date when the date is on. It needs the phone clock. It is off at first.
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.

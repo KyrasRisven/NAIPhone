@@ -553,6 +553,13 @@ async function openSettingsModal(
                 if (modalHandle) modalHandle.close();
                 await _persistDraft(); await openSettingsModal(refreshCallback);
             }),
+            // 9.1.11: the phone-clock time (and date) in the story context.
+            rowBtn("Phone time in the story", (cur as any).storyContextTime === true ? "on" : "off", async () => {
+                const p = await getPrefs();
+                await savePrefs({ ...p, storyContextTime: !(p.storyContextTime === true) });
+                if (modalHandle) modalHandle.close();
+                await _persistDraft(); await openSettingsModal(refreshCallback);
+            }),
             rowBtn("Memory balance", (MEMORY_BALANCE_CHOICES[mbIdx] || MEMORY_BALANCE_CHOICES[0]).label, async () => {
                 const p = await getPrefs();
                 await savePrefs({ ...p, memoryBalance: (mbIdx + 1) % MEMORY_BALANCE_CHOICES.length } as any);

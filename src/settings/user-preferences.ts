@@ -85,6 +85,7 @@ type UserPrefs = {
     chatFontSize?:           number;  // Messenger message font size (8–20)
     modelWarningViewed?:     boolean; // Whether the model warning banner has been dismissed
     autoStoryInjection?:     boolean; // Whether chat context is automatically injected into main story
+    storyContextTime?:       boolean; // 9.1.11: add the phone-clock time (and date) to the story context
     modelTemperatureOverride?: boolean; // When true, use modelTemperature instead of story temperature
     modelName?:              string;  // Script model name (e.g. "GLM 4.6"); does not change story model
     modelTemperature?:       number;  // Temperature used when modelTemperatureOverride is true (0.1–2.5)
@@ -336,6 +337,7 @@ const DEFAULT_PREFS: UserPrefs = {
     chatFontSize:              14,
     modelWarningViewed:        false,
     autoStoryInjection:        true,
+    storyContextTime:          false,
     modelTemperatureOverride:  true,
     modelName:                 "GLM 4.6",
     modelTemperature:          1.0,
