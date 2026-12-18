@@ -9,7 +9,7 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const _storyPrefs = await getPrefs();
     if (_storyPrefs.autoStoryInjection === false) return;
     // 9.1.0: external apps can add their own context blocks.
-    const _extCtxBlocks = getActiveExternalContextBlocks();
+    const _extCtxBlocks = await getActiveExternalContextBlocks();
     const _extOnly = () => _extCtxBlocks.length === 0 ? undefined : {
         temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: _extCtxBlocks.join("\n\n"), appearWithPermanent: true, active: true }]
     };

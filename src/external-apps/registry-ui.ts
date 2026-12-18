@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.9";  // 9.1.11: 1.9 adds sections to app:set-context. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;
@@ -118,11 +118,16 @@ const _externalDrafts = new Map<string, Record<string, any>>();
 
 const _externalModals = new Map<string, any>();
 
+// 9.1.11 (API 1.9): sections, when set, are the parts of the block about one
+// character each. The story context gets a section only while that character
+// is in the scene (see sceneCharacterIdsFor). body then goes in with them as
+// shared text. A block without sections goes in whole, as before.
 const _externalContextBlocks = new Map<string, {
     header: string;
     body: string;
     enabled: boolean;
     priority: number;
+    sections?: { characterId: string; body: string }[];
 }>();
 
 let _extMessagingInitialized = false;
@@ -237,14 +242,77 @@ function buildExternalHomeAppDefs(adultContentEnabled: boolean): Record<string, 
     return out;
 }
 
-function getActiveExternalContextBlocks(): string[] {
+async function getActiveExternalContextBlocks(): Promise<string[]> {
     const list = Array.from(_externalContextBlocks.entries())
-        .filter(([appId, entry]) => entry.enabled && !!entry.body.trim() && _externalApps.has(appId))
+        .filter(([appId, entry]) => entry.enabled && (!!entry.body.trim() || !!entry.sections) && _externalApps.has(appId))
         .sort((a, b) => a[1].priority - b[1].priority);
-    return list.map(([, entry]) => {
+    const scene = list.some(([, e]) => !!e.sections) ? await sceneCharacterIds() : null;
+    const out: string[] = [];
+    for (const [appId, entry] of list) {
+        let body = entry.body.trim();
+        if (entry.sections && scene) {
+            const kept = await sceneCharacterIdsFor(appId, scene);
+            body = [body, ...entry.sections.filter(s => kept.has(s.characterId)).map(s => s.body)].filter(Boolean).join("\n");
+        }
+        if (!body) continue;
         const hdr = entry.header.trim() || "[ External Phone App Context ]";
-        return `${hdr}\n${entry.body.trim()}\n[ End of external app block ]`;
-    });
+        out.push(`${hdr}\n${body}\n[ End of external app block ]`);
+    }
+    return out;
+}
+
+// 9.1.11: how much of the story end the name scan reads. NovelAI reads about
+// 1000 characters for a lorebook key by default. 3000 also keeps a character
+// who spoke a few paragraphs back.
+const SCENE_SCAN_CHARS = 3000;
+
+// 9.1.11: who is in the scene for the app context sections, once for each
+// context build:
+// - named: the persona, and each character whose lorebook keys (or name, when
+//   the entry has no keys) appear in the end of the story.
+// - placed: the characters at the persona's place, from the location app.
+//   sceneCharacterIdsFor adds them only for an app with Hook D on.
+async function sceneCharacterIds(): Promise<{ named: Set<string>; placed: Set<string> }> {
+    const named = new Set<string>();
+    const placed = new Set<string>();
+    const st = await getChatState();
+    const me = st.currentPersonaId;
+    if (me) named.add(me);
+    const ids = new Set<string>();
+    for (const e of _externalContextBlocks.values()) for (const s of e.sections || []) ids.add(s.characterId);
+    ids.delete(me);
+    if (!ids.size) return { named, placed };
+    const tail = await getStoryTailText(SCENE_SCAN_CHARS);
+    let entries: any[] = [];
+    try { entries = (await api.v1.lorebook.entries()) || []; } catch { }
+    for (const id of ids) {
+        const e = entries.find(x => x && x.id === id);
+        let keys = normalizeLorebookActivationKeys(e?.keys);
+        let wholeWord = false;
+        if (!keys.length) {
+            // No keys: the first name of the contact, as a whole word.
+            const name = String(st.contacts.find(c => c.lorebookId === id)?.displayName || e?.displayName || "").trim().toLowerCase();
+            keys = name ? [name.split(/\s+/)[0]] : [];
+            wholeWord = true;
+        }
+        if (keys.length && lorebookEntryKeysMentionedInText(tail, keys, wholeWord)) named.add(id);
+    }
+    if (hasLocationProvider()) {
+        const place = await locationChatPlace();
+        if (place.id) {
+            for (const id of ids) {
+                if (named.has(id) || !(await hasOwnLocationSnapshot(id))) continue;
+                const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+                if (areLocationsCoLocated(place.loc, loc)) placed.add(id);
+            }
+        }
+    }
+    return { named, placed };
+}
+
+async function sceneCharacterIdsFor(appId: string, scene: { named: Set<string>; placed: Set<string> }): Promise<Set<string>> {
+    if (!scene.placed.size || await isHookDLocationDisabledForApp(appId)) return scene.named;
+    return new Set([...scene.named, ...scene.placed]);
 }
 
 function getBackgroundEligibleExternalApps(adultContentEnabled: boolean): {

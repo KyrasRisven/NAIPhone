@@ -368,8 +368,15 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const appId = sanitizeExtAppId(data.appId);
         if (!appId)
             return;
-        const body = String(data.body || "").trim();
-        const enabled = data.enabled !== false && !!body;
+        // 9.1.11 (API 1.9): with sections, body is the fallback for an older
+        // host, and sharedBody is the text that always goes in.
+        const sections = Array.isArray(data.sections)
+            ? (data.sections as any[]).slice(0, 200)
+                .map(s => ({ characterId: String(s?.characterId || "").trim(), body: String(s?.body || "").trim() }))
+                .filter(s => s.characterId && s.body)
+            : null;
+        const body = String((sections ? data.sharedBody : data.body) || "").trim();
+        const enabled = data.enabled !== false && (!!body || !!sections?.length);
         if (!enabled) {
             _externalContextBlocks.delete(appId);
             return;
@@ -378,7 +385,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             header: String(data.header || `[ 📱 ${_externalApps.get(appId)?.label || appId} ]`),
             body,
             enabled: true,
-            priority: typeof data.priority === "number" ? data.priority : 50
+            priority: typeof data.priority === "number" ? data.priority : 50,
+            ...(sections ? { sections } : {})
         });
         return;
     }

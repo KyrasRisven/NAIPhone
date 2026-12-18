@@ -37,7 +37,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `app:update-parts` | Change parts in place (`parts`, `draftPatch`). |
 | `app:open-modal` / `app:update-modal` / `app:close-modal` | Pop-ups by `modalId`: `title`, `size`, `content`, `initialDrafts`, `replaceExisting`, `reopenActionId` (used by the ‹ back button). |
 | `app:navigate` | Go to another phone screen (`target`, for example `scrollr`). |
-| `app:set-context` | Add a block to the story context: `header`, `body`, `enabled`, `priority`. |
+| `app:set-context` | Add a block to the story context: `header`, `body`, `enabled`, `priority`. Since 1.9 also `sections: [{ characterId, body }]` (up to 200) and `sharedBody`. With `sections`, each section goes in only while its character is in the scene: the persona, a character whose lorebook keys (or first name, for an entry with no keys) appear in the last 3000 characters of the story, or a character at the persona's place (only while Hook D is on for the app). `sharedBody` always goes in. A host older than 1.9 ignores both and uses `body`, so send all the text in `body` too. |
 | `app:unregister` | Remove the app. |
 | `rpc:request` | Call a host method (below). Answered by `rpc:response` with the same `requestId`, `ok`, and `result` or `error`. |
 
