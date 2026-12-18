@@ -18,12 +18,6 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
 
     let limit = await getConfigValue("injection_token_limit") as number;
     if (typeof limit !== 'number' || limit <= 0 || isNaN(limit)) limit = 4096;
-    const formatTimestamp = (timestamp?: number): string => {
-        const date = new Date(typeof timestamp === 'number' ? timestamp : Date.now());
-        const hh = String(date.getHours()).padStart(2, '0');
-        const mm = String(date.getMinutes()).padStart(2, '0');
-        return `${hh}:${mm}`;
-    };
 
     const formatMessageEntry = async (msg: ChatMessage): Promise<string> => {
         // 9.1.11: a system block goes in as its text alone. The old
@@ -37,11 +31,15 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
         const annotated = annotateImagePrompts(rawText, speakerName)
             .replace(/(\S)(\uFEFF\[)/g, '$1\n$2')
             .trim();
-        const timestampText = formatTimestamp(msg.timestamp);
+        // 9.1.11: use the phone-clock time that the chat bubble shows. Before,
+        // this printed the real-world time when the message was saved, which
+        // did not match the story time in any Messenger chat.
+        // A message with no phone-clock time gets no time.
+        const timestampText = String(msg.displayTime || "").trim();
         const imageOrDocPrefix = isAttachmentPrefixedLine(annotated, speakerName);
 
         if (imageOrDocPrefix) return annotated;
-        return `${speakerName} (${timestampText}): ${annotated}`;
+        return timestampText ? `${speakerName} (${timestampText}): ${annotated}` : `${speakerName}: ${annotated}`;
     };
 
     const selectMessagesForThread = async (messages: ChatMessage[], maxTokens: number): Promise<string[]> => {

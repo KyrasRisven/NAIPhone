@@ -11,6 +11,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Mapr › Settings › Lorebook Map Data › Live Sync. With it on, Mapr writes each map change to the map data blocks of the Lorebook. A place, district or character stays in the Lorebook entry that holds its section, and Mapr writes only the section that changed. A new place gets a section in your map data entry, or an entry of its own when the Lorebook has several. A removed place leaves the Lorebook too, and a removed character schedule waits for your answer in Settings. NovelAI asks you once for the permission to edit the Lorebook (Mapr 1.0.51).
 - New: Character sheet › Texts out of the blue. Untick "may text you first" and this character no longer starts a chat by themselves. "How often" makes them text you first more or less often than your other contacts, from very rarely to very often.
 - Messenger › the chats that the story sees now take less room. A system block goes in as its text alone, with no extra label line above it.
+- Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.
