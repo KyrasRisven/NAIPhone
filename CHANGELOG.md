@@ -4,6 +4,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 
 ## 9.1.11
 - New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.
+- Mapr › Planr plans: Mapr now reads the plans that you make in Planr. Once an hour, and when a plan changes, Mapr asks Planr for the plans of the next 24 hours. A character with a plan leaves in time, stays at the place of the plan, and returns to the usual schedule when the plan is over. The plan needs a place name that Mapr knows. Calls and all-day plans do not move a character. Turn it off in Mapr › Settings › Schedules & Movement (Mapr 1.0.47).
 
 ## Bridge 8.4.27
 - New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.

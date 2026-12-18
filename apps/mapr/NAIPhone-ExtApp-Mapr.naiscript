@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.46
+version: 1.0.47
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.46";
+const APP_VERSION = "1.0.47";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -27,6 +27,12 @@ const CONTEXT_HEADER = "[ 📍 Mapr Locations & Presence ]";
 const CONTEXT_PRIORITY = 42;
 const MAX_TRAVEL_LOG = 60;
 const MAX_SCENE_PHOTOS = 16;
+// 1.0.47: Planr plans (naiphone:plans:*, apps/planr/Planr-Plans-Bus.md).
+const PLAN_CHECK_MINUTES = 60;         // game minutes between two questions to Planr
+const PLAN_LOOK_AHEAD_MINUTES = 1440;  // how far ahead one question looks
+const PLAN_MIN_MINUTES = 30;           // a plan with no length holds a character this long
+const PLAN_MAX_LEAD_MINUTES = 90;      // the most minutes a character leaves early
+const PLAN_STALE_AHEAD_MINUTES = 3 * 1440;
 
 // ============================================================================
 // Constants: Categories, Time Blocks, Travel Modes & Default Prompts
@@ -581,6 +587,8 @@ const DEFAULT_SETTINGS = {
     uniformsToWardrobe: true,
     // 1.0.23: move characters (and the player) when the story or a chat says so.
     narrativeMoves: true,
+    // 1.0.47: characters go to the plans that Planr shares.
+    followPlanrPlans: true,
     // 1.0.33: places that serve alcohol need this age (1-99).
     drinkingAge: 21
 };
@@ -589,6 +597,11 @@ let _hostScriptId = "";
 let _hostConnected = false;
 let _hookDRegistered = false;
 let _hookARegistered = false;
+// 1.0.47: Planr link. _planCheckTs is the clock time of the last question
+// (null = none since this script started, so the first tick asks).
+let _planCheckTs = null;
+let _planQueryId = "";
+let _planInfo = { seen: false, error: "", lastAnswerTs: null, unplaced: [] };
 let _adultContentEnabled = false;
 
 // 1.0.29: private / adult venues, intimate uniforms and 18+ places follow
@@ -4048,7 +4061,9 @@ function normalizeState(raw) {
         travelLog: [],
         settings: Object.assign({}, DEFAULT_SETTINGS, (raw.settings && typeof raw.settings === "object") ? raw.settings : {}),
         promptOverrides: {},
-        recentScenePhotos: []
+        recentScenePhotos: [],
+        // 1.0.47: saved Planr plans (temporary overrides), by character id.
+        planOverrides: {}
     };
 
     if (raw.districts && typeof raw.districts === "object" && !Array.isArray(raw.districts)) {
@@ -4283,6 +4298,13 @@ function normalizeState(raw) {
     if (Array.isArray(raw.recentScenePhotos)) {
         state.recentScenePhotos = raw.recentScenePhotos.slice(-MAX_SCENE_PHOTOS).filter(function (x) {
             return x && typeof x === "object" && typeof x.imageId === "string" && x.imageId.trim();
+        });
+    }
+
+    if (raw.planOverrides && typeof raw.planOverrides === "object" && !Array.isArray(raw.planOverrides)) {
+        Object.keys(raw.planOverrides).forEach(function (cid) {
+            const list = normalizePlanOverrides(raw.planOverrides[cid], state.locations);
+            if (list.length > 0) state.planOverrides[cid] = list;
         });
     }
 
@@ -5569,7 +5591,12 @@ function formatMinuteOfDay(m) {
 
 // The slot that applies at minuteOfDay, dayOffset days from today, as a copy
 // with _key (stable per slot, for the detour roll) and _overrideId. null = free.
-function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset) {
+function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset, skipPlans) {
+    // 1.0.47: a saved Planr plan wins over every layer of the schedule.
+    if (!skipPlans) {
+        const planSlot = findPlanSlotAt(state, cid, clockObj, minuteOfDay, dayOffset);
+        if (planSlot) return planSlot;
+    }
     const sch = state && state.schedules ? state.schedules[cid] : null;
     if (!sch) return null;
     const locations = state.locations || {};
@@ -5597,7 +5624,7 @@ function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset) {
 }
 
 // Every minute of the day where some slot can start or end.
-function getScheduleBoundaryMinutes(sch) {
+function getScheduleBoundaryMinutes(sch, plans) {
     const set = {};
     TIME_BLOCKS.forEach(function (tb) { set[tb.startHour * 60] = true; });
     const addTimed = function (list) {
@@ -5608,6 +5635,11 @@ function getScheduleBoundaryMinutes(sch) {
         addTimed(sch.weekendTimed);
         (sch.overrides || []).forEach(function (ov) { addTimed(ov.timed); });
     }
+    // 1.0.47: a Planr plan starts (with its lead time) and ends at its own minutes.
+    (Array.isArray(plans) ? plans : []).forEach(function (p) {
+        set[planMinuteOfDay(p.leaveTs)] = true;
+        set[planMinuteOfDay(p.endTs)] = true;
+    });
     return Object.keys(set).map(Number);
 }
 
@@ -5620,9 +5652,12 @@ function scheduleBoundaryCrossed(state, fromTs, toTs) {
     if (span >= 1440) return true;
     const clk = _clockInfo.clock || { hour: 9, minute: 0 };
     const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+    // 1.0.47: a character with a plan and no schedule counts too.
+    const planMap = planOverridesInUse(state);
     const ids = Object.keys(state.schedules || {});
+    Object.keys(planMap).forEach(function (pid) { if (ids.indexOf(pid) === -1) ids.push(pid); });
     for (let i = 0; i < ids.length; i++) {
-        const bounds = getScheduleBoundaryMinutes(state.schedules[ids[i]]);
+        const bounds = getScheduleBoundaryMinutes(state.schedules[ids[i]], planMap[ids[i]]);
         for (let j = 0; j < bounds.length; j++) {
             if (((nowMin - bounds[j]) % 1440 + 1440) % 1440 < span) return true;
         }
@@ -5654,10 +5689,11 @@ function forEachScheduleSlot(sch, fn) {
 // [{ slot (or null), key, startOff, endOff }].
 function getScheduleSegments(state, cid, fromOff, toOff) {
     const sch = state.schedules[cid];
-    if (!sch) return [];
+    const plans = planOverridesInUse(state)[cid];
+    if (!sch && !plans) return [];
     const clk = _clockInfo.clock || { hour: 9, minute: 0 };
     const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
-    const bounds = getScheduleBoundaryMinutes(sch);
+    const bounds = getScheduleBoundaryMinutes(sch, plans);
     const offs = { };
     offs[fromOff] = true;
     for (let day = Math.floor((nowMin + fromOff) / 1440); day <= Math.floor((nowMin + toOff) / 1440); day++) {
@@ -5681,6 +5717,321 @@ function getScheduleSegments(state, cid, fromOff, toOff) {
     return segs;
 }
 
+// ── Planr plans (1.0.47) ────────────────────────────────────────────────────
+// Planr shares who is expected where and when (naiphone:plans:*, see
+// apps/planr/Planr-Plans-Bus.md). Mapr asks once per game hour for every
+// character it tracks, and also takes the plan list that Planr sends when a
+// plan changes. Each plan at a place that Mapr knows becomes a temporary
+// override for each character in it:
+//   state.planOverrides[cid] = [{ id, planId, kind, title, startTs, endTs,
+//       leaveTs, locationId, subZoneId, activity, placeText }]
+// Times count minutes on the clock tick scale (currTimestamp). The override
+// applies from leaveTs (the start minus the walk) to endTs, above every layer
+// of the schedule, and the tick removes it when its time is over.
+
+function normalizePlanOverrides(list, locations) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p || typeof p !== "object") continue;
+        const locId = String(p.locationId || "").trim();
+        const startTs = Number(p.startTs);
+        const endTs = Number(p.endTs);
+        if (!locId || !locations[locId] || !isFinite(startTs) || !isFinite(endTs) || endTs <= startTs) continue;
+        const leaveTs = Number(p.leaveTs);
+        out.push({
+            id: String(p.id || ("plan" + i)),
+            planId: String(p.planId || ""),
+            kind: String(p.kind || "meetup"),
+            title: String(p.title || "").slice(0, 80),
+            startTs: startTs,
+            endTs: endTs,
+            leaveTs: isFinite(leaveTs) && leaveTs <= startTs ? leaveTs : startTs,
+            locationId: locId,
+            subZoneId: typeof p.subZoneId === "string" && p.subZoneId.trim() ? p.subZoneId.trim() : null,
+            activity: String(p.activity || "").slice(0, 140),
+            placeText: String(p.placeText || "").slice(0, 80)
+        });
+    }
+    out.sort(function (a, b) { return a.startTs - b.startTs; });
+    return out;
+}
+
+// The saved plans by character id, or {} with the setting off.
+function planOverridesInUse(state) {
+    if (!state || !state.planOverrides || (state.settings && state.settings.followPlanrPlans === false)) return {};
+    return state.planOverrides;
+}
+
+function planClockMinute(clockObj) {
+    const clk = clockObj || _clockInfo.clock || { hour: 9, minute: 0 };
+    return (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+}
+
+// The minute of the day (0-1439) of a time on the clock tick scale.
+function planMinuteOfDay(ts) {
+    const m = planClockMinute(null) + Math.round(Number(ts) || 0) - (_clockInfo.currTimestamp || 0);
+    return ((m % 1440) + 1440) % 1440;
+}
+
+// The plan of a character that applies at minuteOfDay, dayOffset days from
+// today, as a schedule slot. null = no plan then.
+function findPlanSlotAt(state, cid, clockObj, minuteOfDay, dayOffset) {
+    const list = planOverridesInUse(state)[cid];
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const m = ((Math.floor(Number(minuteOfDay) || 0) % 1440) + 1440) % 1440;
+    const ts = (_clockInfo.currTimestamp || 0) + Math.floor(Number(dayOffset) || 0) * 1440 + m - planClockMinute(clockObj);
+    for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (ts >= p.leaveTs && ts < p.endTs && state.locations[p.locationId]) {
+            return {
+                locationId: p.locationId,
+                subZoneId: p.subZoneId || undefined,
+                activity: p.activity,
+                probability: 1,
+                _key: "plan:" + p.id,
+                _overrideId: null,
+                _plan: p.id
+            };
+        }
+    }
+    return null;
+}
+
+// Lower case, no accents, punctuation as spaces, no leading "the".
+function planPlaceKey(text) {
+    let s = String(text || "").toLowerCase();
+    try {
+        if (typeof s.normalize === "function") s = s.normalize("NFD").replace(/[̀-ͯ]/g, "");
+    } catch (e) {}
+    s = s.replace(/[\s,.;:!?'"‘’“”()\[\]{}\-–—_\/\\&@#*+]+/g, " ").trim();
+    return s.replace(/^the /, "");
+}
+
+function planKeyHasWords(hayKey, needleKey) {
+    return (" " + hayKey + " ").indexOf(" " + needleKey + " ") !== -1;
+}
+
+// The Mapr place (and room) that a plan names: { loc, subZoneId }, or null.
+// Planr 1.0 sends the place as words only, so the words must match a name.
+function findPlanPlace(state, plan) {
+    const locs = state.locations || {};
+    const lid = String(plan.locationId || "").trim();
+    let loc = lid && locs[lid] ? locs[lid] : null;
+    const key = planPlaceKey(plan.placeText);
+    if (!loc && key) {
+        const all = Object.keys(locs).map(function (id) { return { loc: locs[id], key: planPlaceKey(locs[id].name) }; })
+            .filter(function (x) { return !!x.key; });
+        // 1. The same name.
+        let hit = all.filter(function (x) { return x.key === key; });
+        // 2. The words hold the whole name of a place ("Blue Door Café, back
+        // table"). The longest name wins.
+        if (hit.length === 0) {
+            hit = all.filter(function (x) { return x.key.length >= 4 && planKeyHasWords(key, x.key); })
+                .sort(function (a, b) { return b.key.length - a.key.length; }).slice(0, 1);
+        }
+        // 3. The words are a part of exactly one place name ("Blue Door").
+        if (hit.length === 0 && key.length >= 4) {
+            const part = all.filter(function (x) { return planKeyHasWords(x.key, key); });
+            if (part.length === 1) hit = part;
+        }
+        loc = hit.length > 0 ? hit[0].loc : null;
+    }
+    if (!loc) return null;
+    const subs = Array.isArray(loc.subZones) ? loc.subZones : [];
+    const sid = String(plan.subZoneId || "").trim();
+    let subId = sid && subs.some(function (z) { return z.id === sid; }) ? sid : null;
+    if (!subId && key) {
+        const named = subs.map(function (z) { return { id: z.id, key: planPlaceKey(z.name) }; })
+            .filter(function (x) { return x.key.length >= 4 && planKeyHasWords(key, x.key); })
+            .sort(function (a, b) { return b.key.length - a.key.length; })[0];
+        if (named) subId = named.id;
+    }
+    return { loc: loc, subZoneId: subId };
+}
+
+// Minutes that a character leaves before the plan starts: the walk from the
+// place where the schedule has the character at that time, plus 5 minutes.
+function planLeadMinutes(state, cid, destLoc, startTs) {
+    const leadFrom = function (ts) {
+        const abs = planClockMinute(null) + (ts - (_clockInfo.currTimestamp || 0));
+        const before = resolveScheduleAt(state, cid, _clockInfo.clock, abs, Math.floor(abs / 1440), true);
+        let fromLoc = before && state.locations[before.locationId] ? state.locations[before.locationId] : null;
+        if (!fromLoc) {
+            const homeId = findHomeLocationForCharacter(state, cid);
+            fromLoc = homeId && state.locations[homeId] ? state.locations[homeId] : null;
+        }
+        if (!fromLoc || fromLoc.id === destLoc.id) return 0;
+        return clampNum(computeTravelMinutes(fromLoc, destLoc, "walk", state.settings, false) + 5, 0, PLAN_MAX_LEAD_MINUTES, 15);
+    };
+    // First the place just before the plan. Then the place at the time to
+    // leave, which can be in an earlier slot (a plan at 18:07 and a slot
+    // change at 18:00). In a test, a character came 25 minutes early.
+    const first = leadFrom(startTs - 1);
+    return leadFrom(startTs - 1 - first);
+}
+
+function planActivityText(plan) {
+    const kind = String(plan.kind || "meetup").toLowerCase();
+    const title = String(plan.title || "").replace(/\s+/g, " ").trim();
+    if (!title || title.toLowerCase() === kind) return "Planned " + kind + " with " + getContactDisplayName("protagonist");
+    return (title + " (planned " + kind + ")").slice(0, 140);
+}
+
+// Asks Planr for the plans of every tracked character, from now on. The
+// answer comes as "naiphone:plans:result" (applyPlanrPlans).
+async function requestPlanrPlans(state) {
+    const now = _clockInfo.currTimestamp || 0;
+    _planCheckTs = now;
+    if (!state || state.settings.followPlanrPlans === false) return;
+    const ids = Object.keys(state.presence || {});
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (ids.length === 0 || !msgApi || typeof msgApi.broadcast !== "function") return;
+    _planQueryId = "mapr_plans_" + Date.now() + "_" + (++_rpcSeq);
+    try {
+        // A broadcast finds Planr under any script id. Planr answers only to Mapr.
+        await msgApi.broadcast({
+            type: "naiphone:plans:query",
+            protocol: APP_PROTOCOL,
+            senderScriptId: getSelfScriptId(),
+            requestId: _planQueryId,
+            characterIds: ids,
+            fromTs: now,
+            toTs: now + PLAN_LOOK_AHEAD_MINUTES
+        });
+    } catch (e) {
+        logError("Planr plan query failed", e);
+    }
+}
+
+// Saves the plans of an answer or of a plan list from Planr as temporary
+// overrides. The new set replaces the old one, so a plan that Planr no longer
+// lists (cancelled, moved) goes at once.
+async function applyPlanrPlans(data) {
+    const state = await loadState();
+    _planInfo.seen = true;
+    if (state.settings.followPlanrPlans === false) return;
+    const now = _clockInfo.currTimestamp || 0;
+    if (data.ok === false) {
+        _planInfo.error = String(data.error || "error");
+        // "sharing_off": the player turned the sharing off in Planr, so the
+        // saved plans go. Any other error (clock unknown) keeps them.
+        if (_planInfo.error !== "sharing_off") return;
+    } else {
+        _planInfo.error = "";
+    }
+    _planInfo.lastAnswerTs = now;
+    const plans = data.ok === false ? [] : (Array.isArray(data.plans) ? data.plans : []);
+    const raw = {};
+    const unplaced = [];
+    for (let i = 0; i < plans.length; i++) {
+        const p = plans[i];
+        // A call needs no place, and no one is expected at a place all day.
+        if (!p || typeof p !== "object" || p.allDay === true || p.kind === "call") continue;
+        if (p.status !== "confirmed" && p.status !== "now") continue;
+        const startTs = Number(p.atTs);
+        if (!isFinite(startTs)) continue;
+        const endTs = startTs + Math.max(PLAN_MIN_MINUTES, clampNum(p.durationMin, 0, 1440, 0));
+        // The plan list of Planr looks 2 days ahead and an answer 1 day. Keep
+        // the same range for both, so the saved set does not change each time.
+        if (endTs <= now || startTs - now > PLAN_LOOK_AHEAD_MINUTES) continue;
+        const cids = (Array.isArray(p.attendeeIds) ? p.attendeeIds : []).map(String)
+            .filter(function (cid) { return !!state.presence[cid]; });
+        if (cids.length === 0) continue;
+        const place = findPlanPlace(state, p);
+        if (!place) {
+            if (unplaced.length < 5) {
+                unplaced.push({ title: String(p.title || p.kind || "Plan").slice(0, 40), placeText: String(p.placeText || "").slice(0, 40) });
+            }
+            continue;
+        }
+        const occId = String(p.occurrenceId || p.id || ("plan" + i));
+        const activity = planActivityText(p);
+        for (let c = 0; c < cids.length; c++) {
+            const cid = cids[c];
+            // The age rules of the place still apply.
+            if (!adultPlaceAllowedFor(cid, place.loc)) continue;
+            (raw[cid] = raw[cid] || []).push({
+                id: occId,
+                planId: String(p.id || ""),
+                kind: String(p.kind || "meetup"),
+                title: String(p.title || ""),
+                startTs: startTs,
+                endTs: endTs,
+                leaveTs: startTs - planLeadMinutes(state, cid, place.loc, startTs),
+                locationId: place.loc.id,
+                subZoneId: place.subZoneId,
+                activity: activity,
+                placeText: String(p.placeText || "")
+            });
+        }
+    }
+    const next = {};
+    Object.keys(raw).forEach(function (cid) {
+        const list = normalizePlanOverrides(raw[cid], state.locations);
+        if (list.length > 0) next[cid] = list;
+    });
+    _planInfo.unplaced = unplaced;
+    if (JSON.stringify(next) === JSON.stringify(state.planOverrides || {})) return;
+    state.planOverrides = next;
+    // The next tick checks the schedules at once, so a plan that runs now
+    // moves its characters, and a plan that went lets them go.
+    state.lastScheduleEvalTs = null;
+    await saveState(state);
+    await syncHostContextAndHooks(state);
+    if (_isOpen) await renderApp();
+}
+
+// Removes the plans that are over, the plans at a place that is gone, and the
+// plans far ahead (the clock went back). Returns true when a plan went.
+function prunePlanOverrides(state, currTs) {
+    const map = state.planOverrides;
+    if (!map || typeof map !== "object") return false;
+    let changed = false;
+    Object.keys(map).forEach(function (cid) {
+        const list = Array.isArray(map[cid]) ? map[cid] : [];
+        const keep = list.filter(function (p) {
+            return !!p && p.endTs > currTs && p.leaveTs - currTs <= PLAN_STALE_AHEAD_MINUTES && !!state.locations[p.locationId];
+        });
+        if (keep.length !== list.length) changed = true;
+        if (keep.length > 0) map[cid] = keep;
+        else delete map[cid];
+    });
+    return changed;
+}
+
+// "today 7:30 PM–9:00 PM: Blue Door Café — Dinner (planned meetup)"
+function describePlanOverride(state, p) {
+    const now = _clockInfo.currTimestamp || 0;
+    const d = Math.floor((planClockMinute(null) + p.startTs - now) / 1440);
+    const day = d === 0 ? "today" : (d === 1 ? "tomorrow" : (d < 0 ? "since yesterday" : ("in " + d + " days")));
+    const loc = state.locations[p.locationId];
+    return day + " " + formatMinuteOfDay(planMinuteOfDay(p.startTs)) + "–" + formatMinuteOfDay(planMinuteOfDay(p.endTs)) +
+        ": " + (loc ? loc.name : p.placeText) + " — " + p.activity;
+}
+
+// One line for Developer Info.
+function describePlanrLink(state) {
+    if (state.settings.followPlanrPlans === false) return "Off";
+    if (!_planInfo.seen) return "No answer from Planr yet";
+    if (_planInfo.error) return "Planr answered \"" + _planInfo.error + "\"";
+    let saved = 0;
+    Object.keys(state.planOverrides || {}).forEach(function (cid) { saved += state.planOverrides[cid].length; });
+    return saved + " saved" + (_planInfo.unplaced.length > 0 ? (", " + _planInfo.unplaced.length + " with no known place") : "");
+}
+
+// A note in Settings for the plans that Mapr cannot place.
+function buildPlanrNoteRows(state) {
+    if (state.settings.followPlanrPlans === false || _planInfo.unplaced.length === 0) return [];
+    const names = _planInfo.unplaced.map(function (u) {
+        return "\"" + u.title + "\"" + (u.placeText ? (" at \"" + u.placeText + "\"") : " (no place)");
+    }).join(", ");
+    return [uiText("Mapr does not know the place of: " + names + ". In Planr, write the place as Mapr names it.", {
+        fontSize: "0.66em", color: "#fcd34d", margin: "0 0 4px", lineHeight: "1.3"
+    })];
+}
+
 // ── Commitments and pins (1.0.25) ───────────────────────────────────────────
 // Work and school blocks are commitments. A pin (Move window, story move,
 // invite, Radar pin) holds a character through casual blocks such as dinner or
@@ -5690,6 +6041,7 @@ const COMMITMENT_WORD_RE = /\b(?:work|works|working|shift|job|school|class|class
 
 function isCommitmentSlot(state, cid, slot) {
     if (!slot || !slot.locationId || !state.locations[slot.locationId]) return false;
+    if (slot._plan) return true; // 1.0.47: a Planr plan
     const sch = state.schedules[cid];
     if (sch && (slot.locationId === sch.workLocationId || slot.locationId === sch.schoolLocationId)) return true;
     return COMMITMENT_WORD_RE.test(String(slot.activity || ""));
@@ -6682,6 +7034,20 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
     const homeId = findHomeLocationForCharacter(state, cid);
     const homeLoc = homeId && locations[homeId] ? locations[homeId] : null;
 
+    // 1.0.47: a Planr plan has no detour roll and no day off. Only a sick day
+    // keeps the character home, at any hour.
+    if (slot._plan) {
+        if (dayOv && dayOv.type === "sick" && homeLoc) {
+            return {
+                targetLoc: homeLoc,
+                targetSubId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : null,
+                targetActivity: dayOv.reason || "Out sick — resting at home",
+                isDetour: true
+            };
+        }
+        return defaultRes;
+    }
+
     if (dayOv && dayOv.type === "sick" && homeLoc) {
         const sickBlocks = ["morning", "midday", "afternoon", "late_afternoon"];
         if (sch && sch.nightClasses) sickBlocks.push("evening");
@@ -6835,6 +7201,16 @@ async function processClockTick(payload) {
     state.lastWorldTimestamp = currTs;
 
     let dirty = false;
+    // 1.0.47: drop Planr plans that are over. Their end minute leaves the
+    // boundary list with them, so ask for a schedule check now.
+    if (prunePlanOverrides(state, currTs)) {
+        state.lastScheduleEvalTs = null;
+        dirty = true;
+    }
+    // Ask Planr once per game hour, and after the clock went back.
+    if (_planCheckTs === null || currTs - _planCheckTs >= PLAN_CHECK_MINUTES || currTs < _planCheckTs) {
+        await requestPlanrPlans(state);
+    }
     const arrivedNotifications = [];
     const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
     const wCondLabel = weatherLabel(_clockInfo.weather && _clockInfo.weather.condition).toLowerCase();
@@ -12832,6 +13208,12 @@ function buildRadarScreen(state) {
                     fontSize: "0.65em", color: "#fcd34d", margin: "0 0 4px", lineHeight: "1.3"
                 }));
             }
+            // 1.0.47: plans from Planr that override the schedule for a time.
+            (planOverridesInUse(state)[cid] || []).forEach(function (p) {
+                slotRows.push(uiText("📅 Plan " + describePlanOverride(state, p), {
+                    fontSize: "0.65em", color: "#f9a8d4", margin: "0 0 4px", lineHeight: "1.3"
+                }));
+            });
             const nowMin = (((hour % 24) + 24) % 24) * 60 + (_clockInfo.clock && typeof _clockInfo.clock.minute === "number" ? _clockInfo.clock.minute : 0);
             if (_scheduleEditorDayKind === "overrides") {
                 buildOverrideListRows(state, cid, sch, todayOv, nowMin, activeBlock).forEach(function (r) { slotRows.push(r); });
@@ -13419,6 +13801,9 @@ function buildOptsScreen(state) {
         }),
         optsCard("📅 Schedules & Movement", "#38bdf8", [
             chk("Move characters by their schedules as the clock runs (checks every " + clampNum(s.scheduleCheckMinutes, 5, 240, 30) + "m and at each slot start)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
+            // 1.0.47
+            chk("Follow plans from Planr (a character goes to the place of a plan, and leaves when the plan is over)", "followPlanrPlans", s.followPlanrPlans !== false),
+            ...buildPlanrNoteRows(state),
             uiRow([
                 uiText("Schedule Check Interval (5-240 min)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
                 {
@@ -13561,6 +13946,7 @@ function buildOptsScreen(state) {
                     uiText("Hook C (Gallery): Tracking postcards & scene photos", { fontSize: "0.72em", color: "#cbd5e1", margin: "1px 0" }),
                     uiText("Hook D (Location Provider): " + (_hookDRegistered ? "Registered (priority 60)" : "Registering..."), { fontSize: "0.72em", color: _hookDRegistered ? "#86efac" : "#fde68a", margin: "1px 0" }),
                     uiText("Hook A (Uniform Provider): " + (_hookARegistered ? "Registered (priority 75)" : "Registering..."), { fontSize: "0.72em", color: _hookARegistered ? "#86efac" : "#fde68a", margin: "1px 0" }),
+                    uiText("Planr Plans: " + describePlanrLink(state), { fontSize: "0.72em", color: _planInfo.seen ? "#86efac" : "#cbd5e1", margin: "1px 0" }),
                     uiText("World Data: " + distCount + " districts • " + locCount + " places • " + schCount + " schedules", { fontSize: "0.72em", color: "#94a3b8", margin: "2px 0 6px" }),
                     uiButton("🔄 Connect to NAIPhone Again", "opts:resync_hooks", {
                         style: { width: "100%", padding: "5px", margin: "0", fontSize: "0.74em", background: "rgba(139,92,246,0.22)", border: "1px solid rgba(167,139,250,0.45)", color: "#ede9fe" }
@@ -16914,6 +17300,16 @@ async function handleUiEvent(data) {
             if (k === "uniformsToWardrobe" && value !== true) {
                 await reclaimWardrobeUniforms(state);
             }
+            // 1.0.47: off drops the saved plans, on asks Planr at once.
+            if (k === "followPlanrPlans") {
+                state.lastScheduleEvalTs = null;
+                if (value === true) {
+                    await requestPlanrPlans(state);
+                } else {
+                    state.planOverrides = {};
+                    _planInfo.unplaced = [];
+                }
+            }
             await saveState(state);
             await syncHostContextAndHooks(state);
             await renderApp();
@@ -18817,6 +19213,22 @@ async function handleIncomingMessage(arg0, arg1) {
             if (data.ok) pending.resolve(data.result);
             else pending.reject(new Error(String(data.error || "RPC failed")));
         }
+        return;
+    }
+
+    // 1.0.47: Planr plans bus. Planr announces itself, answers a question, and
+    // sends its plan list again when the list changes.
+    if (msgType === "naiphone:plans:ready") {
+        _planInfo.seen = true;
+        await requestPlanrPlans(await loadState());
+        return;
+    }
+    if (msgType === "naiphone:plans:result") {
+        if (_planQueryId && String(data.requestId || "") === _planQueryId) await applyPlanrPlans(data);
+        return;
+    }
+    if (msgType === "naiphone:plans:pushSnapshot") {
+        await applyPlanrPlans(data);
         return;
     }
 
