@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.47
+version: 1.0.48
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.47";
+const APP_VERSION = "1.0.48";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -602,6 +602,7 @@ let _hookARegistered = false;
 let _planCheckTs = null;
 let _planQueryId = "";
 let _planInfo = { seen: false, error: "", lastAnswerTs: null, unplaced: [] };
+let _clockSeen = false; // 1.0.48: the host sent a clock state or a clock tick
 let _adultContentEnabled = false;
 
 // 1.0.29: private / adult venues, intimate uniforms and 18+ places follow
@@ -5419,6 +5420,7 @@ async function refreshHostContactsAndClock(state) {
                 weather: clockRes.weather || _clockInfo.weather,
                 clock: clockRes.clock
             };
+            _clockSeen = true;
         }
     } catch (e) {
         try {
@@ -6030,6 +6032,132 @@ function buildPlanrNoteRows(state) {
     return [uiText("Mapr does not know the place of: " + names + ". In Planr, write the place as Mapr names it.", {
         fontSize: "0.66em", color: "#fcd34d", margin: "0 0 4px", lineHeight: "1.3"
     })];
+}
+
+// ── Schedule answer (1.0.48) ────────────────────────────────────────────────
+// Another app asks where characters are expected in a range of time
+// (naiphone:schedule:query, see section 6 of apps/planr/Planr-Plans-Bus.md).
+// Planr asks before each attendance question, and waits 1.5 seconds. Mapr
+// answers with the stretches of each schedule, straight to the script that
+// asked. Times count minutes on the clock tick scale (currTimestamp).
+const SCHEDULE_ANSWER_MAX_MINUTES = 7 * 1440;
+const SCHEDULE_ANSWER_MAX_CHARACTERS = 60;
+const SCHOOL_WORD_RE = /\b(?:school|class|classes|lecture|lectures|exam|exams)\b/i;
+
+// "work", "school", "plan", "routine" or "free" for one slot of a character.
+function scheduleSlotKind(state, cid, slot, homeId) {
+    if (!slot) return "free";
+    if (slot._plan) return "plan";
+    const sch = state.schedules[cid];
+    const locId = slot.locationId || "";
+    // A work place that is also the home says nothing (a character who works
+    // at home also sleeps there). There, only the words of the activity count.
+    if (sch && locId && locId !== homeId) {
+        if (locId === sch.schoolLocationId) return "school";
+        if (locId === sch.workLocationId) return "work";
+    }
+    const act = String(slot.activity || "");
+    if (!COMMITMENT_WORD_RE.test(act)) return "routine";
+    return SCHOOL_WORD_RE.test(act) ? "school" : "work";
+}
+
+// The schedule of one character from fromTs to toTs: { segments, dayNote? }.
+function buildScheduleAnswer(state, cid, fromTs, toTs) {
+    const now = _clockInfo.currTimestamp || 0;
+    const homeId = findHomeLocationForCharacter(state, cid);
+    const plans = planOverridesInUse(state)[cid] || [];
+    const raw = getScheduleSegments(state, cid, fromTs - now, toTs - now);
+    const segments = [];
+    for (let i = 0; i < raw.length; i++) {
+        const slot = raw[i].slot;
+        const loc = slot && slot.locationId ? state.locations[slot.locationId] : null;
+        const kind = scheduleSlotKind(state, cid, slot, homeId);
+        let planId = "";
+        if (slot && slot._plan) {
+            for (let j = 0; j < plans.length; j++) {
+                if (plans[j].id === slot._plan) planId = String(plans[j].planId || "");
+            }
+        }
+        const seg = {
+            startTs: now + raw[i].startOff,
+            endTs: now + raw[i].endOff,
+            free: !slot,
+            locationId: loc ? String(loc.id || slot.locationId) : "",
+            locationName: loc ? String(loc.name || "") : "",
+            activity: slot ? String(slot.activity || "").slice(0, 140) : "",
+            kind: kind,
+            // Not isCommitmentSlot: that one counts every slot at the work
+            // place, also the sleep of a character who works at home.
+            isCommitment: kind === "work" || kind === "school" || kind === "plan",
+            planId: planId
+        };
+        if (seg.endTs <= seg.startTs) continue;
+        const last = segments[segments.length - 1];
+        // Two blocks in a row with the same place and activity read as one stretch.
+        if (last && last.endTs === seg.startTs && last.kind === seg.kind && last.locationId === seg.locationId
+            && last.activity === seg.activity && last.planId === seg.planId) {
+            last.endTs = seg.endTs;
+        } else {
+            segments.push(seg);
+        }
+    }
+    const out = { segments: segments };
+    // Mapr knows a sick day or a day off for today only. The note goes out
+    // when the middle of the range is today.
+    const pr = state.presence[cid];
+    const dayStart = now - planClockMinute(null);
+    const mid = (fromTs + toTs) / 2;
+    if (state.settings.enableScheduleDetours && pr && pr.dayOverride && mid >= dayStart && mid < dayStart + 1440
+        && pr.dayOverride.dayKey === getScheduleDayKey(_clockInfo.clock, now)) {
+        if (pr.dayOverride.type === "sick") out.dayNote = "out sick, rests at home";
+        else if (pr.dayOverride.type === "day_off") out.dayNote = "day off";
+    }
+    return out;
+}
+
+async function handleScheduleQuery(data, fromId) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    const requestId = String(data.requestId || "");
+    if (!msgApi || !fromId || !requestId) return;
+    const reply = {
+        type: "naiphone:schedule:result",
+        protocol: APP_PROTOCOL,
+        senderScriptId: getSelfScriptId(),
+        targetScriptId: fromId,
+        requestId: requestId,
+        providerId: APP_ID,
+        ok: true,
+        currTimestamp: _clockInfo.currTimestamp || 0,
+        schedules: {}
+    };
+    const fromTs = Math.round(Number(data.fromTs));
+    let toTs = Math.round(Number(data.toTs));
+    const ids = Array.isArray(data.characterIds) ? data.characterIds : [];
+    if (!isFinite(fromTs) || !isFinite(toTs) || toTs <= fromTs) {
+        reply.ok = false;
+        reply.error = "bad_range";
+    } else if (!_clockSeen) {
+        // No clock tick came yet, so "now" is only the start value.
+        reply.ok = false;
+        reply.error = "clock_unknown";
+    } else {
+        if (toTs - fromTs > SCHEDULE_ANSWER_MAX_MINUTES) toTs = fromTs + SCHEDULE_ANSWER_MAX_MINUTES;
+        const state = await loadState();
+        let count = 0;
+        for (let i = 0; i < ids.length && count < SCHEDULE_ANSWER_MAX_CHARACTERS; i++) {
+            const cid = String(ids[i] || "").trim();
+            // A character that Mapr does not track gets no entry.
+            if (!cid || reply.schedules[cid] || (!state.presence[cid] && !state.schedules[cid])) continue;
+            reply.schedules[cid] = buildScheduleAnswer(state, cid, fromTs, toTs);
+            count++;
+        }
+    }
+    try {
+        if (typeof msgApi.send === "function") await msgApi.send(fromId, reply);
+        else if (typeof msgApi.broadcast === "function") await msgApi.broadcast(reply);
+    } catch (e) {
+        logError("schedule answer failed", e);
+    }
 }
 
 // ── Commitments and pins (1.0.25) ───────────────────────────────────────────
@@ -7191,6 +7319,7 @@ async function processClockTick(payload) {
         weather: (payload && payload.weather) || _clockInfo.weather,
         clock: (payload && payload.clock) || _clockInfo.clock
     };
+    _clockSeen = true;
 
     if (reason !== "sync" && tickSeq > 0 && tickSeq <= state.lastProcessedTickSeq) {
         return;
@@ -19229,6 +19358,11 @@ async function handleIncomingMessage(arg0, arg1) {
     }
     if (msgType === "naiphone:plans:pushSnapshot") {
         await applyPlanrPlans(data);
+        return;
+    }
+    // 1.0.48: another app asks for schedules (Planr, before an attendance question).
+    if (msgType === "naiphone:schedule:query") {
+        await handleScheduleQuery(data, fromId);
         return;
     }
 
