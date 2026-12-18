@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797465600000
-version: 1.0.53
+version: 1.0.54
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.53";
+const APP_VERSION = "1.0.54";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -162,6 +162,11 @@ const PROMPT_META = [
         key: "ambient_activity",
         label: "Ambient Arrival Activity",
         vars: "{{CHAR_NAME}}, {{LOCATION_NAME}}, {{TIME_OF_DAY}}, {{WEATHER}}, {{CO_LOCATED}}"
+    },
+    {
+        key: "empty_slot_roll",
+        label: "Empty Schedule Slot (AI Roll)",
+        vars: "{{CHAR_NAME}}, {{CHAR_LORE}}, {{DAY}}, {{TIME_BLOCK}}, {{WEATHER}}, {{CURRENT_PLACE}}, {{BEFORE}}, {{NEXT}}, {{PLACES}}"
     },
     {
         key: "location_postcard_v5",
@@ -547,6 +552,26 @@ const DEFAULT_PROMPTS = {
         "Output ONLY the short status phrase."
     ].join("\n"),
 
+    // 1.0.54: what a character does in a time block that the schedule leaves empty.
+    empty_slot_roll: [
+        "Decide what {{CHAR_NAME}} does with free time. The schedule of {{CHAR_NAME}} has nothing planned for this time.",
+        "",
+        "About {{CHAR_NAME}}:",
+        "{{CHAR_LORE}}",
+        "",
+        "Day: {{DAY}}. Time: {{TIME_BLOCK}}. Weather: {{WEATHER}}.",
+        "Now at: {{CURRENT_PLACE}}.",
+        "Before this: {{BEFORE}}.",
+        "Next on the schedule: {{NEXT}}.",
+        "",
+        "Places that {{CHAR_NAME}} can go to now (id: name, category, rooms):",
+        "{{PLACES}}",
+        "",
+        "Pick one place from the list that fits the character, the time and the weather. Staying at the current place or going home is fine.",
+        "Return ONLY JSON with no other text:",
+        "{\"place\": \"place id\", \"room\": \"room id or empty\", \"activity\": \"4 to 10 words, present participle, no name\"}"
+    ].join("\n"),
+
     location_postcard_v5: [
         "⦗rating:safe, no humans, scenery, location, detailed background, architectural establishing shot, {{BASE_TAGS}}, {{LIGHTING_TAGS}}, {{WEATHER_TAGS}}⦘"
     ].join("\n"),
@@ -568,6 +593,9 @@ const DEFAULT_SETTINGS = {
     // large time jumps still trigger a check at once.
     scheduleCheckMinutes: 30,
     enableScheduleDetours: true,
+    // 1.0.54: an AI call picks what a character does in a time block that
+    // the schedule leaves empty. One call for each character and block.
+    aiRollEmptySlots: false,
     sickDayChancePercent: 3,
     weatherDivertsOutdoorCharacters: true,
     advanceClockOnProtagonistTravel: true,
@@ -4807,6 +4835,7 @@ function normalizeState(raw) {
         lastMapDataHash: typeof raw.lastMapDataHash === "string" ? raw.lastMapDataHash : "",
         // 1.0.51: what Live Sync last saw of each thing (see "Live Sync to the Lorebook").
         liveSyncKnown: normalizeLiveSyncKnown(raw.liveSyncKnown),
+        aiSlotRolls: normalizeAiSlotRolls(raw.aiSlotRolls),
         worldName: typeof raw.worldName === "string" && raw.worldName.trim() ? raw.worldName.trim() : "Local Map",
         mapBackdropImageId: typeof raw.mapBackdropImageId === "string" && raw.mapBackdropImageId.trim() ? raw.mapBackdropImageId.trim() : null,
         mapBackdropPrompt: typeof raw.mapBackdropPrompt === "string" && raw.mapBackdropPrompt.trim() ? raw.mapBackdropPrompt.trim() : null,
@@ -6390,6 +6419,58 @@ function formatMinuteOfDay(m) {
 
 // The slot that applies at minuteOfDay, dayOffset days from today, as a copy
 // with _key (stable per slot, for the detour roll) and _overrideId. null = free.
+// ── AI roll for an empty slot (1.0.54) ──────────────────────────────────────
+// state.aiSlotRolls[cid] = { dayKey, blockId, locationId, subZoneId, activity, at }
+// holds the last roll of a character. It fills the slot of that block on that
+// day only, and only while the setting is on. locationId "" means the roll
+// failed: the character stays, and no new call runs for this block.
+function normalizeAiSlotRolls(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    const ids = Object.keys(raw);
+    for (let i = 0; i < ids.length; i++) {
+        const r = raw[ids[i]];
+        if (!r || typeof r !== "object" || typeof r.dayKey !== "string" || typeof r.blockId !== "string") continue;
+        out[ids[i]] = {
+            dayKey: r.dayKey,
+            blockId: r.blockId,
+            locationId: typeof r.locationId === "string" ? r.locationId : "",
+            subZoneId: typeof r.subZoneId === "string" ? r.subZoneId : null,
+            activity: typeof r.activity === "string" ? r.activity.slice(0, 90) : "",
+            at: typeof r.at === "number" ? r.at : 0
+        };
+    }
+    return out;
+}
+
+// The day key (as getScheduleDayKey) of the day dayOffset days from today.
+function scheduleDayKeyAt(clockObj, dayOffset) {
+    const off = Math.floor(Number(dayOffset) || 0);
+    if (clockObj && clockObj.enableDate) {
+        const cal = getCalendarInfo(clockObj, off);
+        return cal.month + "-" + cal.day;
+    }
+    const ts = clampNum(_clockInfo && _clockInfo.currTimestamp, 0, 1000000000, 0);
+    return "day_" + (Math.floor(ts / 1440) + off);
+}
+
+function rolledSlotAt(state, cid, clockObj, dayOffset, blockId) {
+    if (!state || !state.settings || state.settings.aiRollEmptySlots !== true) return null;
+    const r = state.aiSlotRolls ? state.aiSlotRolls[cid] : null;
+    if (!r || !r.locationId || r.blockId !== blockId) return null;
+    if (!state.locations || !state.locations[r.locationId]) return null;
+    if (r.dayKey !== scheduleDayKeyAt(clockObj, dayOffset)) return null;
+    return {
+        locationId: r.locationId,
+        subZoneId: r.subZoneId || null,
+        activity: r.activity || "Spending free time",
+        probability: 1,
+        _rolled: true,
+        _key: "roll:" + blockId,
+        _overrideId: null
+    };
+}
+
 function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset, skipPlans) {
     // 1.0.47: a saved Planr plan wins over every layer of the schedule.
     if (!skipPlans) {
@@ -6412,14 +6493,17 @@ function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset, skipPla
         if (ot) return pick(ot, "ov:" + ov.id + ":t:" + ot.id);
         const ob = ov.blocks ? ov.blocks[blockId] : null;
         if (ob && locations[ob.locationId]) return pick(ob, "ov:" + ov.id + ":" + blockId);
-        if (ov.replaceDay) return null;
+        // 1.0.54: a free block of an override can get an AI roll.
+        if (ov.replaceDay) return rolledSlotAt(state, cid, clockObj, dayOffset, blockId);
     }
     const t = findTimedSlotAt(weekend ? sch.weekendTimed : sch.weekdayTimed, m, locations);
     if (t) return pick(t, "t:" + t.id);
     const dayMap = weekend ? sch.weekend : sch.weekday;
     const altMap = weekend ? sch.weekday : sch.weekend;
     const b = (dayMap && dayMap[blockId]) || (altMap && altMap[blockId]) || null;
-    return b && locations[b.locationId] ? pick(b, blockId) : null;
+    if (b && locations[b.locationId]) return pick(b, blockId);
+    // 1.0.54: nothing in the schedule. An AI roll can fill the block.
+    return rolledSlotAt(state, cid, clockObj, dayOffset, blockId);
 }
 
 // Every minute of the day where some slot can start or end.
@@ -7041,6 +7125,7 @@ const COMMITMENT_WORD_RE = /\b(?:work|works|working|shift|job|school|class|class
 function isCommitmentSlot(state, cid, slot) {
     if (!slot || !slot.locationId || !state.locations[slot.locationId]) return false;
     if (slot._plan) return true; // 1.0.47: a Planr plan
+    if (slot._rolled) return false; // 1.0.54: free time from an AI roll
     const sch = state.schedules[cid];
     if (sch && (slot.locationId === sch.workLocationId || slot.locationId === sch.schoolLocationId)) return true;
     return COMMITMENT_WORD_RE.test(String(slot.activity || ""));
@@ -8173,7 +8258,8 @@ function resolveEffectiveSlotWithDetours(state, cid, slot, clockObj, currTs, haz
     // 1.0.47: a Planr plan has no detour roll and no day off. Only a sick day
     // keeps the character home, at any hour.
     // 1.0.50: a host of the plan goes also on a sick day.
-    if (slot._plan) {
+    // 1.0.54: an AI roll for an empty slot is a pick already, so no detour either.
+    if (slot._plan || slot._rolled) {
         if (dayOv && dayOv.type === "sick" && homeLoc && !slot._planHost) {
             return {
                 targetLoc: homeLoc,
@@ -8501,6 +8587,8 @@ async function processClockTick(payload) {
         let handledBySchedule = false;
         if (shouldEvalSchedules) {
             const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
+            // 1.0.54: an empty slot asks the AI what the character does (in the background).
+            if (!slot) queueEmptySlotRoll(state, cid);
             const resolvedSlot = slot ? resolveEffectiveSlotWithDetours(state, cid, slot, _clockInfo.clock, currTs, hazardous) : null;
             if (resolvedSlot && resolvedSlot.targetLoc) {
                 handledBySchedule = true;
@@ -11758,6 +11846,232 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     if (_isOpen) await renderApp();
 }
 
+// ── AI roll for an empty slot (1.0.54) ──────────────────────────────────────
+// With the setting on, a schedule check that finds no slot for a character
+// (no plan, no override, no timed slot, no block) queues one AI call. The
+// answer becomes state.aiSlotRolls[cid], which resolveScheduleAt returns as a
+// slot for this block (see rolledSlotAt). Calls run one at a time, and each
+// character gets at most one call for each day and block.
+let _emptySlotRollQueue = Promise.resolve();
+const _emptySlotRollPending = {};
+const EMPTY_SLOT_ROLL_TIMEOUT_MS = 120000;
+const EMPTY_SLOT_ROLL_MAX_PLACES = 40;
+
+function currentEmptySlotKey() {
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    return {
+        dayKey: getScheduleDayKey(clk, _clockInfo.currTimestamp),
+        blockId: getTimeBlockForHour(typeof clk.hour === "number" ? clk.hour : 9)
+    };
+}
+
+// True when a roll for this character, day and block may run: the setting is
+// on, the character has a schedule, the slot is still empty, and no roll for
+// this block exists.
+function emptySlotRollWanted(state, cid, key) {
+    if (!state || !state.settings || state.settings.aiRollEmptySlots !== true) return false;
+    if (!state.schedules || !state.schedules[cid]) return false;
+    const pr = state.presence ? state.presence[cid] : null;
+    if (!pr) return false;
+    if (isCharacterSickToday(state, cid)) return false;
+    const now = currentEmptySlotKey();
+    if (now.dayKey !== key.dayKey || now.blockId !== key.blockId) return false;
+    const r = state.aiSlotRolls ? state.aiSlotRolls[cid] : null;
+    if (r && r.dayKey === key.dayKey && r.blockId === key.blockId) return false;
+    return !getCurrentScheduledSlot(state, cid, _clockInfo.clock);
+}
+
+function queueEmptySlotRoll(state, cid) {
+    if (!_hostConnected) return;
+    const key = currentEmptySlotKey();
+    if (!emptySlotRollWanted(state, cid, key)) return;
+    const pendKey = cid + "@" + key.dayKey + ":" + key.blockId;
+    if (_emptySlotRollPending[pendKey]) return;
+    _emptySlotRollPending[pendKey] = true;
+    const run = async function () {
+        try {
+            await runEmptySlotRoll(cid, key);
+        } finally {
+            delete _emptySlotRollPending[pendKey];
+        }
+    };
+    _emptySlotRollQueue = _emptySlotRollQueue.then(run, run).catch(function (e) {
+        logError("empty slot roll failed", e);
+    });
+}
+
+// The own lorebook entry of the character, short: no comment lines and no
+// data blocks of the apps.
+function emptySlotRollLore(cid) {
+    const bits = [];
+    for (let i = 0; i < _contactsCache.length; i++) {
+        const c = _contactsCache[i];
+        if (c && c.lorebookId === cid && c.bio) bits.push(String(c.bio).trim());
+    }
+    const list = Array.isArray(_loreEntriesCache) ? _loreEntriesCache : [];
+    for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (!e || e.id !== cid) continue;
+        const text = String(e.text || "")
+            .replace(/<<<[A-Z_]+>>>[\s\S]*?(?:<<<END_[A-Z_]+>>>|$)/g, "")
+            .split(/\r?\n/)
+            .filter(function (l) { return l.trim() && !/^\s*##/.test(l); })
+            .join("\n");
+        if (text) bits.push(text);
+    }
+    const out = bits.join("\n").trim();
+    return out ? out.slice(0, 900) : "No notes.";
+}
+
+function emptySlotRollSlotText(state, b) {
+    if (!b || !b.loc) return "";
+    return b.loc.name + (b.slot && b.slot.activity ? " (" + b.slot.activity + ")" : "");
+}
+
+// The places that the character can go to now: home first, then the places
+// that pass the detour rules (open, allowed, not off-map, weather) and the tags.
+function emptySlotRollPlaces(state, cid, hazardous) {
+    const sch = state.schedules[cid];
+    const hour = _clockInfo.clock && typeof _clockInfo.clock.hour === "number" ? _clockInfo.clock.hour : 9;
+    const mr = maprRulesFor(cid, getTimeBlockForHour(hour), isWeekendFromClock(_clockInfo.clock));
+    if (maprRuleHas(mr, "ignores_weather")) hazardous = false;
+    const homeId = findHomeLocationForCharacter(state, cid);
+    const pr = state.presence[cid];
+    const out = [];
+    const add = function (loc, tag) {
+        if (!loc || out.some(function (x) { return x.loc.id === loc.id; })) return;
+        out.push({ loc: loc, tag: tag });
+    };
+    if (homeId && state.locations[homeId]) add(state.locations[homeId], "own home");
+    if (pr && state.locations[pr.locationId]) {
+        const here = state.locations[pr.locationId];
+        if (here.id === homeId || isLocationAllowedForDetour(state, cid, sch, here, hour, hazardous, true)) add(here, "here now");
+    }
+    const ids = Object.keys(state.locations);
+    for (let i = 0; i < ids.length && out.length < EMPTY_SLOT_ROLL_MAX_PLACES; i++) {
+        const loc = state.locations[ids[i]];
+        if (!loc || maprRuleForbidsLoc(mr, loc)) continue;
+        if (!isLocationAllowedForDetour(state, cid, sch, loc, hour, hazardous, false)) continue;
+        // A home of somebody else is no place to spend free time. A work or
+        // school place counts only when it is the work or school of this character.
+        if (loc.category === "home" && loc.id !== homeId) continue;
+        if (loc.category === "work_school" && (!sch || (loc.id !== sch.workLocationId && loc.id !== sch.schoolLocationId))) continue;
+        add(loc, "");
+    }
+    return out;
+}
+
+async function runEmptySlotRoll(cid, key) {
+    let state = await loadState();
+    if (!emptySlotRollWanted(state, cid, key)) return;
+    const name = getContactDisplayName(cid);
+    const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
+    const places = emptySlotRollPlaces(state, cid, hazardous);
+    if (places.length === 0) return;
+    const pr = state.presence[cid];
+    const hereLoc = state.locations[pr.locationId];
+    const hereSub = hereLoc && pr.subZoneId ? hereLoc.subZones.find(function (z) { return z.id === pr.subZoneId; }) : null;
+    const tb = TIME_BLOCK_MAP[key.blockId];
+    const cal = getCalendarInfo(_clockInfo.clock, 0);
+    const before = getScheduleSegments(state, cid, -720, 0).filter(function (s) { return s.slot && state.locations[s.slot.locationId]; }).pop();
+    const next = getUpcomingBlockPlans(state, cid, 16)[0];
+    const placeLines = places.map(function (p) {
+        const rooms = p.loc.subZones.filter(function (z) { return isSubZoneOpenTo(state, cid, p.loc, z); })
+            .map(function (z) { return z.id; });
+        return "- " + p.loc.id + ": " + p.loc.name + " (" + p.loc.category + (p.tag ? ", " + p.tag : "") + ")" +
+            (rooms.length ? ", rooms: " + rooms.join(", ") : "");
+    });
+    const promptText = renderTemplate(getPromptTemplate(state, "empty_slot_roll"), {
+        CHAR_NAME: name,
+        CHAR_LORE: emptySlotRollLore(cid),
+        DAY: WEEKDAY_SHORT[cal.dow] + " (" + (cal.dow === 0 || cal.dow === 6 ? "weekend" : "weekday") + ")",
+        TIME_BLOCK: tb ? (tb.label + ", " + tb.range) : key.blockId,
+        WEATHER: weatherLabel(_clockInfo.weather && _clockInfo.weather.condition),
+        CURRENT_PLACE: hereLoc ? ((hereSub ? hereSub.name + " at " : "") + hereLoc.name + (pr.activityText ? " (" + pr.activityText + ")" : "")) : "unknown",
+        BEFORE: before ? (state.locations[before.slot.locationId].name + (before.slot.activity ? " (" + before.slot.activity + ")" : "")) : "nothing known",
+        NEXT: next ? (emptySlotRollSlotText(state, next) + " at " + formatMinuteOfDay(next.startMin)) : "nothing planned",
+        PLACES: placeLines.join("\n")
+    }) + maprRulesPrompt(cid, name);
+
+    let pick = null;
+    try {
+        const out = await runLlmPrompt("Output only one JSON object.", promptText, 200, "Mapr Free Time", EMPTY_SLOT_ROLL_TIMEOUT_MS);
+        pick = extractJsonObject(out);
+    } catch (e) {
+        logError("empty slot roll: model call failed for " + name, e);
+    }
+
+    // The call takes seconds. The block can end or a plan can arrive meanwhile.
+    state = await loadState();
+    if (!emptySlotRollWanted(state, cid, key)) return;
+    const wantPlace = pick ? String(pick.place || pick.location || pick.placeId || "").trim() : "";
+    let chosen = places.find(function (p) { return p.loc.id === wantPlace; });
+    if (!chosen && wantPlace) {
+        const byName = findPlaceByName(state, wantPlace);
+        if (byName) chosen = places.find(function (p) { return p.loc.id === byName.id; });
+    }
+    if (!state.aiSlotRolls) state.aiSlotRolls = {};
+    if (!chosen) {
+        // No usable answer: remember the block, so no new call runs for it.
+        state.aiSlotRolls[cid] = { dayKey: key.dayKey, blockId: key.blockId, locationId: "", subZoneId: null, activity: "", at: Date.now() };
+        logInfo("Free time for " + name + ": no usable answer, so " + name + " stays.");
+        await saveState(state);
+        return;
+    }
+    const loc = chosen.loc;
+    const wantRoom = pick ? String(pick.room || pick.subZone || pick.subZoneId || "").trim().toLowerCase() : "";
+    const room = wantRoom ? loc.subZones.find(function (z) {
+        return (z.id.toLowerCase() === wantRoom || String(z.name || "").toLowerCase() === wantRoom) && isSubZoneOpenTo(state, cid, loc, z);
+    }) : null;
+    const act = String((pick && pick.activity) || "").replace(/[\r\n]+/g, " ").replace(/^["']|["']$/g, "").trim().slice(0, 90);
+    state.aiSlotRolls[cid] = {
+        dayKey: key.dayKey,
+        blockId: key.blockId,
+        locationId: loc.id,
+        subZoneId: room ? room.id : null,
+        activity: act || ("Spending free time at " + loc.name),
+        at: Date.now()
+    };
+    logInfo("Free time for " + name + " (" + (tb ? tb.label : key.blockId) + "): " + loc.name + (room ? " / " + room.name : "") + ", " + state.aiSlotRolls[cid].activity);
+    await applyRolledSlotNow(state, cid);
+    await saveState(state);
+    await syncHostContextAndHooks(state);
+    if (_isOpen) await renderApp();
+}
+
+// Moves the character to the rolled slot at once, the same way as the
+// schedule check of the tick does (sick day, weather, rooms, uniforms).
+async function applyRolledSlotNow(state, cid) {
+    const pr = state.presence[cid];
+    if (!pr || pr.status === "traveling") return false;
+    const currTs = _clockInfo.currTimestamp || 0;
+    if (pr.pinnedUntilTs && currTs < pr.pinnedUntilTs) return false;
+    const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
+    if (!slot || !slot._rolled) return false;
+    let hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
+    const res = resolveEffectiveSlotWithDetours(state, cid, slot, _clockInfo.clock, currTs, hazardous);
+    if (!res || !res.targetLoc) return false;
+    let targetLoc = res.targetLoc;
+    let targetSubId = res.targetSubId;
+    let targetActivity = res.targetActivity;
+    const ignoresWeather = maprRuleHas(maprRulesFor(cid, getTimeBlockForHour(_clockInfo.clock && _clockInfo.clock.hour), isWeekendFromClock(_clockInfo.clock)), "ignores_weather");
+    if (hazardous && !ignoresWeather && state.settings.weatherDivertsOutdoorCharacters && !targetLoc.isIndoor) {
+        const fallback = findIndoorWeatherFallback(state, cid, targetLoc);
+        if (fallback) {
+            targetLoc = fallback;
+            targetSubId = fallback.subZones.length > 0 ? fallback.subZones[0].id : null;
+            targetActivity = "Ducking out of the " + weatherLabel(_clockInfo.weather && _clockInfo.weather.condition).toLowerCase() + " at " + fallback.name;
+        }
+    }
+    pr.appliedSlotKey = getScheduleDayKey(_clockInfo.clock, currTs) + ":" + (slot._key || "");
+    if (pr.locationId === targetLoc.id && (!targetSubId || pr.subZoneId === targetSubId) && pr.activityText === targetActivity) return false;
+    await initiateCharacterTravel(state, cid, targetLoc, targetSubId, targetActivity, {
+        deltaMinutes: 0,
+        allowImmediateShortTrip: true
+    });
+    return true;
+}
+
 // ── Story-Driven Moves (1.0.23) ─────────────────────────────────────────────
 // Core sends naiphone:narrative:passage after each story generation and chat
 // batch. When the text names a place or sub-zone on the map and uses a move
@@ -14964,6 +15278,7 @@ function buildOptsScreen(state) {
                 fontSize: "0.66em", color: "#94a3b8", margin: "0 0 4px", lineHeight: "1.3"
             }),
             chk("Enable schedule probability rolls & realistic detours / sick days", "enableScheduleDetours", s.enableScheduleDetours),
+            chk("AI roll for empty schedule slots: when the schedule of a character has nothing for a time block, the AI picks a place and an activity (one AI call for each character and block)", "aiRollEmptySlots", s.aiRollEmptySlots === true),
             uiRow([
                 uiText("Weekday Sick-Day Chance (0-25%)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
                 {
