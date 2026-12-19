@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797800000000
-version: 1.43.1
+updatedAt: 1797900000000
+version: 1.44.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -543,7 +543,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.43.1",
+  version: "1.44.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -2906,6 +2906,9 @@ type StreamrSettings = {
   // 1.26.0: How often an encounter is a nearby event. "mixed" by default.
   irlEncounterEvents: IrlEncounterEvents;
   chatBoxHeight: StreamChatBoxHeight;
+  // 1.44.0: The newest message is at the top of the chat and of the chat box on the image. False by default: the
+  // newest message is at the bottom.
+  chatNewestAtTop: boolean;
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
   chatOverlayCorner: ChatOverlayCorner;
@@ -4502,6 +4505,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     irlEncounterGroups: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterGroups) ? rawSettings.irlEncounterGroups : "mixed",
     irlEncounterEvents: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterEvents) ? rawSettings.irlEncounterEvents : "mixed",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
+    chatNewestAtTop: rawSettings.chatNewestAtTop === true,
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
     streamerTextSize: normalizeStreamerTextPx(rawSettings.streamerTextSize),
@@ -10351,6 +10355,7 @@ type StreamrSettingsDrafts = {
   encGroups: IrlEncounterGroups;
   encEvents: IrlEncounterEvents;
   chatHeight: StreamChatBoxHeight;
+  newestTop: boolean;
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
   textSize: string;
@@ -10396,6 +10401,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let encGroups: IrlEncounterGroups = drafts ? drafts.encGroups : state.settings.irlEncounterGroups;
   let encEvents: IrlEncounterEvents = drafts ? drafts.encEvents : state.settings.irlEncounterEvents;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
+  let newestTop = drafts ? drafts.newestTop : state.settings.chatNewestAtTop;
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
   let textSize = drafts ? drafts.textSize : String(state.settings.streamerTextSize);
@@ -10431,7 +10437,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap, readData, tagSync, liveSync
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, newestTop, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap, readData, tagSync, liveSync
   });
 
   modalHandle = await extNavModalOpen({
@@ -10503,6 +10509,23 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                       }
                     });
                   })
+                ]
+              }),
+              // 1.44.0: The order of the chat under the image and of the chat box on the image.
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Newest chat message:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...([[false, "↓ At the bottom"], [true, "↑ At the top"]] as [boolean, string][]).map(([top, lbl]) => vui.part.button({
+                    text: lbl,
+                    style: {
+                      padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                      background: newestTop === top ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                      border: newestTop === top ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                      borderRadius: "6px", color: "#fff"
+                    },
+                    callback: async () => { newestTop = top; if (modalHandle) await modalHandle.refresh(); }
+                  }))
                 ]
               }),
               // 1.22.2: The size of the streamer's action and words (under the image, and the Cinema caption).
@@ -10949,6 +10972,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.irlEncounterGroups = encGroups;
               st.settings.irlEncounterEvents = encEvents;
               st.settings.chatBoxHeight = chatHeight;
+              st.settings.chatNewestAtTop = newestTop;
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
               st.settings.streamerTextSize = normalizeStreamerTextPx(textSize);
@@ -17193,6 +17217,14 @@ function smallHash(s: string): number {
   return h;
 }
 
+// 1.44.0: The order of a chat list. The first child is always the newest message. The default is a reversed column,
+// which puts that child at the bottom. The scroll position of a reversed column starts at the bottom, so the newest
+// message shows with no bridge too. In both orders, scrollTop = 0 shows the newest message, and the bridge
+// (followStreamrChat) uses this.
+function chatOrderStyle(newestAtTop: boolean): Record<string, string> {
+  return { flexDirection: newestAtTop ? "column" : "column-reverse", justifyContent: "flex-start" };
+}
+
 // The chat on the image. Nothing shows on a 1-on-1 stream (no crowd) or on the BRB screen.
 function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings, modelOn: boolean, captionOn: boolean): ExtUiNode[] {
   const mode = settings.chatOverlayMode;
@@ -17205,21 +17237,25 @@ function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings
     const boxH = normalizePercent(settings.chatOverlayHeight, 10, 90, CHAT_BOX_HEIGHT_DEFAULT);
     const oneLine = settings.chatOverlayLong === "ellipsis";
     const chatSize = normalizeChatTextPx(settings.chatTextSize);
-    const lines = overlayChatLines(stream, Math.max(3, Math.round(boxH / 8)));
+    // 1.44.0: In Cinema the box takes the place of the chat feed, so it holds more lines and the player can scroll it.
+    const lines = overlayChatLines(stream, captionOn ? 40 : Math.max(3, Math.round(boxH / 8))).reverse();
     if (!lines.length) return [];
     // A VTuber model sits at the bottom right, so the box moves to the bottom left.
     const at = corner === "bottom_right" && modelOn ? "bottom_left" : corner;
     // 1.22.2: The Cinema caption grows upward, so a bottom box moves to the top of the same side.
-    const pos: Record<string, string> = at === "top_left"
-      ? { top: "32px", left: "8px" }
-      : captionOn ? (at === "bottom_right" ? { top: "32px", right: "8px" } : { top: "32px", left: "8px" })
-      : at === "bottom_right" ? { bottom: "10px", right: "8px" } : { bottom: "10px", left: "8px" };
+    // 1.44.0: In Cinema the box is an item of the column that also holds the caption (see buildCinemaLayer). A long
+    // caption makes the box shorter, but not shorter than about 3 lines.
+    const pos: Record<string, string> = captionOn
+      ? { position: "relative", alignSelf: at === "bottom_right" ? "flex-end" : "flex-start", flexGrow: "0", flexShrink: "100", minHeight: lines.length >= 3 ? `${Math.round(chatSize * 4)}px` : "0" }
+      : at === "top_left" ? { position: "absolute", top: "32px", left: "8px" }
+      : at === "bottom_right" ? { position: "absolute", bottom: "10px", right: "8px" } : { position: "absolute", bottom: "10px", left: "8px" };
     return [vui.part.column({
+      id: "streamr-chat-overlay",
       style: {
-        position: "absolute", ...pos, width: `calc(${boxW}% - 16px)`, maxHeight: `${boxH}%`, zIndex: "4", pointerEvents: "none",
-        // flex-end: when the lines do not fit, the box cuts the oldest line at the top, never the newest one.
-        background: "rgba(8,8,14,0.56)", borderRadius: "8px", padding: "5px 6px", overflow: "hidden", gap: "1px", margin: "0",
-        justifyContent: "flex-end"
+        ...pos, width: `calc(${boxW}% - 16px)`, maxHeight: `${boxH}%`, zIndex: "4", pointerEvents: captionOn ? "auto" : "none",
+        background: "rgba(8,8,14,0.56)", borderRadius: "8px", padding: "5px 6px", overflowX: "hidden", overflowY: captionOn ? "auto" : "hidden", gap: "1px", margin: "0",
+        // When the lines do not fit, the box cuts the oldest line, never the newest one.
+        ...chatOrderStyle(settings.chatNewestAtTop)
       },
       content: lines.map((l) => vui.part.text({
         text: overlayLineText(l, oneLine ? 300 : 240),
@@ -17264,7 +17300,9 @@ function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings
 // Cinema mode: the streamer's action and words as a caption at the bottom of the image.
 // 1.22.2: The caption wraps and grows upward to fit the text (it was one cut-off line). Past 70% of the image,
 // it cuts the top, so the newest words at the bottom stay in view. The text size follows the setting.
-function buildCinemaCaption(stream: ActiveStreamSession, px: number): ExtUiNode[] {
+// 1.44.0: "inLayer" is true beside the chat box (see buildCinemaLayer). There the caption can get less room, so the
+// player can scroll it, and it starts at its newest words.
+function buildCinemaCaption(stream: ActiveStreamSession, px: number, inLayer = false): ExtUiNode[] {
   const speech = stream.streamerSpeech && !(isOneOnOneCategory(stream.category) && !stream.isPlayerHost) ? stream.streamerSpeech : "";
   const action = stream.streamerAction || "";
   // On the player's own stream, the newest guest line fills in when the player said and did nothing.
@@ -17280,12 +17318,26 @@ function buildCinemaCaption(stream: ActiveStreamSession, px: number): ExtUiNode[
   if (!lines.length) return [];
   return [vui.part.column({
     style: {
-      position: "absolute", bottom: "4px", left: "6px", right: "6px", maxHeight: "70%", zIndex: "5", pointerEvents: "none", margin: "0",
-      padding: "4px 8px", gap: "2px", borderRadius: "6px", background: "rgba(0,0,0,0.6)", overflow: "hidden", justifyContent: "flex-end",
+      ...(inLayer
+        ? { position: "relative", width: "100%", margin: "auto 0 0", flexGrow: "0", flexShrink: "1", minHeight: "0", pointerEvents: "auto", overflowX: "hidden", overflowY: "auto", flexDirection: "column-reverse", justifyContent: "flex-start" }
+        : { position: "absolute", bottom: "4px", left: "6px", right: "6px", margin: "0", pointerEvents: "none", overflow: "hidden", justifyContent: "flex-end" }),
+      maxHeight: "70%", zIndex: "5", padding: "4px 8px", gap: "2px", borderRadius: "6px", background: "rgba(0,0,0,0.6)",
       textShadow: "0 1px 2px rgba(0,0,0,0.9)"
     },
-    content: lines
+    content: inLayer ? lines.reverse() : lines
   })];
+}
+
+// 1.44.0: Cinema with the chat box: the box at the top and the caption at the bottom of one column. Before 1.44.0 both
+// had a place of their own, and a long caption covered the bottom of the box, where the newest messages are now.
+function buildCinemaLayer(box: ExtUiNode[], caption: ExtUiNode[]): ExtUiNode {
+  return vui.part.column({
+    style: {
+      position: "absolute", top: "32px", bottom: "4px", left: "6px", right: "6px", zIndex: "4", pointerEvents: "none",
+      gap: "4px", margin: "0", padding: "0", background: "transparent", justifyContent: "flex-start", alignItems: "stretch"
+    },
+    content: [...box, ...caption]
+  });
 }
 
 // 1.22.2: The size of the streamer's words in px (the line under the image and the Cinema caption). The action
@@ -17619,8 +17671,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   const overlayNodes = layout === "chat" ? [] : buildChatOverlay(stream, state.settings, !!modelOverlay, captionOn);
   const stageExtras = [
     ...buildStageHud(stream, { hexActive: hexSnap.active, hexLeft: hexSnap.left }),
-    ...overlayNodes,
-    ...(captionOn ? buildCinemaCaption(stream, textSizePx) : [])
+    ...(captionOn && overlayNodes.length && state.settings.chatOverlayMode === "box"
+      ? [buildCinemaLayer(overlayNodes, buildCinemaCaption(stream, textSizePx, true))]
+      : [...overlayNodes, ...(captionOn ? buildCinemaCaption(stream, textSizePx) : [])])
   ];
   // 1.14.0: The player's paused camera shows the BRB screen.
   const videoStage = brb ? buildBrbStage(stageExtras, stageLayoutStyle(layout)) : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay, stageExtras, stageLayoutStyle(layout));
@@ -17763,13 +17816,14 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ];
   })() : [];
 
-  // Reverse chat order (newest messages pinned at top of chat feed) so the latest reactions are
-  // always immediately visible without manual scrolling!
-  // 1.22.0: A run of system or room lines (an encounter, a tier reached, a poll result) is one event, so the run
-  // keeps its own order and reads top to bottom. Only the blocks go newest first.
+  // The rows go newest first (see chatOrderStyle). By default the newest row is at the bottom.
+  // 1.22.0: With the newest message at the top, a run of system or room lines (an encounter, a tier reached, a poll
+  // result) is one event, so the run keeps its own order and reads top to bottom. Only the blocks go newest first.
+  // 1.44.0: With the newest message at the bottom, the whole chat reads top to bottom, so no block is necessary.
+  const newestAtTop = state.settings.chatNewestAtTop;
   const chatBlocks: StreamChatLine[][] = [];
   for (const line of stream.chatLog) {
-    const grouped = line.kind === "system" || line.kind === "room";
+    const grouped = newestAtTop && (line.kind === "system" || line.kind === "room");
     const last = chatBlocks[chatBlocks.length - 1];
     if (grouped && last && (last[0].kind === "system" || last[0].kind === "room")) last.push(line);
     else chatBlocks.push([line]);
@@ -17815,7 +17869,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       padding: "5px 7px",
       background: "#0b0b11",
       gap: "2px",
-      width: "100%"
+      width: "100%",
+      ...chatOrderStyle(newestAtTop)
     },
     content: chatRows.length > 0
       ? chatRows
@@ -21206,7 +21261,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.43.0 (Streamr Data and the Tags menu) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.44.0 (newest chat at the bottom) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

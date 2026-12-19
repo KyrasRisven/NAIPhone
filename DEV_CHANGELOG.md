@@ -4,6 +4,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Streamr 1.44.0: newest chat at the bottom
+- New setting `chatNewestAtTop` (off). `chatOrderStyle` sets the order for the feed (`streamr-live-chat-feed`) and the chat box (`streamr-chat-overlay`). The newest row is always the first child, and the default order is `column-reverse`. So `scrollTop = 0` shows the newest row in both orders, and the chat starts there with no bridge.
+- Blocks of system and room lines exist only with the newest message at the top. At the bottom, the rows are the reversed `chatLog`.
+- `buildCinemaLayer` puts the Cinema chat box and the caption into one column. A long caption makes the box shorter, down to about 3 lines. In this column the box and the caption scroll.
+
 ### Streamr 1.43.0: Streamr Data and the Tags menu
 - `loadAllStreamrTags` now reads three layers: the own entry (with the data blocks stripped), the `## streamr:` lines in `[CHANNEL]` sections of `<<<STREAMR_DATA>>>` blocks, then the linked entries. `_tagLayers` keeps each layer for the Tags menu. The `tagEdits` of the state go on top (`applyStreamrTagEdits`, `null` = not set).
 - `importStreamrData` reads the symbols, `viewer:` and `gag:` lines into `streamerProfiles` (`fromLore: true`, gag use counts kept). A text hash (`lastStreamrDataHash`) skips the import when nothing changed. `ensureStreamerChannelProfile` keeps a roster from the Lorebook with fewer than 30 viewers. `cappedBundleLore` strips the blocks from the story context.
@@ -94,6 +99,9 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `insertBlurbMessage` has a `story` argument. The "together now" line passes false, so it no longer goes into `naiphone:narrative:passage`, where Mapr could read its place as a move of the player.
 - `buildChatGenerationContext`: while the card says apart but the location app still has both at one place, the prompt leaves out the app's place and the "together in person" line.
 - Mapr 1.0.57: `runSceneSwitch` runs in the queue of the story moves and follows `narrativeMoves`. In person: instant `initiateCharacterTravel` to the player's place and a 120 min pin. Texting: `pickPlaceAfterVisit` picks the schedule slot, else home, else the last place in the travel log, and the character travels there. Without a slot elsewhere, a 120 min pin keeps the next tick from a return.
+
+## Bridge 8.4.32
+- `followStreamrChat` runs on each DOM change. It compares the row count and the first 3 rows of the Streamr chat with the last ones, and sets `scrollTop = 0` only when they changed. It needs no flag from the script, so `REQUIRED_BRIDGE_VERSION` stays.
 
 ## Bridge 8.4.31
 - `loadReleaseFrom` reads the list `scripts` of `latest.json` and no longer the zip. `downloadScript` gets each ticked file after the tap on Import, and refuses a file whose header has another id or version (the server can send the older file just after a release). With one failed download, nothing is imported.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.31
+// @version      8.4.32
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1115,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.31';
+    const BRIDGE_VERSION = '8.4.32';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -9559,6 +9559,24 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if (attempts > 0) setTimeout(() => scrollToBubble(msgId, attempts - 1), 150);
     }
 
+    // ── Streamr chat (8.4.32) ─────────────────────────────────────────────────
+    // Keeps the newest message of the Streamr chat in view: the chat under the
+    // image, and the chat box on the image in Cinema mode. Streamr always puts
+    // the newest message first in the DOM. With the newest message at the bottom,
+    // the list is a reversed column. So scrollTop = 0 shows the newest message in
+    // both orders. Only a change of the newest rows scrolls, so a redraw with no
+    // new message leaves a player who reads older messages in place.
+    const _streamrChatSig = new WeakMap();
+    function followStreamrChat() {
+        for (const area of document.querySelectorAll('[data-partid="streamr-live-chat-feed"], [data-partid="streamr-chat-overlay"]')) {
+            let sig = String(area.childElementCount);
+            for (let el = area.firstElementChild, i = 0; el && i < 3; el = el.nextElementSibling, i++) sig += '\n' + el.textContent;
+            if (_streamrChatSig.get(area) === sig) continue;
+            _streamrChatSig.set(area, sig);
+            area.scrollTop = 0;
+        }
+    }
+
     // ── Scan & process ────────────────────────────────────────────────────────
     // Called after DOM mutations (debounced at 90ms). For each image meta node found:
     //   - retryPending: clear old preview and regenerate with a new seed
@@ -10207,6 +10225,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         fillDebugInfoBridgeLine();
         invalidateMetaCache();
         _bubbleCache.clear();
+        followStreamrChat();
         scheduleScan();
         // Also check if a gallery host just appeared
         tryBuildGallery();

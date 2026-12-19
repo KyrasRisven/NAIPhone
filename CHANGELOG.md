@@ -30,6 +30,8 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Streamr › 🏷️ Tags, on the edit page of each channel: every streamr: tag as a switch, a choice or a field. Pick All streams or one stream type, such as gaming. Each tap saves, and ↺ undoes a change.
 - New: Streamr › <<<STREAMR_DATA>>> blocks in the Lorebook. A [CHANNEL: Name] section holds the channel's streamr: tags, its symbols, its viewers and its running gags. Streamr reads these blocks when it opens, so a channel gets its viewers with no AI generation. See streamr_lorebook_data_format.md.
 - New: Streamr › Settings › 📚 Lorebook Data. "Write Tags menu changes" writes each change in 🏷️ Tags to the Lorebook. The change goes to the entry that holds the tag now, or else to the channel's section in a <<<STREAMR_DATA>>> block. "Live Sync" writes each change of the viewers and the running gags to the blocks. Both are off at first, and NovelAI asks you once for the permission to edit the Lorebook (Streamr 1.43.0).
+- Changed: Streamr › the newest chat message is now at the bottom of the chat, like on other streaming sites. To put it at the top again, choose "At the top" for "Newest chat message" in Streamr › Settings › Display & Chat. The choice also sets the order of the chat box on the image (Streamr 1.44.0).
+- New: Streamr › in Cinema mode, you can scroll the chat box on the image to read up to 40 messages. The streamer's words no longer cover the box (Streamr 1.44.0).
 - New: The App Store shows app updates that came out after your NAIPhone version. It also says when an app needs a newer NAIPhone. It needs the bridge 8.4.31 or newer.
 - New: 🔮 on a hexed character's picture at the top of a chat. Tap it for quick controls: − / + on each changed trait and crush, how changes arrive, more time, lift it, or the full Hex screen.
 - New: What breaks it. Give a hex a break condition (a kiss, an apology, sunrise) and say whether they know it. When it happens in the chat, the hex ends.
@@ -43,6 +45,9 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Hex goes to 11. Type 11 in a Hex trait (or 0 at the low end) for "beyond reason": confidence 11 thinks they are a god, temper 11 is pure rage, a crush at 11 is a deranged obsession. It overrides their judgement, and they may break the law over it. The character sheet still goes from 1 to 10.
 - New: Settings › Roleplay › "Characters can take a chat in person or back to texting". With it on, a character can turn up where you are and start an in-person scene, or leave and go back to texting, when it fits who they are and what's happening. It's off by default.
 - New: Mapr › when a character takes a chat in person, they come to your place on the map and stay up to 2 hours. When they go back to texting, they return to their schedule, or go home. The scene card shows the right place and keeps following Mapr. To turn it off, untick "Move characters when the story or a chat says they moved" in Mapr's settings. It needs Mapr 1.0.57.
+
+## Bridge 8.4.32
+- New: Streamr › when a new message comes, the chat and the Cinema chat box scroll back to the newest message. It also works after you scrolled away to read older messages.
 
 ## Bridge 8.4.31
 - New: ⬇ Latest release now lists the newest version of each app, also when an app gets an update of its own between two NAIPhone releases. So you can update one app and leave the rest as it is.
