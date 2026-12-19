@@ -3194,12 +3194,12 @@ async function openSettingsModal(
             api.v1.ui.part.text({ text: "Each session, the phone reads contacts, character sheets, Bloomr and Lustron profiles and profile pictures from the lorebook data, and the story file keeps only what differs. A change that you make in the phone stays in the story file until you press Save to Lorebook. Do not delete the \"NAIPhone Data\" entries while this is on.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } }),
             // 9.1.11: timed Save to Lorebook (npdAutoSaveTick in storage/lorebook-data.ts).
             api.v1.ui.part.sliderInput({
-                label: "Auto-save to Lorebook",
-                initialValue: Math.max(0, NPD_AUTOSAVE_STEPS.indexOf(_npdAutoSave)),
-                min: 0, max: NPD_AUTOSAVE_STEPS.length - 1, step: 1,
+                label: "Auto-save to Lorebook (minutes)",
+                initialValue: _npdAutoSave,
+                min: 0, max: NPD_AUTOSAVE_MAX, step: NPD_AUTOSAVE_STEP,
                 style: { width: "100%", margin: "6px 0 0" },
                 onChange: async (v: number) => {
-                    _npdAutoSave = NPD_AUTOSAVE_STEPS[Math.max(0, Math.min(NPD_AUTOSAVE_STEPS.length - 1, Math.round(Number(v) || 0)))];
+                    _npdAutoSave = npdAutoSaveClean(v);
                     void api.v1.ui.updateParts([{ id: "npd-autosave-readout", text: npdAutoSaveLabel(_npdAutoSave) } as any]);
                     await npdSetAutoSaveMinutes(_npdAutoSave);
                 }

@@ -595,18 +595,25 @@ async function npdMemRebase(on: boolean): Promise<void> {
 // Every few real minutes, Save to Lorebook runs by itself. It works with "Keep
 // lorebook data out of the story file" on or off. A tick each real minute
 // checks the time, so a new interval needs no new timer.
-const NPD_AUTOSAVE_STEPS = [0, 5, 10, 15, 30, 60]; // real minutes, 0 = off
+// Real minutes, 0 = off. The slider holds the minutes themselves, because NovelAI
+// shows the raw slider value beside the label.
+const NPD_AUTOSAVE_STEP = 5, NPD_AUTOSAVE_MAX = 60;
 let _npdBusy = false; // a Save or Load runs
 let _npdAutoSaveMin: number | null = null; // null: not read from the app cache yet
 let _npdAutoSaveAt = Date.now();
 let _npdAutoSaveFailNoted = false;
 let _npdAutoSaveSkipLogged = false;
 
+// The nearest allowed number of minutes. The number box also takes typed values.
+function npdAutoSaveClean(v: any): number {
+    const n = Number(v) || 0;
+    if (n <= 0) return 0;
+    return Math.max(NPD_AUTOSAVE_STEP, Math.min(NPD_AUTOSAVE_MAX, Math.round(n / NPD_AUTOSAVE_STEP) * NPD_AUTOSAVE_STEP));
+}
 async function npdAutoSaveMinutes(): Promise<number> {
     if (_npdAutoSaveMin === null) {
         try {
-            const m = Number((await getAppCache()).npd_autosave) || 0;
-            _npdAutoSaveMin = NPD_AUTOSAVE_STEPS.indexOf(m) >= 0 ? m : 0;
+            _npdAutoSaveMin = npdAutoSaveClean((await getAppCache()).npd_autosave);
         } catch { return 0; }
     }
     return _npdAutoSaveMin;
