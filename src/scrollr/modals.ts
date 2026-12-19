@@ -273,7 +273,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
             const _inboxPrefs = await getPrefs();
             const _inboxEnabled = (_inboxPrefs as any).scrollrEnableInbox !== false;
             const _authorContact = chatState.contacts.find(c =>
-                c.lorebookId === post.authorId && c.lorebookId !== PROTAGONIST_ID && !c.isGroup
+                c.lorebookId === post.authorId && c.lorebookId !== PROTAGONIST_ID && !c.isGroup && c.inContacts !== false
             );
             const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
             const _inboxChance = _hasMentionTag ? 80 : 40;
@@ -310,7 +310,7 @@ async function triggerScrollrLikeReactionDM(post: ScrollrPost): Promise<void> {
 
     const state = await getChatState();
     if (post.authorId === state.currentPersonaId) return;
-    const authorContact = state.contacts.find(c => c.lorebookId === post.authorId && !c.isGroup);
+    const authorContact = state.contacts.find(c => c.lorebookId === post.authorId && !c.isGroup && c.inContacts !== false);
     if (!authorContact) return;
 
     // 20% chance to trigger DM reaction on like activation.

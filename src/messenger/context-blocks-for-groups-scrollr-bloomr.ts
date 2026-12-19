@@ -33,11 +33,8 @@ async function buildGroupPrivateThreadsBlock(
     const threadEntries: ThreadEntry[] = eligibleMembers
         .map((memberId: string) => {
             const pThreadId  = getThreadId(pid, memberId, false);
-            const fallbackId = pid !== PROTAGONIST_ID ? getThreadId(PROTAGONIST_ID, memberId, false) : "";
-            const rawMsgs    = state.threads[pThreadId]
-                            || (fallbackId ? state.threads[fallbackId] : null)
-                            || [];
-            return { memberId, rawMsgs: rawMsgs || [] };
+            // 9.1.11: only the chats of this persona. It took the main character's chat when there was none.
+            return { memberId, rawMsgs: state.threads[pThreadId] || [] };
         })
         .filter(e => e.rawMsgs.length > 0);
 

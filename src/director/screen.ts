@@ -135,9 +135,12 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
         style: { width: "100%", minHeight: "50px", resize: "none" }
     }));
     content.push(btn("Skip: what I wrote happened", runSkip("custom")));
-    if ((d as any).skip) {
-        content.push(note(`Last skip: ${String((d as any).skip.label || "")}. The model sees a summary of everything before it.`));
-        content.push(btn("Show the model the full history again", async () => { await setDirectorData(contactId, { skip: null } as any); await reopen(); }));
+    const _lastSkip = await getChatTimeSkip(contactId);
+    if (_lastSkip) {
+        content.push(note(`Last skip: ${_lastSkip.label || ""}. The model sees a summary of everything before it.`));
+        content.push(btn("Show the model the full history again", async () => { const _ss = await getChatState();
+            await setChatTimeSkip(contactId, getThreadId(_ss.currentPersonaId, contactId, !!_ss.contacts.find(x => x.lorebookId === contactId)?.isGroup), null);
+            await reopen(); }));
     }
 
     // ── Pacing

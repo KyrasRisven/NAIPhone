@@ -459,7 +459,7 @@ async function _triggerBackgroundComment(): Promise<void> {
         const timeInfo = chatState.virtualClock.enabled ? formatClockTime(chatState.virtualClock) : undefined;
         let extractedNickname: string | undefined = undefined;
         if (isRandomFan) {
-            const parsed = extractRandomFanNicknameAndBody(commentText, commenterName === "%random" ? "" : commenterName);
+            const parsed = extractRandomFanNicknameAndBody(commentText, commenterName === "%random" ? "" : commenterName, scrollrKnownNames(chatState.contacts));
             if (parsed.nickname) {
                 extractedNickname = parsed.nickname;
                 commentText = parsed.body;

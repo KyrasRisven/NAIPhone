@@ -158,11 +158,14 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
     ].filter(Boolean).join("\n");
 
     const gp = await getEffectiveGenParams();
+    const moves = _historyMoves;
     const res = await runSideGeneration(() => routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 200 }));
     const raw = String(res?.choices?.[0]?.text || "");
     try { await appendOutputTokenUsage(raw, String(gp.model || ""), source === "texting" ? "Narrative outfit sync (texting)" : "Narrative outfit sync"); } catch { }
     const clean = stripReasoningArtifacts(raw);
     if (!clean || /^\s*NONE\b/i.test(clean)) return;
+    // 9.1.11: an undo or a retry while the outfit read ran. This text is gone.
+    if (moves !== _historyMoves) return;
 
     for (const line of clean.split("\n")) {
         if (!/^\s*CHANGE\s*\|/i.test(line)) continue;
@@ -226,20 +229,38 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
                     continue;
                 }
                 const layer = await _getNarrativeLayer(cid);
+                // 9.1.11: pieces that came off before stay off, unless one goes on again now.
+                const off = op === "patch" && layer ? _joinTagLists(suppressWithout(layer.suppressTags, tags), suppress.join(", ")) : suppress.join(", ");
                 if (op === "patch" && layer && layer.v5Tags && layer.tier !== "intimate") {
                     // Keep earlier story changes and swap only the slots this one touches.
-                    const merged = mergeOutfitTagsBySlot(layer.v5Tags.split(",").map(t => t.trim()).filter(Boolean), tags);
-                    await pushNarrativeOutfit(cid, { mode: layer.mode, v5Tags: merged.merged.join(", "), suppressTags: suppress.join(", "), tier: layer.tier });
+                    await pushNarrativePatchOnLayer(cid, layer, tags, off);
                 } else {
                     // Dressing again after an undressed layer: what they put on is all they wear.
                     const mode: ExtOutfitMode = op === "patch" && layer && layer.tier === "intimate" ? "override" : (op as ExtOutfitMode);
-                    await pushNarrativeOutfit(cid, { mode, v5Tags: tags.join(", "), suppressTags: suppress.join(", ") });
+                    await pushNarrativeOutfit(cid, { mode, v5Tags: tags.join(", "), suppressTags: off });
                 }
             }
         } finally {
             _narrativeChangeNote = "";
         }
     }
+}
+
+function suppressWithout(suppressTags: string, nowOn: string[]): string {
+    return _tagList(suppressTags).filter(s => !nowOn.some(t => garmentTagMatchesPiece(t, s))).join(", ");
+}
+
+// New pieces on a layer that has clothes already. The pieces from the story also go on the story
+// layer below a text layer, so they stay after 4 am.
+async function pushNarrativePatchOnLayer(cid: string, layer: ExtOutfitSnapshot, tags: string[], off: string): Promise<void> {
+    const put = (l: ExtOutfitSnapshot) => mergeOutfitTagsBySlot(_tagList(l.v5Tags), tags).merged.join(", ");
+    const day = !_narrativeScanDayKey && layer.dayKey ? layer.dayKey : "";
+    const base: any = layer.under || { providerId: NARRATIVE_SYNC_PROVIDER_ID, characterId: cid, mode: "patch", v5Tags: "", suppressTags: "", tier: "everyday" };
+    const baseTags = day ? put(base) : "";
+    await pushNarrativeOutfit(cid, {
+        mode: layer.mode, v5Tags: put(layer), suppressTags: off, tier: layer.tier,
+        ...(day ? { dayKey: day, under: _normalizeOutfitSnapshot({ ...base, v5Tags: baseTags, proseSummary: baseTags, suppressTags: suppressWithout(base.suppressTags, tags) }) || undefined } : {})
+    });
 }
 
 // Main story: a cursor in historyStorage marks how far the story was scanned,
@@ -405,7 +426,9 @@ async function applySceneWearingToNarrative(contactId: string, wearing: string):
     if (!w || !contactId || !(await isNarrativeOutfitSyncEnabled())) return;
     _narrativeSceneSyncedAt.set(contactId, Date.now());
     const note = `Roleplay scene card: wearing ${w}`;
-    const undressed = OUTFIT_UNDRESSED_FULL_RE.test(w) || /^(?:nothing|none)\b/i.test(w);
+    // 9.1.11: "nude heels" is a color, and "nothing special" is no outfit at all.
+    const undressed = OUTFIT_UNDRESSED_FULL_RE.test(_cleanTagForSlotScan(w)) || /^(?:nothing|none)(?:\s+(?:on|at\s+all))?\s*[.!]*$/i.test(w);
+    if (!undressed && /^(?:nothing|none|no\s+change|unchanged|same)\b/i.test(w)) return;
     if (await _wardrobeOwnsOutfit(contactId)) {
         // Only "nothing on" can be told to the wardrobe app; other outfits stay its call.
         if (undressed) await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");

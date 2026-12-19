@@ -50,6 +50,19 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Story › when "Again" fails for an epilogue or a story passage, the old text stays.
 - Fixed: Contacts › Delete on your own "Player" contact keeps your profile. Switch Persona still shows it and brings it back. Purge Contacts also keeps your profile when it is linked to a lorebook entry.
 - Fixed: Apps › an app now knows when you leave it or close the phone. So characters can start a stream in Streamr in the background again after you opened Streamr once.
+- Fixed: Messenger › a reply under the wrong name, a plan that leaked into the text, and two members of a group with the same first name are now handled better. A line with a colon, a time or a bracket is no longer cut.
+- Fixed: Messenger › when no reply comes, the phone now tells you. A second try that worked is no longer thrown away.
+- Fixed: Messenger › names with accents or other alphabets, and names such as "Dr. Smith", now stay whole. Voice bubbles show times, numbers and other alphabets correctly.
+- Fixed: Messenger › long group chats keep their title and member list when they are part of another chat, and a chat file with a damaged message no longer breaks the contact list.
+- Fixed: Scrollr and Lustron › comments no longer stop in the middle, and a stranger no longer takes the name of one of your contacts.
+- Fixed: Contacts › a deleted contact no longer posts, comments or texts. A wiped chat no longer says that someone left it.
+- Fixed: Contacts › Link Lorebook and Unlink now keep everything of the character, such as the hidden agenda, beats, hex, conditions, past scenes and reference photos.
+- Fixed: Phone › deleting one message no longer throws the clock back to a time from days ago. Moving the clock past midnight, New Year and the date setting no longer confuse the apps.
+- Fixed: Phone › a time skip of days, a week or a month now moves the clock and the date. The skip stays when you text the same character as another persona.
+- Fixed: Phone › an undo in the story now also updates the open chat, and a restored backup keeps your clock.
+- Fixed: Outfits › clothes follow the story better. A jacket no longer replaces the shirt, new shoes replace the old ones, "nude heels" are no longer nudity, and one piece that comes off no longer takes everything off.
+- Fixed: Outfits › a hat or scarf goes on top of the outfit of the day, pieces that came off stay off, and an undo brings the old clothes back. After a change from a text ends at 4 am, the outfit from the story is back.
+- Fixed: Clickr › Random Ping, Party Starter and Give A Hand return your Credits when no message comes. Party Starter now works with 2 contacts, and a very high number of Credits no longer becomes 0.
 - Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
 - Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).
 - Fixed: Mapr › an AI schedule that fails or comes back empty no longer erases the old schedule (Mapr 1.0.58).

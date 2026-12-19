@@ -61,13 +61,14 @@ function blurbContextLine(msg: ChatMessage): string | null {
 }
 // 9.1.11: story = false for a line that only reports a switch of the chat. It names a place, and
 // Mapr's scan of chat text could take it for a move of the player.
-async function insertBlurbMessage(contactId: string, text: string, source: string, render = true, hex = false, story = true, replyBy = "", replyId = ""): Promise<string | null> {
+async function insertBlurbMessage(contactId: string, text: string, source: string, render = true, hex = false, story = true, replyBy = "", replyId = "", inThread = ""): Promise<string | null> {
     const t = String(text || "").trim();
     if (!t) return null;
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
-    const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
+    // 9.1.11: inThread = the chat of the reply. The player can switch persona before it arrives.
+    const threadId = inThread || getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
     const history = state.threads[threadId] || [];
     const id = api.v1.uuid();
     history.push({ id, senderId: SYSTEM_ID, text: t, timestamp: Date.now(), displayTime: state.virtualClock.enabled ? formatClockTime(state.virtualClock) : undefined, blurb: hex ? { source, hex: true } : { source }, ...(replyBy ? { replyBy, replyId: replyId || id } : {}) });

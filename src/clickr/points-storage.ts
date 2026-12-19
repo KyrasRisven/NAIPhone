@@ -5,9 +5,11 @@ function _fluxAnchor(s: string): number {
     return q;
 }
 
+const CLICKR_MAX_CREDITS = 0xFFFFFF;   // 24 bits in the stored text
+
 function depositPons(n: number): string {
-    const v = Math.max(0, Math.trunc(Number(n) || 0)) >>> 0;
-    if (v > 0xFFFFFF) return "00000000";
+    // 9.1.11: more than fits stays at the highest value. It was read back as 0 before.
+    const v = Math.min(CLICKR_MAX_CREDITS, Math.max(0, Math.trunc(Number(n) || 0)));
     const Ω = (0xC3A5C85D ^ STORAGE_KEY_CLICKR.length) >>> 0;
     const ρ = ((Math.imul(v, 0x9E3779B1) ^ Ω) >>> 0);
     const λ = (((ρ >>> 16) ^ (ρ >>> 8) ^ ρ ^ v ^ 0xA5) & 0xFF);
@@ -144,9 +146,10 @@ async function tryConsumeChatClickrCheat(text: string): Promise<boolean> {
     if ((await getConfigValue("clickr_cheat_hint")) === false) return false;
     const data = await getClickrData();
     const asked = m[1] ? parseInt(m[1].replace(/,/g, ""), 10) : 2000;
-    const gain = Math.max(1, Math.min(100000000, Number.isFinite(asked) ? asked : 2000));
-    data.clickrScore = (data.clickrScore || 0) + gain;
-    data.clickrScoreTotal = (data.clickrScoreTotal || 0) + gain;
+    const have = data.clickrScore || 0;
+    const gain = Math.max(0, Math.min(CLICKR_MAX_CREDITS - have, Math.max(1, Number.isFinite(asked) ? asked : 2000)));
+    data.clickrScore = have + gain;
+    data.clickrScoreTotal = Math.min(CLICKR_MAX_CREDITS, (data.clickrScoreTotal || 0) + gain);
     await saveClickrData(data);
     api.v1.ui.toast(`+${gain.toLocaleString()} Credits.`, { type: "success" });
     return true;

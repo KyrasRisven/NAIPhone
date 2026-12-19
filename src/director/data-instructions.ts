@@ -35,7 +35,7 @@ async function getDirectorData(contactId: string): Promise<DirectorData> {
     return {
         scenario: String(d.scenario || ""), secret: String(d.secret || ""),
         whisper: String(d.whisper || ""), lastWhisper: String(d.lastWhisper || ""),
-        ...(d.skip ? { skip: d.skip } : {}), ...(d.pacing ? { pacing: d.pacing } : {}),
+        ...(d.pacing ? { pacing: d.pacing } : {}),
         ...(d.goal ? { goal: d.goal } : {}), ...(d.stance ? { stance: d.stance } : {}),
         ...(d.beats ? { beats: d.beats } : {}), ...(d.noCarry ? { noCarry: true } : {}),
         ...(d.guardSecrets ? { guardSecrets: true } : {}),
@@ -115,7 +115,7 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
     if (!replyAsPersona && !contact.isGroup && d.secret.trim()) {
         out.push(`[ ${contactName}'s hidden agenda. The other person does NOT know this. Never state it outright; let it shape what ${contactName} says, avoids and steers toward, and let it slip only under real pressure:\n${d.secret.trim()} ]`);
     }
-    const _skipNow = (d as any).skip as ChatTimeSkip | undefined;
+    const _skipNow = await getChatTimeSkip(contact.lorebookId);
     if (_skipNow && _skipNow.recap) {
         out.push(`[ Before the time skip (summary; the earlier messages themselves are no longer shown):\n${_skipNow.recap} ]`);
     }

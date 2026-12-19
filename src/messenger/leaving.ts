@@ -40,11 +40,12 @@ async function leaveChatAsYou(contactId: string): Promise<void> {
     await insertSystemMessage(contactId, `\u{1F6AA} ${me} left the chat.`);
 }
 // They end it (the LEAVE line in their reply).
-async function leaveChatAsThem(contactId: string): Promise<void> {
-    const { threadId, contact } = await chatLeftFor(contactId);
+async function leaveChatAsThem(contactId: string, inThread = ""): Promise<void> {
+    const { threadId: _now, contact } = await chatLeftFor(contactId);
+    const threadId = inThread || _now;
     if (!contact || !threadId) return;
     await setChatLeft(threadId, { by: "them", at: Date.now() });
-    await insertSystemMessage(contactId, `\u{1F6AA} ${contact.displayName} has left the chat.`);
+    await insertSystemMessage(contactId, `\u{1F6AA} ${contact.displayName} has left the chat.`, threadId);
 }
 
 // What generateChatReply does in a chat someone left:
@@ -70,8 +71,9 @@ async function chatLeftGate(contactId: string, userMessage: string | null, trans
 function leaveInstruction(name: string): string {
     return `[ LEAVING (optional, rare). If ${name} would end this conversation now, because of who they are or what just happened (done talking, upset, busy, going to sleep, storming off), they can. Write their last message, then add one last line on its own: LEAVE. They can come back to it later. Never just because this note exists; most conversations go on. ]`;
 }
+// 9.1.11: only the last line. A MODE line can come after it. A shouted "LEAVE." above other text is a message.
 function extractLeaveMarker(text: string): { text: string; leave: boolean } {
-    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*LEAVE[ \t]*[\u27eb\])]?[ \t]*\.?[ \t]*(?=\n|$)/;
+    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*LEAVE[ \t]*[\u27eb\])]?[ \t]*\.?[ \t]*(?=\s*$|\s*\n[^\n]*MODE[ \t]*:[^\n]*\s*$)/;
     if (!re.test(text)) return { text, leave: false };
     return { text: text.replace(re, "$1").replace(/\n{3,}/g, "\n\n").trim(), leave: true };
 }

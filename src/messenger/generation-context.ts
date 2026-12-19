@@ -96,8 +96,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // After a time skip the model sees the recap, not the messages before it.
     // If the divider message has been deleted, the skip no longer applies.
     const _fullHistory = state.threads[threadId] || [];
-    const _skipCut = await getChatTimeSkip(contactId);
-    if (_skipCut && !_fullHistory.some(m => m.id === _skipCut.msgId)) { try { await setDirectorData(contactId, { skip: null } as any); } catch {} }
+    const _skipCut = await getChatTimeSkip(contactId, threadId);
+    if (_skipCut && !_fullHistory.some(m => m.id === _skipCut.msgId)) { try { await setChatTimeSkip(contactId, threadId, null); } catch {} }
     const _viewHistory = replyHistoryView(_fullHistory, options);
     state.threads[threadId] = _viewHistory;
     const _skipCutIdx = _skipCut ? _viewHistory.findIndex(m => m.id === _skipCut.msgId) : -1;
@@ -194,6 +194,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     let loreText = globalContext;
     let chatModeInstruction = "";
     let relatedChatsBlock = "";
+    const _relatedChats: { head: string; lines: string[] }[] = [];   // 9.1.11: the same text, one item for each group
     let groupMembersInfo: {id: string, name: string, keys: string[]}[] = [];
     const addedLorebookIds = new Set<string>();
     const allEntries = await loreEntriesForContext();
@@ -276,8 +277,17 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 }
                 const cleanKeys = (entry.keys || []).map(k => k.replace(/^\/|\/$/g, ''));
                 groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: cleanKeys });
+            } else if (state.contacts.some(c => c.lorebookId === memberId)) {
+                // 9.1.11: a member with no lorebook entry is in the group too.
+                groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: [] });
             }
         }
+        // 9.1.11: two members with the same short name ("Anna") get their full names here.
+        const _short = groupMembersInfo.map(m => m.name.toLowerCase());
+        groupMembersInfo.forEach((m, i) => {
+            if (_short.indexOf(m.name.toLowerCase()) === _short.lastIndexOf(m.name.toLowerCase())) return;
+            m.name = _contactNameFor(m.id).trim() || m.name;
+        });
         const _effectiveOnlineState = await getEffectiveOnlineState(contact);
         const _groupOfflineStates = _effectiveOnlineState.memberOffline;
         const _offlineIds = new Set(
@@ -430,7 +440,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 const _n = await resolveContextName(id);
                 return id === currentPersonaId ? `${_n} (user)` : _n;
             }));
-            relatedChatsBlock += `\n[ Group SMS Thread: ${_grp.displayName} ]\nMembers: ${_memberNames.join(', ')}\n`;
+            const _related = { head: `\n[ Group SMS Thread: ${_grp.displayName} ]\nMembers: ${_memberNames.join(', ')}`, lines: [] as string[] };
+            _relatedChats.push(_related);
             // 9.1.11: one name lookup for each sender. It was one for each message, and
             // each lookup copies all phone data, so a long group took many seconds.
             const _gNames = new Map<string, string>();
@@ -438,13 +449,14 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 if (_gm.senderId !== SYSTEM_ID && !_gm.senderNameFallback && !_gNames.has(_gm.senderId))
                     _gNames.set(_gm.senderId, await resolveContextName(_gm.senderId));
                 if (_gm.senderId === SYSTEM_ID) {
-                    relatedChatsBlock += `${_gm.text}\n`;
+                    _related.lines.push(_gm.text);
                 } else {
                     const _gSpk = _gm.senderNameFallback ? cleanNameForContext(_gm.senderNameFallback) || _gm.senderNameFallback : _gNames.get(_gm.senderId);
                     const _gTime = (showTimeInContext && state.virtualClock.enabled && _gm.displayTime) ? ` (${_gm.displayTime})` : "";
-                    relatedChatsBlock += `${_gSpk}${_gTime}: ${_gm.text}\n`;
+                    _related.lines.push(`${_gSpk}${_gTime}: ${_gm.text}`);
                 }
             }
+            relatedChatsBlock += `${_related.head}\n${_related.lines.join("\n")}\n`;
         }
         
         const _privateStyleContact = replyAsPersona
@@ -779,7 +791,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     messages.push({ role: 'system', content: systemBlock });
     const userBanWords = (contact.banWords || "").trim();
     const autoEmoBans = genPrefs.filterSameEmos !== false
-        ? collectRecentNpcEmoticonBans(history).join(", ").trim()
+        ? collectRecentNpcEmoticonBans(history, replyAsPersona ? contactId : currentPersonaId).join(", ").trim()
         : "";
     const banWordsMerged = [userBanWords, autoEmoBans].filter(Boolean).join(", ");
     const banWordsLine = banWordsMerged.trim();
@@ -883,7 +895,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     }
     // Related chats (DM mode: other group threads; Group mode: private threads)
     if (!contact.isGroup && relatedChatsBlock.trim()) {
-        const trimmedRelated = await trimLinesToTokenLimit(relatedChatsBlock, genParams.model, budgetUsage.relatedChats);
+        const trimmedRelated = await trimChatsToTokenLimit(_relatedChats, genParams.model, budgetUsage.relatedChats);
         if (trimmedRelated) {
             _parts.push(trimmedRelated);
             _hasRelatedChatsInContext = true;

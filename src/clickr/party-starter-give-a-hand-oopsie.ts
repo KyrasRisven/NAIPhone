@@ -1,4 +1,7 @@
 // ── Clickr: Party Starter, Give a Hand & Oopsie ─────────────────────────────
+// 9.1.11: one number for the button, its text and the purchase.
+const PARTY_STARTER_MIN_CONTACTS = 2;
+
 function getPartyStarterEligibleContacts(state: any): ChatContact[] {
     return (state.contacts || []).filter((c: ChatContact) =>
         !c.isGroup &&
@@ -109,8 +112,8 @@ async function runPartyStarterPurchase(): Promise<void> {
 
         const state = await getChatState();
         const eligibleContacts = getPartyStarterEligibleContacts(state);
-        if (eligibleContacts.length < 3) {
-            throw new Error("Need at least 3 non-group contacts.");
+        if (eligibleContacts.length < PARTY_STARTER_MIN_CONTACTS) {
+            throw new Error(`Need at least ${PARTY_STARTER_MIN_CONTACTS} non-group contacts.`);
         }
 
         const allEntries = await api.v1.lorebook.entries();
@@ -219,9 +222,10 @@ async function runPartyStarterPurchase(): Promise<void> {
             api.v1.ui.toast(`Party Starter: member not found: ${unresolvedMembers.join(", ")}`, { type: "warning" });
         }
 
+        let sentCount = 0;
         const simulateOnce = async (forcedSenderId: string, transientInstruction?: string) => {
             _forcedGenSenderId = forcedSenderId;
-            await generateChatReply(newGroupId, null, false, false, undefined, async () => {}, transientInstruction, true);
+            if (await generateChatReply(newGroupId, null, false, false, undefined, async () => {}, transientInstruction, true)) sentCount++;
         };
 
         const senderPool = [...initialMemberIds];
@@ -230,6 +234,16 @@ async function runPartyStarterPurchase(): Promise<void> {
             if (senderPool.length === 0) break;
             const senderId = senderPool[api.v1.random.int(0, senderPool.length - 1)];
             try { await simulateOnce(senderId); } catch {}
+            if (i === 1 && sentCount === 0) break;
+        }
+        // 9.1.11: two messages in a row failed and there is none yet (offline, or no writing
+        // allowance). Take the empty group away again and give the Credits back.
+        if (sentCount === 0) {
+            const undoState = await getChatState();
+            undoState.contacts = undoState.contacts.filter(c => c.lorebookId !== newGroupId);
+            delete undoState.threads[newGroupId];
+            await saveChatState(undoState);
+            throw new Error("No message came. You got your Credits back.");
         }
 
         const personaNameForInvite = await resolveDisplayName(state.currentPersonaId);
@@ -324,7 +338,9 @@ async function runGiveAHandPurchase(): Promise<void> {
 
         const firstCount = api.v1.random.int(2, 3);
         for (let i = 0; i < firstCount; i++) {
-            await generateChatReply(charaId, null, false, false, undefined, async (cid) => { await setNewMessageNotice(cid, "New Message"); }, firstInstruction, true, true, false);
+            const sent = await generateChatReply(charaId, null, false, false, undefined, async (cid) => { await setNewMessageNotice(cid, "New Message"); }, firstInstruction, true, true, false);
+            // 9.1.11: the reply shows its own error and does not throw.
+            if (!sent && i === 0) throw new Error("No message came. You got your Credits back.");
         }
 
         await generateChatReply(charaId, null, false, false, undefined, async (cid) => { await setNewMessageNotice(cid, "New Message"); }, imageInstruction, true, false, true);

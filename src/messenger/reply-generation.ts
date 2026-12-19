@@ -28,8 +28,11 @@ async function takeOutReplacedMessage(state: ChatStorage, threadId: string, msgI
     return true;
 }
 
-async function generateChatReply(contactId: string, userMessage: string | null, skipAI: boolean = false, isRetry: boolean = false, idleToken?: number, onSuccess?: (contactId: string, messageText: string) => Promise<void> | void, transientInstruction?: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, contextOptions?: ChatContextBuildOptions) {
-    if (isGeneratingChat) return;
+// 9.1.11: true when a new message (or action) is in the chat. Errors show a toast here and are
+// not thrown, so a caller that took Credits for the reply looks at this.
+async function generateChatReply(contactId: string, userMessage: string | null, skipAI: boolean = false, isRetry: boolean = false, idleToken?: number, onSuccess?: (contactId: string, messageText: string) => Promise<void> | void, transientInstruction?: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, contextOptions?: ChatContextBuildOptions): Promise<boolean> {
+    if (isGeneratingChat) return false;
+    let _sentOne = false;
     // 9.1.11: set before the first wait, or a fast second tap on Send starts a second reply.
     isGeneratingChat = true;
     try {
@@ -46,7 +49,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             try {
                 const _lv = await chatLeftGate(contactId, contextOptions?.replyAsPersona === true ? "" : userMessage, transientInstruction,
                     contextOptions?.backgroundActivity === true || idleToken !== undefined);
-                if (_lv === "stop") { isGeneratingChat = false; return; }
+                if (_lv === "stop") { isGeneratingChat = false; return false; }
                 if (_lv === "quiet") skipAI = true;
             } catch { }
         }
@@ -436,12 +439,17 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         let _xialongForcedSpeaker: string | undefined;
         let _xialongChainRejected = false;
         const _chatModelCode = resolveModelCodeForFormatting(String(chatParams?.model || ""));
+        const _speakerKeys = (m: { id: string; name: string; keys: string[] }) =>
+            speakerNameKeys([m.name, freshState.contacts.find(c => c.lorebookId === m.id)?.displayName || ""], m.keys || []);
         const _xialongKnownSpeakers = [
             currentPersonaName,
             contactName,
+            contact.displayName,
             ...groupMembersInfo.map(m => m.name),
-            ...groupMembersInfo.flatMap(m => m.keys || [])
+            ...groupMembersInfo.flatMap(m => _speakerKeys(m))
         ].filter(Boolean);
+        // The blocks of a picture prompt can start with any key.
+        const _xialongPromptNames = [..._xialongKnownSpeakers, ...groupMembersInfo.flatMap(m => m.keys || [])].filter(Boolean);
 
         if (useFrozenThought && frozenThought) {
             // Keep frozen thought in context for generation continuity without requesting a new CoT.
@@ -450,6 +458,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         for (let attempt = 1; attempt <= 2; attempt++) {
             let _partialCotFallbackUsed = false;
+            _xialongChainRejected = false;   // 9.1.11: the first try does not decide about the second
             if (!useFrozenThought) extractedThought = undefined;
             if (forceCotPrefill && attempt === 1) {
                 messages.push({ role: 'assistant', content: '⟅THOUGHT:' });
@@ -472,7 +481,10 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             );
             replyText = rawModelReply;
 
-            if (forceCotPrefill && attempt === 1) replyText = "⟅THOUGHT:" + replyText;
+            // 9.1.11: also on the second try, when it continues the same opening.
+            const _prefilled = forceCotPrefill && messages.length > 0 && messages[messages.length - 1].role === 'assistant'
+                && messages[messages.length - 1].content === '⟅THOUGHT:';
+            if (_prefilled && !/^\s*⟅\s*THOUGHT/i.test(replyText)) replyText = "⟅THOUGHT:" + replyText;
             const rawParserInput = replyText;
             replyText = replyText.trim();
 
@@ -583,10 +595,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             } catch (e) { /* never block a reply */ }
             try {
-                const _lm = extractLeaveMarker(replyText);
-                if (_lm.leave) {
-                    replyText = _lm.text;
-                    _leaveVar = !contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_leave");
+                if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_leave")) {
+                    const _lm = extractLeaveMarker(replyText);
+                    if (_lm.leave) { replyText = _lm.text; _leaveVar = true; }
                 }
             } catch (e) { /* never block a reply */ }
             try {
@@ -626,7 +637,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
             if (isXialongModelCode(_chatModelCode)) {
                 const _before = replyText;
-                replyText = normalizeXialongImagePrompt(replyText, _xialongKnownSpeakers);
+                replyText = normalizeXialongImagePrompt(replyText, _xialongPromptNames);
                 replyText = capXialongReplyLength(replyText, pickXialongMessageCount(userMessage));
                 // The raw reply, whenever it carried a prompt — the one thing
                 // needed to diagnose a picture that still comes out wrong.
@@ -637,11 +648,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
             if (isXialongModelCode(_chatModelCode)) {
                 const _knownSpeakers = _xialongKnownSpeakers;
-                const _personaNames = [
-                    currentPersonaName,
-                    cleanNameForContext(currentPersonaName),
-                    await resolveDisplayName(PROTAGONIST_ID)
-                ].filter(Boolean);
+                // 9.1.11: who must not speak here. In a message for your persona, that is everybody else.
+                const _personaNames = (replyAsPersona
+                    ? _xialongKnownSpeakers.filter(n => !xialongSpeakerNameMatches(n, [currentPersonaName]))
+                    : [currentPersonaName, cleanNameForContext(currentPersonaName), await resolveDisplayName(PROTAGONIST_ID)]
+                ).filter(Boolean);
                 replyText = stripLeadingBracketArtifact(replyText, _knownSpeakers);
                 const _parsedSegs = parseXialongMessengerSpeakerSegments(replyText, _knownSpeakers);
                 if (_parsedSegs && _parsedSegs.length >= 2) {
@@ -653,7 +664,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                         _xialongChainRejected = true;
                         replyText = "";
                         if (attempt === 2) {
-                            api.v1.ui.toast("Could not generate messages: chain starts with player reply.", { type: "warning" });
+                            api.v1.ui.toast(replyAsPersona ? "Could not generate messages: the reply is from someone else." : "Could not generate messages: chain starts with player reply.", { type: "warning" });
                         }
                     } else if (_filtered.segments.length >= 2) {
                         if (_filtered.removedCount > 0) {
@@ -697,7 +708,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                         _xialongChainRejected = true;
                         replyText = "";
                         if (attempt === 2) {
-                            api.v1.ui.toast("Could not generate messages: reply is from player.", { type: "warning" });
+                            api.v1.ui.toast(replyAsPersona ? "Could not generate messages: the reply is from someone else." : "Could not generate messages: reply is from player.", { type: "warning" });
                         }
                     } else {
                         replyText = _parsedSegs[0].text;
@@ -715,7 +726,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 continue;
             }
 
-            replyText = replyText.replace(/^"|"$/g, '').trim();
+            replyText = stripWrappingQuotes(replyText);
             
             if (!contact.isGroup) {
                  const _stripName = replyAsPersona ? currentPersonaName : contactName;
@@ -728,7 +739,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                  allNamesAndKeys.add(currentPersonaName);
                  groupMembersInfo.forEach(m => {
                      allNamesAndKeys.add(m.name);
-                     m.keys.forEach(k => { if (k.trim()) allNamesAndKeys.add(k.trim()); });
+                     allNamesAndKeys.add((freshState.contacts.find(c => c.lorebookId === m.id)?.displayName || "").trim() || m.name);
+                     _speakerKeys(m).forEach(k => allNamesAndKeys.add(k));   // 9.1.11: only keys that are names
                  });
                  
                  let earliestTruncation = replyText.length;
@@ -788,7 +800,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // in it (8.30.1). Use the text with only its leading header removed,
             // rather than throwing the reply away and reporting "did not reply".
             if (!replyText.trim() && _preStripReply.trim()) {
-                const _salvaged = salvageStrippedReply(_preStripReply);
+                const _salvaged = salvageStrippedReply(_preStripReply, [currentPersonaName, contactName, ...groupMembersInfo.map(m => m.name)]
+                    .filter(n => n && !(replyAsPersona && n === currentPersonaName)));
                 api.v1.log(`Chat Sim: clean-up emptied a reply (attempt ${attempt}). Before clean-up:\n${_preStripReply.slice(0, 500)}\n--- kept:\n${_salvaged.slice(0, 300) || "(nothing: it was only a speaker header)"}`);
                 if (_salvaged) replyText = _salvaged;
             }
@@ -847,6 +860,30 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 attachThought: true
             });
         }
+
+        // 9.1.11: both tries were empty. A swipe and a refused Xialong reply have their own notice.
+        if (!_repliesToCommit.length && !_xialongChainRejected && !_alt && !_isBackgroundActivity && idleToken === undefined) {
+            api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : extractedThought ? "Character thought, but did not reply." : "No reply came. Try again.", { type: "warning" });
+        }
+
+        // 9.1.11: what LEAVE, MODE and HEX BROKEN do. A reply that is only an action runs it too.
+        const _applyReplyMarkers = async () => {
+            for (const _bid of _hexBrokenIds) {
+                try {
+                    const _hx = await getHex(_bid);
+                    await endHex(_bid, `broken: ${_hx.breakWhen.trim()}`);
+                    api.v1.ui.toast(`The hex on ${await resolveDisplayName(_bid)} is broken.`, { type: "info" });
+                } catch (e) { }
+            }
+            if (_leaveVar) {
+                try { await leaveChatAsThem(contactId, threadId); api.v1.log(`[Leave] ${contactName} left the chat`); } catch (e) { }
+            } else if (_modeSwitchVar !== null) {
+                try {
+                    await setChatSceneMode(contactId, _modeSwitchVar, _sceneGiven, currentPersonaId);
+                    api.v1.log(`[Scene] ${contactName} took the chat ${_modeSwitchVar ? "in person" : "back to texting"}`);
+                } catch (e) { /* the reply is saved either way */ }
+            }
+        };
 
         for (let _replyIdx = 0; _replyIdx < _repliesToCommit.length; _replyIdx++) {
             if (isXialongModelCode(_chatModelCode)) {
@@ -928,6 +965,19 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 // Helper: resolve sender from a candidate name string
                 // Only check against AVAILABLE members (not offline, not protagonist, not current persona)
                 const _resolveSender = (potentialName: string): boolean => {
+                    // 9.1.11: the full name first. "Dr. Smith" and "Dr. Jones" share their first word.
+                    const _full = String(potentialName || "").replace(/^\*\*|\*\*$|[:：]+$/g, "").trim().toLowerCase();
+                    const _exact = !_full ? [] : _availableMembers.filter(m => [
+                        m.name, cleanNameForContext(m.name),
+                        freshState.contacts.find(c => c.lorebookId === m.id)?.displayName,
+                        freshState.contacts.find(c => c.lorebookId === m.id)?.charId,
+                        _groupAllEntries.find(e => e.id === m.id)?.displayName
+                    ].some(n => String(n || "").trim().toLowerCase() === _full));
+                    if (_exact.length === 1) {
+                        finalSenderId = _exact[0].id;
+                        finalSenderNameFallback = undefined;
+                        return true;
+                    }
                     const normalizedName = _normalizeGroupName(potentialName);
                     const lowerName = normalizedName.toLowerCase();
                     const lowerFirst = (lowerName.split(/\s+/)[0] || "").trim();
@@ -1000,9 +1050,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                         finalSenderNameFallback = undefined;
                         return true;
                     }
-                    // Fallback 2: in a listen-in thread the script already chose
-                    // whose turn it is. Post it as them rather than fail.
-                    if (_isEavesGroup && _forcedGenSenderId && _forcedGenSenderId !== currentPersonaId) {
+                    // Fallback 2: the script already chose whose turn it is (always in a listen-in
+                    // thread, and 9.1.11: in a group when a member was named or picked). Post it as
+                    // them rather than fail. A header with your own name is still refused.
+                    if (_forcedGenSenderId && _forcedGenSenderId !== currentPersonaId
+                        && (_isEavesGroup || (_availableMembers.some(m => m.id === _forcedGenSenderId)
+                            && !xialongSpeakerNameMatches(potentialName, [currentPersonaName])))) {
                         api.v1.log(`Chat Sim: speaker header "${potentialName}" matched no one; posted as the character whose turn it was.`);
                         finalSenderId = _forcedGenSenderId;
                         finalSenderNameFallback = undefined;
@@ -1128,10 +1181,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     const _rs = await getChatState();
                     if (await takeOutReplacedMessage(_rs, threadId, _replaceMsgId, currentPersonaId, contactId, !!_hexCastVar)) await saveChatState(_rs, { fastPath: true });
                 }
-                const _nid = await insertBlurbMessage(contactId, _replyBlurbVar.text, _replyBlurbVar.source, true, false, true, replyAsPersona ? "" : finalSenderId);
+                const _nid = await insertBlurbMessage(contactId, _replyBlurbVar.text, _replyBlurbVar.source, true, false, true, replyAsPersona ? "" : finalSenderId, "", threadId);
                 await runReplyCommits(_commits, _nid || "");
-                if (_hexCastVar) await insertBlurbMessage(contactId, _hexCastVar.text, _hexCastVar.source, true, true, true, finalSenderId, _nid || "");
-                return;
+                if (_hexCastVar) await insertBlurbMessage(contactId, _hexCastVar.text, _hexCastVar.source, true, true, true, finalSenderId, _nid || "", threadId);
+                await _applyReplyMarkers();
+                return true;
             }
             if (!finalText.trim()) {
                 api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : "Character thought, but did not reply.", { type: "warning" });
@@ -1158,8 +1212,10 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 .replace(/\n{2,}/g, '\n')
                 .replace(/<\/think>/gi, '')
                 .replace(/<think>[\s\S]*/gi, '')
-                .replace(_hasNewFormat ? /$/g : /(?<!\uFEFF)\[/g, _hasNewFormat ? '' : '\uFEFF[')
                 .trim();
+            // 9.1.11: only a bracket with picture tags. "[seriously]" stays normal text.
+            if (!_hasNewFormat) markedText = markedText.replace(/(?<!\uFEFF)\[([^\]]*)/g,
+                (m: string, inner: string) => looksLikePictureTags(inner) ? '\uFEFF' + m : m);
 
             // Strip stray [🖼️ ...] image labels the model may copy from context
             markedText = markedText.replace(/\[\s?🖼️.*\]/gu, '').trim();
@@ -1376,6 +1432,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
 
             await saveChatState(finalState, { fastPath: true });
+            _sentOne = true;
             await runReplyCommits(_commits, aiMsgObj.id);
             // 9.1.7: the reply (and its narration) reaches a live stream in the room.
             void emitLocationChatToStreamr(contactId, [_blurbMsg && _replyBlurbVar && _replyBlurbVar.before ? _blurbMsg : null, aiMsgObj, _blurbMsg && _replyBlurbVar && !_replyBlurbVar.before ? _blurbMsg : null]);
@@ -1409,21 +1466,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 await awardClickrPoints(2);
             }
 
-            for (const _bid of _hexBrokenIds) {
-                try {
-                    const _hx = await getHex(_bid);
-                    await endHex(_bid, `broken: ${_hx.breakWhen.trim()}`);
-                    api.v1.ui.toast(`The hex on ${await resolveDisplayName(_bid)} is broken.`, { type: "info" });
-                } catch (e) { }
-            }
-            if (_leaveVar) {
-                try { await leaveChatAsThem(contactId); api.v1.log(`[Leave] ${contactName} left the chat`); } catch (e) { }
-            } else if (_modeSwitchVar !== null) {
-                try {
-                    await setChatSceneMode(contactId, _modeSwitchVar, _sceneGiven);
-                    api.v1.log(`[Scene] ${contactName} took the chat ${_modeSwitchVar ? "in person" : "back to texting"}`);
-                } catch (e) { /* the reply is saved either way */ }
-            }
+            if (_replyIdx === _repliesToCommit.length - 1) await _applyReplyMarkers();
             if (onSuccess) await onSuccess(contactId, markedText);
             // Story arc: is the current beat done? Every few replies, not awaited.
             if (finalSenderId !== currentPersonaId && finalSenderId !== SYSTEM_ID) {
@@ -1486,5 +1529,6 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             api.v1.error("renderChatWindow recovery after generation failed:", e);
         }
     }
+    return _sentOne;
 }
 

@@ -348,7 +348,9 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             return;
         }
         if (method === "advanceClock") {
+            // 9.1.11: advanceClock itself takes a year at most.
             const mins = Math.trunc(Number(params.minutes) || 0);
+            if (!Number.isFinite(mins)) { await reply(false, undefined, "minutes must be a finite number"); return; }
             const formatted = mins !== 0 ? await advanceClock(mins) : "";
             const snap = await buildExternalHostSnapshot();
             if (currentWindowId === "chat-sim-main-window" && _currentScreen.startsWith("ext:")) {

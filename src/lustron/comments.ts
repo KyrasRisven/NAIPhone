@@ -229,7 +229,7 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
         replyText = cleanScrollrText(response?.choices?.[0]?.text || "", genParams.model);
         await appendOutputTokenUsage(replyText, genParams.model, "Lustron");
         const finishReason = String((response?.choices?.[0] as any)?.finish_reason || "").toLowerCase();
-        const candidate = isFan ? extractRandomFanNicknameAndBody(replyText, "").body : replyText;
+        const candidate = isFan ? extractRandomFanNicknameAndBody(replyText, "", scrollrKnownNames(chatState.contacts)).body : replyText;
         const complete = /[.!?]["')\]]*\s*$/.test((candidate || "").trim());
         if (finishReason === "length" && !complete) {
             guard = await getLlmInstructionText("scrollr_comment_finish_sentence");
@@ -247,7 +247,7 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
 
     let nickname: string | undefined;
     if (isFan) {
-        const parsed = extractRandomFanNicknameAndBody(replyText, "");
+        const parsed = extractRandomFanNicknameAndBody(replyText, "", scrollrKnownNames(chatState.contacts));
         if (parsed.nickname) { nickname = parsed.nickname; replyText = parsed.body; }
     }
     replyText = normalizeScrollrCommentBody(replyText);

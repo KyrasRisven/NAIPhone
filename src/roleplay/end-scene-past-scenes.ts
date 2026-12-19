@@ -11,6 +11,11 @@ async function getSceneArchive(): Promise<Record<string, ArchivedScene[]>> {
 async function saveSceneArchive(all: Record<string, ArchivedScene[]>): Promise<void> {
     await guardedHistoryStorageSet(STORAGE_KEY_SCENE_ARCHIVE, all);
 }
+// 9.1.11: what the app cache keeps for one chat (by thread id) and for one contact (by contact id).
+// Wipe, Delete and Link Lorebook all use these lists, so add a new store here.
+const CACHE_KEYS_BY_CHAT = ["snapshot_memo", "scene_cards", "chat_sim_left", "chat_sim_skip", "chat_sim_thought_frozen", "chat_sim_thoughts_read", "chat_sim_thought_peek"];
+const CACHE_KEYS_BY_CONTACT = ["chat_sim_hex", "snapshot_pov", "rp_conditions", "chat_sim_director", "daily_outfits",
+    "chat_sim_draft_msg", "chat_sim_attachment_media_body", "chat_sim_force_image", "chat_sim_force_scroll_bottom", "live_avatar_sd", "onlineState"];
 // A wiped or deleted chat also forgets its scene card and where its snapshots
 // were taken (8.71.0: those leaked into the next chat's photos).
 async function dropSceneArchive(tid: string): Promise<void> {
@@ -18,7 +23,7 @@ async function dropSceneArchive(tid: string): Promise<void> {
     try {
         const c = await getAppCache() as any;
         let dirty = false;
-        for (const k of ["snapshot_memo", "scene_cards"]) if (c[k] && typeof c[k] === "object" && tid in c[k]) { delete c[k][tid]; dirty = true; }
+        for (const k of CACHE_KEYS_BY_CHAT) if (c[k] && typeof c[k] === "object" && tid in c[k]) { delete c[k][tid]; dirty = true; }
         if (dirty) await saveAppCache(c);
     } catch {}
 }

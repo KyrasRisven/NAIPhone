@@ -147,6 +147,19 @@ function validateOutfitSlotCoverage(rawOutfit: string | string[]): OutfitSlotCov
     };
 }
 
+// 9.1.11: worn over a shirt or a dress, so it does not take the place of one.
+const OUTFIT_OUTERWEAR_RE = /\b(?:(?:track|suit|denim|leather|bomber|varsity|uniform|puffer|trench)\s+)?(?:jackets?|coats?|blazers?|cardigans?|parkas?|windbreakers?|anoraks?|overcoats?|trenchcoats?|raincoats?|peacoats?|boleros?|capelets?|haori)\b/gi;
+
+function isOuterwearTag(tag: string): boolean {
+    const clean = _cleanTagForSlotScan(tag);
+    const rest = clean.replace(OUTFIT_OUTERWEAR_RE, " ");
+    return rest !== clean && !OUTFIT_COMPOUND_TOP_RE.test(rest) && !OUTFIT_SINGLE_TOP_RE.test(rest);
+}
+
+function _isShoeTag(tag: string): boolean {
+    return /\b(?:shoes?|sneakers?|boots?|heels?|sandals?|loafers?|flats|slippers?|pumps?|oxfords?|clogs?|flip[\s-]?flops?|footwear)\b/i.test(tag) && !/\b(?:socks?|dress)\b(?!\s+(?:shoe|boot))/i.test(tag);
+}
+
 /**
  * Merges incoming outfit tags onto base outfit tags by slot so a top-only or
  * bottom-only patch replaces only conflicting slots while preserving the
@@ -159,7 +172,10 @@ function mergeOutfitTagsBySlot(
 ): { merged: string[]; suppressedBase: string[] } {
     if (!incomingTags.length) return { merged: baseTags.slice(), suppressedBase: [] };
     const incCov = validateOutfitSlotCoverage(incomingTags);
-    const replaceTop = incCov.isUndressed || incCov.hasFullBody || incCov.hasTop;
+    // 9.1.11: a jacket alone replaces only another jacket. New shoes replace the old shoes.
+    const replaceTop = incCov.isUndressed || incCov.hasFullBody || incCov.matchedTop.some(t => !isOuterwearTag(t));
+    const replaceOuter = replaceTop || incCov.matchedTop.length > 0;
+    const replaceShoes = incCov.isUndressed || incomingTags.some(_isShoeTag);
     const replaceBottom = incCov.isUndressed || incCov.hasFullBody || incCov.hasBottom;
     const incomingLower = new Set(incomingTags.map(t => t.trim().toLowerCase()));
 
@@ -171,7 +187,8 @@ function mergeOutfitTagsBySlot(
         const slot = classifyOutfitTagSlot(tag);
         const drop =
             (slot === "full_body" && (replaceTop || replaceBottom)) ||
-            (slot === "top" && replaceTop) ||
+            (slot === "top" && (isOuterwearTag(tag) ? replaceOuter : replaceTop)) ||
+            (replaceShoes && slot !== "full_body" && slot !== "top" && slot !== "bottom" && _isShoeTag(tag)) ||
             (slot === "bottom" && replaceBottom);
         if (drop) {
             const cleanSup = tag.replace(/^[+-]?\d+(?:\.\d+)?::|::$/g, "").trim();

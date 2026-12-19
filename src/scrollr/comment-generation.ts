@@ -100,16 +100,22 @@ function getRandomFanProfile(usersInternational: boolean, adultsOnly: boolean = 
     return { emoji, data };
 }
 
-function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = ""): { nickname: string; body: string } {
+// 9.1.11: known = names that a contact has. "@Anna" at the start is then a mention, and no nickname.
+function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = "", known: string[] = []): { nickname: string; body: string } {
     let text = (raw || "").trim();
     if (!text) return { nickname: fallbackNickname, body: "" };
+    const _first = (text.match(/^@([^\s:,.;!?()\[\]{}"']{2,40})/) || [])[1];
+    if (_first && known.some(k => {
+        const l = String(k || "").trim().toLowerCase(), f = _first.toLowerCase();
+        return !!l && (l === f || l.replace(/\s+/g, "") === f || l.split(/\s+/)[0] === f);
+    })) return { nickname: fallbackNickname, body: text };
 
     const nickColon = text.match(/^\s*(@[^:\s]{2,40})\s*:\s*([\s\S]*)$/);
     if (nickColon) {
         return { nickname: nickColon[1].trim(), body: nickColon[2].trim() };
     }
 
-    const nickWord = text.match(/^\s*(@[^\s,.:;!?()\[\]{}"']{2,40})\b\s*([\s\S]*)$/);
+    const nickWord = text.match(/^\s*(@[^\s,.:;!?()\[\]{}"']{2,40})(?=[\s,.:;!?()\[\]{}"']|$)\s*([\s\S]*)$/);
     if (nickWord) {
         return { nickname: nickWord[1].trim(), body: nickWord[2].trim().replace(/^[:\-\s]+/, "") };
     }
@@ -121,13 +127,10 @@ function normalizeScrollrCommentBody(text: string): string {
     let out = (text || "").trim().replace(/^[-–—\s]+/, "");
     if (!out) return out;
 
-    const lastEnd = Math.max(out.lastIndexOf("."), out.lastIndexOf("!"), out.lastIndexOf("?"));
-    if (lastEnd >= 8 && lastEnd < out.length - 1) {
-        out = out.slice(0, lastEnd + 1).trim();
-    }
-
+    // 9.1.11: no cut at the last dot any more. It also cut complete comments ("v2.0 is out", a web
+    // address, a last emoji). The callers make a comment again that stops in the middle.
     out = out.replace(/[,:;\-–—\/\\]+$/g, "").trim();
-    if (out && !/[.!?]["')\]]*$/.test(out)) out += ".";
+    if (/[A-Za-z0-9\u00C0-\u052F]$/.test(out)) out += ".";
     return out;
 }
 
@@ -397,7 +400,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             await appendOutputTokenUsage(replyText, genParams.model, "Scrollr");
             const _finishReason = String((response?.choices?.[0] as any)?.finish_reason || "").toLowerCase();
             const _candidateBody = isRandomFan
-                ? extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName).body
+                ? extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName, scrollrKnownNames(chatState.contacts)).body
                 : replyText;
             const _isCompletedSentence = /[.!?]["')\]]*\s*$/.test((_candidateBody || "").trim());
             if (_finishReason === "length" && !_isCompletedSentence) {
@@ -427,7 +430,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
 
         let extractedNickname: string | undefined;
         if (isRandomFan) {
-            const parsed = extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName);
+            const parsed = extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName, scrollrKnownNames(chatState.contacts));
             if (parsed.nickname) {
                 extractedNickname = parsed.nickname;
                 replyText = parsed.body;

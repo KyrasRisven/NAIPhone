@@ -108,7 +108,7 @@ Broadcasts a canonical clock and weather snapshot whenever NAIPhone's virtual cl
 | `naiphone:clock:getState` | App → Core | `{ requestId? }` — Core replies directly with a `naiphone:clock:tick` (`reason: "sync"`). |
 | `naiphone:clock:tick` | Core → Broadcast | `{ tickSeq, prevTimestamp, currTimestamp, deltaMinutes, reason ("manual_advance" \| "auto_activity" \| "weather_rollover" \| "sync"), timeOfDay, weather: { condition, temperature, isOutdoorHazardous }, clock: { enabled, hour, minute, formatted, enableDate, month, day }, requestId? }` |
 
-`currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, or undoes the story (since 9.1.6, as a `sync` tick), so treat a time far in the future as expired.
+`currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, or undoes the story (since 9.1.6, as a `sync` tick), so treat a time far in the future as expired. Since 9.1.11 it also moves forward over New Year (a year counts 365 days), and a switch of the date tracking is a `sync` tick.
 
 ---
 
@@ -197,7 +197,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `resolveImageGenMeta` | `targets` | photo metadata for the bridge |
 | `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `skipLocation` (since 1.4: no location from the location provider), the Hook A/D switches of the calling app apply (since 9.1.6), `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
 | `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |
-| `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot |
+| `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot. `advanceClock` moves 366 days at most per call, and refuses a number that is not finite |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages |

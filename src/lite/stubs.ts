@@ -38,5 +38,5 @@ function formatBloomrMyProfile(_personaName: string, _p: BloomrMyProfile, _age: 
 async function scrollrTopicForAuthor(_prefs: any, _authorId: string): Promise<string> { return ""; }
 function scrollrTopicNeedsAdults(_topic: string): boolean { return false; }
 function getRandomHeadEmoji(_usersInternational: boolean, _adultsOnly: boolean = false): string { return "🙂"; }
-function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = ""): { nickname: string; body: string } { return { nickname: fallbackNickname, body: String(raw || "").trim() }; }
+function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = "", known: string[] = []): { nickname: string; body: string } { return { nickname: fallbackNickname, body: String(raw || "").trim() }; }
 function normalizeScrollrCommentBody(text: string): string { return String(text || "").trim(); }

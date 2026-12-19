@@ -57,15 +57,6 @@ function resolveGalleryContactIdForThread(threadId: string, state: ChatStorage):
     return "";
 }
 
-function remapThreadIdForParticipantRename(threadId: string, oldId: string, newId: string, state: ChatStorage): string {
-    if (threadId === oldId) return newId;
-    const pair = resolveDmThreadParticipantIds(threadId, state);
-    if (!pair) return threadId;
-    const [a, b] = pair;
-    if (a !== oldId && b !== oldId) return threadId;
-    return getThreadId(a === oldId ? newId : a, b === oldId ? newId : b, false);
-}
-
 function migrateChatsAwarenessEntryToThreadId(
     entryId: string,
     state: ChatStorage,
@@ -175,29 +166,41 @@ async function resolveDisplayName(id: string): Promise<string> {
 //           "Konata✨ (ﾉ◕ヮ◕)ﾉ*:･ﾟ✧" → "Konata"
 //           "Miyuki ✿ Takara" → "Miyuki"
 //           "Lily🌸White" → "Lily"  (emoji between letters becomes space, take first word)
+// 9.1.11: a title or "The" keeps the word after it ("Dr. Smith", "The Doctor"), initials stay
+// together ("J.D."), and accents, vowel marks, digits and the curly apostrophe are part of the name.
+const NAME_LEAD_RE = /^(?:the|dr|mr|mrs|ms|mx|miss|sir|lady|lord|madam|prof|professor|doctor|captain|capt|st|saint|king|queen|prince|princess|agent|officer|sister|brother|father|mother|uncle|aunt|old|big|little)$/i;
 function cleanNameForContext(name: string): string {
     if (!name || !name.trim()) return name;
     // Step 1: remove content in () and [] with surrounding whitespace
     let s = name.replace(/\s*[\(\[][^\)\]]*[\)\]]\s*/g, ' ').trim();
-    // Step 2: replace any non-letter, non-hyphen, non-apostrophe character with a space
-    // This turns "Lily🌸White" → "Lily White" and strips kaomoji/symbols
-    s = s.replace(/[^\p{L}\u002D\u0027]+/gu, ' ').trim();
-    // Step 3: collapse multiple spaces
-    s = s.replace(/ {2,}/g, ' ').trim();
-    // Step 4: extract first "name token" — a sequence starting with a letter,
-    // possibly joined by hyphens or apostrophes (e.g. "O'Neill", "Jean-Luc"),
-    // but only from the range of full-width/standard scripts, not halfwidth katakana noise.
-    // We match the first word boundary and stop at any whitespace.
-    const firstWord = s.match(/^[^\s]+/);
-    if (!firstWord) {
+    // Emoji selectors count as marks below, so they go first.
+    s = s.replace(/[\uFE00-\uFE0F\u20E3]/g, '');
+    // The dots of initials are kept as \u0001 until the end.
+    s = s.replace(/(^|[^\p{L}\p{M}])((?:\p{L}\.){2,})/gu, (_m: string, a: string, b: string) => a + b.replace(/\./g, "\u0001"));
+    // Step 2: every other character becomes a space ("Lily🌸White" → "Lily White")
+    s = s.replace(/[^\p{L}\p{M}\p{Nd}\u002D\u0027\u2019\u0001]+/gu, ' ').trim();
+    // Step 3: the words that are left, without hyphens or apostrophes at their ends
+    const words = s.split(/\s+/).map(w => w.replace(/^[-'\u2019]+|[-'\u2019]+$/g, '')).filter(Boolean);
+    const at = words.findIndex(w => /\p{L}/u.test(w));
+    if (at === -1) {
         // Fallback: extract text from first bracket group in original name
         const bracketMatch = name.match(/[\(\[]([^\)\]]+)[\)\]]/);
-        if (bracketMatch) return bracketMatch[1].trim();
-        return name.trim();
+        if (!words.length && bracketMatch) return bracketMatch[1].trim();
+        return words[0] || name.trim();
     }
-    // Clean leading/trailing hyphens or apostrophes from the extracted token
-    let token = firstWord[0].replace(/^[-']+|[-']+$/g, '');
-    return token || name.trim();
+    let token = words[at];
+    const next = words[at + 1];
+    if (next && /\p{L}/u.test(next) && NAME_LEAD_RE.test(token)) {
+        const dot = new RegExp("(?:^|\\s)" + escapeRegExp(token) + "\\.", "i").test(name) ? "." : "";
+        token = `${token}${dot} ${next}`;
+    }
+    return token.replace(/\u0001/g, ".");
+}
+
+// 9.1.11: what cleanNameForContext gave before. A stored charId with this wrong short name is made again on load.
+function oldCleanNameForContext(name: string): string {
+    const s = String(name || "").replace(/\s*[\(\[][^\)\]]*[\)\]]\s*/g, ' ').trim().replace(/[^\p{L}\u002D\u0027]+/gu, ' ').trim();
+    return (s.split(/\s+/)[0] || "").replace(/^[-']+|[-']+$/g, '') || String(name || "").trim();
 }
 
 function getFirstLetter(displayName: string): string {
@@ -294,12 +297,12 @@ async function resolveContextName(id: string): Promise<string> {
 }
 
 // Appends a SYSTEM_ID message (context block) to the thread and re-renders the chat.
-async function insertSystemMessage(contactId: string, text: string): Promise<string | null> {
+async function insertSystemMessage(contactId: string, text: string, inThread = ""): Promise<string | null> {
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
 
-    const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
+    const threadId = inThread || getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
     const history = state.threads[threadId] || [];
 
     const newId = api.v1.uuid();

@@ -133,11 +133,6 @@ async function confirmDeleteContact(contactId: string) {
                         if (latestState.currentPersonaId === contactId) latestState.currentPersonaId = pickDefaultPersonaId(latestState.contacts);
                         await saveChatState(latestState);
                         for (const tid of _gone) await dropSceneArchive(tid);
-                        try {
-                            const _ac = await getAppCache() as any;
-                            for (const k of ["snapshot_memo", "scene_cards"]) if (_ac[k] && typeof _ac[k] === "object") for (const tid of _gone) delete _ac[k][tid];
-                            await saveAppCache(_ac);
-                        } catch {}
                         await forgetContactData(contactId, _name);
                         await pruneStaleMessengerImageRequests(latestState);
                         try { await maybeBackupContacts(splitChatState(latestState).contactsData, true); } catch {}
@@ -162,7 +157,7 @@ async function confirmDeleteContact(contactId: string) {
 async function forgetContactData(contactId: string, displayName = ""): Promise<void> {
     try {
         const c = await getAppCache() as any;
-        for (const k of ["chat_sim_hex", "snapshot_pov", "rp_conditions", "chat_sim_director", "daily_outfits", "chat_sim_draft_msg"]) {
+        for (const k of CACHE_KEYS_BY_CONTACT) {
             if (c[k] && typeof c[k] === "object" && contactId in c[k]) delete c[k][contactId];
         }
         // 9.1.10: and any hex crush on them.

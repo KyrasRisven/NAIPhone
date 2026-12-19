@@ -97,11 +97,11 @@ async function openScrollrFeedAccountsModal(onDone?: () => void | Promise<void>)
 }
 
 function isScrollrBackgroundActivityEligible(contact: ChatContact): boolean {
-    return contact.scrollrActivity !== false;
+    return contact.scrollrActivity !== false && contact.inContacts !== false;   // 9.1.11: no deleted contacts
 }
 
 function isLustronBackgroundActivityEligible(contact: ChatContact): boolean {
-    return contact.lustronActivity !== false;
+    return contact.lustronActivity !== false && contact.inContacts !== false;
 }
 
 async function openLustronFeedAccountsModal(onDone?: () => void | Promise<void>): Promise<void> {

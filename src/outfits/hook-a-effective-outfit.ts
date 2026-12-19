@@ -233,8 +233,15 @@ async function resolveEffectiveOutfit(
         const eligible: ExtOutfitSnapshot[] = [];
         let todayKey: string | null = null;
 
-        for (const snap of sortedLayers) {
-            if (!snap || snap.mode === "default") continue;
+        for (const layer of sortedLayers) {
+            if (!layer) continue;
+            let snap: ExtOutfitSnapshot = layer;
+            // 9.1.11: a text change on top of a story outfit ends at 4 am, and the story outfit stays.
+            if (snap.dayKey && snap.under) {
+                if (todayKey === null) todayKey = await phoneDayKey();
+                if (snap.dayKey !== todayKey) snap = snap.under;
+            }
+            if (snap.mode === "default") continue;
             if (!snap.v5Tags && !snap.proseSummary) continue;
             // 9.1.5: what a character said in a text ("changed into my pjs") lasts
             // until the phone's day turns over at 4 am.
@@ -547,15 +554,29 @@ async function outfitFor(lorebookId: string | undefined, name: string, castE: Ca
             // 9.1.5: a layer that only takes pieces off ("not wearing jacket", tags in
             // suppressTags) has prose but no clothes; that prose is not an outfit.
             const fromProvider = (resolved.v5Tags || (resolved.suppressTags ? "" : resolved.proseSummary) || "").trim();
-            if (fromProvider) return fromProvider;
             suppress = resolved.suppressTags || "";
+            // 9.1.11: a layer that only adds pieces ("put on a hat") goes on top of today's outfit.
+            if (fromProvider && resolved.mode === "patch" && resolved.v5Tags) {
+                const daily = await dailyOutfitWithout(lorebookId, name, suppress);
+                return daily ? mergeOutfitTagsBySlot(_tagList(daily), _tagList(resolved.v5Tags)).merged.join(", ") : fromProvider;
+            }
+            if (fromProvider) return fromProvider;
         }
     } catch {}
+    return await dailyOutfitWithout(lorebookId, name, suppress);
+}
+
+// Today's outfit of a character who has "New outfit every day", or "".
+// 9.1.5: pieces taken off since (story, chat) come off today's outfit too.
+async function dailyOutfitWithout(lorebookId: string, name: string, suppress: string): Promise<string> {
     try {
         const sh = await getCharacterSheet(lorebookId);
-        // 9.1.5: pieces taken off since (story, chat) come off today's outfit too.
         if (sh && sh.dailyOutfit) return removeSuppressedOutfitTags(await ensureDailyOutfit(lorebookId, name), suppress);
     } catch {}
     return "";
+}
+
+function _tagList(tags: string): string[] {
+    return String(tags || "").split(",").map(t => t.trim()).filter(Boolean);
 }
 

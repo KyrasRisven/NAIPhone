@@ -181,8 +181,25 @@ async function importChat() {
         };
         for (let i = 0; i < fileCharacters.length; i++) {
             fileCharacters[i] = normalizeImportedContact(fileCharacters[i]);
+            // 9.1.11: a contact without a name breaks the lists that sort by name.
+            const fc = fileCharacters[i];
+            const _lbName = fileLorebooks.find(l => l && l.id === fc.lorebookId)?.displayName;
+            fc.displayName = (typeof fc.displayName === "string" && fc.displayName.trim()) || (typeof _lbName === "string" && _lbName.trim()) || "";
+            if (!fc.displayName || typeof fc.lorebookId !== "string" || !fc.lorebookId) {
+                api.v1.ui.toast("Import failed: a character in this file has no name or no id.", { type: "error" });
+                return;
+            }
         }
-        const fileThread: any[] = asArray(fileData?.thread);
+        // 9.1.11: only real messages, each with an id.
+        const fileThread: any[] = asArray(fileData?.thread)
+            .filter(m => m && typeof m === "object" && !Array.isArray(m))
+            .map(m => ({
+                ...m,
+                id: typeof m.id === "string" && m.id ? m.id : api.v1.uuid(),
+                senderId: typeof m.senderId === "string" && m.senderId ? m.senderId : (fileCharacters[0]?.lorebookId || SYSTEM_ID),
+                text: typeof m.text === "string" ? m.text : String(m.text ?? ""),
+                timestamp: Number.isFinite(m.timestamp) ? m.timestamp : Date.now()
+            }));
         const fileImages: Record<string, any> = asObject(fileData?.images);
         const fileImageRefs = parseImageReferencesImportPayload((fileData as any)?.image_references);
 
@@ -401,6 +418,7 @@ async function importChat() {
             }
 
             await saveChatState(freshState);
+            void broadcastNaiphoneHostReady(undefined, true);
             await renderChatWindow(null, false);
             api.v1.ui.toast("Import applied successfully.", { type: "success" });
         };

@@ -2469,11 +2469,7 @@ async function openSettingsModal(
                 st.threadRealism = {};
                 await saveChatState(st);
                 try { await saveSceneArchive({}); } catch {}
-                try { const _pc = await getAppCache() as any; _pc.snapshot_memo = {}; _pc.scene_cards = {}; await saveAppCache(_pc); } catch {}
-                const _ac = await getAppCache();
-                _ac.chat_sim_thought_frozen = {};
-                _ac.chat_sim_thoughts_read = {};
-                await saveAppCache(_ac);
+                try { const _pc = await getAppCache() as any; for (const k of CACHE_KEYS_BY_CHAT) _pc[k] = {}; await saveAppCache(_pc); } catch {}
                 await pruneOrphanImageRequests();
                 api.v1.ui.toast("Chat logs purged.", { type: "success" });
                 refreshCallback();
@@ -2552,7 +2548,8 @@ async function openSettingsModal(
                                     try { await tryTempStorageSet(STORAGE_KEY_DATA_TEMP_LAST_GOOD, ""); } catch {}
                                     try {
                                         const _pc = await getAppCache() as any;
-                                        _pc.chat_sim_hex = {}; _pc.snapshot_pov = {}; _pc.snapshot_memo = {}; _pc.scene_cards = {}; _pc.rp_conditions = {};
+                                        for (const k of CACHE_KEYS_BY_CHAT) _pc[k] = {};
+                                        _pc.chat_sim_hex = {}; _pc.snapshot_pov = {}; _pc.rp_conditions = {}; _pc.chat_sim_director = {}; _pc.daily_outfits = {};
                                         await saveAppCache(_pc);
                                         const _sheets = await getCharacterSheets();
                                         for (const k of Object.keys(_sheets)) { if (_sheets[k] && _sheets[k].auto === true) delete _sheets[k]; }
@@ -2633,6 +2630,10 @@ async function openSettingsModal(
                 const _existingContacts = tryParseContactsStorage(await guardedStoryStorageGet(STORAGE_KEY_CONTACTS));
                 if (!(_contacts as any).currentPersonaId && _existingContacts?.currentPersonaId) {
                     (_contacts as any).currentPersonaId = _existingContacts.currentPersonaId;
+                }
+                // 9.1.11: the clock and the thoughts are not in a backup either, so they stay as they are.
+                for (const k of ["virtualClock", "threadThoughts"] as const) {
+                    if (!(_contacts as any)[k] && _existingContacts?.[k]) (_contacts as any)[k] = _existingContacts[k];
                 }
 
                 const _contactList = Array.isArray((_contacts as any).contacts) ? (_contacts as any).contacts : [];

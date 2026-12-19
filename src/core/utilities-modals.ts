@@ -169,7 +169,7 @@ async function deleteLastMessage(contactId: string) {
         if ((state.threads[threadId] || []).length === 0) {
             resetThreadRealismDefaults(state, threadId);
         }
-        await rollbackClockToMessage(removed?.displayTime, state);
+        if (removed) await rollbackClockToMessage(removed.displayTime, state, removed.timestamp);
         await saveChatState(state, { fastPath: true });
         await pruneStaleMessengerImageRequests(state);
     } else {

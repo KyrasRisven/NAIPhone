@@ -631,6 +631,7 @@ async function openAddContactsModal() {
                         }
                     }
                     await saveChatState(freshState);
+                    void broadcastNaiphoneHostReady(undefined, true);
                     await renderChatWindow(null, false);
                     api.v1.ui.toast(`Added: ${added}, restored: ${restored}.`, { type: "success" });
                     if (modalHandle) modalHandle.close();

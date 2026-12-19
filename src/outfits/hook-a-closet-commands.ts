@@ -166,10 +166,10 @@ async function _outfitItemChangeFallback(kind: OutfitItemChangeKind, characterId
     const tags = piece.v5Tags.split(",").map(t => t.trim()).filter(Boolean);
     const layer = await _getNarrativeLayer(characterId);
     if (layer && layer.v5Tags && layer.tier !== "intimate" && p.replaceOutfit !== true) {
-        const merged = mergeOutfitTagsBySlot(layer.v5Tags.split(",").map(t => t.trim()).filter(Boolean), tags);
-        await pushNarrativeOutfit(characterId, { mode: layer.mode, v5Tags: merged.merged.join(", "), suppressTags: layer.suppressTags, tier: layer.tier, dayKey: layer.dayKey });
+        await pushNarrativePatchOnLayer(characterId, layer, tags, _joinTagLists(suppressWithout(layer.suppressTags, tags), piece.suppressTags));
     } else {
-        await pushNarrativeOutfit(characterId, { mode: p.replaceOutfit === true || (layer && layer.tier === "intimate") ? "override" : "patch", v5Tags: tags.join(", "), suppressTags: piece.suppressTags });
+        const whole = p.replaceOutfit === true || (!!layer && layer.tier === "intimate");
+        await pushNarrativeOutfit(characterId, { mode: whole ? "override" : "patch", v5Tags: tags.join(", "), suppressTags: whole || !layer ? piece.suppressTags : _joinTagLists(suppressWithout(layer.suppressTags, tags), piece.suppressTags) });
     }
     return { ok: true, items: [{ name: piece.name, slot: piece.slot, itemId: "" }] };
 }

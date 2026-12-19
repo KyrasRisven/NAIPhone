@@ -127,6 +127,7 @@ async function onGenerationRequestedBackgroundHook(params: {
         });
     } catch {}
     try { await ensureNarrativeStoryCursor(); } catch {}
+    try { await ensureNarrativeOutfitHistory(); } catch {}
 }
 
 function onResponseBackgroundHook(params: {

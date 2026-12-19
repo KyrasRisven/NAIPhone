@@ -869,6 +869,7 @@ async function editContact(contact: ChatContact) {
                                     if (c.lorebookId === PROTAGONIST_ID) await savePrefs({ ...await getPrefs(), protagonistName: newName.trim() || "Player" });
                                 }
                                 await saveChatState(state);
+                                void broadcastNaiphoneHostReady(undefined, true);   // 9.1.11: the apps read the new name
                                 if (_saveOtherRelationship) await _saveOtherRelationship();
                                 await _refreshEditContactOrigin();
                                 if (modalHandle) { if (_cpView) modalHandle.close(); else modalHandle.finish(); }

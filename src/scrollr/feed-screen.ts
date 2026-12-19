@@ -599,7 +599,7 @@ async function renderScrollrWindow(): Promise<void> {
 
                 // If user comments under a character post, give the post author a
                 // chance to answer next: 50% normally, 80% when @author is mentioned.
-                const _authorContact = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup);
+                const _authorContact = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.inContacts !== false);
                 if (_authorContact && freshPost.authorId !== freshState.currentPersonaId) {
                     const _allEntries = await getLorebookEntriesBrief();
                     const _mentions = Array.from(new Set(
@@ -634,7 +634,7 @@ async function renderScrollrWindow(): Promise<void> {
                 // Inbox DM chance: 40% normally, 80% when comment includes @mention.
                 const _iPrefs = await getPrefs();
                 if ((_iPrefs as any).scrollrEnableInbox !== false) {
-                    const _ac = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.lorebookId !== PROTAGONIST_ID);
+                    const _ac = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.inContacts !== false && c.lorebookId !== PROTAGONIST_ID);
                     const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
                     const _inboxChance = _hasMentionTag ? 80 : 40;
                     if (_ac && api.v1.random.int(1, 100) <= _inboxChance) {

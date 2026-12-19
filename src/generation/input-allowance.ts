@@ -152,20 +152,35 @@ function scrubBlobsForGeneration(text: string): string {
         .replace(/\S{2000,}/g, "[data removed]");
 }
 
-// Keeps newest lines while staying under token limit. Useful for transcript truncation.
-async function trimLinesToTokenLimit(text: string, model: string, limitTokens: number): Promise<string> {
-    if (!text || !text.trim() || limitTokens <= 0) return "";
-    const lines = text.split('\n');
-    const kept: string[] = [];
-    let used = 0;
-    for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i];
-        const lineTokens = await countTokens(line + "\n", model);
-        if (used + lineTokens > limitTokens) break;
-        kept.unshift(line);
-        used += lineTokens;
+// 9.1.11: cuts several chats to a token limit. Each one keeps its header and its newest lines.
+// Before, all chats were one text and the oldest lines went first, so the header was the first to go.
+async function trimChatsToTokenLimit(chats: { head: string; lines: string[] }[], model: string, limitTokens: number): Promise<string> {
+    if (!chats.length || limitTokens <= 0) return "";
+    const text = (c: { head: string; lines: string[] }) => `${c.head}\n${c.lines.join("\n")}\n`;
+    const all = chats.map(text).join("");
+    if (await countTokens(all, model) <= limitTokens) return all.trim();
+    const sized: { i: number; tokens: number }[] = [];
+    for (let i = 0; i < chats.length; i++) sized.push({ i, tokens: await countTokens(text(chats[i]), model) });
+    sized.sort((a, b) => a.tokens - b.tokens);   // a short chat leaves the rest of its share to the long ones
+    const out: string[] = chats.map(() => "");
+    let left = limitTokens;
+    for (let k = 0; k < sized.length; k++) {
+        const c = chats[sized[k].i];
+        const share = Math.floor(left / (sized.length - k));
+        if (sized[k].tokens <= share) { out[sized[k].i] = text(c); left -= sized[k].tokens; continue; }
+        let used = await countTokens(c.head + "\n", model);
+        const kept: string[] = [];
+        for (let n = c.lines.length - 1; n >= 0; n--) {
+            const t = await countTokens(c.lines[n] + "\n", model);
+            if (used + t > share) break;
+            kept.unshift(c.lines[n]);
+            used += t;
+        }
+        if (!kept.length) continue;
+        out[sized[k].i] = `${c.head}\n${kept.join("\n")}\n`;
+        left -= used;
     }
-    return kept.join('\n').trim();
+    return out.join("").trim();
 }
 
 // 9.1.6: the end of the story as plain text, for the lorebook key scan in chats.

@@ -3,32 +3,21 @@
 // rawText: the message text with *actions* and image prompts already stripped.
 // Returns an array of UIParts to push into msgContent.
 function buildVoiceBubbleParts(rawText: string, onPlay: () => void): UIPart[] {
-    // Letter range: Basic Latin letters, extended Latin (À-ÖØ-öø-ÿ), Latin Extended-A/B,
-    // Cyrillic (А-яЁё), combining diacritical marks (U+0300-U+036F)
-    const _voiceLetterRe = /[^\u0041-\u005A\u0061-\u007A\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u0400-\u04FF\u0300-\u036F0-9 !?,.:;'\-\n]/g;
-    // Strip western-style emoticons (combinations of :;8= with )([]]3PpD/\) before general cleanup
-    const _stripEmoticons = (s: string) =>
-        s.replace(/[:;8=][)(\[\]3PpD\/\\]+|[)(\[\]3PpD\/\\]+[:;8=]/g, ' ')
-         .replace(/ {2,}/g, ' ');
+    // 9.1.11: the same clean-up as the spoken text. The old one here kept only Latin and
+    // Cyrillic letters, and read the "8p" of "8pm" as a smiley.
     const cleanedText = (() => {
-        let s = rawText
-            .replace(/\*[^*]*\*/g, '')
-        s = _stripEmoticons(s);
-        s = s
-            .replace(_voiceLetterRe, ' ')
-            .replace(/ {2,}/g, ' ')
-            .trim();
+        let s = prepareTtsText(rawText);
         if (!s) return '';
         // Capitalise after sentence-ending punctuation; also clean spaces before . and ,
         s = s.replace(/ +([.,])/g, '$1');
         s = s.replace(/(^|[.!?]\s+)([a-zа-яёà-öø-ÿ])/g, (m, p, c) => p + c.toUpperCase());
         s = s.charAt(0).toUpperCase() + s.slice(1);
-        if (!'.!?'.includes(s[s.length - 1])) s += '.';
+        if (!/[.!?\u2026\u3002\uFF01\uFF1F\u061F]$/.test(s)) s += '.';
         return s;
     })();
 
     // Duration
-    const letters    = (rawText.match(/[a-zA-ZÀ-ÿ]/g) || []).length;
+    const letters    = (rawText.match(/[^\s.,!?*]/g) || []).length;
     const ellipsis   = (rawText.match(/\.\.\./g) || []).length;
     const loneDots   = (rawText.match(/(?<!\.)\.\s|(?<!\.)\.$/g) || []).length;
     const commas     = (rawText.match(/,/g) || []).length;

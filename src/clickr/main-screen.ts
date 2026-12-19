@@ -251,7 +251,7 @@ async function renderPhoneClickr(): Promise<void> {
     );
     const canBuyRandomPing = clickrData.clickrScore >= RANDOM_PING_COST && hasAnyPersonalPingTargets && !_generationBusy;
     const canBuyGiveAHand = adultContentEnabled && clickrData.clickrScore >= GIVE_A_HAND_COST && hasCharactersWithoutMessages && !_generationBusy;
-    const canBuyPartyStarter = clickrData.clickrScore >= PARTY_STARTER_COST && partyStarterEligibleCount >= 2 && !_generationBusy;
+    const canBuyPartyStarter = clickrData.clickrScore >= PARTY_STARTER_COST && partyStarterEligibleCount >= PARTY_STARTER_MIN_CONTACTS && !_generationBusy;
     const canBuyOopsie = adultContentEnabled && clickrData.clickrScore >= 300 && !_generationBusy;
     const canBuyOopsieChoice = adultContentEnabled && clickrData.clickrScore >= GET_THE_OOPSIE_COST && !_generationBusy;
     const bloomrDataForPeek = await getBloomrData();
@@ -271,7 +271,7 @@ async function renderPhoneClickr(): Promise<void> {
     }).length;
     const canBuyMatchMaker = clickrData.clickrScore >= MATCH_MAKER_COST && bloomrProfileCount >= 2 && !_generationBusy;
 
-    const meetsPartyStarterReq = partyStarterEligibleCount >= 2;
+    const meetsPartyStarterReq = partyStarterEligibleCount >= PARTY_STARTER_MIN_CONTACTS;
     const meetsPeekAMatchReq = Object.keys(bloomrDataForPeek).length >= 1;
     const meetsMatchMakerReq = bloomrProfileCount >= 2;
 
@@ -343,14 +343,14 @@ async function renderPhoneClickr(): Promise<void> {
                                     return (s.threads[threadId] || []).length === 0;
                                 });
                                 const pickPool = emptyThreadChars.length > 0 ? emptyThreadChars : allPersonal;
-                                if (pickPool.length === 0) return;
+                                if (pickPool.length === 0) throw new Error("No contacts."); // 9.1.11: gives the Credits back
                                 const selectedChar = pickPool[api.v1.random.int(0, pickPool.length - 1)];
                                 const threadId = getThreadId(s.currentPersonaId, selectedChar.lorebookId, false);
                                 s.threads[threadId] = s.threads[threadId] || [];
                                 const _rpPrefs = await getPrefs();
                                 applyClickrAutoRealismForThread(s, threadId, "rp", _rpPrefs);
                                 await saveChatState(s);
-                                await generateChatReply(
+                                const sent = await generateChatReply(
                                     selectedChar.lorebookId,
                                     null,
                                     false,
@@ -358,6 +358,8 @@ async function renderPhoneClickr(): Promise<void> {
                                     undefined,
                                     async (cid) => { await setNewMessageNotice(cid); }
                                 );
+                                // 9.1.11: the reply shows its own error and does not throw.
+                                if (!sent) throw new Error("No message came. You got your Credits back.");
                             } catch (e) {
                                 if (pointsSpent) {
                                     const refundData = await getClickrData();
@@ -387,7 +389,7 @@ async function renderPhoneClickr(): Promise<void> {
                         }
                     }),
                     "Something interesting is happening right now, but don't worry, you will be invited.",
-                    { met: meetsPartyStarterReq, requirementLabel: "Requires at least 2 contacts." }
+                    { met: meetsPartyStarterReq, requirementLabel: `Requires at least ${PARTY_STARTER_MIN_CONTACTS} contacts.` }
                 ),
                 buildClickrShopRow(
                     api.v1.ui.part.button({

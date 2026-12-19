@@ -394,6 +394,10 @@ async function renderLustronWindow(): Promise<void> {
                                                         return;
                                                     }
                                                     if (anyGenerationInProgress()) return;
+                                                    if (isDeletedContact(await getChatState(), _lustronActiveCreatorId)) {
+                                                        api.v1.ui.toast("They are not in your contacts any more. Add them again first.", { type: "warning" });
+                                                        return;
+                                                    }
                                                     _isLustronBusy = true;
                                                     try {
                                                         await lustronGeneratePost(_lustronActiveCreatorId, false);

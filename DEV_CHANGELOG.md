@@ -4,6 +4,18 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Bug check, third pass
+- Speaker names: `xialongSpeakerNameMatches` needs the whole text to be a known name, `speakerNameKeys` keeps only lorebook keys that are names, and `nameIndexIn` finds a name in a message. `cleanNameForContext` has a new rule, so a stored `charId` that came from the old rule is repaired on load.
+- `generateChatReply` returns true when a message (or an action) is in the chat. It still does not throw. The Clickr purchases use this for the refund.
+- `trimChatsToTokenLimit` replaces `trimLinesToTokenLimit`: each chat is cut on its own and keeps its header.
+- `CACHE_KEYS_BY_CHAT` and `CACHE_KEYS_BY_CONTACT` (`src/roleplay/end-scene-past-scenes.ts`) list the app cache stores that belong to a chat or a contact. Delete, purge and `migrateLorebookId` share them. Add a new store there.
+- Clock: `virtualClock.year` counts the New Years, so `currTimestamp` does not go back. `moveClockDays` is the one place that moves the day count and the date. `advanceClock` moves one year at most and ignores a number that is not finite. `rollbackClockToMessage` moves back only for the newest message on the phone and 180 minutes at most, with a `sync` tick.
+- Time skips are in the app cache as `chat_sim_skip`, by chat id. The old `director.skip` is still read.
+- Outfit words: `garmentTagMatchesPiece` compares whole words and the slots. `mergeOutfitTagsBySlot` keeps outerwear and shoes apart from tops.
+- `narrative_sync` layers from a texting chat have `under`: the story layer that is in effect again after 4 am. `dailyOutfitWithout` gives the outfit of the day for a layer that only adds pieces.
+- `naiphone_narrative_outfits` in history storage holds the `narrative_sync` layers, so they follow undo, redo and retry. `_historyMoves` drops an outfit read that started before an undo.
+- `broadcastNaiphoneHostReady(undefined, true)` also runs after an edit, an import or a link of a contact, so apps get the new list.
+
 ### Bug check, second pass: bugs with the same cause
 - Merge saves for smaller stores: `_storeBases`, `runInStoreQueue` and `csMergeRecords` in `src/storage/chat-state-merge.ts`. The image requests, the Bloomr data, the Credits, the app gallery entries and the Scrollr export use them. A save writes only what its caller changed.
 - `ReplyCommits` (`src/director/data-instructions.ts`): `directorInstructionFor`, `storyArcInstructionFor` and `hexInstructionFor` no longer clear the whisper, the beat, the Plix note or the hex count themselves. They add a function to the list, and `generateChatReply` runs the list after it saved the reply. `lastBeat` keeps the beat of the last reply for a Redo. Background messages and calls with `onSuccess` get no whisper and no beat. A call to `hexInstructionFor` without a list (the app RPC) still counts at once.

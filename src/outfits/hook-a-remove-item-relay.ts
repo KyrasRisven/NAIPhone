@@ -91,19 +91,30 @@ async function _getNarrativeLayer(characterId: string): Promise<ExtOutfitSnapsho
     const m = _outfitSnapshotCache.get(characterId);
     const layer = (m && m.get(NARRATIVE_SYNC_PROVIDER_ID)) || null;
     // A texting layer from an earlier day is no longer in effect: do not build on it.
-    if (layer && layer.dayKey && layer.dayKey !== await phoneDayKey()) return null;
+    // The story layer below it is (9.1.11).
+    if (layer && layer.dayKey && layer.dayKey !== await phoneDayKey()) return layer.under || null;
     return layer;
 }
 
 async function pushNarrativeOutfit(
     characterId: string,
-    snap: { mode: ExtOutfitMode; v5Tags?: string; suppressTags?: string; proseSummary?: string; tier?: ExtOutfitTier; dayKey?: string; note?: string }
+    snap: { mode: ExtOutfitMode; v5Tags?: string; suppressTags?: string; proseSummary?: string; tier?: ExtOutfitTier; dayKey?: string; note?: string; under?: ExtOutfitSnapshot }
 ): Promise<void> {
     if (!characterId) return;
+    // 9.1.11: a change from a text ends at 4 am, so the story's own layer stays below it. Before,
+    // the end date went on the story outfit too, and that was gone the next day.
+    const prior = await _getNarrativeLayer(characterId);
+    let under = prior && prior.dayKey ? prior.under : (prior || undefined);
+    if (!_narrativeScanDayKey) under = snap.dayKey ? (snap.under || (under && {
+        ...under,
+        // A story change on top of a text change: what came off comes off the story outfit too.
+        v5Tags: removeSuppressedOutfitTags(under.v5Tags, snap.suppressTags || ""),
+        suppressTags: _joinTagLists(under.suppressTags, snap.suppressTags || "")
+    })) : undefined;
     const dayKey = _narrativeScanDayKey || snap.dayKey || "";
     const note = _narrativeChangeNote || snap.note || "";
     await upsertOutfitSnapshot("", {
-        ...(dayKey ? { dayKey } : {}),
+        ...(dayKey ? { dayKey, ...(under ? { under } : {}) } : {}),
         ...(note ? { note } : {}),
         providerId: NARRATIVE_SYNC_PROVIDER_ID,
         characterId,
@@ -138,45 +149,60 @@ async function clearNarrativeOutfit(characterId: string): Promise<string[]> {
 // same kind of thing count as the same: legwear, underwear, bra, shirts and
 // other tops, jackets, bottoms, shoes, dresses. A tag matches only when it
 // names the same kind, so taking off socks never takes the shoes with it.
+// 9.1.11: only full words count ("bra" is not in "bracelet"), tops worn over a shirt are their own
+// group, and the two halves of a set ("bikini top", "pajama pants") are told apart by their slot.
 const GARMENT_GROUPS: string[][] = [
     ["stocking", "thighhigh", "thigh-high", "thigh high", "pantyhose", "tights", "kneehigh", "knee-high", "knee high", "sock", "fishnet", "legwear", "garter"],
-    ["panties", "panty", "underwear", "brief", "boxer", "thong", "g-string", "knicker", "underpant", "bloomer"],
+    ["panties", "panty", "underwear", "brief", "boxer", "thong", "g-string", "knickers", "underpants", "bloomer"],
     ["bra", "bralette", "bandeau", "sarashi", "chest wrap"],
-    ["shirt", "t-shirt", "tshirt", "tee", "blouse", "top", "tank", "camisole", "cami", "sweater", "hoodie", "sweatshirt", "jumper", "pullover", "polo", "turtleneck", "jersey", "tunic", "corset", "bustier", "vest"],
-    ["jacket", "coat", "blazer", "parka", "cardigan", "windbreaker", "overcoat", "trenchcoat", "anorak", "outerwear", "cape", "cloak"],
-    ["pants", "jeans", "trousers", "slacks", "shorts", "skirt", "leggings", "sweatpants", "joggers", "chinos", "khakis", "bottoms", "culottes", "hotpants"],
+    ["shirt", "t-shirt", "tshirt", "tee", "blouse", "top", "tank", "tanktop", "croptop", "camisole", "cami", "polo", "turtleneck", "jersey", "tunic", "corset", "bustier", "vest"],
+    ["sweater", "hoodie", "sweatshirt", "jumper", "pullover"],
+    ["jacket", "coat", "blazer", "parka", "cardigan", "windbreaker", "overcoat", "trenchcoat", "raincoat", "peacoat", "anorak", "outerwear", "cape", "capelet", "cloak"],
+    ["pants", "jeans", "trousers", "slacks", "shorts", "skirt", "miniskirt", "microskirt", "leggings", "sweatpants", "joggers", "chinos", "khakis", "bottoms", "culottes", "capris", "hotpants"],
     ["shoe", "sneaker", "boot", "heel", "sandal", "loafer", "flats", "slipper", "pump", "oxford", "clog", "flip-flop", "footwear"],
-    ["dress", "gown", "sundress", "jumpsuit", "romper", "overalls", "bodysuit", "leotard", "swimsuit", "bikini", "pajama", "pyjama", "pjs", "onesie", "kimono", "yukata", "robe", "uniform"],
+    ["dress", "gown", "sundress", "jumpsuit", "romper", "overalls", "kimono", "yukata", "uniform"],
+    ["swimsuit", "swimwear", "bikini", "bodysuit", "leotard"],
+    ["pajama", "pyjama", "pjs", "onesie", "nightgown", "sleepwear"],
+    ["robe", "bathrobe"],
     ["glasses", "sunglasses", "spectacles"],
     ["hat", "cap", "beanie", "beret", "helmet"],
     ["glove", "mitten"],
     ["scarf", "scarves"]
 ];
+// A tag in one of these groups is in no other: "bikini top" is swimwear, not a shirt.
+const GARMENT_SET_WORDS = ["bikini", "pajama", "boxer"];
 
 function _garmentStem(s: string): string {
-    return String(s || "").toLowerCase().replace(/[_]+/g, " ").replace(/\s+/g, " ").trim();
+    return String(s || "").toLowerCase().replace(/[_]+/g, " ").replace(/\s+/g, " ")
+        .replace(/\bdress (?=(?:shoe|boot|sock|shirt|pant|trouser|slack|short)s?\b)/g, "")
+        .replace(/\b(?:thigh|knee)[- ]?high (?=(?:boot|heel)s?\b)/g, "").trim();
+}
+
+function _hasWholeWord(text: string, word: string): boolean {
+    return new RegExp("(?:^|[^a-z])" + escapeRegExp(word) + "(?:s|es)?(?![a-z])").test(text);
 }
 
 function _garmentGroupsOf(s: string): number[] {
-    const t = ` ${_garmentStem(s)} `;
+    const t = _garmentStem(s);
     const out: number[] = [];
-    GARMENT_GROUPS.forEach((g, i) => {
-        // Word-start match, so "top" finds "tank top" but not "stop"; plural endings allowed.
-        if (g.some(w => t.indexOf(` ${w}`) !== -1 || t.indexOf(`-${w}`) !== -1)) out.push(i);
-    });
-    return out;
+    GARMENT_GROUPS.forEach((g, i) => { if (g.some(w => _hasWholeWord(t, w))) out.push(i); });
+    const set = out.filter(i => GARMENT_SET_WORDS.some(w => GARMENT_GROUPS[i].indexOf(w) !== -1));
+    return set.length ? set : out;
 }
 
 function garmentTagMatchesPiece(tag: string, piece: string): boolean {
     const t = _garmentStem(tag), p = _garmentStem(piece).replace(/^(?:my|her|his|their|the|a|an)\s+/, "");
     if (!t || !p || p.length < 3) return false;
-    const pSing = p.replace(/s$/, "");
-    if (t.indexOf(pSing) !== -1) return true;
+    const direct = t === p || _hasWholeWord(t, p.replace(/s$/, ""));
+    const ts = classifyOutfitTagSlot(t), ps = classifyOutfitTagSlot(p);
+    if (ts !== ps && ts !== "other" && ps !== "other") {
+        // "pajamas" takes both halves of them. "pajama top" leaves the pants on.
+        return direct && ps === "full_body" && ts !== "footwear";
+    }
+    if (direct) return true;
     const pg = _garmentGroupsOf(p);
     if (!pg.length) return false;
     const tg = _garmentGroupsOf(t);
-    // "tank top" vs "shirt": both tops. But "bra" is its own group, and a tag in
-    // several groups ("bikini top") matches any of them.
     return tg.some(i => pg.indexOf(i) !== -1);
 }
 
@@ -229,38 +255,53 @@ async function _applyNarrativeRemovalFallback(characterId: string, p: any): Prom
         if (slotNames[w]) kinds.add(slotNames[w]);
         else words.push(w);
     }
-    let current = "";
+    let current = "", patch = "", daily = "", isPatch = false;
     try {
         const eff = await resolveEffectiveOutfit(characterId, { appId: "core", allowIntimate: true, allowLiveQuery: false });
         current = eff.source === "provider" ? (eff.v5Tags || "") : "";
-        if (!current) {
-            const c = (await _cameraContacts()).find(x => x.lorebookId === characterId);
-            current = await outfitFor(characterId, c ? String(c.displayName || "") : "", undefined, "core");
-        }
+        // 9.1.11: a "patch" layer holds only the pieces that went on ("red scarf"). The rest of the
+        // clothes are today's outfit, or only in the lorebook.
+        isPatch = !!current && eff.mode === "patch";
+        const c = (await _cameraContacts()).find(x => x.lorebookId === characterId);
+        const name = c ? String(c.displayName || "") : "";
+        if (isPatch) {
+            patch = current;
+            daily = await dailyOutfitWithout(characterId, name, eff.suppressTags);
+            if (daily) current = mergeOutfitTagsBySlot(_tagList(daily), _tagList(patch)).merged.join(", ");
+        } else if (!current) current = await outfitFor(characterId, name, undefined, "core");
     } catch { }
-    const tags = String(current || "").split(",").map(t => t.trim()).filter(Boolean);
-    const kept: string[] = [];
-    const removed: any[] = [];
-    for (const tag of tags) {
-        const lc = tag.toLowerCase();
-        const hit = kinds.has(classifyOutfitTagSlot(tag)) || words.some(w => garmentTagMatchesPiece(lc, w));
-        if (hit) removed.push({ slot: classifyOutfitTagSlot(tag), itemId: "", name: tag });
-        else kept.push(tag);
+    const tags = _tagList(current);
+    const isHit = (tag: string): boolean => kinds.has(classifyOutfitTagSlot(tag)) || words.some(w => garmentTagMatchesPiece(tag, w));
+    let hits = tags.filter(isHit);
+    // No tag names the piece ("shirt" for a sweater). The only piece in the same slot is the one that is meant.
+    if (!hits.length) for (const w of words) {
+        const slot = classifyOutfitTagSlot(w);
+        const same = slot === "top" || slot === "bottom" || slot === "full_body" ? tags.filter(t => classifyOutfitTagSlot(t) === slot && isOuterwearTag(t) === isOuterwearTag(w)) : [];
+        if (same.length === 1 && hits.indexOf(same[0]) === -1) hits.push(same[0]);
     }
-    if (removed.length && !kept.some(t => isClothingTag(t))) {
+    const kept = tags.filter(t => hits.indexOf(t) === -1);
+    const removed: any[] = hits.map(t => ({ slot: classifyOutfitTagSlot(t), itemId: "", name: t }));
+    const sup = _joinTagLists(priorSup, removed.map(r => r.name).join(", "));
+    // With an unknown rest of the clothes, nothing left in the list does not mean naked.
+    if (removed.length && (!isPatch || daily) && !kept.some(t => isClothingTag(t))) {
         await pushNarrativeUndressed(characterId);
         return { removed };
     }
     if (removed.length) {
-        await pushNarrativeOutfit(characterId, { mode: "override", v5Tags: kept.join(", "), suppressTags: _joinTagLists(priorSup, removed.map(r => r.name).join(", ")), dayKey: priorDay });
+        const left = isPatch ? _tagList(patch).filter(t => hits.indexOf(t) === -1).join(", ") : kept.join(", ");
+        await pushNarrativeOutfit(characterId, { mode: isPatch ? "patch" : "override", v5Tags: left, suppressTags: sup, proseSummary: left || `not wearing ${sup}`, dayKey: priorDay });
         return { removed };
     }
     // The current tags are unknown (lorebook prose only): just keep the pieces out of the picture.
-    const sup = wanted.filter(w => !slotNames[w]);
-    if (!sup.length) return { removed: [] };
-    const allSup = _joinTagLists(priorSup, sup.join(", "));
-    await pushNarrativeOutfit(characterId, { mode: "patch", v5Tags: "", suppressTags: allSup, proseSummary: `not wearing ${allSup}`, dayKey: priorDay });
-    return { removed: sup.map(s => ({ slot: "", itemId: "", name: s })) };
+    const more = wanted.filter(w => !slotNames[w]);
+    if (!more.length) return { removed: [] };
+    const allSup = _joinTagLists(priorSup, more.join(", "));
+    // 9.1.11: what the layer puts on stays. It was lost when a piece came off that it does not have.
+    const keep = prior && prior.v5Tags ? prior : null;
+    await pushNarrativeOutfit(characterId, keep
+        ? { mode: keep.mode, v5Tags: keep.v5Tags, suppressTags: allSup, proseSummary: keep.proseSummary, tier: keep.tier, dayKey: priorDay }
+        : { mode: "patch", v5Tags: "", suppressTags: allSup, proseSummary: `not wearing ${allSup}`, dayKey: priorDay });
+    return { removed: more.map(s => ({ slot: "", itemId: "", name: s })) };
 }
 
 async function _reconcileNarrativeAfterRemoval(characterId: string, payload: any, ack: any): Promise<void> {
@@ -286,7 +327,7 @@ async function _reconcileNarrativeAfterRemoval(characterId: string, payload: any
     ].filter(Boolean).join(", ");
     const sup = _joinTagLists(layer.suppressTags, names);
     const keptTags = removeSuppressedOutfitTags(layer.v5Tags, names);
-    if (layer.v5Tags && keptTags !== layer.v5Tags && !keptTags.split(",").some(t => isClothingTag(t.trim()))) {
+    if (layer.mode === "override" && layer.v5Tags && keptTags !== layer.v5Tags && !keptTags.split(",").some(t => isClothingTag(t.trim()))) {
         await pushNarrativeOutfit(characterId, { mode: "override", v5Tags: "nude", proseSummary: "naked", tier: "intimate", note: layer.note, dayKey: layer.dayKey });
         return;
     }

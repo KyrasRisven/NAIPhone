@@ -8,6 +8,9 @@
 // Left in, each line became its own bubble.
 function scrubLeakedReasoning(text: string): string {
     let t = text || "";
+    // 9.1.11: a close tag with no open tag: all text before it is the plan.
+    const _close = t.match(/^[\s\S]*<\s*\/\s*think\s*>/i);
+    if (_close && !/<\s*think\s*>/i.test(_close[0])) t = t.slice(_close[0].length);
     const hadOpenThink = /<\s*think\s*>/i.test(t) && !/<\s*\/\s*think\s*>/i.test(t);
 
     // An unclosed think: drop it to the end of its paragraph. The message, when
@@ -34,8 +37,9 @@ function scrubLeakedReasoning(text: string): string {
 // Last resort for a reply the header clean-up reduced to nothing: drop one
 // leading speaker header ("[Name (09:05):]", "【Name】", "**Name**:",
 // "Name (09:05):") and keep the rest, if there is any real text in it.
-function salvageStrippedReply(text: string): string {
-    let t = String(text || "").trim().replace(/^"|"$/g, "").trim();
+// 9.1.11: names = the other speakers. What they "say" after it is not part of this message.
+function salvageStrippedReply(text: string, names: string[] = []): string {
+    let t = stripWrappingQuotes(String(text || ""));
     const bracket = t.match(/^\s*[\[\u3010]\s*[^\]\u3011\n]{1,50}[\]\u3011]\s*/);
     if (bracket) t = t.slice(bracket[0].length);
     else {
@@ -43,7 +47,38 @@ function salvageStrippedReply(text: string): string {
         if (colon) t = t.slice(colon[0].length);
     }
     t = t.trim();
+    const next = t.search(/\n\s*\u3010[^\u3011\n]{1,50}\u3011/);
+    if (next !== -1) t = t.slice(0, next);
+    t = truncateAtSpeaker(t, names).trim();
     return /[\p{L}\p{N}]/u.test(t) ? t : "";
+}
+
+// 9.1.11: removes the quotation marks around a whole reply, and a single one that was never closed.
+// A quoted word at the start or the end, or an inch mark, stays.
+function stripWrappingQuotes(text: string): string {
+    const t = String(text || "").trim();
+    const n = (t.match(/"/g) || []).length;
+    if (n === 2 && t.length > 2 && t[0] === '"' && t[t.length - 1] === '"') return t.slice(1, -1).trim();
+    if (n === 1 && t[0] === '"') return t.slice(1).trim();
+    if (n === 1 && t[t.length - 1] === '"' && !/\d"$/.test(t)) return t.slice(0, -1).trim();
+    return t;
+}
+
+// 9.1.11: the lorebook keys that are a name of this character ("Annie" for "Annie Smith").
+// Any other key ("coffee") can start a normal line, so it is no speaker.
+function speakerNameKeys(names: string[], keys: string[]): string[] {
+    const full = names.map(n => String(n || "").trim().toLowerCase()).filter(Boolean);
+    const words = full.join(" ").split(/[\s,.()]+/).filter(w => w.length >= 2 && !NAME_LEAD_RE.test(w));
+    return (keys || []).map(k => String(k || "").trim()).filter(k => {
+        const l = k.toLowerCase();
+        return !!l && (full.indexOf(l) !== -1 || l.split(/\s+/).some(w => words.indexOf(w) !== -1));
+    });
+}
+
+// 9.1.11: true for the inside of an old [picture prompt]. "[seriously]" is normal text.
+function looksLikePictureTags(inner: string): boolean {
+    const t = String(inner || "");
+    return /rating\s*:|\bnsfw\b|\b\d\+?(?:girl|boy|other)s?\b|\bno humans\b/i.test(t) || (t.match(/,/g) || []).length >= 3;
 }
 
 // Cut the reply at the first line written as someone else. Once a model writes
@@ -57,9 +92,11 @@ function truncateAtSpeaker(text: string, names: string[]): string {
     const re = new RegExp(
         "^\\s*[\\[\u3010*]*\\s*(?:" + ns.map(esc).join("|") + ")\\s*[*\\]\u3011]*\\s*"
         + "(?:\\(\\s*\\d{1,2}:\\d{2}\\s*\\))?\\s*[*\\]\u3011]*\\s*[:：]", "i");
+    // 9.1.11: also the header form of groups, which has no colon.
+    const head = new RegExp("^\\s*\u3010\\s*(?:" + ns.map(esc).join("|") + ")\\s*\u3011", "i");
     const lines = (text || "").split("\n");
     for (let k = 0; k < lines.length; k++) {
-        if (re.test(lines[k])) {
+        if (re.test(lines[k]) || head.test(lines[k])) {
             // A reply that OPENS as the player is nothing but an invented turn;
             // returning empty lets the retry loop roll again.
             return lines.slice(0, k).join("\n").trim();
@@ -89,6 +126,7 @@ function parseXialongSpeakerHeaderLine(line: string, knownSpeakers: string[]): {
     if (timeColon) {
         const speaker = timeColon[1].trim();
         if (/^(rating|emotion|subject_tags|scene_desc|angle|location_tags)$/i.test(speaker)) return null;
+        if (!xialongSpeakerNameMatches(speaker, knownSpeakers)) return null;   // "dinner (19:30): bring wine"
         return { speaker, body: (timeColon[2] || "").trim() };
     }
 
@@ -266,12 +304,12 @@ function logXialongChainTrimRawReply(rawModelReply: string, removedCount: number
 }
 
 /** Collect graphic emojis and ((...)) emoticons from the last NPC messages for ban-word hints. */
-function collectRecentNpcEmoticonBans(history: ChatMessage[], maxMessages = 2): string[] {
+function collectRecentNpcEmoticonBans(history: ChatMessage[], personaId = "", maxMessages = 2): string[] {
     const bans = new Set<string>();
     let found = 0;
     for (let i = history.length - 1; i >= 0 && found < maxMessages; i--) {
         const msg = history[i];
-        if (!msg || msg.senderId === PROTAGONIST_ID || msg.senderId === SYSTEM_ID) continue;
+        if (!msg || msg.senderId === PROTAGONIST_ID || msg.senderId === personaId || msg.senderId === SYSTEM_ID) continue;
         found++;
         const text = getActiveMsgText(msg);
         const emojiMatches = text.match(/\p{Extended_Pictographic}+/gu) || [];

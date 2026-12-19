@@ -86,6 +86,12 @@ async function getChatState(): Promise<ChatStorage> {
 
     if (!stored.threads) stored.threads = {};
     if (!stored.contacts) stored.contacts = [];
+    // 9.1.11: an imported file could put an empty message in a chat. Then no Messenger screen opened.
+    for (const tid of Object.keys(stored.threads)) {
+        const list = stored.threads[tid];
+        if (!Array.isArray(list)) stored.threads[tid] = [];
+        else if (list.some(m => !m || typeof m !== "object")) stored.threads[tid] = list.filter(m => m && typeof m === "object");
+    }
     if (!stored.currentPersonaId) stored.currentPersonaId = pickDefaultPersonaId(stored.contacts);
     if (!stored.virtualClock) stored.virtualClock = { hour: 9, minute: 0, enabled: true };
     for (const c of stored.contacts) {
@@ -104,6 +110,10 @@ async function getChatState(): Promise<ChatStorage> {
         }
         c.lorebookAwareness = normalizeAwarenessIds(c.lorebookAwareness);
         c.chatsAwareness = normalizeAwarenessIds(c.chatsAwareness);
+        // 9.1.11: a short name that the old rule cut wrong ("The", "Dr", "O").
+        if (c.charId && c.displayName && (!/^[A-Za-z]{4,}$/.test(c.charId) || NAME_LEAD_RE.test(c.charId)) && c.charId === oldCleanNameForContext(c.displayName)) {
+            c.charId = cleanNameForContext(c.displayName) || c.charId;
+        }
         syncGroupMemberOfflineStates(c);
     }
 

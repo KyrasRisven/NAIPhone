@@ -163,17 +163,20 @@ function formatRawModelReply(raw: string, model?: string): string {
     return stripXialongTrailingEmotion(raw || "");
 }
 
+// 9.1.11: the whole text must be a known name. Before, a text whose first word only started
+// like a name was taken for one ("same here: ..." with a character called Sam).
 function xialongSpeakerNameMatches(candidate: string, knownNames: string[]): boolean {
-    const n = (candidate || "").trim().toLowerCase();
+    const norm = (x: string) => String(x || "").toLowerCase().replace(/[*_.\u3010\u3011]/g, " ").replace(/\s+/g, " ").trim();
+    const n = norm(candidate);
     if (!n) return false;
-    const nFirst = (n.split(/\s+/)[0] || "").trim();
     for (const raw of knownNames) {
-        const k = (raw || "").trim().toLowerCase();
+        const k = norm(raw);
         if (!k) continue;
-        const kFirst = (k.split(/\s+/)[0] || "").trim();
-        if (n === k || nFirst === k || n === kFirst || nFirst === kFirst) return true;
-        if (nFirst.length >= 3 && k.startsWith(nFirst)) return true;
-        if (kFirst.length >= 3 && n.startsWith(kFirst)) return true;
+        if (n === k || n === norm(cleanNameForContext(raw))) return true;
+        const first = k.split(" ")[0];
+        if (n === first && first.length >= 2 && !NAME_LEAD_RE.test(first)) return true;
+        // "Ann Smith" for a character who is only known as "Ann" (both words with a capital letter)
+        if (n.split(" ")[0] === k && /^\S+ [^a-z\s]\S*$/.test(candidate.trim()) && candidate.trim() !== candidate.trim().toLowerCase()) return true;
     }
     return false;
 }
@@ -307,6 +310,7 @@ function cutRepetitionLoop(message: string): string {
 
 function capXialongReplyLength(text: string, maxMessages: number = XIALONG_MAX_MESSAGES): string {
     const msgs: string[] = [];
+    let count = 0, header = "";
     const prompt: string[] = [];
     let inPrompt = false;
     for (const line of (text || "").split("\n")) {
@@ -315,7 +319,9 @@ function capXialongReplyLength(text: string, maxMessages: number = XIALONG_MAX_M
         if (inPrompt && !l) continue;
         if (inPrompt) { prompt.push(line); continue; }
         if (!l) continue;
-        if (msgs.length >= maxMessages) continue;
+        if (count >= maxMessages) continue;
+        // 9.1.11: a 【Name】 line is no message. It goes in with the first text under it.
+        if (/^\u3010[^\u3011]{1,50}\u3011$/.test(l)) { header = l; continue; }
         let m = cutRepetitionLoop(l);
         // A message that merely repeats an earlier one is the same loop spread
         // across bubbles.
@@ -326,7 +332,9 @@ function capXialongReplyLength(text: string, maxMessages: number = XIALONG_MAX_M
                                  cut.lastIndexOf(".\u201d"), cut.lastIndexOf("\u2026"));
             m = end > XIALONG_MAX_MESSAGE_CHARS * 0.4 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, "") + "\u2026";
         }
+        if (header) { msgs.push(header); header = ""; }
         msgs.push(m);
+        count++;
     }
     return [...msgs, ...prompt].join("\n").trim();
 }

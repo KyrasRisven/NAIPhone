@@ -8,13 +8,14 @@
 //   4. from then on the model is sent the recap INSTEAD of the older messages
 interface ChatTimeSkip { msgId: string; recap: string; label: string; }
 
-const TIME_SKIP_SPANS: { label: string; divider: string; hour?: number }[] = [
-    { label: "A few hours", divider: "A few hours later" },
+const TIME_SKIP_SPANS: { label: string; divider: string; hour?: number; minutes?: number }[] = [
+    // 9.1.11: every jump moves the phone clock. hour = to that hour, minutes = by that much.
+    { label: "A few hours", divider: "A few hours later", minutes: 180 },
     { label: "Later that night", divider: "Later that night", hour: 23 },
     { label: "Next morning", divider: "The next morning", hour: 9 },
-    { label: "A few days", divider: "A few days later" },
-    { label: "A week", divider: "One week later" },
-    { label: "A month", divider: "One month later" }
+    { label: "A few days", divider: "A few days later", minutes: 3 * 1440 },
+    { label: "A week", divider: "One week later", minutes: 7 * 1440 },
+    { label: "A month", divider: "One month later", minutes: 30 * 1440 }
 ];
 var _timeSkipSpanIdx = 2;
 
@@ -26,10 +27,36 @@ const DIRECTOR_PACING_RULE: Record<string, string> = {
 };
 const DIRECTOR_CLIMAX_INSTRUCTION = "[ This is the turning point, in this next message: what has been building between them is acted on, said outright, or decided, right now. Commit to it fully. Do not defer, hedge, interrupt it, or leave it for later. ]";
 
-async function getChatTimeSkip(contactId: string): Promise<ChatTimeSkip | null> {
-    const c = await getAppCache();
-    const sk = (((c as any).chat_sim_director || {})[contactId] || {}).skip;
-    return sk && typeof sk.msgId === "string" && typeof sk.recap === "string" ? sk : null;
+// 9.1.11: a skip belongs to one chat (thread id), not to the contact. Another persona's chat with
+// the same character removed it. A skip from before that is still with the Director data.
+async function getChatTimeSkip(contactId: string, threadId = ""): Promise<ChatTimeSkip | null> {
+    const ok = (sk: any): sk is ChatTimeSkip => !!sk && typeof sk.msgId === "string" && typeof sk.recap === "string";
+    const s = await getChatState();
+    const tid = threadId || getThreadId(s.currentPersonaId, contactId, !!s.contacts.find(x => x.lorebookId === contactId)?.isGroup);
+    const c = await getAppCache() as any;
+    const sk = (c.chat_sim_skip || {})[tid];
+    if (ok(sk)) return sk;
+    const old = ((c.chat_sim_director || {})[contactId] || {}).skip;
+    return ok(old) && (s.threads[tid] || []).some(m => m.id === old.msgId) ? old : null;
+}
+async function setChatTimeSkip(contactId: string, threadId: string, sk: ChatTimeSkip | null): Promise<void> {
+    const c = await getAppCache() as any;
+    if (!c.chat_sim_skip || typeof c.chat_sim_skip !== "object") c.chat_sim_skip = {};
+    const old = (c.chat_sim_director || {})[contactId];
+    const was = c.chat_sim_skip[threadId];
+    if (sk) c.chat_sim_skip[threadId] = sk; else delete c.chat_sim_skip[threadId];
+    if (old && old.skip && (sk || !was || was.msgId === old.skip.msgId)) delete old.skip;
+    await saveAppCache(c);
+}
+
+// 9.1.11: minutes from now to the time after a skip. It never goes back.
+function timeSkipMinutes(span: { hour?: number; minutes?: number }, clock: { hour: number; minute: number }): number {
+    if (span.hour === undefined) return span.minutes || 0;
+    const now = clock.hour * 60 + clock.minute;
+    if (span.hour >= 20 && (clock.hour >= span.hour || clock.hour < 4)) return 60;   // it is that night already
+    const to = (span.hour * 60 - now + 1440) % 1440 || 1440;
+    // "The next morning" from an early morning is the day after. Before 4 am it is still the old day.
+    return span.hour < 12 && clock.hour >= 4 && clock.hour < span.hour ? to + 1440 : to;
 }
 
 
@@ -42,7 +69,7 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     const me = await resolveDisplayName(state.currentPersonaId);
     const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
     const full = state.threads[threadId] || [];
-    const prev = await getChatTimeSkip(contactId);
+    const prev = await getChatTimeSkip(contactId, threadId);
     const prevIdx = prev ? full.findIndex(m => m.id === prev.msgId) : -1;
     const recent = (prevIdx >= 0 ? full.slice(prevIdx) : full).slice(-120);
     const lines: string[] = [];
@@ -86,24 +113,12 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     const dividerText = `\u23e9 ${span.divider}` + (gap ? `\n${gap}` : "");
     // 9.1.10: a skip picks up a chat someone left.
     try { if (!contact.isGroup) await setChatLeft(threadId, null); } catch {}
-    const newId = await insertSystemMessage(contactId, dividerText);
+    const newId = await insertSystemMessage(contactId, dividerText, threadId);
     if (!newId) throw new Error("time skip: could not insert the divider");
-    await setDirectorData(contactId, { skip: { msgId: newId, recap: recap || (prev ? prev.recap : ""), label: span.divider } } as any);
+    await setChatTimeSkip(contactId, threadId, { msgId: newId, recap: recap || (prev ? prev.recap : ""), label: span.divider });
 
-    if (span.hour !== undefined) {
-        const st = await getChatState();
-        if (st.virtualClock && st.virtualClock.enabled) {
-            const _tsPrefs = await getPrefs();
-            const _prevTs = computeWorldTimestampMinutes(st.virtualClock, _tsPrefs);
-            // 9.1.5: a skip from evening to morning is the next day.
-            const _skipDays = setVirtualClockTime(st.virtualClock, span.hour, 0);
-            await saveChatState(st);
-            await shiftTrackedDateForClock(_skipDays);
-            const _skipPrefs = _skipDays ? await getPrefs() : _tsPrefs;
-            const _currTs = computeWorldTimestampMinutes(st.virtualClock, _skipPrefs);
-            await emitClockTick(_prevTs, _currTs, "manual_advance", st.virtualClock, _skipPrefs);
-        }
-    }
+    const _vc = (await getChatState()).virtualClock;
+    if (_vc.enabled) await advanceClock(timeSkipMinutes(span, _vc), "manual_advance");
 
     if (opener === "you") return;
     await generateChatReply(contactId, null, false, false, undefined, undefined,

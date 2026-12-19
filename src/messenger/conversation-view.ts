@@ -434,7 +434,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                         const th = s2.threads[tid2];
                                         const isLast = th[th.length - 1]?.id === delMsgId;
                                         s2.threads[tid2] = th.filter(m => m.id !== delMsgId);
-                                        if (isLast) await rollbackClockToMessage(s2.threads[tid2][s2.threads[tid2].length - 1]?.displayTime, s2);
+                                        if (isLast) await rollbackClockToMessage(s2.threads[tid2][s2.threads[tid2].length - 1]?.displayTime, s2, th[th.length - 1].timestamp);
                                         await saveChatState(s2);
                                         await renderChatWindow(contactId, false);
                                     }
@@ -538,7 +538,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                 s.threads[tid] = thread.filter(m => m.id !== delMsgId);
                                 if (isLast) {
                                     const newLast = s.threads[tid][s.threads[tid].length - 1];
-                                    await rollbackClockToMessage(newLast?.displayTime, s);
+                                    await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
                                 }
                                 await saveChatState(s);
                                 await pruneStaleMessengerImageRequests(s);
@@ -1282,7 +1282,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                 void emitInRoomRevert(contactId, [msg.id]);
                                                 if (isLast) {
                                                     const newLast = s.threads[tid][s.threads[tid].length - 1];
-                                                    await rollbackClockToMessage(newLast?.displayTime, s);
+                                                    await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
                                                 }
                                                 await saveChatState(s);
                                                 await pruneStaleMessengerImageRequests(s);
@@ -1322,7 +1322,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                                             void emitInRoomRevert(contactId, thread.slice(idx + 1).map(x => x.id));
                                                                             s.threads[tid] = thread.slice(0, idx + 1);
                                                                             const newLast = s.threads[tid][s.threads[tid].length - 1];
-                                                                            await rollbackClockToMessage(newLast?.displayTime, s);
+                                                                            await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
                                                                             await saveChatState(s);
                                                                             await pruneStaleMessengerImageRequests(s);
                                                                         }
@@ -1498,7 +1498,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                     });
                                     await shiftTrackedDateForClock(_mcDays);
                                     const _mcPrefsAfter = _mcDays ? await getPrefs() : _mcPrefs;
-                                    const _mcNextClock = { ..._mcStateBefore.virtualClock, hour: _parsed.h, minute: _parsed.m, dayIndex: (_mcStateBefore.virtualClock.dayIndex || 0) + _mcDays };
+                                    const _mcNextClock = (await getChatState()).virtualClock;
                                     const _mcCurrTs = computeWorldTimestampMinutes(_mcNextClock, _mcPrefsAfter);
                                     await emitClockTick(_mcPrevTs, _mcCurrTs, "manual_advance", _mcNextClock, _mcPrefsAfter);
                                 }
