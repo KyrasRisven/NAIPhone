@@ -52,6 +52,14 @@ Then make the release:
 
 One-time setup for GitHub Pages: Settings › Pages › Source: "GitHub Actions", and Settings › Environments › github-pages › Deployment branches and tags: add the tag rules `v*` and `*-v*`, because a release runs the workflow on its tag.
 
+A second repo, such as a fork, can hold a backup of the Pages site. The bridge reads it when the main site does not answer. The workflow `backup-site.yml` in the second repo builds the site once an hour from the releases of the main repo, and publishes it when something changed. The second repo needs no releases of its own. Setup in the second repo:
+
+1. Settings › Secrets and variables › Actions › Variables: add `BACKUP_OF` with the value `MPotts93/NAIPhone`.
+2. Settings › Pages › Source: "GitHub Actions".
+3. In the Actions tab, enable **Backup site** if GitHub shows it as disabled, and run it one time by hand.
+
+In a public repo, GitHub stops the schedule after 60 days with no activity in the repo. Enable the workflow again in the Actions tab then.
+
 ## Things that have bitten us
 
 - **QuickJS.** NovelAI runs scripts in QuickJS. Avoid the `u` regex flag and `\p{...}` classes; some escapes that browsers accept, QuickJS rejects.

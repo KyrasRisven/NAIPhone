@@ -33,6 +33,8 @@
 #      lets only the default branch deploy. Without the rules, GitHub stops the
 #      deploy with "Tag ... is not allowed to deploy to github-pages due to
 #      environment protection rules". A run by hand from main works without them.
+# In a backup repo (variable BACKUP_OF, see backup-site.yml), this workflow leaves
+# the Pages site alone.
 # To publish again by hand (for example after a file was added late, or after a
 # release was deleted), run this workflow from the Actions tab.
 name: Publish release to Pages
@@ -51,6 +53,7 @@ concurrency:
 
 jobs:
   publish:
+    if: vars.BACKUP_OF == ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,0 +1,99 @@
+# Keeps a backup of the GitHub Pages site of another repo.
+#
+# The bridge reads the newest scripts from the Pages site of the main repo. When
+# that site does not answer, the bridge tries the next repo of Settings > Updates in
+# the phone. This workflow runs in that second repo. Once an hour, it builds the
+# same site from the releases of the main repo (tools/pages-site.mjs), and publishes
+# it when something changed. The second repo needs no releases of its own.
+#
+# One-time setup in the backup repo:
+#   1. Settings > Secrets and variables > Actions > Variables: add the variable
+#      BACKUP_OF with the main repo, for example MPotts93/NAIPhone. Without this
+#      variable, the workflow does nothing.
+#   2. Settings > Pages > Build and deployment > Source: "GitHub Actions".
+#   3. Actions tab > "Backup site": enable the workflow if GitHub shows it as
+#      disabled (GitHub does this for schedules in a fork), then run it one time by
+#      hand. A run by hand always publishes.
+#
+# GitHub runs a schedule only from the default branch, so this file must be there.
+# In a public repo, GitHub stops the schedule after 60 days with no activity in the
+# repo. To start it again, enable the workflow in the Actions tab. This is also why
+# the schedule is not in pages.yml: GitHub would then stop the publishing of
+# releases too.
+name: Backup site
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: vars.BACKUP_OF != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Before the next step, which needs the address of the Pages site.
+      - id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build the site from the releases of the main repo
+        env:
+          SOURCE_REPO: ${{ vars.BACKUP_OF }}
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/pages-site.mjs site
+
+      - name: Compare with the live site
+        id: compare
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          new=$(jq -r .digest site/latest/latest.json)
+          # No answer, or a site with no digest, counts as a change.
+          live=$(curl -fsSL --max-time 30 "${PAGES_URL%/}/latest/latest.json?run=$GITHUB_RUN_ID" | jq -r .digest) || live=""
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$new" = "$live" ]; then
+            echo "The live site is up to date"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.compare.outputs.changed == 'true'
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

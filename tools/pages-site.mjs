@@ -1,9 +1,11 @@
-// Builds the GitHub Pages site from the published releases of this repo.
-// .github/workflows/pages.yml runs it after each release.
+// Builds the GitHub Pages site from the published releases of a repo.
+// .github/workflows/pages.yml runs it after each release of this repo.
+// .github/workflows/backup-site.yml runs it on a schedule in a backup repo, with
+// the releases of the main repo.
 //
 // Usage: node tools/pages-site.mjs [outDir]          (default: site)
-//   GITHUB_REPOSITORY  owner/repo
-//   GH_TOKEN           token with read access to the repo
+//   SOURCE_REPO        owner/repo with the releases (default: GITHUB_REPOSITORY)
+//   GH_TOKEN           token with read access to that repo
 //   PAGES_URL          address of the Pages site
 //   TAG                tag of the release that started the run (optional)
 //
@@ -21,12 +23,12 @@
 //   latest/NAIPhone-bridge.user.js  the bridge from the full release
 //   latest/NAIPhone.zip             the zip of the full release (bridge 8.4.30 and
 //                                   older read it, and it is a plain download)
-import fs from "fs"; import path from "path"; import { execFileSync } from "child_process";
+import fs from "fs"; import path from "path"; import { execFileSync } from "child_process"; import { createHash } from "crypto";
 
 const OUT = path.resolve(process.argv[2] || "site");
 const LATEST = path.join(OUT, "latest");
 const API = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
-const REPO = process.env.GITHUB_REPOSITORY || "";
+const REPO = process.env.SOURCE_REPO || process.env.GITHUB_REPOSITORY || "";
 const TOKEN = process.env.GH_TOKEN || "";
 const TAG = process.env.TAG || "";
 const PAGES_URL = (process.env.PAGES_URL || "").replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "");
@@ -36,7 +38,8 @@ const BRIDGE_FILE = "NAIPhone-bridge.user.js";
 
 const die = (m) => { console.log(`::error::${m}`); process.exit(1); };
 const warn = (m) => console.log(`::warning::${m}`);
-if (!REPO || !PAGES_URL) die("GITHUB_REPOSITORY or PAGES_URL is not set");
+if (!/^[\w.-]+\/[\w.-]+$/.test(REPO)) die(`"${REPO}" is no repo in the form owner/repo`);
+if (!PAGES_URL) die("PAGES_URL is not set");
 
 async function get(url, accept, okMissing) {
     const res = await fetch(url, { headers: { accept, "user-agent": "naiphone-pages", "x-github-api-version": "2022-11-28", ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}) } });
@@ -108,7 +111,7 @@ const tagged = releases.map(r => ({ r, t: parseTag(r.tag_name) })).filter(x => x
 // 2. The newest full release.
 const full = tagged.find(x => !x.t.app && assetOf(x.r, ".zip"));
 if (!full) die("No published full release (tag v9.1.11) with a .zip file");
-console.log(`Full release: ${full.r.tag_name}`);
+console.log(`Full release: ${full.r.tag_name} of ${REPO}`);
 fs.rmSync(LATEST, { recursive: true, force: true });
 fs.mkdirSync(LATEST, { recursive: true });
 const zipPath = path.join(LATEST, "NAIPhone.zip");
@@ -164,7 +167,11 @@ for (const e of scripts) {
     e.bytes = Buffer.byteLength(e.text);
     delete e.text;
 }
-const list = { tag: full.r.tag_name, name: full.r.name || full.r.tag_name, publishedAt: full.r.published_at, zip: "NAIPhone.zip", zipBytes: fs.statSync(zipPath).size, bridgeVersion, scripts };
+// digest: one value for all files. backup-site.yml compares it with the live site.
+const hash = createHash("sha256");
+for (const f of fs.readdirSync(LATEST).sort()) hash.update(f + "\0").update(fs.readFileSync(path.join(LATEST, f)));
+hash.update(JSON.stringify([full.r.tag_name, full.r.name, full.r.published_at, scripts]));
+const list = { digest: hash.digest("hex"), source: REPO, tag: full.r.tag_name, name: full.r.name || full.r.tag_name, publishedAt: full.r.published_at, zip: "NAIPhone.zip", zipBytes: fs.statSync(zipPath).size, bridgeVersion, scripts };
 fs.writeFileSync(path.join(LATEST, "latest.json"), JSON.stringify(list, null, 1) + "\n");
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 fs.writeFileSync(path.join(OUT, "index.html"), `<!doctype html><meta charset="utf-8"><title>NAIPhone</title><h1>${esc(list.name)}</h1>
