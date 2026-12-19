@@ -1,44 +1,80 @@
 // ── Storage: app cache & new-message notice ─────────────────────────────────
+var _appCacheSnap: { at: number; data: AppCache } | null = null;
+var _appCacheSnapEpoch = 0;
+var _appCacheLoadInFlight: { epoch: number; promise: Promise<AppCache> } | null = null;
+const APP_CACHE_SNAP_TTL_MS = 3000;
+function invalidateAppCacheSnap(): void {
+    _appCacheSnap = null;
+    _appCacheLoadInFlight = null;
+    _appCacheSnapEpoch++;
+}
+
 // Loads transient UI state (draft text, typing indicator) from api.v1.storage with safe defaults.
 async function getAppCache(): Promise<AppCache> {
-    const stored = await guardedStorageGetOrDefault(STORAGE_KEY_CACHE, DEFAULT_CACHE) as AppCache;
-    let _cacheDirty = false;
-    if (!stored.chat_sim_draft_msg)         stored.chat_sim_draft_msg = {};
-    if (!Array.isArray(stored.recentChats)) stored.recentChats = [];
-    if (!stored.chat_sim_attachment_media_body) stored.chat_sim_attachment_media_body = {};
-    if (!stored.chat_sim_typing_for)        stored.chat_sim_typing_for = "";
-    if (!stored.chat_sim_add_contact_input) stored.chat_sim_add_contact_input = "";
-    if (typeof stored.lastConversation !== "string") {
-        stored.lastConversation = "";
-        _cacheDirty = true;
+    if (_appCacheSnap && Date.now() - _appCacheSnap.at < APP_CACHE_SNAP_TTL_MS) {
+        return cloneChatStateTree(_appCacheSnap.data);
     }
-    if (!stored.chat_sim_force_scroll_bottom) stored.chat_sim_force_scroll_bottom = {};
-    if (!stored.chat_sim_thought_frozen) stored.chat_sim_thought_frozen = {};
-    if (typeof stored.scrollr_current_page !== "number" || !isFinite(stored.scrollr_current_page) || stored.scrollr_current_page < 1) {
-        stored.scrollr_current_page = 1;
-        _cacheDirty = true;
+    const _epoch = _appCacheSnapEpoch;
+    if (_appCacheLoadInFlight && _appCacheLoadInFlight.epoch === _epoch) {
+        return cloneChatStateTree(await _appCacheLoadInFlight.promise);
     }
-    const _in = Array.isArray(stored.tokensInputUsage)
-        ? stored.tokensInputUsage.map(_sanitizeTokenCounterEntry).filter(Boolean) as TokenCounterEntry[]
-        : [];
-    const _out = Array.isArray(stored.tokensOutputUsage)
-        ? stored.tokensOutputUsage.map(_sanitizeTokenCounterEntry).filter(Boolean) as TokenCounterEntry[]
-        : [];
-    if (!Array.isArray(stored.tokensInputUsage) || _in.length !== stored.tokensInputUsage.length) {
-        stored.tokensInputUsage = _in;
-        _cacheDirty = true;
+    const _p = (async (): Promise<AppCache> => {
+        // 9.1.11 (B35): pass a fresh default clone so DEFAULT_CACHE is never mutated.
+        const stored = await guardedStorageGetOrDefault(STORAGE_KEY_CACHE, { ...DEFAULT_CACHE, chat_sim_draft_msg: {} }) as AppCache;
+        let _cacheDirty = false;
+        if (!stored.chat_sim_draft_msg)         stored.chat_sim_draft_msg = {};
+        if (!Array.isArray(stored.recentChats)) stored.recentChats = [];
+        if (!stored.chat_sim_attachment_media_body) stored.chat_sim_attachment_media_body = {};
+        if (!stored.chat_sim_typing_for)        stored.chat_sim_typing_for = "";
+        if (!stored.chat_sim_add_contact_input) stored.chat_sim_add_contact_input = "";
+        if (typeof stored.lastConversation !== "string") {
+            stored.lastConversation = "";
+            _cacheDirty = true;
+        }
+        if (!stored.chat_sim_force_scroll_bottom) stored.chat_sim_force_scroll_bottom = {};
+        if (!stored.chat_sim_thought_frozen) stored.chat_sim_thought_frozen = {};
+        if (typeof stored.scrollr_current_page !== "number" || !isFinite(stored.scrollr_current_page) || stored.scrollr_current_page < 1) {
+            stored.scrollr_current_page = 1;
+            _cacheDirty = true;
+        }
+        const _in = Array.isArray(stored.tokensInputUsage)
+            ? stored.tokensInputUsage.map(_sanitizeTokenCounterEntry).filter(Boolean) as TokenCounterEntry[]
+            : [];
+        const _out = Array.isArray(stored.tokensOutputUsage)
+            ? stored.tokensOutputUsage.map(_sanitizeTokenCounterEntry).filter(Boolean) as TokenCounterEntry[]
+            : [];
+        if (!Array.isArray(stored.tokensInputUsage) || _in.length !== stored.tokensInputUsage.length) {
+            stored.tokensInputUsage = _in;
+            _cacheDirty = true;
+        }
+        if (!Array.isArray(stored.tokensOutputUsage) || _out.length !== stored.tokensOutputUsage.length) {
+            stored.tokensOutputUsage = _out;
+            _cacheDirty = true;
+        }
+        if (_cacheDirty) await guardedStorageSet(STORAGE_KEY_CACHE, stored);
+        if (_appCacheSnapEpoch === _epoch) {
+            _appCacheSnap = { at: Date.now(), data: cloneChatStateTree(stored) };
+        }
+        return stored;
+    })();
+    _appCacheLoadInFlight = { epoch: _epoch, promise: _p };
+    try {
+        return cloneChatStateTree(await _p);
+    } finally {
+        if (_appCacheLoadInFlight && _appCacheLoadInFlight.epoch === _epoch) {
+            _appCacheLoadInFlight = null;
+        }
     }
-    if (!Array.isArray(stored.tokensOutputUsage) || _out.length !== stored.tokensOutputUsage.length) {
-        stored.tokensOutputUsage = _out;
-        _cacheDirty = true;
-    }
-    if (_cacheDirty) await guardedStorageSet(STORAGE_KEY_CACHE, stored);
-    return stored;
 }
 
 // Persists transient UI state to api.v1.storage.
 async function saveAppCache(cache: AppCache): Promise<void> {
-    await guardedStorageSet(STORAGE_KEY_CACHE, cache);
+    invalidateAppCacheSnap();
+    try {
+        await guardedStorageSet(STORAGE_KEY_CACHE, cache);
+    } finally {
+        invalidateAppCacheSnap();
+    }
 }
 
 async function setNewMessageNotice(contactId: string, label: string = "New Message"): Promise<void> {

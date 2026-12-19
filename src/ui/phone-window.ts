@@ -355,9 +355,19 @@ async function openMainPhoneWindow(options: WindowOptions): Promise<PhoneWindowH
             if (!_has("nai-flexy-adopt")) _add.push(buildFlexyAdoptDoor());
             _add.push(...phoneCuePart());
             if (!_has("nai-required-bridge")) _add.push(requiredBridgePart());
-            if (!_has("nai-bridge-keep-png")) _add.push(await bridgeKeepPngPart());
-            if (!_has(FIT_WINDOW_PART_ID)) _add.push(await bridgeFitWindowPart());
-            if (!_has(UPDATE_REPOS_PART_ID)) _add.push(await bridgeUpdateReposPart());
+            const _needKeepPng = !_has("nai-bridge-keep-png");
+            const _needFitWin = !_has(FIT_WINDOW_PART_ID);
+            const _needUpdateRepos = !_has(UPDATE_REPOS_PART_ID);
+            if (_needKeepPng || _needFitWin || _needUpdateRepos) {
+                const [_keepPngP, _fitWinP, _updateReposP] = await Promise.all([
+                    _needKeepPng ? bridgeKeepPngPart() : Promise.resolve(null),
+                    _needFitWin ? bridgeFitWindowPart() : Promise.resolve(null),
+                    _needUpdateRepos ? bridgeUpdateReposPart() : Promise.resolve(null)
+                ]);
+                if (_keepPngP) _add.push(_keepPngP);
+                if (_fitWinP) _add.push(_fitWinP);
+                if (_updateReposP) _add.push(_updateReposP);
+            }
             if (!_has(TTS_CUE_PART_ID)) _add.push(ttsCuePart());
             if (!_has("nai-purge-image-ids")) {
                 const _purgeNode = takePendingBridgeImagePurgePart(true);

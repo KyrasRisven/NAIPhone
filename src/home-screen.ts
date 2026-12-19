@@ -132,19 +132,21 @@ let _npdAutoChecked = false;
 let _npdAuto = true; // mirror of AppCache.npd_auto for the settings checkbox
 async function renderPhoneHome(): Promise<void> {
     await notifyActiveExternalAppOnLeave("home");
-    // 9.1.5: once per session, load <<<NAIPHONE_DATA>>> blocks that changed.
-    if (!_npdAutoChecked) {
-        _npdAutoChecked = true;
-        try {
-            // 9.1.11: with lorebook data in memory, read the blocks now, changed or not.
-            if (await npdMemIsOn()) await npdMemSnap();
-            _npdAuto = (await getAppCache()).npd_auto !== false;
-            if (_npdAuto) await importNaiphoneLoreData(true);
-        }
-        catch (e) { api.v1.error("[NAIPhone] lorebook data auto-load failed", e); }
+    // 9.1.11: ensure lorebook-backed fields decode before reading chat state; auto-load runs after Home paints.
+    if (!_npdAutoChecked && await npdMemIsOn()) {
+        try { await npdMemSnap(); }
+        catch (e) { api.v1.error("[NAIPhone] lorebook data snapshot failed", e); }
     }
-    const clockState = await getChatState();
-    const homeWallpaper = (await guardedStorageGet("home_wallpaper") as string) || "";
+    const [clockState, homeWallpaperRaw, _homePrefs, _homeCache, _lustronAdultEnabledRaw, _bSeen] = await Promise.all([
+        getChatState(),
+        guardedStorageGet("home_wallpaper"),
+        getPrefs(),
+        getAppCache(),
+        getConfigValue("enable_adult_content"),
+        getUnreadSeen().catch(() => null)
+    ]);
+    const homeWallpaper = (homeWallpaperRaw as string) || "";
+    const _lustronAdultEnabled = _lustronAdultEnabledRaw === true;
     let timeStr: string;
     if (clockState.virtualClock.enabled) {
         timeStr = formatClockTime(clockState.virtualClock);
@@ -155,18 +157,40 @@ async function renderPhoneHome(): Promise<void> {
 
     // Status bar — showHome: false because we ARE the Home screen.
     // Full right-side icon set (settings / bars / battery).
-    const _homeLastChatBtn = await buildLastConversationShortcutButton();
-    const statusBar = await buildPhoneStatusBar({
-        showClock: true,
-        showHome:  false,
-        extraRight: _homeLastChatBtn ? [_homeLastChatBtn] : [],
-        onRefresh: () => renderPhoneHome()
-    });
-
-    // ── Current POV avatar + logout & menu buttons (top row) ─────────────────
-    const currentPersonaName = await resolveDisplayName(clockState.currentPersonaId);
+    const _homeLastChatBtn = await buildLastConversationShortcutButton(clockState, _homeCache);
     const _povContact = clockState.contacts.find(c => c.lorebookId === clockState.currentPersonaId);
-    const _povColor = _povContact ? await resolveAvatarColor(_povContact) : undefined;
+    const currentPersonaName = (_povContact && String(_povContact.displayName || "").trim())
+        ? _povContact.displayName
+        : await resolveDisplayName(clockState.currentPersonaId);
+
+    // 9.1.0: apps from other .naiscript files sit beside the built-in ones.
+    const _homeAppDefs: Record<string, { partId: string; emoji: string; label: string; iconBg: string; iconShadow: string; launch: () => void | Promise<void>; disabled?: boolean }> = {
+        ...buildHomeAppDefs(_homePrefs.currentWeather, _lustronAdultEnabled),
+        ...buildExternalHomeAppDefs(_lustronAdultEnabled)
+    };
+    const _homeAppOrder = mergeRegisteredExtAppOrder(_homePrefs.app_order || DEFAULT_HOME_APP_ORDER);
+    const _homeAppHide = new Set(_homePrefs.app_hide || []);
+    for (const n of Object.keys(_homeAppDefs)) if (isLiteMissingHomeApp(n)) _homeAppHide.add(n);
+    if (shouldHideAdultApps(_homePrefs, _lustronAdultEnabled))
+        for (const n of Object.keys(_homeAppDefs)) if (isAdultOnlyHomeApp(n)) _homeAppHide.add(n);
+    const _visibleApp = (n: string) => !_homeAppHide.has(n) && _homeAppOrder.includes(n as any);
+    const _showMessengerBadge = _visibleApp("Messenger");
+    const _showScrollrBadge = _visibleApp("Scrollr");
+    const _showLustronBadge = _visibleApp("Lustron") && _lustronAdultEnabled;
+
+    const [statusBar, _povColor, _locAvail, _scrollrBadgeState, _lustronBadgeData] = await Promise.all([
+        buildPhoneStatusBar({
+            showClock: true,
+            showHome:  false,
+            extraRight: _homeLastChatBtn ? [_homeLastChatBtn] : [],
+            state: clockState,
+            onRefresh: () => renderPhoneHome()
+        }),
+        _povContact ? resolveAvatarColor(_povContact) : Promise.resolve(undefined),
+        _showMessengerBadge && _homePrefs.hideLocationChat !== true ? locationChatAvailable().catch(() => false) : Promise.resolve(false),
+        _showScrollrBadge ? getScrollrState().catch(() => null) : Promise.resolve(null),
+        _showLustronBadge ? getLustronData().catch(() => null as LustronData | null) : Promise.resolve(null as LustronData | null)
+    ]);
     const _povLetter = getFirstLetter(currentPersonaName);
     const _povAvatarSrc = _povContact?.avatar || makeAvatarSvg(_povLetter, 32, _povColor);
 
@@ -250,18 +274,6 @@ async function renderPhoneHome(): Promise<void> {
     // Wrap everything in a single flex column (height:100%, display:flex, flexDirection:column)
     // so the inner body column's flexGrow:"1" has a flex parent to fill.
     // This mirrors the layout pattern used by renderScrollrWindow and renderChatWindow.
-    const _homePrefs = await getPrefs();
-    const _lustronAdultEnabled = (await getConfigValue("enable_adult_content")) === true;
-    // 9.1.0: apps from other .naiscript files sit beside the built-in ones.
-    const _homeAppDefs: Record<string, { partId: string; emoji: string; label: string; iconBg: string; iconShadow: string; launch: () => void | Promise<void>; disabled?: boolean }> = {
-        ...buildHomeAppDefs(_homePrefs.currentWeather, _lustronAdultEnabled),
-        ...buildExternalHomeAppDefs(_lustronAdultEnabled)
-    };
-    const _homeAppOrder = mergeRegisteredExtAppOrder(_homePrefs.app_order || DEFAULT_HOME_APP_ORDER);
-    const _homeAppHide = new Set(_homePrefs.app_hide || []);
-    for (const n of Object.keys(_homeAppDefs)) if (isLiteMissingHomeApp(n)) _homeAppHide.add(n);
-    if (shouldHideAdultApps(_homePrefs, _lustronAdultEnabled))
-        for (const n of Object.keys(_homeAppDefs)) if (isAdultOnlyHomeApp(n)) _homeAppHide.add(n);
     const _homeColumns = _homePrefs.app_columns === 4 ? 4 : 3;
     const _homeColSize = _homeColumns === 4 ? 64 : 72;
     const _homeIconSize = _homeColSize - 2;
@@ -269,19 +281,17 @@ async function renderPhoneHome(): Promise<void> {
     // 9.1.1: unread counts for the icons. A failure here only hides the badges.
     const _homeBadges: Record<string, number> = {};
     try {
-        const _bState = await getChatState();
-        const _bSeen = await getUnreadSeen();
-        if (baselineUnreadSeen(_bSeen, _bState)) await saveUnreadSeen(_bSeen);
-        const _visible = (n: string) => !_homeAppHide.has(n) && _homeAppOrder.includes(n as any);
-        if (_visible("Messenger")) _homeBadges.Messenger = countMessengerUnread(_bState, _bSeen, (await getPrefs()).hideLocationChat === true || !(await locationChatAvailable()));
-        if (_visible("Scrollr")) _homeBadges.Scrollr = countScrollrUnread((await getScrollrState()).posts, _bSeen, _bState.currentPersonaId);
-        if (_visible("Lustron") && _lustronAdultEnabled) {
-            const _lus = await getLustronData();
-            let _ln = 0;
-            for (const [cid, cr] of Object.entries(_lus.creators || {})) {
-                if (cid !== _bState.currentPersonaId) _ln += lustronCountUnviewedPosts(cr);
+        if (_bSeen) {
+            if (baselineUnreadSeen(_bSeen, clockState)) void saveUnreadSeen(_bSeen);
+            if (_showMessengerBadge) _homeBadges.Messenger = countMessengerUnread(clockState, _bSeen, _homePrefs.hideLocationChat === true || !_locAvail);
+            if (_showScrollrBadge && _scrollrBadgeState) _homeBadges.Scrollr = countScrollrUnread(_scrollrBadgeState.posts, _bSeen, clockState.currentPersonaId);
+            if (_showLustronBadge && _lustronBadgeData) {
+                let _ln = 0;
+                for (const [cid, cr] of Object.entries(_lustronBadgeData.creators || {})) {
+                    if (cid !== clockState.currentPersonaId) _ln += lustronCountUnviewedPosts(cr);
+                }
+                _homeBadges.Lustron = _ln;
             }
-            _homeBadges.Lustron = _ln;
         }
     } catch (e) { api.v1.log("[Badges] skipped:", e); }
     const _homeAppIcons = _homeAppOrder
@@ -290,7 +300,6 @@ async function renderPhoneHome(): Promise<void> {
             const def = _homeAppDefs[name];
             return appIcon(def.partId, def.emoji, def.label, def.iconBg, def.iconShadow, () => { void def.launch(); }, _homeIconSize, def.disabled === true, _homeBadges[name] || 0);
         });
-    const _homeCache = await getAppCache();
     const _modelWarningViewed = _homePrefs.modelWarningViewed === true;
     const _autoStoryInjection = _homePrefs.autoStoryInjection !== false;
     const _lastVersionAtHome = (_homePrefs.lastVersion || "").trim();
@@ -304,15 +313,8 @@ async function renderPhoneHome(): Promise<void> {
 
     const content: UIPart[] = [];
     if (!_imageRefsBridgeBulkSyncedThisSession) {
-        const refs = await getImageReferencesStore();
-        const roster = await buildBridgeContactsRoster();
-        content.push(buildImageReferencesBridgeSyncPart({
-            action: "bulk",
-            gen: ++_imageRefsBridgeSyncGen,
-            references: serializeImageReferencesForBridgeSync(refs),
-            contacts: roster
-        }));
-        _imageRefsBridgeBulkSyncedThisSession = true;
+        // 9.1.11: mount a tiny placeholder node now; scheduleDeferredImageRefsBulkSync pushes the payload after first paint.
+        content.push(buildImageReferencesBridgeSyncPart({ action: "bulk", gen: 0 } as any));
     } else {
         const pendingSync = takePendingImageReferencesBridgeSyncPart(true);
         if (pendingSync) content.push(pendingSync);
@@ -477,6 +479,19 @@ async function renderPhoneHome(): Promise<void> {
         content
     });
     currentWindowId = "chat-sim-main-window";
+    // 9.1.11: run deferred reference bulk sync and lorebook auto-load after Home is already visible.
+    scheduleDeferredImageRefsBulkSync(clockState);
+    if (!_npdAutoChecked) {
+        _npdAutoChecked = true;
+        void (async () => {
+            try {
+                _npdAuto = _homeCache.npd_auto !== false;
+                if (_npdAuto && await importNaiphoneLoreData(true)) {
+                    if (_currentScreen === "home" && !isPhoneWindowClosed()) await renderPhoneHome();
+                }
+            } catch (e) { api.v1.error("[NAIPhone] lorebook data auto-load failed", e); }
+        })();
+    }
     // Trigger background Scrollr activity with probability factor 3
     triggerBackgroundScrollrActivity(3).catch(e => {});
 }

@@ -1,11 +1,14 @@
 // ── Storage: contacts backup & recovery ─────────────────────────────────────
 let _contactsBackupAt = 0;
+let _contactsBackupPending = false;
 let _contactsUnreadableLogged = false;
 let _contactsRestoredWarned = false;
 function countRealContacts(cd: ContactsStorage | null | undefined): number {
     return ((cd && cd.contacts) || []).filter((c: any) => c && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID).length;
 }
 async function maybeBackupContacts(cd: ContactsStorage | null | undefined, force = false): Promise<void> {
+    if (!force && _contactsBackupPending) return;
+    _contactsBackupPending = true;
     try {
         if (!cd || countRealContacts(cd) < 1) return;
         if (!force && Date.now() - _contactsBackupAt < 5 * 60 * 1000) return;
@@ -23,6 +26,9 @@ async function maybeBackupContacts(cd: ContactsStorage | null | undefined, force
         _contactsBackupAt = Date.now();
         await guardedStoryStorageSet(STORAGE_KEY_CONTACTS_BACKUP, cd);
     } catch {}
+    finally {
+        _contactsBackupPending = false;
+    }
 }
 function describeUnreadableStorage(raw: any): string {
     const t = typeof raw;

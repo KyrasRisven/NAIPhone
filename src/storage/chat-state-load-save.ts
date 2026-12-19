@@ -15,6 +15,14 @@ async function getChatState(): Promise<ChatStorage> {
         return _copy;
     }
     const _snapEpochAtStart = _chatStateSnapEpoch;
+    // 9.1.11: deduplicate concurrent cold loads sharing the same epoch.
+    if (_chatStateLoadInFlight && _chatStateLoadInFlight.epoch === _snapEpochAtStart) {
+        const _res = await _chatStateLoadInFlight.promise;
+        const _copy = cloneChatStateTree(_res.state);
+        _chatStateBases.set(_copy, _res.base);
+        return _copy;
+    }
+    const _loadPromise = (async (): Promise<{ state: ChatStorage; base: ChatStorage }> => {
     const defaultState: ChatStorage = {
         contacts: [],
         threads: {},
@@ -47,7 +55,13 @@ async function getChatState(): Promise<ChatStorage> {
             shouldPersistSplit = true;
         }
     } else {
-        await maybeBackupContacts(splitContacts);
+        // 9.1.11: defer contact backup off the cold read path so opening the Phone does not stall.
+        if (Date.now() - _contactsBackupAt >= 5 * 60 * 1000) {
+            const _bkCopy = splitContacts;
+            api.v1.timers.setTimeout(() => {
+                if (_chatStateSnapEpoch === _snapEpochAtStart) void maybeBackupContacts(_bkCopy);
+            }, 0);
+        }
     }
 
     const combinedMessenger = tryParseChatState(rawMessenger);
@@ -178,16 +192,17 @@ async function getChatState(): Promise<ChatStorage> {
         await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
     }
 
-    // 8.37.0: this rewrote the entire chat state on EVERY read. With many
-    // contacts that is a lot of large writes, overlapping with real saves. Saves
-    // still refresh it every time; reads now do so at most every 30 seconds.
-    if (!(await isSpeedOverSafetyEnabled()) && Date.now() - _lastGoodReadWriteAt > 30000) {
-        _lastGoodReadWriteAt = Date.now();
-        await writeLastGoodChatStateToTemp(stored);
-    }
-
     // Keep it only if nothing was written while this load was running.
     const _loaded = cloneChatStateTree(stored);
+    // 8.37.0: this rewrote the entire chat state on EVERY read. With many
+    // contacts that is a lot of large writes, overlapping with real saves.
+    // 9.1.11: defer the periodic temp snapshot off the cold read path as well.
+    if (!(await isSpeedOverSafetyEnabled()) && Date.now() - _lastGoodReadWriteAt > 30000) {
+        _lastGoodReadWriteAt = Date.now();
+        api.v1.timers.setTimeout(() => {
+            if (_chatStateSnapEpoch === _snapEpochAtStart) void writeLastGoodChatStateToTemp(_loaded);
+        }, 0);
+    }
     // 9.1.11: what a later save compares with (chat-state-merge.ts). A player
     // profile that this load made is not stored yet, so it counts as new.
     const _base: ChatStorage = _addedPlayer ? { ..._loaded, contacts: [] } : _loaded;
@@ -195,7 +210,19 @@ async function getChatState(): Promise<ChatStorage> {
     if (_chatStateSnapEpoch === _snapEpochAtStart) {
         _chatStateSnap = { at: Date.now(), state: _loaded, base: _base };
     }
-    return stored;
+    return { state: _loaded, base: _base };
+    })();
+    _chatStateLoadInFlight = { epoch: _snapEpochAtStart, promise: _loadPromise };
+    try {
+        const _res = await _loadPromise;
+        const _copy = cloneChatStateTree(_res.state);
+        _chatStateBases.set(_copy, _res.base);
+        return _copy;
+    } finally {
+        if (_chatStateLoadInFlight && _chatStateLoadInFlight.epoch === _snapEpochAtStart) {
+            _chatStateLoadInFlight = null;
+        }
+    }
 }
 
 // Persists full chat state across split storages.

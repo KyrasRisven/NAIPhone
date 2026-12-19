@@ -34,10 +34,54 @@ type ImageRefsBridgeSyncPayload = {
 // every reference change was silently ignored until the counter caught up.
 let _imageRefsBridgeSyncGen = Date.now();
 let _imageRefsBridgeBulkSyncedThisSession = false;
+let _imageRefsBridgeBulkSyncInFlight = false;
 let _pendingImageRefsBridgeSync: ImageRefsBridgeSyncPayload | null = null;
 
 function invalidateImageRefsBridgeBulkSync(): void {
     _imageRefsBridgeBulkSyncedThisSession = false;
+    _imageRefsBridgeBulkSyncInFlight = false;
+}
+
+// 9.1.11: push the multi-MB precise reference bulk sync after Home paints instead of blocking window.open.
+function scheduleDeferredImageRefsBulkSync(state?: ChatStorage): void {
+    if (_imageRefsBridgeBulkSyncedThisSession || _imageRefsBridgeBulkSyncInFlight) return;
+    _imageRefsBridgeBulkSyncInFlight = true;
+    api.v1.timers.setTimeout(() => {
+        void (async () => {
+            try {
+                if (_imageRefsBridgeBulkSyncedThisSession) return;
+                const refs = await getImageReferencesStore();
+                const roster: BridgeContactRosterEntry[] = state
+                    ? (state.contacts || []).map(c => ({
+                        lorebookId: String(c.lorebookId || ""),
+                        displayName: typeof c.displayName === "string" ? c.displayName : "",
+                        charId: typeof c.charId === "string" ? c.charId : "",
+                        fullName: typeof c.fullName === "string" ? c.fullName : ""
+                    })).filter(c => !!c.lorebookId)
+                    : await buildBridgeContactsRoster();
+                const payload: ImageRefsBridgeSyncPayload = {
+                    action: "bulk",
+                    gen: ++_imageRefsBridgeSyncGen,
+                    references: serializeImageReferencesForBridgeSync(refs),
+                    contacts: roster
+                };
+                _imageRefsBridgeBulkSyncedThisSession = true;
+                if (_currentScreen === "home" && !isPhoneWindowClosed()) {
+                    try {
+                        await api.v1.ui.updateParts([
+                            { id: "nai-image-references-sync-payload", text: JSON.stringify(payload) } as any
+                        ]);
+                        return;
+                    } catch {}
+                }
+                _pendingImageRefsBridgeSync = payload;
+            } catch (e) {
+                api.v1.error("[Bridge] deferred reference bulk sync failed", e);
+            } finally {
+                _imageRefsBridgeBulkSyncInFlight = false;
+            }
+        })();
+    }, 50);
 }
 
 function imageReferenceEntryForBridgeSync(id: string, entry: ImageReferenceEntry): BridgeImageReferenceSyncEntry {
