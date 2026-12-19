@@ -119,6 +119,7 @@ hex/changes.ts
 director/screen.ts
 plix/plix.ts
 messenger/group-turn-taking.ts
+messenger/reply-notes.ts
 messenger/reply-generation.ts
 story/context-injection.ts
 ui/avatar-placeholder.ts

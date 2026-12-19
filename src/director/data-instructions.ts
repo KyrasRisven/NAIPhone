@@ -99,11 +99,13 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
                 const cb = await crushBlockFor(_forcedGenSenderId, _fn);
                 if (cb) out.push(cb);
             } else {
+                const _you = (await getChatState()).currentPersonaId;
                 for (const mid of (contact.memberIds || [])) {
                     const _mn = await resolveDisplayName(mid);
                     const hb = await hexInstructionFor(mid, _mn, false, contact.lorebookId);
                     if (hb) out.push(hb);
-                    const cb = await crushBlockFor(mid, _mn);
+                    // 9.1.12: your own crushes stay private, as in a one-to-one chat.
+                    const cb = mid === _you ? "" : await crushBlockFor(mid, _mn);
                     if (cb) out.push(cb);
                 }
             }

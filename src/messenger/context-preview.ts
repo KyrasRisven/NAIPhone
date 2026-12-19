@@ -1,5 +1,5 @@
 // ── Messenger: context preview ──────────────────────────────────────────────
-// Delegates to buildChatGenerationContext — same context used by generateChatReply.
+// Uses buildChatGenerationContext and replyNotesFor, the same as generateChatReply.
 async function openContextPreviewModal(contactId: string): Promise<void> {
     const ctx = await buildDebugContext(contactId);
     const estimated = estimateContextTokenCount(ctx);
@@ -99,6 +99,14 @@ async function openContextPreviewModal(contactId: string): Promise<void> {
 async function buildDebugContext(contactId: string): Promise<string> {
     const ctx = await buildChatGenerationContext(contactId);
     if (!ctx) return "(contact not found)";
+    // 9.1.12: also the notes after the reply instruction, as for a reply that you ask for now.
+    // In a group, the speaker is chosen only for a real reply, so the notes are for all members.
+    const _st = await getChatState();
+    const _pc = _st.contacts.find(c => c.lorebookId === contactId);
+    if (_pc) addReplyNotes(ctx.messages, (await replyNotesFor({
+        contactId, contact: _pc, currentPersonaId: _st.currentPersonaId, ctx, replaceMsgId: "", userMessage: null,
+        instruction: "", personaHint: "", answersPlayer: true, isIdle: false
+    })).text);
     if (ctx.useFrozenThought && ctx.frozenThought) {
         ctx.messages.push({ role: 'assistant', content: `⟅THOUGHT: ${ctx.frozenThought}⟆\n` });
     } else if (ctx.enableCoT) {

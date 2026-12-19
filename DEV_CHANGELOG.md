@@ -26,6 +26,12 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - With the same commit, release and tool as on the live site, there is no build. With a failed build, the live nightly files stay, and the normal site is still published.
 - The bridge and the phone needed no change: `Settings › Updates` already takes `https://<owner>.github.io/NAIPhone/nightly`.
 
+### Context Preview: the notes after the reply instruction
+- The code that adds these notes moved from `generateChatReply` to `replyNotesFor` (new part `src/messenger/reply-notes.ts`). `buildDebugContext` calls it too, so the preview has the same text as a reply that the player asks for now.
+- Whispers, beats and timers change only through the returned `commits`. A saved reply runs them, and the preview does not.
+- In a group, the speaker is not chosen yet, so the preview has the notes of all members.
+- When the AI chooses the speaker, the texting notes of all members are sent. The player is a member too, so the prompt had "reply only as Player's own messages". These notes leave out the current persona now, and so do the crushes (`directorInstructionFor`). A hex on the persona stays in the group prompt.
+
 ### Chat replies: old story text as the newest event
 - The chat prompt repeats the end of the story after the transcript ("Latest in the story"). It did this also when the chat was much newer than the story text, so the model went back to that old scene.
 - `storyIsNewerThanChat` (`src/messenger/generation-context.ts`) keeps the repeat only until a character answers in the chat after the story text changed. After that, the prompt has one line about the order in time instead. A redo counts the same as the first try.
