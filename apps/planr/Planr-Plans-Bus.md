@@ -70,6 +70,8 @@ Each entry of `plans` is one plan on one day.
 
 `byCharacter` maps each character id to the list of `occurrenceId` values of that character's plans.
 
+Only a meetup and a date say "is expected". Since Planr 1.5.3, a call, a deadline, a reminder and a yearly date say "has": `Mira has "Project call" (call) today at 19:30 with Kai.`
+
 Example of `expectedText`:
 
 ```json

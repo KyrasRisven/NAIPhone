@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1798100000000
-version: 1.5.2
+updatedAt: 1798200000000
+version: 1.5.3
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -46,6 +46,12 @@ memoryLimit: 8
 // contact. A lorebook date of an entry that is no contact names no attendee.
 // The editor shows only the answers of the plan's current date.
 //
+// 1.5.3: more fixes. A deleted contact leaves the people of a plan. A large
+// clock jump removes no old plan. A notice does not come a second time after
+// an undo. A plan that starts before its reminder time shows a notice on save.
+// The plans bus says "has" for a call, a deadline, a reminder and a yearly
+// date. A second attendance question gets more tokens.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -57,11 +63,13 @@ memoryLimit: 8
 //   exists, so yearly plans (birthdays) do not fire.
 // - When the player turns the clock date on or off, the host timestamp jumps.
 //   Planr then moves every plan by the same jump, so "in 3 days" stays true.
-// - Planr never stores "fired". Each tick compares plan times with the last
-//   time Planr saw, so a plan fires again after an undo or a clock set-back.
+// - Planr stores no "fired" mark for each plan. Each tick compares plan times
+//   with the last time Planr saw. 1.5.3: state.noticedTs is the latest time
+//   with notices done, so an undo (the clock goes back by less than a day)
+//   does not fire a notice again. A set-back of more than a day starts anew.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.5.2";
+const APP_VERSION = "1.5.3";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -75,7 +83,9 @@ const SNAPSHOT_AHEAD_MIN = 2 * 1440;
 const MAX_QUERY_DAYS = 60;
 // 1.2.0: community events. One AI call per contact and plan, this many per clock tick at most.
 const RSVP_MAX_PER_TICK = 2;
-const RSVP_MAX_TOKENS = 150;
+// 1.5.3: 300, and each new try after a failed call gets this many more. A model
+// that thinks first used all 150 tokens before its answer.
+const RSVP_MAX_TOKENS = 300;
 const RSVP_LORE_CHARS = 1500;
 // After this many failed calls in one session, Planr stops asking that contact for that plan.
 const RSVP_MAX_FAILS = 2;
@@ -431,6 +441,8 @@ function normalizeState(raw) {
         events: events,
         // The last host time and date mode that Planr saw. null: no tick yet.
         lastTs: typeof r.lastTs === "number" && isFinite(r.lastTs) ? r.lastTs : null,
+        // 1.5.3: the latest time with notices done (see the time model at the top).
+        noticedTs: typeof r.noticedTs === "number" && isFinite(r.noticedTs) ? r.noticedTs : null,
         lastDateOn: typeof r.lastDateOn === "boolean" ? r.lastDateOn : null
     };
 }
@@ -554,9 +566,19 @@ function shiftEvents(state, delta) {
     }
 }
 
+// 1.5.3: false for a contact that the player deleted (no longer in the host's
+// list, or no longer listed). Such a contact showed as a raw id in the agenda,
+// the story context and the plans bus. The id stays in the stored plan, so the
+// contact comes back when the player restores it. With no list yet, every id counts.
+function isKnownContact(cid) {
+    if (!_contactsCache.length) return true;
+    const c = getContact(cid);
+    return !!c && c.inContacts !== false;
+}
+
 // 1.5.0: the hosts of a plan without the player, and whether the player hosts.
 function hostContactIds(ev) {
-    return (ev.hostIds || []).filter(function (cid) { return cid !== _persona.personaId; });
+    return (ev.hostIds || []).filter(function (cid) { return cid !== _persona.personaId && isKnownContact(cid); });
 }
 
 function playerHosts(ev) {
@@ -567,7 +589,7 @@ function playerHosts(ev) {
 // contacts under "With". Never the player.
 function planPeopleIds(ev) {
     const ids = hostContactIds(ev);
-    ev.attendeeIds.forEach(function (cid) { if (cid !== _persona.personaId && ids.indexOf(cid) === -1) ids.push(cid); });
+    ev.attendeeIds.forEach(function (cid) { if (cid !== _persona.personaId && ids.indexOf(cid) === -1 && isKnownContact(cid)) ids.push(cid); });
     return ids;
 }
 
@@ -585,7 +607,7 @@ function rsvpAnswers(occ) {
 
 function rsvpIds(occ, answer) {
     const answers = rsvpAnswers(occ);
-    return Object.keys(answers).filter(function (cid) { return answers[cid].a === answer; });
+    return Object.keys(answers).filter(function (cid) { return answers[cid].a === answer && isKnownContact(cid); });
 }
 
 // 1.5.2: the day of a plan that the answers of a community event belong to
@@ -1009,6 +1031,14 @@ function expectedTextFor(occ, cid) {
         line += " " + whenText(occ) + ", runs the event and is there for certain, with " + joinNames(others) + ".";
         return line;
     }
+    // 1.5.3: only a meetup and a date need the character at a place. A call, a
+    // deadline, a reminder and a yearly date get "has", with no "is expected".
+    if (ev.kind !== "meetup" && ev.kind !== "date") {
+        line = displayName(cid) + " has " + what + " " + whenText(occ);
+        if (ev.placeText) line += " at " + ev.placeText;
+        line += " with " + joinNames(others) + ".";
+        return line;
+    }
     line = displayName(cid) + (isNow ? " is expected now" : " is expected");
     if (ev.placeText) line += " at " + ev.placeText;
     line += " " + whenText(occ) + " for " + what + " with " + joinNames(others) + ".";
@@ -1280,12 +1310,14 @@ async function fireNotices(state, fromTs, toTs) {
     }
 }
 
-function tidyEvents(state) {
+// 1.5.3: prune false keeps every plan. A tick after a large jump must not remove
+// plans: the player can set the date 2 months ahead by mistake and then back.
+function tidyEvents(state, prune) {
     const now = _clock.currTs || 0;
     state.events = state.events.filter(function (ev) {
         // A "missed" mark on a plan that lies in the future again makes no sense.
         if (ev.status === "missed" && ev.atTs > now) ev.status = "confirmed";
-        return !(ev.repeat === "none" && ev.atTs + ev.durationMin < now - PRUNE_MINUTES);
+        return !(prune && ev.repeat === "none" && ev.atTs + ev.durationMin < now - PRUNE_MINUTES);
     });
 }
 
@@ -1309,16 +1341,24 @@ async function processClockTick(d) {
         // Whole days only, so that no plan changes its time of day.
         shiftEvents(state, Math.round((curr - prev) / DAY_MINUTES) * DAY_MINUTES);
         prev = curr;
+        state.noticedTs = curr;
     } else if (prev !== null && _clock.dateOn && curr < prev - 300 * DAY_MINUTES) {
         // New Year: the host timestamp started again at 0. A set-back of the
         // date by more than 300 days looks the same, and gets the same answer.
         shiftEvents(state, -YEAR_MINUTES);
         prev -= YEAR_MINUTES;
+        if (state.noticedTs !== null) state.noticedTs -= YEAR_MINUTES;
     }
     state.lastTs = curr;
     state.lastDateOn = _clock.dateOn;
-    tidyEvents(state);
-    if (prev !== null && curr > prev) await fireNotices(state, prev, curr);
+    tidyEvents(state, prev === null || curr - prev <= 7 * DAY_MINUTES);
+    // 1.5.3: notices only for time that is new. After an undo the clock goes back
+    // and then forward over the same plans. A set-back of more than a day is the
+    // player's own change of the clock, so the notices start anew from there.
+    if (state.noticedTs !== null && curr < state.noticedTs - DAY_MINUTES) state.noticedTs = null;
+    const from = prev === null ? null : (state.noticedTs === null ? prev : Math.max(prev, state.noticedTs));
+    state.noticedTs = state.noticedTs === null ? curr : Math.max(state.noticedTs, curr);
+    if (from !== null && curr > from) await fireNotices(state, from, curr);
     await afterChange(state);
     // Not awaited: an AI call can take a long time, and the next tick must not wait.
     runRsvpRound(state, "").catch(function (e) { logError("attendance round failed", e); });
@@ -1467,7 +1507,8 @@ function scheduleLines(sched, occ) {
 }
 
 function parseRsvpReply(text) {
-    const out = String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    // 1.5.3: a think block with no end (the tokens ran out) holds no answer.
+    const out = String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<think>[\s\S]*$/i, "").trim();
     const m = out.match(/\b(yes|no|maybe)\b/i);
     if (!m) return null;
     let why = out.slice(m.index + m[0].length).replace(/^[\s\-–—:,.]+/, "").split("\n")[0].trim();
@@ -1506,7 +1547,7 @@ async function askRsvp(occ, cid) {
         "Does " + name + " plan to attend?";
     const res = await rpcCall("budgetGenerate", {
         messages: [{ role: "system", content: system }, { role: "user", content: user }],
-        params: { max_tokens: RSVP_MAX_TOKENS },
+        params: { max_tokens: RSVP_MAX_TOKENS * (1 + (_rsvpFails[ev.id + "|" + cid] || 0)) },
         waitForIdle: true,
         logSource: "Planr Attendance"
     }, 180000);
@@ -2082,6 +2123,12 @@ function commitEdit(state) {
         if (state.events.length >= MAX_EVENTS) return "The calendar is full (" + MAX_EVENTS + " plans). Delete a plan first.";
         state.events.push(clean);
     }
+    // 1.5.3: the reminder time of this plan lies in the past already, so no
+    // reminder comes. Tell the player now, once for each new time.
+    if (clean.repeat !== "yearly" && clean.status === "confirmed" && clean.remindMin > 0 && now < clean.atTs && now >= clean.atTs - clean.remindMin &&
+        (!old || old.atTs !== clean.atTs || old.remindMin !== clean.remindMin)) {
+        toast(KIND_META[clean.kind].emoji + " In " + formatDuration(clean.atTs - now) + ": " + (clean.title || KIND_META[clean.kind].label), "info");
+    }
     return "";
 }
 
@@ -2447,7 +2494,8 @@ async function handleIncomingMessage(arg0, arg1) {
             _screen = ["month", "settings"].indexOf(data.params.tab) !== -1 ? data.params.tab : "agenda";
         }
         await refreshContacts(!redraw);
-        await refreshLore(!redraw);
+        // 1.5.3: a lorebook read is 2 host calls, so not again within 30 seconds.
+        await refreshLore(!redraw && Date.now() - _loreAt > 30000);
         const res = await fetchClockState();
         // The tick handler saves, sends the context and draws the screen.
         if (res) await enqueueTick(res);
