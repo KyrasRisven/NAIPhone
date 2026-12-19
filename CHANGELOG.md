@@ -29,6 +29,12 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Dressr › after a reload, characters keep every piece that they wear. Before, some pieces changed to plain ones until you opened Dressr (Dressr 1.13.3).
 - Fixed: Dressr › a closet can no longer be erased after NovelAI fails to load it once. Reset to Base no longer puts on a dress together with a top and a bottom. A locked piece can no longer be in two slots: unlock it before you change its slot (Dressr 1.13.3).
 - Fixed: Dressr › Dressr no longer opens itself again when you leave it while it loads, and its settings always open on the main page. A missing outfit for a place is now also made right after a reload (Dressr 1.13.3).
+- Dressr › Dressr opens at once and loads the rest in the background. Before, it showed nothing until all contacts were read (Dressr 1.14.0).
+- New: Dressr › search and slot buttons above the Owned Wardrobe list, for a closet with more than 8 pieces. A long list shows 30 pieces at a time (Dressr 1.14.0).
+- Dressr › Dressr asks before it deletes a piece or an outfit, and before it restores all prompts. For a piece, it names the saved outfits that use it. Base Outfits (All Contacts) also asks first, can leave everyone's clothes on, and has a ⏹ Stop button (Dressr 1.14.0).
+- Fixed: Dressr › text that you typed and did not save yet stays when the screen changes, such as a color on the Dress Rules page or a prompt (Dressr 1.14.0).
+- Fixed: Dressr › after Purge All Dressr Data, the Dressr Data in the Lorebook no longer brings everything back on the next open. Tap Parse Dressr Data to load it again (Dressr 1.14.0).
+- Dressr › the 🏷️ Re-tag button of a saved outfit is now ✏️ Edit. ➕ Add Clothing tells you when the name is missing (Dressr 1.14.0).
 - Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
 - New: Settings › Updates. Choose a primary, a secondary and a tertiary repo for ⬇ Latest release in NovelAI's User Scripts window. The bridge tries them in this order. The first two are filled in, and the third is free for a repo of your choice. It needs the bridge 8.4.30 or newer.
 - New: Settings › Look › Fit the window around the on-screen keyboard (off at first). For NovelAI on a phone or tablet: when the keyboard closes, the phone window goes back to its old size and place by itself. It needs the bridge 8.4.33 or newer.

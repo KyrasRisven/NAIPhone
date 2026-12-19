@@ -44,7 +44,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 
 ## UI nodes
 
-Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
+Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Each `app:render` puts a text input back to its `initialValue`, so text that the player typed and did not save is lost. Set `keepTyped: true` on a `textInput` or `multilineTextInput` (since 1.12) to keep it: the typed text stays until you send a different `initialValue`, or `resetDrafts: true`. A host older than 1.12 ignores `keepTyped`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
 
 ## Cross-App Hooks (`extHooksVersion: "1.8"`)
 

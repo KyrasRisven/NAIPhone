@@ -188,6 +188,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             }
         }
         if (data.resetDrafts === true) {
+            _externalFieldInits.delete(appId);
             _externalDrafts.set(appId, (data.initialDrafts && typeof data.initialDrafts === "object") ? { ...data.initialDrafts } : {});
         }
         _externalRenderCache.set(appId, {

@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.11";  // 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, and 1.11 adds lorebookDataInMemory to the host snapshot. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.12";  // 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;
@@ -84,6 +84,8 @@ type ExternalUiDescriptor = {
     submitActionId?: string;
     changeActionId?: string;
     fieldKey?: string;
+    /** 9.1.11 (API 1.12): typed text stays across redraws until the app sends another initialValue */
+    keepTyped?: boolean;
     immediate?: boolean;
     closeModalId?: string;
     payload?: any;
@@ -115,6 +117,10 @@ const _externalApps = new Map<string, ExternalAppManifest>();
 const _externalRenderCache = new Map<string, ExternalAppRenderCache>();
 
 const _externalDrafts = new Map<string, Record<string, any>>();
+
+// 9.1.11: the last initialValue of each keepTyped field, by app. Without it, each redraw of an app
+// put initialValue back in place of text that the player did not save yet.
+const _externalFieldInits = new Map<string, Record<string, string>>();
 
 const _externalModals = new Map<string, any>();
 
@@ -598,8 +604,16 @@ function hydrateExternalUiNode(appId: string, node: ExternalUiDescriptor | null 
     }
     if (kind === "textInput" || kind === "multilineTextInput") {
         const fk = typeof node.fieldKey === "string" && node.fieldKey ? node.fieldKey : "";
-        const initVal = node.initialValue !== undefined ? String(node.initialValue) : (fk && drafts[fk] !== undefined ? String(drafts[fk]) : "");
-        if (fk && (node.initialValue !== undefined || drafts[fk] === undefined))
+        let initVal = node.initialValue !== undefined ? String(node.initialValue) : (fk && drafts[fk] !== undefined ? String(drafts[fk]) : "");
+        let typedKept = false;
+        if (fk && node.keepTyped === true && node.initialValue !== undefined) {
+            const inits = _externalFieldInits.get(appId) || {};
+            typedKept = inits[fk] === initVal && typeof drafts[fk] === "string";
+            inits[fk] = initVal;
+            _externalFieldInits.set(appId, inits);
+            if (typedKept) initVal = drafts[fk];
+        }
+        if (fk && !typedKept && (node.initialValue !== undefined || drafts[fk] === undefined))
             drafts[fk] = initVal;
         const opts: any = {
             ...(id ? { id } : {}),
