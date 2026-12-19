@@ -24,6 +24,21 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Dressr › Opts › Generate a missing outfit with AI (off by default). When a character goes to a place whose outfit type, such as Pool or Office, has no saved outfit yet, Dressr makes one with ✨ Generate Outfit. With Auto-equip on, the character also puts it on. Each new outfit uses one AI generation, and Dressr makes one at a time (Dressr 1.13.0).
 - Fixed: an app's AI request that waited behind other generations could give up while NAIPhone still made the reply later, so that generation went to waste. NAIPhone now tells the app when its request starts, and every app waits for that start (Dressr 1.13.1, Discard 1.1.2, Mapr 1.0.56, Needr 1.3.1, OurSpace 1.12.1, Planr 1.5.1, Streamr 1.43.1).
 - Fixed: a deleted contact could still show up in the story, in chats and in the apps, such as in the member list of a group chat, a crush, a relationship or an old post. A deleted contact is now left out everywhere, and comes back with its settings when you add it again. It also no longer texts you through Party Starter or a random ping, and an automatic load from the lorebook no longer brings it back (Dressr 1.13.2).
+- Fixed: Phone › two quick actions at the same time no longer erase each other. Before, a tap in a list, a background text or a new group could take back a message or a setting that came a moment earlier.
+- Fixed: Phone › Switch Persona no longer puts older messages and settings back.
+- Fixed: Phone › Purge Chats Only, deleting your last contact, and a link to a lorebook entry now work also when the phone has many chats.
+- Fixed: Phone › a contact with the same name as you no longer deletes your own profile.
+- Fixed: Phone › an undo to before the first use of the phone no longer brings the chats back with a warning about damaged data.
+- Fixed: Messenger › Redo keeps the old reply until the new one is there. When the new reply fails, the old one stays.
+- Fixed: Messenger › a swipe for a new version keeps the right speaker in a group, keeps what they said when the reply has narration, and keeps everything that you did in the chat meanwhile. It also no longer moves the clock or gives Credits.
+- Fixed: Messenger › short numbers in brackets and words such as "xo" stay in a text when a contact never uses emojis.
+- Fixed: Messenger › a private chat with a member of a very long group starts to type much faster.
+- Fixed: Pictures › Adjust Photo and Reshoot on a texted photo keep the people in the photo and their looks. A tag that you remove is gone, and the style tags no longer repeat. In a group, they use the sender of the photo.
+- Fixed: Camera › a photo that arrives after you leave the Camera no longer disappears from the story later. It needs the bridge 8.4.34 or newer.
+- Fixed: Scrollr › a post or comment that comes in the background no longer erases what you did in Scrollr meanwhile.
+- Fixed: Scrollr and Lustron › stricter age rules for comments from strangers. With adult content off, strangers also leave out mature topics.
+- Fixed: Clickr › Lucky Mistake, Handpicked Slip and Give A Hand now use the same age check as Bloomr and Lustron: only characters with a known age of 18 or more. When nobody fits, you keep your Credits.
+- Fixed: Apps › an app now knows when you leave it or close the phone. So characters can start a stream in Streamr in the background again after you opened Streamr once.
 - Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
 - Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).
 - Fixed: Mapr › an AI schedule that fails or comes back empty no longer erases the old schedule (Mapr 1.0.58).
@@ -79,6 +94,9 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Hex goes to 11. Type 11 in a Hex trait (or 0 at the low end) for "beyond reason": confidence 11 thinks they are a god, temper 11 is pure rage, a crush at 11 is a deranged obsession. It overrides their judgement, and they may break the law over it. The character sheet still goes from 1 to 10.
 - New: Settings › Roleplay › "Characters can take a chat in person or back to texting". With it on, a character can turn up where you are and start an in-person scene, or leave and go back to texting, when it fits who they are and what's happening. It's off by default.
 - New: Mapr › when a character takes a chat in person, they come to your place on the map and stay up to 2 hours. When they go back to texting, they return to their schedule, or go home. The scene card shows the right place and keeps following Mapr. To turn it off, untick "Move characters when the story or a chat says they moved" in Mapr's settings. It needs Mapr 1.0.57.
+
+## Bridge 8.4.34
+- Fixed: Camera › a photo that arrives after you leave the Camera stays in the story. Before, NAIPhone removed it the next time you opened the Camera.
 
 ## Bridge 8.4.33
 - New: The phone window can fit around the on-screen keyboard. It gets smaller while you type, and goes back to its old size and place when the keyboard closes. Turn it on in Settings › Look.

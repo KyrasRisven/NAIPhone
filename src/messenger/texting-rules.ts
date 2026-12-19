@@ -41,14 +41,20 @@ function textRulesActive(r: TextRules | null | undefined): boolean {
     return !!r && (r.emoji === "never" || (!!r.caps && r.caps !== "auto") || r.exclaim === "never" || r.endPeriod === "drop" || !!r.examples || !!r.notes);
 }
 const EMOJI_RE = /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}\u{3030}\u{303D}\u{3297}\u{3299}](?:\u{FE0F})?(?:\u{200D}[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}](?:\u{FE0F})?)*)|\u{FE0F}|\u{200D}/gu;
-const EMOTICON_RE = /(^|\s)(?:[:;=8xX]-?[)(\]\[DPpOo3*/\\|]{1,3}|<3+|\^_*\^|[(\uFF08][^()\sA-Za-z0-9\u00C0-\u024F\u0400-\u04FF]{1,8}[)\uFF09]|T_T|;_;|:'\(|xD+|XD+)(?=\s|$|[.,!?])/g;
+// 9.1.11: "8" and "x" start a face only in forms that are not normal text. "83",
+// "8/3", "8p", "(around 8)", "x3", "xp" and "xo" were taken out of messages.
+const EMOTICON_RE = /(^|\s)(?:[:;=]-?[)(\]\[DPpOo3*/\\|]{1,3}|8-[)(D]+|[xX]-?D+|xP+|<3+|\^_*\^|[(\uFF08](?=[^()]*[<>^;=_])[^()\sA-Za-z0-9\u0080-\uFFFF]{2,8}[)\uFF09]|T_T|;_;|:'\()(?=\s|$|[.,!?])/g;
 // Bracketed faces like (｡♥‿♥｡) or (╯°□°)╯: brackets holding symbols, not words.
 const KAOMOJI_RE = /[(（][^()（）\n]{1,16}[)）][^\s\w.,!?]{0,3}/g;
 // 8.71.0: a word in brackets is kept even when it has a curly apostrophe or is
 // not in Latin letters ("(I’m)", "(да)", "(はい)"); only symbol faces go.
-const KAOMOJI_WORD_RE = /[a-zA-Z]{2,}|\d{2,}|[A-Za-z][\u2019'][A-Za-z]|[\u00C0-\u024F\u0400-\u04FF\u3041-\u3096\u4E00-\u9FFF\uAC00-\uD7AF]{2,}/;
+// 9.1.11: more scripts, each on its own: a face such as (ಠ益ಠ) mixes single
+// letters of several scripts, a word has two or more letters of one script.
+const KAOMOJI_WORD_RE = /[a-zA-Z]{2,}|\d{2,}|[A-Za-z][\u2019'][A-Za-z]|[\u00C0-\u024F\u0400-\u04FF\u3041-\u3096\u4E00-\u9FFF\uAC00-\uD7AF]{2,}|[\u0370-\u03FF\u1F00-\u1FFF]{2,}|[\u0530-\u058F]{2,}|[\u0590-\u05FF]{2,}|[\u0600-\u06FF\u0750-\u077F]{2,}|[\u0900-\u097F]{2,}|[\u0980-\u09FF]{2,}|[\u0B80-\u0BFF]{2,}|[\u0E00-\u0E7F]{2,}|[\u10A0-\u10FF]{2,}|[\u30A1-\u30FC]{2,}/;
+// 9.1.11: a number or a price in brackets: (£5), (1–2), (50%), (5 €).
+const BRACKET_NUMBER_RE = /^[(\uFF08]\s*[^\w\s()]{0,2}\d[\d.,:/\s\u2013\u2014-]*[^\w\s()]?[A-Za-z]?\s*[)\uFF09]/;
 function stripKaomoji(x: string): string {
-    return x.replace(KAOMOJI_RE, (m: string) => (KAOMOJI_WORD_RE.test(m) || !/[^\x00-\x7F]|[\^_;]/.test(m)) ? m : "");
+    return x.replace(KAOMOJI_RE, (m: string) => (KAOMOJI_WORD_RE.test(m) || BRACKET_NUMBER_RE.test(m) || !/[^\x00-\x7F]|[\^_;]/.test(m)) ? m : "");
 }
 // 9.1.10: take out each sentence of a prompt that is about emoticons, emoji or kaomoji. The
 // default templates say "use unique emoticons" and "do not use the same emoticon twice", and

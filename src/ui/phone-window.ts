@@ -330,11 +330,15 @@ function registerPhoneWindowHandle(handle: any, id: string): void {
     const version = ++_phoneWindowHandleVersion;
     _phoneWindowHandle = handle;
     currentWindowId = id || "chat-sim-main-window";
+    // 9.1.11: every screen comes through here, so an app always learns that the player left it.
+    void notifyActiveExternalAppOnLeave(_currentScreen);
+    if (_currentScreen.startsWith("ext:")) _openExternalAppId = _currentScreen.slice(4);
     try {
         handle.closed.then(() => {
             if (_phoneWindowHandle === handle && _phoneWindowHandleVersion === version) {
                 _phoneWindowHandle = null;
                 currentWindowId = null;
+                void notifyActiveExternalAppOnLeave("");
             }
         }).catch(() => {});
     } catch {}

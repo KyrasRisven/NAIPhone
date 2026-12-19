@@ -202,7 +202,7 @@ async function imageReferencesBridgeHiddenPart(onlyLorebookIds?: Set<string>): P
 
 // 8.37.0: tells the bridge which version this script needs; an older bridge
 // says so on screen instead of quietly missing features.
-const REQUIRED_BRIDGE_VERSION = "8.4.17";
+const REQUIRED_BRIDGE_VERSION = "8.4.34";
 
 // 9.1.6: tells the bridge (8.4.21+) to keep new photos as PNG ("Keep photos as PNG"
 // under Settings › Pictures). The bridge remembers the last value it saw.

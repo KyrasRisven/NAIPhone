@@ -222,7 +222,6 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
 async function _triggerBackgroundPost(): Promise<void> {
     try {
         const chatState = await getChatState();
-        const scrollrState = await getScrollrState();
         const allContacts = chatState.contacts;
         
         // Determine post author
@@ -326,6 +325,9 @@ async function _triggerBackgroundPost(): Promise<void> {
             comments: []
         };
         
+        // 9.1.11: read now, not before the generation. The old copy erased what the
+        // player did in Scrollr while the post was written.
+        const scrollrState = await getScrollrState();
         scrollrState.posts.unshift(newPost);
         await saveScrollrState(scrollrState);
     } catch (e) {
@@ -418,8 +420,10 @@ async function _triggerBackgroundComment(): Promise<void> {
             COMMENTER_NAME: commenterName,
             TIME_CTX: timeCtx
         })}`;
+        let _fanAdultsOnly = false;
         if (isRandomFan) {
-            const topic = rollScrollrFilterTopic(prefs);
+            const topic = await scrollrTopicForAuthor(prefs, targetPost.authorId);
+            _fanAdultsOnly = scrollrTopicNeedsAdults(topic);
             let tone = "normal internet reaction";
             if (topic === "ads") tone = "advertisement-like";
             else if (topic === "sexual") tone = "sexually suggestive";
@@ -462,17 +466,21 @@ async function _triggerBackgroundComment(): Promise<void> {
             }
         }
         commentText = normalizeScrollrCommentBody(commentText);
-        targetPost.comments.push({
+        // 9.1.11: read again, as in _triggerBackgroundPost. The post can be gone by now.
+        const freshScrollr = await getScrollrState();
+        const freshPost = freshScrollr.posts.find(p => p.id === targetPost!.id);
+        if (!freshPost) return;
+        freshPost.comments.push({
             id: api.v1.uuid(),
             authorId: finalAuthorId,
             authorName: extractedNickname,
-            userImage: isRandomFan ? getRandomHeadEmoji(usersIntl) : undefined,
+            userImage: isRandomFan ? getRandomHeadEmoji(usersIntl, _fanAdultsOnly) : undefined,
             text: commentText,
             timestamp: Date.now(),
             displayTime: timeInfo
         });
         
-        await saveScrollrState(scrollrState);
+        await saveScrollrState(freshScrollr);
     } catch (e) {
         // Silently fail - no UI feedback
     }

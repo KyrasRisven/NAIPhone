@@ -483,12 +483,18 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
     };
 }
 
-async function notifyActiveExternalAppOnLeave(nextScreen?: string): Promise<void> {
-    if (!_currentScreen || !_currentScreen.startsWith("ext:"))
+// 9.1.11: the app on the screen now, or "". Set when the app's window opens. Before,
+// each caller gave _currentScreen as the next screen, so app:leave almost never went out.
+let _openExternalAppId = "";
+
+// Sends app:leave once when another screen comes next ("" = the phone closed).
+// registerPhoneWindowHandle calls this for every screen. A screen with a slow start
+// (home, a chat) also calls it first, so that the app stops its redraws early.
+async function notifyActiveExternalAppOnLeave(nextScreen: string): Promise<void> {
+    const prevAppId = _openExternalAppId;
+    if (!prevAppId || nextScreen === `ext:${prevAppId}`)
         return;
-    if (nextScreen && _currentScreen === nextScreen)
-        return;
-    const prevAppId = _currentScreen.slice(4);
+    _openExternalAppId = "";
     const m = _externalApps.get(prevAppId);
     if (!m)
         return;
@@ -497,7 +503,7 @@ async function notifyActiveExternalAppOnLeave(nextScreen?: string): Promise<void
         await sendToExternalScript(m.ownerScriptId, {
             type: "app:leave",
             appId: prevAppId,
-            nextScreen: nextScreen || "",
+            nextScreen,
             context: snapshot
         });
     }
@@ -790,6 +796,7 @@ async function launchExternalPhoneApp(appId: string, reason: "launch" | "rerende
     }
     await notifyActiveExternalAppOnLeave(`ext:${appId}`);
     _currentScreen = `ext:${appId}`;
+    _openExternalAppId = appId;
     if (_externalRenderCache.has(appId) && reason === "launch" && !m.skipCachedLaunchRender && !openParams) {
         await renderCachedExternalAppScreen(appId);
     }

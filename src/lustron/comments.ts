@@ -206,7 +206,7 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     let fanProfile: { emoji: string; data: string } | null = null;
     if (role === "fan") {
         const style = lustronPickFanStyle(fanFilters);
-        fanProfile = getRandomFanProfile(usersIntl);
+        fanProfile = getRandomFanProfile(usersIntl, true);   // 9.1.11: adults only
         prompt += `\n\n${await getLlmInstructionText("lustron_comment_random_fan", undefined, {
             FAN_PROFILE: fanProfile.data,
             LENGTH_PART: applyInstructionPartFraming(style.lenInstr ? `${style.lenInstr}.` : "", ["", " "]),

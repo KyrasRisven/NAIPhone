@@ -9,7 +9,7 @@
 //
 // Any write clears it. The epoch stops a load that was already in flight when
 // a write happened from re-installing the older data.
-var _chatStateSnap: { at: number; state: ChatStorage } | null = null;
+var _chatStateSnap: { at: number; state: ChatStorage; base: ChatStorage } | null = null;
 var _lastGoodReadWriteAt = 0;
 var _chatStateSnapEpoch = 0;
 const CHAT_STATE_SNAP_TTL_MS = 1500;

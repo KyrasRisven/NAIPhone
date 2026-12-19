@@ -1,15 +1,14 @@
 // ── Messenger: alternative replies ──────────────────────────────────────────
 // Generates an alternative reply for an existing AI message and stores it in msg.attempts[].
 
-var _altFullThread: { tid: string; thread: ChatMessage[] } | null = null;
-
 async function clearAltRecovery(): Promise<void> {
     try {
         const c = await getAppCache();
         if ((c as any).chat_sim_alt_recovery) { delete (c as any).chat_sim_alt_recovery; await saveAppCache(c); }
     } catch (e) {}
 }
-// Once per session: a thread left cut short by a page that died mid-alt-reply.
+// Once per session: what a page that died mid-alt-reply left behind. Before this version
+// that was a thread cut short (r.thread holds the whole one).
 let _altRecoveryChecked = false;
 async function recoverInterruptedAltReply(): Promise<void> {
     if (_altRecoveryChecked || _altGenMsgId) return;
@@ -17,8 +16,18 @@ async function recoverInterruptedAltReply(): Promise<void> {
     try {
         const c = await getAppCache();
         const r = (c as any).chat_sim_alt_recovery;
-        if (!r || typeof r.tid !== "string" || !Array.isArray(r.thread)) return;
+        if (!r || typeof r.tid !== "string") return;
         const st = await getChatState();
+        // 9.1.11: only an empty new version can be left over.
+        if (r.attemptId) {
+            const m = (st.threads[r.tid] || []).find((x: ChatMessage) => x.id === r.msgId);
+            if (m && (m.attempts || []).some(a => a.id === r.attemptId && !a.text) && finishAltAttempt(m, r.attemptId, "")) {
+                await saveChatState(st, { fastPath: true });
+            }
+            await clearAltRecovery();
+            return;
+        }
+        if (!Array.isArray(r.thread)) return;
         const cur = st.threads[r.tid] || [];
         if (r.thread.length > cur.length) {
             const have = new Set(cur.map((m: ChatMessage) => m.id));
@@ -32,120 +41,77 @@ async function recoverInterruptedAltReply(): Promise<void> {
     } catch (e) { api.v1.error("[Alt] recovery check failed", e); }
 }
 
+// 9.1.11: the chat is no longer cut short while a swipe generates. The model gets
+// the chat up to the message (altReply in ChatContextBuildOptions), the stored chat
+// stays whole, and only the new text is added to the message at the end. Before,
+// everything that happened in the chat meanwhile was overwritten, narration could
+// take the place of the message, and a group could answer as another member.
 async function generateAltReply(contactId: string, msgId: string) {
     if (_altGenMsgId) return;
+    if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current message to finish.", { type: "info" }); return; }
     _altGenMsgId = msgId;
-    _altFullThread = null;
+    const newId = api.v1.uuid();
+    const alt: { msgId: string; senderId?: string; text?: string; thought?: string } = { msgId };
+    let tid = "";
+    const findMsg = (st: ChatStorage) => (st.threads[tid] || []).find(m => m.id === msgId);
     try {
-        // 1. Add empty attempt placeholder (don't trim thread — keep all messages visible)
+        // 1. An empty attempt shows "typing..." in the bubble.
         const s = await getChatState();
         const contact = s.contacts.find(c => c.lorebookId === contactId);
         if (!contact) return;
-        const tid = getThreadId(s.currentPersonaId, contactId, !!contact.isGroup);
-        const thread = s.threads[tid] || [];
-        const msgIdx = thread.findIndex(m => m.id === msgId);
-        if (msgIdx === -1) return;
-        const origMsg = thread[msgIdx];
+        tid = getThreadId(s.currentPersonaId, contactId, !!contact.isGroup);
+        const origMsg = findMsg(s);
+        if (!origMsg) return;
         if (!origMsg.attempts) origMsg.attempts = [];
-        const newId = api.v1.uuid();
         origMsg.attempts.push({ id: newId, text: "" });
         origMsg.current = origMsg.attempts.length;
         await saveChatState(s);
-        await renderChatWindow(contactId, false); // show typing... bubble, rest of thread intact
-
-        // 2. Temporarily trim thread ONLY for generation context (don't save trimmed state)
-        //    We do this by saving the trimmed state, generating, then restoring
-        //    But we do it atomically: save trim → generate → capture → restore in one sequence
-        //    To avoid the full-thread disappearing during generation render calls,
-        //    we use a special sentinel: store trimmed state, generate, restore immediately after
-        const s2 = await getChatState();
-        const fullThread = s2.threads[tid].map(m => ({
-            ...m,
-            attempts: m.attempts ? m.attempts.map(a => ({...a})) : undefined
-        }));
-        // 8.37.0: if generation failed after this point, the thread stayed cut
-        // short and every later message was lost. Kept here for the catch, and in
-        // the app cache in case the page dies mid-generation.
-        _altFullThread = { tid, thread: fullThread };
         try {
             const _rc = await getAppCache();
-            (_rc as any).chat_sim_alt_recovery = { tid, thread: fullThread, at: Date.now() };
+            (_rc as any).chat_sim_alt_recovery = { tid, msgId, attemptId: newId };
             await saveAppCache(_rc);
         } catch (e) {}
-        s2.threads[tid] = s2.threads[tid].slice(0, msgIdx);
-        await saveChatState(s2, { fastPath: true });
+        await renderChatWindow(contactId, false);
 
-        // 3. Generate (uses trimmed context, pushes new AI msg to trimmed thread)
-        // Suppress re-renders during generation so the trimmed thread doesn't flash on screen
-        _suppressRender = true;
-        await generateChatReply(contactId, null, false, false);
-        _suppressRender = false;
-
-        // 4. Capture generated text from trimmed thread
-        const sGen = await getChatState();
-        const genThread = sGen.threads[tid] || [];
-        const generatedMsg = genThread[msgIdx]; // AI reply appended at position msgIdx
-        const generatedText = generatedMsg?.text || "";
-
-        // 5. Restore full thread and write generated text into the attempt
-        const sRestore = await getChatState();
-        sRestore.threads[tid] = fullThread;
-        const targetMsg = sRestore.threads[tid].find(m => m.id === msgId);
-        if (targetMsg) {
-            if (!targetMsg.attempts) targetMsg.attempts = [];
-            const aidx = targetMsg.attempts.findIndex(a => a.id === newId);
-            if (aidx !== -1) {
-                if (generatedText) {
-                    targetMsg.attempts[aidx].text = generatedText;
-                } else {
-                    targetMsg.attempts.splice(aidx, 1);
-                    if (targetMsg.attempts.length === 0) { delete targetMsg.attempts; delete targetMsg.current; }
-                    else { targetMsg.current = Math.max(0, (targetMsg.current ?? 1) - 1); }
-                    api.v1.ui.toast("Alt generation produced no reply.", { type: "warning" });
-                }
-            }
+        // 2. The same character writes the new version.
+        if (contact.isGroup && (contact.memberIds || []).indexOf(origMsg.senderId) !== -1) {
+            alt.senderId = origMsg.senderId;
+            _forcedGenSenderId = origMsg.senderId;
         }
-        await saveChatState(sRestore, { fastPath: true });
-        _altFullThread = null;
-        await clearAltRecovery();
-        await pruneStaleMessengerImageRequests(sRestore);
-    } catch(e) {
+        await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { altReply: alt });
+        if (!alt.text) api.v1.ui.toast("Alt generation produced no reply.", { type: "warning" });
+    } catch (e) {
+        api.v1.error("[Alt] generation failed", e);
         api.v1.ui.toast("Alt generation failed.", { type: "error" });
-        // 8.37.0: put the whole thread back first.
-        if (_altFullThread) {
-            try {
-                const sFix = await getChatState();
-                const back = _altFullThread.thread;
-                const tm = back.find(m => m.id === msgId);
-                if (tm && tm.attempts) {
-                    tm.attempts = tm.attempts.filter(a => a.text);
-                    if (tm.attempts.length === 0) { delete tm.attempts; delete tm.current; }
-                    else if (typeof tm.current === "number" && tm.current > tm.attempts.length) tm.current = tm.attempts.length;
-                }
-                sFix.threads[_altFullThread.tid] = back;
-                await saveChatState(sFix, { fastPath: true });
-                _altFullThread = null;
-                await clearAltRecovery();
-            } catch (e2) { api.v1.error("[Alt] restore failed; recovery copy kept", e2); }
-        }
-        // Best-effort: restore original thread if possible
-        try {
-            const sErr = await getChatState();
-            const contact2 = sErr.contacts.find(c => c.lorebookId === contactId);
-            if (contact2) {
-                const tid2 = getThreadId(sErr.currentPersonaId, contactId, !!contact2.isGroup);
-                const m = (sErr.threads[tid2] || []).find(m => m.id === msgId);
-                if (m?.attempts) {
-                    m.attempts = m.attempts.filter(a => a.text);
-                    if (m.attempts.length === 0) { delete m.attempts; delete m.current; }
-                    await saveChatState(sErr, { fastPath: true });
-                }
-            }
-        } catch {}
     } finally {
-        _suppressRender = false;
+        // 3. Fill in the attempt, or take it out again.
+        try {
+            const s = await getChatState();
+            const m = tid ? findMsg(s) : undefined;
+            if (m && finishAltAttempt(m, newId, alt.text || "")) {
+                const said = (s.threads[tid] || []).filter(x => x.senderId !== SYSTEM_ID);
+                if (alt.text && alt.thought && said.length && said[said.length - 1].id === msgId) {
+                    const who = s.contacts.find(c => c.lorebookId === m.senderId);
+                    if (!s.threadThoughts) s.threadThoughts = {};
+                    s.threadThoughts[tid] = { thought: alt.thought, sender: who ? (cleanNameForContext(who.displayName) || who.displayName) : undefined, msgId };
+                }
+                await saveChatState(s, { fastPath: true });
+                await pruneStaleMessengerImageRequests(s);
+            }
+            await clearAltRecovery();
+        } catch (e) { api.v1.error("[Alt] could not store the new version", e); }
         _altGenMsgId = null;
         await renderChatWindow(contactId, false);
     }
 }
 
+// Writes the text into an attempt, or removes the attempt when there is no text.
+function finishAltAttempt(m: ChatMessage, attemptId: string, text: string): boolean {
+    const i = (m.attempts || []).findIndex(a => a.id === attemptId);
+    if (i === -1) return false;
+    if (text) { m.attempts![i].text = text; return true; }
+    m.attempts!.splice(i, 1);
+    if (!m.attempts!.length) { delete m.attempts; delete m.current; }
+    else if ((m.current ?? 0) > i) m.current = (m.current as number) - 1;
+    return true;
+}

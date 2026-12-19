@@ -4,6 +4,17 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Bug check: the 19 High bugs
+- Saves are a merge now. New part `src/storage/chat-state-merge.ts`: each loaded chat state keeps the base it came from (`_chatStateBases`, a WeakMap). `saveChatState` reads what is stored now, in the save queue, and writes only the differences between the state and its base (`mergeChatStateForSave`). Lists merge by `lorebookId` or `id`, a delete on the other side wins, and `virtualClock` is one value. The old save guards (too many contacts or threads gone) now apply only to a state with no base.
+- A missing `messenger_data` is read twice (150 ms apart), then it means "no messages" (an undo to before the first save). `removeDuplicateProtagonistShells` removes only an empty shell that nothing uses.
+- Redo and swipe: `ChatContextBuildOptions.replaceMsgId` and `.altReply`, and `replyHistoryView` gives the messages that the model sees. Redo removes the old message in the save that adds the new one (`takeOutReplacedMessage`), and `_redoMsgId` hides it meanwhile. A swipe returns only `altReply.text` and `.thought`, so it has no effect on the clock, Credits, scene or "left" state. `_suppressRender` and `removeLastPersonaMessageFromThread` are gone. The recovery record `chat_sim_alt_recovery` holds IDs, and the old form still works.
+- `renderChatWindow` numbers its redraws. A redraw that started before the one on the screen does not open its window, so an old list no longer covers a newer one after fast taps.
+- `app:leave`: `_openExternalAppId` holds the app on the screen. `registerPhoneWindowHandle` calls `notifyActiveExternalAppOnLeave` for each screen and when the phone window closes (`nextScreen: ""`). Before, the callers passed `_currentScreen`, so the message went out only from one app to another.
+- Camera: `rebuildCameraWidgets` keeps old pending anchors. `reapStaleCameraAnchors` removes one only after the Camera was open for 15 s with no "done" from the bridge. Such an anchor has the "done" door but no `nai-meta-*` node, so the bridge does not generate it again. `REQUIRED_BRIDGE_VERSION` is 8.4.34.
+- Image requests can have `sourcePrompt` (the prompt before the Adjust Photo tags, or one with import lines). `chatPhotoBasePrompt` picks `sourcePrompt`, then `flexyPrompt`, then the message text.
+- Ages: `scrollrTopicForAuthor` and `scrollrTopicNeedsAdults` for stranger comments, `getRandomFanProfile(intl, adultsOnly)`, and `clickrAdultTargets` for the adult Clickr purchases. Lite has stubs for the first two.
+- `_triggerBackgroundPost` and `_triggerBackgroundComment` read the Scrollr state again after the generation.
+
 ### Deleted contacts in prompts
 - "Delete" only sets `inContacts = false`, and many prompt builders did not check it. New part `src/contacts/deleted-contacts.ts`: `isDeletedContact`, `isGoneCharacter` (also an id with no contact and no lorebook entry), `isEndedListenIn`, `withoutDeletedContacts` and `scrollrPostsWithoutDeleted`.
 - `withoutDeletedContacts` gives a copy of the chat state for prompts: no gone group members, and no awareness of private chats with a gone character. Never save this copy. The stored groups keep the member, so it returns when the player adds the contact again. `buildChatGenerationContext`, the story injection, Scrollr posts and Lustron transcripts use it.
@@ -126,6 +137,9 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Mapr 1.0.58, Live Sync: `runLiveMapSync` never replaces a section with unread text, and a removed thing with unread text waits. An import updates `liveSyncKnown` of the things that were in step, so a read starts no write. `keepAuthorLines` merges the old lines that the map cannot hold into the fresh section. It parses the section with and without a line to find lines with no effect.
 - Mapr 1.0.58, age rules: `refreshAdultFlags` also asks `isAdult` for the IDs of `state.schedules`, and keeps the last answers when the call fails. `applyNonAdultScheduleRules` changes only a listed contact with the answer `false`. `resolveScheduleAt` wraps `resolveStoredScheduleAt` with `ageSafeSlot`, so the drinking age and the adult content setting no longer change stored slots.
 - Mapr 1.0.58, names and IDs: `matchContactIdByName` matches whole words and only one contact. Text with no spaces (Chinese, Japanese, Korean) still matches a part of the name. `slugify` uses a hash for a name with no Latin letters, so the ID is the same on each import. Before, it was random.
+
+## Bridge 8.4.34
+- Story Painter 1.6.2: `reportLanded` runs on each scan. For each open `nai-cam-done-*` door it looks for the picture in IndexedDB, and clicks the door when the picture is there. Before, "done" was sent only once, at the paint.
 
 ## Bridge 8.4.33
 - Pref `fitWindowToKeyboard` (Settings › Look). The script sends it in the hidden part `nai-bridge-fit-window` (`fit:on` / `fit:off`), on every phone screen. The bridge keeps the last value in localStorage (`naiphone_fit_window_v1`). `REQUIRED_BRIDGE_VERSION` stays.

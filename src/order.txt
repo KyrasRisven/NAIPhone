@@ -34,6 +34,7 @@ storage/chat-state-split-temp-backups.ts
 storage/chat-state-snapshot.ts
 storage/contacts-backup-recovery.ts
 storage/lorebook-data.ts
+storage/chat-state-merge.ts
 storage/chat-state-load-save.ts
 storage/legacy-data-migration.ts
 core/utilities-modals.ts

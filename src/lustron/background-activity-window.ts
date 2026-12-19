@@ -73,7 +73,7 @@ async function triggerBackgroundLustronActivity(probabilityFactor: number): Prom
 async function renderLustronWindow(): Promise<void> {
     const _suppressViewBump = _lustronSuppressViewBump;
     _lustronSuppressViewBump = false;
-    await notifyActiveExternalAppOnLeave(_currentScreen);
+    await notifyActiveExternalAppOnLeave("lustron");
     const lustronReentry = _currentScreen !== "lustron";
     if (lustronReentry) _lustronDeleteConfirmPostId = null;   // 8.71.0
     // Myrmex's debug button is kept, not deleted — it is genuinely useful when

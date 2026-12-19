@@ -10,7 +10,7 @@ The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`
 2. The app sends `app:register` with its manifest. The host answers `app:registered`. The icon now shows on the home screen.
 3. Tapping the icon sends `app:open` (reason `launch`, `rerender` or a deep link with `params`). The app answers with `app:render`.
 4. Taps and typing in the app's UI come back as `app:event`.
-5. Leaving the app sends `app:leave`. The status-bar gear sends `app:open-settings`, background ticks send `app:background-tick`, and other host commands send `app:command`.
+5. Leaving the app sends `app:leave` with `nextScreen` (empty when the player closed the phone). The status-bar gear sends `app:open-settings`, background ticks send `app:background-tick`, and other host commands send `app:command`.
 
 Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`, `senderScriptId` and, when addressed, `targetScriptId`. Direct cross-app hook messages prefixed with `naiphone:` are also accepted by the host without requiring the `protocol` field.
 

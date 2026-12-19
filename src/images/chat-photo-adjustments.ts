@@ -16,6 +16,17 @@ async function setPhotoAdjust(imageId: string, adj: CameraAdjust | undefined): P
     await guardedStoryStorageSet("photo_adjustments", all);
 }
 
+// 9.1.11: the original prompt of a chat photo, with its ⦗⦘ and ⟬⟭ parts. req.prompt is
+// the finished scene text: quality, style and place in it, and no characters.
+function chatPhotoBasePrompt(req: any, msgText: string): string {
+    const source = String(req?.sourcePrompt || "");
+    if (source) return source;
+    const flexy = String(req?.flexyPrompt || "");
+    if (flexy.includes("\u2997")) return flexy;
+    // Before 9.1.11, Adjust Photo saved a prompt with no parts. The message still has it.
+    return extractFullPromptBlock(msgText)?.full || flexy || String(req?.prompt || "");
+}
+
 // Re-runs a chat photo. basePrompt is always the ORIGINAL, so removing a tag
 // actually removes it instead of leaving its text baked in forever.
 async function regenerateChatPhoto(
@@ -28,7 +39,7 @@ async function regenerateChatPhoto(
     const reqs = await getImageRequests() || {};
     const aspect = getImageRequestDimensions(reqs[imageId] || {}, lastUsedAspect).aspect;
     const next = await refineImagePrompt(applyCameraAdjustToPrompt(basePrompt, adjust));
-    await upsertImgRequest(imageId, next, aspect, true, false, senderContact, { chatContactId: contactId });
+    await upsertImgRequest(imageId, next, aspect, true, false, senderContact, { chatContactId: contactId, sourcePrompt: basePrompt });
     await setPhotoAdjust(imageId, adjust);
     api.v1.ui.toast("Regenerating photo\u2026", { type: "info" });
     if (_currentScreen === contactId) await renderChatWindow(contactId, false);
@@ -193,38 +204,39 @@ async function openSharedPhotoAdjustModal(opts: {
     await open();
 }
 
-async function openChatPhotoAdjustModal(imageId: string, contactId: string): Promise<void> {
+async function openChatPhotoAdjustModal(imageId: string, contactId: string, msgText: string, senderId: string): Promise<void> {
     const reqs = await getImageRequests() || {};
     const req = reqs[imageId];
     if (!req || !req.prompt) { api.v1.ui.toast("No photo prompt on this message.", { type: "error" }); return; }
     const state = await getChatState();
-    const senderContact = state.contacts.find(c => c.lorebookId === contactId) || null;
+    const senderContact = state.contacts.find(c => c.lorebookId === senderId) || null;
+    const basePrompt = chatPhotoBasePrompt(req, msgText);
     await openSharedPhotoAdjustModal({
-        basePrompt: req.prompt,
+        basePrompt,
         initialAdjust: await getPhotoAdjust(imageId),
         hasRef: !!(req.preciseReference && req.preciseReference.images && req.preciseReference.images.length),
         tagPlaceholder: "wet hair, hotel bathrobe, tired",
         negPlaceholder: "Push out what you're replacing, e.g. brown hair",
         readoutId: "cam-adjust-ref-readout",
         applyLabel: "Apply & Regenerate",
-        onApply: async (adjust) => { await regenerateChatPhoto(imageId, req.prompt, adjust, senderContact, contactId); }
+        onApply: async (adjust) => { await regenerateChatPhoto(imageId, basePrompt, adjust, senderContact, contactId); }
     });
 }
 
 // Reshoot for a texted photo: rewrite the prompt against the story as it stands
 // now, then re-run. The Camera's Reshoot replays a stored moment; this one has
 // no stored moment, so "now" is the moment.
-async function reshootChatPhoto(imageId: string, contactId: string, msgText: string): Promise<void> {
+async function reshootChatPhoto(imageId: string, contactId: string, msgText: string, senderId: string): Promise<void> {
     const reqs = await getImageRequests() || {};
     const req = reqs[imageId];
     if (!req || !req.prompt) { api.v1.ui.toast("No photo prompt on this message.", { type: "error" }); return; }
 
     const state = await getChatState();
-    const senderContact = state.contacts.find(c => c.lorebookId === contactId) || null;
+    const senderContact = state.contacts.find(c => c.lorebookId === senderId) || null;
     const senderName = senderContact ? (senderContact.displayName || "they") : "they";
 
     api.v1.ui.toast("Reshooting against the story\u2026", { type: "info" });
-    const rewritten = await rewriteChatPhotoPrompt(req.prompt, senderName, msgText || "");
+    const rewritten = await rewriteChatPhotoPrompt(chatPhotoBasePrompt(req, msgText), senderName, msgText || "");
     await regenerateChatPhoto(imageId, rewritten, await getPhotoAdjust(imageId), senderContact, contactId);
 }
 

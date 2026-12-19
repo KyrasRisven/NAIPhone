@@ -20,16 +20,11 @@ function extractPersonaDirectiveHint(userMessage: string): string {
     return "";
 }
 
-function removeLastPersonaMessageFromThread(state: ChatStorage, threadId: string, personaId: string): boolean {
-    const thread = state.threads[threadId] || [];
+function lastPersonaMessageId(thread: ChatMessage[], personaId: string): string {
     for (let i = thread.length - 1; i >= 0; i--) {
-        if (thread[i]?.senderId === personaId) {
-            thread.splice(i, 1);
-            state.threads[threadId] = thread;
-            return true;
-        }
+        if (thread[i]?.senderId === personaId) return thread[i].id;
     }
-    return false;
+    return "";
 }
 
 function parseCoTFromModelReply(

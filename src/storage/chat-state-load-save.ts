@@ -4,10 +4,15 @@ let _chatStateRecoveredWarned = false;
 
 let _chatStateWriteCorruptionWarned = false;
 
+// 9.1.11: true after the message store was missing on two reads in a row.
+let _messengerMissingConfirmed = false;
+
 async function getChatState(): Promise<ChatStorage> {
     const _snapNow = _chatStateSnap;
     if (_snapNow && Date.now() - _snapNow.at < CHAT_STATE_SNAP_TTL_MS) {
-        return cloneChatStateTree(_snapNow.state);
+        const _copy = cloneChatStateTree(_snapNow.state);
+        _chatStateBases.set(_copy, _snapNow.base);
+        return _copy;
     }
     const _snapEpochAtStart = _chatStateSnapEpoch;
     const defaultState: ChatStorage = {
@@ -19,7 +24,17 @@ async function getChatState(): Promise<ChatStorage> {
 
     const rawContacts = await guardedStoryStorageGet(STORAGE_KEY_CONTACTS);
     let splitContacts = tryParseContactsStorage(rawContacts);
-    const rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+    let rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+    // 9.1.11: after an undo to a story point from before the phone's first save,
+    // there is no message store. That means "no messages yet", not damaged data.
+    // A missed read looks the same, so it is read a second time once.
+    const _missing = (v: any) => v === null || v === undefined || v === "";
+    if (!_missing(rawMessenger)) _messengerMissingConfirmed = false;
+    else if (splitContacts && !_messengerMissingConfirmed) {
+        await new Promise<void>(resolve => api.v1.timers.setTimeout(resolve, 150));
+        rawMessenger = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+        _messengerMissingConfirmed = _missing(rawMessenger);
+    }
     const splitMessenger = tryParseMessengerStorage(rawMessenger);
 
     let stored: ChatStorage | null = null;
@@ -48,6 +63,8 @@ async function getChatState(): Promise<ChatStorage> {
             stored = legacyCombined;
             shouldPersistSplit = true;
             try { await guardedHistoryStorageSet("chat_sim_data_v3", "[DELETE]"); } catch (e) {}
+        } else if (splitContacts && _missing(rawMessenger) && tryParseContactsStorage(rawContacts)) {
+            stored = combineSplitChatState(splitContacts, null);
         }
     }
 
@@ -98,8 +115,10 @@ async function getChatState(): Promise<ChatStorage> {
     const prefs = await getPrefs();
     const protagName = prefs.protagonistName || "Player";
     const pContact = findPlayerSettingsContact(stored, protagName);
+    let _addedPlayer = false;
     if (!pContact) {
         if ((stored.contacts || []).length === 0) {
+            _addedPlayer = true;
             stored.contacts.push({
                 lorebookId: PROTAGONIST_ID,
                 displayName: protagName,
@@ -143,7 +162,9 @@ async function getChatState(): Promise<ChatStorage> {
         if (stateChanged) shouldPersistSplit = true;
     }
 
-    if (shouldPersistSplit) {
+    // 9.1.11: not when a save ran since this load started. The save wrote newer
+    // data, and the next load makes the same repairs on it.
+    if (shouldPersistSplit && _chatStateSnapEpoch === _snapEpochAtStart) {
         const split = splitChatState(stored);
         await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
         await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
@@ -158,8 +179,13 @@ async function getChatState(): Promise<ChatStorage> {
     }
 
     // Keep it only if nothing was written while this load was running.
+    const _loaded = cloneChatStateTree(stored);
+    // 9.1.11: what a later save compares with (chat-state-merge.ts). A player
+    // profile that this load made is not stored yet, so it counts as new.
+    const _base: ChatStorage = _addedPlayer ? { ..._loaded, contacts: [] } : _loaded;
+    _chatStateBases.set(stored, _base);
     if (_chatStateSnapEpoch === _snapEpochAtStart) {
-        _chatStateSnap = { at: Date.now(), state: cloneChatStateTree(stored) };
+        _chatStateSnap = { at: Date.now(), state: _loaded, base: _base };
     }
     return stored;
 }
@@ -192,7 +218,12 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
 
     // Data-loss guard: if new state has no real contacts/threads, check what's currently stored.
     // If the stored state has real contacts, refuse the write — this prevents accidental wipes.
-    if (!skipSafety) {
+    // 9.1.11: only for a state with no base. A save of a loaded state writes only
+    // what the caller changed, so it cannot empty the stored data by mistake, and
+    // these guards blocked deletes that the player asked for (the last contact,
+    // the chat purge, a new lorebook link).
+    const _tracked = _chatStateBases.has(state);
+    if (!skipSafety && !_tracked) {
         const realContacts = (state.contacts || []).filter(c => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID);
         const realThreads  = Object.keys(state.threads || {}).length;
         if (realContacts.length === 0 && realThreads === 0) {
@@ -221,10 +252,10 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
     _saveStateQueue = _saveStateQueue
         .catch(() => {})
         .then(async () => {
-            if (!skipSafety) {
+            if (!skipSafety && !_tracked) {
                 await assertContactsRosterNotStaleWiped(state);
             }
-            if (!skipSafety && !fastPath) {
+            if (!skipSafety && !fastPath && !_tracked) {
                 // Last-resort guard: re-read stored contacts and block if incoming would silently
                 // erase all non-player contacts (symptom of stale-state overwrite / transient-null race).
                 // Threshold >=2 stored: user deleting their single remaining contact is still allowed.
@@ -253,12 +284,14 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
             // exists, or that writes over a message store that is there but
             // unreadable. Deleting a contact (and with it the chat) is still
             // allowed, and the purge in Settings does not go through here.
+            // 9.1.11: the unreadable store blocks every save; the rest is only for
+            // a state with no base (see above).
+            const _storedRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
+            const _storedParsed = tryParseMessengerStorage(_storedRaw);
             if (!skipSafety) {
-                const _storedRaw = await guardedHistoryStorageGet(STORAGE_KEY_DATA);
                 const _storedPresent = _storedRaw !== null && _storedRaw !== undefined && _storedRaw !== "";
-                const _storedParsed = tryParseMessengerStorage(_storedRaw);
                 let _lost = 0, _lostMsgs = 0;
-                if (_storedParsed) {
+                if (_storedParsed && !_tracked) {
                     const _liveIds = (state.contacts || [])
                         .map(c => String(c.lorebookId || ""))
                         .filter(id => id && id !== PROTAGONIST_ID && id !== SYSTEM_ID);
@@ -275,12 +308,18 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
                     throw new Error("saveChatState blocked: would erase messages.");
                 }
             }
-            const split = splitChatState(state);
+            // 9.1.11: put only the changes of this state onto what is stored now.
+            const _storedContacts = _tracked ? tryParseContactsStorage(await guardedStoryStorageGet(STORAGE_KEY_CONTACTS)) : null;
+            const merged = mergeChatStateForSave(state, _storedContacts, _storedParsed);
+            const _savedCopy = _tracked ? cloneChatStateTree(state) : null;
+            const split = splitChatState(merged);
             await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
             await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
+            // The caller can change and save the same object again later.
+            if (_savedCopy) _chatStateBases.set(state, _savedCopy);
             if (fastPath || skipSafety) {
                 if (!skipSafety) {
-                    await writeLastGoodChatStateToTemp(state);
+                    await writeLastGoodChatStateToTemp(merged);
                 }
                 return;
             }

@@ -131,7 +131,7 @@ async function openUpdateNoteModal(): Promise<void> {
 let _npdAutoChecked = false;
 let _npdAuto = true; // mirror of AppCache.npd_auto for the settings checkbox
 async function renderPhoneHome(): Promise<void> {
-    await notifyActiveExternalAppOnLeave(_currentScreen);
+    await notifyActiveExternalAppOnLeave("home");
     // 9.1.5: once per session, load <<<NAIPHONE_DATA>>> blocks that changed.
     if (!_npdAutoChecked) {
         _npdAutoChecked = true;

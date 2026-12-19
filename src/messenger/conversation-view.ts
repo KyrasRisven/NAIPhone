@@ -263,7 +263,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             }
         }
     }
-    const logs = state.threads[threadId] || [];
+    // 9.1.11: during a redo the old message is still stored, but the player asked to replace it.
+    const logs = _redoMsgId ? (state.threads[threadId] || []).filter(m => m.id !== _redoMsgId) : (state.threads[threadId] || []);
     const _threadRealismEntry = getThreadRealismEntry(state, threadId);
     const _hardcoreEnabled = _threadRealismEntry?.realismEnabled === true;
     const _threadRealism = _hardcoreEnabled
@@ -1213,7 +1214,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                             style: { flex: "1", padding: "7px", fontSize: "0.82em", margin: "0" },
                                             callback: async () => {
                                                 if (editModalHandle) editModalHandle.close();
-                                                await openChatPhotoAdjustModal(_editTargetId, contactId);
+                                                await openChatPhotoAdjustModal(_editTargetId, contactId, editedText, msg.senderId);
                                             }
                                         }),
                                         api.v1.ui.part.button({
@@ -1221,7 +1222,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                             style: { flex: "1", padding: "7px", fontSize: "0.82em", margin: "0" },
                                             callback: async () => {
                                                 if (editModalHandle) editModalHandle.close();
-                                                await reshootChatPhoto(_editTargetId, contactId, editedText);
+                                                await reshootChatPhoto(_editTargetId, contactId, editedText, msg.senderId);
                                             }
                                         })
                                     ]
@@ -2402,6 +2403,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     // Retry callback — used in footer button
     const _retryCallback = async () => {
         if (_chatActionPendingContactId === contactId) return;
+        // 9.1.11: checked now. A background reply starts without a redraw of this chat.
+        if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current message to finish.", { type: "info" }); return; }
         _chatActionPendingContactId = contactId;
         try {
             const s = await getChatState();
@@ -2418,18 +2421,14 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 _chatActionPendingContactId = null;
                 return;
             }
-            await consumeRealismAttempt(s, _rtId);
-            _rt.pop();
-            void emitInRoomRevert(contactId, [_last.id]);
-            s.threads[_rtId] = _rt;
-            await saveChatState(s, { fastPath: true });
-            await pruneStaleMessengerImageRequests(s);
             _chatActionPendingContactId = null;
-            await renderChatWindow(contactId, false);
+            if (anyGenerationInProgress()) return;
             // Redo means the same character tries again. Left to the model, a
             // retry in a group could come back from someone else, or as self-talk.
             if (_rc.isGroup && (_rc.memberIds || []).indexOf(_last.senderId) !== -1) _forcedGenSenderId = _last.senderId;
-            await generateChatReply(contactId, null, false, true);
+            // 9.1.11: the old message is removed when the new one is saved, not before.
+            await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { replaceMsgId: _last.id });
+            await pruneStaleMessengerImageRequests(await getChatState());
         } finally {
             if (_chatActionPendingContactId === contactId) {
                 _chatActionPendingContactId = null;
@@ -2744,17 +2743,18 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _runPersonaSim = async (regen: boolean) => {
         if (_simBtnDisabled || _chatActionPendingContactId === contactId) return;
         if (regen && _resimDisabled) return;
+        if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current message to finish.", { type: "info" }); return; }
         _chatActionPendingContactId = contactId;
         try {
+            let _replaceId = "";
             if (regen) {
                 const regenState = await getChatState();
                 const tid = getThreadId(regenState.currentPersonaId, contactId, !!contact.isGroup);
-                const removed = removeLastPersonaMessageFromThread(regenState, tid, regenState.currentPersonaId);
-                if (!removed) {
+                _replaceId = lastPersonaMessageId(regenState.threads[tid] || [], regenState.currentPersonaId);
+                if (!_replaceId) {
                     api.v1.ui.toast("Nothing to regenerate — no recent persona message found.", { type: "warning" });
                     return;
                 }
-                await saveChatState(regenState, { fastPath: true });
             }
             const c = await getAppCache();
             const hint = (c.chat_sim_draft_msg[contactId] || "").trim();
@@ -2774,7 +2774,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 false,
                 false,
                 false,
-                { replyAsPersona: true }
+                { replyAsPersona: true, ...(_replaceId ? { replaceMsgId: _replaceId } : {}) }
             );
         } finally {
             if (_chatActionPendingContactId === contactId) {
@@ -3139,10 +3139,15 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
 
 // Entry point for all UI redraws: runs migration, resolves typing state,
 // then opens the main window with either the contact list or conversation view.
+// 9.1.11: redraws can overlap (two fast taps), and the earlier one can finish last.
+// It then showed old data over the new. So a redraw that started before the one on
+// the screen does not open its window.
+let _chatRenderStarted = 0;
+let _chatRenderShown = 0;
 async function renderChatWindow(contactId: string | null, isTyping: boolean = false) {
-    if (_suppressRender) return; // suppress during alt-gen trim phase
+    const _renderNo = ++_chatRenderStarted;
     if (!_altRecoveryChecked) await recoverInterruptedAltReply();
-    await notifyActiveExternalAppOnLeave(_currentScreen);
+    await notifyActiveExternalAppOnLeave(contactId || "contacts");
     const _prevChatContactId = _activeChatContactId;
     await prepareChatRealismOnNavigation(_prevChatContactId, contactId);
     if (contactId === LOCATION_CHAT_ID) await syncLocationChat();
@@ -3180,13 +3185,18 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
         if (await stepBackOlderLoad(contactId)) return;
         windowContent = [api.v1.ui.part.text({ text: "⚠️ Error loading view. Please try again.", style: { color: "#ff6b6b", padding: "20px", textAlign: "center" } })];
     }
+    const _bridgeParts = [await bridgeKeepPngPart(), await bridgeFitWindowPart(), await bridgeUpdateReposPart()];
+    await loadUiStripIds();
+    // Before the "take" calls: they hand out their parts only once.
+    if (_renderNo < _chatRenderShown) return;
+    _chatRenderShown = _renderNo;
     const _pendingRefSync = takePendingImageReferencesBridgeSyncPart(true);
     if (_pendingRefSync) windowContent = [_pendingRefSync, ...windowContent];
     const _pendingPurgePart = takePendingBridgeImagePurgePart(true);
     if (_pendingPurgePart) windowContent = [_pendingPurgePart, ...windowContent];
     // The adopt door lives on the messenger window, which is where images are
     // dropped in — it has to exist in the DOM before the bridge can write to it.
-    windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart(), await bridgeKeepPngPart(), await bridgeFitWindowPart(), await bridgeUpdateReposPart(), ttsCuePart()];
+    windowContent = [...windowContent, buildFlexyAdoptDoor(), ...phoneCuePart(), requiredBridgePart(), ..._bridgeParts, ttsCuePart()];
     _currentScreen = contactId ? contactId : "contacts";
     const _messengerWindowOpts = {
         id: "chat-sim-main-window",
@@ -3196,7 +3206,6 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
         resizable: true,
         content: windowContent
     };
-    await loadUiStripIds();
     try {
         registerPhoneWindowHandle(await api.v1.ui.window.open(sanitizeWindowOptions(_messengerWindowOpts, "messenger")), "chat-sim-main-window");
     } catch (e) {

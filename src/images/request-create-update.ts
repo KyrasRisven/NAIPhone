@@ -21,6 +21,8 @@ async function upsertImgRequest(
         chatContactId?: string;
         // 9.1.6: a place the caller already looked up (Camera, snapshots). null means none.
         resolvedLocation?: ResolvedEffectiveLocation | null;
+        // 9.1.11: the prompt before the player's Adjust Photo tags (see chatPhotoBasePrompt).
+        sourcePrompt?: string;
     }
 ): Promise<Record<string, any>> {
     const prefs = await getPrefs();
@@ -75,6 +77,8 @@ async function upsertImgRequest(
     let _globalNegative  = _declaredNeg     || globalNegative;
     const rawPromptBody = _importMetaStrip.text || rawPrompt;
     const inlineImportSeed = _importMetaStrip.seed;
+    // 9.1.11: kept only when flexyPrompt is not enough to make the prompt again.
+    const _sourcePrompt = options?.sourcePrompt || (rawPromptBody !== rawPrompt ? rawPrompt : "");
 
     const senderFullName = asText(senderContact?.fullName).trim();
     const appendTraits   = senderContact ? senderContact.appendLoreTraits !== false : true;
@@ -512,6 +516,7 @@ async function upsertImgRequest(
         flexyNegative: _globalNegative,
         flexyPrompt:  fixUtf8Mojibake(isNewFormat ? promptForParse : rawPromptBody.trim()),
         status: "pending",
+        ...(_sourcePrompt ? { sourcePrompt: _sourcePrompt } : {}),
         ...(skipLocation ? { noLocation: true } : {}),
         ...(chatContactId ? { chatContactId } : {}),
         ...(options?.hookAppId ? { hookAppId: options.hookAppId } : (existing.hookAppId ? { hookAppId: existing.hookAppId } : {}))

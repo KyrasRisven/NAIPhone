@@ -32,7 +32,8 @@
 // standing forever unless something tears it down. Three teardown paths exist,
 // deliberately, because each covers a hole the others do not:
 //   • the bridge clicks nai-cam-fail-<id>      (fast path, panel open)
-//   • CAMERA_PENDING_TIMEOUT_MS reaps it       (panel closed / bridge absent)
+//   • CAMERA_PENDING_TIMEOUT_MS reaps it       (panel closed / bridge absent; the
+//     next time the Camera is open, see reapStaleCameraAnchors)
 //   • clearAllCameraWidgets()                  (user-facing nuke, Camera screen)
 // ============================================================================
 

@@ -9,6 +9,19 @@ function isSignOffMessage(text: string): boolean {
     return t.length > 0 && t.length <= 240 && SIGN_OFF_RE.test(t);
 }
 
+// 9.1.11: removes the message that a redo replaces. Only here, once the new reply
+// exists: the old text stays when the generation fails. A redo of a character's
+// message uses up a hardcore attempt.
+async function takeOutReplacedMessage(state: ChatStorage, threadId: string, msgId: string, personaId: string, contactId: string): Promise<boolean> {
+    const thread = state.threads[threadId] || [];
+    const old = thread.find(m => m.id === msgId);
+    if (!old) return false;
+    if (old.senderId !== personaId) await consumeRealismAttempt(state, threadId);
+    state.threads[threadId] = thread.filter(m => m.id !== msgId);
+    void emitInRoomRevert(contactId, [msgId]);
+    return true;
+}
+
 async function generateChatReply(contactId: string, userMessage: string | null, skipAI: boolean = false, isRetry: boolean = false, idleToken?: number, onSuccess?: (contactId: string, messageText: string) => Promise<void> | void, transientInstruction?: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, contextOptions?: ChatContextBuildOptions) {
     if (isGeneratingChat) return;
     // 9.1.6: the location chat answers only when someone else is in the player's place.
@@ -31,6 +44,10 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     isGeneratingChat = true;
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;
+    // 9.1.11: redo and swipe (see ChatContextBuildOptions).
+    const _alt = contextOptions?.altReply;
+    let _replaceMsgId = contextOptions?.replaceMsgId || "";
+    if (_replaceMsgId) _redoMsgId = _replaceMsgId;
     // 9.1.7: set when the reply holds the stream sign-off marker.
     let _streamEndAsked = false;
     // Group turn-taking: decide the speaker unless someone already did.
@@ -102,13 +119,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 _personaDirectiveHint = extractPersonaDirectiveHint(userMessage);
 
                 if (_regenPersona) {
-                    const regenState = await getChatState();
-                    const removed = removeLastPersonaMessageFromThread(regenState, threadId, currentPersonaId);
-                    if (!removed) {
+                    _replaceMsgId = lastPersonaMessageId((await getChatState()).threads[threadId] || [], currentPersonaId);
+                    if (!_replaceMsgId) {
                         api.v1.ui.toast("Nothing to regenerate — no recent persona message found.", { type: "warning" });
                         return;
                     }
-                    await saveChatState(regenState, { fastPath: true });
+                    _redoMsgId = _replaceMsgId;
                 }
 
                 const activeContact = tempState.contacts.find(c => c.lorebookId === contactId);
@@ -185,7 +201,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             if (!onSuccess) await renderChatWindow(contactId, false);
             return;
         }
-        if (!_isBackgroundActivity) {
+        if (!_isBackgroundActivity && !_alt) {
             const c = await getAppCache();
             c.chat_sim_typing_for = contactId;
             if (_replyAsPersona) c.chat_sim_typing_as_persona = contactId;
@@ -196,7 +212,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         const _mergedContextOptions: ChatContextBuildOptions = {
             ...(contextOptions || {}),
-            replyAsPersona: _replyAsPersona
+            replyAsPersona: _replyAsPersona,
+            ...(_replaceMsgId ? { replaceMsgId: _replaceMsgId } : {})
         };
 
         // Build full context — identical to Context Preview (buildDebugContext)
@@ -294,7 +311,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
             // 8.67.0: lasting conditions (tipsy, soaked, hurt), in any one-to-one chat.
             if (!contact.isGroup && !replyAsPersona) {
-                const _hs = ((await getChatState()).threads[getThreadId(currentPersonaId, contactId, false)] || []);
+                const _hs = replyHistoryView((await getChatState()).threads[getThreadId(currentPersonaId, contactId, false)] || [], _mergedContextOptions);
                 const _cl = await liveConditions(contactId, _hs.filter(m => m.senderId === contactId).length);
                 const _ci = conditionsInstruction(String(contact.displayName || "They"), _cl);
                 if (_ci) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ci}` : _ci;
@@ -347,7 +364,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 let _soText = userMessage || "";
                 if (!_soText) {
                     const _soState = await getChatState();
-                    const _soThread = _soState.threads[getThreadId(_soState.currentPersonaId, contactId, !!contact.isGroup)] || [];
+                    const _soThread = replyHistoryView(_soState.threads[getThreadId(_soState.currentPersonaId, contactId, !!contact.isGroup)] || [], _mergedContextOptions);
                     const _soLast = _soThread[_soThread.length - 1];
                     if (_soLast && _soLast.senderId === _soState.currentPersonaId) _soText = String(_soLast.text || "");
                 }
@@ -845,7 +862,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
 
             let aiTime = undefined;
-            if (freshState.virtualClock.enabled) {
+            // 9.1.11: a swipe is a new version of an old message, so no time passes.
+            if (freshState.virtualClock.enabled && !_alt) {
                 if (_replyIdx > 0) {
                     aiTime = await advanceClock(CLOCK_ADVANCE_POOL[api.v1.random.int(0, CLOCK_ADVANCE_POOL.length - 1)]);
                 } else if (!isRetry) {
@@ -1090,7 +1108,15 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             } catch (e) { /* never block a reply */ }
 
+            if (!finalText.trim() && _replyBlurbVar && _alt) {
+                api.v1.ui.toast("The new version was only an action, with no message. Try again.", { type: "info" });
+                return;
+            }
             if (!finalText.trim() && _replyBlurbVar) {
+                if (_replaceMsgId) {
+                    const _rs = await getChatState();
+                    if (await takeOutReplacedMessage(_rs, threadId, _replaceMsgId, currentPersonaId, contactId)) await saveChatState(_rs, { fastPath: true });
+                }
                 await insertBlurbMessage(contactId, _replyBlurbVar.text, _replyBlurbVar.source);
                 if (_hexCastVar) await insertBlurbMessage(contactId, _hexCastVar.text, _hexCastVar.source, true, true);
                 return;
@@ -1244,6 +1270,16 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 return;
             }
 
+            // 9.1.11: a swipe stores only the text. Credits, hexes, leaving, scene changes and
+            // notices belong to the first version. New narration is left out, because one
+            // version of a message cannot hold a second bubble.
+            if (_alt) {
+                if (_alt.senderId && finalSenderId !== _alt.senderId) continue;
+                _alt.text = markedText;
+                if (_commitAttachThought && extractedThought) _alt.thought = extractedThought;
+                return;
+            }
+
             const aiMsgObj: ChatMessage = {
                 id: api.v1.uuid(),
                 senderId: finalSenderId,
@@ -1262,6 +1298,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 if (_recoveryState && (_recoveryState.contacts || []).filter((c: any) => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== SYSTEM_ID).length > 0) {
                     finalState = _recoveryState;
                 }
+            }
+            // 9.1.11: redo. The old message leaves in the same save that adds the new one.
+            if (_replaceMsgId) {
+                await takeOutReplacedMessage(finalState, threadId, _replaceMsgId, currentPersonaId, contactId);
+                _replaceMsgId = "";
+                _redoMsgId = null;
             }
             const finalHistory = finalState.threads[threadId] || [];
             // 8.56.0: their narration goes in as a blurb, before or after the text.
@@ -1414,6 +1456,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     } finally {
         isGeneratingChat = false;
         _forcedGenSenderId = null;
+        _redoMsgId = null;
         {
             const c = await getAppCache();
             c.chat_sim_typing_for = "";
@@ -1421,7 +1464,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             await saveAppCache(c);
         }
         try {
-            if (!_suppressRender) await refreshUiAfterGenerationEnded();
+            await refreshUiAfterGenerationEnded();
         } catch (e) {
             api.v1.error("refreshUiAfterGenerationEnded failed:", e);
         }

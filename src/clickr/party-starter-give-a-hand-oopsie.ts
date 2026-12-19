@@ -298,14 +298,11 @@ async function runGiveAHandPurchase(): Promise<void> {
         if (_currentScreen === "clickr") await renderPhoneClickr();
 
         const state = await getChatState();
-        const eligibleChats = state.contacts.filter(c =>
-            !c.isGroup &&
-            c.lorebookId !== state.currentPersonaId &&
-            c.lorebookId !== PROTAGONIST_ID &&
-            c.inContacts !== false
-        );
+        const eligibleChats = await clickrAdultTargets(state, false);
         if (eligibleChats.length === 0) {
-            throw new Error("No eligible chats found.");
+            await refundPoints();
+            api.v1.ui.toast(CLICKR_NO_ADULTS, { type: "warning" });
+            return;
         }
 
         const targetContact = eligibleChats[api.v1.random.int(0, eligibleChats.length - 1)];
@@ -344,14 +341,10 @@ async function runGiveAHandPurchase(): Promise<void> {
 
 async function openOopsieTargetSelection(startedOnClickr: boolean): Promise<void> {
     const selectState = await getChatState();
-    const selectableContacts = selectState.contacts.filter(c =>
-        c.lorebookId !== selectState.currentPersonaId &&
-        c.lorebookId !== PROTAGONIST_ID &&
-        c.inContacts !== false
-    );
+    const selectableContacts = await clickrAdultTargets(selectState, true);
 
     if (selectableContacts.length === 0) {
-        api.v1.ui.toast("No eligible chats found.", { type: "warning" });
+        api.v1.ui.toast(CLICKR_NO_ADULTS, { type: "warning" });
         return;
     }
 

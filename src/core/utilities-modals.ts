@@ -69,12 +69,15 @@ async function switchPersonaModal() {
                 textAlign: "left", display: "flex", alignItems: "center"
             },
             callback: async () => {
-                const _prevPersona = state.currentPersonaId;
-                state.currentPersonaId = id;
+                // 9.1.11: read it now. The state from when the window opened put
+                // back older messages and an older clock.
+                const fresh = await getChatState();
+                const _prevPersona = fresh.currentPersonaId;
+                fresh.currentPersonaId = id;
                 if (_prevPersona !== id) await clearRecentChatsOnPersonaChange();
-                migrateLegacyContactRealism(state);
-                pruneAllEmptyThreadRealism(state);
-                await saveChatState(state);
+                migrateLegacyContactRealism(fresh);
+                pruneAllEmptyThreadRealism(fresh);
+                await saveChatState(fresh);
                 await renderChatWindow(null, false);
                 modalHandle?.close();
             }

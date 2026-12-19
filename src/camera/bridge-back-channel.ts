@@ -106,7 +106,7 @@ async function buildCameraBridgeParts(anchors: CameraAnchor[]): Promise<UIPart[]
     // messenger, Scrollr. Camera was the one that did not.
     const _prIds = new Set<string>();
     for (const a of anchors) {
-        if (a.status !== "pending") continue;
+        if (a.status !== "pending" || cameraAnchorIsStale(a)) continue;
         const req = requests[a.id];
         if (!req) continue;
         for (const id of collectLorebookIdsFromPreciseReference(req.preciseReference)) {
@@ -120,7 +120,13 @@ async function buildCameraBridgeParts(anchors: CameraAnchor[]): Promise<UIPart[]
         // A finished photo still needs its retake door: the painter's ⟳ corner
         // button clicks it. No meta node for these — a done anchor advertising
         // a live seed is exactly what would get it generated a second time.
-        if (a.status !== "pending") {
+        // 9.1.11: the same for an old pending one, plus the "done" door, for a photo
+        // that landed while the Camera was closed (see reapStaleCameraAnchors).
+        if (a.status !== "pending" || cameraAnchorIsStale(a)) {
+            if (a.status === "pending") out.push(api.v1.ui.part.button({
+                id: `nai-cam-done-${a.id}`, text: "", style: _camHidden,
+                callback: async () => { await completeCameraAnchor(a.id); }
+            }));
             out.push(api.v1.ui.part.button({
                 id: `nai-cam-retake-${a.id}`, text: "", style: _camHidden,
                 callback: async () => { await retakeSnapshot(a.id, a.prompt); }

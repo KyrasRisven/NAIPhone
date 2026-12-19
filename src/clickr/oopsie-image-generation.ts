@@ -1,26 +1,52 @@
 // ── Clickr: Oopsie image generation ─────────────────────────────────────────
-async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0): Promise<void> {
-    if (await chatImagesBlocked()) {
-        if (spentPoints > 0) {
-            const _rd = await getClickrData();
-            _rd.clickrScore = (_rd.clickrScore || 0) + spentPoints;
-            await saveClickrData(_rd);
+// 9.1.11: who can be the target of the adult purchases (Lucky Mistake, Handpicked
+// Slip, Give A Hand): a character with a known age of 18 or more, as in Bloomr and
+// Lustron. A group counts only when that is true for every other member.
+async function clickrAdultTargets(state: ChatStorage, withGroups: boolean): Promise<ChatContact[]> {
+    const sources = await loadAdultCheckSources();
+    if (readContactAges(state.currentPersonaId, sources).under18) return [];
+    const out: ChatContact[] = [];
+    for (const c of state.contacts) {
+        if (c.lorebookId === state.currentPersonaId || c.lorebookId === PROTAGONIST_ID || c.inContacts === false) continue;
+        if (!c.isGroup) {
+            if (await isContactKnownAdult(c.lorebookId, sources)) out.push(c);
+            continue;
         }
+        if (!withGroups) continue;
+        const ids = (c.memberIds || []).filter(id => id !== state.currentPersonaId && !isDeletedContact(state, id));
+        let ok = ids.some(id => id !== PROTAGONIST_ID);
+        for (const id of ids) {
+            const r = readContactAges(id, sources);
+            if (r.under18 || (r.age === null && id !== PROTAGONIST_ID)) ok = false;
+        }
+        if (ok) out.push(c);
+    }
+    return out;
+}
+const CLICKR_NO_ADULTS = "No chat fits. This needs characters with a known age of 18 or more. Enter the age in their character sheet, or write \"Age: N\" in their lorebook entry.";
+
+async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0): Promise<void> {
+    const _refund = async () => {
+        if (!(spentPoints > 0)) return;
+        const _rd = await getClickrData();
+        _rd.clickrScore = (_rd.clickrScore || 0) + spentPoints;
+        await saveClickrData(_rd);
+    };
+    if (await chatImagesBlocked()) {
+        await _refund();
         api.v1.ui.toast("Images are off in this story. Points refunded.", { type: "info" });
         return;
     }
     if (isGeneratingChat) {
+        await _refund();
         api.v1.ui.toast("Wait until current generation is finished.", { type: "info" });
         return;
     }
     const state = await getChatState();
-    const eligibleChats = state.contacts.filter(c =>
-        c.lorebookId !== state.currentPersonaId &&
-        c.lorebookId !== PROTAGONIST_ID &&
-        c.inContacts !== false
-    );
-    if (eligibleChats.length === 0) {
-        api.v1.ui.toast("No eligible chats found.", { type: "warning" });
+    const eligibleChats = await clickrAdultTargets(state, true);
+    if (eligibleChats.length === 0 || (overrideContact && !eligibleChats.some(c => c.lorebookId === overrideContact.lorebookId))) {
+        await _refund();
+        api.v1.ui.toast(CLICKR_NO_ADULTS, { type: "warning" });
         return;
     }
 
@@ -38,8 +64,9 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
     let charaName: string;
     let charaId: string;
     if (targetContact.isGroup) {
-        const memberIds = (targetContact.memberIds || []).filter(id => id !== currentPersonaId && !isDeletedContact(state, id));
+        const memberIds = (targetContact.memberIds || []).filter(id => id !== currentPersonaId && id !== PROTAGONIST_ID && !isDeletedContact(state, id));
         if (memberIds.length === 0) {
+            await _refund();
             api.v1.ui.toast("No eligible group member found.", { type: "warning" });
             return;
         }

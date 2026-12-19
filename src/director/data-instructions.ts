@@ -175,6 +175,7 @@ async function generateContactSecret(contact: ChatContact): Promise<string> {
 
 // Removes the last message (if a character wrote it) and has the SAME
 // character write it again. Returns false when there is nothing to redo.
+// 9.1.11: the old message goes away only when the new one is there.
 async function directorRedoLast(contactId: string): Promise<boolean> {
     const s = await getChatState();
     const contact = s.contacts.find(c => c.lorebookId === contactId);
@@ -183,14 +184,10 @@ async function directorRedoLast(contactId: string): Promise<boolean> {
     const thread = s.threads[tid] || [];
     const last = thread[thread.length - 1];
     if (!last || last.senderId === SYSTEM_ID || last.senderId === s.currentPersonaId) return false;
-    await consumeRealismAttempt(s, tid);
-    thread.pop();
-    s.threads[tid] = thread;
-    await saveChatState(s, { fastPath: true });
-    await pruneStaleMessengerImageRequests(s);
-    if (_currentScreen === contactId) await renderChatWindow(contactId, false);
+    if (anyGenerationInProgress()) return false;
     if (contact.isGroup && (contact.memberIds || []).indexOf(last.senderId) !== -1) _forcedGenSenderId = last.senderId;
-    await generateChatReply(contactId, null, false, true);
+    await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { replaceMsgId: last.id });
+    await pruneStaleMessengerImageRequests(await getChatState());
     return true;
 }
 

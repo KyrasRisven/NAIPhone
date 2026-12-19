@@ -230,6 +230,7 @@ async function createGroupModal() {
     let groupName = "";
     let selectedIds: string[] = [];
     let modalHandle: any = null;
+    let _creating = false;
 
     const renderContent = () => {
         const checkboxes = availableContacts.map(c => 
@@ -267,10 +268,13 @@ async function createGroupModal() {
                         api.v1.ui.toast("Select at least 1 other member.");
                         return;
                     }
-                    
+                    // 9.1.11: a double tap made two groups.
+                    if (_creating) return;
+                    _creating = true;
+
                     const newGroup: ChatContact = {
                         lorebookId: api.v1.uuid(),
-                        displayName: groupName,
+                        displayName: groupName.trim(),
                         isGroup: true,
                         memberIds: [...selectedIds, state.currentPersonaId],
                         groupMemberOfflineStates: Object.fromEntries(selectedIds.map(id => [id, false])),

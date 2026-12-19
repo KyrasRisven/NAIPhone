@@ -22,8 +22,25 @@ const SCROLLR_AUTHOR_REPLY_CHANCE_MENTION = 80;
 // Gender: 50% man / 35% woman / 15% person.
 // Age: 60% adult / 20% elder / 20% child.
 // Skin tone: two distributions depending on usersInternational.
-function getRandomHeadEmoji(usersInternational: boolean): string {
-    return getRandomFanProfile(usersInternational).emoji;
+function getRandomHeadEmoji(usersInternational: boolean, adultsOnly: boolean = false): string {
+    return getRandomFanProfile(usersInternational, adultsOnly).emoji;
+}
+
+// 9.1.11: the topic of a stranger's comment on a post by this author. A sexual topic
+// needs adult content on and an author with a known age of 18 or more (a player with no
+// known age is allowed). Nobody is creepy to an author who is under 18.
+async function scrollrTopicForAuthor(prefs: any, authorId: string): Promise<string> {
+    const topic = rollScrollrFilterTopic(prefs);
+    if (!scrollrTopicNeedsAdults(topic)) return topic;
+    const ages = readContactAges(authorId, await loadAdultCheckSources());
+    if (ages.under18) return "normal";
+    if (topic === "creepy") return topic;
+    if ((await getConfigValue("enable_adult_content")) !== true) return "normal";
+    return ages.age !== null || authorId === PROTAGONIST_ID ? topic : "normal";
+}
+// 9.1.11: a comment on one of these topics never comes from a child.
+function scrollrTopicNeedsAdults(topic: string): boolean {
+    return topic === "sexual" || topic === "perverted" || topic === "creepy";
 }
 
 function rollScrollrFilterTopic(prefs: any): string {
@@ -37,7 +54,8 @@ function rollScrollrFilterTopic(prefs: any): string {
     return pool[api.v1.random.int(0, 49)] || "normal";
 }
 
-function getRandomFanProfile(usersInternational: boolean): { emoji: string; data: string } {
+// adultsOnly: no child (9.1.11). Always for Lustron, and for the topics above.
+function getRandomFanProfile(usersInternational: boolean, adultsOnly: boolean = false): { emoji: string; data: string } {
     const genderRoll = api.v1.random.int(1, 100);
     let base: string;
     let gender: "male" | "female" | "person";
@@ -52,13 +70,13 @@ function getRandomFanProfile(usersInternational: boolean): { emoji: string; data
         if (base === "\u{1F468}")      base = "\u{1F474}"; // 👴
         else if (base === "\u{1F469}") base = "\u{1F475}"; // 👵
         else                           base = "\u{1F9D3}"; // 🧓
-    } else if (ageRoll > 60) {
+    } else if (ageRoll > 60 && !adultsOnly) {
         age = "child";
         if (base === "\u{1F469}")      base = "\u{1F467}"; // 👧
         else                           base = "\u{1F466}"; // 👦
     } else {
         // adult — 50% chance to become "young"
-        age = api.v1.random.int(1, 100) <= 50 ? "young" : "adult";
+        age = api.v1.random.int(1, 100) <= 50 ? (adultsOnly ? "young adult" : "young") : "adult";
     }
 
     const tones = ["\u{1F3FB}","\u{1F3FC}","\u{1F3FD}","\u{1F3FE}","\u{1F3FF}"];
@@ -313,7 +331,8 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             // ── Length variant ───────────────────────────────────────────────
             const _lenRoll = api.v1.random.int(1, 100);
             // ── Fan profile (emoji + demographic data for prompt) ─────────────
-            _fanProfile = getRandomFanProfile(_usersIntl);
+            const _topic = await scrollrTopicForAuthor(_scPrefs, post.authorId);
+            _fanProfile = getRandomFanProfile(_usersIntl, scrollrTopicNeedsAdults(_topic));
             let _lenInstr: string;
             if      (_lenRoll <= 10)  _lenInstr = "a single word";
             else if (_lenRoll <= 30)  _lenInstr = "a couple words";
@@ -321,7 +340,6 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             else if (_lenRoll <= 90)  _lenInstr = "1-2 sentences";
             else                      _lenInstr = "";
 
-            const _topic = rollScrollrFilterTopic(_scPrefs);
             let _toneInstr: string;
             if (_topic === "ads")       { _toneInstr = "Make it an advertisement."; }
             else if (_topic === "sexual")   { _toneInstr = "Make it sexually suggestive."; }

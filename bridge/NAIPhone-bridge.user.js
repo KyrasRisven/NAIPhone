@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.33
+// @version      8.4.34
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1115,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.33';
+    const BRIDGE_VERSION = '8.4.34';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -11051,7 +11051,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     // Stamped into the boot log and __naiCamDiag(). Tampermonkey does not
     // auto-update a pasted script, so "is the new one actually running" is a
     // question worth being able to answer in one line.
-    const CAM_VERSION    = '1.6.1';
+    const CAM_VERSION    = '1.6.2';
     const CAM_SENTINEL   = 'nai-cam:';       // MUST match the naiscript constant
     const CAM_TIMEOUT_MS = 180000;           // matches CAMERA_PENDING_TIMEOUT_MS script-side
     const DEBUG          = false;
@@ -11373,6 +11373,16 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         try { el.click(); return true; } catch (e) { return false; }
     }
 
+    // 8.4.34: a photo that landed while the Camera was closed had no door to report
+    // to, and the script deleted it later. So each scan also asks the other way
+    // around: is the picture of this open "done" door already here?
+    function reportLanded() {
+        document.querySelectorAll('[data-partid^="nai-cam-done-"]').forEach(el => {
+            const id = el.getAttribute('data-partid').slice('nai-cam-done-'.length);
+            idbGet(id).then(rec => { if (rec && rec.data) signal(id, 'done'); }).catch(() => { });
+        });
+    }
+
     // ── Scan ────────────────────────────────────────────────────────────────
     function paintOne(node) {
         const raw = (node.nodeValue || '').trim();
@@ -11419,6 +11429,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     function scan() {
         const nodes = findSentinels();
         for (let i = 0; i < nodes.length; i++) paintOne(nodes[i]);
+        reportLanded();
     }
 
     // Debounced: NAI mounts widgets asynchronously and re-mounts them on every

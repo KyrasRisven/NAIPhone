@@ -52,7 +52,24 @@ type ChatContextBuildOptions = {
     replyAsPersona?: boolean;
     /** Screen-triggered background messenger activity: use BASE_CONTEXT_BUDGET, no typing UI. */
     backgroundActivity?: boolean;
+    /** 9.1.11: redo. The model does not see this message, and the new reply takes its place.
+     *  It stays stored until the new reply is saved, so a failed redo loses nothing. */
+    replaceMsgId?: string;
+    /** 9.1.11: swipe. The model sees the chat up to this message. The result comes back in
+     *  `text` and `thought`, and the chat itself is not changed. */
+    altReply?: { msgId: string; senderId?: string; text?: string; thought?: string };
 };
+
+// 9.1.11: the messages that the model sees for a redo or a swipe.
+function replyHistoryView(msgs: ChatMessage[], options?: ChatContextBuildOptions): ChatMessage[] {
+    const list = msgs || [];
+    const altId = options?.altReply?.msgId, redoId = options?.replaceMsgId;
+    if (altId) {
+        const i = list.findIndex(m => m.id === altId);
+        return i === -1 ? list : list.slice(0, i);
+    }
+    return redoId ? list.filter(m => m.id !== redoId) : list;
+}
 
 async function buildChatGenerationContext(contactId: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, options?: ChatContextBuildOptions): Promise<ChatGenerationContext | null> {
     // 9.1.11: a copy without deleted contacts. Do not save it.
@@ -66,9 +83,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // If the divider message has been deleted, the skip no longer applies.
     const _fullHistory = state.threads[threadId] || [];
     const _skipCut = await getChatTimeSkip(contactId);
-    const _skipCutIdx = _skipCut ? _fullHistory.findIndex(m => m.id === _skipCut.msgId) : -1;
-    if (_skipCut && _skipCutIdx === -1) { try { await setDirectorData(contactId, { skip: null } as any); } catch {} }
-    const history = _skipCutIdx >= 0 ? _fullHistory.slice(_skipCutIdx) : _fullHistory;
+    if (_skipCut && !_fullHistory.some(m => m.id === _skipCut.msgId)) { try { await setDirectorData(contactId, { skip: null } as any); } catch {} }
+    const _viewHistory = replyHistoryView(_fullHistory, options);
+    state.threads[threadId] = _viewHistory;
+    const _skipCutIdx = _skipCut ? _viewHistory.findIndex(m => m.id === _skipCut.msgId) : -1;
+    const history = _skipCutIdx >= 0 ? _viewHistory.slice(_skipCutIdx) : _viewHistory;
 
     const personaInstructionTemplate = await getLlmInstructionText("online_persona_prompt");
     const messengerContextLine = await getLlmInstructionText("messenger_context");
@@ -398,11 +417,16 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 return id === currentPersonaId ? `${_n} (user)` : _n;
             }));
             relatedChatsBlock += `\n[ Group SMS Thread: ${_grp.displayName} ]\nMembers: ${_memberNames.join(', ')}\n`;
+            // 9.1.11: one name lookup for each sender. It was one for each message, and
+            // each lookup copies all phone data, so a long group took many seconds.
+            const _gNames = new Map<string, string>();
             for (const _gm of _grpMsgs) {
+                if (_gm.senderId !== SYSTEM_ID && !_gm.senderNameFallback && !_gNames.has(_gm.senderId))
+                    _gNames.set(_gm.senderId, await resolveContextName(_gm.senderId));
                 if (_gm.senderId === SYSTEM_ID) {
                     relatedChatsBlock += `${_gm.text}\n`;
                 } else {
-                    const _gSpk = _gm.senderNameFallback ? cleanNameForContext(_gm.senderNameFallback) || _gm.senderNameFallback : await resolveContextName(_gm.senderId);
+                    const _gSpk = _gm.senderNameFallback ? cleanNameForContext(_gm.senderNameFallback) || _gm.senderNameFallback : _gNames.get(_gm.senderId);
                     const _gTime = (showTimeInContext && state.virtualClock.enabled && _gm.displayTime) ? ` (${_gm.displayTime})` : "";
                     relatedChatsBlock += `${_gSpk}${_gTime}: ${_gm.text}\n`;
                 }

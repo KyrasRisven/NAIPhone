@@ -35,7 +35,8 @@ async function generateScrollrDatePostFromBloomrMatch(_lorebookId: string, _matc
 // Background activity: Lite turns Scrollr and Lustron activity off, so these never run.
 async function triggerBackgroundLustronActivity(_probabilityFactor: number): Promise<boolean> { return false; }
 function formatBloomrMyProfile(_personaName: string, _p: BloomrMyProfile, _age: number | null): string { return ""; }
-function rollScrollrFilterTopic(_prefs: any): string { return ""; }
-function getRandomHeadEmoji(_usersInternational: boolean): string { return "🙂"; }
+async function scrollrTopicForAuthor(_prefs: any, _authorId: string): Promise<string> { return ""; }
+function scrollrTopicNeedsAdults(_topic: string): boolean { return false; }
+function getRandomHeadEmoji(_usersInternational: boolean, _adultsOnly: boolean = false): string { return "🙂"; }
 function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = ""): { nickname: string; body: string } { return { nickname: fallbackNickname, body: String(raw || "").trim() }; }
 function normalizeScrollrCommentBody(text: string): string { return String(text || "").trim(); }
