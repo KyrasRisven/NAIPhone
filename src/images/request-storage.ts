@@ -286,19 +286,36 @@ function collectActiveMessengerImageRequestIds(state: ChatStorage): Set<string> 
     return out;
 }
 
+// 9.1.11: undo can bring back a deleted message, but photo records do not follow undo. So
+// a record without a message stays for a day (at most 40 of them). Returns the ids that
+// are to go now. `changed` says that a mark changed, so the records need a save.
+const GONE_PHOTO_KEEP_MS = 24 * 60 * 60 * 1000;
+const GONE_PHOTO_KEEP_MAX = 40;
+function agedOutPhotoIds(bucket: Record<string, any>, isLive: (id: string) => boolean): { ids: string[]; changed: boolean } {
+    const now = Date.now();
+    const gone: { id: string; at: number }[] = [];
+    let changed = false;
+    for (const [id, req] of Object.entries(bucket || {})) {
+        if (!req || typeof req !== "object") { if (!isLive(id)) gone.push({ id, at: 0 }); continue; }
+        if (isLive(id)) { if (req.goneAt) { delete req.goneAt; changed = true; } continue; }
+        if (!req.goneAt) { req.goneAt = now; changed = true; }
+        gone.push({ id, at: req.goneAt });
+    }
+    gone.sort((a, b) => b.at - a.at);
+    return { ids: gone.filter((g, i) => i >= GONE_PHOTO_KEEP_MAX || now - g.at > GONE_PHOTO_KEEP_MS).map(g => g.id), changed };
+}
+
 /** Drops messenger image-generation records that no longer belong to any live message. */
 async function pruneStaleMessengerImageRequests(state?: ChatStorage): Promise<void> {
     const chatState = state || await getChatState();
     const activeIds = collectActiveMessengerImageRequestIds(chatState);
     for (const _aid of await archivedSceneImageIds()) activeIds.add(_aid);   // 8.67.0: photos in ended scenes
     const current = await getImageRequestsByCategory();
-    let dirty = false;
-    for (const id of Object.keys(current.messenger || {})) {
-        if (!activeIds.has(id)) {
-            delete current.messenger[id];
-            if (_imageRequestCategoryIndex[id] === "messenger") delete _imageRequestCategoryIndex[id];
-            dirty = true;
-        }
+    const _aged = agedOutPhotoIds(current.messenger, id => activeIds.has(id));
+    const dirty = _aged.changed || _aged.ids.length > 0;
+    for (const id of _aged.ids) {
+        delete current.messenger[id];
+        if (_imageRequestCategoryIndex[id] === "messenger") delete _imageRequestCategoryIndex[id];
     }
     if (dirty) {
         _imageRequestCategoryIndexReady = false;
@@ -365,24 +382,35 @@ function detectImageRequestCategoryById(id: string, sourceIds: { messenger: Set<
 // 8.65.0: photo records whose message, post or profile no longer exists. Run
 // after every purge, so emptied apps stop leaving their image data behind.
 // Camera and other standalone photos ("various") are never touched.
-async function pruneOrphanImageRequests(): Promise<number> {
+// 9.1.11: atOnce is for the purge buttons. The other callers keep the records for a
+// time (see agedOutPhotoIds).
+async function pruneOrphanImageRequests(atOnce: boolean = false): Promise<number> {
     try {
         const current = await getImageRequestsByCategory();
         const live = await collectLiveImageSourceIds();
         let cleared = 0;
+        let marked = false;
         const clearedIds: string[] = [];
         for (const cat of ["messenger", "scrollr", "bloomr", "lustron"] as ImageRequestCategory[]) {
-            for (const id of Object.keys(current[cat] || {})) {
-                if (detectImageRequestCategoryById(id, live)) continue;
+            const isLive = (id: string) => !!detectImageRequestCategoryById(id, live);
+            let ids = Object.keys(current[cat] || {}).filter(id => !isLive(id));
+            if (!atOnce) {
+                const aged = agedOutPhotoIds(current[cat], isLive);
+                ids = aged.ids;
+                if (aged.changed) marked = true;
+            }
+            for (const id of ids) {
                 delete current[cat][id];
                 delete _imageRequestCategoryIndex[id];
                 cleared++;
                 clearedIds.push(id);
             }
         }
-        if (cleared) {
-            _imageRequestCategoryIndexReady = false;
+        if (cleared || marked) {
+            if (cleared) _imageRequestCategoryIndexReady = false;
             await saveImageRequestsByCategory(current);
+        }
+        if (cleared) {
             await broadcastGalleryPurged(clearedIds, "scoped_purge", "core");
             api.v1.log(`[Storage] cleared ${cleared} leftover photo record${cleared === 1 ? "" : "s"}`);
         }

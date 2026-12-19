@@ -186,12 +186,7 @@ async function generateContactSecret(contact: ChatContact): Promise<string> {
         `Answer in exactly two short lines and nothing else:\nWANTS: <what ${them} secretly wants from ${me}>\nHIDING: <what ${them} is keeping from ${me}>`
     ].join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 140 });
-    let raw = String(response?.choices?.[0]?.text || "");
-    await appendOutputTokenUsage(raw, genParams.model, "Director");
-    const endThink = raw.lastIndexOf("</think>");
-    if (endThink !== -1) raw = raw.slice(endThink + 8);
-    raw = raw.replace(/<think>[\s\S]*$/i, "").trim();
+    const raw = await generateShortAnswer(prompt, genParams, 140, "Director");
     const wants = raw.match(/WANTS\s*:\s*(.+)/i);
     const hiding = raw.match(/HIDING\s*:\s*(.+)/i);
     if (wants || hiding) {

@@ -187,11 +187,11 @@ async function openCurrentOutfitModal(refresh: () => void, showAll = false): Pro
     rows.push(api.v1.ui.part.row({
         style: { gap: "6px", margin: "8px 0 0", width: "100%" },
         content: [
-            api.v1.ui.part.button({
-                text: showAll || !here ? "Only this chat" : "Everyone with an outfit",
+            ...(here ? [api.v1.ui.part.button({   // 9.1.11: without an open chat the list is always everyone
+                text: showAll ? "Only this chat" : "Everyone with an outfit",
                 style: { flex: "1", padding: "6px", fontSize: "0.8em" },
                 callback: async () => { await reopen(!showAll); }
-            }),
+            })] : []),
             api.v1.ui.part.button({
                 text: "Clothing providers",
                 style: { flex: "1", padding: "6px", fontSize: "0.8em" },

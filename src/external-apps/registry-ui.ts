@@ -342,10 +342,11 @@ function getBackgroundEligibleExternalApps(adultContentEnabled: boolean): {
     return out;
 }
 
-async function sendToExternalScript(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+// 9.1.11: the answer says if the message left.
+async function sendToExternalScript(targetScriptId: string, payload: Record<string, any>): Promise<boolean> {
     const msgApi = (api.v1 as any).messaging;
     if (!msgApi)
-        return;
+        return false;
     const envelope = {
         ...payload,
         protocol: NAIPHONE_EXT_PROTOCOL,
@@ -356,7 +357,7 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
     try {
         if (typeof msgApi.broadcast === "function") {
             await msgApi.broadcast(envelope);
-            return;
+            return true;
         }
     }
     catch (e) {
@@ -365,11 +366,13 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
     try {
         if (targetScriptId && typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, envelope);
+            return true;
         }
     }
     catch (e) {
         api.v1.error(`[ExtHost] Failed sending external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
     }
+    return false;
 }
 
 async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolean = false): Promise<void> {

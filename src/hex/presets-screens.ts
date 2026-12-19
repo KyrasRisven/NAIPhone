@@ -28,7 +28,8 @@ async function openHexPresetsModal(contactId: string, onDone: () => Promise<void
         const h = await getHex(contactId);
         await setHex(contactId, {
             dials: { ...p.dials }, facts: p.facts, rules: p.rules, wornOff: false,
-            left: HEX_DURATIONS[h.durIdx].replies, creepStep: h.creepIdx ? 1 : 0, creepCount: 0
+            left: HEX_DURATIONS[h.durIdx].replies, creepStep: h.creepIdx ? 1 : 0, creepCount: 0,
+            pending: null, changed: []   // 9.1.11: else an older gradual change moved the preset back
         });
         try { await handle?.close(); } catch {}
         api.v1.ui.toast(`Hex: ${p.name}`, { type: "info" });
@@ -95,12 +96,19 @@ async function openHexModal(contactId: string): Promise<void> {
     // A new hex is cast by whoever you are playing right now.
     if (!h.casterId) { await setHex(contactId, { casterId: state.currentPersonaId }); h = await getHex(contactId); }
     const _casterName = await resolveDisplayName(h.casterId);
+    const _win = { from: h };   // 9.1.11: for applyHexChange, the hex as this window opened
+    const _ignored = await hexIgnoredFields(contactId);
     let handle: any = null;
     const reopen = async () => { try { await _saveChain; } catch {} try { await handle?.close(); } catch {} await openHexModal(contactId); };
     const small = (t: string) => api.v1.ui.part.text({ text: t, style: { fontSize: "0.74em", opacity: "0.72", margin: "0 0 6px", lineHeight: "1.35" } });
     const head = (t: string) => api.v1.ui.part.text({ text: t, style: { fontWeight: "700", fontSize: "0.78em", letterSpacing: "0.05em", margin: "10px 0 3px", opacity: "0.85" } });
     const wide = (text: string, cb: () => Promise<void>) => api.v1.ui.part.button({ text, style: { width: "100%", margin: "2px 0" }, callback: cb });
     const restartTimer = (dur: number, active: boolean) => active && HEX_DURATIONS[dur].replies !== null ? HEX_DURATIONS[dur].replies : null;
+    // 9.1.11: these fields came back empty without a word when hexLineIsAdultSafe blocked the text.
+    const ignoredNote = () => api.v1.ui.part.text({
+        text: "The text you typed here is ignored: it names a child, or an age or time under 18 years. A hex can never make anyone younger than an adult.",
+        style: { fontSize: "0.74em", color: "#ffb4a8", margin: "0 0 6px" }
+    });
     // Everything saves as you type, one write at a time so fast typing in two
     // boxes cannot overwrite itself.
     let _saveChain: Promise<void> = Promise.resolve();
@@ -110,7 +118,7 @@ async function openHexModal(contactId: string): Promise<void> {
             const patch = mutate(cur);
             const next = { ...cur, ...patch };
             // 9.1.10: editing a running hex keeps its timer (hexTimerFor).
-            await setHex(contactId, { ...patch, wornOff: false, left: hexTimerFor(cur, next), aftermath: hexIsActive(next) ? null : cur.aftermath });
+            await setHex(contactId, { ...patch, ...hexFreshCreep(cur, next), wornOff: false, left: hexTimerFor(cur, next), aftermath: hexIsActive(next) ? null : cur.aftermath });
         }).catch(() => {});
     };
     const content: any[] = [
@@ -183,7 +191,7 @@ async function openHexModal(contactId: string): Promise<void> {
                             : Math.max(d.min, Math.min(10, parseInt(t, 10)));
                         if (Number.isNaN(n)) return;   // 0 to 11 only
                         // 9.1.10: through applyHexChange (timer kept, change noticed, pace).
-                        _saveChain = _saveChain.then(() => applyHexChange(contactId, { dials: { [d.id]: n } })).catch(() => {});
+                        _saveChain = _saveChain.then(() => applyHexChange(contactId, { dials: { [d.id]: n } }, _win)).catch(() => {});
                     }
                 })
             ]
@@ -218,7 +226,7 @@ async function openHexModal(contactId: string): Promise<void> {
                             const t = String(raw || "").trim();
                             if (t !== "" && !/^\d{1,2}$/.test(t)) return;
                             const n = t === "" ? null : Math.min(11, parseInt(t, 10));
-                            _saveChain = _saveChain.then(() => applyHexChange(contactId, { crushes: { [cid]: n } })).catch(() => {});
+                            _saveChain = _saveChain.then(() => applyHexChange(contactId, { crushes: { [cid]: n } }, _win)).catch(() => {});
                         }
                     })
                 ]
@@ -261,6 +269,7 @@ async function openHexModal(contactId: string): Promise<void> {
                         text: HEX_VICE_MODES[mIdx].label,
                         style: { fontSize: "0.74em", padding: "3px 8px", margin: "0" },
                         callback: async () => {
+                            if (!hexLineIsAdultSafe(name)) { api.v1.ui.toast("Adults only, always.", { type: "error" }); return; }   // 9.1.11: it did nothing, without a word
                             await _saveChain;
                             const now = await getHex(contactId);
                             const ex = now.vices.find(v => v.name.toLowerCase() === name.toLowerCase());
@@ -269,7 +278,7 @@ async function openHexModal(contactId: string): Promise<void> {
                             const rest = now.vices.filter(v => v.name.toLowerCase() !== name.toLowerCase());
                             const vices = next ? [...rest, { name, mode: next as HexViceMode, level: ex ? ex.level : 6 }] : rest;
                             const nextState = { ...now, vices };
-                            await setHex(contactId, { vices, wornOff: false, left: hexTimerFor(now, nextState) });
+                            await setHex(contactId, { vices, ...hexFreshCreep(now, nextState), wornOff: false, left: hexTimerFor(now, nextState) });
                             await reopen();
                         }
                     }),
@@ -305,7 +314,7 @@ async function openHexModal(contactId: string): Promise<void> {
                         const now = await getHex(contactId);
                         if (now.vices.some(v => v.name.toLowerCase() === nm.toLowerCase())) { await reopen(); return; }
                         const vices = [...now.vices, { name: nm, mode: "crave" as HexViceMode, level: 6 }];
-                        await setHex(contactId, { vices, wornOff: false, left: hexTimerFor(now, { ...now, vices }), aftermath: null });
+                        await setHex(contactId, { vices, ...hexFreshCreep(now, { ...now, vices }), wornOff: false, left: hexTimerFor(now, { ...now, vices }), aftermath: null });
                         await reopen();
                     }
                 })
@@ -331,6 +340,7 @@ async function openHexModal(contactId: string): Promise<void> {
         onChange: (v: string) => { saveLater(() => ({ looks: String(v || "").slice(0, 300) })); },
         style: { width: "100%" }
     }));
+    if (_ignored.looks) content.push(ignoredNote());
     content.push(wide(h.looksNoRef ? "Their reference photo: left out while hexed  \u203a" : "Their reference photo: still used  \u203a", async () => {
         await _saveChain;
         await setHex(contactId, { looksNoRef: !h.looksNoRef });
@@ -443,6 +453,7 @@ async function openHexModal(contactId: string): Promise<void> {
         style: { width: "100%" },
         onChange: (v: string) => { saveLater(() => ({ breakWhen: String(v || "").slice(0, 200) })); }
     }));
+    if (_ignored.breakWhen) content.push(ignoredNote());
     content.push(wide(h.breakKnown ? "They know what breaks it" : "They don't know what breaks it", async () => {
         await _saveChain;
         const cur = await getHex(contactId);
@@ -481,6 +492,7 @@ async function openHexModal(contactId: string): Promise<void> {
         }));
     }
     handle = await navModalOpen({ title: `🔮 Hex: ${contact.displayName}`, size: "small", content });
+    hexBadgeAfterClose(handle, contactId, hexIsActive(h), async () => _saveChain);
 }
 
 // The home-screen app: everyone you can hex, with what is in force on them.

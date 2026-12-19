@@ -38,8 +38,8 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `app:open-modal` / `app:update-modal` / `app:close-modal` | Pop-ups by `modalId`: `title`, `size`, `content`, `initialDrafts`, `replaceExisting`, `reopenActionId` (used by the ‹ back button). |
 | `app:navigate` | Go to another phone screen (`target`, for example `scrollr`). |
 | `app:set-context` | Add a block to the story context: `header`, `body`, `enabled`, `priority`. Since 1.9 also `sections: [{ characterId, body }]` (up to 200) and `sharedBody`. With `sections`, each section goes in only while its character is in the scene: the persona, a character whose lorebook keys (or first name, for an entry with no keys) appear in the last 3000 characters of the story, or a character at the persona's place (only while Hook D is on for the app). `sharedBody` always goes in. A host older than 1.9 ignores both and uses `body`, so send all the text in `body` too. |
-| `app:unregister` | Remove the app. |
-| `rpc:request` | Call a host method (below). Answered by `rpc:response` with the same `requestId`, `ok`, and `result` or `error`. |
+| `app:unregister` | Remove the app. Since 9.1.11, only the script that registered the app can do this, and it also removes the outfit provider of the app and its outfits. |
+| `rpc:request` | Call a host method (below). Answered by `rpc:response` with the same `requestId`, `ok`, and `result` or `error`. Since 9.1.11, when the host cannot send a result (for example because it is too large), a short answer with `ok: false` and an `error` comes instead. |
 | `rpc:progress` (from the host, since 1.10) | Sent for `budgetGenerate`, with the same `requestId` and a `stage`. `"queued"` comes first: the call waits in NAIPhone's line, behind the phone's own generations, other apps' calls and NovelAI's input allowance. `"started"` comes when the call leaves the line. Start your timeout at `"started"`, and allow a long wait (Dressr uses 15 minutes) after `"queued"`. A timeout that also counts the time in line gives up while NAIPhone still runs the call later, so that generation goes to waste. An older host sends no `rpc:progress`, so keep your normal timeout until one comes. |
 
 ## UI nodes
@@ -205,7 +205,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `removeSyncedThreadMessages` | `contactId` (default `location-chat`), `beatId` or `streamId` | `{ removed }`. Removes the lines that `syncStreamToLocationChat` wrote (since 1.5) |
 | `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5). For the persona's own stream also `locationId`, `placeTags` and `roomMembers` (since 1.6) |
 | `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
-| `ensureContact` | `lorebookId`, `addToContacts` | |
+| `ensureContact` | `lorebookId`, `addToContacts` | With `addToContacts: false`, the host makes the record but does not show the character in the contact list (it ignored this before 9.1.11) |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes |
 | `getLorebookEntries` | `useCharacterSheets` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category |
 | `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr). Since 1.4 profiles store no `age`: `getBloomrState` fills it, and `saveBloomrData` drops it. |

@@ -2,20 +2,26 @@
 
 // Annotates image prompts in transcript text for better AI readability.
 // Replaces \uFEFF[ with a labeled prefix so the AI understands it's an image, not a code block.
+// 9.1.11: a rating word must end there. "rating:erotic" became "NSFW, rotic".
 function resolveRatingTags(s: string): string {
-    return s.replace(/rating:(?:explicit|r18\+?|e)\s*,?\s*/gi, 'NSFW, ')
-             .replace(/rating:(?:questionable|r15\+?|q)\s*,?\s*/gi, '0.3::NSFW::, ')
-             .replace(/rating:(?:sensitive|suggestive)\s*,?\s*/gi, '0.1::NSFW::, ')
-             .replace(/rating:(?:safe|general|g|s)\s*,?\s*/gi, '')
+    return s.replace(/rating:(?:explicit|nsfw|r18\+?|e)(?![a-z0-9+])\s*,?\s*/gi, 'NSFW, ')
+             .replace(/rating:(?:questionable|r15\+?|q)(?![a-z0-9+])\s*,?\s*/gi, '0.3::NSFW::, ')
+             .replace(/rating:(?:sensitive|suggestive)(?![a-z0-9+])\s*,?\s*/gi, '0.1::NSFW::, ')
+             .replace(/rating:(?:safe|sfw|general|g|s)(?![a-z0-9+])\s*,?\s*/gi, '')
              .replace(/,\s*,/g, ',')
              .replace(/^\s*,\s*/, '')
              .trim();
 }
 
-/** In model reply image blocks, normalize plain NSFW tag to rating:e for storage/context. */
+/** In model reply image blocks, normalize plain NSFW tag to a rating for storage/context.
+ *  9.1.11: by its weight, the other way of resolveRatingTags. A weight of 0 or less asks
+ *  for no NSFW, so that tag stays as it is. */
 function replaceNsfwTagWithRatingE(block: string): string {
     return (block || "")
-        .replace(/[\d.]+::NSFW::/gi, "rating:e")
+        .replace(/(-?)(\d*\.?\d+)::NSFW::/gi, (whole, minus, num) => {
+            const w = minus ? 0 : Number(num);
+            return !(w > 0) ? whole : w < 0.2 ? "rating:sensitive" : w < 0.7 ? "rating:q" : "rating:e";
+        })
         .replace(/(^|,\s*)NSFW(\s*,|\s*$)/gi, "$1rating:e$2");
 }
 

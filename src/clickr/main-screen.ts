@@ -255,24 +255,15 @@ async function renderPhoneClickr(): Promise<void> {
     const canBuyOopsie = adultContentEnabled && clickrData.clickrScore >= 300 && !_generationBusy;
     const canBuyOopsieChoice = adultContentEnabled && clickrData.clickrScore >= GET_THE_OOPSIE_COST && !_generationBusy;
     const bloomrDataForPeek = await getBloomrData();
-    const peekEligibleCount = Object.keys(bloomrDataForPeek).filter(id => {
-        if (!id) return false;
-        if (id === state.currentPersonaId || id === PROTAGONIST_ID) return false;
-        const p = bloomrDataForPeek[id];
-        if (!p || typeof p !== "object") return false;
-        return _normalizeBloomrMatches((p as any).matches).length === 0;
-    }).length;
+    // 9.1.11: the same list as the pickers (openPeekAMatchTargetSelection).
+    const _shopProfiles = await _listClickrBloomrProfileTargets();
+    const peekEligibleCount = _shopProfiles.filter(t => _normalizeBloomrMatches((bloomrDataForPeek[t.lorebookId] as any)?.matches).length === 0).length;
     const canBuyPeekAMatch = clickrData.clickrScore >= PEEK_A_MATCH_COST && peekEligibleCount > 0 && !_generationBusy;
-    const bloomrProfileCount = Object.keys(bloomrDataForPeek).filter(id => {
-        if (!id) return false;
-        if (id === state.currentPersonaId || id === PROTAGONIST_ID) return false;
-        const p = bloomrDataForPeek[id];
-        return p && typeof p === "object";
-    }).length;
+    const bloomrProfileCount = _shopProfiles.length;
     const canBuyMatchMaker = clickrData.clickrScore >= MATCH_MAKER_COST && bloomrProfileCount >= 2 && !_generationBusy;
 
     const meetsPartyStarterReq = partyStarterEligibleCount >= PARTY_STARTER_MIN_CONTACTS;
-    const meetsPeekAMatchReq = Object.keys(bloomrDataForPeek).length >= 1;
+    const meetsPeekAMatchReq = peekEligibleCount > 0;
     const meetsMatchMakerReq = bloomrProfileCount >= 2;
 
     statsContent.push(
@@ -456,7 +447,7 @@ async function renderPhoneClickr(): Promise<void> {
                         }
                     }),
                     "Reveals character's activity on Bloomr.",
-                    { met: meetsPeekAMatchReq, requirementLabel: "Requires at least one Bloomr profile." }
+                    { met: meetsPeekAMatchReq, requirementLabel: "Requires a Bloomr profile with no matches yet." }
                 ),
                 buildClickrShopRow(
                     api.v1.ui.part.button({

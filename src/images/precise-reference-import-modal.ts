@@ -222,7 +222,7 @@ async function imageRequestMetaExtras(req: Record<string, any> | null | undefine
     const hasPr = !!(pr && typeof pr === "object" && Array.isArray(pr.images) && pr.images.length > 0);
 
     const resolved = await resolveImageModel(hasPr ? pr : null);
-    out.model = resolved.model;
+    out.model = imageRequestModel(r, resolved.model);
     if (resolved.preciseReference) out.preciseReference = resolved.preciseReference;
     // Says the omission was deliberate, so the bridge does not rebuild the
     // references from its own cache — the leak fixed in bridge 8.4.0.

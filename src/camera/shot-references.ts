@@ -165,7 +165,6 @@ async function captureStorySnapshotNow(aspect: 'V' | 'S' | 'H', userNote: string
     }
     const sectionId = target.sectionId;
 
-    const _shotModel = await resolveImageModel(null, await getCameraModel(), true);
     const id = `cam_${api.v1.uuid().replace(/-/g, "").slice(0, 8)}`;
     phoneCue("shutter");
     api.v1.ui.toast("Composing the shot\u2026", { type: "info" });
@@ -201,6 +200,8 @@ async function captureStorySnapshotNow(aspect: 'V' | 'S' | 'H', userNote: string
         ...(target.mode !== "latest" || !_locOut.loc ? { skipLocation: true } : { resolvedLocation: _locOut.loc })
     });
 
+    // 9.1.11: after the prompt, so a cancelled or failed shot does not count in the budget.
+    const _shotModel = await resolveImageModel(null, await getCameraModel(), true);
     const anchor: CameraAnchor = {
         id, sectionId, status: "pending", aspect, prompt,
         mode: target.mode, offset: target.offset, passage: target.passage,

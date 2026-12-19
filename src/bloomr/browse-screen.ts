@@ -21,7 +21,8 @@ async function handleBloomrHeartAdoration(contactId: string): Promise<void> {
     const state = await getChatState();
     if (contactId === state.currentPersonaId || contactId === PROTAGONIST_ID) return;   // 8.71.0: not yourself
     const _hadContact = state.contacts.find(c => c.lorebookId === contactId);
-    if (_hadContact && (_hadContact as any).inContacts === false) (_hadContact as any).inContacts = true;
+    const _wasHidden = !!_hadContact && (_hadContact as any).inContacts === false;
+    if (_wasHidden) (_hadContact as any).inContacts = true;
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     let adoredCharId = (contact?.charId || "").trim();
     const personaName = await resolveContextName(state.currentPersonaId);
@@ -50,6 +51,7 @@ async function handleBloomrHeartAdoration(contactId: string): Promise<void> {
             const lastMsg = thread[thread.length - 1];
             const lastText = getActiveMsgText(lastMsg).replace(/[\[\]\s]/g, "");
             if (lastText.startsWith("💗")) {
+                if (_wasHidden) await saveChatState(state);   // 9.1.11: the deleted contact comes back
                 return; // already adored recently, skip
             }
         }

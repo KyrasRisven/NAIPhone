@@ -358,6 +358,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
             callback: cb
         });
         const _dd: any = d;
+        const _beatCount = String(_dd.beats || "").split("\n").filter(x => x.trim()).length;   // 9.1.11: beats is one text, a line each
         const _j = (xs: string[]) => xs.filter(Boolean).join(" \u00b7 ");
         _shown = [
             ...content.slice(0, _firstMark),   // Hex shortcuts
@@ -379,7 +380,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
                         await close(); await openDirectorModal(contactId, peek);
                     });
             })(),
-            ...(_has("plan") ? [_row("\u{1F5FA}\uFE0F", "Plan ahead", _j([Array.isArray(_dd.beats) && _dd.beats.length ? `${_dd.beats.length} beats` : "", "beats, pacing, where it is heading"]), _go("plan"))] : []),
+            ...(_has("plan") ? [_row("\u{1F5FA}\uFE0F", "Plan ahead", _j([_beatCount ? `${_beatCount} beat${_beatCount === 1 ? "" : "s"} waiting` : "", "beats, pacing, where it is heading"]), _go("plan"))] : []),
             await (async () => {
                 const _sa = await getArc("story");
                 const _ca = await getArc(contactId);

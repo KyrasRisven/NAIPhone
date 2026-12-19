@@ -101,7 +101,7 @@ function hexViceLine(v: HexVice, level: number): string {
     const n = v.name;
     if (v.mode === "crave") return `- ${n}: a ${HEX_STRENGTH[level]} stronger pull toward ${n} than they are written with${level >= 8 ? "; it is close to a compulsion and hard to think past" : ""}.`;
     if (v.mode === "cant") return `- ${n}: they still want it as much as they ever did, but something stops them: ${level >= 8 ? "they physically cannot bring themselves to, however hard they try" : level >= 5 ? "every time they reach for it, they find they cannot go through with it" : "they keep talking themselves out of it"}. Let the conflict between wanting and not being able to show.`;
-    return `- ${n}: the desire is ${level >= 8 ? "completely" : level >= 5 ? "largely" : "noticeably less"} gone. They have little or no interest in it now, which may puzzle them and the people who know them.`;
+    return `- ${n}: the desire is ${level >= 8 ? "completely" : level >= 5 ? "largely" : "partly"} gone. They have ${level >= 5 ? "little or no" : "less"} interest in it now, which may puzzle them and the people who know them.`;
 }
 
 // Creeping: the hex arrives in five steps, one every N of their replies.
@@ -243,6 +243,12 @@ function hexRuleLines(h: HexState): string[] { return hexLines(h.rules).filter(h
 function hexBlockedCount(h: HexState): number {
     return hexLines(h.facts).length + hexLines(h.rules).length - hexFactLines(h).length - hexRuleLines(h).length;
 }
+// 9.1.11: getHex leaves out a looks line or a break condition that is not adult-safe. The
+// Hex screen asks here whether that happened, so it can say so.
+async function hexIgnoredFields(contactId: string): Promise<{ looks: boolean; breakWhen: boolean }> {
+    const m = ((await getAppCache() as any).chat_sim_hex || {})[contactId] || {};
+    return { looks: !hexLineIsAdultSafe(m.looks), breakWhen: !hexLineIsAdultSafe(m.breakWhen) };
+}
 function hexIsActive(h: HexState): boolean {
     return Object.keys(h.dials).length > 0 || hexFactLines(h).length > 0 || hexRuleLines(h).length > 0 || (h.vices || []).length > 0 || !!(h.looks || "").trim()
         || Object.keys(h.crushes || {}).length > 0;
@@ -370,7 +376,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     let _stepPatch: Partial<HexState> = {};
     if (consume && h.pending) {
         const step = await hexPendingStep(h, _hexSheet);
-        _stepPatch = { ...step.patch, changed: [...h.changed, ...step.lines].slice(-12) };
+        _stepPatch = { ...step.patch, changed: hexAddChanges(h.changed, step.lines) };
         h = { ...h, ..._stepPatch };
     }
     for (const d of HEX_DIALS) {

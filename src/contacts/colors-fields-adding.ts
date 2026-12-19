@@ -69,10 +69,13 @@ function parseAvatarColor(text: string): string | undefined {
 
 
     // Generic segment scanner: look for "[tinge?] COLOR ... KEYWORD" or "KEYWORD ... [tinge?] COLOR"
+    // 9.1.11: the words between do not go past "and" or "with". "Black dress and brown hair"
+    // gave black hair. The keyword lists need a group: without one, "outfit" alone matched.
+    const _GAP = "(?:\\s+(?!(?:and|with|but)\\b)\\w+){0,3}";
     function scanSegmentForKeyword(seg: string, keyword: string): string | undefined {
         // Forward: "[TINGE] COLOR ... keyword"
         const fwdRe = new RegExp(
-            `\\b(?:(${TINGE_ALT})\\s+)?(${Object.keys(COLOR_MAP).join("|")})(?:\\s+\\w+){0,3}\\s+${keyword}`,
+            `\\b(?:(${TINGE_ALT})\\s+)?(${Object.keys(COLOR_MAP).join("|")})${_GAP}\\s+(?:${keyword})`,
             "i"
         );
         const fm = seg.match(fwdRe);
@@ -85,7 +88,7 @@ function parseAvatarColor(text: string): string | undefined {
         }
         // Backward: "keyword ... [TINGE] COLOR"
         const bwdRe = new RegExp(
-            `\\b${keyword}\\b(?:\\s+(?:of|with|in))?(?:\\s+\\w+){0,3}\\s+(?:(${TINGE_ALT})\\s+)?(${Object.keys(COLOR_MAP).join("|")})\\b`,
+            `\\b(?:${keyword})\\b(?:\\s+(?:of|with|in))?${_GAP}\\s+(?:(${TINGE_ALT})\\s+)?(${Object.keys(COLOR_MAP).join("|")})\\b`,
             "i"
         );
         const bm = seg.match(bwdRe);
@@ -102,7 +105,7 @@ function parseAvatarColor(text: string): string | undefined {
     // Scan "KEY: [tinge?] color" style headers
     function scanHeader(fullText: string, keywordRe: string): string | undefined {
         const hRe = new RegExp(
-            `\\b${keywordRe}\\s*[:\\-–]\\s*(?:(${TINGE_ALT})\\s+)?(${Object.keys(COLOR_MAP).join("|")})`,
+            `\\b(?:${keywordRe})\\s*[:\\-–]\\s*(?:(${TINGE_ALT})\\s+)?(${Object.keys(COLOR_MAP).join("|")})`,
             "gi"
         );
         let hm: RegExpExecArray | null;

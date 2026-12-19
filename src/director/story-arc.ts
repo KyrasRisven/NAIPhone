@@ -161,11 +161,8 @@ async function askModelBeatHappened(beat: string, transcript: string): Promise<b
         "Answer with one word: YES or NO."
     ].join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 6 }, undefined, "background");
-    let raw = String(response?.choices?.[0]?.text || "");
-    await appendOutputTokenUsage(raw, genParams.model, "Story arc");
-    raw = stripThinkBlocks(raw).trim().toUpperCase();
-    return /^\W*YES\b/.test(raw);
+    const raw = await generateShortAnswer(prompt, genParams, 6, "Story arc", "background");
+    return /^\W*YES\b/.test(raw.toUpperCase());
 }
 
 // One check of one arc, if it is due. transcript() is only called when needed.
@@ -286,10 +283,7 @@ async function draftArcWithModel(scope: ArcScope, idea: string): Promise<StoryAr
         "Answer in exactly this format and nothing else:\nBEAT: <sentence>\nBEAT: <sentence>\n...\nENDING: <one or two sentences>"
     ].filter(Boolean).join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 420 });
-    let raw = String(response?.choices?.[0]?.text || "");
-    await appendOutputTokenUsage(raw, genParams.model, "Story arc");
-    raw = stripThinkBlocks(raw);
+    const raw = await generateShortAnswer(prompt, genParams, 420, "Story arc");
     const beats = Array.from(raw.matchAll(/^\s*BEAT\s*:\s*(.+)$/gim)).map(m => m[1].trim()).filter(Boolean).slice(0, 10);
     const endM = raw.match(/ENDING\s*:\s*([\s\S]+)$/i);
     if (!beats.length && !endM) return null;

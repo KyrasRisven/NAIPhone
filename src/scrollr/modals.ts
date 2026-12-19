@@ -131,6 +131,7 @@ async function openScrollrEditPostModal(postId: string): Promise<void> {
                                                 : editedText.trim();
                                             const _savedBlock = extractFullPromptBlock(freshPost.text);
                                             const _savedPrompt = _savedBlock ? _savedBlock.full : "";
+                                            if (!_savedPrompt) delete freshPost.generatedImagePrompt;
                                             await saveScrollrState(freshState);
                                             if (_savedPrompt) {
                                                 const _chatSt = await getChatState();
@@ -138,6 +139,9 @@ async function openScrollrEditPostModal(postId: string): Promise<void> {
                                                 const _scrollrReqs = await getImageRequests() || {};
                                                 const _scrollrAspect = getImageRequestDimensions(_scrollrReqs[postId] || {}, 'H').aspect;
                                                 await upsertImgRequest(postId, _savedPrompt, _scrollrAspect, false, false, _scrollrSender, { sourceApp: "scrollr" });
+                                            } else {
+                                                // 9.1.11: the prompt is gone from the text, so the picture goes too.
+                                                await purgeImageRequestIds([postId], { sourceApp: "scrollr" });
                                             }
                                         }
                                         if (modalHandle) await modalHandle.close();

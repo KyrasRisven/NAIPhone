@@ -215,9 +215,9 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
     const chanceA = Math.min(100, (1 * adjustedFactor));
 
     if (roll <= chanceA) {
-        await _triggerBackgroundPost();
+        await asOtherGeneration(_triggerBackgroundPost);
     } else if (roll <= chanceA + Math.min(100, (4 * adjustedFactor))) {
-        await _triggerBackgroundComment();
+        await asOtherGeneration(_triggerBackgroundComment);
     }
 }
 

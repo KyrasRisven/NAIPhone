@@ -21,38 +21,21 @@ async function openBloomrMatchesModal(lorebookId: string): Promise<void> {
                     text: "Search Scrollr",
                     style: { height: "20px", minHeight: "20px", padding: "0 8px", margin: "0", textAlign: "right", justifyContent: "center" },
                     callback: async () => {
-                        let removedIndex = -1;
-                        let removedEntry: [string, number | null, number] | null = null;
-                        const fresh = await getBloomrData();
-                        const p = fresh[lorebookId];
-                        if (p && typeof p === "object") {
-                            const list = _normalizeBloomrMatches((p as any).matches);
-                            const idx = list.findIndex(row => row[0] === m[0] && row[1] === m[1] && row[2] === m[2]);
-                            if (idx >= 0) {
-                                removedIndex = idx;
-                                removedEntry = list[idx];
-                                list.splice(idx, 1);
-                                fresh[lorebookId] = { ...(p as any), matches: list };
-                                await saveBloomrData(fresh);
-                            }
-                        }
                         if (modalHandle) modalHandle.close();
                         await renderScrollrWindow();
                         const ok = await generateScrollrDatePostFromBloomrMatch(lorebookId, m);
-                        if (!ok && removedEntry && removedIndex >= 0) {
-                            const restoreData = await getBloomrData();
-                            const rp = restoreData[lorebookId];
-                            if (rp && typeof rp === "object") {
-                                const restored = _normalizeBloomrMatches((rp as any).matches);
-                                const restoredAlready = restored.some(row => row[0] === removedEntry![0] && row[1] === removedEntry![1] && row[2] === removedEntry![2]);
-                                if (!restoredAlready) {
-                                    const insertAt = Math.max(0, Math.min(removedIndex, restored.length));
-                                    restored.splice(insertAt, 0, removedEntry);
-                                    restoreData[lorebookId] = { ...(rp as any), matches: restored };
-                                    await saveBloomrData(restoreData);
-                                }
-                            }
-                        }
+                        // 9.1.11: the match goes after its post is saved. Before, a reload
+                        // during the generation lost the match.
+                        if (!ok) return;
+                        const fresh = await getBloomrData();
+                        const p = fresh[lorebookId];
+                        if (!p || typeof p !== "object") return;
+                        const list = _normalizeBloomrMatches((p as any).matches);
+                        const idx = list.findIndex(row => row[0] === m[0] && row[1] === m[1] && row[2] === m[2]);
+                        if (idx < 0) return;
+                        list.splice(idx, 1);
+                        fresh[lorebookId] = { ...(p as any), matches: list };
+                        await saveBloomrData(fresh);
                     }
                 })
             ]
@@ -84,28 +67,10 @@ async function openBloomrMatchesModal(lorebookId: string): Promise<void> {
 }
 
 async function openPeekAMatchTargetSelection(startedOnClickr: boolean): Promise<void> {
-    const state = await getChatState();
     const bloomrData = await getBloomrData();
-    const contactsById = new Map<string, ChatContact>();
-    for (const c of (state.contacts || [])) contactsById.set(c.lorebookId, c);
-
-    const allEntries = await api.v1.lorebook.entries();
-    const entryNameById = new Map<string, string>();
-    for (const e of allEntries) entryNameById.set(e.id, String(e.displayName || e.id || "").trim());
-
-    const selectable = Object.keys(bloomrData)
-        .filter(id => {
-            if (!id) return false;
-            if (id === state.currentPersonaId || id === PROTAGONIST_ID) return false;
-            const profile = bloomrData[id];
-            if (!profile || typeof profile !== "object") return false;
-            return _normalizeBloomrMatches((profile as any).matches).length === 0;
-        })
-        .map(id => {
-            const fromContact = contactsById.get(id);
-            const displayName = String(fromContact?.displayName || entryNameById.get(id) || id).trim() || id;
-            return { lorebookId: id, displayName };
-        });
+    // 9.1.11: only people the purchase accepts (known adults), the same list as the button.
+    const selectable = (await _listClickrBloomrProfileTargets())
+        .filter(t => _normalizeBloomrMatches((bloomrData[t.lorebookId] as any)?.matches).length === 0);
 
     if (selectable.length === 0) {
         api.v1.ui.toast("No eligible Bloomr profiles found.", { type: "warning" });

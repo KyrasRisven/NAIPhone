@@ -13,13 +13,15 @@
 // Unknown or malformed actions are ignored.
 
 interface PlixLogEntry { who: "me" | "plix"; text: string; at: number; }
-interface PlixSnapshot { story: any; chats: Record<string, any>; note: string; }
+interface PlixSnapshot { story: StoryArc | null; chats: Record<string, { arc: StoryArc | null; pacing: string; whisper: string }>; note: string; }
+// 9.1.11: what the controls were before and after Plix's changes, so an undo touches only those.
+interface PlixUndo { before: PlixSnapshot; after: PlixSnapshot; }
 const STORAGE_KEY_PLIX = "naiphone_plix";
 const PLIX_LOG_MAX = 40;
 let _isPlixBusy = false; // 9.1.11: Plix writes an answer; included in anyGenerationInProgress()
 
 // used (9.1.11): the last note that went into the story text. See peekStoryPlixNote.
-type PlixState = { log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null; used?: { id: string; text: string } };
+type PlixState = { log: PlixLogEntry[]; note: string; undo: PlixUndo | null; used?: { id: string; text: string } };
 const STORAGE_KEY_PLIX_USED = "plix_note_used";
 async function getPlixState(): Promise<PlixState> {
     let raw: any = null;
@@ -27,7 +29,7 @@ async function getPlixState(): Promise<PlixState> {
     return {
         log: Array.isArray(raw?.log) ? raw.log.slice(-PLIX_LOG_MAX) : [],
         note: String(raw?.note || ""),
-        undo: raw?.undo && typeof raw.undo === "object" ? raw.undo : null,
+        undo: raw?.undo?.before && raw.undo.after ? raw.undo : null,
         ...(raw?.used && typeof raw.used.id === "string" && typeof raw.used.text === "string" ? { used: raw.used } : {})
     };
 }
@@ -151,14 +153,13 @@ function findChatByName(s: ChatStorage, name: string): ChatContact | null {
 }
 
 async function takePlixSnapshot(chatIds: string[]): Promise<PlixSnapshot> {
-    const chats: Record<string, any> = {};
+    const chats: PlixSnapshot["chats"] = {};
     for (const id of chatIds) {
         const d: any = await getDirectorData(id);
-        chats[id] = { arc: d.arc || null, pacing: d.pacing || "", whisper: d.whisper || "" };
+        chats[id] = { arc: normalizeStoryArc(d.arc), pacing: d.pacing || "", whisper: d.whisper || "" };
     }
-    let story: any = null;
-    try { story = await guardedStoryStorageGet(STORAGE_KEY_STORY_ARC); } catch { }
-    return { story: story || null, chats, note: (await getPlixState()).note };
+    // A copy: the next getArc can give the same stored object.
+    return JSON.parse(JSON.stringify({ story: await getArc("story"), chats, note: (await getPlixState()).note }));
 }
 
 // Applies Plix's actions. Returns a readable line per change.
@@ -243,10 +244,12 @@ async function askPlix(message: string, focusId: string | null): Promise<{ say: 
     let changes: string[] = [];
     if (actions.length) {
         const ids = s_allChatIds(await getChatState());
-        const snap = await takePlixSnapshot(ids);
+        const before = await takePlixSnapshot(ids);
         changes = await applyPlixActions(actions);
+        const after = await takePlixSnapshot(ids);
+        for (const id of ids) if (JSON.stringify(before.chats[id]) === JSON.stringify(after.chats[id])) { delete before.chats[id]; delete after.chats[id]; }
         const st2 = await getPlixState();
-        st2.undo = changes.length ? snap : st2.undo;
+        st2.undo = changes.length ? { before, after } : st2.undo;
         await savePlixState(st2);
     }
     return { say, changes };
@@ -256,15 +259,39 @@ function s_allChatIds(s: ChatStorage): string[] {
     return s.contacts.filter(c => c.lorebookId !== s.currentPersonaId).map(c => c.lorebookId);
 }
 
+// 9.1.11: takes Plix's own changes out of an arc. What the player (or the story) changed after
+// them stays: a value goes back only while it is still the one that Plix set.
+function plixArcUndone(before: StoryArc | null, after: StoryArc | null, now: StoryArc | null): StoryArc | null {
+    if (!after || !now || JSON.stringify(before) === JSON.stringify(after)) return now;
+    const b: any = before || emptyStoryArc(), a: any = after, out: any = now;
+    for (const k of ["enabled", "ending", "pace"]) if (b[k] !== a[k] && out[k] === a[k]) out[k] = b[k];
+    out.sinceBeat = Math.max(0, out.sinceBeat + b.sinceBeat - a.sinceBeat);
+    const byId = (arc: StoryArc, id: string) => arc.beats.find(x => x.id === id);
+    out.beats = now.beats.filter(x => !!byId(b, x.id) || byId(a, x.id)?.text !== x.text);
+    for (const x of out.beats as ArcBeat[]) {
+        const o = byId(b, x.id), p = byId(a, x.id);
+        if (!o || !p) continue;
+        if (o.text !== p.text && x.text === p.text) x.text = o.text;
+        if (!o.done && p.done) delete x.done;
+    }
+    if (b.pendingBeatId && !a.pendingBeatId && !out.pendingBeatId) out.pendingBeatId = b.pendingBeatId;
+    return !before && !out.beats.length && !String(out.ending).trim() ? null : out;
+}
+
 async function undoPlixChanges(): Promise<boolean> {
     const st = await getPlixState();
     const u = st.undo;
     if (!u) return false;
-    await guardedStoryStorageSet(STORAGE_KEY_STORY_ARC, u.story || null);
-    for (const [id, v] of Object.entries(u.chats || {})) {
-        await setDirectorData(id, { arc: v.arc || undefined, pacing: v.pacing || "", whisper: v.whisper || "" } as any);
+    await saveArc("story", plixArcUndone(u.before.story, u.after.story, await getArc("story")));
+    for (const [id, a] of Object.entries(u.after.chats || {})) {
+        const b = u.before.chats[id], d: any = await getDirectorData(id);
+        if (!b) continue;
+        const patch: any = { arc: plixArcUndone(b.arc, a.arc, normalizeStoryArc(d.arc)) || undefined };
+        if (b.pacing !== a.pacing && (d.pacing || "") === a.pacing) patch.pacing = b.pacing;
+        if (b.whisper !== a.whisper && d.whisper === a.whisper) patch.whisper = b.whisper;   // a used whisper stays used
+        await setDirectorData(id, patch);
     }
-    st.note = u.note || "";
+    if (u.before.note !== u.after.note && st.note === u.after.note) st.note = u.before.note;
     st.undo = null;
     await savePlixState(st);
     return true;

@@ -21,7 +21,7 @@ async function lastSectionId(): Promise<number | null> {
 }
 
 async function getCameraShotMode(): Promise<CameraShotMode> {
-    const m = (await getAppCache()).camera_mode;
+    const m = _cameraShotSettings.mode || (await getAppCache()).camera_mode;
     return (m === "cursor" || m === "pinned") ? m : "latest";
 }
 

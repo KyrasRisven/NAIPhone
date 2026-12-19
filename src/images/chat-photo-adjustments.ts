@@ -39,8 +39,8 @@ async function regenerateChatPhoto(
     const reqs = await getImageRequests() || {};
     const aspect = getImageRequestDimensions(reqs[imageId] || {}, lastUsedAspect).aspect;
     const next = await refineImagePrompt(applyCameraAdjustToPrompt(basePrompt, adjust));
+    await setPhotoAdjust(imageId, adjust);   // first: upsertImgRequest reads the negatives and the strength
     await upsertImgRequest(imageId, next, aspect, true, false, senderContact, { chatContactId: contactId, sourcePrompt: basePrompt });
-    await setPhotoAdjust(imageId, adjust);
     api.v1.ui.toast("Regenerating photo\u2026", { type: "info" });
     if (_currentScreen === contactId) await renderChatWindow(contactId, false);
 }

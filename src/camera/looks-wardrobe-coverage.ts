@@ -209,7 +209,6 @@ var _cameraCoverageRunning = false;
 async function runCameraCoverage(aspect: 'V' | 'S' | 'H', userNote: string): Promise<void> {
     if (_cameraCoverageRunning) return;
     _cameraCoverageRunning = true;
-    const before = (await getAppCache() as any).camera_shot;
     const waitClear = async (): Promise<boolean> => {
         for (let i = 0; i < 100; i++) {
             if (!(await getCameraAnchors()).some(a => a.status === "pending")) return true;
@@ -221,17 +220,13 @@ async function runCameraCoverage(aspect: 'V' | 'S' | 'H', userNote: string): Pro
         const sizes: CameraShot[] = ["wide", "cowboy", "close"];
         for (let i = 0; i < sizes.length; i++) {
             if (!(await waitClear())) { api.v1.ui.toast("Coverage stopped: a photo never finished developing.", { type: "warning" }); break; }
-            const c = await getAppCache();
-            (c as any).camera_shot = sizes[i];
-            await saveAppCache(c);
+            _cameraShotSettings.shot = sizes[i];   // 9.1.11: for these shots only
             api.v1.ui.toast(`Coverage ${i + 1} of ${sizes.length}`, { type: "info" });
             await captureStorySnapshot(aspect, userNote);
         }
         await waitClear();
     } finally {
-        const c = await getAppCache();
-        if (before === undefined) delete (c as any).camera_shot; else (c as any).camera_shot = before;
-        await saveAppCache(c);
+        delete _cameraShotSettings.shot;
         _cameraCoverageRunning = false;
         try { if (_currentScreen === "camera") await renderPhoneCamera(); } catch {}
     }

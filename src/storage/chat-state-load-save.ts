@@ -95,10 +95,12 @@ async function getChatState(): Promise<ChatStorage> {
     if (!stored.currentPersonaId) stored.currentPersonaId = pickDefaultPersonaId(stored.contacts);
     if (!stored.virtualClock) stored.virtualClock = { hour: 9, minute: 0, enabled: true };
     for (const c of stored.contacts) {
-        if (typeof c.avatarPrompt !== "string") c.avatarPrompt = "";
-        if (typeof c.banWords !== "string") c.banWords = "";
-        if (typeof c.banTags !== "string") c.banTags = "";
-        if (typeof c.forceTags !== "string") c.forceTags = "";
+        // 9.1.11: a value that waits for the lorebook block (npdLb, storage/lorebook-data.ts) stays
+        // missing. An empty one here was saved over it, and the block did not bring it back.
+        const _waits: string[] = Array.isArray((c as any).npdLb) ? (c as any).npdLb : [];
+        for (const k of ["avatarPrompt", "banWords", "banTags", "forceTags"]) {
+            if (typeof (c as any)[k] !== "string" && _waits.indexOf(k) < 0) (c as any)[k] = "";
+        }
         if (c.isGroup) {
             const rawMembers = Array.isArray(c.memberIds) ? c.memberIds : [];
             const normalizedMembers = Array.from(new Set(rawMembers
@@ -108,8 +110,8 @@ async function getChatState(): Promise<ChatStorage> {
                 ? normalizedMembers
                 : [stored.currentPersonaId || PROTAGONIST_ID];
         }
-        c.lorebookAwareness = normalizeAwarenessIds(c.lorebookAwareness);
-        c.chatsAwareness = normalizeAwarenessIds(c.chatsAwareness);
+        if (c.lorebookAwareness || _waits.indexOf("lorebookAwareness") < 0) c.lorebookAwareness = normalizeAwarenessIds(c.lorebookAwareness);
+        if (c.chatsAwareness || _waits.indexOf("chatsAwareness") < 0) c.chatsAwareness = normalizeAwarenessIds(c.chatsAwareness);
         // 9.1.11: a short name that the old rule cut wrong ("The", "Dr", "O").
         if (c.charId && c.displayName && (!/^[A-Za-z]{4,}$/.test(c.charId) || NAME_LEAD_RE.test(c.charId)) && c.charId === oldCleanNameForContext(c.displayName)) {
             c.charId = cleanNameForContext(c.displayName) || c.charId;
@@ -148,10 +150,6 @@ async function getChatState(): Promise<ChatStorage> {
         if (!pContact.charId) {
             pContact.charId = cleanNameForContext(pContact.displayName || protagName);
         }
-        if (typeof pContact.avatarPrompt !== "string") pContact.avatarPrompt = "";
-        if (typeof pContact.banWords !== "string") pContact.banWords = "";
-        if (typeof pContact.banTags !== "string") pContact.banTags = "";
-        if (typeof pContact.forceTags !== "string") pContact.forceTags = "";
     }
 
     const _hasCurrentPersona = (stored.contacts || []).some(c => c.lorebookId === stored.currentPersonaId);

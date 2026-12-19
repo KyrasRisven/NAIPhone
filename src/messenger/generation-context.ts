@@ -544,7 +544,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     };
 
     // Explicit awareness chats (Add Chat): messenger thread IDs with at least one message.
+    // 9.1.11: one item for each chat, so the block can be cut to a share of the context below.
     let explicitAwarenessChatsBlock = "";
+    const _awareChats: { head: string; lines: string[] }[] = [];
     for (const awareThreadId of explicitChatAwareness) {
         if (awareThreadId === threadId) continue;
         const awareMessages = state.threads[awareThreadId] || [];
@@ -579,25 +581,28 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (awareMessages.length === 0) continue;
 
         const visibleAwareMessages = awareMessages.slice(-40);
+        const _aware: { head: string; lines: string[] } = { head: "", lines: [] };
         const awareGroup = getGroupContactForThread(awareThreadId, state);
         if (awareGroup) {
             const awareMembers = await Promise.all((awareGroup.memberIds || []).map(async (id) => {
                 const n = await resolveContextName(id);
                 return id === currentPersonaId ? `${n} (user)` : n;
             }));
-            explicitAwarenessChatsBlock += `\n[ Group SMS Thread: ${awareGroup.displayName} ]\nMembers: ${awareMembers.join(', ')}\n`;
+            _aware.head = `\n[ Group SMS Thread: ${awareGroup.displayName} ]\nMembers: ${awareMembers.join(', ')}`;
         } else {
             const pair = resolveDmThreadParticipantIds(awareThreadId, state);
             if (pair) {
                 const nameA = await resolveContextName(pair[0]);
                 const nameB = await resolveContextName(pair[1]);
-                explicitAwarenessChatsBlock += `\n[ Private SMS Thread: ${nameA} & ${nameB} ]\n`;
+                _aware.head = `\n[ Private SMS Thread: ${nameA} & ${nameB} ]`;
             }
         }
 
         for (const awareMsg of visibleAwareMessages) {
-            explicitAwarenessChatsBlock += `${await _buildTranscriptLine(awareMsg)}\n`;
+            _aware.lines.push(await _buildTranscriptLine(awareMsg));
         }
+        _awareChats.push(_aware);
+        explicitAwarenessChatsBlock += `${_aware.head}\n${_aware.lines.join("\n")}\n`;
     }
 
     const keywordScanParts: string[] = [];
@@ -643,7 +648,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         api.v1.ui.toast(_loreCapped.note, { type: "info" });
     }
     const loreTokens = _loreCapped.tokens;
-    const availableBudget = Math.max(1024, totalContextBudget - reservedOverhead - loreTokens);
+    // 9.1.11: the added chats (Add Chat) count in the token plan. They get at most 30% of what the
+    // lore leaves, newest messages first. Before, up to 40 messages of each went in on top of it.
+    const _roomAfterLore = Math.max(1024, totalContextBudget - reservedOverhead - loreTokens);
+    explicitAwarenessChatsBlock = await trimChatsToTokenLimit(_awareChats, genParams.model, Math.floor(_roomAfterLore * 0.3));
+    const availableBudget = Math.max(1024, _roomAfterLore - (explicitAwarenessChatsBlock ? await countTokens(explicitAwarenessChatsBlock, genParams.model) : 0));
     const caps = getBudgetCaps(contextMode);
     // Only the tail of the history can ever fit, so only the tail is examined.
     // This used to build and count a line for every message in the thread, all

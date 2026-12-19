@@ -704,7 +704,11 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     const response = await routedGenerate([{ role: "system", content: systemPrompt }, { role: "user", content: instruction.trim() }], { ...genParams, max_tokens: maxTokens });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Lustron");
     const raw = lustronSanitizeGenerationText(response.choices[0].text || "");
-    if (!raw) return false;
+    // 9.1.11: "gen" ended with no word.
+    if (!raw) {
+        if (!silent) api.v1.ui.toast("The model wrote nothing for that post. Try again.", { type: "warning" });
+        return false;
+    }
 
     let postText = raw;
     let postContent: any = "";
@@ -727,7 +731,10 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         postText = parsed.text;
         postContent = parsed.content;
         const pollOptionCount = Object.keys(postContent).filter(k => k !== "type" && /^\d+$/.test(k)).length;
-        if (pollOptionCount < 2) return false;
+        if (pollOptionCount < 2) {
+            if (!silent) api.v1.ui.toast("The model did not write a poll with two or more options. Try again.", { type: "warning" });
+            return false;
+        }
     }
 
     const newViews = api.v1.random.int(1, 30);

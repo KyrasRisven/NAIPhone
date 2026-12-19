@@ -318,6 +318,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ssi}` : _ssi;
             }
         } catch (e) { /* never block a reply */ }
+        const _commits: ReplyCommits = [];   // what this reply uses up, once it is saved
         // 8.66.0: the scene card, for one-to-one roleplay chats.
         try {
             if (!contact.isGroup && !replyAsPersona && roleplayOn(contact)) {
@@ -341,13 +342,13 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
             // 8.67.0: lasting conditions (tipsy, soaked, hurt), in any one-to-one chat.
             if (!contact.isGroup && !replyAsPersona) {
-                const _hs = replyHistoryView((await getChatState()).threads[getThreadId(currentPersonaId, contactId, false)] || [], _mergedContextOptions);
-                const _cl = await liveConditions(contactId, _hs.filter(m => m.senderId === contactId).length);
+                const _cc = _alt || _replaceMsgId ? null : _commits;
+                const _cl = await liveConditions(contactId, _cc);
                 const _ci = conditionsInstruction(String(contact.displayName || "They"), _cl);
                 if (_ci) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ci}` : _ci;
                 // 8.69.0: the player's own conditions, so the character reacts to them.
                 const _meC = (await getChatState()).contacts.find(x => x.lorebookId === currentPersonaId);
-                const _mcl = await liveConditions(currentPersonaId, _hs.filter(m => m.senderId === currentPersonaId).length);
+                const _mcl = await liveConditions(currentPersonaId, _cc);
                 if (_mcl.length) {
                     const _mi = `[ ${String(_meC?.displayName || "The other person")} (the person ${contact.displayName} is talking to) is right now: ${_mcl.map(x => x.name.trim()).join("; ")}. ${contact.displayName} notices it when it would show. ]`;
                     _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_mi}` : _mi;
@@ -414,7 +415,6 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         // Director: scenario, hidden agenda, and the one-shot whisper.
         // 9.1.11: a whisper or a beat waits for a reply that the player asked for. onSuccess
         // means a message out of the blue (Random Ping, a like, a listen-in).
-        const _commits: ReplyCommits = [];
         try {
             const _dirBlock = await directorInstructionFor(contact, contactName, !!replyAsPersona,
                 idleToken === undefined && !_isBackgroundActivity && !onSuccess, !_isBackgroundActivity && !onSuccess, _commits, _alt ? _alt.msgId : _replaceMsgId);
@@ -1452,6 +1452,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             }
 
+            // 9.1.11: before the message is in the chat, so the chat does not make the photo from the raw prompt.
+            if (markedText.includes('\u2997') || markedText.includes('\uFEFF[')) _photoPromptsInWork.set(aiMsgObj.id, Date.now());
             await saveChatState(finalState, { fastPath: true });
             _sentOne = true;
             await runReplyCommits(_commits, aiMsgObj.id);
@@ -1520,6 +1522,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     await upsertImgRequest(aiMsgObj.id, _prepared, lastUsedAspect, false, false, _senderForImg, { chatContactId: contactId });
                 }
             }
+            _photoPromptsInWork.delete(aiMsgObj.id);
 
         }
         }

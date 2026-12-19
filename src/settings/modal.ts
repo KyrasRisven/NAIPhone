@@ -2455,14 +2455,14 @@ async function openSettingsModal(
         const _doPurge = async () => {
             if (_isScrollr) {
                 await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, { posts: [] });
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Scrollr posts purged.", { type: "success" });
                 refreshCallback();
                 return;
             }
             if (_isBloomr) {
                 await saveBloomrData({});
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Bloomr profiles purged.", { type: "success" });
                 refreshCallback();
                 return;
@@ -2475,7 +2475,7 @@ async function openSettingsModal(
                 await saveChatState(st);
                 try { await saveSceneArchive({}); } catch {}
                 try { const _pc = await getAppCache() as any; for (const k of CACHE_KEYS_BY_CHAT) _pc[k] = {}; await saveAppCache(_pc); } catch {}
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Chat logs purged.", { type: "success" });
                 refreshCallback();
             }
@@ -2561,7 +2561,7 @@ async function openSettingsModal(
                                         await guardedStoryStorageSet(STORAGE_KEY_SHEETS, _sheets);
                                     } catch {}
                                     try { await clearNarrativeOutfit("__all__"); } catch {}
-                                    await pruneOrphanImageRequests();
+                                    await pruneOrphanImageRequests(true);
                                     api.v1.ui.toast("Contacts and chat logs purged.", { type: "success" });
                                     refreshCallback();
                                 }
@@ -2799,7 +2799,7 @@ async function openSettingsModal(
                 const data = await getLustronData();
                 for (const creator of Object.values(data.creators)) creator.posts = [];
                 await saveLustronData(data);
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Lustron posts purged.", { type: "success" });
                 refreshCallback();
             });
@@ -2809,7 +2809,7 @@ async function openSettingsModal(
             const _desc = "This action will clear the following Lustron data:\n  \u30fbLustron Creators\n  \u30fbLustron Posts\n\nOther applications data will not be affected.";
             await _confirmDataDeletion(_desc, async () => {
                 await saveLustronData({ creators: {} });
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Lustron creators purged.", { type: "success" });
                 refreshCallback();
             });

@@ -43,13 +43,21 @@ async function getCameraAnchors(): Promise<CameraAnchor[]> {
 }
 
 async function saveCameraAnchors(list: CameraAnchor[]): Promise<void> {
-    // Evict oldest COMPLETED anchors first — a pending one is still doing work
+    // Oldest COMPLETED anchors first — a pending one is still doing work
     // and a failed one is still showing the user something they need to dismiss.
+    // 9.1.11: an old anchor used to go away with no message, and its photo left the story
+    // at the next reload. Now it keeps a small record. Its prompt is also in its image
+    // request, and getCameraAnchor reads it from there.
     let next = list.slice();
     if (next.length > CAMERA_MAX_ANCHORS) {
         const done = next.filter(a => a.status === "done").sort((x, y) => x.createdAt - y.createdAt);
-        const drop = new Set(done.slice(0, next.length - CAMERA_MAX_ANCHORS).map(a => a.id));
-        next = next.filter(a => !drop.has(a.id));
+        const drop = new Set(done.slice(0, Math.max(0, next.length - CAMERA_MAX_SMALL_ANCHORS)).map(a => a.id));
+        const old = new Set(done.slice(0, next.length - CAMERA_MAX_ANCHORS).filter(a => a.prompt || a.passage).map(a => a.id));
+        const requests = old.size ? (await getImageRequests() || {}) : {};
+        next = next.filter(a => !drop.has(a.id)).map(a => !old.has(a.id) ? a : {
+            ...a, passage: "", critiques: [],
+            prompt: String(requests[a.id]?.flexyPrompt || "").includes("\u2997") ? "" : a.prompt
+        });
     }
     await guardedStoryStorageSet(STORAGE_KEY_CAMERA, next);
 }
@@ -62,6 +70,11 @@ async function upsertCameraAnchor(anchor: CameraAnchor): Promise<void> {
 }
 
 async function getCameraAnchor(id: string): Promise<CameraAnchor | null> {
-    return (await getCameraAnchors()).find(a => a.id === id) || null;
+    const found = (await getCameraAnchors()).find(a => a.id === id) || null;
+    if (found && !found.prompt) {
+        const req = (await getImageRequests() || {})[id];
+        found.prompt = String(req?.flexyPrompt || "");
+    }
+    return found;
 }
 

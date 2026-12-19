@@ -603,7 +603,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     await changeAspect(msg.id, _scenePrompt, _cycled.next, contactId);
                 };
                 const _aspectLabel = currentAspect === 'V' ? "▯" : currentAspect === 'H' ? "▭" : "◻";
-                const _mdl = { model: _convDefaultImageModel, preciseReference: req.preciseReference };
+                const _mdl = { model: imageRequestModel(req, _convDefaultImageModel), preciseReference: req.preciseReference };
                 const _metaJson = JSON.stringify({
                     msgId: msg.id,
                     prompt: req.prompt || _scenePrompt,
@@ -891,7 +891,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             const currentAspect: 'V'|'S'|'H' = getImageRequestDimensions(req, lastUsedAspect).aspect;
 
             // autoViewImage: create request if missing so TM auto-generates
-            if ((renderPrefs as any).autoViewImage === true && !req.seed) {
+            // 9.1.11: not while its prompt still goes through the story pass (reply-generation.ts).
+            if ((renderPrefs as any).autoViewImage === true && !req.seed && !photoPromptIsInWork(_imgKey)) {
                 const senderForAV = state.contacts.find((c: any) => c.lorebookId === msg.senderId) || null;
                 req = await upsertImgRequest(_imgKey, rawPromptForGen, currentAspect, false, false, senderForAV, { chatContactId: contactId });
             }
@@ -983,7 +984,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             };
 
             // Metadata JSON embedded as text inside the image-icon button (always present in card)
-            const _mdl2 = { model: _convDefaultImageModel, preciseReference: req.preciseReference };
+            const _mdl2 = { model: imageRequestModel(req, _convDefaultImageModel), preciseReference: req.preciseReference };
             const metaJson = JSON.stringify({
                 msgId:        _imgKey,
                 prompt:       req.prompt || innerPrompt,
@@ -1189,7 +1190,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             })
             : null;
         let _editPenBtn: UIPart | null = null;
-        if (isMe || (allowContactMessageEdit && !isMe && !isThreadRealismEnabled(state, threadId))) {
+        // 9.1.11: hardcore has no message editing, so your own messages have no pen there either.
+        if (!isThreadRealismEnabled(state, threadId) && (isMe || allowContactMessageEdit)) {
             // Edit button + optional timestamp in a unified row
             _editPenBtn = api.v1.ui.part.button({
                 iconId: "pen-tool",

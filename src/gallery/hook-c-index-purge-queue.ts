@@ -69,7 +69,8 @@ async function removeExternalGalleryEntriesByImageIds(imageIds: string[]): Promi
 
 let _bridgeImagePurgeGen = Date.now();
 
-let _pendingBridgeImagePurge: BridgePurgeQueuePayload | null = null;
+// 9.1.11: a list. A second purge before the next screen replaced the first one.
+let _pendingBridgeImagePurges: BridgePurgeQueuePayload[] = [];
 
 function queueBridgeImagePurge(imageIds: string[], filterOpts?: BridgeImagePurgeFilter): void {
     const cleanIds = Array.from(new Set((imageIds || []).map(x => String(x || "").trim()).filter(Boolean)));
@@ -84,13 +85,19 @@ function queueBridgeImagePurge(imageIds: string[], filterOpts?: BridgeImagePurge
     if (filterOpts && Array.isArray(filterOpts.excludeSources) && filterOpts.excludeSources.length > 0) {
         payload.excludeSources = filterOpts.excludeSources.map(s => String(s || "").trim()).filter(Boolean);
     }
-    _pendingBridgeImagePurge = payload;
+    // The bridge reads one payload for each screen, so purges with the same filter go together.
+    const _filterKey = (p: BridgePurgeQueuePayload) => JSON.stringify([p.includeSources || [], p.excludeSources || []]);
+    const same = _pendingBridgeImagePurges.find(p => _filterKey(p) === _filterKey(payload));
+    if (same) {
+        same.gen = payload.gen;
+        same.ids = Array.from(new Set([...same.ids, ...payload.ids]));
+    } else _pendingBridgeImagePurges.push(payload);
 }
 
 function takePendingBridgeImagePurgePart(consume: boolean = false): UIPart | null {
-    const payload = _pendingBridgeImagePurge;
+    const payload = _pendingBridgeImagePurges[0];
     if (!payload) return null;
-    if (consume) _pendingBridgeImagePurge = null;
+    if (consume) _pendingBridgeImagePurges.shift();
     return api.v1.ui.part.box({
         id: "nai-purge-image-ids",
         style: { display: "none" },

@@ -268,6 +268,24 @@ async function registerOutfitProvider(fromScriptId: string, payload: any): Promi
     }
 }
 
+// 9.1.11: an app that leaves stops being an outfit provider, and its outfits go with it.
+async function removeOutfitProvidersOfApp(appId: string, scriptId: string): Promise<void> {
+    await _hydrateOutfitSnapshotCache();
+    const ids = Array.from(outfitProviders.values())
+        .filter(p => p.providerId === appId || (!!scriptId && p.scriptId === scriptId))
+        .map(p => p.providerId);
+    const changed: { characterId: string; providerId: string }[] = [];
+    for (const providerId of ids) {
+        outfitProviders.delete(providerId);
+        for (const characterId of Array.from(_outfitSnapshotCache.keys())) {
+            if (_deleteCachedOutfitSnapshot(characterId, providerId)) changed.push({ characterId, providerId });
+        }
+    }
+    if (!changed.length) return;
+    await _persistOutfitSnapshotCache();
+    for (const c of changed) await _broadcastOutfitInvalidated(c.characterId, c.providerId, "unregister", Date.now());
+}
+
 async function _broadcastOutfitInvalidated(
     characterId: string,
     changedProviderId: string,

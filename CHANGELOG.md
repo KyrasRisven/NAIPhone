@@ -85,6 +85,31 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Story › the epilogue uses the time that you just typed. After a stamp, the next stamp no longer writes about nothing.
 - Fixed: Tempest › characters know the weather and your global context also when the phone clock is off.
 - Fixed: Plix › a note for what comes next is used only when the story text arrives, and an undo or a retry uses it again. Plix stays closed when you close the window during an answer.
+- Fixed: Camera › Adjust no longer repeats tags, and a tag that you remove is gone from the next photo.
+- Fixed: Camera › a retake of an older photo shows the moment of that photo. Before, it showed the newest part of the story, and it failed when the paragraph was gone.
+- Fixed: Camera › photos no longer leave the story after 40 new ones, and a photo comes back when you undo and redo its paragraph.
+- Fixed: Camera › settings that you change during Coverage or the epilogue snapshot stay.
+- Fixed: Pictures › the last picture of the V5 budget is really made with V5. Retakes and pictures of add-on apps now count in the budget, and a cancelled shot does not.
+- Fixed: Pictures › Adjust Photo uses your negative tags and the reference strength for texted photos too. The shape button also works for a photo that asks for its own shape.
+- Fixed: Pictures › a rating tag such as "rating:everyone" is no longer read as adult content.
+- Fixed: Pictures › when you delete messages and then undo in the story, their photos come back too (for a day).
+- Fixed: Contacts › the avatar color follows the clothes and the hair in the Lorebook better.
+- Fixed: Contacts › conditions with a time limit count each reply once, in every chat. Before, they ended too early when you used more than one chat.
+- Fixed: Messenger › chats that you add with Add Chat can no longer make the message to the AI too large. The newest messages stay.
+- Fixed: Messenger › in a hardcore chat, a new version of a message uses a retry, and your own messages have no edit pen.
+- Fixed: Messenger › the Scene window keeps what a reply changed while it was open, and stays closed when you close it. No scene line stays in the chat.
+- Fixed: Hex › a preset is no longer moved by an older slow change, and a number that you type is one change. A hex that you clear by hand starts slowly again.
+- Fixed: Hex › the window now tells you when it ignores a text. The sign on the avatar appears and leaves when you close the window.
+- Fixed: Director › the page shows how many beats wait. Story arc checks, hidden agendas and time skips work with AI models that think first.
+- Fixed: Plix › "Undo my last changes" takes back only what Plix changed. Your own later changes stay.
+- Fixed: Scrollr › your comment gets its answer and its inbox message one after the other. You can remove the picture of a post, and Low filters no longer stop normal comments.
+- Fixed: Bloomr › an update keeps your like and the matches, goes on when a Lorebook entry is gone, and a heart brings back a deleted contact.
+- Fixed: Lustron › Clear asks first, and a post that fails tells you why.
+- Fixed: Clickr › Peek A Match lists only the people you can choose, and a match stays until its post is saved.
+- Fixed: Settings › "Keep lorebook data out of the story file" no longer loses some contact fields when the data entry was missing once.
+- Fixed: Settings › a setting that you never changed follows the new standard value of an update.
+- Fixed: Outfits › the window of current outfits no longer offers "Only this chat" when no chat is open.
+- Fixed: Apps › an app that you remove no longer gives clothes or live streams. A live stream comes back after a reload.
 - Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
 - Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).
 - Fixed: Mapr › an AI schedule that fails or comes back empty no longer erases the old schedule (Mapr 1.0.58).

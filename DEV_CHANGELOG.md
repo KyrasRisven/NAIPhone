@@ -4,6 +4,20 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Bug check, fifth pass
+- Camera: `_cameraShotSettings` holds the shot size, mode and focus for the shot that runs now (Coverage, epilogue snapshot). The stored settings stay as they are. `cameraAnchorMoment` gives the story position of an existing photo. Photos past 40 keep a small record (no passage), up to 400, and `getCameraAnchor` reads the prompt from the image request. `dropCameraAnchor` has one argument now. `replaceLostCameraWidgets` runs after an undo or redo.
+- Image requests have new fields: `imageModel` (the model that was counted, read with `imageRequestModel`), `aspectChosen`, `declaredShape`, `declaredWidth`, `declaredHeight` and `goneAt`. A record without a message stays 24 hours, at most 40 of them (`agedOutPhotoIds`). `pruneOrphanImageRequests(true)` removes all at once, for the purge buttons.
+- The V5 budget counts every new image, also images of external apps (by id, not by `sourceApp`).
+- `asOtherGeneration(job)`: for a generation with no busy flag of its own. `anyGenerationInProgress` is true during it.
+- `generateShortAnswer`: for short questions. It asks again with 500 more tokens when a model spends all tokens on thinking, and remembers that model.
+- Conditions have `used` (replies since it was set) in place of `start`. The count runs in `_commits`, after the reply is saved.
+- Hex: `hexFreshCreep` restarts the creep when an inactive hex becomes active. `hexAddChanges` keeps one "just changed" line for each trait. `applyHexChange` has an optional `win` argument, the hex as the Hex window opened. `hexLineIsAdultSafe` is the same as before. `hexBadgeAfterClose` draws the chat again when a Hex window closes and the hex started or ended in it.
+- Plix: the undo record is `{ before, after }`, and `plixArcUndone` takes only Plix's changes out of an arc. An undo record from an older version is dropped.
+- Chat prompt: chats from Add Chat get at most 30% of the room after the lore, and count in the plan.
+- `getChatState` leaves a field missing when it is in `npdLb`. Code that reads such a field needs `|| ""`.
+- `config_memory` entries have `std`, a hash of the standard value. `tools/join.js` puts the defaults of `src/core/header.ts` where `/*@config-standards*/` is. The join fails when a setting has no default.
+- External apps: only the script that registered an app can remove it (`app:unregister`), and this also removes its outfit provider and outfits. `sendToExternalScript` returns false when the message did not leave, and the RPC then sends a short error.
+
 ### Bug check, fourth pass
 - `.chat` files: `CHAT_FILE_FIELDS` and `chatFileField` (`src/messenger/chat-import-export.ts`) list the contact settings with their default values. Add a new contact setting there. The file has a new field `personaId`, and the import gives the messages of that persona to the current one.
 - Backups: the unified backup has `sheets`. The Scrollr and Bloomr backups have `image_requests`. `_restore` drops records without an id (`_goodItems`) and counts them.

@@ -78,6 +78,41 @@ if (out.split(CATALOG_MARKER).length !== 2) {
 }
 const catalog = JSON.parse(fs.readFileSync(path.join(root, "apps", "apps.json"), "utf8"));
 out = out.replace(CATALOG_MARKER, () => JSON.stringify({ apps: catalog.apps || [] }));
+// The standard values of the script's settings: the header's config goes where
+// src/settings/keep-across-updates.ts has the marker, so an update with another
+// standard value can tell it from a choice of the player.
+const STANDARDS_MARKER = "/*@config-standards*/{}";
+if (out.split(STANDARDS_MARKER).length !== 2) {
+    console.error("join: expected the marker " + STANDARDS_MARKER + " exactly once");
+    process.exit(1);
+}
+function configStandards(header) {
+    const std = {};
+    let name = "";
+    const lines = header.slice(header.indexOf("\nconfig:")).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        const n = lines[i].match(/^ {2}- name: (\S+)$/);
+        if (n) { name = n[1]; continue; }
+        const d = lines[i].match(/^ {4}default: (.*)$/);
+        if (!d || !name) continue;
+        const v = d[1].trim();
+        if (v === "|-") {
+            const text = [];
+            while (i + 1 < lines.length && (/^ {6}/.test(lines[i + 1]) || !lines[i + 1].trim())) text.push(lines[++i].slice(6));
+            std[name] = text.join("\n").replace(/\n+$/, "");
+        } else {
+            std[name] = v === "true" ? true : v === "false" ? false : /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v.replace(/^"(.*)"$/, "$1");
+        }
+    }
+    return std;
+}
+const standards = configStandards(out.slice(0, out.indexOf("---*/")));
+const settingCount = (out.slice(0, out.indexOf("---*/")).match(/^ {2}- name: /gm) || []).length;
+if (Object.keys(standards).length !== settingCount) {
+    console.error(`join: found a standard value for ${Object.keys(standards).length} of ${settingCount} settings in the header`);
+    process.exit(1);
+}
+out = out.replace(STANDARDS_MARKER, () => JSON.stringify(standards));
 const LITE_MARKER = "/*@NAIPHONE_LITE*/false";
 if (out.split(LITE_MARKER).length !== 2) {
     console.error("join: expected the marker " + LITE_MARKER + " exactly once");

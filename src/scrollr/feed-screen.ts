@@ -363,7 +363,7 @@ async function renderScrollrWindow(): Promise<void> {
                 })
             );
 
-            const _mdlS = { model: _scrollrDefaultImageModel, preciseReference: _scrollrReq.preciseReference };
+            const _mdlS = { model: imageRequestModel(_scrollrReq, _scrollrDefaultImageModel), preciseReference: _scrollrReq.preciseReference };
             const _scrollrMetaJson = JSON.stringify({
                 msgId:        post.id,
                 prompt:       _scrollrReq.prompt || (_scrollrPrefs.imageQualityTags ? _scrollrPrefs.imageQualityTags + ", " + innerPrompt : innerPrompt),
@@ -597,6 +597,10 @@ async function renderScrollrWindow(): Promise<void> {
                 await saveScrollrState(freshSState);
                 await awardClickrPoints(5);
 
+                // 9.1.11: the answer first, then the inbox message. Two generations at once fail.
+                let _forcedReply: (() => Promise<void>) | null = null;
+                let _inboxDm: (() => Promise<void>) | null = null;
+
                 // If user comments under a character post, give the post author a
                 // chance to answer next: 50% normally, 80% when @author is mentioned.
                 const _authorContact = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.inContacts !== false);
@@ -626,8 +630,7 @@ async function renderScrollrWindow(): Promise<void> {
                     const _mentionedAuthor = _mentions.some(mt => _aliases.has(mt));
                     const _replyChance = _mentionedAuthor ? SCROLLR_AUTHOR_REPLY_CHANCE_MENTION : SCROLLR_AUTHOR_REPLY_CHANCE_DEFAULT;
                     if (api.v1.random.int(1, 100) <= _replyChance) {
-                        generateScrollrComment(freshPost.id, freshPost.authorId)
-                            .catch(e => api.v1.error("Scrollr forced author comment error:", e));
+                        _forcedReply = () => generateScrollrComment(freshPost.id, freshPost.authorId);
                     }
                 }
 
@@ -638,10 +641,17 @@ async function renderScrollrWindow(): Promise<void> {
                     const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
                     const _inboxChance = _hasMentionTag ? 80 : 40;
                     if (_ac && api.v1.random.int(1, 100) <= _inboxChance) {
-                        triggerScrollrInboxDM(freshPost, commentText, _ac, freshState)
-                            .catch(e => api.v1.error("Scrollr inbox DM error:", e));
+                        _inboxDm = () => asOtherGeneration(() => triggerScrollrInboxDM(freshPost, commentText, _ac, freshState));
                     }
                 }
+                void (async () => {
+                    for (const job of [_forcedReply, _inboxDm]) {
+                        if (!job) continue;
+                        for (let i = 0; i < 60 && anyGenerationInProgress(); i++) await new Promise<void>(r => api.v1.timers.setTimeout(() => r(), 1000));
+                        if (anyGenerationInProgress()) return;
+                        try { await job(); } catch (e) { api.v1.error("Scrollr answer to a comment failed:", e); }
+                    }
+                })();
             }
             await renderScrollrWindow();
         };

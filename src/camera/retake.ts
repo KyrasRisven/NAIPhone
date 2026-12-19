@@ -20,10 +20,15 @@
 async function retakeSnapshot(oldId: string, prompt: string, critique?: string, adjust?: CameraAdjust, loc?: ResolvedEffectiveLocation | null): Promise<void> {
     const old = await getCameraAnchor(oldId);
     if (!old) { api.v1.ui.toast("That photo is no longer pinned.", { type: "error" }); return; }
+    if (!prompt) prompt = old.prompt;   // 9.1.11: an old photo in the list has no prompt (see saveCameraAnchors)
     if (!prompt || !prompt.includes("\u2997")) {
         api.v1.ui.toast("No usable prompt to retake with.", { type: "error" });
         return;
     }
+
+    // 9.1.11: the paragraph can be gone. The new photo then goes to the last one.
+    const { sectionId } = await cameraAnchorSection(old);
+    if (sectionId === null) { api.v1.ui.toast("The story is empty.", { type: "error" }); return; }
 
     const newId = `cam_${api.v1.uuid().replace(/-/g, "").slice(0, 8)}`;
     // Adjustments persist across retakes unless replaced. A tag you added is a
@@ -47,15 +52,17 @@ async function retakeSnapshot(oldId: string, prompt: string, critique?: string, 
         } catch (e) { api.v1.error("[Camera] keep seed failed", e); }
     }
 
+    // 9.1.11: a retake is a new image, so it counts in the V5 budget.
+    const _retakeModel = await resolveImageModel(null, old.model === CAMERA_MODEL_API.v5 ? "v5" : "v45", true);
     const next: CameraAnchor = {
         id: newId,
-        sectionId: old.sectionId,
+        sectionId,
         status: "pending",
         aspect: old.aspect,
         prompt,
         mode: old.mode,
         offset: old.offset,
-        model: old.model,
+        model: _retakeModel.model,
         passage: old.passage,
         adjust: nextAdjust,
         critiques: critiques.slice(-CAMERA_MAX_CRITIQUES),
@@ -67,7 +74,7 @@ async function retakeSnapshot(oldId: string, prompt: string, critique?: string, 
         return;
     }
     await upsertCameraAnchor(next);
-    await dropCameraAnchor(oldId, true);
+    await dropCameraAnchor(oldId);
     // Focus follows the shot: a retake mints a new id, and leaving the cursor on
     // the old one would show an empty selection after every reroll.
     if (_cameraSelectedId === oldId) _cameraSelectedId = newId;
@@ -90,25 +97,8 @@ async function reshootSnapshot(oldId: string): Promise<void> {
     const a = await getCameraAnchor(oldId);
     if (!a) { api.v1.ui.toast("That photo is no longer pinned.", { type: "error" }); return; }
 
-    // The paragraph can be gone even though the anchor survived a reload, so
-    // fall back rather than generating against a section that no longer exists.
-    let sectionId = a.sectionId;
-    try {
-        const live = new Set(await api.v1.document.sectionIds());
-        if (!live.has(sectionId)) {
-            const last = await lastSectionId();
-            if (last === null) { api.v1.ui.toast("The story is empty.", { type: "error" }); return; }
-            sectionId = last;
-        }
-    } catch (e) { /* keep the stored one and hope */ }
-
-    const target: CameraTarget = {
-        mode: a.mode || "latest",
-        sectionId,
-        offset: typeof a.offset === "number" ? a.offset : 0,
-        passage: a.passage || "",
-        truncated: false
-    };
+    const target = await cameraAnchorMoment(a);
+    if (!target) { api.v1.ui.toast("The story is empty.", { type: "error" }); return; }
 
     api.v1.ui.toast("Reshooting with current settings\u2026", { type: "info" });
 
@@ -130,6 +120,41 @@ async function reshootSnapshot(oldId: string): Promise<void> {
     // Standing corrections outlive the prompt they were first applied to —
     // otherwise a reshoot would quietly undo every tag in the Adjust panel.
     await retakeSnapshot(oldId, applyCameraAdjustToPrompt(prompt, a.adjust), undefined, a.adjust, target.mode === "latest" ? (_locOut.loc || null) : null);
+}
+
+// 9.1.11: the paragraph of a photo, or the last one when that paragraph is gone.
+// isLast says that the story ends there.
+async function cameraAnchorSection(a: CameraAnchor): Promise<{ sectionId: number | null; isLast: boolean }> {
+    try {
+        const ids: number[] = await api.v1.document.sectionIds();
+        const last = ids.length > 0 ? ids[ids.length - 1] : null;
+        if (!ids.includes(a.sectionId)) return { sectionId: last, isLast: true };
+        return { sectionId: a.sectionId, isLast: a.sectionId === last };
+    } catch (e) { return { sectionId: a.sectionId, isLast: true }; }   // keep the stored one and hope
+}
+
+// 9.1.11: the story moment of a photo that exists. A "latest" photo has no stored
+// place in the text. When the story went on after it, its moment is the end of its own
+// paragraph, not the end of the story.
+async function cameraAnchorMoment(a: CameraAnchor): Promise<CameraTarget | null> {
+    const { sectionId, isLast } = await cameraAnchorSection(a);
+    if (sectionId === null) return null;
+    const passage = a.passage || "";
+    const latest: CameraTarget = { mode: "latest", sectionId, offset: 0, passage, truncated: false };
+    if (sectionId !== a.sectionId) return latest;
+    if (a.mode === "cursor" || a.mode === "pinned") return { mode: a.mode, sectionId, offset: a.offset || 0, passage, truncated: false };
+    if (isLast) return latest;
+    const end = await cameraSectionLength(sectionId);
+    return end === null ? latest : { mode: "cursor", sectionId, offset: end, passage, truncated: false };
+}
+
+async function cameraSectionLength(sectionId: number): Promise<number | null> {
+    try {
+        const found = await api.v1.document.scan(undefined, { from: sectionId, to: sectionId } as any);
+        const hit: any = (found || []).find((s: any) => s && s.sectionId === sectionId) || (found || [])[0];
+        const text = hit && hit.section && hit.section.text;
+        return typeof text === "string" ? text.length : null;
+    } catch (e) { return null; }
 }
 
 // Rewrites a prompt from a plain-English complaint. Deliberately goes back
@@ -163,13 +188,18 @@ async function reviseCameraPrompt(anchor: CameraAnchor, critique: string): Promi
         _revMultiLine,
         `\nCurrent prompt:\n${anchor.prompt}`,
         `\nWhat is wrong with the photo: ${critique.trim()}`,
-        history
+        history,
+        (anchor.passage || "").trim() ? `\nThe photograph shows this exact moment:\n"""\n${(anchor.passage || "").trim()}\n"""` : ""
     ].join("\n");
+    // 9.1.11: offset 0 stopped the story at the start of the photo's own paragraph.
+    const _revMoment = await cameraAnchorMoment(anchor);
+    const _revOpts: any = { suppressScriptHooks: 'self' };
+    if (_revMoment && _revMoment.mode !== "latest") _revOpts.position = { sectionId: _revMoment.sectionId, offset: _revMoment.offset };
 
     const res = await routedGenerateWithStory(
         [{ role: "user", content: body }],
         { model: "glm-4-6", max_tokens: CAMERA_PROMPT_MAX_TOKENS, temperature: 0.6 },
-        { position: { sectionId: anchor.sectionId, offset: 0 }, suppressScriptHooks: 'self' },
+        _revOpts,
         undefined,
         'background'
     );
@@ -196,8 +226,10 @@ async function openCameraAdjustModal(id: string): Promise<void> {
     const anchor = await getCameraAnchor(id);
     if (!anchor) { api.v1.ui.toast("That photo is no longer pinned.", { type: "error" }); return; }
     const requests = await getImageRequests() || {};
+    // 9.1.11: anchor.prompt has the tags of the last Adjust in it already.
+    const basePrompt = removeCameraAdjustFromPrompt(anchor.prompt, anchor.adjust);
     await openSharedPhotoAdjustModal({
-        basePrompt: anchor.prompt,
+        basePrompt,
         initialAdjust: anchor.adjust,
         hasRef: !!(requests[id]?.preciseReference?.images?.length),
         tagPlaceholder: "red hair, torn jacket, soaked",
@@ -206,7 +238,7 @@ async function openCameraAdjustModal(id: string): Promise<void> {
         readoutId: "chat-photo-ref-readout",
         applyLabel: "Apply & Retake",
         onApply: async (adjust) => {
-            await retakeSnapshot(id, applyCameraAdjustToPrompt(anchor.prompt, adjust), undefined, adjust);
+            await retakeSnapshot(id, applyCameraAdjustToPrompt(basePrompt, adjust), undefined, adjust);
         }
     });
 }

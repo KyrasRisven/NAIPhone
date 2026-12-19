@@ -51,7 +51,7 @@ function rollScrollrFilterTopic(prefs: any): string {
         .concat(Array(prefs?.scrollrFilterHateful ?? 0).fill("hateful"))
         .concat(Array(prefs?.scrollrFilterCreepy ?? 2).fill("creepy"));
     while (pool.length < 50) pool.push("normal");
-    return pool[api.v1.random.int(0, 49)] || "normal";
+    return pool[api.v1.random.int(0, pool.length - 1)] || "normal";   // 9.1.11: the filters can add up to more than 50
 }
 
 // adultsOnly: no child (9.1.11). Always for Lustron, and for the topics above.

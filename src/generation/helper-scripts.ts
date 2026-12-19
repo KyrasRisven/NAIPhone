@@ -320,6 +320,27 @@ function routedGenerateWithStory(...args: any[]): Promise<any> {
     return _phoneRouteGeneration('story', args);
 }
 
+// 9.1.11: a short answer. A model that thinks first spends a small max_tokens on the thinking
+// and never answers, so an empty answer is asked again with room for it. The next short
+// question to that model then starts with the room.
+const THINKING_ROOM_TOKENS = 500;
+const _modelsThatThink = new Set<string>();
+async function generateShortAnswer(prompt: string, genParams: any, maxTokens: number, usageLabel: string, behaviour?: string): Promise<string> {
+    const model = String(genParams?.model || "");
+    const ask = async (max: number): Promise<string> => {
+        const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: max }, undefined, behaviour);
+        const raw = String(response?.choices?.[0]?.text || "");
+        await appendOutputTokenUsage(raw, genParams.model, usageLabel);
+        return stripThinkBlocks(raw).trim();
+    };
+    if (_modelsThatThink.has(model)) return ask(maxTokens + THINKING_ROOM_TOKENS);
+    const first = await ask(maxTokens);
+    if (first) return first;
+    const second = await ask(maxTokens + THINKING_ROOM_TOKENS);
+    if (second) _modelsThatThink.add(model);
+    return second;
+}
+
 /** Status lines for the Output Token modal. */
 async function buildPhoneHelperStatusParts(): Promise<UIPart[]> {
     const small = { fontSize: "0.8em", margin: "0", lineHeight: "1.35" } as any;

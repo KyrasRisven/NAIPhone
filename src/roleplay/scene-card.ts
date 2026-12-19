@@ -114,8 +114,19 @@ function sceneCardInstruction(card: SceneCard, name: string, userName = "the oth
         : `[ There is no scene card yet. If the story so far makes it clear where ${name} is right now, end your reply with ONE extra line in exactly this form (leave out any part the story has not said):\n⟪SCENE place: ...; present: ...; wearing: ...; together: yes or no\u27eb\nIf it is not clear, do not write that line. ]`;
     return head ? `${head}\n${rule}` : rule;
 }
-// Takes a SCENE marker line out of a reply and returns what it changes.
+// Takes the SCENE marker lines out of a reply and returns what they change.
+// 9.1.11: all of them. A second line stayed in the chat. The last value wins.
 function extractSceneMarker(text: string): { text: string; patch: Partial<SceneCard> | null } {
+    let out = text, patch: Partial<SceneCard> | null = null;
+    for (let n = 0; n < 10; n++) {
+        const one = _takeSceneMarker(out);
+        if (one.text === out) break;
+        out = one.text;
+        if (one.patch) patch = { ...(patch || {}), ...one.patch };
+    }
+    return { text: out, patch };
+}
+function _takeSceneMarker(text: string): { text: string; patch: Partial<SceneCard> | null } {
     const re = /(^|\n)[ \t]*[⟪\[(]?[ \t]*SCENE\b[ \t]*:?[ \t]*((?:place|present|wearing|also|together)[ \t]*:[^\n⟫]*)⟫?[ \t]*(?=\n|$)/i;
     const m = text.match(re);
     if (!m) return { text, patch: null };
@@ -169,6 +180,7 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     const name = contact?.displayName || "They";
     const draft = await getSceneCard(threadId);
+    const first: any = { ...draft };   // 9.1.11: to know on Save what the player changed
     let handle: any = null;
     const small = { fontSize: "0.75em", opacity: "0.7", margin: "6px 0 2px" };
     const open = async () => {
@@ -196,8 +208,12 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
                     api.v1.ui.part.button({ text: "Fill in from the story", style: { flex: "1", padding: "6px", fontSize: "0.85em" }, callback: async () => {
                         if (isGeneratingChat || isGeneratingSceneShot || isSummarizingChat) { api.v1.ui.toast("Wait until the current generation is finished.", { type: "info" }); return; }
                         api.v1.ui.toast("Reading the story…", { type: "info" });
+                        // 9.1.11: a window that the player closed meanwhile stays closed.
+                        let _shut = false;
+                        try { handle?.closed?.then?.(() => { _shut = true; }); } catch {}
                         try {
                             const got = await fillSceneCardFromStory(contactId);
+                            if (_shut) return;
                             if (!got) { api.v1.ui.toast("The story does not say enough yet to fill this in.", { type: "info" }); return; }
                             for (const k of SCENE_FIELDS) if ((got as any)[k]) draft[k] = (got as any)[k];
                             if (typeof got.together === "boolean") draft.together = got.together;
@@ -221,7 +237,11 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
                 } }),
                 api.v1.ui.part.button({ text: "Save", style: { width: "100%", padding: "8px", fontWeight: "bold", margin: "10px 0 0" }, callback: async () => {
                     for (const k of SCENE_FIELDS) draft[k] = String(draft[k] || "").trim().slice(0, 300);
-                    await saveSceneCard(threadId, draft);
+                    // 9.1.11: a reply can change the card while the window is open. Only the
+                    // player's own changes go over it.
+                    const _now: any = await getSceneCard(threadId);
+                    for (const k of [...SCENE_FIELDS, "together", "auto"] as string[]) if ((draft as any)[k] !== first[k]) _now[k] = (draft as any)[k];
+                    await saveSceneCard(threadId, _now);
                     try { await handle?.close(); } catch {}
                     await renderChatWindow(contactId, false);
                 } }),

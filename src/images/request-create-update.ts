@@ -1,4 +1,12 @@
 // ── Images: request create & update ─────────────────────────────────────────
+// 9.1.11: photos whose prompt is in the story pass now, with the start time. The time is a
+// limit, so a reply that fails there does not hold its photo for always.
+const _photoPromptsInWork = new Map<string, number>();
+function photoPromptIsInWork(imageId: string): boolean {
+    const since = _photoPromptsInWork.get(imageId);
+    return since !== undefined && Date.now() - since < 120000;
+}
+
 async function upsertImgRequest(
     msgId: string,
     rawPrompt: string,     // raw text from the message (new or legacy format)
@@ -55,7 +63,9 @@ async function upsertImgRequest(
             height: dims.height,
             // Keep currently visible thumbnail size stable after aspect-toggle click.
             // New size should apply only when user starts generation/retry.
-            previewAspectLocked: existing.previewAspectLocked
+            previewAspectLocked: existing.previewAspectLocked,
+            // 9.1.11: the player's shape wins over the "aspect:" line of the message.
+            aspectChosen: true
         };
         delete nextReq.aspect;
         requests[msgId] = nextReq;
@@ -344,14 +354,22 @@ async function upsertImgRequest(
     // survive a reroll, which is the whole point of writing one down.
     const mergedImportMeta: PendingImportMeta = {
         ...(existing.declaredSeed !== undefined ? { seed: existing.declaredSeed } : {}),
-        ...(existing.declaredAspect ? { aspect: existing.declaredAspect } : {}),
+        ...(existing.declaredWidth && existing.declaredHeight ? { width: existing.declaredWidth, height: existing.declaredHeight }
+            : (existing.declaredAspect ? { aspect: existing.declaredAspect } : {})),
         ...(pendingMeta || {}),
         ...(inlineImportSeed !== null ? { seed: inlineImportSeed } : {}),
         ...(_importMetaStrip.importWidth && _importMetaStrip.importHeight
             ? { width: _importMetaStrip.importWidth, height: _importMetaStrip.importHeight }
             : (_importMetaStrip.importAspect ? { aspect: _importMetaStrip.importAspect } : {}))
     };
-    const genDims = resolveGenerationDimensions(aspect, mergedImportMeta);
+    // 9.1.11: the newest declared shape is a word, so an older size does not count.
+    const _newShape = _importMetaStrip.importWidth && _importMetaStrip.importHeight ? "size" : _importMetaStrip.importAspect ? "word"
+        : pendingMeta?.width && pendingMeta?.height ? "size" : pendingMeta?.aspect ? "word" : "";
+    if (_newShape === "word") { delete mergedImportMeta.width; delete mergedImportMeta.height; }
+    const _shapeNow = mergedImportMeta.width && mergedImportMeta.height ? `${mergedImportMeta.width}x${mergedImportMeta.height}` : (mergedImportMeta.aspect || "");
+    // 9.1.11: after a tap on the shape button, the same declared shape has no effect. A different one has.
+    const _aspectChosen = existing.aspectChosen === true && (existing.declaredShape === undefined || existing.declaredShape === _shapeNow);
+    const genDims = resolveGenerationDimensions(aspect, _aspectChosen ? { seed: mergedImportMeta.seed } : mergedImportMeta);
     if (pendingMeta) delete _pendingImportMeta[msgId];
 
     const _randomSeed = () => Math.floor(Math.random() * 4294967296);
@@ -363,7 +381,7 @@ async function upsertImgRequest(
     // remembered as such rather than being frozen into one rolled value.
     const _declaredSeed = pendingSeed !== undefined ? pendingSeed
         : (inlineImportSeed !== null ? inlineImportSeed : existing.declaredSeed);
-    const _declaredAspect = _importMetaStrip.importAspect || existing.declaredAspect;
+    const _declaredAspect = mergedImportMeta.aspect;
     if (forceNewSeed) {
         if (pendingSeed !== undefined) {
             seed = _seedFromImportValue(pendingSeed);
@@ -390,8 +408,10 @@ async function upsertImgRequest(
     //
     // Camera shots are excluded: they resolve and charge their own per-shot
     // model at the shutter, and charging again here would double-count them.
-    if (options?.sourceApp !== "various" && (!existing.seed || forceNewSeed)) {
-        try { await resolveImageModel(null, undefined, true); }
+    // 9.1.11: by the id. The photos of external apps are "various" too, and did not count.
+    let _imageModel: string | undefined = existing.imageModel;
+    if (!msgId.startsWith("cam_") && (!existing.seed || forceNewSeed)) {
+        try { _imageModel = (await resolveImageModel(null, undefined, true)).model; }
         catch (e) { /* budget accounting must never block a generation */ }
     }
 
@@ -492,12 +512,19 @@ async function upsertImgRequest(
         c.charPrompt = c.charPrompt.replace(/[\s,]+$/, "") + ". " + _sent;
     });
 
+    // 9.1.11: Adjust Photo of a chat photo: its negatives and its reference strength. The
+    // Camera puts its own in at the bridge (buildCameraBridgeParts).
+    const _photoAdjust = msgId.startsWith("cam_") ? undefined : await getPhotoAdjust(msgId);
     requests[msgId] = {
         declaredSeed:   _declaredSeed,
         declaredAspect: _declaredAspect,
+        ...(mergedImportMeta.width && mergedImportMeta.height ? { declaredWidth: mergedImportMeta.width, declaredHeight: mergedImportMeta.height } : {}),
+        ...(_shapeNow ? { declaredShape: _shapeNow } : {}),
+        ...(_aspectChosen ? { aspectChosen: true } : {}),
+        ...(_imageModel ? { imageModel: _imageModel } : {}),
         prompt:       baseCaption,   // base scene prompt (TM sends as base_caption)
         charCaptions,                // array of {charPrompt, charNegative} for v4 char_captions
-        negative:     _globalNegative,
+        negative:     [_globalNegative, ...(_photoAdjust?.negTags || [])].map(x => String(x || "").trim()).filter(Boolean).join(", "),
         seed,
         width:        genDims.width,
         height:       genDims.height,
@@ -529,7 +556,7 @@ async function upsertImgRequest(
 
     const _preciseReference = buildPreciseReferencePayload(_refContactIds, _refStore);
     if (_preciseReference) {
-        requests[msgId].preciseReference = sanitizePreciseReferenceForPersistence(_preciseReference);
+        requests[msgId].preciseReference = sanitizePreciseReferenceForPersistence(applyCameraRefStrength(_preciseReference, _photoAdjust?.refStrength));
     } else {
         delete requests[msgId].preciseReference;
     }

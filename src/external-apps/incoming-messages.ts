@@ -160,6 +160,10 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const appId = sanitizeExtAppId(data.appId);
         if (!appId)
             return;
+        // 9.1.11: only the script that registered the app can remove it.
+        const _known = _externalApps.get(appId);
+        if (_known && _known.ownerScriptId !== fromId)
+            return;
         _externalApps.delete(appId);
         _externalRenderCache.delete(appId);
         _externalContextBlocks.delete(appId);
@@ -172,6 +176,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
                 await clearLocationSnapshot(fromId, { characterId: "__all__", providerId: p.providerId });
             }
         }
+        // 9.1.11: the same for its clothes.
+        await removeOutfitProvidersOfApp(appId, fromId);
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {
             await renderPhoneHome();
         }

@@ -227,6 +227,9 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     _bloomrImageByLorebook = {};
                     _bloomrImageReqById = {};
                     // 9.1.11: an error in here used to leave the screen on "Generating profiles" until a reload.
+                    const selectedNameById: Record<string, string> = {};
+                    for (const e of allEntries) selectedNameById[e.id] = String(e.displayName || "");
+                    await asOtherGeneration(async () => {
                     try {
                     await renderPhoneBloomr();
 
@@ -236,14 +239,16 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     const nsfwPrefix: Record<number, string> = { 1: "", 2: "0.1::NSFW::, ", 3: "0.2::NSFW::, ", 4: "0.5::NSFW::, ", 5: "NSFW, " };
 
                     const bloomrData = await getBloomrData();
-                    let aborted = false;
+                    const _bloomrGoneNames: string[] = [];
                     const _bloomrFailedNames: string[] = [];
 
                     for (const eid of selectedIds) {
                         const entry = allEnts.find(e => e.id === eid);
                         if (!entry) {
-                            aborted = true;
-                            break;
+                            // 9.1.11: it was deleted after the tap. The others go on.
+                            _bloomrGoneNames.push(String(bloomrData[eid]?.name || selectedNameById[eid] || "Unknown"));
+                            _bloomrGeneratingCurrent++;
+                            continue;
                         }
 
                         const effectiveSpiciness = await bloomrAllowedSpiciness(randomSpiciness
@@ -308,6 +313,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         const imgReq = await upsertImgRequest(imageId, imageVal, 'S', true, false, senderForBloomr, { sourceApp: "bloomr", fallbackCharName: charName, preciseReferenceContactIds: [eid] });
 
                         bloomrData[eid] = {
+                            ...existingRecord,   // 9.1.11: the like and the matches stay
                             name: parsed.nameVal || charName,
                             sex: parsed.sexVal,
                             location: parsed.locationVal,
@@ -330,18 +336,15 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     }
 
                     _bloomrGenerating = false;
-                    if (aborted) {
-                        _bloomrAwaitFinish = false;
-                        if (_currentScreen === "bloomr") await renderPhoneBloomr();
-                        api.v1.ui.toast("Bloomr generation aborted: failed to parse model output after 3 attempts.", { type: "error" });
-                        return;
-                    }
-
+                    const _bloomrDone = _bloomrGeneratingCurrent - _bloomrFailedNames.length - _bloomrGoneNames.length;
                     await saveBloomrData(bloomrData);
                     const persistedBloomrData = await getBloomrData();
                     const persistedCount = selectedIds.filter((id: string) => !!persistedBloomrData[id]).length;
-                    if (persistedCount < _bloomrGeneratingCurrent - _bloomrFailedNames.length) {
-                        api.v1.ui.toast(`Bloomr save warning: persisted ${persistedCount}/${_bloomrGeneratingCurrent - _bloomrFailedNames.length}.`, { type: "warning" });
+                    if (persistedCount < _bloomrDone) {
+                        api.v1.ui.toast(`Bloomr save warning: persisted ${persistedCount}/${_bloomrDone}.`, { type: "warning" });
+                    }
+                    if (_bloomrGoneNames.length) {
+                        api.v1.ui.toast(`Skipped, because the lorebook entry is gone: ${_bloomrGoneNames.join(", ")}.`, { type: "warning" });
                     }
                     if (_bloomrFailedNames.length) {
                         api.v1.ui.toast(`Bloomr could not write a profile for ${_bloomrFailedNames.join(", ")}. The others are done; try those again on their own. Details are in the console.`, { type: "warning" });
@@ -350,7 +353,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     _bloomrAwaitFinish = true;
                     _bloomrGenerating = false;
                     if (_currentScreen === "bloomr") await renderPhoneBloomr();
-                    api.v1.ui.toast(`Profiles updated: ${_bloomrGeneratingCurrent}/${_bloomrGeneratingTotal}.`, { type: "success" });
+                    api.v1.ui.toast(`Profiles updated: ${_bloomrDone}/${_bloomrGeneratingTotal}.`, { type: "success" });
                     } catch (e) {
                         api.v1.error("[Bloomr] profile update failed:", e);
                         api.v1.ui.toast("The profile update stopped because of an error. The profiles that were done are saved.", { type: "error" });
@@ -361,6 +364,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                             if (_currentScreen === "bloomr") await renderPhoneBloomr();
                         }
                     }
+                    });
                 }
             })
         ];

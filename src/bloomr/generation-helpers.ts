@@ -78,6 +78,9 @@ async function _buildBloomrProfileSystemPrompt(charName: string, entryText: stri
 let _bloomrSingleRegenInProgress = false;
 
 async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'image' | 'all', spicinessOverride?: number): Promise<boolean> {
+    return await asOtherGeneration(() => _regenBloomrSingleProfileNow(lorebookId, mode, spicinessOverride));
+}
+async function _regenBloomrSingleProfileNow(lorebookId: string, mode: 'bio' | 'image' | 'all', spicinessOverride?: number): Promise<boolean> {
     if (_bloomrSingleRegenInProgress) {
         api.v1.ui.toast("Generation already in progress.", { type: "warning" });
         return false;
@@ -154,6 +157,7 @@ async function _regenBloomrSingleProfile(lorebookId: string, mode: 'bio' | 'imag
             const senderForBloomr = csForBloomr.contacts.find((c: any) => c.lorebookId === lorebookId) || null;
             await upsertImgRequest(newImageId, imageVal, 'S', true, false, senderForBloomr, { sourceApp: "bloomr", fallbackCharName: charName, preciseReferenceContactIds: [lorebookId] });
             bloomrData[lorebookId] = {
+                ...existingProfile,   // 9.1.11: the like and the matches stay
                 name: parsed.nameVal || charName,
                 sex: parsed.sexVal,
                 location: parsed.locationVal,

@@ -37,13 +37,11 @@ async function anchorCameraWidget(anchor: CameraAnchor): Promise<boolean> {
             side: "after",
             content: buildCameraWidgetContent(anchor.id),
             // NAI fires this when the document edit collapses or deletes the
-            // anchor. Our storage record has to go with it or rebuild will
-            // re-create a widget on a section that no longer wants one.
+            // anchor. 9.1.11: the storage record stays, because undo can bring the
+            // paragraph back (see replaceLostCameraWidgets). rebuildCameraWidgets
+            // removes it at the next load when the paragraph is still gone.
             onChange: (ev: any) => {
-                if (ev && ev.type === "dispose") {
-                    _camWidgets.delete(anchor.id);
-                    dropCameraAnchor(anchor.id, false).catch(() => {});
-                }
+                if (ev && ev.type === "dispose") _camWidgets.delete(anchor.id);
             }
         });
         _camWidgets.set(anchor.id, handle);
@@ -54,14 +52,20 @@ async function anchorCameraWidget(anchor: CameraAnchor): Promise<boolean> {
     }
 }
 
-// Removes the widget. `alsoStorage=false` is for the dispose callback above,
-// where NAI has already torn the decoration out and disposing again throws.
-async function dropCameraAnchor(id: string, alsoDispose: boolean = true): Promise<void> {
-    if (alsoDispose) {
-        const handle = _camWidgets.get(id);
-        if (handle) {
-            try { await handle.dispose(); } catch (e) { /* already gone */ }
-        }
+// 9.1.11: photos whose paragraph left the story and returned (undo, then redo). Runs
+// after each undo or redo.
+async function replaceLostCameraWidgets(): Promise<void> {
+    const lost = (await getCameraAnchors()).filter(a => !_camWidgets.has(a.id));
+    if (lost.length === 0) return;
+    const live = new Set<number>(await api.v1.document.sectionIds());
+    for (const a of lost) if (live.has(a.sectionId)) await anchorCameraWidget(a);
+}
+
+// Removes the widget and the record.
+async function dropCameraAnchor(id: string): Promise<void> {
+    const handle = _camWidgets.get(id);
+    if (handle) {
+        try { await handle.dispose(); } catch (e) { /* already gone */ }
     }
     _camWidgets.delete(id);
     if (_cameraSelectedId === id) _cameraSelectedId = null;
@@ -130,7 +134,7 @@ async function reapStaleCameraAnchors(): Promise<number> {
         if (seen === undefined) { _camStaleSeen.set(a.id, now); continue; }
         if (now - seen < CAMERA_STALE_WAIT_MS) continue;
         _camStaleSeen.delete(a.id);
-        await dropCameraAnchor(a.id, true);
+        await dropCameraAnchor(a.id);
         dropped++;
     }
     if (_camStaleSeen.size > 0 && !_camStaleTimer) {

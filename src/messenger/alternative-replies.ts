@@ -62,6 +62,15 @@ async function generateAltReply(contactId: string, msgId: string) {
         tid = getThreadId(s.currentPersonaId, contactId, !!contact.isGroup);
         const origMsg = findMsg(s);
         if (!origMsg) return;
+        // 9.1.11: in a hardcore chat a new version uses a retry, like Redo. It was free.
+        if (isThreadRealismEnabled(s, tid)) {
+            const tr = getThreadRealismEntry(s, tid);
+            if (!(Number(tr?.realismAttempts) > 0) && !((await getClickrData()).hardcoreGems > 0)) {
+                tid = "";
+                api.v1.ui.toast("Hardcore: you have no retries left.", { type: "info" });
+                return;
+            }
+        }
         if (!origMsg.attempts) origMsg.attempts = [];
         origMsg.attempts.push({ id: newId, text: "" });
         origMsg.current = origMsg.attempts.length;
@@ -89,6 +98,7 @@ async function generateAltReply(contactId: string, msgId: string) {
             const s = await getChatState();
             const m = tid ? findMsg(s) : undefined;
             if (m && finishAltAttempt(m, newId, alt.text || "")) {
+                if (alt.text) await consumeRealismAttempt(s, tid);   // 9.1.11: does nothing outside hardcore
                 const said = (s.threads[tid] || []).filter(x => x.senderId !== SYSTEM_ID);
                 if (alt.text && alt.thought && said.length && said[said.length - 1].id === msgId) {
                     const who = s.contacts.find(c => c.lorebookId === m.senderId);

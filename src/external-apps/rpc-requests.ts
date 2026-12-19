@@ -4,13 +4,22 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
     const method = String(data.method || "");
     const params = (data.params && typeof data.params === "object") ? data.params : {};
     const reply = async (ok: boolean, result?: any, error?: string) => {
-        await sendToExternalScript(fromScriptId, {
+        const sent = await sendToExternalScript(fromScriptId, {
             type: "rpc:response",
             requestId,
             ok,
             result,
             error
         });
+        // 9.1.11: a short answer instead, so the app does not wait for its time limit.
+        if (!sent && ok) {
+            await sendToExternalScript(fromScriptId, {
+                type: "rpc:response",
+                requestId,
+                ok: false,
+                error: `NAIPhone could not send the answer of ${method}. It can be too large.`
+            });
+        }
     };
     try {
         if (method === "getHostInfo") {
@@ -545,8 +554,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             else if (lorebookId !== PROTAGONIST_ID) {
                 c = await ensureContactFromBloomr(st, lorebookId);
-                if (c)
+                if (c) {
+                    // 9.1.11: an app that asks only for the record does not put them in the list.
+                    if (params.addToContacts === false)
+                        c.inContacts = false;
                     changed = true;
+                }
             }
             if (changed) {
                 await saveChatState(st);
