@@ -9,13 +9,14 @@
 **Add-ons**: **Mapr 1.0.58** (Planr integration, Live Sync, scene-only schedules), **Dressr 1.15.0** (Undo, editable outfits, Dress Rules, weather/time outfits, your closet), **Streamr 1.44.1** (Tags menu, Lorebook data, bottom-newest chat, Cinema scroll).
 
 **Key fixes (200+ total)**
+⚡ **Faster startup**: first open after a page reload is much faster on stories with many contacts.
 🔞 **Lustron age checks**: only known 18+ contacts can appear as creators, commenters, peers, or collab partners.
 💾 **No lost data**: concurrent actions keep each other's changes, typed text/checkboxes stay, double taps count once, and the phone stays on your screen.
 ↩️ **Undo & credits**: open chats, clothes, photos, unread counts, and spent Credits follow story Undo (upgrades and add-ons stay).
-💬 **Messenger**: Redo/swipes keep the old reply until the new one lands, and swiped/rejected replies no longer change scenes, outfits, or hexes.
+💬 **Messenger**: Redo/swipes keep the old reply until the new one lands. Swiped/rejected replies do not change scenes, outfits, or hexes.
 👤 **Contacts**: deleted contacts stay hidden everywhere. Link Lorebook keeps existing non-empty chats, unread marks, and reply attributions.
-📷 **Pictures & Clickr**: Oopsie prompts work in person. Adjust/Reshoot keep people and looks. Older snapshots stay isolated with no duplicate transcript or bracket conflicts.
-👗 **Clothes**: jackets/coats keep shirts and dresses underneath, new shoes replace old shoes, manual Camera Cast outfits win, and removed garments leave the prompt.
+📷 **Pictures & Clickr**: Oopsie works in person. Adjust/Reshoot keep people and looks. Older snapshots stay isolated without duplicate transcripts or conflicting brackets.
+👗 **Clothes**: jackets/coats keep shirts and dresses underneath, new shoes replace old ones, manual Camera Cast outfits win, and removed garments leave the prompt.
 🧠 **AI & Story**: clearer prompts, bold labels (`**DO:**`, `**SAY:**`, Director fields) parse cleanly, and Stamp Range / Hand-off keep working after a stamp.
 
 **Bridge 8.4.36**: Camera keeps late photos, phone keyboard resize, multi-file & `.zip` import, Latest release button, and Tampermonkey auto-update.

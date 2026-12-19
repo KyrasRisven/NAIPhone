@@ -157,7 +157,12 @@ function npdParse(text: string): { recs: NpdRec[]; raw: string } {
     }
     return { recs, raw };
 }
-async function npdReadLorebook(): Promise<{ ents: any[]; recs: NpdRec[]; hash: string }> {
+let _npdReadCache: { at: number; data: { ents: any[]; recs: NpdRec[]; hash: string } } | null = null;
+function invalidateNpdReadCache(): void { _npdReadCache = null; }
+async function npdReadLorebook(useCache = false): Promise<{ ents: any[]; recs: NpdRec[]; hash: string }> {
+    if (useCache && _npdReadCache && Date.now() - _npdReadCache.at < 5000) {
+        return _npdReadCache.data;
+    }
     // The pictures entry goes last, so the contacts it names exist by then.
     const last = (e: any) => (e?.displayName === NPD_PICS ? 1 : 0);
     const ents: any[] = ((await api.v1.lorebook.entries()) || []).slice().sort((a: any, b: any) => last(a) - last(b) || String(a?.id || "").localeCompare(String(b?.id || "")));
@@ -169,7 +174,9 @@ async function npdReadLorebook(): Promise<{ ents: any[]; recs: NpdRec[]; hash: s
         raw += p.raw;
         recs.push(...p.recs);
     }
-    return { ents, recs, hash: raw ? npdHash(raw) : "" };
+    const data = { ents, recs, hash: raw ? npdHash(raw) : "" };
+    _npdReadCache = { at: Date.now(), data };
+    return data;
 }
 
 // NovelAI refuses createEntry/updateEntry without this permission.
@@ -276,16 +283,17 @@ async function exportNaiphoneLoreData(auto = false): Promise<void> {
 // Merges every <<<NAIPHONE_DATA>>> block into the phone. A record matches by
 // lorebook_id, else by name. Fields the block leaves out are kept.
 // auto: from the phone opening; runs only when the blocks changed.
-async function importNaiphoneLoreData(auto = false): Promise<void> {
-    if (_npdBusy) { if (!auto) api.v1.ui.toast("A save or load of the lorebook data is still running.", { type: "info" }); return; }
+async function importNaiphoneLoreData(auto = false): Promise<boolean> {
+    if (_npdBusy) { if (!auto) api.v1.ui.toast("A save or load of the lorebook data is still running.", { type: "info" }); return false; }
     _npdBusy = true;
-    try { await npdImport(auto); } finally { _npdBusy = false; }
+    try { return await npdImport(auto); } finally { _npdBusy = false; }
 }
-async function npdImport(auto: boolean): Promise<void> {
-    const { ents, recs, hash } = await npdReadLorebook();
+async function npdImport(auto: boolean): Promise<boolean> {
+    // 9.1.11: auto-load reuses the recent lorebook read from npdMemSnap() instead of reading twice.
+    const { ents, recs, hash } = await npdReadLorebook(auto);
     const ac = await getAppCache();
-    if (!recs.length) { if (!auto) api.v1.ui.toast("No <<<NAIPHONE_DATA>>> block found in the lorebook.", { type: "warning" }); return; }
-    if (auto && ac.npd_hash === hash) return;
+    if (!recs.length) { if (!auto) api.v1.ui.toast("No <<<NAIPHONE_DATA>>> block found in the lorebook.", { type: "warning" }); return false; }
+    if (auto && ac.npd_hash === hash) return false;
     const s = await getChatState();
     const sheets = await getCharacterSheets();
     const bl = await getBloomrData();
@@ -403,7 +411,9 @@ async function npdImport(auto: boolean): Promise<void> {
     await saveAppCache(ac);
     api.v1.ui.toast(`Loaded from the lorebook: ${cnt[0].size} contacts, ${cnt[1].size} Bloomr profiles, ${cnt[2].size} Lustron creators.` + (skipped.length ? ` Skipped (no lorebook entry or under 18): ${skipped.join(", ")}.` : ""), { type: skipped.length ? "warning" : "success" });
     // 9.1.11: the blocks changed, so read them again and write the data against them.
+    invalidateNpdReadCache();
     if (await npdMemIsOn()) await npdMemRebase(true);
+    return cnt[0].size > 0 || meDirty || sheetsDirty || cnt[1].size > 0 || cnt[2].size > 0;
 }
 
 // ── 9.1.11: lorebook data in memory (AppCache.npd_mem) ──
@@ -445,7 +455,7 @@ async function npdBuildSnap(): Promise<NpdSnap> {
     const snap: NpdSnap = { contacts: {}, sheets: {}, bloomr: {}, lustron: {} };
     const sheetKey: Record<string, string> = {};
     for (const sec of SHEET_SECTIONS) for (const x of sec.fields) sheetKey[npdNorm(x.key)] = x.key;
-    for (const r of (await npdReadLorebook()).recs) {
+    for (const r of (await npdReadLorebook(true)).recs) {
         const id = npdGet(r.f.lorebookid ?? r.f.id, "s");
         if (!id) continue;
         if (r.kind === "contact") {
@@ -597,6 +607,7 @@ async function npdMemRebase(on: boolean): Promise<void> {
     await saveAppCache(ac);
     _npdMemOn = on;
     _npdSnapP = null;
+    invalidateNpdReadCache();
     _npdMissWarned = false;
     await saveChatState(s);
     await maybeBackupContacts(splitChatState(s).contactsData, true);

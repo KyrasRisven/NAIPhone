@@ -32,6 +32,7 @@ type PhoneStatusBarConfig = {
     showSettings?:  boolean;
     showBars?:      boolean;
     showBattery?:   boolean;
+    state?:         ChatStorage; // 9.1.11: optional preloaded state to avoid redundant getChatState() calls
     onRefresh:      () => void;
 };
 
@@ -46,11 +47,11 @@ async function getTempestShortcutIconId(): Promise<IconId> {
     return "cloud";
 }
 
-async function buildLastConversationShortcutButton(): Promise<UIPart | null> {
-    const cache = await getAppCache();
+async function buildLastConversationShortcutButton(preloadedState?: ChatStorage, preloadedCache?: AppCache): Promise<UIPart | null> {
+    const cache = preloadedCache || await getAppCache();
     const lastConversationId = (cache.lastConversation || "").trim();
     if (!lastConversationId) return null;
-    const state = await getChatState();
+    const state = preloadedState || await getChatState();
     const targetContact = state.contacts.find(c => c.lorebookId === lastConversationId);
     if (!targetContact) return null;
     if (!targetContact.isGroup && targetContact.inContacts === false) return null;
@@ -80,14 +81,16 @@ async function buildLastConversationShortcutButton(): Promise<UIPart | null> {
 }
 
 async function buildPhoneStatusBar(cfg: PhoneStatusBarConfig): Promise<UIPart[]> {
-    const state      = await getChatState();
+    const [state, _autoNotice, outputBudget] = await Promise.all([
+        cfg.state ? Promise.resolve(cfg.state) : getChatState(),
+        takeNewMessageNoticeForRender(),
+        getOutputTokenBudgetSnapshot()
+    ]);
     const timeLabel  = state.virtualClock.enabled ? formatClockTime(state.virtualClock) : "⏰";
-    const _autoNotice = await takeNewMessageNoticeForRender();
     const _afterClockParts: UIPart[] = [
         ...(cfg.afterClock || []),
         ...(_autoNotice ? [buildNewMessageNoticeButton(_autoNotice.contactId, _autoNotice.label)] : [])
     ];
-    const outputBudget = await getOutputTokenBudgetSnapshot();
     const outputLabel = `${outputBudget.percent}%`;
     const outputColor = outputBudget.percent < 10
         ? "#ef4444"

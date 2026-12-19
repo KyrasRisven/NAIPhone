@@ -81,6 +81,15 @@ const enableDebug = false;
 
     await broadcastNaiphoneHostReady();
     api.v1.log(`NAIPhone v${SCRIPT_VERSION} (external app host v${NAIPHONE_EXT_API_VERSION}) booted successfully.`);
+    // 9.1.11: warm up state and lorebook snapshot in the background so the first Phone tap opens fast.
+    api.v1.timers.setTimeout(() => {
+        void (async () => {
+            try {
+                if (await npdMemIsOn()) await npdMemSnap();
+                await Promise.all([getChatState(), getPrefs(), getAppCache(), getUnreadSeen()]);
+            } catch {}
+        })();
+    }, 200);
 })();
 
 

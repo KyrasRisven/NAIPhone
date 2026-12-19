@@ -204,6 +204,10 @@ async function restoreClockFromHistory(): Promise<void> {
 
 function onHistoryNavigatedHook(): void {
     _historyMoves++;
+    // 9.1.11: story undo/redo/retry changes underlying storage, so drop in-memory snapshots immediately.
+    invalidateChatStateSnap();
+    invalidatePrefsSnap();
+    invalidateAppCacheSnap();
     _clockHistoryQueue = _clockHistoryQueue
         .then(() => restoreClockFromHistory())
         .catch(e => api.v1.error("[Clock] undo sync failed", e))
