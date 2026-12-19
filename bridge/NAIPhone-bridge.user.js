@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.34
+// @version      8.4.35
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1115,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.34';
+    const BRIDGE_VERSION = '8.4.35';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8401,14 +8401,17 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             document.addEventListener('click', onClick, true);
         });
 
-        async function runBatch(host, files) {
+        // 8.4.35: places (for the App Store) has one entry for each file: 0 = account,
+        // 1 = story, or undefined = you choose. Returns true when every file went in.
+        async function runBatch(host, files, places) {
             _running = true;
             let choice = -1;
             try {
-                toast('Import of ' + files.length + ' scripts: choose where the first one goes', '#1e3a5f');
+                if (!places) toast('Import of ' + files.length + ' scripts: choose where the first one goes', '#1e3a5f');
+                else if (places.some(x => x === undefined)) toast('Choose where the app goes', '#1e3a5f');
                 for (let n = 0; n < files.length; n++) {
                     const input = findScriptInput();
-                    if (!host.isConnected || !input) { toast('Script import stopped: the User Scripts window closed', '#7f1d1d'); return; }
+                    if (!host.isConnected || !input) { toast('Script import stopped: the User Scripts window closed', '#7f1d1d'); return false; }
                     const dt = new DataTransfer();
                     dt.items.add(files[n]);
                     _feeding = true;
@@ -8430,10 +8433,15 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                         const p = prompts[prompts.length - 1];
                         if (p.dataset.naiBatch === 'clicked') continue;
                         if (isChoicePrompt(p)) {
-                            if (choice < 0) {
+                            const place = places ? places[n] : undefined;
+                            if (place !== undefined) {
+                                p.dataset.naiBatch = 'clicked';
+                                const btn = p.querySelectorAll('button')[place];
+                                if (btn) btn.click();
+                            } else if (choice < 0) {
                                 p.dataset.naiBatch = 'clicked';
                                 choice = await waitUserChoice(p);
-                                if (choice < 0) { toast('Script import stopped: no place chosen', '#7f1d1d'); return; }
+                                if (choice < 0) { toast('Script import stopped: no place chosen', '#7f1d1d'); return false; }
                             } else {
                                 p.dataset.naiBatch = 'clicked';
                                 const btn = p.querySelectorAll('button')[choice];
@@ -8446,10 +8454,12 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                         }
                     }
                 }
-                toast('Script import done: ' + files.length + ' files', '#166534');
+                if (!places) toast('Script import done: ' + files.length + ' files. A new script is off at first: tap the dot next to its name.', '#166534', 9000);
+                return true;
             } catch (e) {
                 console.warn('[NAI Bridge] script import failed:', e);
                 toast('Script import stopped: ' + String(e).slice(0, 80), '#7f1d1d');
+                return false;
             } finally {
                 _running = false;
             }
@@ -8778,13 +8788,25 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         // GitHub Pages into the hidden input "nai-app-versions" of the App Store:
         // {"base":"https://.../latest/","apps":{"mapr":{"v":"1.0.57","f":"<file>","n":"9.1.12"}}}
         // ("n" = needsNaiphone, or ""). Each input gets the same list only once.
+        // 8.4.35: also "main" (the newest NAIPhone version) and "install" (1 = this
+        // bridge can install apps here, see installFromStore below).
         const STORE_KEEP_MS = 10 * 60 * 1000, STORE_RETRY_MS = 60 * 1000;
         const _storeSent = new WeakMap();
-        let _storeText = '', _storeNext = 0, _storeBusy = false;
+        let _storeData = null, _storeNext = 0, _storeBusy = false;
+        const findStoreInput = () => {
+            const part = document.querySelector('[data-partid="nai-app-versions"]');
+            return part && (part.matches('input,textarea') ? part : part.querySelector('input,textarea'));
+        };
+        const typeIntoStore = (input, text) => {
+            // Through the setter of the prototype, so that NovelAI's page sees the change.
+            const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, text);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        };
         setInterval(async () => {
             if (_storeBusy) return;
-            const part = document.querySelector('[data-partid="nai-app-versions"]');
-            const input = part && (part.matches('input,textarea') ? part : part.querySelector('input,textarea'));
+            const input = findStoreInput();
             if (!input) return;
             _storeBusy = true;
             try {
@@ -8793,18 +8815,159 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                     const rel = await loadRelease();
                     const apps = {};
                     for (const x of rel.scripts) if (x.app) apps[x.app] = { v: x.version, f: x.file, n: String(x.needsNaiphone || '') };
-                    _storeText = JSON.stringify({ base: rel.base, apps });
+                    const main = rel.scripts.filter(x => x.id === MAIN_SCRIPT_ID).map(x => x.version).sort(cmpVer).pop() || '';
+                    _storeData = { base: rel.base, apps, main };
                     _storeNext = Date.now() + STORE_KEEP_MS;
                 }
-                if (!_storeText || !input.isConnected || _storeSent.get(input) === _storeText) return;
-                _storeSent.set(input, _storeText);
-                // Through the setter of the prototype, so that NovelAI's page sees the change.
-                const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, _storeText);
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
+                if (!_storeData || !input.isConnected) return;
+                const text = JSON.stringify({ ..._storeData, install: findEditScriptsButton() ? 1 : 0 });
+                if (_storeSent.get(input) === text) return;
+                _storeSent.set(input, text);
+                typeIntoStore(input, text);
             } catch (_) {} finally { _storeBusy = false; }
         }, 1000);
+
+        // 8.4.35: the Install and Update buttons of the phone's App Store. A NovelAI
+        // script cannot add another script, so the bridge opens the User Scripts window
+        // (its button is in the page also while the sidebar is closed), gives the file
+        // to NovelAI through runBatch above, and closes the window again.
+        // The part id of the button names the target: "nai-app-install-<app id>",
+        // "nai-app-install-main" (NAIPhone itself) or "nai-app-install-all" (every
+        // NAIPhone script with a newer version). An update goes to the place of the old
+        // copy. For a new app, you answer NovelAI's question. NovelAI adds a new script
+        // switched off, so the bridge switches it on. When it cannot install,
+        // it types {"fail":"<app id>"} into the hidden input, and the App Store shows
+        // the steps by hand.
+        const INSTALL_PART = 'nai-app-install-';
+        function findEditScriptsButton() {
+            return Array.from(document.querySelectorAll('button')).find(b => String(b.textContent || '').trim() === 'Edit User Scripts') || null;
+        }
+        // Every row of the User Scripts window: { name, version, on, place, btn }.
+        // btn is the switch of the row.
+        // place: 0 = account, 1 = story, undefined = not known.
+        function scriptRows(host) {
+            const leaves = Array.from(host.querySelectorAll('div')).filter(el => !el.children.length);
+            const head = (t) => leaves.find(el => String(el.textContent || '').trim() === t);
+            const acc = head('Account Scripts'), story = head('Story Scripts');
+            const after = (a, b) => !!(a && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+            const rows = [];
+            for (const el of leaves) {
+                const m = /^v(\S+) • /.exec(String(el.textContent || ''));
+                const nameEl = m && el.previousElementSibling;
+                if (!nameEl) continue;
+                let box = el.parentElement;
+                while (box && box !== host && !box.querySelector('button')) box = box.parentElement;
+                const btn = box && box !== host ? box.querySelector('button') : null;
+                rows.push({
+                    name: String(nameEl.textContent || '').trim(), version: m[1],
+                    on: !(btn && /^enable/i.test(btn.title || '')), btn,
+                    place: after(story, el) ? 1 : after(acc, el) ? 0 : undefined
+                });
+            }
+            return rows;
+        }
+        async function openScriptsWindow() {
+            const hostNow = () => { const i = findScriptInput(); return i && i.closest('[role="dialog"]'); };
+            let host = hostNow();
+            if (host) return { host, opened: false };
+            const btn = findEditScriptsButton();
+            if (!btn) return null;
+            btn.click();
+            for (let i = 0; i < 60 && !host; i++) { await sleep(100); host = hostNow(); }
+            // The list can come a moment after the window.
+            for (let i = 0; host && i < 20 && !scriptRows(host).length; i++) await sleep(100);
+            return host ? { host, opened: true } : null;
+        }
+        // The work for one tap: { s, place, isNew, turnOn, noFile }. NAIPhone comes last.
+        // noFile: the newest version is there already, and only switched off.
+        function installJobs(target, scripts, rows) {
+            const isMain = (s) => s.id === MAIN_SCRIPT_ID;
+            const of = (s) => rows.filter(r => r.name === s.name);
+            const old = (s) => of(s).filter(r => r.on && cmpVer(s.version, r.version) > 0).map(r => ({ s, place: r.place, isNew: false }));
+            const mainJobs = scripts.filter(isMain).flatMap(old);
+            if (target === 'main') return { jobs: mainJobs };
+            const mainHave = rows.filter(r => r.on && scripts.some(s => isMain(s) && s.name === r.name)).map(r => r.version).sort(cmpVer).pop() || '';
+            const fits = (s, main) => !s.needsNaiphone || cmpVer(main, s.needsNaiphone) >= 0;
+            if (target === 'all') {
+                const mainThen = mainJobs.map(j => j.s.version).concat(mainHave).sort(cmpVer).pop();
+                return { jobs: scripts.filter(s => !isMain(s) && fits(s, mainThen)).flatMap(old).concat(mainJobs) };
+            }
+            const s = scripts.find(x => x.app === target);
+            if (!s) return { jobs: [], why: 'the app is not in the list of the update site' };
+            if (!fits(s, mainHave)) return { jobs: [], why: s.name + ' needs NAIPhone ' + s.needsNaiphone + ' or newer' };
+            if (!of(s).length) return { jobs: [{ s, place: undefined, isNew: true, turnOn: true }] };
+            if (!of(s).some(r => r.on)) {
+                // Switched off. In the account, the switch counts for other stories too, so that one is yours.
+                const r = of(s).find(x => x.place === 1);
+                if (!r) return { jobs: [], off: s };
+                return { jobs: [{ s, place: 1, isNew: true, turnOn: true, noFile: cmpVer(s.version, r.version) <= 0 }] };
+            }
+            return { jobs: old(s) };
+        }
+        let _installBusy = false;
+        async function installFromStore(target) {
+            if (_installBusy || _running || _releaseBusy) { toast('Wait until the script import ends', '#78350f'); return; }
+            _installBusy = true;
+            let win = null, keepOpen = false;
+            try {
+                toast('Looking for the newest version…', '#1e3a5f', 3000);
+                const rel = await loadRelease();
+                win = await openScriptsWindow();
+                if (!win) throw new Error('the User Scripts window did not open');
+                const plan = installJobs(target, rel.scripts, scriptRows(win.host));
+                if (plan.off) {
+                    keepOpen = true;
+                    toast(plan.off.name + ' is in this list already, but it is switched off. Switch it on here.', '#78350f', 10000);
+                    return;
+                }
+                if (plan.why) throw new Error(plan.why);
+                const jobs = plan.jobs;
+                if (!jobs.length) { toast('You have the newest version already. Reload the story if the App Store shows something else.', '#1e3a5f', 8000); return; }
+                // Another script in the story can write the repo list, so an address that
+                // is not one of NAIPhone's own needs your OK.
+                const names = jobs.map(j => j.s.name + ' ' + j.s.version);
+                if (!RELEASE_REPO_DEFAULTS.includes(rel.repo)
+                    && !window.confirm('Import from ' + repoLabel(rel.repo) + '?\n\n' + names.join('\n'))) return;
+                const withFile = jobs.filter(j => !j.noFile);
+                const files = await Promise.all(withFile.map(j => downloadScript(rel.base, j.s)));
+                if (!win.host.isConnected) throw new Error('the User Scripts window closed');
+                // false: runBatch said why.
+                if (files.length && !await runBatch(win.host, files, withFile.map(j => j.place))) return;
+                const rowOf = (j) => scriptRows(win.host).find(r => r.name === j.s.name && (j.noFile || r.version === j.s.version) && (j.place === undefined || r.place === j.place));
+                const landed = (j) => {
+                    const r = rowOf(j);
+                    if (!r || !j.turnOn || r.on) return !!r;
+                    if (r.btn && !j.tapped) { j.tapped = true; r.btn.click(); }
+                    return false;
+                };
+                let missing = jobs;
+                for (let i = 0; i < 30; i++) {
+                    missing = jobs.filter(j => !landed(j));
+                    if (!missing.length || !win.host.isConnected) break;
+                    await sleep(100);
+                }
+                if (missing.length) { keepOpen = true; throw new Error(missing.some(rowOf) ? 'switch on ' + missing.map(j => j.s.name).join(', ') + ' in this list' : 'NovelAI did not take ' + missing.map(j => j.s.name).join(', ')); }
+                // NovelAI starts every script again after an import, so the phone closes.
+                toast((jobs[0].isNew ? 'Installed: ' : 'Updated: ') + names.join(', ') + '. Open the phone again.', '#166534', 10000);
+            } catch (e) {
+                console.warn('[NAI Bridge] App Store install failed:', e);
+                toast('Not installed: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d', 10000);
+                const input = findStoreInput();
+                if (input) typeIntoStore(input, JSON.stringify({ fail: target, at: Date.now() }));
+            } finally {
+                if (win && win.opened && !keepOpen && win.host.isConnected) {
+                    const x = win.host.querySelector('button.modal-close');
+                    if (x) x.click();
+                }
+                _installBusy = false;
+            }
+        }
+        // Only a real tap starts an install, not a click from a script.
+        window.addEventListener('click', (e) => {
+            if (!e.isTrusted || !(e.target instanceof Element)) return;
+            const btn = e.target.closest('[data-partid^="' + INSTALL_PART + '"]');
+            if (btn) installFromStore(btn.getAttribute('data-partid').slice(INSTALL_PART.length));
+        }, true);
 
         let _releaseBusy = false;
         setInterval(() => {

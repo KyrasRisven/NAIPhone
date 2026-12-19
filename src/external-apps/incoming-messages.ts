@@ -137,7 +137,9 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             registeredAt: Date.now()
         };
         const isNew = !_externalApps.has(appId);
+        const _oldVersion = _externalApps.get(appId)?.version;
         _externalApps.set(appId, entry);
+        if (isNew || _oldVersion !== entry.version) _appStoreRefresh?.();
         const ackKey = `${appId}:${fromId}`;
         const now = Date.now();
         const isDuplicateAck = !isNew && (now - (_lastExtAppAckAt.get(ackKey) || 0) < 600);

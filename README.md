@@ -10,7 +10,7 @@ Based on Chat Simulator by Davits1, built on NAIPhone V8 by Myrmex.
    - Want a smaller phone? `NAIPhone-Lite.naiscript` is the same phone without Lustron, Scrollr, Clickr and Bloomr. Add one or the other, not both. Your saved posts, profiles and credits in those apps are kept if you switch.
 2. **The bridge.** Install [Tampermonkey](https://www.tampermonkey.net/), then add `NAIPhone-bridge.user.js` from the latest release. Since bridge 8.4.29, Tampermonkey updates the bridge by itself when a new release comes out, and NovelAI's User Scripts window gets a **⬇ Latest release** button that imports the newest version of the script and of each app. Since bridge 8.4.30, the phone's Settings › Updates page sets which repos it looks in. It draws the images, puts Camera photos into the story, plays the phone sounds, and does much of the phone's look.
    - Had the separate **Story Painter** userscript from before bridge 8.4.26? It's built into the bridge now, so remove it from Tampermonkey.
-3. **Apps (optional).** Extra apps are separate scripts. The phone's 🛍️ App Store lists them and says which ones need an update. Add each one to the same story the same way, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.
+3. **Apps (optional).** Extra apps are separate scripts. The phone's 🛍️ App Store lists them and says which ones need an update. Since bridge 8.4.35, its Install and Update buttons do the import for you. To do it by hand, add each one to the same story the same way, then switch it on with the dot next to its name, for example `apps/discard/NAIPhone-ExtApp-Discard.naiscript` for card games.
 
 Use the built files from the Releases page. The file in `src/` is the annotated source and is too large for NovelAI.
 

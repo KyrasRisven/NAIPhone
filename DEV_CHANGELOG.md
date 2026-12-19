@@ -4,6 +4,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### App Store installs (bridge 8.4.35)
+- The App Store buttons have the part ids `nai-app-install-<app id>`, `nai-app-install-main` and `nai-app-install-all`. The bridge listens for a trusted click on them (`installFromStore`), so a click from a script does nothing.
+- The bridge clicks "Edit User Scripts" (in the page also while the sidebar is closed), reads the rows (`scriptRows`: name, version, on or off, account or story), and gives the files to NovelAI through `runBatch`, which now takes a place for each file.
+- NovelAI adds a new script switched off, and starts every script again after an import. So the bridge switches a new app on, and the phone closes.
+- A repo that is not in `RELEASE_REPO_DEFAULTS` needs a confirmation, because another script can write the repo list.
+- The text for `nai-app-versions` has two new fields: `main` (newest NAIPhone version) and `install` (1 = the bridge can install here). After a failure, the bridge types `{"fail":"<app id>"}` there, and the App Store shows the steps by hand.
+
 ### LLM prompts and answer parsers
 - The prompts of most features are now a system message (context and rules) and a user message (the task), not one system message. `_buildBloomrProfileSystemPrompt` returns `{ system, user }`.
 - `generateShortAnswer` takes a list of messages, not one prompt text. It still asks again with more tokens for a model that thinks first.

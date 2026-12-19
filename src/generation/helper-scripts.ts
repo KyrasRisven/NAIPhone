@@ -98,9 +98,12 @@ function _handlePhoneHelperMessage(message: any): void {
             if (prev) {
                 // Update the existing record in place: a request may be in flight holding a reference to it,
                 // and swapping in a copy would leave that copy marked busy for good.
+                const newVersion = prev.version !== fresh.version;
                 Object.assign(prev, fresh);
+                if (newVersion) _appStoreRefresh?.();
             } else {
                 _phoneHelpers.set(from, { ...fresh, busy: false, served: 0 });
+                _appStoreRefresh?.();
             }
             return;
         }

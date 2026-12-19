@@ -59,7 +59,7 @@ async function openSettingsUpdates(refresh: () => void): Promise<void> {
         await openSettingsUpdates(refresh);
     };
     handle = await navModalOpen({ title: "\u{1F504} Updates", size: "small", content: [
-        note("The bridge looks here for the newest NAIPhone and apps when you tap \u2B07 Latest release in NovelAI's User Scripts window. It tries the repos in this order, and uses the first one that answers."),
+        note("The bridge looks here for the newest NAIPhone and apps when you tap Install or Update in the App Store, or \u2B07 Latest release in NovelAI's User Scripts window. It tries the repos in this order, and uses the first one that answers."),
         ...UPDATE_REPO_LABELS.flatMap((label, i): UIPart[] => [
             api.v1.ui.part.text({ text: `${label} repo`, style: { fontSize: "0.85em", fontWeight: "bold", margin: "4px 0 2px" } }),
             api.v1.ui.part.textInput({

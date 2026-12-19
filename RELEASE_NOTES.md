@@ -11,6 +11,7 @@
 💬 **Texts out of the blue**: set on the character sheet who may text you first, and how often.
 🕐 **Phone time in the story**: the story can know the time on the phone clock. Turn it on in Settings › Memory and model.
 📚 **Lorebook data**: keep contacts and profile pictures out of the story file, and save to the Lorebook automatically. Both are off at first, in Settings › Data Management.
+🛍️ **App Store**: new Install and Update buttons put an app into your story for you. Update all does every update in one tap, also for NAIPhone itself.
 🖼️ **WebP pictures**: uploaded contact pictures can become smaller WebP files. Turn it on in Settings › Data Management.
 
 **Add-ons**
@@ -29,7 +30,7 @@
 🕐 **Clock**: the chats that the story sees show the time from the phone clock, and a long time skip moves the date.
 🔧 **Apps**: an app's AI request no longer gives up while it waits behind other generations.
 
-**Bridge 8.4.34**
+**Bridge 8.4.35**
 📷 **Camera**: a photo that arrives after you leave the Camera stays in the story.
 ⌨️ **Keyboard on a phone**: the phone window can go back to its old size when the on-screen keyboard closes. Turn it on in Settings › Look.
 ⬇️ **Latest release**: a new button in NovelAI's User Scripts window imports the newest scripts for you, also when only one app has an update. Choose where it looks in Settings › Updates.
