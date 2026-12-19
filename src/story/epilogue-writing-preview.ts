@@ -1,5 +1,5 @@
 // ── Story: epilogue writing & preview ───────────────────────────────────────
-const EPILOGUE_MIN_PART_TOKENS = 350;
+const EPILOGUE_MIN_PART_TOKENS = 280;
 var _epiPlan: { total: number; done: number } = { total: 1, done: 0 };
 var _epiBudgetLeft: number | null = null;   // set when a part was refused for lack of allowance
 
@@ -59,7 +59,13 @@ async function generateEpiloguePart(soFar: string, part: number, total: number, 
         tone === "as the story has been"
             ? "- Keep the mood the story already has."
             : `- The mood is ${tone}. Commit to it.`,
-        ...kind.rules,
+        ...(total > 1
+            ? kind.rules.filter(r => {
+                if (part > 0 && /\bopen at the new moment\b/i.test(r)) return false;
+                if (part < total - 1 && /\bend on an image or an action\b/i.test(r)) return false;
+                return true;
+            })
+            : kind.rules),
         `- ${len.rule}`,
         "- Output only the prose.",
         brief ? `\n${brief}` : "",

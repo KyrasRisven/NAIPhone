@@ -319,6 +319,8 @@ function capXialongReplyLength(text: string, maxMessages: number = XIALONG_MAX_M
         if (inPrompt && !l) continue;
         if (inPrompt) { prompt.push(line); continue; }
         if (!l) continue;
+        // Exempt ⟪...⟫ narration blurb lines so they do not consume the message cap.
+        if (/^\u27ea/.test(l)) { msgs.push(l); continue; }
         if (count >= maxMessages) continue;
         // 9.1.11: a 【Name】 line is no message. It goes in with the first text under it.
         if (/^\u3010[^\u3011]{1,50}\u3011$/.test(l)) { header = l; continue; }

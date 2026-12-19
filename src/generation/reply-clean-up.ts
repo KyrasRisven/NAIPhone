@@ -20,25 +20,10 @@ function stripReasoningArtifacts(text: string): string {
 }
 
 function stripThinkBlocks(text: string): string {
-    let out = String(text || "").trim();
-    const end = out.lastIndexOf("</think>");
-    if (end !== -1) out = out.substring(end + 8).trim();
-    else out = out.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
-    return out.replace(/<\/?think>/gi, "").replace(/^```[a-z]*\s*/i, "").replace(/```\s*$/i, "").trim();
+    return stripReasoningArtifacts(text).replace(/^```[a-z]*\s*/i, "").replace(/```\s*$/i, "").trim();
 }
 
 function _stripThoughtBlocksFromReply(text: string): string {
-    let out = String(text || "");
-    const endIdx = out.lastIndexOf("</think>");
-    if (endIdx !== -1 && !/<think>/i.test(out.slice(0, endIdx))) {
-        out = out.slice(endIdx + 8);
-    }
-    return out
-        .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
-        .replace(/<\/?think>/gi, "")
-        .replace(/<\/?redacted_thinking>/gi, "")
-        .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
-        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
-        .trim();
+    return stripReasoningArtifacts(text);
 }
 

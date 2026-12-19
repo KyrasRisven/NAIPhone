@@ -93,9 +93,10 @@ async function tagsFromLorebook(lorebookId: string, name: string, current: strin
     const prompt = `Below is the lorebook entry for ${name}. Write image-generation tags (Danbooru style) for how ${name} looks, as ONE comma-separated line, in this order: ${name}, 1boy or 1girl or 1other, age look (e.g. adult, mature male), hair colour and length/style, eye colour, skin, build, face and body details, distinctive marks, usual clothing. Use only what the entry says or clearly implies; skip anything it does not cover. Lower-case tags except the name. No personality, no sentences. Output only the line.\n\nENTRY:\n${lore.slice(0, 6000)}`;
     try {
         const gp = await getEffectiveGenParams();
-        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 220, temperature: 0.4 });
+        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 420, temperature: 0.4 });
         try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Tags from lorebook"); } catch {}   // 8.71.0
-        let line = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim().split("\n").map(x => x.trim()).filter(Boolean)[0] || "";
+        const _tagLines = stripReasoningArtifacts(String(res?.choices?.[0]?.text || "")).split("\n").map(x => x.trim()).filter(Boolean);
+        let line = _tagLines.find(x => x.includes(",") && !/:\s*$/.test(x)) || _tagLines.find(x => !/:\s*$/.test(x)) || _tagLines[0] || "";
         line = line.replace(/^(tags?\s*:\s*)/i, "").replace(/^["']|["'.]$/g, "");
         const got = line.split(",").map(x => x.trim()).filter(x => x && x.length < 50);
         if (got.length < 2) { api.v1.ui.toast("Could not write tags. Try again.", { type: "warning" }); return ""; }
@@ -191,11 +192,22 @@ async function openTextRulesModal(contactId: string): Promise<void> {
                     api.v1.ui.toast(`Reading how ${name} texts\u2026`, { type: "info" });
                     try {
                         const gp = await getEffectiveGenParams();
-                        const prompt = `Below is the lorebook entry for ${name}. Write 6 short example text messages ${name} would send, on different everyday topics, that show exactly how they type: capitalisation, punctuation, slang, length, emoji use (none if the entry says so). One message per line, no names, no quotes, no numbering. Output only the 6 lines.\n\nENTRY:\n${lore.slice(0, 5000)}`;
-                        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 400 });
+                        const _ruleHints: string[] = [];
+                        if (draft.emoji === "never") _ruleHints.push("no emojis, emoticons, or kaomoji");
+                        if (draft.caps === "lower") _ruleHints.push("all lowercase");
+                        else if (draft.caps === "sentence") _ruleHints.push("normal sentence capitalization");
+                        if (draft.exclaim === "never") _ruleHints.push("no exclamation marks");
+                        if (draft.endPeriod === "drop") _ruleHints.push("no trailing periods");
+                        if ((draft.notes || "").trim()) _ruleHints.push(String(draft.notes).trim());
+                        const _ruleLine = _ruleHints.length ? `\nFollow these rules strictly: ${_ruleHints.join("; ")}.` : "";
+                        const prompt = `Below is the lorebook entry for ${name}. Write 6 short example text messages ${name} would send, on different everyday topics, that show exactly how they type: capitalisation, punctuation, slang, length, emoji use (none if the entry says so).${_ruleLine}\nOne message per line, no names, no quotes, no numbering. Output only the 6 lines.\n\nENTRY:\n${lore.slice(0, 5000)}`;
+                        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 600 });
                         try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Texting rules"); } catch {}   // 8.71.0
-                        const txt = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
-                        const ex = txt.split("\n").map(x => x.replace(/^\s*(\d+[.)]|[-*>\u2022])\s*/, "").replace(/^["\u201c]|["\u201d]$/g, "").trim()).filter(x => x && x.length < 220).slice(0, 6);
+                        const txt = stripReasoningArtifacts(String(res?.choices?.[0]?.text || ""));
+                        const ex = txt.split("\n")
+                            .map(x => x.replace(/^\s*(\d+[.)]|[-*>\u2022])\s*/, "").replace(/^["\u201c]|["\u201d]$/g, "").trim())
+                            .filter(x => x && x.length < 220 && !/:\s*$/.test(x))
+                            .slice(0, 6);
                         if (!ex.length) { api.v1.ui.toast("Could not write examples. Try again.", { type: "warning" }); return; }
                         draft.examples = ex.join("\n");
                         await reopen();

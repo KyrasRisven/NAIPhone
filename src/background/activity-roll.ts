@@ -295,15 +295,13 @@ async function _triggerBackgroundPost(): Promise<void> {
                 { role: 'system', content: `${loreText}\n${await getLlmInstructionText("scrollr_bg_post_image_system", undefined, { AUTHOR_NAME: authorName })}` },
                 { role: 'user', content: await getLlmInstructionText("scrollr_bg_post_image_user", undefined, { POST_TEXT: postText }) }
             ];
-            const imgResponse = await routedGenerate(imageMessages, { ...genParams, max_tokens: 100 });
+            const imgResponse = await routedGenerate(imageMessages, { ...genParams, max_tokens: 240 });
             await appendOutputTokenUsage((imgResponse?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
             imagePrompt = (imgResponse.choices[0].text || "").trim();
         }
 
         // Normalize generated image prompt into an inline block that Scrollr renderer/Bridge can consume.
-        const _normalizedImgPrompt = imagePrompt
-            .replace(/<think>[\s\S]*?<\/think>/gi, "")
-            .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
+        const _normalizedImgPrompt = stripReasoningArtifacts(imagePrompt)
             .replace(/^"|"$/g, "")
             .trim();
         const _imgBlock = _normalizedImgPrompt

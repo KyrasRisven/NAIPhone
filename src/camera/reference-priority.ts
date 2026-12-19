@@ -76,7 +76,7 @@ function applyCameraRefPriority(prompt: string, priority: number, referenced: Se
             const body = inner.trim();
             if (!body) return "";
             // Already weighted by hand — do not stack a second multiplier on it.
-            if (/^[\d.]+::/.test(body)) return "\u2987" + body + "\u2988";
+            if (/^-?[\d.]+::/.test(body)) return "\u2987" + body + "\u2988";
             return "\u2987" + weight + "::" + body + "::\u2988";
         }) + "\u27ed";
     });

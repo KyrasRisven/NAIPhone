@@ -8,15 +8,17 @@
 // Left in, each line became its own bubble.
 function scrubLeakedReasoning(text: string): string {
     let t = text || "";
-    // 9.1.11: a close tag with no open tag: all text before it is the plan.
-    const _close = t.match(/^[\s\S]*<\s*\/\s*think\s*>/i);
-    if (_close && !/<\s*think\s*>/i.test(_close[0])) t = t.slice(_close[0].length);
-    const hadOpenThink = /<\s*think\s*>/i.test(t) && !/<\s*\/\s*think\s*>/i.test(t);
-
-    // An unclosed think: drop it to the end of its paragraph. The message, when
-    // there is one, starts after the first blank line.
-    t = t.replace(/<\s*think\s*>[\s\S]*?(?:\n\s*\n|$)/i, "");
-    t = t.replace(/<\s*\/?\s*think\s*>/gi, "");
+    // Well-formed reasoning blocks first.
+    t = t.replace(/<\s*(think|thinking|reasoning|redacted_thinking)\s*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "");
+    // A close tag with no open tag: everything before the last unmatched close tag is reasoning.
+    const closeRe = /<\s*\/\s*(?:think|thinking|reasoning|redacted_thinking)\s*>/gi;
+    let lastCloseEnd = -1, cm: RegExpExecArray | null;
+    while ((cm = closeRe.exec(t)) !== null) lastCloseEnd = cm.index + cm[0].length;
+    if (lastCloseEnd !== -1) t = t.slice(lastCloseEnd);
+    const hadOpenThink = /<\s*(?:think|thinking|reasoning|redacted_thinking)\s*>/i.test(t);
+    // An unclosed reasoning tag: drop everything from the tag onward (handles multi-paragraph truncated thoughts).
+    t = t.replace(/<\s*(?:think|thinking|reasoning|redacted_thinking)\s*>[\s\S]*$/i, "");
+    t = t.replace(/<\s*\/?\s*(?:think|thinking|reasoning|redacted_thinking)\s*\/?\s*>/gi, "");
 
     const meta = /^\**\s*(context|note|notes|analysis|plan|planning|reasoning|instructions?|thoughts?|response|reply|output|message)\s*\**\s*[:：]?\s*\**\s*$/i;
     const narrates = /^(the user|the player|i need to|i should|i will write|let me|okay,? so|now i|as \w+,? i (?:should|need|will))\b/i;

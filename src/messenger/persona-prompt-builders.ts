@@ -34,9 +34,9 @@ function buildPersonaStyleLine(
         styleParts.push("Do NOT use any emoticons.");
     } else if (type !== null && freq >= 1) {
         let typeStr = "";
-        if      (type === 'simple')  typeStr = "Do not use complex emoticons, instead finish sentences with not a period but simple '))' when friendly, happy, flirting and passive agressive, or '((' when grudge or very sad. Combine multiple parentheses to emphasize expression.";
+        if      (type === 'simple')  typeStr = "Do not use complex emoticons, instead finish sentences with not a period but simple '))' when friendly, happy, flirting, or passive-aggressive, or '((' when annoyed or very sad; combine multiple parentheses to emphasize expression,";
         else if (type === 'eastern') typeStr = "Use only eastern-style text emoticons (kaomoji)";
-        else if (type === 'western') typeStr = "Use only western-style simple text emoticons invented with two symbols like :3, 8D, ;], =(, :Ь, :*";
+        else if (type === 'western') typeStr = "Use only western-style simple text emoticons invented with two symbols like :3, 8D, ;], =(, :P, :*";
         else if (type === 'unicode') typeStr = "Use only unicode emoticons";
         let freqStr = "";
         if      (freq === 1) freqStr = " extremely rarely and only when absolutely appropriate.";

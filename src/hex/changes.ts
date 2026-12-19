@@ -147,7 +147,7 @@ async function endHex(contactId: string, how: string): Promise<void> {
 }
 // "HEX BROKEN" on a line of its own: the break condition happened.
 function extractHexBrokenMarker(text: string): { text: string; broken: boolean } {
-    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*HEX[ \t]+BROKEN[ \t]*[\u27eb\])]?[ \t]*[.!]?[ \t]*(?=\n|$)/;
+    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*HEX[ \t]+BROKEN[ \t]*[\u27eb\])]?[ \t]*[.!]?[ \t]*(?=\n|$)/gi;
     if (!re.test(text)) return { text, broken: false };
     return { text: text.replace(re, "$1").replace(/\n{3,}/g, "\n\n").trim(), broken: true };
 }

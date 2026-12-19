@@ -273,9 +273,9 @@ async function fillMissingOutfitSlots(
     if (missingTop && missingBottom) {
         slotTask = `Generate a complete, cohesive everyday outfit for ${charName}: either an upper-body garment PLUS a lower-body garment, OR a full-body garment (such as a dress, jumpsuit, uniform, or suit), plus optional footwear. Output 3 to 5 concise, comma-separated Danbooru-style clothing tags with colours.`;
     } else if (missingTop) {
-        slotTask = `${charName}'s current outfit tags are missing an UPPER-BODY garment (top). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style upper-body clothing tags with colours (e.g. "white blouse" or "grey hoodie") that naturally match the existing bottom. Do NOT repeat existing tags.`;
+        slotTask = `${charName}'s current outfit tags are missing an UPPER-BODY garment (top). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style upper-body clothing tags with colours (e.g. "white blouse" or "grey hoodie") that naturally match the existing bottom. Do NOT output a dress, jumpsuit, or other full-body garment, and do NOT repeat existing tags.`;
     } else {
-        slotTask = `${charName}'s current outfit tags are missing a LOWER-BODY garment (bottom). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style lower-body clothing tags with colours (e.g. "dark blue jeans" or "black pleated skirt") that naturally match the existing top. Do NOT repeat existing tags.`;
+        slotTask = `${charName}'s current outfit tags are missing a LOWER-BODY garment (bottom). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style lower-body clothing tags with colours (e.g. "dark blue jeans" or "black pleated skirt") that naturally match the existing top. Do NOT output a dress, jumpsuit, or other full-body garment, and do NOT repeat existing tags.`;
     }
 
     const prompt = [
@@ -288,17 +288,12 @@ async function fillMissingOutfitSlots(
 
     try {
         const gp = await getEffectiveGenParams();
-        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 100, temperature: 0.55 });
+        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 240, temperature: 0.55 });
         const rawOut = String(res?.choices?.[0]?.text || "");
         try { await appendOutputTokenUsage(rawOut, String(gp.model || ""), opts?.logSource || "Outfit slot fill"); } catch { }
 
-        let line = rawOut
-            .replace(/<think>[\s\S]*?<\/think>/gi, "")
-            .replace(/<\/?think>/gi, "")
-            .trim()
-            .split("\n")
-            .map(x => x.trim())
-            .filter(Boolean)[0] || "";
+        const _cleanLines = stripReasoningArtifacts(rawOut).split("\n").map(x => x.trim()).filter(Boolean);
+        let line = _cleanLines.find(x => !/:\s*$/.test(x)) || _cleanLines[0] || "";
         line = line
             .replace(/^\s*(?:outfit|clothing|clothes|tags?|top|bottom|missing\s+slots?)\s*:\s*/i, "")
             .replace(/^["'\-*\u2022\s]+|["'\s.]+$/g, "");
@@ -315,9 +310,9 @@ async function fillMissingOutfitSlots(
             const slot = classifyOutfitTagSlot(tag);
             if (missingTop && missingBottom) {
                 if (slot !== "other") addedTags.push(tag);
-            } else if (missingTop && (slot === "top" || slot === "full_body")) {
+            } else if (missingTop && slot === "top") {
                 addedTags.push(tag);
-            } else if (missingBottom && (slot === "bottom" || slot === "full_body")) {
+            } else if (missingBottom && slot === "bottom") {
                 addedTags.push(tag);
             }
         }

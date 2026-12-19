@@ -88,23 +88,23 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
         : mode === "custom"
             ? `During the skipped time this happened. It is a fact given by the author; state it plainly and add only what follows from it: ${customText.trim()}`
             : "Decide what plausibly happened during the skipped time. Something must have CHANGED between them or around them. It is not a continuation of the same situation.";
-    const prompt = [
-        `A text-message roleplay between ${me} and ${contact.displayName}.`,
+    const sys = [
+        `A text-message roleplay ${contact.isGroup ? `in the group "${contact.displayName}" (with ${me})` : `between ${me} and ${contact.displayName}`}.`,
         prev && prev.recap ? `--- Earlier summary ---\n${prev.recap}` : "",
-        `--- Conversation so far ---\n${transcript || "(no messages yet)"}`,
-        `The story now skips ahead: ${span.divider}.\n${modeRule}`,
-        `Answer in exactly this format and nothing else:\nRECAP: <3 to 5 sentences. Everything that matters from before the skip: what happened between them, promises, lies, open tensions, where they stand. Include the earlier summary's key facts.>\nGAP: <2 to 3 sentences. What happened during the skipped time, as above. Past tense, concrete.>`
+        `--- Conversation so far ---\n${transcript || "(no messages yet)"}`
     ].filter(Boolean).join("\n\n");
+    const user = [
+        `The story now skips ahead: ${span.divider}.\n${modeRule}`,
+        `Answer in exactly this format and nothing else (no markdown bolding or bullets):\nRECAP: <3 to 5 sentences. Everything that matters from before the skip: what happened between them, promises, lies, open tensions, where they stand. Include the earlier summary's key facts.>\nGAP: <2 to 3 sentences. What happened during the skipped time, as above. Past tense, concrete.>`
+    ].join("\n\n");
 
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 380 });
+    const response = await routedGenerate([{ role: "system", content: sys }, { role: "user", content: user }], { ...genParams, max_tokens: 600 });
     let raw = String(response?.choices?.[0]?.text || "");
     await appendOutputTokenUsage(raw, genParams.model, "Director");
-    const endThink = raw.lastIndexOf("</think>");
-    if (endThink !== -1) raw = raw.slice(endThink + 8);
-    raw = raw.replace(/<think>[\s\S]*$/i, "").trim();
-    const recapM = raw.match(/RECAP\s*:\s*([\s\S]*?)(?=\n\s*GAP\s*:|$)/i);
-    const gapM = raw.match(/GAP\s*:\s*([\s\S]*)$/i);
+    raw = stripReasoningArtifacts(raw);
+    const recapM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?RECAP(?:\*\*)?\s*:\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?GAP(?:\*\*)?\s*:|$)/im);
+    const gapM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?GAP(?:\*\*)?\s*:\s*([\s\S]*)$/im);
     const recap = (recapM ? recapM[1] : "").replace(/\s+/g, " ").trim().slice(0, 1200);
     let gap = (gapM ? gapM[1] : "").replace(/\s+/g, " ").trim().slice(0, 600);
     if (!gap && mode === "custom") gap = customText.trim();

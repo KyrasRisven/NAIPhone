@@ -109,7 +109,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
         
         // For group chats, remove the bracket-wrapped character name if present (【Name】)
         if (targetContact.isGroup && reply1) {
-            reply1 = reply1.replace(/^\s*【\s*[^\]]*\s*】\s*/i, '').trim();
+            reply1 = reply1.replace(/^\s*【\s*[^】]*\s*】\s*/i, '').trim();
         }
 
         if (reply1) {
@@ -143,7 +143,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
 
         // ── Stage 2: character realises their mistake ─────────────────────────
         if (targetContact.isGroup) _forcedGenSenderId = charaId;
-        const ctx2 = await buildChatGenerationContext(targetContact.lorebookId, true);
+        const ctx2 = await buildChatGenerationContext(targetContact.lorebookId, true, true);
         _forcedGenSenderId = null;
         if (!ctx2) return;
 
@@ -157,7 +157,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
         
         // For group chats, remove the bracket-wrapped character name if present (【Name】)
         if (targetContact.isGroup && reply2) {
-            reply2 = reply2.replace(/^\s*【\s*[^\]]*\s*】\s*/i, '').trim();
+            reply2 = reply2.replace(/^\s*【\s*[^】]*\s*】\s*/i, '').trim();
         }
 
         if (reply2) {

@@ -483,21 +483,23 @@ async function fillCharacterSheetFromLore(lorebookId: string, name: string, quie
     if (!loreText) { if (!quiet) api.v1.ui.toast("This character has no lorebook text to read.", { type: "warning" }); return null; }
     const _fillAdult = (await getConfigValue("enable_adult_content")) === true;
     const keys = SHEET_SECTIONS.flatMap(sec => sec.fields.map(x => x.key)).filter(k => k !== "kinks" || _fillAdult);
-    const prompt = `Fill in a character sheet for ${name} from their lorebook entry below. Use only what the entry says or clearly implies; leave a field empty if it is unknown. For clothing, include a complete outfit covering both top and bottom (or a full-body garment) when described. Write each field on its own line as KEY: value, using exactly these keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1 = cold, 10 = affectionate; temper 1 = patient, 10 = volatile; confidence 1 = timid, 10 = cocky; dominance 1 = submissive, 10 = dominant; jealousy 1 = secure, 10 = possessive; honesty 1 = liar, 10 = can't lie; intellect 1 = dim, 10 = brilliant).\nThe character is an adult. Output only the lines.\n\nLOREBOOK ENTRY:\n${loreText.slice(0, 6000)}`;
+    const prompt = `Fill in a character sheet for ${name} using ONLY what their lorebook entry says or clearly implies. Leave a field out (or blank) if unknown — do NOT invent an age or other details.\nFor clothing, write a single-line comma-separated list of outfit tags covering top and bottom (or a full-body garment) when described.\nWrite each field on ONE line as KEY: value (no markdown bolding, no bullets, no multi-line values), using these exact keys:\n${keys.join(", ")}\nThen rate their usual temperament from 1 to 10 on these lines: ${SHEET_STAT_IDS.map(x => x.toUpperCase()).join(", ")} (warmth 1=cold..10=affectionate; temper 1=patient..10=volatile; confidence 1=timid..10=cocky; dominance 1=submissive..10=dominant; jealousy 1=secure..10=possessive; honesty 1=liar..10=can't lie; intellect 1=dim..10=brilliant).\nOutput ONLY the KEY: value lines.\n\n<<<LOREBOOK ENTRY>>>\n${loreText.slice(0, 6000)}\n<<<END LOREBOOK ENTRY>>>`;
     try {
         const gp = await getEffectiveGenParams();
-        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 1100 });
-        const text = _stripThoughtBlocksFromReply(stripThinkBlocks(String(res?.choices?.[0]?.text || "")));
+        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 1400 });
+        const text = stripReasoningArtifacts(String(res?.choices?.[0]?.text || ""));
         await appendOutputTokenUsage(text, gp.model, "Character sheet");
         const sh: CharacterSheet = { replace: false, fields: {}, stats: {} };
+        const normKey = (s: string) => s.replace(/[\s_-]/g, "").toLowerCase();
         for (const line of text.split("\n")) {
-            const m = line.replace(/\*\*/g, "").match(/^\s*[-*]?\s*([A-Za-z]+)\s*:\s*(.*)$/);
+            const m = line.replace(/\*\*/g, "").match(/^\s*(?:[-*\u2022]|\d+[.)])?\s*([A-Za-z][A-Za-z\s_-]*?)\s*:\s*(.*)$/);
             if (!m) continue;
             const k = m[1], v = m[2].trim();
-            if (!v || /^(unknown|n\/a|none|-)$/i.test(v)) continue;
-            const fk = keys.find(x => x.toLowerCase() === k.toLowerCase());
+            if (!v || /^(unknown|n\/a|none|-|not\s+(?:specified|mentioned|known|applicable|given)|unspecified)$/i.test(v)) continue;
+            const nk = normKey(k);
+            const fk = keys.find(x => normKey(x) === nk);
             if (fk) { sh.fields[fk] = v.slice(0, 1200); continue; }
-            const st = SHEET_STAT_IDS.find(x => x === k.toLowerCase());
+            const st = SHEET_STAT_IDS.find(x => x === nk);
             if (st) { const n = parseInt(v, 10); if (n >= 1 && n <= 10) sh.stats[st] = n; }
         }
         if (parseAdultAgeInput(sh.fields.age, { extractDigits: true }).under18) delete sh.fields.age;

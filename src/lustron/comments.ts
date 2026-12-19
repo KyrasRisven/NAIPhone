@@ -168,7 +168,7 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
 
     // ── Context ──────────────────────────────────────────────────────────────
     const genParams = await getEffectiveGenParams();
-    const maxOut = Math.min(Number((prefs as any).outputTokenLimit) || 300, 100);
+    const maxOut = Math.min(Number((prefs as any).outputTokenLimit) || 300, 240);
     const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
     const language = ((prefs as any).lustronLanguage || "").trim();
     const languageBlock = language ? `\n[ Use following language: ${language} ]` : "";
@@ -204,20 +204,21 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     if (globalCtx) prompt += `\n\n${globalCtx}`;
 
     let fanProfile: { emoji: string; data: string } | null = null;
+    let commentInstr = "";
     if (role === "fan") {
         const style = lustronPickFanStyle(fanFilters);
         fanProfile = getRandomFanProfile(usersIntl, true);   // 9.1.11: adults only
-        prompt += `\n\n${await getLlmInstructionText("lustron_comment_random_fan", undefined, {
+        commentInstr = await getLlmInstructionText("lustron_comment_random_fan", undefined, {
             FAN_PROFILE: fanProfile.data,
             LENGTH_PART: applyInstructionPartFraming(style.lenInstr ? `${style.lenInstr}.` : "", ["", " "]),
             TONE_PART: applyInstructionPartFraming(style.toneInstr, ["", " "])
-        })}`;
+        });
     } else if (role === "creator") {
-        prompt += `\n\n${await getLlmInstructionText("lustron_comment_creator_reply", undefined, { AUTHOR_NAME: authorName })}`;
+        commentInstr = await getLlmInstructionText("lustron_comment_creator_reply", undefined, { AUTHOR_NAME: authorName });
     } else {
-        prompt += `\n\n${await getLlmInstructionText("lustron_comment_contact_reply", undefined, { AUTHOR_NAME: authorName })}`;
+        commentInstr = await getLlmInstructionText("lustron_comment_contact_reply", undefined, { AUTHOR_NAME: authorName });
     }
-    prompt += `\nComment:`;
+    const sysPrompt = prompt.trim();
 
     // ── Generate (retry on cut-off sentence / verbatim repeat) ───────────────
     const norm = (s: string) => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -225,7 +226,8 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     let replyText = "";
     let guard = "";
     for (let attempt = 1; attempt <= 3; attempt++) {
-        const response = await routedGenerate([{ role: "system", content: guard ? `${prompt}\n${guard}` : prompt }], { ...genParams, max_tokens: maxOut });
+        const userForAttempt = guard ? `${commentInstr}\n${guard}` : commentInstr;
+        const response = await routedGenerate([{ role: "system", content: sysPrompt }, { role: "user", content: userForAttempt }], { ...genParams, max_tokens: maxOut });
         replyText = cleanScrollrText(response?.choices?.[0]?.text || "", genParams.model);
         await appendOutputTokenUsage(replyText, genParams.model, "Lustron");
         const finishReason = String((response?.choices?.[0] as any)?.finish_reason || "").toLowerCase();

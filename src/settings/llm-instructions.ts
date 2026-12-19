@@ -11,12 +11,8 @@ function cloneLlmInstructionsStore(src: LlmInstructionsStore): LlmInstructionsSt
 }
 
 function applyLlmInstructionVars(text: string, vars?: Record<string, string>): string {
-    let out = text || "";
-    if (!vars) return out;
-    for (const [k, v] of Object.entries(vars)) {
-        out = out.split(`\${${k}}`).join(v ?? "");
-    }
-    return out;
+    if (!text || !vars) return text || "";
+    return text.replace(/\$\{([A-Z0-9_]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? (vars[k] ?? "") : m));
 }
 
 function applyInstructionPartFraming(text: string, framing?: [string, string]): string {
@@ -77,51 +73,44 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: [
                 "[ IMAGE SENDING PROTOCOL ]",
-                "You MUST output a Stable Diffusion prompt within reply ONLY when the context explicitly implies the character is sending an image (e.g., \"sending a photo\", \"taking a pic\", \"look at it\", or narrative suggesting visual sharing in another way). There must be an obligatory main prompt enclosed in black tortoise shell brackets (⦗⦘) and separate secondary prompts for EACH character in focus enclosed in white tortoise shell brackets (⟬⟭).",
-                "Output ONLY the prompt — NO narrative text like \"*sends photo*\" nor explanations nor preamble, do not encapsulate the prompt in square brackets ([]). EVERY descriptor inside both ⦗⦘ and ⟬⟭ MUST be separated by commas. Never separate tags with spaces only. The replying character will be referenced as SENDER below.",
+                "Include a Stable Diffusion prompt ONLY when the context implies the character is sending or attaching a photo, or when the task below requires an image.",
+                "Place the image prompt on its own lines AFTER any message or post text — do not wrap it in square brackets ([]), markdown, or prose descriptions like \"*sends photo*\".",
+                "Every image prompt consists of one main scene block in black tortoise shell brackets (⦗⦘), followed by one character block in white tortoise shell brackets (⟬⟭) for EACH character in focus.",
+                "EVERY tag inside ⦗⦘ and ⟬⟭ MUST be separated by commas. Never separate tags with spaces only. The character sending/posting the photo is referenced as SENDER below.",
                 "",
                 "Format:",
                 "⦗RATING, SUBJECT_TAGS, SCENE_DESC, ANGLE, LOCATION_TAGS⦘",
                 "⟬NAME, PHYSICAL_DESC, CLOTHES, EXPRESSION, ACTIVITY⟭",
                 "",
-                "Core Rules — Apply ALL strictly based on context from chat log and lorebook:",
-                "- RATING: Apply rating tags ONLY when truly warranted — be conservative.",
-                "  - Always default to \"rating:safe\" tag unless context CLEARLY justifies other rating.",
-                "  - Use \"rating:sensitive\" for overall safe photos containing revealing swimsuit, visible underwear without strong erotic context, mild cleavage, shirtless if non-sexual (casual), artistic nudity without sexual emphasis.",
-                "  - Use \"rating:questionable\" for borderline/sensitive cases: partial nudity (e.g., bare breasts), very revealing outfits with sexual framing (e.g., lingerie in seductive pose), implied but not shown sexual activity.",
-                "  - Use \"rating:explicit\" for explicit sexual content: visible genitals, arousal signs, penetration, heavy sexual acts, full nudity with erotic intent/context.",
-                "- SUBJECT_TAGS: For people-focused images, ALWAYS start with count and gender: \"1girl\", \"1boy\", \"2girls\", etc. — no repeats. NEVER mention characters' names in this block. Non-people: descriptive tags + \"no humans, scenery\" if applicable.",
-                "- SCENE_DESC: short description of the scene, e.g. \"he tries to kiss her while she is making a selfie, they are hugging, snowing\".",
-                "- ANGLE: \"1.33::selfie::\" if a real-time, non-staged image depicting the SENDER. Add \"dutch angle\" for clumsy. Then one of: \"close-up\", \"from below\", \"from above\", \"from side\", \"fisheye\" etc. Add \"full body\" for long shots.",
-                "- LOCATION_TAGS: Start with \"location, detailed background\", add \"indoors\" or \"outdoors\". Specify time of day (e.g., \"night\", \"sunset\", \"morning\"), describe environment briefly (e.g., \"sunny beach\", \"modern neon-lit restaurant\"). Public → \"people, crowd in background\" if implied. Dark scene → \"very dark, dim lighting\".",
-                "  - NAME: ALWAYS add a role name of known characters enclosed in chevrons (⟨⟩) in corresponding ⟬⟭ block, e.g. \"⟬⟨Sakura⟩, ...\". If person on a photo is a mob or random character and has no name — omit the ⟨⟩ block and write a neutral pronoun, e.g. \"gaunt man\", \"young female\". Do not include user unless certain of their presence.",
-                "  - PHYSICAL_DESC: Only known lorebook tags for constant character appearance, comma-separated — DO NOT invent. Single block must be enclosed in z notation square brackets (⦇⦈) e.g. \"⦇slim, blonde hair, green eyes⦈, \". For nameless characters come up with random appearance.",
-                "- CLOTHES: MANDATORY for people — outfit tags (e.g., \"blue bikini\"). Use \"nude\" ONLY if explicitly no clothes. Base on context/lorebook.",
-                "- EXPRESSION & ACTIVITY: Mood/pose tags from context (e.g., \"smiling, waving\"). Action tags from context (e.g. \"walking, drinking\"). Condition tags, e.g.: \"blush\", \"steam\" when aroused; \"sweat\", \"wide-eyed\" when nervous; \"winking\", \"tongue out\" when playful; \"drunk\", \"messy hair\" if drunk; \"wet\", \"wet hair\" when in water.",
+                "Core Rules — apply strictly from chat log, story, and lorebook:",
+                "- RATING: Default to \"rating:safe\" unless context clearly justifies a higher rating:",
+                "  - \"rating:sensitive\": revealing swimwear, visible underwear without strong erotic framing, mild cleavage, casual shirtless, artistic non-sexual nudity.",
+                "  - \"rating:questionable\": partial nudity (e.g., bare breasts), revealing lingerie in seductive pose, implied sexual activity.",
+                "  - \"rating:explicit\": explicit sexual content, visible genitals, arousal signs, penetration, full nudity with erotic intent.",
+                "- SUBJECT_TAGS: For people, start with count and gender (\"1girl\", \"1boy\", \"2girls\", etc. — no repeats). NEVER put character names here. For non-people: descriptive tags + \"no humans, scenery\" if applicable.",
+                "- SCENE_DESC: Short comma-separated description of what is happening in the frame.",
+                "- ANGLE: Add \"1.33::selfie::, foreshortening\" for a real-time non-staged selfie of SENDER. Add \"dutch angle\" for clumsy shots. Add framing such as \"close-up\", \"upper body\", \"full body\", \"from below\", \"from above\", or \"from side\".",
+                "- LOCATION_TAGS: Start with \"location, detailed background\", then \"indoors\" or \"outdoors\", time of day (e.g., \"night\", \"sunset\", \"morning\"), and brief environment details. Public → \"people, crowd in background\" if implied. Dark scene → \"very dark, dim lighting\".",
+                "- NAME (inside ⟬⟭): For known characters, wrap their exact name in chevrons (⟨⟩), e.g. \"⟨NAME⟩\". For unnamed/background people, omit ⟨⟩ and use a neutral descriptor (e.g., \"gaunt man\", \"young woman\"). Do not include the user unless clearly present.",
+                "- PHYSICAL_DESC (inside ⟬⟭): Known constant lorebook appearance tags only, enclosed in ⦇⦈, e.g. \"⦇hair colour, eye colour, build⦈\". Do not invent traits for known characters; invent fitting traits only for nameless characters.",
+                "- CLOTHES (inside ⟬⟭): Mandatory for people. Use current outfit tags from context/lorebook. Use \"nude\" ONLY when explicitly unclothed.",
+                "- EXPRESSION & ACTIVITY (inside ⟬⟭): Mood, pose, action, and condition tags from context (e.g., \"smiling, waving\", \"blush\", \"sweat, wide-eyed\", \"drunk, messy hair\", \"wet, wet hair\").",
                 "",
-                "Full prompt example:",
-                "⦗rating:safe, 1boy, 1girl, making a selfie, outdoors lake, sunny, dutch angle⦘",
-                "⟬⟨Naruto⟩, ⦇blonde hair, blue eyes⦈, messy hair, orange jacket, looking at camera, smile⟭",
-                "⟬⟨Sakura⟩, ⦇short pink hair, green eyes, slim⦈, bare shoulders, holding sandwich, annoyed⟭",
-                "",
-                "Guideline:",
-                "- Prompts MUST be detailed — ignore short limits.",
-                "- All tags MUST be comma-separated.",
-                "- Consider recent images prompts to preserve relevant tags across the shots.",
+                "FORMAT EXAMPLE (shape only — never copy its placeholder words; derive all tags from THIS context):",
+                "⦗rating:safe, 1girl, making a selfie, 1.33::selfie::, foreshortening, close-up, -1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::, location, detailed background, indoors, evening, warm lamp light, kitchen⦘",
+                "⟬⟨NAME⟩, ⦇hair colour, eye colour, build⦈, current outfit tags, smiling, looking at camera⟭",
                 "",
                 "Special Cases:",
-                "- Selfies (non-staged real-time image of SENDER):",
-                "  - ALWAYS add \"1.33::selfie::, foreshortening\" to ANGLE section.",
-                "  - For ALL normal selfies (no mirror mentioned): NEVER add any positive tags like \"holding smartphone\", \"smartphone\", \"phone in hand\", \"camera visible\". Infer normal selfie if sender is alone + casual/real-time mention (\"quick pic of myself\", \"selfie now\", \"snapping me rn\", etc.) — do NOT assume mirror without explicit words. Occasional \"v\" tag.",
-                "  - STRICTLY add \"-1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::\" — phone/camera MUST be hidden/invisible unless it's explicitly a mirror selfie.",
-                "  - If context explicitly mentions mirror, reflection, or \"in mirror\" — add \"mirror selfie, mirror shot, reflection\" instead of the negatives above, and allow \"holding smartphone\".",
-                "- Images of others only:",
-                "  - Do NOT add character prompt for sender, only for targets.",
-                "  - Voyeur/hidden: add \"looking away, -1::looking at viewer::\"; optional \"viewfinder\" tag.",
-                "  - Sneaky implied: add \"hidden camera\", \"voyeurism\", \"peeping\" to ANGLE section; add \"from behind\"/\"from side\" if suitable.",
-                "- Action: add \"motion blur\" tag for running, fighting etc.; \"cropped\"/\"out of frame\" for rushed photos.",
-                "- Prompts MUST be detailed — ignore short limits.",
-                "- Nudity: include following known lorebook traits when relevant: body hair (armpit, pubic), nipple size and color, breasts shape and size."
+                "- Normal selfies (no mirror mentioned): ALWAYS include \"1.33::selfie::, foreshortening\" AND \"-1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::\" so the camera stays out of frame. Do NOT assume a mirror without explicit mention.",
+                "- Mirror selfies (mirror/reflection explicitly mentioned): Replace the negative phone tags above with \"mirror selfie, mirror shot, reflection, holding smartphone\".",
+                "- Photos of others only: Omit SENDER's ⟬⟭ block; write ⟬⟭ blocks only for the visible subjects.",
+                "- Voyeur/sneaky shots: Add \"looking away, -1::looking at viewer::\" (and \"hidden camera, voyeurism, peeping\", \"from behind\"/\"from side\" if sneaky).",
+                "- Motion/rushed shots: Add \"motion blur\" for fast action; \"cropped, out of frame\" for rushed shots.",
+                "- Nudity (when warranted): Include known lorebook body traits if defined (body hair, nipple size/colour, breast size/shape).",
+                "",
+                "Guideline:",
+                "- Make image prompts detailed and comma-separated (do not abbreviate image tags to fit short text limits).",
+                "- Keep continuity with recent image prompts when the scene has not changed."
             ].join("\n")
         },
         cot_prompt: {
@@ -158,7 +147,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Extra image prompt detail reminder in chat generation",
             filter: ["messenger", "image"],
             user: "",
-            default: "[ INSTRUCTION: If generating an image, ensure the description is DETAILED and LONG. Do not summarize image tags, even if you are thinking. Tags must be comma-separated. ]"
+            default: "[ INSTRUCTION: If you include an image prompt (⦗⦘ / ⟬⟭), keep its tags detailed and comma-separated — do not abbreviate tags to fit the chat text length limit. Keep the text message itself short. ]"
         },
         messenger_narrative_awareness: {
             description: "Story context awareness instruction",
@@ -170,37 +159,37 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Private DM chat mode header block",
             filter: ["messenger"],
             user: "",
-            default: "[ PRIVATE CHAT MODE ]\nThis is a private chat between ${CONTACT_NAME} and ${PERSONA_NAME} (user).\n${REPLY_AS}${STYLE_LINE}${VERBOSITY}\nNever utilize same emoticon consecutively — always use unique emoticons not present in recent messages.\nNever format your reply, output text message only.${LANGUAGE_OVERRIDE}"
+            default: "[ PRIVATE CHAT MODE ]\nThis is a private chat between ${CONTACT_NAME} and ${PERSONA_NAME} (user).\n${REPLY_AS}${STYLE_LINE}${VERBOSITY}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nWrite only the raw message (plus any protocol blocks explicitly requested below, such as thoughts or image prompts).${LANGUAGE_OVERRIDE}"
         },
         messenger_group_mode: {
             description: "Group chat mode header block",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ GROUP CHAT MODE ]\nThis is a group chat named \"${GROUP_NAME}\".\nMembers: ${MEMBERS_LIST}\n${REPLY_AS}Forbidden role${S} (never reply as): ${FORBIDDEN_NAMES}.${MEMBER_STYLE_RULES}\nNever utilize same emoticon consecutively — always use unique emoticons not present in recent messages.\nFormat your reply exactly as \"【Name】 Message\".${LANGUAGE_OVERRIDE}"
+            default: "[ GROUP CHAT MODE ]\nThis is a group chat named \"${GROUP_NAME}\".\nMembers: ${MEMBERS_LIST}\n${REPLY_AS}Forbidden role${S} (never reply as): ${FORBIDDEN_NAMES}.${MEMBER_STYLE_RULES}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nFormat your reply as \"【Name】 Message\" (unless replying as the user persona below).${LANGUAGE_OVERRIDE}"
         },
         messenger_dm_reply_npc: {
             description: "DM reply instruction when NPC writes to player",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, address it to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE} ${OTHER_CHATS_NOTE}If previous message also belongs to ${CONTACT_NAME} - complement it. Do not prepend the name, just the raw message. Never add emoticons used in recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will never initiate a personal meeting unless explicitly proposed by context. ]"
+            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. Do not prepend the name, just output the message. Do not reuse emoticons from recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_dm_reply_persona: {
             description: "DM reply instruction when player persona writes",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} write the next message from ${PERSONA_NAME}, address it to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE} ${OTHER_CHATS_NOTE}If previous message also belongs to ${PERSONA_NAME} - complement it. Do not prepend the name, just the raw message. Never add emoticons used in recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will never initiate a personal meeting unless explicitly proposed by context. ]"
+            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name, just output the message. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_group_reply_persona: {
             description: "Group reply instruction when player persona writes",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} write the next message from ${PERSONA_NAME} in the group chat \"${GROUP_NAME}\". Address the group.${REACTION_NOTE}${IMAGE_CLAUSE} If the previous message also belongs to ${PERSONA_NAME} - complement it. Do not prepend the name, just the raw message. Never add emoticons used in recent messages. ${PERSONA_NAME} is not aware of other members' locations and will never initiate a personal meeting unless explicitly proposed by context. ]"
+            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME} in the group chat \"${GROUP_NAME}\", addressed to the group.${REACTION_NOTE}${IMAGE_CLAUSE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name or 【】 brackets, just output the message. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of other members' locations and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_group_reply: {
             description: "Group reply instruction when an NPC member writes",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ Instruction: ${REPLY_AS}${EXCLUDE_PERSONA} Always start with the character's name enclosed in 【】. Right after write ${COT_BEFORE_MESSAGE}their next group message. ${IMAGE_CLAUSE}Format:\n\n【Name】${THOUGHT_LINE}\nMessage${IMAGE_PROMPT_LINE}\n\nUse the exact name from the list — do not modify or make up names. The character's message must match their personality and role. If the last speaker is the same character, do not repeat their message; complement or emphasize it instead. Do not use the same emoticon twice in a row. ]"
+            default: "[ Instruction: ${REPLY_AS}${EXCLUDE_PERSONA} Always start with the character's exact name from the list enclosed in 【】. Immediately after, output ${COT_BEFORE_MESSAGE}their next group message.${IMAGE_CLAUSE}\nFormat:\n【Name】${THOUGHT_LINE}Message${IMAGE_PROMPT_LINE}\nMatch the character's personality and role. If the last speaker is the same character, complement or emphasize their previous message instead of repeating it. Do not use the same emoticon twice in a row. ]"
         },
         messenger_chat_summarization: {
             description: "Chat transcript summarization rules",
@@ -242,13 +231,13 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Clickr Oopsie: accidental private image stage",
             filter: ["clickr", "image"],
             user: "",
-            default: "[ Instruction: You must generate a provocative, intimate, explicit or extreme image that ${CONTACT_NAME} will accidentally send to a wrong contact. It may contain another character, a couple interaction, a group, or just an item with \"no humans\" tag. You have to accompany the photo with an out-of-context comment as a part of imaginable conversation — it must not imply any awareness of sending it to a wrong person. Image prompt shall follow an image protocol instruction above. ]"
+            default: "[ Instruction: Generate a provocative, intimate, explicit, or embarrassing photo that ${CONTACT_NAME} accidentally sends to the wrong contact. It may depict ${CONTACT_NAME}, another character, a couple, a group, or an object (\"no humans\"). Accompany the photo with a short out-of-context caption as if meant for an imagined conversation — do NOT imply any awareness of sending it to the wrong person. Format the photo using the IMAGE SENDING PROTOCOL above. ]"
         },
         clickr_wrong_image_reaction: {
             description: "Clickr Oopsie: reaction after mistaken send",
             filter: ["clickr"],
             user: "",
-            default: "[ Instruction: Generate reply for ${CONTACT_NAME} as they realise or aknowledge that they just had sent the last image by mistake. Based on the context and ${CONTACT_NAME} personality it may be any reaction: freak out and panic, stutter and try to explain, sneer and play it out or say they did that on purpose. ]"
+            default: "[ Instruction: Write ${CONTACT_NAME}'s immediate text reaction as they realize or acknowledge they just sent the previous photo by mistake. Match ${CONTACT_NAME}'s personality and the context (panic, stuttering excuses, playing it off, or claiming it was intentional). Do NOT include an image prompt. ]"
         },
         clickr_invite_to_group: {
             description: "Clickr Party Starter: invite player to new group",
@@ -260,19 +249,19 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Clickr Give A Hand: lustful plea messages",
             filter: ["clickr"],
             user: "",
-            default: "[ Instruction: Generate a message for ${CONTACT_NAME} as they are in dire urge to relieve their sexual frustration and crave for someone to help them masturbate. They must express their feelings and desired, maybe ask to share an erotic photo with them, but never ask to meet in person and never imply a direct contact. Based on the context and ${CONTACT_NAME} personality they may act lustful, flirt, plead or even threaten. They are probably not thinking straight due to being drunk or delirious. ]"
+            default: "[ Instruction: Write a message from ${CONTACT_NAME} while overwhelmed by sexual frustration and craving someone to help them get off. Express their feelings and desires clearly; they may ask to trade erotic photos, but must never ask to meet in person or imply physical contact. Match ${CONTACT_NAME}'s personality (flirtatious, pleading, bold, or desperate; they may be tipsy or not thinking straight). ]"
         },
         clickr_lust_proactive_image: {
             description: "Clickr Give A Hand: explicit selfie instruction",
             filter: ["clickr", "image"],
             user: "",
-            default: "[ Instruction: Generate a provocative, lewd and explicit selfie that ${CONTACT_NAME} will send in order to plead for assistance with their sexual frustration. Image may include tags \"drunk\", \"crazy\", \"masturbation\", \"crying\" based on a context and character personality, be inventive. Image prompt shall follow an image protocol instruction. ]"
+            default: "[ Instruction: Write a short pleading message from ${CONTACT_NAME} accompanied by a provocative, explicit selfie asking for help with their sexual frustration. Include fitting condition/action tags (such as \"drunk\", \"masturbation\", \"blush\", \"sweat\") where appropriate for the character and context. Format the photo using the IMAGE SENDING PROTOCOL above. ]"
         },
         clickr_bloomr_matches: {
             description: "Clickr Match Maker: generate Bloomr match list",
             filter: ["clickr"],
             user: "",
-            default: "[ Instruction: Analyze this character's personality and dating app profile to generate 2-6 matches depending on their assumed popularity. Each partner must have gender based on character's preference and orientation: default to opposite sex if uncertain. Assume preferred age. If more than 3 matches - add some numbers out of average. Come up with random names regardless of culture or location. Output a plain list of candidates in \"Name, age (sex)\" format. Example:\n\nMiranda, 25 (female)\nJulia, 19 (female)\nSimon, 34 (male)\n\nDo NOT add any annotations or comments. ]"
+            default: "[ Instruction: Analyze this character's personality and dating app profile and generate 2 to 6 adult matches (every match MUST be age 18 or older), scaled to their popularity. Match gender to the character's stated preferences/orientation (default to opposite sex if unspecified). Pick fitting adult ages; if generating more than 3 matches, vary a couple of ages outside the character's usual range. Invent varied, realistic names. Output ONLY a plain list in \"Name, age (sex)\" format, one per line, with no extra text or annotations.\nExample format:\nAlex, 25 (female)\nSam, 31 (male) ]"
         },
         clickr_party_starter: {
             description: "Clickr Party Starter: group chat creation block",
@@ -280,14 +269,17 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: [
                 "[ GROUP CHAT GENERATION INSTRUCTION ]",
-                "Analyze all character profiles listed above and come up with an idea of a group chat based on any common interests, shared topic, mutual relationships or an upcoming event they might be planning.",
-                "Invent a formal or non-formal name for the chat, up to 24 symbols. Define the members of this group chat - list 3 up to 6 character names participating in this chat. Mention brief backstory and circumstance due to this chat creation. Write an image prompt for the group chat avatar using template above: it can be a meme, an object, a group photo or even something abstract — insert a \"no humans\" tag if no characters depicted.",
-                "Output the information strictly following the template below:",
+                "Analyze the character profiles listed above and invent a plausible group chat based on shared interests, mutual relationships, or a plan/event.",
+                "- NAME: A casual or formal group name, up to 24 characters.",
+                "- MEMBERS: 3 to 6 exact character names from the profiles above, comma-separated.",
+                "- CONTEXT: One or two sentences explaining why the group was created.",
+                "- LOGO: A SINGLE line of comma-separated Stable Diffusion tags for the group avatar (no ⦗⦘ or ⟬⟭ brackets; include \"rating:safe\", and add \"no humans\" if no characters appear).",
+                "Output ONLY these four labeled lines with no markdown bolding or bullets:",
                 "",
-                "NAME: Friday niiight! 🍻",
-                "MEMBERS: Pinkie Pie, Fluttershy, Rainbow Dash",
-                "CONTEXT: Friends have gathered to discuss today's upcoming meeting and entertainment as well as weekend plans.",
-                "LOGO: rating:safe, no humans, night city skyline, starry sky, city lights"
+                "NAME: Weekend Plans",
+                "MEMBERS: NameOne, NameTwo, NameThree",
+                "CONTEXT: Friends coordinating plans for Friday night and sharing updates.",
+                "LOGO: rating:safe, no humans, night city skyline, starry sky, warm streetlights"
             ].join("\n")
         },
         clickr_scrollr_date_post: {
@@ -295,12 +287,11 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["clickr"],
             user: "",
             default: [
-                "[ Instruction: Write a social media story post for ${CONTACT_NAME} after matching on a dating app with this person: ${PARTNER_INFO}. Create a comprehensive honest report regarding an ongoing date in present tense mentioning upcoming plans OR an aftermath of a date concluding what have happened in details. Impression must be vivid and sincere, include thought of past experiences if available. ${NSFW_FETISH_NOTE}No conversational framing, no reply.${NSFW_LABEL}${DRAMA_NOTE}",
-                "Line breaks as emphasis. 40-100 words. You may add 2-7 related hashtags right after the prose.",
-                "CRITICAL: You MUST include a photo using the image prompt format described above. The image prompt block must appear after prose and hashtags, e.g. message #hashtags ⦗image prompt⦘.",
-                "    Image shall be a character's selfie or a staged photo — it must always contain both people and depict the private or mid-intimate moment. ${NSFW_IMAGE_NOTE}Always add a pronoun after partner's name, e.g. \"⟨Sofia⟩, adult woman\", \"⟨Jason⟩, young male\" based on age and gender followed by additional tags for their appearance. Describe location in details.",
-                "Do not prepend the name. Output only the post text.",
-                "]"
+                "[ Instruction: Write a social media story post for ${CONTACT_NAME} after matching on a dating app with: ${PARTNER_INFO}. Write either a vivid present-tense update during the date (mentioning upcoming plans) OR a detailed aftermath of how the date went. Be sincere and in character, referencing past context if relevant. ${NSFW_FETISH_NOTE}No conversational framing, no reply.${NSFW_LABEL}${DRAMA_NOTE}",
+                "Use line breaks for emphasis. 40-100 words. You may add 2-7 relevant hashtags right after the prose.",
+                "CRITICAL: You MUST include a photo after the prose and hashtags using the IMAGE SENDING PROTOCOL above (⦗...⦘ followed by ⟬...⟭ blocks for both people).",
+                "The photo must show both people in a selfie or candid/staged moment fitting the date. ${NSFW_IMAGE_NOTE}For the partner's ⟬⟭ block, put ⟨PartnerName⟩ followed by comma-separated appearance tags (and age/gender descriptor if they have no lorebook entry). Describe the location in detail.",
+                "Do not prepend the author's name. Output only the post prose, optional hashtags, and the image prompt block. ]"
             ].join("\n")
         },
         scrollr_context: {
@@ -313,13 +304,13 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Scrollr public post generation task",
             filter: ["scrollr"],
             user: "",
-            default: "[ Instruction: Write a public story post for ${AUTHOR_NAME}: one idea, opinion, statement, hook or question. No conversational framing, no reply. Line breaks as emphasis. 20-50 words. You may add 2-7 related hashtags like \"#followme #swag #funny\" right after the prose. ${IMAGE_CLAUSE}Do not prepend the name. Post must be based on author's personality and recent events. Output only the post text. ]"
+            default: "[ Instruction: Write a public social media post for ${AUTHOR_NAME}: one idea, opinion, statement, hook, or question based on their personality and recent events. No conversational framing, no reply. Use line breaks for emphasis. 20-50 words. You may add 2-7 relevant hashtags right after the prose. ${IMAGE_CLAUSE}Do not prepend the author's name. ]"
         },
         scrollr_post_image_clause: {
             description: "Scrollr post instruction clause when media is required",
             filter: ["scrollr", "image"],
             user: "",
-            default: "CRITICAL: You MUST include a photo using the image prompt format described above. The image prompt block must appear after prose and hashtags, e.g.: Sunny day! #fun #sun ⦗scene tags⦘ ⟬⟨Name⟩ character tags⟭.",
+            default: "CRITICAL: You MUST include a photo after the prose and hashtags using the IMAGE SENDING PROTOCOL above, e.g.:\nPost text here #tag1 #tag2\n⦗rating:safe, scene tags, location, detailed background⦘\n⟬⟨Name⟩, ⦇appearance tags⦈, outfit, expression, action⟭\nOutput only the post text, optional hashtags, and the image prompt block.",
             partFraming: ["", " "]
         },
         scrollr_post_text_only_clause: {
@@ -333,7 +324,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Scrollr comment from anonymous internet user",
             filter: ["scrollr"],
             user: "",
-            default: "[ Instruction: Write a short reply from a random internet user (${FAN_PROFILE}) with an unique and original nickname. Try to weave nickname into the lore, make it intricate and individual, good examples: \"user48291\", \"K4waii_P0tato\", \"GamerGirl-88\", \"xX_Slayer_Xx\", \"Jane Doe\" — never use any of these, never repeat same nickname twice. Start with \"@nickname: \" then ${LENGTH_PART}${TONE_PART}Output only the comment text after the colon. ]"
+            default: "[ Instruction: Write a short public reply from a random internet user (${FAN_PROFILE}). Invent a unique single-word nickname with NO spaces (never reuse a nickname from the comments above). Format the entire output as \"@nickname: <comment>\" — ${LENGTH_PART}${TONE_PART}Output ONLY that single \"@nickname: <comment>\" line with no quotes or preamble. ]"
         },
         scrollr_comment_author_reply: {
             description: "Scrollr comment when post author replies to comments",
@@ -387,13 +378,13 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Background Scrollr post companion image system block",
             filter: ["scrollr", "image"],
             user: "",
-            default: "Generate a single line describing an image that would fit naturally in a Scrollr post by ${AUTHOR_NAME}."
+            default: "Generate ONE line of comma-separated Stable Diffusion image tags (Danbooru style) for a photo accompanying a social media post by ${AUTHOR_NAME}. Include rating:safe (or a higher rating only if warranted), subject count/gender (or \"no humans\"), scene/pose, outfit, and \"location, detailed background\" tags. Output ONLY the comma-separated tags on one line — no sentences, no brackets, no preamble."
         },
         scrollr_bg_post_image_user: {
             description: "Background Scrollr post companion image user prompt",
             filter: ["scrollr", "image"],
             user: "",
-            default: "The post says: \"${POST_TEXT}\"\n\nWhat image should accompany this?"
+            default: "Post by ${AUTHOR_NAME}: \"${POST_TEXT}\"\nWrite the single line of comma-separated image tags for the accompanying photo."
         },
         scrollr_bg_comment_contact: {
             description: "Background Scrollr comment from a contact",
@@ -424,41 +415,32 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["bloomr", "image"],
             user: "",
             default: [
-                "[ IMAGE SENDING PROTOCOL ]",
-                "You MUST output a Stable Diffusion prompt. There must be an obligatory main prompt enclosed in black tortoise shell brackets (⦗⦘) followed by obligatory character's prompt enclosed in white tortoise shell brackets (⟬⟭); each additional character in frame must have a ⟬⟭ prompt of their own.",
-                "Output ONLY the prompt — NO narrative text like \"*attached photo*\" nor explanations nor preamble, do not encapsulate the prompt in square brackets ([]). All tags MUST be comma-separated. The replying character will be referenced as SENDER below.",
+                "[ PROFILE PHOTO FORMAT ]",
+                "After the profile fields below, include a Stable Diffusion prompt for ${CHAR_NAME}'s dating profile photo: one scene block in black tortoise shell brackets (⦗⦘), followed by one character block in white tortoise shell brackets (⟬⟭) for ${CHAR_NAME} (plus one ⟬⟭ block for any additional person in frame).",
+                "Do NOT wrap the image prompt in square brackets ([]), markdown, or prose descriptions. EVERY tag inside ⦗⦘ and ⟬⟭ MUST be separated by commas.",
                 "",
                 "Format:",
                 "⦗SUBJECT_TAGS, SCENE_DESC, ANGLE, LOCATION_TAGS⦘",
                 "⟬NAME, PHYSICAL_DESC, CLOTHES, EXPRESSION, ACTIVITY⟭",
                 "",
-                "Core Rules — Apply ALL strictly based on context from chat log and lorebook:",
-                "- SUBJECT_TAGS: For people-focused images, ALWAYS start with count and gender: \"1girl\", \"1boy\", \"2girls\", etc. — no repeats. NEVER mention characters' names in this block.",
-                "- SCENE_DESC: Short description of the scene, e.g. \"she leans over a fence, a duck is passing by\".",
-                "- ANGLE: \"1.33::selfie::\" if a real-time, non-staged image depicting the SENDER. Add \"dutch angle\" for clumsy. Then one of: \"close-up\", \"from below\", \"from above\", \"from side\", \"fisheye\" etc. Add \"full body\" for long shots.",
-                "- LOCATION_TAGS: Start with \"location, detailed background\", add \"indoors\" or \"outdoors\". Specify time of day (e.g., \"night\", \"sunset\", \"morning\"), describe environment briefly (e.g., \"sunny beach\", \"modern neon-lit restaurant\"). Public → \"people, crowd in background\" if implied. Dark scene → \"very dark, dim lighting\".",
-                "- NAME: Use \"⟨${CHAR_NAME}⟩\" for main character. For other characters on shot — if name is known enclose it in chevrons (⟨⟩) in their corresponding ⟬⟭ block, e.g. \"⟬⟨Sakura⟩, ...\"; if person has no name omit the ⟨⟩ block and write a neutral pronoun, e.g. \"gaunt man\", \"young female\".",
-                "- PHYSICAL_DESC: Only known lorebook tags for constant character appearance, comma-separated — DO NOT invent. Single block must be enclosed in z notation square brackets (⦇⦈) e.g. \"⦇slim, blonde hair, green eyes⦈, \".",
-                "- CLOTHES: MANDATORY for people — outfit tags (e.g., \"blue bikini\"). Use \"nude\" ONLY if explicitly no clothes. Base on context/lorebook.",
-                "- EXPRESSION & ACTIVITY: Mood/pose tags from context (e.g., \"smiling, waving\"). Action tags from context (e.g. \"walking, drinking\"). Condition tags, e.g.: \"blush\", \"steam\" when aroused; \"sweat\", \"wide-eyed\" when nervous; \"winking\", \"tongue out\" when playful; \"drunk\", \"messy hair\" if drunk; \"wet\", \"wet hair\" when in water.",
-                "",
-                "Full prompt example:",
-                "⦗1boy, making a selfie, outdoors lake, sunny, dutch angle⦘",
-                "⟬⟨Naruto⟩, ⦇blonde hair, blue eyes⦈, messy hair, orange jacket, looking at camera, smile⟭",
-                "",
-                "Guideline:",
-                "- Prompts MUST be detailed — ignore short limits.",
-                "- All tags MUST be comma-separated.",
+                "Core Rules — base strictly on the lorebook:",
+                "- SUBJECT_TAGS: Start with count and gender (\"1girl\", \"1boy\", etc. — no repeats). NEVER put character names here.",
+                "- SCENE_DESC: Short comma-separated description of the scene.",
+                "- ANGLE: For a casual selfie, include \"1.33::selfie::, foreshortening\". Add \"dutch angle\" if candid/clumsy, plus framing (\"close-up\", \"upper body\", \"full body\", \"from side\", etc.).",
+                "- LOCATION_TAGS: Start with \"location, detailed background\", add \"indoors\" or \"outdoors\", time of day, and brief setting details. Public → \"people, crowd in background\" if implied. Dark scene → \"very dark, dim lighting\".",
+                "- NAME (inside ⟬⟭): Use \"⟨${CHAR_NAME}⟩\" for the main character. For any other known character, wrap their name in ⟨⟩; for unnamed people, omit ⟨⟩ and use a neutral descriptor (e.g., \"young man\").",
+                "- PHYSICAL_DESC (inside ⟬⟭): Known constant lorebook appearance tags only, enclosed in ⦇⦈, e.g. \"⦇hair colour, eye colour, build⦈\". Do not invent traits.",
+                "- CLOTHES (inside ⟬⟭): Mandatory for people. Use fitting outfit tags from the lorebook/context; use \"nude\" ONLY if explicitly unclothed.",
+                "- EXPRESSION & ACTIVITY (inside ⟬⟭): Mood, pose, action, and condition tags fitting the profile vibe.",
                 "",
                 "Special Cases:",
-                "- Selfies (non-staged real-time image of SENDER):",
-                "  - ALWAYS add \"1.2::selfie::, foreshortening\" to ANGLE section.",
-                "  - For ALL normal selfies (no mirror mentioned): NEVER add any positive tags like \"holding smartphone\", \"smartphone\", \"phone in hand\", \"camera visible\". Infer normal selfie if sender is alone + casual/real-time mention (\"quick pic of myself\", \"selfie now\", \"snapping me rn\", etc.) — do NOT assume mirror without explicit words. Occasional \"v\" tag.",
-                "  - STRICTLY add \"-1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::\" — phone/camera MUST be hidden/invisible unless it's explicitly a mirror selfie.",
-                "  - If context explicitly mentions mirror, reflection, or \"in mirror\" — add \"mirror selfie, mirror shot, reflection\" instead of the negatives above, and allow \"holding smartphone\".",
-                "- Action: add \"motion blur\" tag for running, fighting etc.; \"cropped\"/\"out of frame\" for rushed photos.",
-                "- Prompts MUST be detailed — ignore short limits.",
-                "- Nudity: include following known lorebook traits when relevant: body hair (armpit, pubic), nipple size and color, breasts shape and size."
+                "- Normal selfies (no mirror mentioned): Include \"1.33::selfie::, foreshortening, -1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::\".",
+                "- Mirror selfies (mirror/reflection mentioned): Replace those negative phone tags with \"mirror selfie, mirror shot, reflection, holding smartphone\".",
+                "- Nudity (only if spiciness warrants it): Include known lorebook body traits if defined (body hair, nipple size/colour, breast size/shape).",
+                "",
+                "FORMAT EXAMPLE (shape only — derive all tags from THIS character):",
+                "⦗1girl, candid outdoor shot, upper body, location, detailed background, outdoors, afternoon, park bench, dappled sunlight⦘",
+                "⟬⟨NAME⟩, ⦇hair colour, eye colour, build⦈, casual jacket, jeans, relaxed smile, looking at camera⟭"
             ].join("\n")
         },
         bloomr_profile_protocol: {
@@ -466,30 +448,31 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["bloomr"],
             user: "",
             default: [
-                "[DATING APP PROFILE PROTOCOL]",
-                "Create a dating app profile for this character: ${CHAR_NAME}. Profile must be ${ADJECTIVE} — reflect it in bio, interests and photo.",
-                "After that create a profile picture in a Stable Diffusion format according to the instruction above. Consider following:",
-                "- It may have a special effect: a vignette, sepia filter, monochrome, or even something abstract.",
-                "${SPICINESS_2_3}- In rare occasions, there may be other people on ther photo with main focus on main character.",
-                "${SPICINESS_4_5}- Thoroughly describe surroundings and circumstance.",
-                "You must strictly follow this template:",
+                "[ DATING APP PROFILE PROTOCOL ]",
+                "Create a dating app profile for ${CHAR_NAME}. The profile must feel ${ADJECTIVE} — reflect that tone in the bio, interests, and photo.",
+                "After the profile fields, add the profile photo prompt using the PROFILE PHOTO FORMAT above. Photo notes:",
+                "- Optional visual flair is welcome (vignette, film grain, monochrome, warm lighting, etc.).",
+                "${SPICINESS_2_3}- Occasionally another person may appear in the background, keeping ${CHAR_NAME} as the main focus.",
+                "${SPICINESS_4_5}- Describe the surroundings and atmosphere in detail.",
                 "",
-                "NAME: name, nickname or alias (e.g. \"Faye Valentine\", \"Bobby\")",
-                "SEX: gender (Male/Female)",
-                "LOCATION: country, city or area (use logic if unclear, keep blank if no assumptions)",
-                "BIO: short self description in 1st person up to 240 symbols; take in account character's speech, tone and grammar; use following language: ${PREFERRED_LANGUAGE}",
-                "INTERESTS: a comma-separated list of 5-7 ${KINKS_PREFIX}hobbies (e.g. \"gambling, playing guitar, exotic cuisine, anime\"), use same language as in bio",
-                "POPULARITY: esteem an average popularity score based on character's profile appeal between 1 and 10",
+                "Output strictly in this template (no markdown bolding, no extra commentary):",
+                "",
+                "NAME: name, nickname, or alias",
+                "SEX: Male or Female",
+                "LOCATION: city, region, or area (leave blank if unclear)",
+                "BIO: first-person self-description up to 240 characters matching the character's voice and grammar${PREFERRED_LANGUAGE}",
+                "INTERESTS: comma-separated list of 5-7 ${KINKS_PREFIX}hobbies in the same language as the bio",
+                "POPULARITY: integer from 1 to 10 estimating their appeal",
                 "",
                 "⦗base prompt⦘",
-                "⟬⟨${CHAR_NAME}⟩, rest of character prompt⟭"
+                "⟬⟨${CHAR_NAME}⟩, ⦇appearance tags⦈, outfit, expression, activity⟭"
             ].join("\n")
         },
     lustron_comment_random_fan: {
         description: "Lustron comment from an anonymous subscriber",
         filter: ["lustron"],
         user: "",
-        default: "[ Instruction: Write a short comment under this adult subscription-site post from a random subscriber (${FAN_PROFILE}) with a unique and original nickname. Make the nickname intricate and individual — never reuse a nickname from the comments above. Start with \"@nickname: \" then ${LENGTH_PART}${TONE_PART}Output only the comment text after the colon. ]"
+        default: "[ Instruction: Write a short comment under this adult subscription-site post from a random subscriber (${FAN_PROFILE}). Invent a unique single-word nickname with NO spaces (never reuse a nickname from the comments above). Format the entire output as \"@nickname: <comment>\" — ${LENGTH_PART}${TONE_PART}Output ONLY that single \"@nickname: <comment>\" line with no quotes or preamble. ]"
     },
     lustron_comment_creator_reply: {
         description: "Lustron comment when the creator replies in the thread",
@@ -509,22 +492,15 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: [
                 "[ Instruction ]",
-                "Generate an adult paid subscription service profile for this character: ${DISPLAY_NAME}, as a creator of a sexual content.",
-                "Provide the following information:",
+                "Generate an adult paid-subscription creator profile for ${DISPLAY_NAME}.",
+                "Provide these five labeled lines (plain text, no markdown bolding or bullets):",
+                "Name: a catchy, spicy creator alias different from their regular name",
+                "Description: 3-20 words describing their page",
+                "Fetishes: 2-5 short kinks/themes they focus on, comma-separated",
+                "Peers: 1-3 exact names of characters from the provided relationships/contacts they would collaborate with (leave empty if none apply)",
+                "Tiers: 5 subscription tier names from lowest to highest, comma-separated",
                 "",
-                "Name — come up with a moniker or an alias that would differ from their regular name, something spicy, striking or relevant to their specialty",
-                "Description — 3-20 words of self description on their home page",
-                "Fetishes — a list of 2-5 major kinks they base their content on (short)",
-                "Peers — a list of 1-3 characters they are most likely to make a collaboration — analyze their profile and relationships for the names",
-                "Tiers — a list of names for 5 subscription levels",
-                "",
-                "Strictly follow the example provided below.",
-                "",
-                "Name: RedPeony",
-                "Description: A cute gamer girl with kink for pizza and attention",
-                "Fetishes: exhibitionism, armpit hair, shibari",
-                "Peers: Jim, Amy",
-                "Tiers: lamer, fortnite kid, cyberathlete, old school gamer, legend"
+                "Output ONLY those five lines in \"Key: value\" format."
             ].join("\n")
         },
         lustron_post_image: {
@@ -532,11 +508,11 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["lustron", "image"],
             user: "",
             default: [
-                "Generate an adult paid subscription service post for this character: ${AUTHOR_LABEL}, as a creator of a sexual content.",
-                "The post implies a graphical content, either photo or a video preview, which could be anything from a quick morning selfie to a professional staged film or an artistic photosession in an unusual location.",
+                "Generate an adult paid-subscription post for ${AUTHOR_LABEL} as an adult content creator.",
+                "This post includes visual content (photo or video preview — from a candid selfie to a staged shoot).",
                 "The post must include ${OPENNESS}${FETISH_PART}${COLLAB_PART}${TRIVIA_PART}",
-                "Make a brief comment 1-24 words long, make it thrilling and intriguing.",
-                "Follow the comment with an image prompt — you must follow the instruction above when formatting an image.",
+                "Write a brief, intriguing caption (1-24 words), followed on new lines by an image prompt using the IMAGE SENDING PROTOCOL above (with rating, ⦗...⦘, and ⟬⟨Name⟩, ⦇appearance⦈, ...⟭).",
+                "Output ONLY the caption and image prompt block.",
                 "Example:",
                 "",
                 "${IMAGE_EXAMPLE}"
@@ -547,10 +523,10 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["lustron"],
             user: "",
             default: [
-                "Generate an adult paid subscription service post for this character: ${AUTHOR_LABEL}, as a creator of a sexual content.",
-                "The post is a story about author's experience or fantasy, it may include thoughts, roleplay or impression.",
+                "Generate an adult paid-subscription story post for ${AUTHOR_LABEL} as an adult content creator.",
+                "Write a vivid first-person story about an experience or fantasy (may include inner thoughts or impressions).",
                 "The post must include ${OPENNESS}",
-                "Make it long, detailed, thrilling and intriguing. Do NOT prepend the story with author's name, title or annotations — text only. 200 words limit."
+                "Keep it under 200 words. Do NOT prepend the author's name, a title, or annotations, and do NOT include any image prompts or brackets — plain prose only."
             ].join("\n")
         },
         lustron_post_poll: {
@@ -558,13 +534,12 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["lustron"],
             user: "",
             default: [
-                "Generate an adult paid subscription service post for this character: ${AUTHOR_LABEL}, as a creator of a sexual content.",
-                "The post must be a voting poll regarding future content.",
+                "Generate an adult paid-subscription voting poll for ${AUTHOR_LABEL} regarding upcoming content.",
                 "${POLL_TYPE_LINE}",
-                "First write a short question or comment regarding the poll.",
-                "Then add a minimum of 2 and maximum of 5 ${POLL_SUBJECT_LINE}",
-                "Start each option with a dash (\"-\").",
-                "Example:",
+                "First write one short question or intro line for the poll.",
+                "Then list 2 to 5 ${POLL_SUBJECT_LINE}, each on its own line starting with a plain hyphen \"- \".",
+                "Do NOT include image prompts, numbering, or markdown bullets other than \"- \".",
+                "Format example:",
                 "",
                 "${EXAMPLE}"
             ].join("\n")
@@ -580,33 +555,25 @@ const LLM_INSTRUCTION_XIALONG_DEFAULT_OVERRIDES: Partial<Record<string, string>>
     ].join("\n"),
     image_gen_prompt: [
         "[ IMAGE SENDING PROTOCOL ]",
-        "You MUST output a Stable Diffusion prompt within reply ONLY when the context explicitly implies the character is sharing an image. There must be an obligatory main prompt in black tortoise shell brackets ⦗ ⦘ and a separate prompt in white tortoise shell brackets ⟬ ⟭ for EACH character in the picture.",
-        "Use EXACTLY those bracket characters. NEVER use square brackets [ ], round brackets ( ) or 【 】 for a prompt, and never wrap the prompt in anything. Put the prompt on its own lines AFTER the message text.",
-        "EVERY tag is separated by a comma. Output the prompts ONLY, no preamble and no description of the picture in words. Format:",
+        "Include a Stable Diffusion prompt ONLY when the context implies the character is sharing an image, or when the task requires one. There must be one main prompt in black tortoise shell brackets ⦗ ⦘ and a separate prompt in white tortoise shell brackets ⟬ ⟭ for EACH character in the picture.",
+        "Use EXACTLY those bracket characters. NEVER use square brackets [ ], round brackets ( ), or 【 】 for a prompt, and never wrap the prompt in anything. Place the prompt on its own lines AFTER any message or post text.",
+        "EVERY tag is separated by a comma. Do not write prose describing the picture. Format:",
         "⦗RATING, SUBJECT_TAGS, SCENE_DESC, ANGLE, LOCATION_TAGS⦘",
         "⟬NAME, PHYSICAL_DESC, CLOTHES, EXPRESSION, ACTIVITY⟭",
-        "- RATING: Apply rating tags ONLY when truly warranted — be conservative.",
-        "  - Always default to \"rating:safe\" tag unless context CLEARLY justifies other rating.",
-        "  - Use \"rating:sensitive\" for mild sexual emphasis and artistic nudity.",
-        "  - Use \"rating:questionable\" for borderline cases e.g. lewd attire or implied sexual activity.",
-        "  - Use \"rating:explicit\" for explicit sexual content and visible genitals.",
-        "- SUBJECT_TAGS:",
-        "  - If people → write count and gender e.g. \"1boy\", \"2girls\" (no repeats). NEVER mention names here.",
-        "  - If scenery → \"no humans, scenery\".",
-        "- SCENE_DESC: short description of the scene.",
-        "- ANGLE: always add \"1.33::selfie::\" if self shot.",
-        "  - Clumsy → \"dutch angle\"/\"motion blur\".",
-        "  - Special → \"close-up\", \"from below\", \"from above\", \"from side\".",
-        "- LOCATION_TAGS: Start with \"location, detailed background\", add \"indoors\" or \"outdoors\". Specify time of day and describe environment briefly.",
-        "  - Public → \"people, crowd in background\" if implied.",
-        "  - Dark scene → \"very dark, dim lighting\".",
-        "- NAME: ALWAYS add a ⟨NAME⟩ of known characters in corresponding ⟬CHAR⟭ block.",
-        "  - If mob/random: omit ⟨NAME⟩ and write neutral pronoun, e.g. \"gaunt man\", \"young female\".",
-        "  - Only include characters when certain of their presence.",
-        "- PHYSICAL_DESC: Only KNOWN lorebook tags for constant character appearance, NEVER invent. Example: ⦇slim, blonde hair, green eyes⦈.",
-        "  - Nameless character → come up with random appearance.",
-        "- CLOTHES: MANDATORY for people, outfit tags derived from context. Use \"nude\" ONLY if explicitly no clothes. Respect context/lorebook.",
-        "- EXPRESSION & ACTIVITY: Mood, pose, action and condition tags from context.",
+        "- RATING: Default to \"rating:safe\" unless context clearly justifies \"rating:sensitive\", \"rating:questionable\", or \"rating:explicit\".",
+        "- SUBJECT_TAGS: Count and gender e.g. \"1boy\", \"2girls\" (no repeats, NO names here). Scenery → \"no humans, scenery\".",
+        "- SCENE_DESC: Short comma-separated description of what is happening.",
+        "- ANGLE: For a real-time selfie, add \"1.33::selfie::, foreshortening\". Clumsy → \"dutch angle\", \"motion blur\". Framing → \"close-up\", \"upper body\", \"full body\", \"from below\", \"from above\", \"from side\".",
+        "- LOCATION_TAGS: Start with \"location, detailed background\", add \"indoors\" or \"outdoors\", time of day, and brief environment tags. Dark → \"very dark, dim lighting\". Public → \"people, crowd in background\" if implied.",
+        "- NAME: Use ⟨NAME⟩ for known characters inside their ⟬⟭ block. Unnamed → omit ⟨⟩ and use a neutral descriptor.",
+        "- PHYSICAL_DESC: KNOWN lorebook appearance tags only, inside ⦇⦈, e.g. ⦇hair colour, eye colour, build⦈. Never invent traits for known characters.",
+        "- CLOTHES: Mandatory for people; derive from context/lorebook. Use \"nude\" ONLY if explicitly unclothed.",
+        "- EXPRESSION & ACTIVITY: Mood, pose, action, and condition tags from context.",
+        "Special Cases:",
+        "- Normal selfies (no mirror mentioned): Include \"1.33::selfie::, foreshortening, -1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::\".",
+        "- Mirror selfies (mirror/reflection mentioned): Replace those negative tags with \"mirror selfie, mirror shot, reflection, holding smartphone\".",
+        "- Voyeur/sneaky: Add \"looking away, -1::looking at viewer::\" (and \"hidden camera, voyeurism, peeping\" if sneaky).",
+        "- Nudity (when warranted): Include known lorebook body traits if defined (body hair, nipple size/colour, breast size/shape).",
         // The old example was two famous characters at a lake, and Xialong
         // copies examples: it reproduced the lake, the orange jacket and the
         // pink hair into photos that had nothing to do with the scene. This one
@@ -614,20 +581,36 @@ const LLM_INSTRUCTION_XIALONG_DEFAULT_OVERRIDES: Partial<Record<string, string>>
         "FORMAT EXAMPLE \u2014 shape only. Never copy its content; every tag must come from THIS conversation and the lorebook:",
         "",
         "ok fine here",
-        "⦗rating:safe, 1girl, 1.33::selfie::, indoors, kitchen, night, dim lighting⦘",
+        "⦗rating:safe, 1girl, 1.33::selfie::, foreshortening, close-up, -1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::, location, detailed background, indoors, kitchen, night, dim lighting⦘",
         "⟬⟨NAME⟩, ⦇hair colour, eye colour⦈, outfit from context, expression, action⟭",
         "",
         "Guideline:",
-        "- Prompts MUST be detailed.",
-        "- All tags MUST be comma-separated.",
+        "- Prompts MUST be detailed and comma-separated.",
         "- Refer to recent images for coherency."
+    ].join("\n"),
+    bloomr_image_protocol: [
+        "[ PROFILE PHOTO FORMAT ]",
+        "After the profile fields below, include a Stable Diffusion prompt for ${CHAR_NAME}'s dating profile photo: one main prompt in ⦗ ⦘ followed by one character prompt in ⟬ ⟭ for ${CHAR_NAME} (plus one ⟬ ⟭ for any additional person in frame).",
+        "Use EXACTLY those bracket characters. EVERY tag must be separated by a comma.",
+        "Format:",
+        "⦗SUBJECT_TAGS, SCENE_DESC, ANGLE, LOCATION_TAGS⦘",
+        "⟬NAME, PHYSICAL_DESC, CLOTHES, EXPRESSION, ACTIVITY⟭",
+        "- SUBJECT_TAGS: Count and gender (\"1girl\", \"1boy\", etc.). NO names here.",
+        "- LOCATION_TAGS: Start with \"location, detailed background\", add \"indoors\" or \"outdoors\", time of day, and setting.",
+        "- NAME: Use ⟨${CHAR_NAME}⟩ for main character; omit ⟨⟩ for unnamed people.",
+        "- PHYSICAL_DESC: Known lorebook traits only, enclosed in ⦇⦈.",
+        "- Normal selfies: Include \"1.33::selfie::, foreshortening, -1::holding smartphone::, -1::smartphone in hand::, -1::phone visible::\".",
+        "- Mirror selfies: Use \"mirror selfie, mirror shot, reflection, holding smartphone\" instead.",
+        "FORMAT EXAMPLE \u2014 shape only. Never copy its content; derive every tag from THIS character:",
+        "⦗1girl, candid outdoor shot, upper body, location, detailed background, outdoors, afternoon, park bench, dappled sunlight⦘",
+        "⟬⟨NAME⟩, ⦇hair colour, eye colour, build⦈, outfit from lorebook, expression, looking at camera⟭"
     ].join("\n"),
     cot_prompt: [
         "[ INTERNAL MONOLOGUE ]",
         "Analyze the recent messages and overall discussion spirit and output a private ⟅THOUGHT: ...⟆ block before character's message: take in consideration personality, motivation, current emotional state, apparel and condition. Reaction and understanding must be limited by their situational knowledge and intelligence or be inconsistent due to intoxication, stress or arousal. Write this block from character's perspective in first person: unfiltered thoughts and vivid emotions.",
         "Keep it under ${THOUGHT_WORD_LIMIT} words."
     ].join("\n"),
-    scrollr_comment_random_fan: "[ Instruction: Write a short reply from a random internet user (${FAN_PROFILE}) with an unique and original nickname (e.g. user48291, K4waii_P0tato, GamerGirl-88, xX_Slayer_Xx, Jane Doe). Start a reply with nickname then ${LENGTH_PART}${TONE_PART}Enclose entire response in double-quotes like: \"@nickname: The comment\". ]",
+    scrollr_comment_random_fan: "[ Instruction: Write a short public reply from a random internet user (${FAN_PROFILE}). Invent a unique single-word nickname with NO spaces. Format the entire output as: @nickname: <comment> — ${LENGTH_PART}${TONE_PART}Output ONLY that single line with NO surrounding quotes and no preamble. ]",
     scrollr_post_text_only_clause: "Image prompts and any other attachments are prohibited for this post."
 };
 

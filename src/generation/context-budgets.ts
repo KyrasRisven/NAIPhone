@@ -33,12 +33,12 @@ type TokenBudgetPlan = {
 
 function getBudgetCaps(mode: ContextMode): BudgetCaps {
     if (mode === 'group') {
-        return { story: 0.25, currentChat: 0.30, relatedChats: 0.35, scrollr: 0.15 };
+        return { story: 0.24, currentChat: 0.29, relatedChats: 0.33, scrollr: 0.14 };
     }
     if (mode === 'scrollr') {
-        return { story: 0.35, currentChat: 0.00, relatedChats: 0.40, scrollr: 0.15 };
+        return { story: 0.35, currentChat: 0.00, relatedChats: 0.45, scrollr: 0.20 };
     }
-    return { story: 0.35, currentChat: 0.30, relatedChats: 0.25, scrollr: 0.15 };
+    return { story: 0.33, currentChat: 0.30, relatedChats: 0.23, scrollr: 0.14 };
 }
 
 // 8.39.0: Edit mode for Bloomr, Scrollr and Lustron. With it on, any post,

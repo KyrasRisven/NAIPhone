@@ -257,7 +257,8 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
 
                         const charName = entry.displayName || "Unknown";
 
-                        const systemPrompt = await _buildBloomrProfileSystemPrompt(charName, entry.text || "", relatedLore, effectiveSpiciness, bloomrLanguage);
+                        const promptParts = await _buildBloomrProfileSystemPrompt(charName, entry.text || "", relatedLore, effectiveSpiciness, bloomrLanguage);
+                        const systemPrompt = `${promptParts.system}\n\n${promptParts.user}`;
 
                         let parsed: any = null;
                         let _lastBloomrRaw = "";
@@ -266,7 +267,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                                 // 8.38.0: more room on each retry; a thinking model could
                                 // spend all 600 tokens thinking and return nothing.
                                 const response = await routedGenerate(
-                                    [{ role: "user", content: systemPrompt }],
+                                    [{ role: "system", content: promptParts.system }, { role: "user", content: promptParts.user }],
                                     { ...genParams, max_tokens: [700, 1000, 1300][attempt - 1] }
                                 );
                                 const text = (response?.choices?.[0]?.text || "").trim();
@@ -291,7 +292,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         }
 
                         let imageVal = parsed.imageRaw;
-                        if (imageVal && nsfwPrefix[effectiveSpiciness]) {
+                        if (imageVal && nsfwPrefix[effectiveSpiciness] && !/^⦗\s*(?:[\d.]+::)?(?:nsfw|rating:)/i.test(imageVal)) {
                             imageVal = imageVal.replace(/^⦗/, `⦗${nsfwPrefix[effectiveSpiciness]}`);
                         }
 

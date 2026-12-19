@@ -12,14 +12,10 @@ function getPartyStarterEligibleContacts(state: any): ChatContact[] {
 }
 
 function parsePartyStarterResponse(raw: string): { name: string; members: string[]; context: string; logo: string } | null {
-    const cleaned = String(raw || "")
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
-        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
-        .trim();
+    const cleaned = stripReasoningArtifacts(String(raw || ""));
     const getField = (label: string): string => {
-        const m = cleaned.match(new RegExp(`^\\s*${label}\\s*:\\s*(.+)$`, "im"));
-        return (m?.[1] || "").trim();
+        const m = cleaned.match(new RegExp(`^\\s*(?:[-*\\u2022]\\s*)?(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:\\s*(.+)$`, "im"));
+        return (m?.[1] || "").replace(/^\*\*\s*/, "").trim();
     };
     const name = getField("NAME");
     const membersRaw = getField("MEMBERS");
@@ -127,22 +123,14 @@ async function runPartyStarterPurchase(): Promise<void> {
             throw new Error("No lorebook text found for eligible contacts.");
         }
 
-        const imageGenInstruction = (await getLlmInstructionText("image_gen_prompt")) || "";
         const genParams = await getEffectiveGenParams();
         const partyStarterBlock = await getLlmInstructionText("clickr_party_starter");
         const requestMessages: Message[] = [
-            {
-                role: 'user',
-                content: [
-                    "[ CONTACT LOREBOOKS ]",
-                    loreBlocks.join("\n\n"),
-                    imageGenInstruction,
-                    partyStarterBlock
-                ].filter(Boolean).join("\n\n")
-            }
+            { role: 'system', content: `[ CONTACT LOREBOOKS ]\n\n${loreBlocks.join("\n\n")}` },
+            { role: 'user', content: partyStarterBlock }
         ];
 
-        const response = await routedGenerate(requestMessages, { ...genParams, max_tokens: 400 });
+        const response = await routedGenerate(requestMessages, { ...genParams, max_tokens: 550 });
         await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Clickr");
         const rawReply = (response?.choices?.[0]?.text || "").trim();
         const parsed = parsePartyStarterResponse(rawReply);

@@ -620,7 +620,7 @@ function soloImagePrompt(prompt: string, sender: ChatContact, avoidNames: string
     const g = sender.gender === "male" ? "1boy" : sender.gender === "female" ? "1girl" : "";
     out = out.replace(/\u2997([\s\S]*?)\u2998/, (_m: string, inner: string) => {
         const tags = inner.split(",").map(t => t.trim()).filter(Boolean)
-            .filter(t => !SOLO_COUNT_TAG_RE.test(t.replace(/^[\d.]+::|::$/g, "").trim()))
+            .filter(t => !SOLO_COUNT_TAG_RE.test(t.replace(/^-?[\d.]+::|::$/g, "").trim()))
             .filter(t => !(g && /^1(girl|boy)$/i.test(t)));
         const lead = ["solo", ...(g ? [g] : [])];
         return "\u2997" + [...lead, ...tags.filter(t => lead.indexOf(t.toLowerCase()) === -1)].join(", ") + "\u2998";

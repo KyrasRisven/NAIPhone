@@ -447,6 +447,12 @@ async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void
     const loreSection = await lustronCollectLoreSection(contact.lorebookId);
     const bloomrBlock = await buildBloomrProfileContextBlock(contact);
     const displayName = contact.displayName || contact.lorebookId;
+    const _allContacts = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== contact.lorebookId && !isDeletedContact(chatState, c.lorebookId));
+    const _relIds = [contact.lorebookId, ..._allContacts.map(c => c.lorebookId)];
+    const _relLines = await buildRelationshipContextLines(_relIds, await getRelationships());
+    const _peersHint = _allContacts.length
+        ? `[ Known contacts (use exact names for Peers): ${_allContacts.map(c => c.displayName).filter(Boolean).join(", ")} ]`
+        : "";
     const instruction = await getLlmInstructionText("lustron_creator_profile", undefined, {
         DISPLAY_NAME: displayName
     });
@@ -454,10 +460,9 @@ async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void
     const genParams = await getEffectiveGenParams();
     const lustronLanguage = ((await getPrefs()).lustronLanguage || "").trim();
     const lustronLanguageBlock = lustronLanguage ? `\n[ Use following language: ${lustronLanguage} ]` : "";
-    const prompt = [loreSection.trim(), bloomrBlock.trim(), instruction, lustronLanguageBlock].filter(Boolean).join("\n\n");
-    _lustronLastDebugContext = prompt;
+    const _profSys = [loreSection.trim(), bloomrBlock.trim(), _peersHint, _relLines.join("\n"), lustronLanguageBlock].filter(Boolean).join("\n\n");
+    _lustronLastDebugContext = [_profSys, instruction].filter(Boolean).join("\n\n");
     // 8.90.0: a user turn and room to think (thinking models used all 300 tokens).
-    const _profSys = [loreSection.trim(), bloomrBlock.trim(), lustronLanguageBlock].filter(Boolean).join("\n\n");
     const response = await routedGenerate([{ role: "system", content: _profSys || "You write profiles for an app." }, { role: "user", content: String(instruction || "").trim() }], { ...genParams, max_tokens: 800 });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Lustron");
     const parsed = parseLustronProfileResponse(response.choices[0].text || "");
@@ -558,7 +563,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         if (_cn.length) extraMention += "\n" + _cn.join(", ");
     }
     const loreSection = await lustronCollectLoreSection(creatorId, extraMention);
-    const imageGenInstr = (await getLlmInstructionText("image_gen_prompt")) || "";
+    const imageGenInstr = postType === "image" ? ((await getLlmInstructionText("image_gen_prompt")) || "") : "";
     const bloomrBlock = authorContact ? (await buildBloomrProfileContextBlock(authorContact)) : "";
 
     let instruction = "";
@@ -572,10 +577,12 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
 
     if (postType === "image") {
         const openness = lustronSpicinessLabel("image", spiciness);
+        const _fetList = (creator.fetish || []).length > 0 ? (creator.fetish || []) : (creator.fetishes || []);
         let fetishPart = (creator.fetish || []).length > 0
-            ? `\nIt must be focused on the following fetishes: ${(creator.fetish || []).join(", ")}.`
-            : `\nIt may demonstrate one of the following fetishes: ${(creator.fetishes || []).join(", ")}.`;
+            ? `\nIt must be focused on the following fetishes: ${_fetList.join(", ")}.`
+            : (_fetList.length > 0 ? `\nIt may demonstrate one of the following fetishes: ${_fetList.join(", ")}.` : "");
         let collabPart = "";
+        let collabDisplayNames: string[] = [];
         const hasCollab = (creator.collab || []).length > 0;
         if (hasCollab) {
             const names = (creator.collab || []).map(id => {
@@ -583,24 +590,26 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
                 const pseudonym = (collabCreator?.name || "").trim();
                 const contact = chatState.contacts.find(c => c.lorebookId === id);
                 const partnerRealName = (contact?.displayName || "").trim() || id;
+                if (partnerRealName && !/^unnamed /i.test(partnerRealName)) collabDisplayNames.push(partnerRealName);
                 return pseudonym && pseudonym.toLowerCase() !== partnerRealName.toLowerCase()
                     ? `${partnerRealName} (${pseudonym})`
                     : partnerRealName;
             });
-            collabPart = `\nIt must include another character${names.length > 1 ? "s" : ""}: ${names.join(", ")}. Context is the following: ${lustronLastCollabPollText(creator)}.`;
+            const _collabPollCtx = lustronLastCollabPollText(creator).trim();
+            collabPart = `\nIt must include ${names.length > 1 ? "these other characters" : "another character"}: ${names.join(", ")}.${_collabPollCtx ? ` Context: ${_collabPollCtx}.` : ""}`;
         }
         let triviaPart = (creator.trivia || []).length > 0
-            ? ` The following condition is obligatory for this post: ${(creator.trivia || []).join("; ")}`
+            ? `\nThe following condition is obligatory for this post: ${(creator.trivia || []).join("; ")}.`
             : "";
         // 8.71.0: the example's people tag follows who is actually in the photo.
         const _gs = [await getContactNormalizedGender(creatorId), ...(hasCollab ? await Promise.all((creator.collab || []).slice(0, 1).map(id => /^unnamed male$/i.test(id) ? Promise.resolve("male" as const) : /^unnamed female$/i.test(id) ? Promise.resolve("female" as const) : getContactNormalizedGender(id))) : [])];
         const _girls = _gs.filter(g => g !== "male").length, _boys = _gs.filter(g => g === "male").length;
         const exampleGirlCount = [_girls ? `${_girls}girl${_girls > 1 ? "s" : ""}` : "", _boys ? `${_boys}boy${_boys > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ") || "1girl";
-        let imageExample = `Found the most peculiar mushroom after the rain, it reminds me of something ;)
-⦗${exampleGirlCount}, in the woods, sunset, afterrain, fog, shrooms and bushes⦘
-⟬⟨Amber⟩, lying on a log, arm behind head, bent knee, looking away, relaxed smile, naked capelet, barefoot⟭`;
+        let imageExample = `Caption line matching the creator's voice
+⦗rating:questionable, ${exampleGirlCount}, location, detailed background, indoors, evening, warm lighting⦘
+⟬⟨NAME⟩, ⦇hair colour, eye colour, build⦈, outfit from context, pose, expression, looking at camera⟭`;
         if (hasCollab) {
-            imageExample += `\n⟬⟨Beryl⟩, leaning on tree, hands on hips, winking, looking at camera, smug smile, loincloth, boots⟭`;
+            imageExample += `\n⟬⟨PARTNER⟩, ⦇hair colour, eye colour, build⦈, outfit from context, pose, expression⟭`;
         }
         instruction = await getLlmInstructionText("lustron_post_image", undefined, {
             AUTHOR_LABEL: authorLabel,
@@ -712,7 +721,8 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         let parsed = lustronParseImagePost(raw);
         if (!String(parsed.content || "").trim() && isXialongModelCode(String(genParams.model || ""))) {
             // Xialong writes square-bracket prompts; convert and try again.
-            parsed = lustronParseImagePost(normalizeXialongImagePrompt(raw, [String(authorContact?.displayName || "")].filter(Boolean)));
+            const _xNames = [String(authorContact?.displayName || ""), ...(creator.collab || []).map(id => String(chatState.contacts.find(c => c.lorebookId === id)?.displayName || ""))].filter(Boolean);
+            parsed = lustronParseImagePost(normalizeXialongImagePrompt(raw, _xNames));
         }
         postText = parsed.text;
         postContent = parsed.content;

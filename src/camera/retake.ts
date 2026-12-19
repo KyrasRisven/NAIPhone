@@ -147,29 +147,46 @@ async function reviseCameraPrompt(anchor: CameraAnchor, critique: string): Promi
         : "";
     const _revPriority = await getCameraRefPriority();
     const _revRefNames = await getCameraReferencedNames();
-    const _revWithRefs = (await getCameraRoster()).filter(nm => _revRefNames.has(nm.toLowerCase()));
-    const _revRefLine = cameraRefPriorityInstruction(_revPriority, _revWithRefs);
+    const _revRoster = await getCameraRoster();
+    const _revWithRefs = _revRoster.filter(nm => _revRefNames.has(nm.toLowerCase()));
+    const _revRefsWillBeSent = await cameraReferencesWillBeSent();
+    const _revRefLine = _revRefsWillBeSent ? cameraRefPriorityInstruction(_revPriority, _revWithRefs) : "";
+    const _revRosterLine = _revRoster.length
+        ? `\n\nKnown characters (keep exact spelling inside chevrons):\n- ${_revRoster.join("\n- ")}`
+        : "";
+    const _revPassageLine = (anchor.passage || "").trim()
+        ? `\n\nThe photographed moment:\n"""\n${anchor.passage!.trim()}\n"""`
+        : "";
     const _revSet = await getActiveCameraSet();
-    const _revMultiLine = cameraFocusInstruction(await getCameraFocus(), _revWithRefs)
+    const _revFocus = await getCameraFocus();
+    const _revEyes = await getCameraEyes();
+    const _revFocusMatchesEyes = _revFocus && _revEyes && _revFocus.trim().toLowerCase() === _revEyes.trim().toLowerCase();
+    const _revMultiLine = (_revFocusMatchesEyes ? "" : cameraFocusInstruction(_revFocus, _revWithRefs))
         + await cameraDirectionInstruction()
-        + cameraEyesInstruction(await getCameraEyes())
-        + cameraNoReferenceInstruction(await cameraReferencesWillBeSent(), _revWithRefs)
+        + cameraEyesInstruction(_revEyes)
+        + cameraNoReferenceInstruction(_revRefsWillBeSent, _revWithRefs)
         + (_revSet
             ? cameraSetInstruction(_revSet)
             :  "");
     const body = [
         instruction,
+        _revRosterLine,
         _revRefLine,
         _revMultiLine,
+        _revPassageLine,
         `\nCurrent prompt:\n${anchor.prompt}`,
         `\nWhat is wrong with the photo: ${critique.trim()}`,
         history
     ].join("\n");
 
+    const _revCtxOpts: any = { suppressScriptHooks: 'self' };
+    if (anchor.sectionId && typeof anchor.offset === "number") {
+        _revCtxOpts.position = { sectionId: anchor.sectionId, offset: anchor.offset };
+    }
     const res = await routedGenerateWithStory(
         [{ role: "user", content: body }],
         { model: "glm-4-6", max_tokens: CAMERA_PROMPT_MAX_TOKENS, temperature: 0.6 },
-        { position: { sectionId: anchor.sectionId, offset: 0 }, suppressScriptHooks: 'self' },
+        _revCtxOpts,
         undefined,
         'background'
     );

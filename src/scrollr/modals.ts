@@ -191,7 +191,14 @@ async function triggerScrollrInboxDM(
     const langInstr    = chatLang ? `\nYou must use the following language: ${chatLang}.` : "";
     const timeCtx      = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
 
-    const systemBlock = `${loreText}\n${personaInstr}${langInstr}\n${imageInstr}${timeCtx}`;
+    const _dmStyleLine = buildPersonaStyleLine(
+        authorContact.emojiType ?? null,
+        authorContact.emojiFrequency ?? -1,
+        roleplayOn(authorContact)
+    );
+    const _dmVerbosityLine = buildPersonaVerbosityLine(authorContact.replyVerbosity);
+    const _dmStyleBlock = [_dmStyleLine, _dmVerbosityLine].filter(Boolean).join(" ");
+    const systemBlock = `${loreText}\n${personaInstr}${_dmStyleBlock ? `\n${_dmStyleBlock}` : ""}${langInstr}\n${imageInstr}${timeCtx}`;
 
     const threadId = getThreadId(chatState.currentPersonaId, authorContact.lorebookId, false);
     const thread   = (chatState.threads[threadId] || []).slice(-20);
@@ -226,10 +233,8 @@ async function triggerScrollrInboxDM(
 
     const response = await routedGenerate(messages, { ...genParams, max_tokens: maxOut });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
-    let replyText = (response.choices[0].text || "").trim()
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
-        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
+    let replyText = stripReasoningArtifacts(response.choices[0].text || "")
+        .replace(new RegExp(`^\\s*${escapeRegExp(authorName)}\\s*[:：]\\s*`, "i"), "")
         .trim();
     if (!replyText) return;
 

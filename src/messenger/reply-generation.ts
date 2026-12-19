@@ -410,7 +410,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         // Xialong leash: who it is and what matters, as the very last thing it reads.
         try {
             if (!contact.isGroup && !replyAsPersona && isXialongModelCode(String(chatParams?.model || ""))) {
-                const _anchor = await xialongAnchor(contact, contactName, currentPersonaName);
+                const _xlInPerson = messages.some(m => typeof m.content === "string" && m.content.includes("[ IN-PERSON SCENE:"));
+                const _anchor = await xialongAnchor(contact, contactName, currentPersonaName, { inPerson: _xlInPerson, enableCoT });
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_anchor}` : _anchor;
             }
         } catch (e) { /* the anchor is optional */ }
@@ -491,8 +492,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // Group: extract sender name from RAW model output BEFORE any stripping.
             // This keeps sender resolution stable when enableCoT is off and header cleanup runs.
             if (contact.isGroup) {
-                const _thoughtCloseIdx = rawModelReply.indexOf('⟆');
-                const _rawAfterThought = _thoughtCloseIdx !== -1 ? rawModelReply.slice(_thoughtCloseIdx + 1) : rawModelReply;
+                const _rawNoThink = rawModelReply
+                    .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*?<\/\1>/gi, "")
+                    .replace(/^[\s\S]*<\/(?:think|thinking|reasoning|redacted_thinking)>/i, "")
+                    .trim();
+                const _thoughtCloseIdx = _rawNoThink.indexOf('⟆');
+                const _rawAfterThought = _thoughtCloseIdx !== -1 ? _rawNoThink.slice(_thoughtCloseIdx + 1) : _rawNoThink;
                 const _looksLikePromptHeader = (value: string): boolean => {
                     const v = (value || "").trim();
                     if (!v) return true;
@@ -943,7 +948,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 // Strict group+CoT format gate.
                 // Required order: 【Character】 -> ⟅THOUGHT: ...⟆ -> Message.
                 if (enableCoT) {
-                    const _strictOrder = (rawParserInputAccepted || "").match(/^\s*【\s*(.{1,50}?)\s*】\s*(?:\r?\n|\s)*⟅\s*THOUGHT\s*:/i);
+                    const _strictInput = (rawParserInputAccepted || "")
+                        .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*?<\/\1>/gi, "")
+                        .replace(/^[\s\S]*<\/(?:think|thinking|reasoning|redacted_thinking)>/i, "")
+                        .trim();
+                    const _strictOrder = _strictInput.match(/^\s*【\s*(.{1,50}?)\s*】\s*(?:\r?\n|\s)*⟅\s*THOUGHT\s*:/i);
                     if (!_strictOrder) {
                         if (!(_partialCotFallbackAccepted && _preCoTSenderName)) {
                             api.v1.ui.toast("Format error: Group CoT reply must start with 【Name】 then ⟅THOUGHT: ...⟆.", { type: "warning" });
