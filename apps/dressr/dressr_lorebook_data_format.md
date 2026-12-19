@@ -206,7 +206,7 @@ prose: thick fuzzy crew socks
 
 ## 8. Profile Dress Rules (`## dressr:`)
 
-Dressr 1.1.7 reads hard clothing rules from a character's **own lorebook entry** (the entry that the contact links to). Write each rule on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the rules do not change the story.
+Dressr reads hard clothing rules from a character's **own lorebook entry** (the entry that the contact links to), and from the character's part of a `<<<DRESSR_DATA>>>` block in any entry (Dressr 1.11.0+, see "Rules in Dressr Data and in the Closet"). The rules of both places apply together. Write each rule on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the rules do not change the story.
 
 ```text
 ## dressr:no_bra dressr:never_skirts
