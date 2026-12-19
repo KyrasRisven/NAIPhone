@@ -11,7 +11,8 @@
 # The nightly builds (variable NIGHTLY_BRANCH):
 # tools/nightly-site.mjs builds that branch of this repo and puts it in the folder
 # "nightly" of the same site, with no release. In a repo with no BACKUP_OF, the rest
-# of the site comes from its own releases, the same as in pages.yml.
+# of the site comes from its own releases, the same as in pages.yml. After a push to
+# that branch, nightly-on-push.yml starts this workflow, so it does not wait an hour.
 #
 # One-time setup in the backup repo:
 #   1. Settings > Secrets and variables > Actions > Variables: add the variable

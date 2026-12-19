@@ -38,6 +38,7 @@ Merge the pull request that holds these files:
 - `.github/workflows/draft-release.yml`
 - `.github/workflows/pages.yml`
 - `.github/workflows/backup-site.yml`
+- `.github/workflows/nightly-on-push.yml`
 - `tools/pages-site.mjs`
 - `tools/nightly-site.mjs`
 
@@ -141,7 +142,9 @@ Do this in the repo that holds the branch. The backup repo works well for this, 
 5. Open **Actions › Backup site**, click **Run workflow**, keep the branch `main`, and start it.
 6. When the run is green, open <https://kyrasrisven.github.io/NAIPhone/nightly/latest/latest.json>. It must show your branch at `"branch"`.
 
-From now on, the workflow looks at the branch once an hour. It builds only when the branch has a new commit or the main repo has a new release.
+From now on, each push to this branch starts "Backup site" by itself, through the workflow "Nightly on push". For this, the branch must hold the file `nightly-on-push.yml`. "Backup site" also runs once an hour, to find new releases of the main repo. It builds the branch only when there is a new commit or a new release.
+
+Always run "Backup site" on `main`. The other branches are not allowed to publish the site.
 
 When you start a new branch, change the value of `NIGHTLY_BRANCH`. To stop the nightly builds, delete the variable.
 
@@ -189,6 +192,8 @@ The workflow makes the version from the last release and the time (UTC) of the l
 | No "Run workflow" button | The file is not on the default branch | Merge it into `main`, or sync the fork |
 | "Backup site" is always skipped | `BACKUP_OF` and `NIGHTLY_BRANCH` are missing, or they are secrets | Add them on the "Variables" tab |
 | The warning `Nightly: the branch … did not build` | The branch does not exist, or `npm run check` fails there | Read the log of the step "Add the nightly builds", then correct the variable or the code |
+| `Branch "after-…" is not allowed to deploy to github-pages` | "Backup site" ran on the nightly branch | Run it again, with the branch `main` |
+| A push does not start "Backup site" | The branch does not hold `nightly-on-push.yml`, or its name differs from `NIGHTLY_BRANCH` | Merge `main` into the branch, or correct the variable |
 | No nightly build for a change | The branch does not hold the last release yet | Merge the release into the branch |
 | `The release … has no .zip file` | The release has no attached file | Attach the zip, then run "Publish release to Pages" by hand |
 | `No published full release` | The main repo has no release with a tag such as `v9.1.11` and a zip | Publish a full release first |
