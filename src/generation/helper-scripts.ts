@@ -325,10 +325,10 @@ function routedGenerateWithStory(...args: any[]): Promise<any> {
 // question to that model then starts with the room.
 const THINKING_ROOM_TOKENS = 500;
 const _modelsThatThink = new Set<string>();
-async function generateShortAnswer(prompt: string, genParams: any, maxTokens: number, usageLabel: string, behaviour?: string): Promise<string> {
+async function generateShortAnswer(messages: Message[], genParams: any, maxTokens: number, usageLabel: string, behaviour?: string): Promise<string> {
     const model = String(genParams?.model || "");
     const ask = async (max: number): Promise<string> => {
-        const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: max }, undefined, behaviour);
+        const response = await routedGenerate(messages, { ...genParams, max_tokens: max }, undefined, behaviour);
         const raw = String(response?.choices?.[0]?.text || "");
         await appendOutputTokenUsage(raw, genParams.model, usageLabel);
         return stripThinkBlocks(raw).trim();

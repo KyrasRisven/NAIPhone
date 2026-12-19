@@ -166,16 +166,18 @@ async function takePlixSnapshot(chatIds: string[]): Promise<PlixSnapshot> {
 async function applyPlixActions(lines: string[]): Promise<string[]> {
     const s = await getChatState();
     const done: string[] = [];
+    let storyBeatInsertOffset = 0;
+    const chatBeatInsertOffsets = new Map<string, number>();
     const storyArc = (): Promise<StoryArc> => getArc("story").then(a => a || emptyStoryArc());
     for (const line of lines) {
-        const p = line.split("|").map(x => x.trim());
+        const p = line.split("|").map(x => x.trim().replace(/^<(.+)>$/, "$1").trim());
         const cmd = (p[0] || "").toLowerCase().replace(/\s+/g, " ");
         try {
             if (cmd === "beat add" && p[1]) {
                 const a = await storyArc();
                 const at = a.beats.findIndex(b => !b.done);
                 const nb = { id: arcBeatId(), text: p[1] };
-                if (at < 0) a.beats.push(nb); else a.beats.splice(at + 1, 0, nb);
+                if (at < 0) a.beats.push(nb); else { a.beats.splice(at + 1 + storyBeatInsertOffset, 0, nb); storyBeatInsertOffset++; }
                 a.enabled = true;
                 await saveArc("story", a); done.push(`➕ Story beat: ${p[1]}`);
             } else if (cmd === "beat replace" && p[1]) {
@@ -201,8 +203,9 @@ async function applyPlixActions(lines: string[]): Promise<string[]> {
                 const c = findChatByName(s, p[1]); if (!c) continue;
                 const a = (await getArc(c.lorebookId)) || emptyStoryArc();
                 const at = a.beats.findIndex(b => !b.done);
+                const off = chatBeatInsertOffsets.get(c.lorebookId) || 0;
                 const nb = { id: arcBeatId(), text: p[2] };
-                if (at < 0) a.beats.push(nb); else a.beats.splice(at + 1, 0, nb);
+                if (at < 0) a.beats.push(nb); else { a.beats.splice(at + 1 + off, 0, nb); chatBeatInsertOffsets.set(c.lorebookId, off + 1); }
                 a.enabled = true;
                 await saveArc(c.lorebookId, a); done.push(`➕ Beat for ${c.displayName}: ${p[2]}`);
             } else if (cmd === "pacing" && p[1] && p[2]) {
@@ -226,21 +229,25 @@ async function applyPlixActions(lines: string[]): Promise<string[]> {
 
 async function askPlix(message: string, focusId: string | null): Promise<{ say: string; changes: string[] }> {
     const st = await getPlixState();
-    const history = st.log.slice(-8).map(e => `${e.who === "me" ? "Player" : "Plix"}: ${e.text}`).join("\n");
-    const prompt = [
+    const history = st.log.slice(-8).map(e => `${e.who === "me" ? "Player" : "Plix"}: ${e.text.split("\n\n")[0].trim()}`).join("\n");
+    const sys = [
         PLIX_RULES,
-        `--- What you can see ---\n${await buildPlixContext(focusId)}`,
-        history ? `--- Your conversation with the player so far ---\n${history}` : "",
-        `--- The player says ---\n${message}`
+        `--- What you can see ---\n${await buildPlixContext(focusId)}`
+    ].filter(Boolean).join("\n\n");
+    const user = [
+        history ? `--- Earlier conversation ---\n${history}` : "",
+        `--- The player says ---\n${message}`,
+        "Answer in this format and nothing else (no markdown bolding or bullets on SAY/DO):\nSAY: <one to three short, friendly sentences, with at most one emoji>\nDO: ... (zero or more lines)"
     ].filter(Boolean).join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 260 });
+    const response = await routedGenerate([{ role: "system", content: sys }, { role: "user", content: user }], { ...genParams, max_tokens: 520 });
     let raw = String(response?.choices?.[0]?.text || "");
     await appendOutputTokenUsage(raw, genParams.model, "Plix");
-    raw = stripThinkBlocks(raw).trim();
-    const sayM = raw.match(/SAY\s*:\s*([\s\S]*?)(?=\n\s*DO\s*:|$)/i);
-    const say = (sayM ? sayM[1] : raw.split("\n").filter(l => !/^\s*DO\s*:/i.test(l)).join(" ")).replace(/\s+/g, " ").trim().slice(0, 600) || "Hmm, I got a bit wobbly there. Try again? 🫧";
-    const actions = Array.from(raw.matchAll(/^\s*DO\s*:\s*(.+)$/gim)).map(m => m[1].trim()).slice(0, 6);
+    raw = stripReasoningArtifacts(raw).trim();
+    const sayM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?SAY(?:\*\*)?\s*:\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:|$)/im);
+    const doRx = /^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:\s*(.+)$/gim;
+    const say = (sayM ? sayM[1] : raw.split("\n").filter(l => !/^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:/i.test(l)).join(" ")).replace(/\s+/g, " ").trim().slice(0, 600) || "Hmm, I got a bit wobbly there. Try again? 🫧";
+    const actions = Array.from(raw.matchAll(doRx)).map(m => m[1].trim()).slice(0, 6);
     let changes: string[] = [];
     if (actions.length) {
         const ids = s_allChatIds(await getChatState());

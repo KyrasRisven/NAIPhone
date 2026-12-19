@@ -180,15 +180,15 @@ async function generateContactSecret(contact: ChatContact): Promise<string> {
     const state = await getChatState();
     const me = await resolveDisplayName(state.currentPersonaId);
     const them = contact.displayName || (entry && entry.displayName) || "This character";
-    const prompt = [
-        `--- Character: ${them} ---\n${String((entry && entry.text) || "").slice(0, 3000)}`,
+    const sys = `--- Character: ${them} ---\n${String((entry && entry.text) || "").slice(0, 3000)}`;
+    const user = [
         `Write ${them}'s hidden agenda toward ${me}, for a text-message roleplay. It must fit the character above, give them a reason to steer conversations, and be something ${me} could plausibly uncover.`,
-        `Answer in exactly two short lines and nothing else:\nWANTS: <what ${them} secretly wants from ${me}>\nHIDING: <what ${them} is keeping from ${me}>`
+        `Answer in exactly two short lines and nothing else (no markdown bolding or bullets):\nWANTS: <what ${them} secretly wants from ${me}>\nHIDING: <what ${them} is keeping from ${me}>`
     ].join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const raw = await generateShortAnswer(prompt, genParams, 140, "Director");
-    const wants = raw.match(/WANTS\s*:\s*(.+)/i);
-    const hiding = raw.match(/HIDING\s*:\s*(.+)/i);
+    const raw = await generateShortAnswer([{ role: "system", content: sys }, { role: "user", content: user }], genParams, 300, "Director");
+    const wants = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?WANTS(?:\*\*)?\s*:\s*(.+)/im);
+    const hiding = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?HIDING(?:\*\*)?\s*:\s*(.+)/im);
     if (wants || hiding) {
         return [wants ? `Wants: ${wants[1].trim()}` : "", hiding ? `Hiding: ${hiding[1].trim()}` : ""].filter(Boolean).join("\n").slice(0, 500);
     }

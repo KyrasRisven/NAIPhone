@@ -155,13 +155,10 @@ async function storyArcLorebookEntry(): Promise<any | null> {
 let _arcCheckRunning = false;
 
 async function askModelBeatHappened(beat: string, transcript: string): Promise<boolean> {
-    const prompt = [
-        `--- Recent events ---\n${transcript.slice(-6000)}`,
-        `Has this clearly happened in the recent events above? "${beat}"`,
-        "Answer with one word: YES or NO."
-    ].join("\n\n");
+    const sys = `You check whether a story beat has already happened in the events provided.\n\n--- Recent events ---\n${transcript.slice(-6000)}`;
+    const user = `Has this clearly happened in the recent events above (not just talked about or planned)?\n"${beat}"\nAnswer with one word: YES or NO.`;
     const genParams = await getEffectiveGenParams();
-    const raw = await generateShortAnswer(prompt, genParams, 6, "Story arc", "background");
+    const raw = await generateShortAnswer([{ role: "system", content: sys }, { role: "user", content: user }], genParams, 180, "Story arc", "background");
     return /^\W*YES\b/.test(raw.toUpperCase());
 }
 
@@ -265,31 +262,47 @@ async function draftArcWithModel(scope: ArcScope, idea: string): Promise<StoryAr
     const me = await resolveDisplayName(s.currentPersonaId);
     let cast = "";
     let recent = "";
+    let isGroupScope = false;
     if (scope === "story") {
         cast = entries.filter((e: any) => s.contacts.some(c => c.lorebookId === e.id) && !isDeletedContact(s, e.id))
             .slice(0, 8).map((e: any) => `${e.displayName}: ${String(e.text || "").replace(/\s+/g, " ").slice(0, 400)}`).join("\n");
         recent = await storyTailForArc(3000);
     } else {
         const c = s.contacts.find(x => x.lorebookId === scope);
-        const e = entries.find((x: any) => x.id === scope);
-        cast = `${c ? c.displayName : "Them"}: ${String((e && e.text) || "").replace(/\s+/g, " ").slice(0, 1200)}`;
+        isGroupScope = !!c?.isGroup;
+        if (c?.isGroup && Array.isArray(c.memberIds) && c.memberIds.length) {
+            cast = c.memberIds
+                .filter(id => id !== s.currentPersonaId && !isDeletedContact(s, id))
+                .slice(0, 8)
+                .map(id => {
+                    const mc = s.contacts.find(x => x.lorebookId === id);
+                    const me2 = entries.find((x: any) => x.id === id);
+                    return `${mc?.displayName || me2?.displayName || id}: ${String((me2 && me2.text) || "").replace(/\s+/g, " ").slice(0, 400)}`;
+                }).join("\n");
+        } else {
+            const e = entries.find((x: any) => x.id === scope);
+            cast = `${c ? c.displayName : "Them"}: ${String((e && e.text) || "").replace(/\s+/g, " ").slice(0, 1200)}`;
+        }
         recent = await chatTranscriptForArc(scope);
     }
-    const prompt = [
+    const sys = [
         cast ? `--- Characters ---\n${cast}` : "",
         recent ? `--- Recent events ---\n${recent}` : "",
-        idea.trim() ? `--- What the author wants ---\n${idea.trim()}` : "",
-        `Outline the rest of this ${scope === "story" ? "story" : `text-message story between ${me} and these characters`} as 4 to 7 beats and an ending. Each beat is one short sentence saying what happens. Start from where things stand now.`,
-        "Answer in exactly this format and nothing else:\nBEAT: <sentence>\nBEAT: <sentence>\n...\nENDING: <one or two sentences>"
+        idea.trim() ? `--- What the author wants ---\n${idea.trim()}` : ""
     ].filter(Boolean).join("\n\n");
+    const whoLabel = isGroupScope ? "these characters" : (s.contacts.find(x => x.lorebookId === scope)?.displayName || "the other character");
+    const user = [
+        `Outline the rest of this ${scope === "story" ? "story" : `text-message story between ${me} and ${whoLabel}`} as 4 to 7 beats and an ending. Each beat is one short sentence saying what happens. Start from where things stand now.`,
+        "Answer in exactly this format and nothing else (no markdown bolding or bullets):\nBEAT: <sentence>\nBEAT: <sentence>\n...\nENDING: <one or two sentences>"
+    ].join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const raw = await generateShortAnswer(prompt, genParams, 420, "Story arc");
-    const beats = Array.from(raw.matchAll(/^\s*BEAT\s*:\s*(.+)$/gim)).map(m => m[1].trim()).filter(Boolean).slice(0, 10);
-    const endM = raw.match(/ENDING\s*:\s*([\s\S]+)$/i);
+    const raw = await generateShortAnswer(sys ? [{ role: "system", content: sys }, { role: "user", content: user }] : [{ role: "user", content: user }], genParams, 650, "Story arc");
+    const beats = Array.from(raw.matchAll(/^\s*(?:[-*\u2022]|\d+[.)])?\s*(?:\*\*)?BEAT(?:\s*\d+)?(?:\*\*)?\s*:\s*(.+)$/gim)).map(m => m[1].replace(/^\*\*\s*/, "").trim()).filter(Boolean).slice(0, 10);
+    const endM = raw.match(/^\s*(?:[-*\u2022]\s*)?(?:\*\*)?ENDING(?:\*\*)?\s*:\s*([\s\S]+)$/im);
     if (!beats.length && !endM) return null;
     const arc = (await getArc(scope)) || emptyStoryArc();
-    arc.beats = beats.map(t => ({ id: arcBeatId(), text: t }));
-    arc.ending = endM ? endM[1].replace(/\s+/g, " ").trim().slice(0, 500) : arc.ending;
+    if (beats.length) arc.beats = beats.map(t => ({ id: arcBeatId(), text: t }));
+    if (endM) arc.ending = endM[1].replace(/\s+/g, " ").trim().slice(0, 500);
     arc.enabled = true;
     delete arc.pendingBeatId;
     arc.sinceCheck = 0;

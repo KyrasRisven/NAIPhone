@@ -627,24 +627,22 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             const summarizationRules = await getLlmInstructionText("messenger_chat_summarization", undefined, {
                                                 SUMMARY_WORD_LIMIT: String(summarization_words_limit)
                                             });
-                                            const systemPrompt = loreBlock + "[ SYSTEM INSTRUCTION ]\n" + summarizationRules + "\n\n" + threadHeader + "\n\n" + sumTranscript;
+                                            const sysPrompt = `${loreBlock}[ SYSTEM INSTRUCTION ]\n${summarizationRules}`.trim();
+                                            const userPrompt = `${threadHeader}\n\n${sumTranscript}`.trim();
                                             api.v1.ui.toast("Generating summary...", { type: "info" });
                                             isSummarizingChat = true;
                                             await renderChatWindow(contactId, false);
                                             try {
                                                 const genP = await getEffectiveGenParams();
-                                                const sumParams: GenerationParams = { ...genP, max_tokens: summarization_words_limit * 2 };
-                                                const sumResponse = await routedGenerate([{ role: "system", content: systemPrompt }], sumParams);
+                                                const sumParams: GenerationParams = { ...genP, max_tokens: Math.max(260, summarization_words_limit * 2) };
+                                                const sumResponse = await routedGenerate([{ role: "system", content: sysPrompt }, { role: "user", content: userPrompt }], sumParams);
                                                 await appendOutputTokenUsage((sumResponse?.choices?.[0]?.text || ""), sumParams.model, "Chat");
                                                 let summaryRaw = formatRawModelReply(
                                                     ((sumResponse && sumResponse.choices && sumResponse.choices[0] && sumResponse.choices[0].text) || "").trim(),
                                                     resolveModelCodeForFormatting(String(sumParams?.model || ""))
                                                 );
-                                                // Strip <think>...</think> blocks (reasoning models)
-                                                summaryRaw = summaryRaw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-                                                // Strip orphan </think> and open <think> (truncated reasoning block)
-                                                summaryRaw = summaryRaw.replace(/<\/think>/gi, "").trim();
-                                                summaryRaw = summaryRaw.replace(/<think>[\s\S]*/gi, "").trim();
+                                                // Strip reasoning artifacts (closed, truncated, unopened </think>, etc.)
+                                                summaryRaw = stripReasoningArtifacts(summaryRaw);
                                                 // Strip trailing *** chapter markers (model chapter-end convention)
                                                 summaryRaw = summaryRaw.replace(/\*{3,}\s*$/g, "").trim();
                                                 // Remove any trailing system instruction echo (starts with [SYSTEM INSTRUCTION] or ----)

@@ -119,8 +119,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // (the placeholder goes first, so its sentence is not lost with it), and the *sighs* line:
     // actions there go in their own bubble.
     const _isLocChat = contactId === LOCATION_CHAT_ID;
+    const _noEmojiForPersona = _isLocChat || (contact.emojiFrequency ?? -1) === 0 || !_casualEmoji && !contact.isGroup && (contact.emojiType ?? null) === null;
     const personaInstruction = buildMessagingPersonaInstruction(
-        _isLocChat
+        _noEmojiForPersona
             ? dropEmojiSentences(String(personaInstructionTemplate || "").replace(/\{, expressive emojis\/kaomojis\}/g, ""))
             : (personaInstructionTemplate || ""),
         messengerContextLine,
@@ -136,6 +137,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const enableCoT = forceDisableCoT ? false : (genPrefs.enableCoT || false);
     const enableChatImages = genPrefs.enableChatImages !== false;
     const forceImgReq = (appCache.chat_sim_force_image || {})[contactId] === true;
+    const _mustIncludeImage = forceImgReq || forceRequireImagePrompt === true;
     // enableChatImages === false is the hard "no images" block: it wins over force.
     const allowImagePromptInReply = !enableChatImages ? false : (forceRequireImagePrompt ? true : (forceDisableImagePrompt ? false : (forceImgReq || enableChatImages)));
     const imageGenInstructionRaw = await getLlmInstructionText("image_gen_prompt");
@@ -170,6 +172,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (effectiveEnableCoT && cotPromptBase) {
         maxOutputTokens += cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit);
     }
+    if (allowImagePromptInReply && _mustIncludeImage) {
+        maxOutputTokens += 220;
+    }
 
     const genParams = await getEffectiveGenParams();
     // Xialong does not end its own turn: it writes until the budget runs out,
@@ -177,7 +182,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // A smaller ceiling means less to cut away, and less temptation to fill.
     if (isXialongModelCode(String(genParams.model || ""))) {
         maxOutputTokens = XIALONG_REPLY_BASE_TOKENS
-            + ((effectiveEnableCoT && cotPromptBase) ? cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit) : 0);
+            + ((effectiveEnableCoT && cotPromptBase) ? cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit) : 0)
+            + (allowImagePromptInReply ? (_mustIncludeImage ? 220 : 120) : 0);
     }
     const contextMode: ContextMode = contact.isGroup ? 'group' : 'dm';
     const totalContextBudget = await resolveContextTokenBudget(options?.backgroundActivity === true);
@@ -255,7 +261,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         ...genParams,
         max_tokens: maxOutputTokens,
         stop: [
-            ...(replyAsPersona && !contact.isGroup ? _stopFor(contactName) : _stopFor(currentPersonaName)),
+            ...(replyAsPersona && contact.isGroup
+                ? []
+                : (replyAsPersona && !contact.isGroup ? _stopFor(contactName) : _stopFor(currentPersonaName))),
             `\nSystem:`,
             `\n[System]`
         ]
@@ -332,13 +340,17 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _offlineNames = [..._offlineIds]
             .map(id => groupMembersInfo.find(m => m.id === id)?.name)
             .filter((n): n is string => !!n);
-        const _forbiddenRoles = [`${currentPersonaName} (user)`, ..._offlineNames];
+        const _forbiddenRoles = replyAsPersona
+            ? [..._offlineNames]
+            : [`${currentPersonaName} (user)`, ..._offlineNames];
         const _forcedMemberName = _forcedGenSenderId
             ? (groupMembersInfo.find(m => m.id === _forcedGenSenderId)?.name || "")
             : "";
         let _constraintLine = "";
         _groupReplyAsTailRef.v = "";
-        if ((_forcedGenSenderId && _forcedMemberName) || _availableMembers.length === 1) {
+        if (replyAsPersona) {
+            _constraintLine = "";
+        } else if ((_forcedGenSenderId && _forcedMemberName) || _availableMembers.length === 1) {
             const _target = _forcedMemberName || _availableMembers[0]?.name || "";
             if (_target) _constraintLine = `You must reply as ${_target}.`;
         } else if (_availableMembers.length >= 2) {
@@ -349,17 +361,20 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _groupLangOverrideLine = (_overridePreferableLanguage && _groupReplyLanguage)
             ? `\nMembers must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${_groupReplyLanguage}.\n`
             : "";
-        const _groupModeTemplate = _isLocChat
+        let _groupModeTemplate = _isLocChat
             ? dropEmojiSentences(await getLlmInstructionText("messenger_group_mode"))
             : await getLlmInstructionText("messenger_group_mode");
+        if (replyAsPersona) {
+            _groupModeTemplate = _groupModeTemplate.replace(/\nFormat your reply[^\n]*\n?/i, "\n");
+        }
         chatModeInstruction = applyLlmInstructionVars(_groupModeTemplate, {
             GROUP_NAME: contact.displayName || "",
             MEMBERS_LIST: _membersLine,
             // 8.51.0: who may reply changes every turn, so it is said at the end
             // of the prompt (see _groupReplyAsTail), keeping this block cached.
             REPLY_AS: "",
-            S: _offlineNames.length === 0 ? "" : "s",
-            FORBIDDEN_NAMES: _forbiddenRoles.join(", "),
+            S: _forbiddenRoles.length <= 1 ? "" : "s",
+            FORBIDDEN_NAMES: _forbiddenRoles.length ? _forbiddenRoles.join(", ") : "none",
             MEMBER_STYLE_RULES: _memberStyleBlock,
             LANGUAGE_OVERRIDE: _groupLangOverrideLine
         });
@@ -371,13 +386,17 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             : ((_forcedGenSenderId !== null || _availableMembers.length === 1)
                 ? `You must reply as ${_forcedMemberName || _availableMembers[0]?.name || ""}.`
                 : `Choose a character from these available members: ${_groupAvailableNames}.`);
-        const _forbidCurrentPersonaLine = groupMembersInfo.some(m => m.id === currentPersonaId)
+        const _forbidCurrentPersonaLine = (!replyAsPersona && groupMembersInfo.some(m => m.id === currentPersonaId))
             ? ` Do not reply as ${currentPersonaName}.`
             : "";
-        const _groupImageClause = forceImgReq
-            ? "It must include an image prompt. "
-            : (enableChatImages ? "It may contain an image prompt if mentioned in character's last message or implied by context. " : "");
-        const _groupImageFormat = forceImgReq ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘";
+        const _groupImageClause = !allowImagePromptInReply
+            ? ""
+            : (_mustIncludeImage
+                ? " It must include an image prompt."
+                : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
+        const _groupImageFormat = !allowImagePromptInReply
+            ? ""
+            : (_mustIncludeImage ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘");
         const _groupCotMiddle = effectiveEnableCoT ? "their thought block followed by " : "";
         const _groupCotFormat = effectiveEnableCoT ? "\n⟅THOUGHT: ...⟆\n" : " ";
         const _groupReplyTemplate = _isLocChat
@@ -474,7 +493,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _privateLangOverride = _privateChatLanguage
             ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${_privateChatLanguage}.\n`
             : "";
-        const _privateModeTemplate = await getLlmInstructionText("messenger_private_mode");
+        const _privateModeTemplate = (_privateStyleContact.emojiFrequency ?? -1) === 0
+            ? dropEmojiSentences(await getLlmInstructionText("messenger_private_mode"))
+            : await getLlmInstructionText("messenger_private_mode");
         chatModeInstruction = applyLlmInstructionVars(_privateModeTemplate, {
             CONTACT_NAME: contactName,
             PERSONA_NAME: currentPersonaName,
@@ -765,10 +786,14 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         } catch {}
     }
     const chatLanguage = (contact.replyLanguage || "").trim();
-    const languageInstruction = chatLanguage ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${chatLanguage}.\n` : "";
     const messengerLanguage = (genPrefs.messengerLanguage || "").trim();
-    const messengerLanguageBlock = messengerLanguage ? `\n[ Use following language: ${messengerLanguage} ]` : "";
-    const reinforcementRaw = enableChatImages ? await getLlmInstructionText("messenger_image_reinforcement") : "";
+    // Deduplicate language instructions: chatModeInstruction already contains contact language for DMs
+    // and global override for groups when overridePreferableLanguage is on.
+    const _emitFallbackGlobalLang = messengerLanguage && !chatLanguage && !contact.isGroup;
+    const messengerLanguageBlock = _emitFallbackGlobalLang ? `[ Use following language: ${messengerLanguage} ]` : "";
+    const _emitImagesNow = allowImagePromptInReply && !(_inPerson && !_mustIncludeImage);
+    const _effectiveImageGenInstruction = _emitImagesNow ? imageGenInstruction : "";
+    const reinforcementRaw = _emitImagesNow ? await getLlmInstructionText("messenger_image_reinforcement") : "";
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
     const _speaker = replyAsPersona ? currentPersonaName : String(contact.displayName || contactName || "They");
     const _listener = replyAsPersona ? String(contact.displayName || contactName || "them") : currentPersonaName;
@@ -782,9 +807,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const systemBlocks = [
         loreText.trim(),
         personaInstruction,
-        languageInstruction.trim(),
-        imageGenInstruction,
-        messengerLanguageBlock.trim(),
+        _effectiveImageGenInstruction,
+        messengerLanguageBlock,
         localCtxBlock.trim(),
         providerLocationBlock.trim(),
         chatModeInstruction.trim(),
@@ -796,10 +820,15 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
 
     const messages: Message[] = [];
     const narrativeAwarenessInstr = await getLlmInstructionText("messenger_narrative_awareness");
-    if (storyText) messages.push({ role: 'system', content: `[ NARRATIVE CONTEXT ]\nThe following is the recent story text. The characters are aware of these events:\n---\n${storyText}\n---\n[ END CONTEXT ]\n\n${narrativeAwarenessInstr}` });
-    messages.push({ role: 'system', content: systemBlock });
+    const _narrativeBlock = storyText
+        ? `[ NARRATIVE CONTEXT ]\nThe following is the recent story text. The characters are aware of these events:\n---\n${storyText}\n---\n[ END CONTEXT ]\n\n${narrativeAwarenessInstr}`
+        : "";
+    // Merge narrative context and system block into one leading system turn for standard chat-template compatibility.
+    const _combinedSystem = [_narrativeBlock, systemBlock].filter(Boolean).join("\n\n");
+    messages.push({ role: 'system', content: _combinedSystem });
     const userBanWords = (contact.banWords || "").trim();
-    const autoEmoBans = genPrefs.filterSameEmos !== false
+    const _emojiBannedNow = _isLocChat || _inPerson || (contact.emojiFrequency ?? -1) === 0;
+    const autoEmoBans = (!_emojiBannedNow && genPrefs.filterSameEmos !== false)
         ? collectRecentNpcEmoticonBans(history, replyAsPersona ? contactId : currentPersonaId).join(", ").trim()
         : "";
     const banWordsMerged = [userBanWords, autoEmoBans].filter(Boolean).join(", ");
@@ -942,7 +971,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     }
     const userContent = _parts.join("\n\n").replace(/\n{3,}/g, "\n\n");
     const _dmOtherChatsFragment = _hasRelatedChatsInContext
-        ? "Use other chats for context awareness but do not reply to them. "
+        ? " Use other chats for context awareness but do not reply to them."
         : "";
     const _likeReactionInstruction = options?.reactionOnLikedPost
         ? ` It must be a reaction on ${currentPersonaName} liking their recent social media post shown above.`
@@ -950,9 +979,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const _personaCotLead = effectiveEnableCoT
         ? " First output your private thought in ⟅THOUGHT: ...⟆, then"
         : "";
-    const _imageClause = forceImgReq
-        ? " It must include an image prompt."
-        : (enableChatImages ? " it may contain an image prompt if mentioned in character's last message or implied by context." : "");
+    const _imageClause = !_emitImagesNow
+        ? ""
+        : (_mustIncludeImage
+            ? " It must include an image prompt."
+            : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
     const _replyVerbosityContact = replyAsPersona
         ? (state.contacts.find(c => c.lorebookId === currentPersonaId) || contact)
         : contact;
@@ -979,6 +1010,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     } else {
         nextReplyInstruction = await getLlmInstructionText("messenger_dm_reply_npc", undefined, _replyVars);
     }
+    if (_emojiBannedNow) nextReplyInstruction = dropEmojiSentences(nextReplyInstruction);
     // The phone clock changes every reply, so it goes here at the end (8.51.0)
     // instead of high up in the prompt where it made everything after it uncached.
     // 8.52.0: today's outfits, so what they say matches the photos.

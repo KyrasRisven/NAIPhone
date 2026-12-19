@@ -54,18 +54,22 @@ async function endScene(contactId: string, count: number): Promise<boolean> {
     const nameOf = (id: string) => state.contacts.find(c => c.lorebookId === id)?.displayName || "Someone";
     let tx = sceneMsgs.map(m => sceneLineForSummary(m, nameOf)).filter(Boolean).join("\n");
     if (tx.length > 14000) tx = "(the start of the scene is left out)\n" + tx.slice(-14000);
-    const ctx = await buildSceneShotGenerationContext(contactId);
-    if (!ctx) return false;
-    const base = (ctx.messages.length && ctx.messages[ctx.messages.length - 1].role === "assistant" ? ctx.messages.slice(0, -1) : ctx.messages.slice());
-    base.push({ role: "user", content: `[ THE SCENE ]\n${tx}\n\n[ TASK. This scene is over. Write it up so the story can carry on without the full text. Answer in exactly this form and nothing else:\nTITLE: a title of at most five words\nSUMMARY: three to five sentences, past tense, third person, using the characters' names: where it was, what happened in order, how it ended, and anything that matters afterwards (promises, decisions, changed feelings, secrets learned, where people are now). Only what the scene shows. ]` } as Message);
-    const params = { ...ctx.params, max_tokens: 1100, temperature: Math.min(Number((ctx.params as any).temperature ?? 1), 0.5) } as GenerationParams;
-    const res = await routedGenerate(base, params);
+    const _allEnts = await api.v1.lorebook.entries();
+    const _ce = (_allEnts || []).find((e: any) => e && e.id === contactId);
+    const _sys = [
+        "You summarize completed roleplay scenes factually. Do NOT write in character, do NOT include thoughts or narration markers.",
+        _ce && String(_ce.text || "").trim() ? `--- Character: ${_ce.displayName || contact.displayName} ---\n${String(_ce.text).slice(0, 3000)}` : ""
+    ].filter(Boolean).join("\n\n");
+    const _user = `[ THE SCENE ]\n${tx}\n\n[ TASK. This scene is over. Write it up so the story can carry on without the full text. Answer in exactly this form and nothing else (no markdown bolding or bullets):\nTITLE: a title of at most five words\nSUMMARY: three to five sentences, past tense, third person, using the characters' names: where it was, what happened in order, how it ended, and anything that matters afterwards (promises, decisions, changed feelings, secrets learned, where people are now). Only what the scene shows. ]`;
+    const _gp = await getEffectiveGenParams();
+    const params = { ..._gp, max_tokens: 1100, temperature: Math.min(Number((_gp as any).temperature ?? 1), 0.5) } as GenerationParams;
+    const res = await routedGenerate([{ role: "system", content: _sys }, { role: "user", content: _user }], params);
     try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(params.model || ""), "End scene"); } catch {}   // 8.71.0
-    const raw = formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))).replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\/?think>/gi, "").trim();
-    const tm = raw.match(/TITLE\s*\**\s*[:\-]\s*([^\n]*)/i);
-    const sm = raw.match(/SUMMARY\s*\**\s*[:\-]\s*([\s\S]*)$/i);
+    const raw = stripReasoningArtifacts(formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))));
+    const tm = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?TITLE(?:\*\*)?\s*[:\-]\s*([^\n]*)/im);
+    const sm = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?SUMMARY(?:\*\*)?\s*[:\-]\s*([\s\S]*)$/im);
     const title = (tm ? tm[1] : "").replace(/["*]/g, "").trim().slice(0, 60) || "Scene";
-    const summary = (sm ? sm[1] : raw.replace(/TITLE[^\n]*\n?/i, "")).replace(/\s+/g, " ").trim().slice(0, 1400);
+    const summary = (sm ? sm[1] : raw.replace(/^\s*TITLE[^\n]*\n?/im, "")).replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 1400);
     if (summary.length < 30) { api.v1.error(`[Scene] the summary came back empty. The model returned:\n${raw.slice(0, 600)}`); return false; }
     // Re-read: the chat may have moved while the summary was written.
     const st2 = await getChatState();

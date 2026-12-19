@@ -60,7 +60,7 @@ async function snapshotMomentBlock(contactId: string, atMsgId: string): Promise<
 }
 
 async function buildSceneShotGenerationContext(contactId: string): Promise<{ messages: Message[]; params: GenerationParams } | null> {
-    const baseCtx = await buildChatGenerationContext(contactId);
+    const baseCtx = await buildChatGenerationContext(contactId, true, false, true);
     if (!baseCtx) return null;
 
     const cleanedMessages = baseCtx.messages
@@ -72,6 +72,13 @@ async function buildSceneShotGenerationContext(contactId: string): Promise<{ mes
         })
         .filter((m) => (m.content || "").trim().length > 0) as Message[];
 
+    const _imgProto = (await getLlmInstructionText("image_gen_prompt")) || "";
+    if (_imgProto && !cleanedMessages.some(m => (m.content || "").includes("[ IMAGE SENDING PROTOCOL ]"))) {
+        const sysIdx = cleanedMessages.findIndex(m => m.role === "system");
+        if (sysIdx >= 0) cleanedMessages[sysIdx] = { ...cleanedMessages[sysIdx], content: `${cleanedMessages[sysIdx].content}\n\n${_imgProto}` };
+        else cleanedMessages.unshift({ role: "system", content: _imgProto });
+    }
+
     for (let i = cleanedMessages.length - 1; i >= 0; i--) {
         if (cleanedMessages[i].role === 'user') {
             cleanedMessages.splice(i, 1);
@@ -80,13 +87,13 @@ async function buildSceneShotGenerationContext(contactId: string): Promise<{ mes
     }
 
     cleanedMessages.push({
-        role: 'assistant',
+        role: 'user',
         content: await getLlmInstructionText("messenger_scene_shot")
     });
 
     const params: GenerationParams = {
         ...baseCtx.chatParams,
-        max_tokens: 450,
+        max_tokens: 700,
     };
 
     return { messages: cleanedMessages, params };
@@ -211,16 +218,15 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         const _useSentence = await getSnapshotSentence();
         const povRule = `[ SNAPSHOT TASK. Describe a point-of-view photo through ${viewerName}'s eyes, ${_moment ? "at the moment marked ▶ below (NOT the latest message; lines marked 'later' have not happened yet)" : "right now in this scene"}. Only ${subjectName} is in the photo; ${viewerName} is the camera.\n`
             + `Use ONLY what the story says or clearly implies. Never make up a place, an event or an object. A character's job, hobbies or lorebook entry say who they are, not where they are now. Short lines are fine: fewer tags beat invented ones.\n`
-            + `Answer with exactly three lines of comma-separated image tags (Danbooru style), nothing else:\n`
-            + `PLACE: where they are and the lighting (2 to 8 tags). If the story never says where, write only indoors or outdoors plus the lighting. Write SAME if they are still where the last snapshot was\n`
-            + `CLOTHES: ${_baseClothes ? "SAME if they still wear exactly what is given below; otherwise their clothes now, each with its colour, or what is off (e.g. hoodie removed, black bra), or nude" : "their clothes now, each with its colour, or nude"}\n`
-            + `LOOK: everything else about ${subjectName} at that moment, but NO clothing: hair, marks, mess or wetness, pose, what they are doing or holding, expression, where they look, camera angle (5 to 18 tags)\n`
+            + `Answer with exactly ${_useSentence ? "four" : "three"} lines, nothing else:\n`
+            + `PLACE: comma-separated image tags (Danbooru style) for where they are and the lighting (2 to 8 tags). If the story never says where, write only indoors or outdoors plus the lighting. Write SAME if they are still where the last snapshot was\n`
+            + `CLOTHES: ${_baseClothes ? "SAME if they still wear exactly what is given below; otherwise comma-separated image tags for the FULL current outfit (each with its colour, omitting anything removed), or nude if completely unclothed" : "comma-separated image tags for their full current outfit (each with its colour), or nude if completely unclothed"}\n`
+            + `LOOK: comma-separated image tags for everything else about ${subjectName} at that moment, NO clothing: hair, marks, mess or wetness, pose, what they are doing or holding, expression, where they look, camera angle (5 to 18 tags)\n`
             + (_useSentence ? `ACTION: ONE plain English sentence, 25 words at most, saying what ${subjectName} is doing at that moment: with which hand, to what, and where things are. Start with She, He or They. No names, no clothing, nothing the story does not say. If they are simply standing or sitting there, say just that\n` : "")
-            + (_useSentence ? `No names. Tags only on the first three lines. ]` : `No names, no sentences. ]`)
+            + (_useSentence ? `No names. Use Danbooru tags on the first three lines and plain English only on ACTION. ]` : `No names, no sentences. ]`)
             + (_facts ? `\n[ KNOWN FACTS ]\n${_facts}` : "")
             + (_moment ? `\n[ THE MOMENT ]\n${_moment}` : "");
-        const _instr = ctx.messages.length && ctx.messages[ctx.messages.length - 1].role === "assistant" ? "x" : "";
-        const _base = _instr ? ctx.messages.slice(0, -1) : ctx.messages.slice();
+        const _base = ctx.messages.slice(0, -1);
         const _full = await buildChatGenerationContext(contactId);
         const _tx = _full ? _full.messages.find(m => m.role === "user" && /Recent Messages Transcript|\n[^\n]+: /.test(String(m.content || ""))) : null;
         // With a marked moment, the moment block is the transcript that matters;
@@ -242,7 +248,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
                 const rawText = String(res?.choices?.[0]?.text || "");
                 _lastRaw = rawText;
                 const raw = stripReasoningArtifacts(formatRawModelReply(rawText.trim(), resolveModelCodeForFormatting(String(_params.model || ""))));
-                const pick = (lbl: string) => { const m = raw.match(new RegExp(lbl + "\\s*\\**\\s*[:\\-]\\s*([^\\n]*)", "i")); return m ? m[1].trim() : null; };
+                const pick = (lbl: string) => { const m = raw.match(new RegExp("^\\s*(?:[-*]\\s*)?(?:\\*\\*)?" + lbl + "(?:\\*\\*)?\\s*[:\\-]\\s*([^\\n]*)", "im")); return m ? m[1].replace(/^\*\*\s*/, "").trim() : null; };
                 let placeRaw = pick("PLACE") ?? pick("SCENE");
                 let clothesRaw = pick("CLOTHES") ?? pick("CLOTHING");
                 let lookRaw = pick("LOOK");

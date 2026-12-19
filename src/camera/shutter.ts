@@ -287,7 +287,8 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
     const _priority = await getCameraRefPriority();
     const _refNames = await getCameraReferencedNames();
     const _withRefs = roster.filter(nm => _refNames.has(nm.toLowerCase()));
-    const _refLine = cameraRefPriorityInstruction(_priority, _withRefs);
+    const _refsWillBeSent = await cameraReferencesWillBeSent();
+    const _refLine = _refsWillBeSent ? cameraRefPriorityInstruction(_priority, _withRefs) : "";
     // A set is an explicit instruction; continuity is a hint. Sending both would
     // ask the model to reconcile two descriptions of where it is, so the set
     // wins outright and continuity only speaks when there is no set.
@@ -331,10 +332,17 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
                 ? await lastShotSceneBlock(reshootOf.id, reshootOf.createdAt)
                 : await lastShotSceneBlock()) : ""));
 
-    const _multiLine = cameraFocusInstruction(await getCameraFocus(), _withRefs)
-        + await cameraDirectionInstruction()
-        + cameraEyesInstruction(await getCameraEyes())
-        + cameraNoReferenceInstruction(await cameraReferencesWillBeSent(), _withRefs)
+    const _camFocus = await getCameraFocus();
+    const _camEyes = await getCameraEyes();
+    const _focusMatchesEyes = _camFocus && _camEyes && _camFocus.trim().toLowerCase() === _camEyes.trim().toLowerCase();
+    const _dirLine = await cameraDirectionInstruction();
+    const _baseInstruction = _dirLine && /\bportrait\b/i.test(_dirLine)
+        ? instruction.replace(/Never use the word ["']portrait["'] as a framing tag\.?/i, "")
+        : instruction;
+    const _multiLine = (_focusMatchesEyes ? "" : cameraFocusInstruction(_camFocus, _withRefs))
+        + _dirLine
+        + cameraEyesInstruction(_camEyes)
+        + cameraNoReferenceInstruction(_refsWillBeSent, _withRefs)
         + _sceneLine;
 
     // "Latest" means the end of the story, so it passes NO position and lets
@@ -344,7 +352,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
     if (target.mode !== "latest") _ctxOpts.position = { sectionId, offset: target.offset };
 
     const res = await routedGenerateWithStory(
-        [{ role: "user", content: `${instruction}${rosterLine}${_refLine}${_multiLine}${passageLine}${noteLine}` }],
+        [{ role: "user", content: `${_baseInstruction}${rosterLine}${_refLine}${_multiLine}${passageLine}${noteLine}` }],
         { model: "glm-4-6", max_tokens: CAMERA_PROMPT_MAX_TOKENS, temperature: await getCameraPromptTemp() },
         _ctxOpts,
         undefined,

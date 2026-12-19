@@ -266,7 +266,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         const prefs      = await getPrefs();
         const personaInstrTemplate  = await getLlmInstructionText("online_persona_prompt") || "";
         const genParams     = await getEffectiveGenParams();
-        const maxOut        = Math.min((prefs as any).outputTokenLimit as number || 300, 100);
+        const maxOut        = Math.min((prefs as any).outputTokenLimit as number || 300, 240);
         const contextTokenLimit = (await getConfigValue("extraction_token_limit") as number) || 4096;
         const commentAuthorContact = chatState.contacts.find(c => c.lorebookId === finalAuthorId);
         const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
@@ -330,6 +330,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         const _commentHistoryGlobalCtx = getStrengthenedGlobalContextBlock(prefs);
         if (_commentHistoryGlobalCtx) prompt += `\n\n${_commentHistoryGlobalCtx}`;
 
+        let commentInstr = "";
         if (isRandomFan) {
             // ── Length variant ───────────────────────────────────────────────
             const _lenRoll = api.v1.random.int(1, 100);
@@ -363,21 +364,21 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
 
             const _lenPart = applyInstructionPartFraming(_lenInstr ? `${_lenInstr}.` : "", ["", " "]);
             const _tonePart = applyInstructionPartFraming(_toneInstr, ["", " "]);
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_random_fan", undefined, {
+            commentInstr = await getLlmInstructionText("scrollr_comment_random_fan", undefined, {
                 FAN_PROFILE: _fanProfile.data,
                 LENGTH_PART: _lenPart,
                 TONE_PART: _tonePart
-            })}`;
+            });
         } else if (isAuthorReply) {
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_author_reply", undefined, { AUTHOR_NAME: authorName })}`;
+            commentInstr = await getLlmInstructionText("scrollr_comment_author_reply", undefined, { AUTHOR_NAME: authorName });
         } else if (mentionedContact) {
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_mention_reply", undefined, { AUTHOR_NAME: authorName })}`;
+            commentInstr = await getLlmInstructionText("scrollr_comment_mention_reply", undefined, { AUTHOR_NAME: authorName });
         } else {
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_contact_reply", undefined, { AUTHOR_NAME: authorName })}`;
+            commentInstr = await getLlmInstructionText("scrollr_comment_contact_reply", undefined, { AUTHOR_NAME: authorName });
         }
-        prompt += `\nComment:`;
+        const sysPrompt = prompt.trim();
         if (!isRandomFan && enableDebug) {
-            await openScrollrDebugContextModal("Scrollr Comment Context", prompt);
+            await openScrollrDebugContextModal("Scrollr Comment Context", `${sysPrompt}\n\n${commentInstr}`);
         }
 
         const _normForDedup = (s: string): string =>
@@ -391,8 +392,8 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         let replyText = "";
         let _dupGuardInstruction = "";
         for (let attempt = 1; attempt <= 3; attempt++) {
-            const promptForAttempt = _dupGuardInstruction ? `${prompt}\n${_dupGuardInstruction}` : prompt;
-            const response = await routedGenerate([{ role: 'system', content: promptForAttempt }], { ...genParams, max_tokens: maxOut });
+            const userForAttempt = _dupGuardInstruction ? `${commentInstr}\n${_dupGuardInstruction}` : commentInstr;
+            const response = await routedGenerate([{ role: 'system', content: sysPrompt }, { role: 'user', content: userForAttempt }], { ...genParams, max_tokens: maxOut });
             replyText = cleanScrollrText(response.choices[0].text, genParams.model, {
                 names: scrollrKnownNames(chatState.contacts),
                 self: isRandomFan ? "" : authorName

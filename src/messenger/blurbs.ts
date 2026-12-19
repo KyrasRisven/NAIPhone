@@ -25,10 +25,13 @@ async function actionToProse(personaName: string, gender: string | undefined, ac
     const fallback = `${personaName} ${a.replace(/[.!?]*$/, "")}.`;
     try {
         const pron = gender === "male" ? " (he/him)" : gender === "female" ? " (she/her)" : "";
-        const prompt = `Rewrite this action by ${personaName}${pron} as ONE or TWO sentences of third-person, present-tense story narration. Keep exactly what they do, in a natural, vivid way. Do not add dialogue, other people's reactions, or new events. Output only the narration.\n\nACTION: ${a}`;
+        const _baseRule = outcomeNote
+            ? `Rewrite this action by ${personaName}${pron} as ONE or TWO sentences of third-person, present-tense story narration. Incorporate the outcome below naturally. Do not add dialogue or other people's reactions. Output only the narration.`
+            : `Rewrite this action by ${personaName}${pron} as ONE or TWO sentences of third-person, present-tense story narration. Keep exactly what they do, in a natural, vivid way. Do not add dialogue, other people's reactions, or new events. Output only the narration.`;
+        const prompt = `${_baseRule}\n\nACTION: ${a}`;
         const gp = await getEffectiveGenParams();
         const _on = outcomeNote ? `\n${outcomeNote.trim()} If the action is something that cannot reasonably fail (smiling, sitting down, speaking), ignore the outcome and just write it.` : "";
-        const res = await routedGenerate([{ role: "user", content: prompt + _on }], { ...gp, max_tokens: outcomeNote ? 200 : 140, temperature: 0.6 });
+        const res = await routedGenerate([{ role: "user", content: prompt + _on }], { ...gp, max_tokens: outcomeNote ? 320 : 260, temperature: 0.6 });
         try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Do action"); } catch {}   // 8.71.0
         let t = stripReasoningArtifacts(String(res?.choices?.[0]?.text || "")).trim();
         t = t.replace(/^(narration\s*:\s*)/i, "").replace(/^["\u201c]|["\u201d]$/g, "").replace(/\n+/g, " ").trim();
@@ -122,7 +125,10 @@ function extractReplyBlurb(text: string, speakerNames: string[] = [], guess = tr
     const re = new RegExp(`${BLURB_OPEN}([\\s\\S]*?)${BLURB_CLOSE}`, "g");
     out = out.replace(re, (m: string, inner: string, off: number) => {
         const t = String(inner || "").trim();
-        if (t) { found.push(t); if (firstAt === -1) firstAt = off; }
+        if (!t) return "\n";
+        // Do not publish SCENE or STREAM_END control markers as visible narration blurbs.
+        if (/^(?:SCENE\b|STREAM_END\b)/i.test(t)) return "\n";
+        found.push(t); if (firstAt === -1) firstAt = off;
         return "\n";
     });
     if (guess) {

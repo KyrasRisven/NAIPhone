@@ -81,10 +81,7 @@ async function _listClickrBloomrProfileTargets(): Promise<Array<{ lorebookId: st
 }
 
 function parseBloomrMatchesList(raw: string, defaultSexCode: number): Array<[string, number, number]> {
-    const lines = String(raw || "")
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
-        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
+    const lines = stripReasoningArtifacts(String(raw || ""))
         .split(/\r?\n/)
         .map(s => s.trim().replace(/^[-*•\d.)\s]+/, ""))
         .filter(Boolean);
@@ -135,14 +132,14 @@ async function generateBloomrMatchesForProfile(lorebookId: string): Promise<numb
         spiciness: profile.spiciness
     }, null, 2);
 
-    const prompt = [
+    const sys = [
         `--- Character: ${ownerName} ---\n${entry.text || ""}`,
-        `[ Bloomr Profile ]\n${profileBlock}`,
-        await getLlmInstructionText("clickr_bloomr_matches")
+        `[ Bloomr Profile ]\n${profileBlock}`
     ].join("\n\n");
+    const user = await getLlmInstructionText("clickr_bloomr_matches");
 
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 220 });
+    const response = await routedGenerate([{ role: "system", content: sys }, { role: "user", content: user }], { ...genParams, max_tokens: 420 });
     const rawText = String(response?.choices?.[0]?.text || "").trim();
     await appendOutputTokenUsage(rawText, genParams.model, "Clickr");
 

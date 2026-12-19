@@ -115,11 +115,11 @@ function cleanSceneShotContextText(text: string): string {
     if (!text) return "";
     let out = text;
     out = out.replace(/\n?\[\s*SYSTEM INSTRUCTION\s*\]\n?/g, "\n");
-    out = out.replace(/\n?\[GROUP CHAT MODE\][\s\S]*$/m, "");
+    out = out.replace(/\n?\[\s*(?:GROUP|PRIVATE)\s+CHAT\s+MODE\s*\][\s\S]*?(?=\n\n\[\s*(?:IMAGE|PROFILE|INTERNAL|IN-PERSON|NARRATIVE|END)|\n\n\[[^\]]+\]|$)/gi, "");
     out = out.replace(/\n?\[\s*INTERNAL MONOLOGUE\s*\][\s\S]*?(?=\n\n\[[^\]]+\]|$)/g, "");
     out = out.replace(/\n?\[\s*Social Media Transcript\s*\][\s\S]*?(?=\n\n\[[^\]]+\]|$)/g, "");
-    out = out.replace(/\n?\[\s*Instruction:\s*Write the next message[\s\S]*$/g, "");
-    out = out.replace(/\n?\[\s*INSTRUCTION:\s*If generating an image[\s\S]*?\]\s*$/g, "");
+    out = out.replace(/\n?\[\s*Instruction:\s*Write the next message[\s\S]*$/gi, "");
+    out = out.replace(/\n?\[\s*INSTRUCTION:\s*If (?:generating an image|you include an image prompt)[\s\S]*?\]\s*$/gi, "");
     out = out.replace(/\u27c5\s*THOUGHT\s*:[\s\S]*?\u27c6/gi, "");
     out = out.replace(/\n{3,}/g, "\n\n");
     return out.trim();

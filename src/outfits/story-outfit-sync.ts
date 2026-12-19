@@ -154,12 +154,12 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
         "CHANGE | char: <name from Known characters> | op: <remove|remove_all|patch|override|acquire|lose> | slots: <pieces taken off or lost> | tags: <clothing tags now put on or gained> | suppress: <clothing tags that must not show> | worn: <yes|no>",
         "- remove: some pieces came off (list them in slots). remove_all: fully naked. patch: put on or swapped some pieces (tags = only the new pieces). override: changed into a whole new outfit (tags = the whole outfit). patch and override are for clothes they already had or only borrow for now.",
         "- acquire: they got a new piece to keep (bought, a gift, handed down); tags = the new pieces, worn: yes if they put it on now. lose: a piece is gone for good (ruined, torn apart, lost, thrown out, given away); slots = those pieces.",
-        "- Lower-case danbooru-style clothing tags with colours, comma separated. Only what the passage states. No other text."
+        "- Write \"none\" for any unused field. Lower-case danbooru-style clothing tags with colours, comma separated. Only what the passage states. No other text."
     ].filter(Boolean).join("\n");
 
     const gp = await getEffectiveGenParams();
     const moves = _historyMoves;
-    const res = await runSideGeneration(() => routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 200 }));
+    const res = await runSideGeneration(() => routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 400 }));
     const raw = String(res?.choices?.[0]?.text || "");
     try { await appendOutputTokenUsage(raw, String(gp.model || ""), source === "texting" ? "Narrative outfit sync (texting)" : "Narrative outfit sync"); } catch { }
     const clean = stripReasoningArtifacts(raw);
@@ -168,7 +168,7 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
     if (moves !== _historyMoves) return;
 
     for (const line of clean.split("\n")) {
-        if (!/^\s*CHANGE\s*\|/i.test(line)) continue;
+        if (!/^\s*(?:[-*]\s*)?(?:\*\*)?CHANGE(?:\*\*)?\s*\|/i.test(line)) continue;
         const f: Record<string, string> = {};
         for (const part of line.split("|").slice(1)) {
             const m = part.match(/^\s*([a-z_]+)\s*:\s*([\s\S]*)$/i);
@@ -202,8 +202,9 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
                 await requestOutfitItemRemoval({ characterId: cid, removeAll: true, reason: "narrative" }, "");
                 await pushNarrativeUndressed(cid);
             } else if (op === "remove") {
-                if (!slots.length) continue;
-                const r = await requestOutfitItemRemoval({ characterId: cid, slots, itemName: slots[0], reason: "narrative" }, "");
+                const _rmSlots = slots.length ? slots : suppress;
+                if (!_rmSlots.length) continue;
+                const r = await requestOutfitItemRemoval({ characterId: cid, slots: _rmSlots, itemName: _rmSlots[0], reason: "narrative" }, "");
                 if (r.ok && suppress.length) {
                     const layer = await _getNarrativeLayer(cid);
                     if (layer) await pushNarrativeOutfit(cid, { ...layer, suppressTags: [layer.suppressTags, ...suppress].filter(Boolean).join(", ") });

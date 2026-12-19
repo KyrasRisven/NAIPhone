@@ -48,7 +48,7 @@ async function bloomrAllowedSpiciness(n: number): Promise<number> {
     // 8.71.0: with adult content off, Bloomr stays at the mildest level.
     return (await getConfigValue("enable_adult_content")) === true ? n : 1;
 }
-async function _buildBloomrProfileSystemPrompt(charName: string, entryText: string, relatedLore: string, spiciness: number, preferredLanguage: string = ""): Promise<string> {
+async function _buildBloomrProfileSystemPrompt(charName: string, entryText: string, relatedLore: string, spiciness: number, preferredLanguage: string = ""): Promise<{ system: string; user: string }> {
     const spicinessAdj: Record<number, string> = {
         1: "",
         2: "candid",
@@ -69,10 +69,13 @@ async function _buildBloomrProfileSystemPrompt(charName: string, entryText: stri
         ADJECTIVE: adjective || "consistent",
         SPICINESS_2_3: spiciness2to3,
         SPICINESS_4_5: spiciness4to5,
-        PREFERRED_LANGUAGE: preferredLanguage,
+        PREFERRED_LANGUAGE: preferredLanguage ? `; write in ${preferredLanguage}` : "",
         KINKS_PREFIX: spiciness >= 4 ? "kinks and " : ""
     });
-    return `--- Character: ${charName} ---\n${entryText}\n\n${relatedLore}${imageProtocol}\n\n${profileProtocol}`;
+    return {
+        system: `--- Character: ${charName} ---\n${entryText}\n\n${relatedLore}${imageProtocol}`.trim(),
+        user: profileProtocol.trim()
+    };
 }
 
 let _bloomrSingleRegenInProgress = false;
@@ -107,13 +110,14 @@ async function _regenBloomrSingleProfileNow(lorebookId: string, mode: 'bio' | 'i
         const nsfwPrefix: Record<number, string> = { 1: "", 2: "0.1::NSFW::, ", 3: "0.2::NSFW::, ", 4: "0.5::NSFW::, ", 5: "NSFW, " };
         const genParams = await getEffectiveGenParams();
         const bloomrLanguage = ((await getPrefs()).bloomrLanguage || "").trim();
-        const systemPrompt = await _buildBloomrProfileSystemPrompt(charName, authorText, relatedLore, spiciness, bloomrLanguage);
+        const promptParts = await _buildBloomrProfileSystemPrompt(charName, authorText, relatedLore, spiciness, bloomrLanguage);
+        const systemPrompt = `${promptParts.system}\n\n${promptParts.user}`;
 
         let parsed: any = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
             try {
                 const response = await routedGenerate(
-                    [{ role: "user", content: systemPrompt }],
+                    [{ role: "system", content: promptParts.system }, { role: "user", content: promptParts.user }],
                     { ...genParams, max_tokens: [700, 1000, 1300][attempt - 1] }
                 );
                 const text = (response?.choices?.[0]?.text || "").trim();
@@ -129,7 +133,7 @@ async function _regenBloomrSingleProfileNow(lorebookId: string, mode: 'bio' | 'i
         if (!parsed) return false;
 
         let imageVal = parsed.imageRaw;
-        if (imageVal && nsfwPrefix[spiciness]) {
+        if (imageVal && nsfwPrefix[spiciness] && !/^⦗\s*(?:[\d.]+::)?(?:nsfw|rating:)/i.test(imageVal)) {
             imageVal = imageVal.replace(/^⦗/, `⦗${nsfwPrefix[spiciness]}`);
         }
         const popVal = Math.round(parsed.popRaw * parsed.popRaw * parsed.popRaw * (0.8 + Math.random() * 0.4)) + (1 + Math.floor(Math.random() * 10));

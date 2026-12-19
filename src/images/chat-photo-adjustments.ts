@@ -236,7 +236,7 @@ async function reshootChatPhoto(imageId: string, contactId: string, msgText: str
     const senderName = senderContact ? (senderContact.displayName || "they") : "they";
 
     api.v1.ui.toast("Reshooting against the story\u2026", { type: "info" });
-    const rewritten = await rewriteChatPhotoPrompt(chatPhotoBasePrompt(req, msgText), senderName, msgText || "");
+    const rewritten = await rewriteChatPhotoPrompt(chatPhotoBasePrompt(req, msgText), senderName, stripImagePromptsForNoImages(msgText || ""));
     await regenerateChatPhoto(imageId, rewritten, await getPhotoAdjust(imageId), senderContact, contactId);
 }
 

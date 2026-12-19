@@ -149,27 +149,38 @@ function _takeSceneMarker(text: string): { text: string; patch: Partial<SceneCar
     return { text: out, patch: Object.keys(patch).length ? patch : null };
 }
 async function fillSceneCardFromStory(contactId: string): Promise<Partial<SceneCard> | null> {
-    const ctx = await buildSceneShotGenerationContext(contactId);
-    if (!ctx) return null;
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
-    const name = contact?.displayName || "They";
-    const full = await buildChatGenerationContext(contactId);
-    const tx = full ? full.messages.find(m => m.role === "user" && /Recent Messages Transcript|\n[^\n]+: /.test(String(m.content || ""))) : null;
-    const base = (ctx.messages.length && ctx.messages[ctx.messages.length - 1].role === "assistant" ? ctx.messages.slice(0, -1) : ctx.messages.slice());
-    if (tx && !base.some(m => m.content === tx.content)) base.push({ role: "user", content: cleanSceneShotContextText(String(tx.content || "")) } as Message);
-    base.push({ role: "user", content: `[ TASK. From the story so far, say what is true RIGHT NOW, at the latest message. Use only what the story says or clearly implies; write "unknown" for anything it does not say. A character's job or hobbies are not a location. Answer with exactly these five short lines and nothing else:\nPLACE: where they are\nPRESENT: who is there\nTOGETHER: yes if ${name} and the other person are in the same place face to face, no if they are apart and texting\nWEARING: what ${name} is wearing, as a short comma-separated list with colours\nALSO: anything else lasting that matters (weather, a locked door, an injury), or unknown ]` } as Message);
-    const params = { ...ctx.params, max_tokens: 900, temperature: Math.min(Number((ctx.params as any).temperature ?? 1), 0.4) } as GenerationParams;
-    const res = await routedGenerate(base, params);
+    if (!contact) return null;
+    const name = contact.displayName || "They";
+    const _me = await resolveDisplayName(state.currentPersonaId);
+    const _tid = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
+    const _hist = (state.threads[_tid] || []).slice(-40);
+    const _tx = _hist.map(m => {
+        const t = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim();
+        if (!t) return "";
+        const who = m.senderId === SYSTEM_ID ? "(note)" : (m.senderNameFallback || state.contacts.find(c => c.lorebookId === m.senderId)?.displayName || _me);
+        return `${who}: ${t.slice(0, 400)}`;
+    }).filter(Boolean).join("\n").slice(-8000);
+    const _gp = await getEffectiveGenParams();
+    const _story = await getStoryContextTokens(1800, _gp.model);
+    const _sys = [
+        "You extract the current scene state from the story and chat transcript below. Do NOT write in character, do NOT include thoughts or narration markers, and do NOT invent details.",
+        _story ? `--- Recent story ---\n${_story}` : "",
+        _tx ? `--- Recent chat ---\n${_tx}` : ""
+    ].filter(Boolean).join("\n\n");
+    const _user = `[ TASK. From the story and chat above, say what is true RIGHT NOW, at the latest message. Use only what they say or clearly imply; write "unknown" for anything not stated. A character's job or hobbies are not a location. Answer with exactly these five short lines and nothing else (no markdown bolding or bullets):\nPLACE: where they are\nPRESENT: who is there\nTOGETHER: yes if ${name} and the other person are in the same place face to face, no if they are apart and texting\nWEARING: what ${name} is wearing, as a short comma-separated list with colours\nALSO: anything else lasting that matters (weather, a locked door, an injury), or unknown ]`;
+    const params = { ..._gp, max_tokens: 900, temperature: Math.min(Number((_gp as any).temperature ?? 1), 0.4) } as GenerationParams;
+    const res = await routedGenerate([{ role: "system", content: _sys }, { role: "user", content: _user }], params);
     try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(params.model || ""), "Scene card"); } catch {}   // 8.71.0
-    const raw = formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))).replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\/?think>/gi, "");
+    const raw = stripReasoningArtifacts(formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))));
     const out: Partial<SceneCard> = {};
     for (const [lbl, key] of [["PLACE", "place"], ["PRESENT", "present"], ["WEARING", "wearing"], ["ALSO", "also"]] as [string, string][]) {
-        const m = raw.match(new RegExp(lbl + "\\s*\\**\\s*[:\\-]\\s*([^\\n]*)", "i"));
+        const m = raw.match(new RegExp("^\\s*(?:[-*]\\s*)?(?:\\*\\*)?" + lbl + "(?:\\*\\*)?\\s*[:\\-]\\s*([^\\n]*)", "im"));
         const v = m ? m[1].trim().replace(/^["*\s]+|["*\s.]+$/g, "") : "";
         if (v && !/^(unknown|none|n\/?a|not (said|stated|specified|clear))\b/i.test(v)) (out as any)[key] = v.slice(0, 300);
     }
-    const tg = raw.match(/TOGETHER\s*\**\s*[:\-]\s*([^\n]*)/i);
+    const tg = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?TOGETHER(?:\*\*)?\s*[:\-]\s*([^\n]*)/im);
     if (tg && /^\W*yes\b/i.test(tg[1])) out.together = true;
     else if (tg && /^\W*no\b/i.test(tg[1])) out.together = false;
     return Object.keys(out).length ? out : null;
