@@ -70,7 +70,8 @@ async function crushBlockFor(contactId: string, name: string): Promise<string> {
     const cr = cleanCrushes(sh?.crushes);
     if (!Object.keys(cr).length) return "";
     try { if (hexIsActive(await getHex(contactId))) return ""; } catch {}
-    const known = new Set((await getChatState()).contacts.map(c => c.lorebookId));
+    const _st = await getChatState();
+    const known = new Set(_st.contacts.map(c => c.lorebookId).filter(id => !isDeletedContact(_st, id)));
     const bits: string[] = [];
     // 9.1.10: how each crush shows depends on their other traits (src/hex/blends.ts).
     const traits = hexTraitsNow(sh);

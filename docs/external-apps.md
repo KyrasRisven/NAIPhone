@@ -6,7 +6,7 @@ The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`
 
 ## Lifecycle
 
-1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.5"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back.
+1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.5"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back. Since 9.1.11, NAIPhone also broadcasts both after the player deletes a contact, so an app must read `getContacts` again when they arrive.
 2. The app sends `app:register` with its manifest. The host answers `app:registered`. The icon now shows on the home screen.
 3. Tapping the icon sends `app:open` (reason `launch`, `rerender` or a deep link with `params`). The app answers with `app:render`.
 4. Taps and typing in the app's UI come back as `app:event`.

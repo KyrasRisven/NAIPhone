@@ -252,7 +252,7 @@ async function getContactListView(): Promise<UIPart[]> {
         let avatarImgs: UIPart[];
         let avatarControl: UIPart;
         if (contact.isGroup && contact.memberIds && contact.memberIds.length > 0) {
-            const shownIds = contact.memberIds.filter(id => id !== state.currentPersonaId);
+            const shownIds = contact.memberIds.filter(id => id !== state.currentPersonaId && !isDeletedContact(state, id));
             avatarImgs = await Promise.all(shownIds.map(async (memberId, i) => {
                 const member = state.contacts.find(c => c.lorebookId === memberId);
                 const color = member ? await resolveAvatarColor(member) : undefined;

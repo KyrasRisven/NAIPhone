@@ -2672,7 +2672,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         ...(_hardcoreEnabled && _hardcoreFooterActionColor ? { color: _hardcoreFooterActionColor } : {})
     });
     const _draftHasText = !!draftText.trim();
-    const _groupMemberIds = contact.isGroup ? (contact.memberIds || []).filter(id => id !== state.currentPersonaId) : [];
+    const _groupMemberIds = contact.isGroup ? (contact.memberIds || []).filter(id => id !== state.currentPersonaId && !isDeletedContact(state, id)) : [];
     const _groupOfflineStates = _effectiveGroupOfflineStates;
     const _allGroupMembersOffline = contact.isGroup && _groupMemberIds.length > 0 && _groupMemberIds.every(id => {
         return _groupOfflineStates[id] === true;
@@ -2938,7 +2938,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 // ── Group member status bar (group chats only) ─────────────────
                 ...(contact.isGroup && contact.memberIds ? [
         await (async (): Promise<UIPart> => {
-            const nonProtagIds = (contact.memberIds || []).filter(id => id !== state.currentPersonaId);
+            const nonProtagIds = (contact.memberIds || []).filter(id => id !== state.currentPersonaId && !isDeletedContact(state, id));
             const groupForceOffline = _effectiveContactOffline;
             const memberBtns: UIPart[] = [];
                         for (const mid of nonProtagIds) {

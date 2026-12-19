@@ -229,7 +229,7 @@ async function lustronApplyPollWinner(
         if (!peerId) {
             // 8.65.0: a contact who is not on Lustron is still that person. They
             // used to fall through to "unnamed male/female", losing who they were.
-            const _cs = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== authorId);
+            const _cs = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== authorId && !isDeletedContact(chatState, c.lorebookId));
             const { bracketName, labelWithoutBrackets } = lustronExtractBracketName(label);
             const _plain = labelWithoutBrackets || label;
             const _cands = [bracketName, _plain, _plain.split(/\s+/)[0]].filter(Boolean);

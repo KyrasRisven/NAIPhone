@@ -13,7 +13,8 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const _extOnly = () => _extCtxBlocks.length === 0 ? undefined : {
         temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: _extCtxBlocks.join("\n\n"), appearWithPermanent: true, active: true }]
     };
-    const state = await getChatState();
+    // 9.1.11: a copy without deleted contacts (group member names). Do not save it.
+    const state = await withoutDeletedContacts(await getChatState());
     if (Object.keys(state.threads).length === 0) return _extOnly();
 
     let limit = await getConfigValue("injection_token_limit") as number;

@@ -406,7 +406,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         // Their traits right now (the sheet's, moved by this hex), which shape
         // how each crush shows (src/hex/blends.ts).
         const styled = (lv: number) => { const s = crushBlendWords(lv, _traitsNow).join(" "); return s ? " " + s : ""; };
-        const known = new Set(state.contacts.map(c => c.lorebookId));
+        const known = new Set(state.contacts.map(c => c.lorebookId).filter(id => !isDeletedContact(state, id)));
         for (const id of Array.from(new Set([...Object.keys(usual), ...Object.keys(set)]))) {
             if (!known.has(id)) continue;   // someone no longer in the story
             const who = id === casterId ? me : await resolveDisplayName(id);

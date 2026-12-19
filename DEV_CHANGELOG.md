@@ -4,6 +4,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Deleted contacts in prompts
+- "Delete" only sets `inContacts = false`, and many prompt builders did not check it. New part `src/contacts/deleted-contacts.ts`: `isDeletedContact`, `isGoneCharacter` (also an id with no contact and no lorebook entry), `isEndedListenIn`, `withoutDeletedContacts` and `scrollrPostsWithoutDeleted`.
+- `withoutDeletedContacts` gives a copy of the chat state for prompts: no gone group members, and no awareness of private chats with a gone character. Never save this copy. The stored groups keep the member, so it returns when the player adds the contact again. `buildChatGenerationContext`, the story injection, Scrollr posts and Lustron transcripts use it.
+- The same check is in relationships, crushes, story arcs, Plix, the camera cast, the "just them" negative prompt, group turns, the background group pick, Clickr and the app context sections.
+- `AppCache.npd_gone` holds the ids removed with "Delete everything". An automatic Load of the `<<<NAIPHONE_DATA>>>` blocks skips them, and keeps a deleted contact deleted. The Load button in Settings brings both back.
+- After a delete, the host broadcasts `host:ready`, so that each app reads `getContacts` again. `getContacts` leaves deleted contacts out of `memberIds`, unless `includeHidden` is set. Dressr 1.13.2 reads its contact list again on `host:ready`.
+
 ### Streamr 1.44.0: newest chat at the bottom
 - New setting `chatNewestAtTop` (off). `chatOrderStyle` sets the order for the feed (`streamr-live-chat-feed`) and the chat box (`streamr-chat-overlay`). The newest row is always the first child, and the default order is `column-reverse`. So `scrollTop = 0` shows the newest row in both orders, and the chat starts there with no bridge.
 - Blocks of system and room lines exist only with the newest message at the top. At the bottom, the rows are the reversed `chatLog`.

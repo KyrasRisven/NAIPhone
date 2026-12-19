@@ -118,7 +118,7 @@ DO: ... (zero or more lines)`;
 function findChatByName(s: ChatStorage, name: string): ChatContact | null {
     const n = name.trim().toLowerCase();
     if (!n) return null;
-    const cs = s.contacts.filter(c => c.lorebookId !== s.currentPersonaId);
+    const cs = s.contacts.filter(c => c.lorebookId !== s.currentPersonaId && !isDeletedContact(s, c.lorebookId));
     return cs.find(c => c.displayName.toLowerCase() === n) || cs.find(c => c.displayName.toLowerCase().startsWith(n)) || cs.find(c => n.startsWith(c.displayName.toLowerCase())) || null;
 }
 

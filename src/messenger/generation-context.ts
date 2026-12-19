@@ -55,7 +55,8 @@ type ChatContextBuildOptions = {
 };
 
 async function buildChatGenerationContext(contactId: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, options?: ChatContextBuildOptions): Promise<ChatGenerationContext | null> {
-    const state = await getChatState();
+    // 9.1.11: a copy without deleted contacts. Do not save it.
+    const state = await withoutDeletedContacts(await getChatState(), contactId);
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
 

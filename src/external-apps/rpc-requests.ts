@@ -49,7 +49,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     fullName: String(c.fullName || ""),
                     gender: normalizeContactGender(c.gender),
                     isGroup: !!c.isGroup,
-                    memberIds: Array.isArray(c.memberIds) ? [...c.memberIds] : [],
+                    memberIds: (c.memberIds || []).filter(id => params.includeHidden || !isDeletedContact(st, id)),
                     inContacts: c.inContacts !== false,
                     online: !!(c as any).online,
                     bio: String((c as any).bio || ""),

@@ -230,7 +230,7 @@ function lustronResolveCollabPeerId(
 ): string | null {
     const label = (winnerLabel || "").trim();
     if (!label) return null;
-    const contacts = chatState.contacts.filter(c => !c.isGroup);
+    const contacts = chatState.contacts.filter(c => !c.isGroup && !isDeletedContact(chatState, c.lorebookId));
     const { bracketName, labelWithoutBrackets } = lustronExtractBracketName(label);
     if (bracketName) {
         const fromBracket = lustronCreatorIdFromNameCandidate(bracketName, data, contacts, loreKeysById);
@@ -247,7 +247,7 @@ async function lustronResolvePeerCharIds(
 ): Promise<string[]> {
     const allEntries = await api.v1.lorebook.entries();
     const loreKeysById = buildLoreKeysByIdFromEntries(allEntries);
-    const contacts = chatState.contacts.filter(c => !c.isGroup);
+    const contacts = chatState.contacts.filter(c => !c.isGroup && !isDeletedContact(chatState, c.lorebookId));
     const authorCharId = (authorContact?.charId || "").trim().toLowerCase();
     const authorLb = (authorContact?.lorebookId || "").trim().toLowerCase();
     const out: string[] = [];
@@ -269,8 +269,8 @@ async function lustronResolvePeerCharIds(
 
 async function lustronBuildChatTranscripts(authorId: string, chatState: ChatStorage, maxMsgs = 20): Promise<string> {
     let out = "";
-    const authorGroups = chatState.contacts.filter(c => c.isGroup && c.memberIds?.includes(authorId));
-    const personalContacts = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== authorId && c.contextVisible !== false);
+    const authorGroups = (await withoutDeletedContacts(chatState)).contacts.filter(c => c.isGroup && c.memberIds?.includes(authorId));
+    const personalContacts = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== authorId && c.contextVisible !== false && !isDeletedContact(chatState, c.lorebookId));
     // 8.90.0: their chat with you counts even before you have a contact card.
     if (authorId !== PROTAGONIST_ID && !chatState.contacts.some(c => c.lorebookId === PROTAGONIST_ID)) {
         personalContacts.unshift({ lorebookId: PROTAGONIST_ID, displayName: "", isGroup: false } as any);
@@ -313,9 +313,10 @@ async function lustronBuildChatTranscripts(authorId: string, chatState: ChatStor
     return out.trim();
 }
 
-function lustronBuildCreatorsProfilesBlock(data: LustronData): string {
+function lustronBuildCreatorsProfilesBlock(data: LustronData, chatState: ChatStorage): string {
     const lines = ["[ 'LUSTRON' ADULT PAID SUBSCRIPTION SERVICE — ALL MEMBERS PROFILES ]"];
-    for (const [, creator] of Object.entries(data.creators)) {
+    for (const [cid, creator] of Object.entries(data.creators)) {
+        if (isDeletedContact(chatState, cid)) continue;
         const postCount = Array.isArray(creator.posts) ? creator.posts.length : 0;
         const fetList = (creator.fetishes || []).join(", ");
         // 9.1.6: no empty "Featured fetishes:" line when the creator has none.
@@ -552,7 +553,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     extraMention += transcripts;
     // 8.71.0: name the collab partners, so their lorebook entries are read too.
     if (postType === "image" && (creator.collab || []).length) {
-        const _cn = (creator.collab || []).filter(id => !/^unnamed (male|female)$/i.test(id)).map(id =>
+        const _cn = (creator.collab || []).filter(id => !/^unnamed (male|female)$/i.test(id) && !isDeletedContact(chatState, id)).map(id =>
             (chatState.contacts.find(c => c.lorebookId === id)?.displayName || "").trim()).filter(Boolean);
         if (_cn.length) extraMention += "\n" + _cn.join(", ");
     }
@@ -664,9 +665,9 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         const personaId = chatState.currentPersonaId;
         // 8.71.0: with only one id this always came back empty.
         const _relIds = [creatorId, ...Object.keys(data.creators), ...chatState.contacts.filter(c => !c.isGroup).map(c => c.lorebookId)]
-            .filter(id => id && id !== personaId && id !== PROTAGONIST_ID);
+            .filter(id => id && id !== personaId && id !== PROTAGONIST_ID && !isDeletedContact(chatState, id));
         const filteredRel = await buildRelationshipContextLines(_relIds, relationships);
-        section2 = [filteredRel.join("\n"), lustronBuildCreatorsProfilesBlock(data), bloomrBlock].filter(Boolean).join("\n\n");
+        section2 = [filteredRel.join("\n"), lustronBuildCreatorsProfilesBlock(data, chatState), bloomrBlock].filter(Boolean).join("\n\n");
     }
     section2 += `\n\n${transcripts}`;
 

@@ -93,6 +93,8 @@ async function confirmDeleteContact(contactId: string) {
                         await dropSceneArchive(threadId);
                         await pruneStaleMessengerImageRequests(latestState);
                         await renderChatWindow(null, false);
+                        // 9.1.11: each app reads its contact list again after host:ready.
+                        void broadcastNaiphoneHostReady(undefined, true);
                         api.v1.ui.toast(_isGroup ? "Group disbanded." : "Contact deleted.", { type: "info" });
                         modalHandle?.close();
                     }
@@ -138,6 +140,7 @@ async function confirmDeleteContact(contactId: string) {
                         await pruneStaleMessengerImageRequests(latestState);
                         try { await maybeBackupContacts(splitChatState(latestState).contactsData, true); } catch {}
                         await renderChatWindow(null, false);
+                        void broadcastNaiphoneHostReady(undefined, true);
                         api.v1.ui.toast("Contact and everything kept about them deleted. Their lorebook entry is untouched.", { type: "info" });
                         modalHandle?.close();
                     }
@@ -164,6 +167,8 @@ async function forgetContactData(contactId: string, displayName = ""): Promise<v
         for (const hx of Object.values(c.chat_sim_hex || {}) as any[]) if (hx && hx.crushes && contactId in hx.crushes) delete hx.crushes[contactId];
         const nameLc = String(displayName || "").trim().toLowerCase();
         if (nameLc && c.camera_cast && typeof c.camera_cast === "object") delete c.camera_cast[nameLc];
+        // 9.1.11: the <<<NAIPHONE_DATA>>> blocks can still hold them. An automatic Load skips these ids.
+        c.npd_gone = Array.from(new Set([...(Array.isArray(c.npd_gone) ? c.npd_gone : []), contactId]));
         await saveAppCache(c);
     } catch {}
     // 8.71.0: their reference photos, Bloomr profile and Lustron account too.

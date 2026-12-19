@@ -54,14 +54,21 @@ function collectRelationshipContextParticipantIds(
             }
         }
     }
-    return Array.from(ids).filter(id => id && id !== SYSTEM_ID);
+    return Array.from(ids).filter(id => id && id !== SYSTEM_ID && !isDeletedContact(state, id));
 }
 
 async function buildRelationshipContextLines(
     participantIds: string[],
     relationships: Relationship[]
 ): Promise<string[]> {
-    const ids = Array.from(new Set(participantIds.filter(id => id && id !== SYSTEM_ID)));
+    const ids: string[] = [];
+    {
+        // 9.1.11: an id with no contact and no lorebook entry has no name, only "Unknown".
+        const st = await getChatState();
+        for (const id of Array.from(new Set(participantIds.filter(id => id && id !== SYSTEM_ID)))) {
+            if (st.contacts.some(c => c.lorebookId === id) || !(await isGoneCharacter(st, id))) ids.push(id);
+        }
+    }
     if (ids.length < 2) return [];
 
     const nameById = new Map<string, string>();

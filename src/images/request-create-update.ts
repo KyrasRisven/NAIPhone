@@ -103,7 +103,8 @@ async function upsertImgRequest(
     // 8.54.0: a character set to "just them" only ever sends photos of themselves.
     if (isNewFormat && senderContact && senderContact.soloPhotos === true && !msgId.startsWith("cam_")
         && (!options?.sourceApp || options.sourceApp === "messenger")) {
-        const _soloAvoid = (await getChatState()).contacts.filter(c => !c.isGroup && c.lorebookId !== senderContact.lorebookId).map(c => c.displayName).filter(Boolean);
+        const _soloSt = await getChatState();
+        const _soloAvoid = _soloSt.contacts.filter(c => !c.isGroup && c.lorebookId !== senderContact.lorebookId && !isDeletedContact(_soloSt, c.lorebookId)).map(c => c.displayName).filter(Boolean);
         promptForParse = soloImagePrompt(promptForParse, senderContact, _soloAvoid);
         _globalNegative = [_globalNegative, SOLO_NEGATIVE].filter(x => String(x || "").trim()).join(", ");
     }

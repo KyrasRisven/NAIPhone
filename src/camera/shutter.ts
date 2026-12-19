@@ -72,7 +72,7 @@ async function resolveCameraTarget(): Promise<CameraTarget | null> {
 async function _cameraContacts(): Promise<ChatContact[]> {
     const state = await getChatState();
     const contacts = Array.isArray(state.contacts) ? state.contacts : [];
-    return contacts.filter(c => c.lorebookId && c.lorebookId !== SYSTEM_ID && !c.isGroup);
+    return contacts.filter(c => c.lorebookId && c.lorebookId !== SYSTEM_ID && !c.isGroup && !isDeletedContact(state, c.lorebookId));
 }
 
 // displayName, NOT fullName.

@@ -117,6 +117,8 @@ async function buildThreadAwarenessCandidates(
         .sort();
     for (const tid of threadIds) {
         if ((state.threads[tid] || []).length === 0) continue;
+        // 9.1.11: no chats with a deleted contact. The prompt leaves them out.
+        if ((resolveDmThreadParticipantIds(tid, state) || []).some(id => isDeletedContact(state, id))) continue;
         const label = await formatThreadAwarenessLabel(tid, state);
         if (label) out.push({ id: tid, label });
     }

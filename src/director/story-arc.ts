@@ -268,7 +268,7 @@ async function draftArcWithModel(scope: ArcScope, idea: string): Promise<StoryAr
     let cast = "";
     let recent = "";
     if (scope === "story") {
-        cast = entries.filter((e: any) => s.contacts.some(c => c.lorebookId === e.id))
+        cast = entries.filter((e: any) => s.contacts.some(c => c.lorebookId === e.id) && !isDeletedContact(s, e.id))
             .slice(0, 8).map((e: any) => `${e.displayName}: ${String(e.text || "").replace(/\s+/g, " ").slice(0, 400)}`).join("\n");
         recent = await storyTailForArc(3000);
     } else {

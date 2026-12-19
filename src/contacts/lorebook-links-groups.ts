@@ -297,8 +297,10 @@ async function createGroupModal() {
 // Inserts auto-generated system messages for added/removed members.
 async function editGroupModal(group: ChatContact) {
     const state = await getChatState();
-    const availableContacts = state.contacts.filter(c => !c.isGroup && c.lorebookId !== state.currentPersonaId);
     const initialMemberIds = [...(group.memberIds || [])];  // snapshot at open time
+    // 9.1.11: a deleted contact shows only while it is a member, so the player can take it out.
+    const availableContacts = state.contacts.filter(c => !c.isGroup && c.lorebookId !== state.currentPersonaId
+        && (c.inContacts !== false || initialMemberIds.includes(c.lorebookId)));
     let selectedIds = [...initialMemberIds];
     let newGroupName = group.displayName;
 

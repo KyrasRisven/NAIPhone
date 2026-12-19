@@ -26,6 +26,7 @@ sound-voices.ts
 core/state-management.ts
 generation/progress-check-redraw.ts
 messenger/threads-awareness-names.ts
+contacts/deleted-contacts.ts
 images/prompt-notes-context-text.ts
 storage/chat-state-checks-player-contact.ts
 images/prompt-toolbar-avatar-prompts.ts

@@ -281,6 +281,8 @@ async function sceneCharacterIds(): Promise<{ named: Set<string>; placed: Set<st
     const ids = new Set<string>();
     for (const e of _externalContextBlocks.values()) for (const s of e.sections || []) ids.add(s.characterId);
     ids.delete(me);
+    // 9.1.11: no section of a deleted contact, also when the app has an old contact list.
+    for (const id of Array.from(ids)) if (isDeletedContact(st, id)) ids.delete(id);
     if (!ids.size) return { named, placed };
     const tail = await getStoryTailText(SCENE_SCAN_CHARS);
     let entries: any[] = [];

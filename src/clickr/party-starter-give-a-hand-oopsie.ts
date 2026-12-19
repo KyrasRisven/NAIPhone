@@ -3,7 +3,8 @@ function getPartyStarterEligibleContacts(state: any): ChatContact[] {
     return (state.contacts || []).filter((c: ChatContact) =>
         !c.isGroup &&
         c.lorebookId !== state.currentPersonaId &&
-        c.lorebookId !== PROTAGONIST_ID
+        c.lorebookId !== PROTAGONIST_ID &&
+        c.inContacts !== false
     );
 }
 

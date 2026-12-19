@@ -293,6 +293,7 @@ async function npdImport(auto: boolean): Promise<void> {
     const cnt = [new Set<string>(), new Set<string>(), new Set<string>()]; // ids, so two blocks for one character count once
     const skipped: string[] = [];
     let sheetsDirty = false;
+    const gone = new Set<string>(Array.isArray(ac.npd_gone) ? ac.npd_gone : []);
     const resolve = (r: NpdRec): { id: string; name: string } => {
         const id = npdGet(r.f.lorebookid ?? r.f.id, "s");
         const name = npdGet(r.f.name ?? r.head, "s");
@@ -314,6 +315,10 @@ async function npdImport(auto: boolean): Promise<void> {
             continue;
         }
         let { id, name } = resolve(r);
+        // 9.1.11: an automatic Load does not bring back a contact that the player
+        // removed with "Delete everything". The Load button in Settings still does.
+        const recId = id || npdGet(r.f.lorebookid ?? r.f.id, "s");
+        if (auto && gone.has(recId) && !s.contacts.some(c => c.lorebookId === recId)) continue;
         if (r.kind === "contact") {
             if (!id) {
                 // Not in this story: make the entry from lore and keys, like the JSON restore.
@@ -328,7 +333,10 @@ async function npdImport(auto: boolean): Promise<void> {
             }
             let c = s.contacts.find(x => x.lorebookId === id);
             if (!c) { c = buildNewContactFromLorebookEntry(byId[id] || { id, displayName: name }); s.contacts.push(c); }
+            // 9.1.11: the block can be older than a Delete. An automatic Load keeps the contact deleted.
+            const stayDeleted = auto && c.inContacts === false;
             npdApply(c, r.f, NPD_CONTACT);
+            if (stayDeleted) c.inContacts = false;
             if (pic) c.avatar = pic;
             if (c.emojiType && ["eastern", "unicode", "western", "simple"].indexOf(c.emojiType) < 0) delete c.emojiType;
             if (c.gender) c.gender = parseGenderToken(c.gender);

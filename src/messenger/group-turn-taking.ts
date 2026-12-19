@@ -15,7 +15,7 @@ async function pickGroupSpeakerId(contactId: string, userMessage: string | null)
     const online = await getEffectiveOnlineState(contact);
     if (online.contactOffline) return null;
     const members = (contact.memberIds || []).filter(id => id !== me && online.memberOffline[id] !== true
-        && state.contacts.some(c => c.lorebookId === id));
+        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
     if (members.length < 2) return null;
 
     const log = (state.threads[getThreadId(me, contactId, true)] || [])
@@ -64,7 +64,7 @@ async function openGroupNextSpeakerModal(contactId: string): Promise<void> {
     // name in the strip to bring them back first.
     const members = (contact.memberIds || []).filter(id => id !== state.currentPersonaId
         && online.memberOffline[id] !== true
-        && state.contacts.some(c => c.lorebookId === id));
+        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
     let handle: any = null;
     const speak = (id: string | null) => async () => {
         if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }

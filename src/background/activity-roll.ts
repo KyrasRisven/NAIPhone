@@ -9,7 +9,9 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
 
     // 9.1.6: not the location chat. Its members are only the people at the player's place, and a
     // background message there could come from nobody (only the player is in it).
-    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false && c.lorebookId !== LOCATION_CHAT_ID);
+    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false && c.lorebookId !== LOCATION_CHAT_ID
+        // 9.1.11: somebody must be there to write: not only deleted contacts.
+        && !isEndedListenIn(state, c) && (c.memberIds || []).some(id => id !== personaId && !isDeletedContact(state, id)));
     const isEligiblePersonal = (c: ChatContact) =>
         !c.isGroup &&
         c.lorebookId !== PROTAGONIST_ID &&

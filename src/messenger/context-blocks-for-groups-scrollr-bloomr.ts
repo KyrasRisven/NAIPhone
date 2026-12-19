@@ -151,7 +151,7 @@ async function buildScrollrContextBlockForChat(
 
     const sState = await getScrollrState();
     const imageReqs = await getImageRequests() as Record<string, any> || {};
-    const allPosts = [...(sState.posts || [])]
+    const allPosts = (await scrollrPostsWithoutDeleted(sState.posts || []))
         .filter(p => !excludedPostId || p.id !== excludedPostId)
         .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
     if (allPosts.length === 0) return "";
@@ -219,7 +219,7 @@ async function buildScrollrKeywordScanText(
     if (prefs.scrollrVisibility === false) return "";
 
     const sState = await getScrollrState();
-    const allPosts = [...(sState.posts || [])]
+    const allPosts = (await scrollrPostsWithoutDeleted(sState.posts || []))
         .filter(p => !excludedPostId || p.id !== excludedPostId)
         .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
     if (allPosts.length === 0) return "";

@@ -238,7 +238,7 @@ async function renderPhoneClickr(): Promise<void> {
     
     // Check if there are characters with 0 messages
     const hasCharactersWithoutMessages = state.contacts.some(c => 
-        !c.isGroup && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID &&
+        !c.isGroup && c.inContacts !== false && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID &&
         (() => {
             const threadId = getThreadId(state.currentPersonaId, c.lorebookId, false);
             const messages = state.threads[threadId] || [];
@@ -247,7 +247,7 @@ async function renderPhoneClickr(): Promise<void> {
     );
     const partyStarterEligibleCount = getPartyStarterEligibleContacts(state).length;
     const hasAnyPersonalPingTargets = state.contacts.some(c =>
-        !c.isGroup && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
+        !c.isGroup && c.inContacts !== false && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
     );
     const canBuyRandomPing = clickrData.clickrScore >= RANDOM_PING_COST && hasAnyPersonalPingTargets && !_generationBusy;
     const canBuyGiveAHand = adultContentEnabled && clickrData.clickrScore >= GIVE_A_HAND_COST && hasCharactersWithoutMessages && !_generationBusy;
@@ -336,7 +336,7 @@ async function renderPhoneClickr(): Promise<void> {
                                 if (_currentScreen === "clickr") await renderPhoneClickr();
                                 const s = await getChatState();
                                 const allPersonal = s.contacts.filter(c =>
-                                    !c.isGroup && c.lorebookId !== s.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
+                                    !c.isGroup && c.inContacts !== false && c.lorebookId !== s.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
                                 );
                                 const emptyThreadChars = allPersonal.filter(c => {
                                     const threadId = getThreadId(s.currentPersonaId, c.lorebookId, false);

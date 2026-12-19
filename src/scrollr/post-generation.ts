@@ -119,7 +119,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         }
 
         // ── 3. Group-chat co-members' lorebooks ──────────────────────────────
-        const authorGroups = chatState.contacts.filter(c =>
+        const authorGroups = (await withoutDeletedContacts(chatState)).contacts.filter(c =>
             c.isGroup && c.memberIds?.includes(postAuthorId)
         );
         for (const grp of authorGroups) {
@@ -193,7 +193,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
 
         // Personal threads
         const personalContacts = chatState.contacts.filter(c =>
-            !c.isGroup && c.lorebookId !== postAuthorId && c.contextVisible !== false
+            !c.isGroup && c.lorebookId !== postAuthorId && c.contextVisible !== false && !isDeletedContact(chatState, c.lorebookId)
         );
         for (const other of personalContacts) {
             const tid = getThreadId(postAuthorId, other.lorebookId, false);

@@ -38,7 +38,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
     let charaName: string;
     let charaId: string;
     if (targetContact.isGroup) {
-        const memberIds = (targetContact.memberIds || []).filter(id => id !== currentPersonaId);
+        const memberIds = (targetContact.memberIds || []).filter(id => id !== currentPersonaId && !isDeletedContact(state, id));
         if (memberIds.length === 0) {
             api.v1.ui.toast("No eligible group member found.", { type: "warning" });
             return;
