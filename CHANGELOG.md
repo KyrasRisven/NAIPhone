@@ -173,6 +173,10 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Settings › Roleplay › "Characters can take a chat in person or back to texting". With it on, a character can turn up where you are and start an in-person scene, or leave and go back to texting, when it fits who they are and what's happening. It's off by default.
 - New: Mapr › when a character takes a chat in person, they come to your place on the map and stay up to 2 hours. When they go back to texting, they return to their schedule, or go home. The scene card shows the right place and keeps following Mapr. To turn it off, untick "Move characters when the story or a chat says they moved" in Mapr's settings. It needs Mapr 1.0.57.
 
+## Bridge 8.4.36
+- New: Import a .zip with scripts. In NovelAI's User Scripts window, tap Import and pick the zip, such as the zip of a full release. You do not need to unpack it. A list shows each script in the zip with your version, and the ones with an update are already ticked. The bridge itself still updates through Tampermonkey.
+- Changed: After an import from a zip or from ⬇ Latest release, new scripts are switched on for you.
+
 ## Bridge 8.4.34
 - Fixed: Camera › a photo that arrives after you leave the Camera stays in the story. Before, NAIPhone removed it the next time you opened the Camera.
 

@@ -30,11 +30,12 @@
 🕐 **Clock**: the chats that the story sees show the time from the phone clock, and a long time skip moves the date.
 🔧 **Apps**: an app's AI request no longer gives up while it waits behind other generations.
 
-**Bridge 8.4.35**
+**Bridge 8.4.36**
 📷 **Camera**: a photo that arrives after you leave the Camera stays in the story.
 ⌨️ **Keyboard on a phone**: the phone window can go back to its old size when the on-screen keyboard closes. Turn it on in Settings › Look.
 ⬇️ **Latest release**: a new button in NovelAI's User Scripts window imports the newest scripts for you, also when only one app has an update. Choose where it looks in Settings › Updates.
 📥 **Several scripts at once**: tap Import, select all the files, and choose the account or the story one time.
+🗜️ **Zip import**: the Import button in the User Scripts window also takes the release zip. Pick it, tick the scripts, and tap Import.
 🔄 **Updates by itself**: install this bridge once by hand. After that, Tampermonkey updates it.
 
 Full notes: [CHANGELOG.md](https://github.com/MPotts93/NAIPhone/blob/main/CHANGELOG.md). Update the script, the bridge and your add-ons, or check the 🛍️ App Store for what needs an update!

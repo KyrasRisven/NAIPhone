@@ -4,6 +4,12 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Zip import (bridge 8.4.36)
+- The bridge adds `.zip` to `accept` of the file input in the User Scripts window, just before the file box opens. Its `change` listener keeps a zip away from NovelAI, and `readZipScripts` reads the `.naiscript` files with JSZip.
+- The scripts go into `showReleasePicker`, the list of Latest release. `rel.zip` is the file name, and each script holds its file in `data`.
+- `switchOnNew` runs after an import from that list. It switches new scripts on, and names the scripts that NovelAI did not take.
+- A script with a version of two parts, such as `1.11`, can crash NovelAI on an update. Use three parts.
+
 ### App Store installs (bridge 8.4.35)
 - The App Store buttons have the part ids `nai-app-install-<app id>`, `nai-app-install-main` and `nai-app-install-all`. The bridge listens for a trusted click on them (`installFromStore`), so a click from a script does nothing.
 - The bridge clicks "Edit User Scripts" (in the page also while the sidebar is closed), reads the rows (`scriptRows`: name, version, on or off, account or story), and gives the files to NovelAI through `runBatch`, which now takes a place for each file.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.35
+// @version      8.4.36
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1115,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.35';
+    const BRIDGE_VERSION = '8.4.36';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8407,7 +8407,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             _running = true;
             let choice = -1;
             try {
-                if (!places) toast('Import of ' + files.length + ' scripts: choose where the first one goes', '#1e3a5f');
+                if (!places) toast(files.length === 1 ? 'Choose where the script goes' : 'Import of ' + files.length + ' scripts: choose where the first one goes', '#1e3a5f');
                 else if (places.some(x => x === undefined)) toast('Choose where the app goes', '#1e3a5f');
                 for (let n = 0; n < files.length; n++) {
                     const input = findScriptInput();
@@ -8454,7 +8454,6 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                         }
                     }
                 }
-                if (!places) toast('Script import done: ' + files.length + ' files. A new script is off at first: tap the dot next to its name.', '#166534', 9000);
                 return true;
             } catch (e) {
                 console.warn('[NAI Bridge] script import failed:', e);
@@ -8474,11 +8473,83 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 toast('Wait until the script import ends', '#78350f');
                 return;
             }
-            const files = input.files;
-            if (!files || files.length < 2) return;
+            const host = input.closest('[role="dialog"]');
+            const files = Array.from(input.files || []);
+            if (files.some(isZip)) {
+                e.stopImmediatePropagation();
+                // Without this, the same zip a second time gives no "change".
+                input.value = '';
+                importZip(host, files);
+                return;
+            }
+            if (files.length < 2) return;
             e.stopImmediatePropagation();
-            runBatch(input.closest('[role="dialog"]'), Array.from(files));
+            runBatch(host, files).then((ok) => {
+                if (ok) toast('Script import done: ' + files.length + ' files. A new script is off at first: tap the dot next to its name.', '#166534', 9000);
+            });
         }, true);
+
+        // 8.4.36: NovelAI's Import button also takes a .zip, for example the zip of a
+        // full release. NovelAI itself cannot read a zip, and its file box does not
+        // offer one. So the bridge adds ".zip" to "accept" just before the file box
+        // opens (NovelAI clicks the hidden input), and the "change" listener above
+        // keeps the zip away from NovelAI. The scripts in the zip go into the same
+        // list as "Latest release" (showReleasePicker). Scripts that you pick beside
+        // the zip go into that list too.
+        const isZip = (f) => /\.zip$/i.test(f.name) || /^application\/(x-)?zip/i.test(f.type || '');
+        window.addEventListener('click', (e) => {
+            const el = e.target;
+            if (isScriptInput(el) && !/\.zip/i.test(el.accept)) el.accept += ',.zip';
+        }, true);
+        async function readZipScripts(files) {
+            const found = [];
+            let bridgeVersion = '', skipped = 0;
+            const add = (path, text) => {
+                const h = headerOf(text);
+                if (h && h.id && h.name) found.push({ id: h.id, name: h.name, version: h.version, data: new File([text], path.split('/').pop(), { type: '' }) });
+                else skipped++;
+            };
+            for (const f of files) {
+                if (!isZip(f)) {
+                    if (/\.naiscript$/i.test(f.name)) add(f.name, await f.text());
+                    else skipped++;
+                    continue;
+                }
+                if (typeof JSZip === 'undefined') throw new Error('the zip library did not load. Reload the page');
+                let zip;
+                try { zip = await JSZip.loadAsync(f); } catch (_) { throw new Error(f.name + ' is not a zip that the bridge can read'); }
+                for (const z of Object.values(zip.files)) {
+                    // macOS adds a "._" copy of each file, in the folder __MACOSX.
+                    if (z.dir || /(^|\/)(__MACOSX\/|\._)/.test(z.name)) continue;
+                    if (/\.naiscript$/i.test(z.name)) add(z.name, await z.async('string'));
+                    else if (/bridge[^\/]*\.user\.js$/i.test(z.name)) {
+                        const m = /@version\s+(\S+)/.exec((await z.async('string')).slice(0, 2000));
+                        if (m) bridgeVersion = m[1];
+                    }
+                }
+            }
+            // Two versions of one script: only the newest one is in the list.
+            const scripts = found.filter((s, i) => !found.some((o, j) => {
+                if (j === i || o.id !== s.id || o.name !== s.name) return false;
+                const d = cmpVer(o.version, s.version);
+                return d > 0 || (d === 0 && j < i);
+            }));
+            sortScripts(scripts);
+            return { scripts, bridgeVersion, skipped };
+        }
+        async function importZip(host, files) {
+            if (_releaseBusy || _installBusy || document.querySelector('[data-nai-release-picker]')) { toast('Wait until the script import ends', '#78350f'); return; }
+            _releaseBusy = true;
+            try {
+                const rel = await readZipScripts(files);
+                if (!rel.scripts.length) throw new Error('there is no NovelAI script (.naiscript) in it');
+                if (!host.isConnected) { toast('The User Scripts window is closed, so nothing was imported', '#78350f'); return; }
+                showReleasePicker(host, { ...rel, zip: files.map(f => f.name).join(', ') });
+            } catch (e) {
+                console.warn('[NAI Bridge] zip import failed:', e);
+                toast('Zip not imported: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d', 9000);
+            } finally { _releaseBusy = false; }
+        }
 
         // 8.4.29: "Latest release" button under Import / New in the User Scripts
         // window. It reads the newest scripts from GitHub Pages (the workflow
@@ -8545,6 +8616,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             }
             return 0;
         };
+        const sortScripts = (list) => list.sort((a, b) => (a.id === MAIN_SCRIPT_ID ? 0 : 1) - (b.id === MAIN_SCRIPT_ID ? 0 : 1) || a.name.localeCompare(b.name));
         // Name -> version of the scripts that the window lists, from the rows
         // "Name" + "v1.2.3 • Author".
         const installedScripts = (host) => {
@@ -8587,7 +8659,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const scripts = (Array.isArray(info.scripts) ? info.scripts : []).filter(x => x && x.id && x.name
                 && /^\d+(\.\d+)*$/.test(String(x.version)) && /^[\w.-]+\.naiscript$/i.test(String(x.file)));
             if (!scripts.length) throw new Error('latest.json: no scripts');
-            scripts.sort((a, b) => (a.id === MAIN_SCRIPT_ID ? 0 : 1) - (b.id === MAIN_SCRIPT_ID ? 0 : 1) || a.name.localeCompare(b.name));
+            sortScripts(scripts);
             return { base, info, scripts, bridgeVersion: String(info.bridgeVersion || '') };
         }
         async function downloadScript(base, s) {
@@ -8603,6 +8675,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 return new File([text], s.file, { type: '' });
             } finally { clearTimeout(timer); }
         }
+        // rel: the newest versions from a repo (loadRelease), or the scripts of a zip
+        // (importZip: rel.zip is the file name, and each script holds its file in "data").
         function showReleasePicker(host, rel) {
             const have = installedScripts(host);
             const ov = document.createElement('div');
@@ -8611,21 +8685,23 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const box = document.createElement('div');
             box.style.cssText = 'background:#1a1a2e;color:#fff;border-radius:10px;padding:16px;max-width:520px;width:92vw;max-height:85vh;overflow:auto;font-size:14px;box-shadow:0 4px 24px rgba(0,0,0,0.7);';
             const title = document.createElement('div');
-            title.textContent = 'Newest versions: choose the scripts';
+            title.textContent = rel.zip ? 'Scripts in the zip: choose the ones to import' : 'Newest versions: choose the scripts';
             title.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:6px;';
             box.appendChild(title);
             const src = document.createElement('div');
             src.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:6px;line-height:1.4;';
-            src.textContent = 'From ' + repoLabel(rel.repo) + '. Last full release: ' + (rel.info.name || rel.info.tag || 'unknown') + '.'
+            src.textContent = rel.zip
+                ? 'From ' + rel.zip + '.' + (rel.skipped ? ' Not in this list: ' + rel.skipped + (rel.skipped === 1 ? ' file that is' : ' files that are') + ' not a NovelAI script.' : '')
+                : 'From ' + repoLabel(rel.repo) + '. Last full release: ' + (rel.info.name || rel.info.tag || 'unknown') + '.'
                 + (rel.failed.length ? ' No answer from ' + rel.failed.map(repoLabel).join(', ') + '.' : '');
             box.appendChild(src);
             if (rel.bridgeVersion) {
                 const b = document.createElement('div');
                 b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
                 const newer = cmpVer(rel.bridgeVersion, BRIDGE_VERSION) > 0;
-                b.textContent = 'Newest bridge: ' + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
-                    + (newer ? 'To update: ' : '');
-                if (newer) {
+                b.textContent = (rel.zip ? 'Bridge in the zip: ' : 'Newest bridge: ') + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
+                    + (!newer ? '' : rel.zip ? 'This import cannot update the bridge. Add the bridge file from the zip to Tampermonkey.' : 'To update: ');
+                if (newer && !rel.zip) {
                     const a = document.createElement('a');
                     a.href = rel.base + 'NAIPhone-bridge.user.js';
                     a.target = '_blank';
@@ -8671,6 +8747,10 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             };
             const unmet = (s) => !!s.needsNaiphone && cmpVer(mainVersion(), s.needsNaiphone) < 0;
             rows.forEach((r) => { if (unmet(r.s)) r.cb.checked = false; });
+            // 8.4.36: a zip with apps only, and nothing to update: you picked it for its new scripts.
+            if (rel.zip && !rows.some(r => r.cb.checked) && !rel.scripts.some(s => s.id === MAIN_SCRIPT_ID)) {
+                rows.forEach((r, i) => { r.cb.checked = !have.has(r.s.name) && !rows.slice(0, i).some(o => o.s.id === r.s.id && o.cb.checked); });
+            }
             const btnRow = document.createElement('div');
             btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
             const mk = (label, bg) => {
@@ -8710,7 +8790,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 refresh();
                 let files;
                 try {
-                    files = await Promise.all(picked.map(s => downloadScript(rel.base, s)));
+                    files = rel.zip ? picked.map(s => s.data) : await Promise.all(picked.map(s => downloadScript(rel.base, s)));
                 } catch (e) {
                     // Nothing is imported, so a failed download leaves no mixed versions.
                     console.warn('[NAI Bridge] script download failed:', e);
@@ -8724,7 +8804,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 close();
                 if (!host.isConnected) { toast('The User Scripts window is closed, so nothing was imported', '#78350f'); return; }
                 if (_running) { toast('Wait until the script import ends', '#78350f'); return; }
-                runBatch(host, files);
+                const before = scriptRows(host);
+                if (await runBatch(host, files)) await switchOnNew(host, picked, before);
             });
             btnRow.append(cancel, go);
             box.appendChild(btnRow);
@@ -8865,6 +8946,29 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 });
             }
             return rows;
+        }
+        // 8.4.36: after an import from the list, looks if each script is in the window with
+        // its new version. NovelAI adds a new script switched off, so the bridge switches
+        // on the scripts that were not in the window before.
+        async function switchOnNew(host, picked, before) {
+            // NovelAI reads a version like 1.10 as a number and shows 1.1.
+            const same = (s, r) => r.name === s.name && (r.version === s.version || (/^\d+\.\d+$/.test(s.version) && String(Number(s.version)) === r.version));
+            const isNew = (s) => !before.some(r => r.name === s.name);
+            const tapped = new Set();
+            let left = picked;
+            for (let i = 0; i < 30 && host.isConnected; i++) {
+                const rows = scriptRows(host);
+                left = picked.filter(s => !rows.some(r => same(s, r) && (r.on || !isNew(s))));
+                if (!left.length) break;
+                // One at a time, because NovelAI draws the list again.
+                for (const s of left) {
+                    const r = isNew(s) && !tapped.has(s) && rows.find(x => same(s, x) && x.btn);
+                    if (r) { tapped.add(s); r.btn.click(); break; }
+                }
+                await sleep(100);
+            }
+            if (left.length) toast('Look at the list in the User Scripts window. Not imported or still off: ' + left.map(s => s.name).join(', ') + '.', '#78350f', 10000);
+            else toast('Script import done: ' + picked.map(s => s.name + ' ' + s.version).join(', ') + '.', '#166534', 9000);
         }
         async function openScriptsWindow() {
             const hostNow = () => { const i = findScriptInput(); return i && i.closest('[role="dialog"]'); };
