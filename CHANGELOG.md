@@ -2,6 +2,10 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
+## 9.1.12
+- New: Settings › Chats › Roleplay › "The AI rates how hard the action is, and that sets the odds" (off by default). It works together with "Do mode: actions can fail or only partly work". Before the 🎲 roll, the AI picks a difficulty from easy to impossible for your character in this scene. A harder action fails more often, and an action that cannot fail has no roll. It uses one more short generation for each Do action.
+- Fixed: Settings › Chats › Roleplay › when you tick two boxes quickly, both now stay ticked.
+
 ## 9.1.11
 - New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.
 - New: Settings › Data Management › Keep lorebook data out of the story file (off at first). Each session, the phone reads your contacts, character sheets, Bloomr and Lustron profiles and profile pictures from the "NAIPhone Data" lorebook entry, and the story file keeps only the data that differs. So a story with many profile pictures takes less space. A change that you make in the phone stays in the story file until you press Save to Lorebook.

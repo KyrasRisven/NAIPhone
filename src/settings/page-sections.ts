@@ -106,6 +106,17 @@ async function _settingsRoleplayDefaultsPart(): Promise<UIPart> {
                 style: { background: "transparent", border: "none" },
                 onChange: async (val) => { await setRpSwitch("rp_uncertain", !!val); }
             }),
+            // 9.1.12
+            api.v1.ui.part.checkboxInput({
+                label: "\u21b3 The AI rates how hard the action is, and that sets the odds",
+                initialValue: await getRpSwitch("rp_ai_difficulty"),
+                style: { background: "transparent", border: "none" },
+                onChange: async (val) => { await setRpSwitch("rp_ai_difficulty", !!val); }
+            }),
+            api.v1.ui.part.text({
+                text: "Needs the option above. Each Do action then uses one more short generation. An action that cannot fail, such as a smile, has no roll.",
+                style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" }
+            }),
             api.v1.ui.part.checkboxInput({
                 label: "Snapshots: add a sentence saying what they are doing (off = tags only)",
                 initialValue: await getSnapshotSentence(),

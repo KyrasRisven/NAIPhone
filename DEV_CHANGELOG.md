@@ -2,6 +2,15 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.12
+
+### Do mode: difficulty from the AI
+- New switch `rp_ai_difficulty` (app cache, off by default), only read when `rp_uncertain` is on.
+- `rateActionDifficulty` (`src/roleplay/switches.ts`) asks for one word. The prompt holds the persona's lorebook text, abilities and conditions, the scene card and the last 6 messages. `ACTION_DIFFICULTY_ROLLS` maps each difficulty to its breakpoints, and the AI never sees the numbers.
+- No usable answer gives the `normal` breakpoints, which are the odds without the switch. `trivial` has no roll and no outcome note.
+- `actionToProse` has a new `rated` argument. With a rated action, the text model can no longer ignore the outcome.
+- `setRpSwitch` saves one switch at a time (`_rpSwitchQueue`). Two quick ticks both read the old cache before, so the second save removed the first tick.
+
 ## 9.1.11
 
 ### Cold-open performance

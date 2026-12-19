@@ -109,13 +109,18 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 const _pc = tempState.contacts.find(c => c.lorebookId === tempState.currentPersonaId);
                 const _pn = _pc?.displayName || await resolveDisplayName(tempState.currentPersonaId);
                 // 8.67.0: with "actions can fail" on, the outcome is rolled first.
+                // 9.1.12: with the AI rating on, the difficulty sets the odds. A trivial action has no roll.
                 let _outNote = "";
+                let _difficulty: ActionDifficulty | null = null;
                 if (await getRpSwitch("rp_uncertain")) {
-                    const _roll = rollActionOutcome();
-                    _outNote = _roll.note;
-                    api.v1.ui.toast(`\u{1F3B2} ${_roll.label}`, { type: "info" });
+                    if (await getRpSwitch("rp_ai_difficulty")) _difficulty = await rateActionDifficulty(tempState, threadId, currentPersonaId, _pn, userMessage);
+                    if (_difficulty !== "trivial") {
+                        const _roll = rollActionOutcome(_difficulty || "normal");
+                        _outNote = _roll.note;
+                        api.v1.ui.toast(`\u{1F3B2} ${_difficulty ? `${_difficulty[0].toUpperCase()}${_difficulty.slice(1)}: ${_roll.label.toLowerCase()}` : _roll.label}`, { type: "info" });
+                    }
                 }
-                const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote);
+                const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote, _difficulty !== null);
                 await insertBlurbMessage(contactId, _prose, _pn, false);
                 // 8.66.0: Do is for one action; the box goes back to Say.
                 _composeMode.delete(contactId);
