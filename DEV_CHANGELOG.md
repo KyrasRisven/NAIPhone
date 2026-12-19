@@ -13,6 +13,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - With the same commit, release and tool as on the live site, there is no build. With a failed build, the live nightly files stay, and the normal site is still published.
 - The bridge and the phone needed no change: `Settings › Updates` already takes `https://<owner>.github.io/NAIPhone/nightly`.
 
+### Chat replies: old story text as the newest event
+- The chat prompt repeats the end of the story after the transcript ("Latest in the story"). It did this also when the chat was much newer than the story text, so the model went back to that old scene.
+- `storyIsNewerThanChat` (`src/messenger/generation-context.ts`) keeps the repeat only until a character answers in the chat after the story text changed. After that, the prompt has one line about the order in time instead. A redo counts the same as the first try.
+- App cache: `story_seen[threadId] = { h, at }` (hash of the end of the story, time of the last message when the phone first saw it).
+
 ### Do mode: difficulty from the AI
 - New switch `rp_ai_difficulty` (app cache, off by default), only read when `rp_uncertain` is on.
 - `rateActionDifficulty` (`src/roleplay/switches.ts`) asks for one word. The prompt holds `doContext` and the last 6 messages.

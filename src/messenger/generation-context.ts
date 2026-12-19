@@ -70,6 +70,24 @@ function replyHistoryView(msgs: ChatMessage[], options?: ChatContextBuildOptions
     }
     return redoId ? list.filter(m => !isPartOfReply(m, redoId)) : list;
 }
+// 9.1.12: is the end of the story newer than this chat? Only until a character answers in the chat
+// after the story text changed. A chat can go on for days while the story text stays the same, and
+// the repeated end of the story then pulled each reply back to that old scene.
+// Saved for each chat (app cache, story_seen): the hash of the end of the story, and the time of the
+// last message when that text was first seen. With no record yet, a chat with replies counts as newer.
+// view = the messages that the model sees. all = the same, or the whole chat for a swipe.
+async function storyIsNewerThanChat(threadId: string, tail: string, view: ChatMessage[], all: ChatMessage[], personaId: string): Promise<boolean> {
+    const h = npdHash(tail);
+    const c = await getAppCache() as any;
+    const seen = (c.story_seen || {})[threadId];
+    let at = Number(seen?.at) || 0;
+    if (seen?.h !== h) {
+        at = seen ? all.reduce((t, m) => Math.max(t, Number(m.timestamp) || 0), 0) : 0;
+        c.story_seen = { ...(c.story_seen || {}), [threadId]: { h, at } };
+        await saveAppCache(c);
+    }
+    return !view.some(m => (Number(m.timestamp) || 0) > at && (m.senderId === SYSTEM_ID ? !!m.replyBy : m.senderId !== personaId));
+}
 // The message itself, or narration that came with it.
 function isPartOfReply(m: ChatMessage, replyMsgId: string): boolean {
     return m.id === replyMsgId || (!!m.replyId && m.replyId === replyMsgId);
@@ -1038,11 +1056,16 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // right before the instruction. (The end of the prompt changes every reply
     // anyway, so this costs no prompt caching.)
     let _storyRecap = "";
+    const _speakerNow = replyAsPersona ? currentPersonaName : contact.isGroup ? "Each character" : contactName;
     if (storyText) {
         let _tail = storyText.slice(-700);
         const _cut = _tail.search(/[.!?…"”]\s+[A-Z"“]/);
         if (storyText.length > 700 && _cut >= 0 && _cut < 300) _tail = _tail.slice(_cut + 1).trim();
-        _storyRecap = `[ Latest in the story: ${_tail.replace(/\s+/g, " ").trim()} ]\n\n`;
+        _tail = _tail.replace(/\s+/g, " ").trim();
+        // 9.1.12: only while the story is newer than the chat. Else the model is told the order in time.
+        _storyRecap = await storyIsNewerThanChat(threadId, _tail, _viewHistory, options?.altReply ? _fullHistory : _viewHistory, currentPersonaId)
+            ? `[ Latest in the story: ${_tail} ]\n\n`
+            : `[ Order in time: the story text in NARRATIVE CONTEXT happened first. The messages in the transcript happened after it, and the last lines of the transcript are now. ${_speakerNow} remembers the story text as the past and continues from the last line of the transcript. ]\n\n`;
     }
     const _timeLead = _storyRecap + (timeContext.trim() ? `${timeContext.trim()}\n\n` : "")
         + _wearLine
