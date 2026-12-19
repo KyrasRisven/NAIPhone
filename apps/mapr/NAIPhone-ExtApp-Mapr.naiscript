@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797552000000
-version: 1.0.57
+version: 1.0.58
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.57";
+const APP_VERSION = "1.0.58";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -650,31 +650,67 @@ function adultVenuesAllowed() {
 // 1.0.32: host isAdult answers by character id. null (no answer): no one is an adult.
 let _adultById = null;
 
+// 1.0.58: also asks about the characters that have a schedule and are not in the
+// contact list (a hidden or deleted contact). A failed call keeps the last answers.
 async function refreshAdultFlags() {
     const ids = _contactsCache.filter(function (c) { return c && !c.isGroup && c.lorebookId; }).map(function (c) { return c.lorebookId; });
+    Object.keys((_stateCache && _stateCache.schedules) || {}).forEach(function (cid) {
+        if (cid && ids.indexOf(cid) === -1) ids.push(cid);
+    });
     if (!ids.length) { _adultById = {}; return; }
     try {
-        const res = await rpcCall("isAdult", { contactIds: ids }, 15000);
-        _adultById = res && res.results && typeof res.results === "object" ? res.results : null;
+        const res = await rpcCall("isAdult", { contactIds: ids.slice(0, 200) }, 15000);
+        if (res && res.results && typeof res.results === "object") _adultById = res.results;
     } catch (e) {
-        _adultById = null;
+        logError("isAdult failed", e);
     }
 }
 
 // 1.0.32: apply the non-adult rules to stored schedules too.
-// 1.0.33: also for an adult under the drinking age.
-async function applyNonAdultScheduleRules(state) {
-    if (!_adultById || !state || !state.schedules) return;
+// 1.0.58: only for a contact that the host answered "no adult" for. Before, a
+// deleted contact had no answer, counted as a non-adult and lost the schedule.
+// An adult under the drinking age keeps the stored schedule: ageSafeSlot applies
+// that rule when a slot is read, so a change of the setting loses nothing.
+function enforceNonAdultSchedules(state) {
+    if (!_adultById || !state || !state.schedules) return false;
     let changed = false;
     const ids = Object.keys(state.schedules);
     for (let i = 0; i < ids.length; i++) {
         const sch = state.schedules[ids[i]];
-        if (!sch || (isCharAdult(ids[i]) && isOfDrinkingAge(ids[i]))) continue;
+        if (!sch || _adultById[ids[i]] !== false) continue;
+        if (!_contactsCache.some(function (c) { return c && c.lorebookId === ids[i]; })) continue;
         const before = JSON.stringify(sch);
         enforceAgeAndHomeScheduleRules(state, ids[i], sch, "");
         if (JSON.stringify(sch) !== before) changed = true;
     }
-    if (changed) await saveState(state);
+    return changed;
+}
+
+async function applyNonAdultScheduleRules(state) {
+    if (enforceNonAdultSchedules(state)) await saveState(state);
+}
+
+// 1.0.58: a slot at a place that the character is too young for (or a private
+// place while adult content is off) counts as time at home. The stored slot stays.
+function ageSafeSlot(state, cid, slot) {
+    if (!slot) return null;
+    // Before the first answer of the phone, every age is unknown. Nobody goes home
+    // for that, and initiateCharacterTravel still refuses the blocked place.
+    if (!_adultById) return slot;
+    const loc = state.locations ? state.locations[slot.locationId] : null;
+    if (!loc || adultPlaceAllowedFor(cid, loc)) return slot;
+    const homeId = findHomeLocationForCharacter(state, cid);
+    const homeLoc = homeId ? state.locations[homeId] : null;
+    if (!homeLoc || !adultPlaceAllowedFor(cid, homeLoc)) return null;
+    return Object.assign({}, slot, {
+        locationId: homeLoc.id,
+        subZoneId: homeLoc.subZones.length > 0 ? homeLoc.subZones[0].id : undefined,
+        activity: "Spending time at home",
+        detourOptions: undefined,
+        _key: String(slot._key || "") + ":home",
+        _plan: undefined,
+        _planHost: undefined
+    });
 }
 
 // 1.0.32: the only adult check in Mapr.
@@ -834,6 +870,8 @@ let _liveSyncTimer = null;
 let _liveSyncRunning = false;
 let _liveSyncAgain = false;
 let _liveSyncInfo = { note: "", heldBack: "" };
+// 1.0.58: sections that changed in Mapr and in the Lorebook: [{ id, name }].
+let _mapDataConflicts = [];
 let _loreSearchQuery = "";
 let _loreShowDisabled = false;
 let _lorePickerPage = 0;
@@ -1004,7 +1042,11 @@ function slugify(raw, fallbackPrefix) {
         .replace(/[^a-z0-9]+/g, "_")
         .replace(/^_+|_+$/g, "")
         .slice(0, 36);
-    return s || ((fallbackPrefix || "item") + "_" + randInt(1000, 9999));
+    if (s) return s;
+    // 1.0.58: a name with no Latin letters gets the same ID each time. Before, the
+    // ID was random, so each import of the map data made new districts and rooms.
+    const own = String(raw || "").trim().toLowerCase();
+    return (fallbackPrefix || "item") + "_" + (own ? computeMapDataHash(own) : randInt(1000, 9999));
 }
 
 // 1.0.20: an id not already used in `table` (state.locations, state.districts).
@@ -3165,6 +3207,17 @@ function resolveCharacterIdForMapData(parsedChar, allEntries) {
             if (contacts[c].lorebookId === q) return contacts[c].lorebookId;
         }
     }
+    // 1.0.58: a section that names the Lorebook entry of somebody else belongs to
+    // that entry. Only an exact contact name wins over it, not a similar name.
+    if (parsedChar.lorebookEntryRef && parsedChar.resolvedLorebookEntryId &&
+        (allEntries || []).some(function (e) { return e && e.id === parsedChar.resolvedLorebookEntryId; })) {
+        for (let i = 0; i < candidates.length; i++) {
+            const q = String(candidates[i]).trim().toLowerCase();
+            const same = contacts.find(function (c) { return String(c.displayName || "").trim().toLowerCase() === q; });
+            if (same) return same.lorebookId;
+        }
+        return parsedChar.resolvedLorebookEntryId;
+    }
     // 2. Display name / first name match against NAIPhone contacts
     for (let i = 0; i < candidates.length; i++) {
         const m = matchContactIdByName(candidates[i]);
@@ -3219,6 +3272,17 @@ function buildSlotFromMapData(state, slot) {
         probability: clampNum(slot.probability, 0.05, 1.0, 0.9),
         detourOptions: resolvedDetours.length > 0 ? resolvedDetours : undefined
     };
+}
+
+// 1.0.58: true when at least one slot names a place of the map. Without this
+// check, slots at unknown places cleared the old schedule and put in nothing.
+function parsedCharacterHasUsableSlots(state, parsedChar) {
+    if (!parsedChar) return false;
+    const usable = function (slot) { return !!(slot && resolveLocationByMapDataRef(state, slot.locationRef)); };
+    return ["weekday", "weekend"].some(function (dk) {
+        const day = parsedChar[dk] || {};
+        return Object.keys(day).some(function (bid) { return usable(day[bid]); }) || (parsedChar[dk + "Timed"] || []).some(usable);
+    });
 }
 
 function parsedCharacterHasScheduleSlots(parsedChar) {
@@ -3304,7 +3368,8 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
     if (parsedChar.loreWorkSchoolHint) sch.loreWorkSchoolHint = parsedChar.loreWorkSchoolHint;
 
     // 5. Weekday & Weekend schedule slots
-    if (o.clearExistingSlots === true && parsedCharacterHasScheduleSlots(parsedChar)) {
+    const clearSlots = o.clearExistingSlots === true && parsedCharacterHasUsableSlots(state, parsedChar);
+    if (clearSlots) {
         sch.weekday = {};
         sch.weekend = {};
         if (state.presence && state.presence[cid]) {
@@ -3318,7 +3383,7 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
         const srcDay = parsedChar[dayKey] || {};
         const bKeys = Object.keys(srcDay);
         if (bKeys.length === 0) continue;
-        const dstDay = o.clearExistingSlots === true ? {} : (sch[dayKey] || {});
+        const dstDay = clearSlots ? {} : (sch[dayKey] || {});
         for (let b = 0; b < bKeys.length; b++) {
             const bid = bKeys[b];
             const built = buildSlotFromMapData(state, srcDay[bid]);
@@ -3334,7 +3399,7 @@ function applyParsedCharacterToState(state, parsedChar, allEntries, opts) {
         const tKey = dayKinds[dk] + "Timed";
         const src = Array.isArray(parsedChar[tKey]) ? parsedChar[tKey] : [];
         // Map Data syncs again on lorebook changes, so a list replaces the old one.
-        if (src.length === 0 && !(o.clearExistingSlots === true && parsedCharacterHasScheduleSlots(parsedChar))) continue;
+        if (src.length === 0 && !clearSlots) continue;
         const built = [];
         src.forEach(function (t, idx) {
             const b = buildSlotFromMapData(state, t);
@@ -3498,6 +3563,189 @@ async function removePlacesFromState(state, locationIds, districtIds) {
     _placesDistrictFilter = "all";
 }
 
+// ── Sections that Mapr read (1.0.58) ─────────────────────────────────────────
+// state.mapDataSeen[section ID] is "<hash of the section>:<hash of the thing on
+// the map>", both from the moment when Mapr last read or wrote the section.
+// Section IDs: "world", "d:<district ID>", "l:<place ID>", "c:<entry or name>".
+// So Mapr knows which side changed since then: the Lorebook, the map, or both.
+// Both changed: Mapr writes nothing over either side and asks the player.
+
+function mapDataSectionId(kind, p) {
+    if (kind === "world") return "world";
+    if (!p) return "";
+    if (kind === "character") {
+        const ref = String(p.lorebookEntryRef || p.charRef || p.name || "").trim().toLowerCase();
+        return ref ? ("c:" + ref) : "";
+    }
+    const isDist = kind === "district";
+    const id = p.id || (p.name ? slugify(p.name, isDist ? "dist" : "loc") : "");
+    return id ? ((isDist ? "d:" : "l:") + id) : "";
+}
+
+// The meaning of a parsed section. Comments, blank lines and the order of the
+// lines do not count. Empty fields are left out, so a field that a later
+// version adds does not make every section look changed.
+function mapDataSectionSig(kind, p) {
+    const sorted = function (v, key) {
+        if (v === null || v === undefined || v === "" || key === "_sourceEntryId" || key === "resolvedLorebookEntryId") return undefined;
+        if (Array.isArray(v)) return v.length > 0 ? v.map(function (x) { return sorted(x, ""); }) : undefined;
+        if (typeof v !== "object") return v;
+        const out = {};
+        Object.keys(v).sort().forEach(function (k) {
+            const val = sorted(v[k], k);
+            if (val !== undefined) out[k] = val;
+        });
+        return Object.keys(out).length > 0 ? out : undefined;
+    };
+    return kind + JSON.stringify(sorted(p, "") || "");
+}
+
+// { list: [{ id, kind, parsed }], hash: { id: hash } }. Two sections with one ID share one hash.
+function mapDataSections(collection) {
+    const list = [];
+    const sigs = {};
+    const add = function (kind, p) {
+        const id = mapDataSectionId(kind, p);
+        if (!id) return;
+        list.push({ id: id, kind: kind, parsed: p });
+        sigs[id] = (sigs[id] || "") + mapDataSectionSig(kind, p);
+    };
+    if (collection.worldName) add("world", collection.worldName);
+    collection.districts.forEach(function (p) { add("district", p); });
+    collection.locations.forEach(function (p) { add("location", p); });
+    collection.characters.forEach(function (p) { add("character", p); });
+    const hash = {};
+    Object.keys(sigs).forEach(function (id) { hash[id] = computeMapDataHash(sigs[id]); });
+    return { list: list, hash: hash };
+}
+
+// The key of the thing on the map ("l:cafe"), or "" when the map has no such thing.
+function mapDataSectionKey(state, section, entries) {
+    const p = section.parsed;
+    if (section.kind === "world") return "world";
+    return resolveMapDataChunkKey(state, {
+        kind: section.kind,
+        arg: section.kind === "character" ? p.charRef : p.id,
+        name: p.name,
+        entryRef: p.lorebookEntryRef || ""
+    }, entries);
+}
+
+// A hash of one thing on the map. Contact names do not count, so a rename or a
+// hidden contact does not look like a change of the player. The people of a place
+// do not count too: a new home changes the character (see movesPeopleBack).
+function mapThingHash(state, key) {
+    const id = String(key || "").slice(2);
+    let lines = null;
+    if (key === "world") {
+        lines = mapDataWorldLines(state);
+    } else if (String(key).charAt(0) === "d") {
+        lines = state.districts[id] ? mapDataDistrictLines(state.districts[id]) : null;
+    } else if (String(key).charAt(0) === "l") {
+        const loc = state.locations[id];
+        lines = !loc ? null : mapDataLocationLines(state, loc)
+            .filter(function (l) { return !/^(?:residents|workers|students): /.test(l); })
+            .map(function (l) { return l.indexOf("[UNIFORM_OVERRIDE:") === 0 ? "[UNIFORM_OVERRIDE]" : l; });
+    } else if (String(key).charAt(0) === "c") {
+        lines = mapDataCharacterLines(state, id);
+        if (lines) lines = lines.slice(1).filter(function (l) { return l.indexOf("lorebook_entry: ") !== 0; });
+    }
+    return lines ? computeMapDataHash(lines.join("\n")) : "";
+}
+
+function mapDataSeenPart(state, sectionId, part) {
+    const v = state.mapDataSeen ? state.mapDataSeen[sectionId] : "";
+    return v ? (String(v).split(":")[part] || "") : "";
+}
+
+// True when the Lorebook section and the thing on the map both changed since
+// Mapr last read or wrote the section.
+function isMapDataConflict(state, sections, section, key, entries) {
+    const seenText = mapDataSeenPart(state, section.id, 0);
+    if (!seenText || seenText === sections.hash[section.id]) return false;
+    const now = key ? mapThingHash(state, key) : "";
+    if (now === "") return false;
+    return now !== mapDataSeenPart(state, section.id, 1) || movesPeopleBack(state, sections, section, key, entries);
+}
+
+// True when the place section names a person who has another home, work place or
+// school now, and the player made that change in Mapr.
+function movesPeopleBack(state, sections, section, key, entries) {
+    if (section.kind !== "location") return false;
+    const p = section.parsed;
+    return [["residentNames", "home"], ["workerNames", "work"], ["studentNames", "school"]].some(function (f) {
+        return (p[f[0]] || []).some(function (name) {
+            const cid = matchContactIdByName(name);
+            const sch = cid ? state.schedules[cid] : null;
+            const at = sch ? sch[f[1] + "LocationId"] : null;
+            if (!at || at === key.slice(2) || sch[f[1] + "Locked"] === true) return false;
+            const own = sections.list.find(function (s) { return s.kind === "character" && mapDataSectionKey(state, s, entries) === "c:" + cid; });
+            return !own || mapThingHash(state, "c:" + cid) !== mapDataSeenPart(state, own.id, 1);
+        });
+    });
+}
+
+function mapDataConflictEntry(section) {
+    const p = section.parsed;
+    const name = section.kind === "world" ? "World name" : String(p.name || p.charRef || p.id || section.id);
+    return { id: section.id, name: name };
+}
+
+function setMapDataConflicts(list) {
+    const old = _mapDataConflicts.map(function (c) { return c.id; });
+    const out = [];
+    list.forEach(function (c) {
+        if (!out.some(function (x) { return x.id === c.id; })) out.push(c);
+    });
+    _mapDataConflicts = out;
+    if (out.some(function (c) { return old.indexOf(c.id) === -1; })) {
+        toast(
+            out.length + " " + (out.length === 1 ? "section" : "sections") +
+            " of the map data changed in Mapr and in the Lorebook. Open Settings in Mapr to choose.", "warning"
+        );
+    }
+}
+
+function mapDataAllSeen(state, sections) {
+    return Object.keys(sections.hash).every(function (id) { return mapDataSeenPart(state, id, 0) === sections.hash[id]; });
+}
+
+// The answer of the player to the conflicts. "map": the map is right.
+// "lorebook": the text of the Lorebook is right.
+async function resolveMapDataConflicts(state, choice) {
+    const ids = new Set(_mapDataConflicts.map(function (c) { return c.id; }));
+    if (ids.size === 0) return;
+    const countText = ids.size + " " + (ids.size === 1 ? "section." : "sections.");
+    let entries = [];
+    try {
+        const rawRes = await rpcCall("getLorebookEntries", { useCharacterSheets: false }, 20000);
+        entries = (rawRes && Array.isArray(rawRes.entries)) ? rawRes.entries : [];
+    } catch (e) {
+        logError("resolveMapDataConflicts failed", e);
+        toast("Could not read Lorebook entries.", "error");
+        return;
+    }
+    if (choice === "lorebook") {
+        await syncMaprDataFromLorebook(state, {
+            entries: entries, onlySectionIds: ids, forceUpdate: true, clearExistingSlots: true,
+            keepLorebookText: true, allowWhenIgnored: true, quiet: true
+        });
+        toast("Mapr now uses the text of the Lorebook for " + countText, "success");
+        return;
+    }
+    const collection = collectMaprDataFromEntries(entries);
+    const sections = mapDataSections(collection);
+    sections.list.forEach(function (s) {
+        if (!ids.has(s.id)) return;
+        state.mapDataSeen[s.id] = sections.hash[s.id] + ":" + mapThingHash(state, mapDataSectionKey(state, s, entries));
+    });
+    if (mapDataAllSeen(state, sections)) state.lastMapDataHash = collection.hash;
+    _mapDataConflicts = [];
+    await saveState(state);
+    if (state.settings.liveSyncLoreMapData === true) await liveMapSyncNow(state, { ask: true });
+    toast("Mapr keeps its map for " + countText, "success");
+}
+
 async function syncMaprDataFromLorebook(state, opts) {
     const o = opts || {};
     if (state && state.settings && state.settings.ignoreLoreMapData === true && o.allowWhenIgnored !== true) {
@@ -3530,7 +3778,16 @@ async function syncMaprDataFromLorebook(state, opts) {
         return { found: false, changed: false, collection: collection };
     }
 
+    if (!state.mapDataSeen) state.mapDataSeen = {};
+    const sections = mapDataSections(collection);
+    const hadSeen = Object.keys(state.mapDataSeen).length > 0;
     if (o.onlyIfChanged && state.lastMapDataHash === collection.hash) {
+        if (!hadSeen) {
+            // 1.0.58: a save of an older version. The map may hold newer edits than
+            // the Lorebook, and nothing tells which, so the second hash stays empty.
+            Object.keys(sections.hash).forEach(function (id) { state.mapDataSeen[id] = sections.hash[id] + ":"; });
+            if (!o.skipSave) await saveState(state);
+        }
         return { found: true, changed: false, skippedUnchanged: true, collection: collection };
     }
 
@@ -3547,14 +3804,50 @@ async function syncMaprDataFromLorebook(state, opts) {
         starterMapCleared = true;
     }
 
-    if (collection.worldName) {
+    // 1.0.58: the read at the start of Mapr applies only the sections that
+    // changed in the Lorebook. Before, one changed line anywhere set every place
+    // and schedule back to the text of the Lorebook.
+    const onlyNew = o.onlyIfChanged === true && hadSeen;
+    const onlySectionIds = o.onlySectionIds instanceof Set ? o.onlySectionIds : null;
+    const plan = new Map();
+    const oldMapHash = {};
+    const conflicts = [];
+    sections.list.forEach(function (s) {
+        const key = mapDataSectionKey(state, s, entries);
+        if (key) oldMapHash[s.id] = mapThingHash(state, key);
+        if (onlySectionIds && !onlySectionIds.has(s.id)) return;
+        const seenText = mapDataSeenPart(state, s.id, 0);
+        if (onlyNew && seenText === sections.hash[s.id]) return;
+        if (onlyNew && isMapDataConflict(state, sections, s, key, entries)) {
+            conflicts.push(mapDataConflictEntry(s));
+            return;
+        }
+        // Text that is newer than the map counts in full.
+        plan.set(s.parsed, { id: s.id, force: o.forceUpdate === true || (onlyNew && seenText !== "") });
+    });
+    if (onlyNew) setMapDataConflicts(conflicts);
+    if (onlyNew && plan.size === 0) {
+        if (conflicts.length === 0) {
+            state.lastMapDataHash = collection.hash;
+            if (!o.skipSave) await saveState(state);
+        }
+        return { found: true, changed: false, skippedUnchanged: true, collection: collection };
+    }
+    const liveBefore = state.settings.liveSyncLoreMapData === true && _contactsLoadedOnce ? liveSyncThingMap(state) : null;
+    const applied = new Set();
+
+    if (collection.worldName && plan.has(collection.worldName)) {
         state.worldName = collection.worldName;
+        applied.add("world");
     }
 
     let addedDistricts = 0;
     let updatedDistricts = 0;
     for (let i = 0; i < collection.districts.length; i++) {
-        const res = applyParsedDistrictToState(state, collection.districts[i], i, o.forceUpdate !== false);
+        const pl = plan.get(collection.districts[i]);
+        if (!pl) continue;
+        const res = applyParsedDistrictToState(state, collection.districts[i], i, o.forceUpdate !== false || pl.force);
+        applied.add(pl.id);
         if (res.status === "added") addedDistricts++;
         else if (res.status === "updated") updatedDistricts++;
     }
@@ -3562,9 +3855,12 @@ async function syncMaprDataFromLorebook(state, opts) {
     let addedLocations = 0;
     let updatedLocations = 0;
     for (let i = 0; i < collection.locations.length; i++) {
+        const pl = plan.get(collection.locations[i]);
+        if (!pl) continue;
         const res = await applyParsedLocationToState(state, collection.locations[i], collection, entries, {
-            forceUpdate: o.forceUpdate === true
+            forceUpdate: pl.force
         });
+        applied.add(pl.id);
         if (res.status === "added") addedLocations++;
         else if (res.status === "updated") updatedLocations++;
     }
@@ -3574,14 +3870,17 @@ async function syncMaprDataFromLorebook(state, opts) {
     const importedScheduleCharIds = new Set();
     const onlyCharIds = o.onlyCharIds instanceof Set ? o.onlyCharIds : null;
     for (let i = 0; i < collection.characters.length; i++) {
+        const pl = plan.get(collection.characters[i]);
+        if (!pl) continue;
         if (onlyCharIds) {
             const resolvedCid = resolveCharacterIdForMapData(collection.characters[i], entries);
             if (!resolvedCid || !onlyCharIds.has(resolvedCid)) continue;
         }
         const res = applyParsedCharacterToState(state, collection.characters[i], entries, {
-            forceUpdate: o.forceUpdate === true,
+            forceUpdate: pl.force,
             clearExistingSlots: o.clearExistingSlots === true
         });
+        applied.add(pl.id);
         if (res.status === "added") addedCharacters++;
         else if (res.status === "updated") updatedCharacters++;
         if (res.characterId && res.hasSlots) {
@@ -3589,7 +3888,34 @@ async function syncMaprDataFromLorebook(state, opts) {
         }
     }
 
-    state.lastMapDataHash = collection.hash;
+    // 1.0.58: the age rules run here, so their changes do not count as edits of the player.
+    enforceNonAdultSchedules(state);
+    Object.keys(state.mapDataSeen).forEach(function (id) { if (!sections.hash[id]) delete state.mapDataSeen[id]; });
+    const appliedKeys = {};
+    sections.list.forEach(function (s) {
+        const key = mapDataSectionKey(state, s, entries);
+        if (applied.has(s.id)) {
+            state.mapDataSeen[s.id] = sections.hash[s.id] + ":" + mapThingHash(state, key);
+            if (key) appliedKeys[key] = true;
+        } else if (key && mapDataSeenPart(state, s.id, 1) && mapDataSeenPart(state, s.id, 1) === oldMapHash[s.id]) {
+            // The map had no edit here, so a side effect of the import is no edit too.
+            state.mapDataSeen[s.id] = mapDataSeenPart(state, s.id, 0) + ":" + mapThingHash(state, key);
+        }
+    });
+    // Live Sync does not write back what the import read. Before, an import
+    // started a write that put the form of Mapr over the text of the author.
+    if (liveBefore) {
+        const liveAfter = liveSyncThingMap(state);
+        const known = state.liveSyncKnown || {};
+        Object.keys(known).forEach(function (k) {
+            if (!liveAfter[k]) return;
+            const parts = known[k].split(":");
+            const clean = !!liveBefore[k] && liveBefore[k].hash === parts[0];
+            if (clean || (o.keepLorebookText === true && appliedKeys[k])) known[k] = liveAfter[k].hash + ":" + parts[1];
+        });
+    }
+    if (!onlyNew) setMapDataConflicts(_mapDataConflicts.filter(function (c) { return !applied.has(c.id) && sections.hash[c.id]; }));
+    if (mapDataAllSeen(state, sections)) state.lastMapDataHash = collection.hash;
     if (starterMapCleared && !state.locations[state.protagonistLocationId]) {
         // 1.0.34: the player was at the starter Home. Use a lorebook home, else the first place.
         const lids = Object.keys(state.locations);
@@ -4067,17 +4393,246 @@ function keepMaprTagLines(freshLines, oldLines) {
     return freshLines.slice(0, 1).concat(tags, freshLines.slice(1));
 }
 
+// ── The text of the author on a write (1.0.58) ───────────────────────────────
+
+// The sub-sections of one section: [{ header, kind, arg, id, body }]. The first one is the section itself.
+function splitMapDataSubs(lines) {
+    const subs = [{ header: lines[0], kind: "TOP", arg: "", id: "top", body: [] }];
+    for (let i = 1; i < lines.length; i++) {
+        const m = String(lines[i]).trim().match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
+        const raw = m ? m[1].toUpperCase() : "";
+        const arg = m ? String(m[2] || "").trim() : "";
+        let kind = "";
+        let id = "";
+        if (raw === "SUBZONE" || raw === "SUB_ZONE" || raw === "ZONE") {
+            kind = "SUBZONE";
+            id = "zone:" + slugify(arg, "zone");
+        } else if (raw === "UNIFORM") {
+            const low = (arg || "all").toLowerCase();
+            kind = "UNIFORM";
+            id = "uniform:" + (low === "everyone" ? "all" : (low === "student" ? "students" : normalizeUniformRole(low)));
+        } else if (raw === "UNIFORM_OVERRIDE" || raw === "OVERRIDE") {
+            kind = "UNIFORM_OVERRIDE";
+            id = "override:" + (resolveCharIdForMapDataOverride(arg) || arg.toLowerCase());
+        } else if (raw === "WEEKDAY" || raw === "WEEKEND") {
+            kind = raw;
+            id = raw;
+        } else if (raw === "SCHEDULE_OVERRIDE") {
+            kind = raw;
+            id = "plan:" + arg.toLowerCase();
+        }
+        if (kind) subs.push({ header: lines[i], kind: kind, arg: arg, id: id, body: [] });
+        else subs[subs.length - 1].body.push(lines[i]);
+    }
+    return subs;
+}
+
+function isMapDataCommentLine(line) {
+    const t = String(line || "").trim();
+    return t.charAt(0) === "#" || t.indexOf("//") === 0;
+}
+
+// { key, slot } of a schedule line, or null. key: "morning" or "555-660".
+function mapDataSlotLine(kind, line) {
+    if (kind !== "WEEKDAY" && kind !== "WEEKEND" && kind !== "SCHEDULE_OVERRIDE") return null;
+    const t = String(line || "").trim();
+    if (isMapDataCommentLine(t)) return null;
+    const tm = t.match(/^(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|–|to)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*[:=]\s*(.+)$/i);
+    if (tm) {
+        const timed = parseMapDataScheduleSlot(tm[3]);
+        return timed ? { key: parseTimeOfDay(tm[1]) + "-" + parseTimeOfDay(tm[2]), slot: timed } : null;
+    }
+    const ci = t.indexOf(":");
+    const bid = ci === -1 ? "" : normalizeMapDataTimeBlockKey(t.slice(0, ci));
+    const slot = bid ? parseMapDataScheduleSlot(t.slice(ci + 1)) : null;
+    return slot ? { key: bid, slot: slot } : null;
+}
+
+function mapDataLineKey(line) {
+    const t = String(line || "").trim();
+    const ci = t.indexOf(":");
+    return !t || isMapDataCommentLine(t) || ci === -1 ? "" : t.slice(0, ci).trim().toLowerCase().replace(/[\s\-]+/g, "_");
+}
+
+// The parsed form of the lines of one section, and its meaning (see mapDataSectionSig).
+function parseMapDataChunk(lines) {
+    const p = parseMaprDataBlocksFromText(MAPR_DATA_START + "\n" + lines.join("\n") + "\n" + MAPR_DATA_END, "");
+    if (p.districts.length > 0) return { kind: "district", parsed: p.districts[0] };
+    if (p.locations.length > 0) return { kind: "location", parsed: p.locations[0] };
+    if (p.characters.length > 0) return { kind: "character", parsed: p.characters[0] };
+    return { kind: "world", parsed: p.worldName };
+}
+
+function mapDataChunkSig(lines) {
+    const c = parseMapDataChunk(lines);
+    return mapDataSectionSig(c.kind, c.parsed);
+}
+
+// The lines that Mapr writes for a changed thing: the fresh lines, plus the
+// lines of the old section that the map cannot hold. Before, a write deleted
+// them. They are:
+// - comments, and lines with a field that Mapr does not know
+// - schedule lines, a home, a work place or a school with a place that is not on the map
+// - a uniform with "enabled: false"
+// - a uniform for a person who is no contact
+function keepAuthorLines(state, key, freshLines, oldLines) {
+    let old = oldLines.slice();
+    // Comments after a blank line at the end often belong to the next section.
+    let end = old.length;
+    while (end > 1 && (!String(old[end - 1]).trim() || isMapDataCommentLine(old[end - 1]))) end--;
+    let tail = old.slice(end);
+    const gap = tail.findIndex(function (l) { return !String(l).trim(); });
+    tail = gap === -1 ? [] : tail.slice(gap);
+    old = old.slice(0, old.length - tail.length);
+    if (!tail.some(isMapDataCommentLine)) tail = [];
+
+    const isTag = function (t) { return /^##/.test(t) && /mapr:/i.test(t); };
+    const refFields = {
+        home: ["home", "home_location", "home_id", "residence"],
+        work: ["work", "work_location", "work_id", "workplace"],
+        school: ["school", "school_location", "school_id"]
+    };
+    const isChar = key.charAt(0) === "c";
+    const oldSig = mapDataChunkSig(old);
+    const oldSubs = splitMapDataSubs(old);
+    let offset = 0;
+    oldSubs.forEach(function (s) { s.at = offset; offset += s.body.length + 1; });
+    const isDead = function (slot) { return !resolveLocationByMapDataRef(state, slot.locationRef); };
+
+    // True for a line of the old section that the fresh section must keep.
+    const mustKeep = function (subs, os, body, slotAt, keyAt, i, withUnknown) {
+        const line = os.body[i];
+        const t = String(line).trim();
+        if (!t) return false;
+        if (isMapDataCommentLine(t)) return !isTag(t);
+        const sl = mapDataSlotLine(os.kind, line);
+        if (sl) {
+            const at = slotAt[sl.key];
+            if (at === undefined) return isDead(sl.slot);
+            // The same slot: the line of the author stays, with a detour or room that the map does not have.
+            const mine = buildSlotFromMapData(state, sl.slot);
+            const now = buildSlotFromMapData(state, mapDataSlotLine(os.kind, body[at]).slot);
+            if (mine && JSON.stringify(mine) === JSON.stringify(now)) body[at] = line;
+            return false;
+        }
+        const k = mapDataLineKey(line);
+        if (k && keyAt[k] !== undefined) return false;
+        if (isChar && os.kind === "TOP" && k) {
+            const field = Object.keys(refFields).find(function (f) { return refFields[f].indexOf(k.replace(/_locked$/, "")) !== -1; });
+            if (field) {
+                if (keyAt[field] !== undefined) return false;
+                const refLine = os.body.find(function (l) { return refFields[field].indexOf(mapDataLineKey(l)) !== -1; });
+                const ref = refLine ? refLine.slice(refLine.indexOf(":") + 1).trim() : "";
+                return !!ref && !/^(?:auto|none|null)$/i.test(ref) && !resolveLocationByMapDataRef(state, ref);
+            }
+            // "weekday_morning: place" in the section itself.
+            const day = k.indexOf("weekday_") === 0 ? "WEEKDAY" : (k.indexOf("weekend_") === 0 ? "WEEKEND" : "");
+            const top = day ? mapDataSlotLine(day, k.slice(8) + ":" + t.slice(t.indexOf(":") + 1)) : null;
+            if (top) {
+                const daySub = subs.find(function (s) { return s.id === day; });
+                const taken = !!daySub && daySub.body.some(function (l) { const x = mapDataSlotLine(day, l); return !!x && x.key === top.key; });
+                return !taken && isDead(top.slot);
+            }
+        }
+        // A line with no effect on the meaning is a line that Mapr does not know.
+        if (!withUnknown) return false;
+        const without = old.slice();
+        without.splice(os.at + 1 + i, 1);
+        return mapDataChunkSig(without) === oldSig;
+    };
+
+    const build = function (withUnknown) {
+        const subs = splitMapDataSubs(freshLines);
+        let prev = subs[0];
+        oldSubs.forEach(function (os) {
+            let fs = subs.find(function (s) { return s.id === os.id; });
+            if (!fs) {
+                const off = os.kind === "UNIFORM" && os.body.some(function (l) {
+                    return mapDataLineKey(l) === "enabled" && !parseMapDataBool(l.slice(l.indexOf(":") + 1), true);
+                });
+                const noContact = os.kind === "UNIFORM_OVERRIDE" && !resolveCharIdForMapDataOverride(os.arg);
+                const deadDay = (os.kind === "WEEKDAY" || os.kind === "WEEKEND") && os.body.some(function (l) {
+                    const sl = mapDataSlotLine(os.kind, l);
+                    return !!sl && isDead(sl.slot);
+                });
+                if (!off && !noContact && !deadDay) return;
+                fs = { header: os.header, kind: os.kind, arg: os.arg, id: os.id, body: deadDay ? [] : os.body.slice() };
+                subs.splice(subs.indexOf(prev) + 1, 0, fs);
+                prev = fs;
+                if (!deadDay) return;
+            }
+            prev = fs;
+
+            const body = fs.body.slice();
+            while (body.length > 0 && !String(body[body.length - 1]).trim()) body.pop();
+            const slotAt = {};
+            const keyAt = {};
+            body.forEach(function (l, i) {
+                const sl = mapDataSlotLine(fs.kind, l);
+                const k = mapDataLineKey(l);
+                if (sl) slotAt[sl.key] = i;
+                else if (k && keyAt[k] === undefined) keyAt[k] = i;
+            });
+            const keep = os.body.map(function (line, i) { return mustKeep(subs, os, body, slotAt, keyAt, i, withUnknown); });
+            // Each kept line goes before the line that it stood before.
+            const before = {};
+            for (let i = 0; i < os.body.length; i++) {
+                if (!keep[i]) continue;
+                let at = body.length;
+                for (let n = i + 1; n < os.body.length; n++) {
+                    if (keep[n]) continue;
+                    const sl = mapDataSlotLine(os.kind, os.body[n]);
+                    const hit = sl ? slotAt[sl.key] : keyAt[mapDataLineKey(os.body[n])];
+                    if (hit !== undefined) {
+                        at = hit;
+                        break;
+                    }
+                }
+                (before[at] = before[at] || []).push(os.body[i]);
+            }
+            const merged = [];
+            for (let i = 0; i <= body.length; i++) {
+                (before[i] || []).forEach(function (l) { merged.push(l); });
+                if (i < body.length) merged.push(body[i]);
+            }
+            fs.body = merged;
+        });
+        const out = [];
+        subs.forEach(function (s, i) {
+            if (i > 0 && String(out[out.length - 1]).trim()) out.push("");
+            out.push(s.header);
+            s.body.forEach(function (l) { out.push(l); });
+        });
+        while (out.length > 1 && !String(out[out.length - 1]).trim()) out.pop();
+        return out;
+    };
+
+    let res = build(true);
+    const plain = build(false);
+    // A line that looked unknown must not change the fresh data.
+    if (mapDataChunkSig(res) !== mapDataChunkSig(plain)) res = plain;
+    // The phone does not know the name of a hidden contact, so the old header stays.
+    if (isChar && !getPersonalContacts().some(function (c) { return c.lorebookId === key.slice(2); })) {
+        res[0] = old[0];
+        if (!res.some(function (l) { return mapDataLineKey(l) === "lorebook_entry"; })) res.splice(1, 0, "lorebook_entry: " + key.slice(2));
+    }
+    while (tail.length > 0 && !String(tail[tail.length - 1]).trim()) tail.pop();
+    return res.concat(tail);
+}
+
 // A fresh place section lists only the residents, workers and students that
 // are contacts of the phone. A name of the old section that is no contact
 // stays, so the people that the phone does not know are not lost.
 function keepUnknownPeopleLines(freshLines, oldLines) {
     const out = freshLines.slice();
     const fields = ["residents", "workers", "students"];
+    const otherNames = { resident_names: "residents", worker_names: "workers", staff: "workers", student_names: "students" };
     const fieldOf = function (line) {
         const t = String(line || "").trim();
         const ci = t.indexOf(":");
         if (ci === -1) return null;
-        const k = t.slice(0, ci).trim().toLowerCase();
+        const raw = t.slice(0, ci).trim().toLowerCase().replace(/[\s\-]+/g, "_");
+        const k = otherNames[raw] || raw;
         return fields.indexOf(k) === -1 ? null : { key: k, names: parseMapDataCsv(t.slice(ci + 1)) };
     };
     // Only the lines of the place itself, not of its rooms and uniforms.
@@ -4210,7 +4765,30 @@ async function runLiveMapSync(state, opts) {
 
     const entries = ((await lb.entries()) || []).filter(function (e) { return e && e.id; });
     // In step: the map holds what the blocks say, so the next open has nothing to read.
-    const inStep = collectMaprDataFromEntries(entries).hash === state.lastMapDataHash;
+    const collection = collectMaprDataFromEntries(entries);
+    const inStep = collection.hash === state.lastMapDataHash;
+    // 1.0.58: a section that the author changed and that Mapr did not read yet is
+    // never written over. The next start of Mapr reads it, or the player chooses.
+    if (!state.mapDataSeen) state.mapDataSeen = {};
+    const sections = mapDataSections(collection);
+    const chunkSectionId = function (ch) {
+        const c = parseMapDataChunk(ch.lines);
+        return mapDataSectionId(c.kind, c.parsed);
+    };
+    const newSeen = {};
+    const isEdited = function (ch) {
+        const sid = chunkSectionId(ch);
+        if (!sid || !sections.hash[sid]) return false;
+        const seenText = mapDataSeenPart(state, sid, 0);
+        if (seenText) return seenText !== sections.hash[sid];
+        if (inStep) return false;
+        // A save of an older version: nobody knows if the text is new. "0" fits no
+        // hash, so the player gets the question.
+        newSeen[sid] = "0:";
+        return true;
+    };
+    const editedKeys = {};
+    const editedGone = {};
     const goneKeys = liveSyncGoneKeys(state, cur);
     const goneFound = {};
     const held = {};
@@ -4252,13 +4830,21 @@ async function runLiveMapSync(state, opts) {
                     ch.act = "gone";
                     ch.key = goneKey;
                     goneFound[goneKey] = true;
+                    if (isEdited(ch)) editedGone[goneKey] = true;
                     continue;
                 }
                 if (key && cur[key]) {
                     ch.key = key;
                     const k = known[key];
+                    if (!k && !o.full) {
+                        const sid = chunkSectionId(ch);
+                        if (sid && sections.hash[sid] && !mapDataSeenPart(state, sid, 0)) {
+                            newSeen[sid] = sections.hash[sid] + ":" + mapThingHash(state, key);
+                        }
+                    }
                     if (o.full || (k && k.split(":")[0] !== cur[key].hash)) {
                         ch.act = "replace";
+                        if (!o.full && isEdited(ch)) editedKeys[key] = true;
                     } else if (!held[key] && k !== (cur[key].hash + ":" + holder)) {
                         // First sight of this thing (or its section moved): record it, write nothing.
                         known[key] = cur[key].hash + ":" + holder;
@@ -4274,6 +4860,18 @@ async function runLiveMapSync(state, opts) {
         catCount[cat] = (catCount[cat] || 0) + 1;
     }
 
+    Object.keys(newSeen).forEach(function (sid) { state.mapDataSeen[sid] = newSeen[sid]; stateDirty = true; });
+    plans.forEach(function (pl) {
+        pl.blocks.forEach(function (blk) {
+            blk.chunks.forEach(function (ch) {
+                if (ch.act === "replace" && editedKeys[ch.key]) ch.act = "keep";
+            });
+        });
+    });
+    setMapDataConflicts(o.full ? [] : sections.list.filter(function (s) {
+        return isMapDataConflict(state, sections, s, mapDataSectionKey(state, s, entries), entries);
+    }).map(mapDataConflictEntry));
+
     // 2. Removed things. A removed thing with no section left is forgotten.
     const goneList = [];
     for (let g = 0; g < goneKeys.length; g++) {
@@ -4288,7 +4886,8 @@ async function runLiveMapSync(state, opts) {
     if (o.removeGone === "apply") {
         for (let g = 0; g < goneList.length; g++) applyGone[goneList[g]] = true;
     } else {
-        const auto = goneList.filter(function (k) { return k.charAt(0) !== "c"; });
+        // 1.0.58: a removed thing with new text in the Lorebook waits for an answer too.
+        const auto = goneList.filter(function (k) { return k.charAt(0) !== "c" && !editedGone[k]; });
         if (auto.length <= LIVE_SYNC_DELETE_CAP) {
             for (let g = 0; g < auto.length; g++) applyGone[auto[g]] = true;
         }
@@ -4340,6 +4939,7 @@ async function runLiveMapSync(state, opts) {
     // 4. Build the new text of each entry that changes, then write.
     const after = [];
     const setKnown = [];
+    const headerOf = {};
     for (let p = 0; p < plans.length; p++) {
         const plan = plans[p];
         const e = plan.entry;
@@ -4378,7 +4978,11 @@ async function runLiveMapSync(state, opts) {
                         ? keepUnknownPeopleLines(cur[ch.key].lines, ch.lines)
                         : cur[ch.key].lines;
                     // 1.0.53: the tag lines of the old section stay.
-                    if (ch.act === "replace") freshLines = keepMaprTagLines(freshLines, ch.lines);
+                    // 1.0.58: and so do the lines that the map cannot hold.
+                    if (ch.act === "replace") {
+                        freshLines = keepAuthorLines(state, ch.key, keepMaprTagLines(freshLines, ch.lines), ch.lines);
+                        headerOf[ch.key] = freshLines[0];
+                    }
                     for (let l = 0; l < freshLines.length; l++) out.push(freshLines[l]);
                     out.push("");
                     if (firstSeen.indexOf(ch.key) === -1) firstSeen.push(ch.key);
@@ -4450,7 +5054,18 @@ async function runLiveMapSync(state, opts) {
     }
     for (let i = 0; i < setKnown.length; i++) {
         const sk = setKnown[i];
-        known[sk.key] = cur[sk.key].hash + ":" + liveSyncHolderHash(sk.entryId, cur[sk.key].lines[0]);
+        known[sk.key] = cur[sk.key].hash + ":" + liveSyncHolderHash(sk.entryId, headerOf[sk.key] || cur[sk.key].lines[0]);
+    }
+    // 1.0.58: Mapr knows the text that it wrote.
+    if (setKnown.length > 0 || res.removed > 0) {
+        const written = {};
+        setKnown.forEach(function (sk) { written[sk.key] = true; });
+        const nowSections = mapDataSections(collectMaprDataFromEntries(after));
+        nowSections.list.forEach(function (s) {
+            const key = mapDataSectionKey(state, s, after);
+            if (written[key]) state.mapDataSeen[s.id] = nowSections.hash[s.id] + ":" + mapThingHash(state, key);
+        });
+        Object.keys(state.mapDataSeen).forEach(function (id) { if (!nowSections.hash[id]) delete state.mapDataSeen[id]; });
     }
 
     // 5. Keep the "in step" mark, so the next open does not read the same data again.
@@ -4529,6 +5144,27 @@ function liveSyncWaitingCount(state) {
     return _liveSyncInfo.heldBack ? _liveSyncInfo.heldBack.split("|").length : 0;
 }
 
+// 1.0.58: the question about sections that changed on both sides.
+function buildMapDataConflictRows() {
+    const n = _mapDataConflicts.length;
+    if (n === 0) return [];
+    const names = _mapDataConflicts.slice(0, 6).map(function (c) { return c.name; }).join(", ") + (n > 6 ? (" and " + (n - 6) + " more") : "");
+    return [
+        uiText(
+            (n === 1 ? "This section" : "These " + n + " sections") + " changed in Mapr and in the Lorebook: " + names + ". Which side is right? Mapr changes neither side before you choose.",
+            { fontSize: "0.72em", color: "#fde68a", margin: "4px 0", lineHeight: "1.3" }
+        ),
+        uiRow([
+            uiButton("Use the map", "opts:map_data_conflict_map", {
+                style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em" }
+            }),
+            uiButton("Use the Lorebook", "opts:map_data_conflict_lore", {
+                style: { flex: "1", padding: "6px", margin: "0", fontSize: "0.74em" }
+            })
+        ], { gap: "6px", width: "100%", margin: "0 0 5px" })
+    ];
+}
+
 // The rows of Live Sync on the Settings screen.
 function buildLiveSyncOptsRows(state, chk) {
     const on = state.settings.liveSyncLoreMapData === true;
@@ -4573,7 +5209,7 @@ async function openConfirmLiveSyncFullModal() {
         replaceExisting: true,
         content: [
             uiText(
-                "Mapr writes every place, district and character of the map into its section of the Lorebook again. The comments and the line order inside these sections go back to the form that Mapr writes. Text outside the sections stays.",
+                "Mapr writes every place, district and character of the map into its section of the Lorebook again. The line order inside these sections goes back to the form that Mapr writes. Text in these sections that Mapr did not read yet is replaced. Comments and lines that Mapr does not know stay.",
                 { fontSize: "0.74em", color: "#cbd5e1", margin: "0 0 10px", lineHeight: "1.4" }
             ),
             uiRow([
@@ -4595,6 +5231,12 @@ async function handleLiveSyncAction(actionId, state) {
     let opts = null;
     if (actionId === "modal:open_live_sync_full") {
         await openConfirmLiveSyncFullModal();
+        return true;
+    }
+    if (actionId === "opts:map_data_conflict_map" || actionId === "opts:map_data_conflict_lore") {
+        await refreshHostContactsAndClock(state);
+        await resolveMapDataConflicts(state, actionId === "opts:map_data_conflict_map" ? "map" : "lorebook");
+        await renderApp();
         return true;
     }
     if (actionId === "opts:confirm_live_sync_full") opts = { full: true, ask: true };
@@ -4798,6 +5440,7 @@ function createStarterState() {
         lastWorldTimestamp: 540,
         lastScheduleEvalTs: null,
         lastMapDataHash: "",
+        mapDataSeen: {},
         worldName: "Local Map",
         mapBackdropImageId: null,
         mapBackdropPrompt: null,
@@ -4838,6 +5481,8 @@ function normalizeState(raw) {
         lastMapDataHash: typeof raw.lastMapDataHash === "string" ? raw.lastMapDataHash : "",
         // 1.0.51: what Live Sync last saw of each thing (see "Live Sync to the Lorebook").
         liveSyncKnown: normalizeLiveSyncKnown(raw.liveSyncKnown),
+        // 1.0.58: what Mapr last read or wrote of each section (see "Sections that Mapr read").
+        mapDataSeen: normalizeLiveSyncKnown(raw.mapDataSeen),
         aiSlotRolls: normalizeAiSlotRolls(raw.aiSlotRolls),
         worldName: typeof raw.worldName === "string" && raw.worldName.trim() ? raw.worldName.trim() : "Local Map",
         mapBackdropImageId: typeof raw.mapBackdropImageId === "string" && raw.mapBackdropImageId.trim() ? raw.mapBackdropImageId.trim() : null,
@@ -6487,7 +7132,17 @@ function rolledSlotAt(state, cid, clockObj, dayOffset, blockId) {
     };
 }
 
+// 1.0.58: the slot that applies, after the age rules (ageSafeSlot).
 function resolveScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset, skipPlans) {
+    const stored = resolveStoredScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset, skipPlans);
+    const safe = ageSafeSlot(state, cid, stored);
+    if (safe || !stored) return safe;
+    // No home to go to: the time counts as free.
+    const m = ((Math.floor(minuteOfDay) % 1440) + 1440) % 1440;
+    return ageSafeSlot(state, cid, rolledSlotAt(state, cid, clockObj, dayOffset, getTimeBlockForHour(Math.floor(m / 60))));
+}
+
+function resolveStoredScheduleAt(state, cid, clockObj, minuteOfDay, dayOffset, skipPlans) {
     // 1.0.47: a saved Planr plan wins over every layer of the schedule.
     if (!skipPlans) {
         const planSlot = findPlanSlotAt(state, cid, clockObj, minuteOfDay, dayOffset);
@@ -8896,12 +9551,40 @@ function matchContactIdByName(name) {
         const dn = String(contacts[i].displayName || "").trim().toLowerCase();
         if (dn === q) return contacts[i].lorebookId;
     }
-    for (let i = 0; i < contacts.length; i++) {
-        const dn = String(contacts[i].displayName || "").trim().toLowerCase();
-        const first = dn.split(/\s+/)[0] || "";
-        if (first && (first === q || q.indexOf(first) === 0 || dn.indexOf(q) !== -1)) {
-            return contacts[i].lorebookId;
+    // 1.0.58: whole words only, and only when one contact fits. Before, parts of
+    // words counted, so "Samantha" matched the contact "Sam".
+    const wordsOf = function (text) {
+        return String(text || "").toLowerCase().replace(/\([^)]*\)/g, " ").split(/[\s,.;:!?"“”()\[\]{}\/\\|_]+/)
+            .map(function (w) { return w.replace(/^['‘’]+|['‘’]+$/g, ""); }).filter(Boolean);
+    };
+    const hasRun = function (hay, needle) {
+        for (let s = 0; needle.length > 0 && s + needle.length <= hay.length; s++) {
+            if (needle.every(function (w, k) { return hay[s + k] === w; })) return true;
         }
+        return false;
+    };
+    const qw = wordsOf(q);
+    if (qw.length === 0) return "";
+    const list = contacts.map(function (c) { return { id: c.lorebookId, words: wordsOf(c.displayName) }; })
+        .filter(function (c, i, all) {
+            return c.words.length > 0 && all.findIndex(function (x) { return x.id === c.id; }) === i;
+        });
+    // A script with no spaces between words (Chinese, Japanese, Korean) has no
+    // whole words, so there a part of the name counts.
+    const noSpaces = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(q);
+    const tests = [
+        function (c) { return qw.length === 1 && c.words[0] === qw[0]; },
+        function (c) { return hasRun(c.words, qw); },
+        function (c) { return hasRun(qw, c.words); },
+        function (c) {
+            return qw.length > 1 && c.words.length > 1 && c.words[0] === qw[0] && c.words[c.words.length - 1] === qw[qw.length - 1];
+        },
+        function (c) { return noSpaces && c.words.join("").indexOf(qw.join("")) !== -1; }
+    ];
+    for (let t = 0; t < tests.length; t++) {
+        const hits = list.filter(tests[t]);
+        if (hits.length === 1) return hits[0].id;
+        if (hits.length > 1) return "";
     }
     return "";
 }
@@ -10965,14 +11648,14 @@ function enforceAgeAndHomeScheduleRules(state, charId, sch, loreText) {
                 }
             }
         }
-        // 1.0.33: no place the character is too young for (18+, private, or
-        // serving alcohol under the drinking age). Before, a non-adult lost
-        // every nightlife place and an adult kept them all.
+        // 1.0.33: no place the character is too young for.
+        // 1.0.58: only 18+ and private places of a non-adult change in the stored
+        // schedule. The drinking age is a setting, so ageSafeSlot applies it later.
         for (let b = 0; b < TIME_BLOCKS.length; b++) {
             const bid = TIME_BLOCKS[b].id;
             const slot = map[bid];
             const sLoc = slot && locations[slot.locationId] ? locations[slot.locationId] : null;
-            if (sLoc && !adultPlaceAllowedFor(charId, sLoc)) {
+            if (!adult && sLoc && placeAgeBlock(charId, sLoc) === "adult") {
                 if (homeLoc) map[bid] = homeSlot("Spending time at home", 0.9);
                 else delete map[bid];
             }
@@ -11028,7 +11711,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         }
         const collection = collectMaprDataFromEntries(allEntries);
         const matchedChar = findParsedCharacterInCollection(collection, allEntries, charId);
-        if (matchedChar && parsedCharacterHasScheduleSlots(matchedChar)) {
+        if (matchedChar && parsedCharacterHasUsableSlots(state, matchedChar)) {
             // Clear existing schedule slots completely before loading the <<<MAPR_DATA>>> schedule
             clearCharacterScheduleSlots(state, charId);
             const res = applyParsedCharacterToState(state, matchedChar, allEntries, {
@@ -11068,10 +11751,8 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         } catch (e) {}
     }
 
-    if (o.clearExisting === true) {
-        clearCharacterScheduleSlots(state, charId);
-    }
-
+    // 1.0.58: the old slots go only after a usable answer (see below). Before, a
+    // failed AI call left the character with no schedule.
     const existingSch = ensureScheduleRecord(state, charId);
 
     // 1.0.33: list only places the character is old enough for.
@@ -11155,17 +11836,28 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
     );
     const parsed = extractJsonObject(rawOut);
     if (!parsed || typeof parsed !== "object") {
-        if (!quiet) toast("Could not parse schedule for " + charName + ".", "error");
+        if (!quiet) toast("The AI answer for " + charName + " was not readable. The old schedule stays.", "error");
         return false;
     }
 
     const weekday = normalizeScheduleDayMap(parsed.weekday, state.locations);
     const weekend = normalizeScheduleDayMap(parsed.weekend, state.locations);
+    // 1.0.58: an answer with no usable slot never replaces a schedule.
+    if (Object.keys(weekday).length + Object.keys(weekend).length === 0 && characterHasScheduleData(state, charId)) {
+        if (!quiet) toast("The AI gave no usable schedule for " + charName + ". The old schedule stays.", "warning");
+        return false;
+    }
 
     // Resolve home, work, and school (respecting user locks)
     const llmHome = parsed.homeLocationId && state.locations[parsed.homeLocationId] ? parsed.homeLocationId : null;
-    const llmWork = parsed.workLocationId && state.locations[parsed.workLocationId] ? parsed.workLocationId : null;
-    const llmSchool = parsed.schoolLocationId && state.locations[parsed.schoolLocationId] ? parsed.schoolLocationId : null;
+    // 1.0.58: null means "no work". A missing or unknown ID keeps the old place.
+    const pickAssigned = function (answer, old) {
+        if (answer && state.locations[answer]) return answer;
+        if (answer === null || answer === "") return null;
+        return old && state.locations[old] ? old : null;
+    };
+    const llmWork = pickAssigned(parsed.workLocationId, existingSch.workLocationId);
+    const llmSchool = pickAssigned(parsed.schoolLocationId, existingSch.schoolLocationId);
 
     const finalHomeId = existingSch.homeLocked && existingSch.homeLocationId && state.locations[existingSch.homeLocationId]
         ? existingSch.homeLocationId
@@ -11192,8 +11884,9 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
         weekday: weekday,
         weekend: weekend,
         // 1.0.26: hand-made timed slots and overrides survive a new AI schedule.
-        weekdayTimed: Array.isArray(existingSch.weekdayTimed) ? existingSch.weekdayTimed : [],
-        weekendTimed: Array.isArray(existingSch.weekendTimed) ? existingSch.weekendTimed : [],
+        // 1.0.58: "Override" (clearExisting) drops the timed slots, here and not before the call.
+        weekdayTimed: o.clearExisting !== true && Array.isArray(existingSch.weekdayTimed) ? existingSch.weekdayTimed : [],
+        weekendTimed: o.clearExisting !== true && Array.isArray(existingSch.weekendTimed) ? existingSch.weekendTimed : [],
         overrides: Array.isArray(existingSch.overrides) ? existingSch.overrides : [],
         updatedAt: Date.now()
     };
@@ -11203,6 +11896,7 @@ async function extractScheduleForCharacter(charId, quiet, opts) {
     if (updatedSch.homeLocationId) {
         assignCharacterHome(state, charId, updatedSch.homeLocationId, updatedSch.homeLocked);
     }
+    if (o.clearExisting === true && state.presence[charId]) state.presence[charId].blockDecision = null;
 
     const pr = state.presence[charId];
     const slot = getCurrentScheduledSlot(state, charId, _clockInfo.clock);
@@ -11242,7 +11936,7 @@ async function generateScheduleSingle(charId, opts) {
         });
     } catch (e) {
         logError("generateScheduleSingle failed", e);
-        toast("Schedule generation failed.", "error");
+        toast("Schedule generation failed. The old schedule stays.", "error");
     } finally {
         _isBusy = false;
         _busyMessage = "";
@@ -11338,10 +12032,12 @@ async function syncAllCharacterSchedules(opts) {
                 logError("Schedule failed for " + c.displayName, e);
             }
         }
+        const missed = targetContacts.length - mapDataCount - aiCount;
         toast(
             "Schedules ready: " + (mapDataCount + aiCount) + "/" + targetContacts.length +
-            (mapDataCount > 0 ? (" (" + mapDataCount + " from Map Data, " + aiCount + " AI)") : "") + ".",
-            "success"
+            (mapDataCount > 0 ? (" (" + mapDataCount + " from Map Data, " + aiCount + " AI)") : "") + "." +
+            (missed > 0 ? (" " + missed + " failed and kept the old schedule.") : ""),
+            missed > 0 ? "warning" : "success"
         );
     } finally {
         _isBusy = false;
@@ -12843,6 +13539,8 @@ async function clearAllMapData() {
     state.protagonistUniformRole = null;
     state.lastScheduleEvalTs = null;
     state.lastMapDataHash = "";
+    state.mapDataSeen = {};
+    _mapDataConflicts = [];
 
     // 4. Reset ephemeral UI selections
     _selectedPinId = "";
@@ -14343,6 +15041,12 @@ function scheduleSlotMeta(state, slot) {
     return sLoc.name + (slot.activity ? (" — " + slot.activity) : "") + " (" + pct + "%" + (dCnt > 0 ? (" • 🔀" + dCnt) : "") + ")";
 }
 
+// 1.0.58: the character is too young for the place of this slot, so they stay home then.
+function scheduleSlotAgeNote(state, cid, slot) {
+    const loc = slot && state.locations[slot.locationId] ? state.locations[slot.locationId] : null;
+    return loc && !adultPlaceAllowedFor(cid, loc) ? "Age rule, at home: " : "";
+}
+
 function scheduleEditBtnStyle() {
     return {
         padding: "1px 6px", height: "20px", margin: "0", fontSize: "0.64em",
@@ -14367,7 +15071,7 @@ function buildScheduleSlotRows(state, cid, dayKind, sch, nowMin, activeBlock) {
     for (let b = 0; b < TIME_BLOCKS.length; b++) {
         const tb = TIME_BLOCKS[b];
         const slot = blocks[tb.id];
-        const meta = scheduleSlotMeta(state, slot);
+        const meta = scheduleSlotAgeNote(state, cid, slot) + scheduleSlotMeta(state, slot);
         const live = inUse && !liveTimed && tb.id === activeBlock;
         rows.push(uiRow([
             uiText(tb.label, { fontSize: "0.68em", color: live ? "#38bdf8" : "#94a3b8", width: "86px", flexShrink: "0", margin: "0", fontWeight: live ? "700" : "400" }),
@@ -14403,7 +15107,7 @@ function buildScheduleSlotRows(state, cid, dayKind, sch, nowMin, activeBlock) {
             uiText(formatMinuteOfDay(ts.startMin) + "–" + formatMinuteOfDay(ts.endMin), {
                 fontSize: "0.66em", color: live ? "#c084fc" : "#94a3b8", width: "86px", flexShrink: "0", margin: "0", fontWeight: live ? "700" : "400"
             }),
-            uiText(scheduleSlotMeta(state, ts), {
+            uiText(scheduleSlotAgeNote(state, cid, ts) + scheduleSlotMeta(state, ts), {
                 fontSize: "0.68em", color: "#e2e8f0", margin: "0", flex: "1",
                 overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
             }),
@@ -15527,8 +16231,8 @@ function buildOptsScreen(state) {
                     initialValue: drinkingAgeSetting(),
                     style: { width: "72px", margin: "0" }
                 },
-                // 1.0.45: this one number keeps a button, because a new age
-                // rewrites stored schedules. A typing error must not do that.
+                // 1.0.45: this one number keeps a button, because a new age moves
+                // characters at once. A typing error must not do that.
                 uiButton("Apply", "opts:save_drinking_age", {
                     style: { padding: "4px 8px", height: "26px", margin: "0", fontSize: "0.72em", background: "rgba(16,185,129,0.22)", border: "1px solid rgba(16,185,129,0.5)", color: "#d1fae5" }
                 })
@@ -15569,7 +16273,7 @@ function buildOptsScreen(state) {
                 style: { width: "100%", padding: "6px", margin: "0 0 5px", fontSize: "0.76em", fontWeight: "600", background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe" }
             })
         // 1.0.51: the Live Sync rows.
-        ].concat(buildLiveSyncOptsRows(state, chk))),
+        ].concat(buildMapDataConflictRows(), buildLiveSyncOptsRows(state, chk))),
 
         uiCol([
             {
@@ -19023,9 +19727,9 @@ async function handleUiEvent(data) {
 
     if (actionId === "opts:save_drinking_age") {
         state.settings.drinkingAge = Math.round(clampNum(drafts.opt_drinking_age, 1, 99, 21));
+        // 1.0.58: the next schedule check uses the new age. Stored slots stay.
+        state.lastScheduleEvalTs = null;
         await saveState(state);
-        // Schedules that now break the rule move those slots home.
-        await applyNonAdultScheduleRules(state);
         toast("Local drinking age saved (" + state.settings.drinkingAge + ").", "success");
         await renderApp();
         return;

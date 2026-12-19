@@ -13,7 +13,7 @@
       "id": "mapr",
       "name": "Mapr",
       "emoji": "🗺️",
-      "version": "1.0.57",
+      "version": "1.0.58",
       "file": "apps/mapr/NAIPhone-ExtApp-Mapr.naiscript",
       "about": "Places: characters have locations and schedules, move around, and can turn down your invites because they're busy."
     },

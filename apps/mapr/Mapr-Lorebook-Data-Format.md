@@ -23,6 +23,8 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 * **Pull Single Location (`📥 From Lore`):** Entries linked to a `<<<MAPR_DATA>>>` block show a **`⚡ Map Data`** badge and import directly with **0 AI calls**. Since Mapr 1.0.39 (NAIPhone 9.1.9), the list also shows every entry of a lorebook category with `type:place` (or `type:location`, `[location]`) in its name or its entry header, such as a category named `Places [type:place]`. A `type:` line in the entry itself still wins.
 * **Sync All (`📖 Sync All`) & Gen All Schedules:** Imports all `<<<MAPR_DATA>>>` blocks first and skips any locations or characters already covered before calling the LLM.
 * **Parse & Export:** Use **📦 Parse Map Data (No AI)** in **Places** or **Opts** to sync on demand (or keep **Auto-parse on open** enabled in **Opts**), and use **📤 Export Map Data** to generate a ready-to-paste `<<<MAPR_DATA>>>` block from your current Mapr world.
+* **Read on open (v1.0.58+):** When Mapr opens, it reads only the sections that changed in the Lorebook since the last read. All other places and schedules keep the edits that you made in Mapr. A changed comment does not count. **📦 Parse Map Data** still reads every section.
+* **Both sides changed (v1.0.58+):** When a section changed in the Lorebook and the same thing changed in Mapr, Mapr changes neither side. **Settings › Lorebook Map Data** then lists these sections, and you pick **Use the map** or **Use the Lorebook**. After an update from an older version, Mapr does not know which things you edited in Mapr. So it asks once for each section that you change.
 * **Generate Layout (v1.0.37+):** Tap **✨ Layout** on the **Map** (or **🗺️ Gen Layout** in **Places**) and describe a town. The AI writes `[WORLD]`, `[DISTRICT]`, `[LOCATION]` and `[SUBZONE]` sections in this format, and Mapr shows a preview map. Then pick **Append**, **Overwrite** or **Reject**. The new places count as your own places, like places you make with **+ Add**. To keep a generated map in the Lorebook, use **📤 Export Map Data**.
 
 ---
@@ -90,7 +92,7 @@ Each sub-zone move takes the place's `size` minutes. Moves you make yourself (th
 
 ### `[UNIFORM_OVERRIDE: <location_id> / <character>]`
 *(Omit `<location_id> /` immediately below a `[LOCATION]` to attach automatically.)*
-* `<character>` — Contact display name, first name, lorebook ID, or `protagonist`.
+* `<character>` — Contact display name, first name, lorebook ID, or `protagonist`. A name matches by whole words (v1.0.58+): `Sam` fits `Sam Reed`, and `Samantha` does not. A first name that two contacts share matches nobody, so write the full name.
 * `mode` — `none` (exempt), `custom`, `staff`, `students`, `all`, or `default` (clears override).
 * When `mode: custom`, also accepts `name`, `layer_mode` (`override` | `patch`), `tier`, `v5_tags`, `prose`, `suppress`, and the per-slot piece lines above.
 
@@ -104,6 +106,7 @@ Each sub-zone move takes the place's `size` minutes. Moves you make yourself (th
 * **Age (v1.0.32+):** Mapr reads no age. NAIPhone's `isAdult` answer (from the character sheet or lorebook entry) decides. The old keys `age`, `age_group`, `life_stage`, `stage`, `age_locked` and `has_job` (`part_time_job`, `has_work`) are skipped.
   * An **adult** follows the school and work rules below.
   * A **non-adult** (under 18, or no known age) goes to `school` and `work` only when they are assigned and locked. Without them, the character stays home on weekday mornings, middays and afternoons. A non-adult is home from `21:00` to `07:59` and never goes to private or adult-only places. A character under the Local Drinking Age, or with no known age, never goes to a place that serves alcohol.
+  * **Stored slots stay (v1.0.58+).** A slot at a place that the Local Drinking Age or the adult content setting blocks stays in the schedule. The character spends that time at home, and the slot counts again when the setting allows the place.
 * `home` / `work` / `school` — Location ID or exact location name *(use `none` or `auto` to clear)*.
 * `home_locked` / `work_locked` / `school_locked` — `true` / `false` (default `true` when assigned).
 * **Dual School & Work Flags (v1.0.12+)**
@@ -522,11 +525,12 @@ Turn on **Settings › Lorebook Map Data › Live Sync**, and Mapr writes each m
 
 * **One section for each thing.** A thing is the `[WORLD]` name, a `[DISTRICT]`, a `[LOCATION]` with its rooms and uniforms, or a `[CHARACTER]` with its schedule. A thing stays in the entry that holds its section.
 * **Only the changed section.** Mapr writes the section of a thing again when the thing changes in Mapr. All other sections, the comments above the first section, and the text outside the block stay as they are.
-* **The form that Mapr writes.** A written section has the line order of **📤 Export Map Data**. Default values go (`size: medium`, a probability of `0.9`), and `hours: 24h` becomes `hours: 0-24`. Comments inside this section go too, except `## mapr:` tag lines (v1.0.53+).
+* **The form that Mapr writes.** A written section has the line order of **📤 Export Map Data**. Default values go (`size: medium`, a probability of `0.9`), and `hours: 24h` becomes `hours: 0-24`. `## mapr:` tag lines (v1.0.53+) stay.
+* **Lines that stay (v1.0.58+).** A written section keeps the lines that the map cannot hold: comments, lines with a key that Mapr does not know, schedule lines, `home`, `work` and `school` with a place that is not on the map, a `[UNIFORM]` with `enabled: false`, and a `[UNIFORM_OVERRIDE]` for a name that is no contact.
 * **New things.** With one map data entry, a new thing gets a section in this entry. With several map data entries, a new place or character gets a disabled entry of its own, `Mapr Data: <name>`, in the category that most map data entries use. With no map data entry, Mapr makes one entry for the whole map.
 * **Removed things.** When you delete a place or a district in Mapr, its section leaves the Lorebook. An entry that held nothing else goes too. More than 3 removed places at once, and each removed character schedule, wait for your answer in **Settings** (**Remove from Lorebook** or **Keep in Lorebook**).
 * **First pass.** When you turn Live Sync on, Mapr only records what the map holds, and it adds the things that the Lorebook does not have. After that, Mapr writes a section when its thing changes. **📝 Write the whole map to the Lorebook now** writes every section at once.
 * **What Mapr leaves alone.** A section of a thing that is not on the map stays as it is (for example an adult place while adult content is off). So does a sub-section that names its own place or character, such as `[SUBZONE: place / room]` or `[WEEKDAY: name]`.
 * **People.** A name in `residents`, `workers` or `students` that is no contact of the phone stays in the line.
-* **Your own edits.** After you edit a section by hand, tap **📦 Read Map Data from Lorebook** before you change the same thing in Mapr. If you do not, the next write of this section replaces your edit.
+* **Your own edits (v1.0.58+).** Mapr never writes over a section that you changed by hand and that Mapr did not read yet. It reads the section the next time you open Mapr. When you changed the same thing in Mapr too, you choose the right side in **Settings**. Only **📝 Write the whole map to the Lorebook now** replaces such a section.
 * **🗑️ Clear All Map Data** turns Live Sync off, so the Lorebook keeps its map data.
