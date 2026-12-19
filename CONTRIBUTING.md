@@ -50,15 +50,7 @@ Then make the release:
 4. Read the draft on the Releases page. To change it, commit the change and run **Draft release** again.
 5. Click **Publish release**. The workflow `pages.yml` then builds the GitHub Pages site again from all releases, with the newest version of each script, and writes the address of that Pages site into the copied bridge. Tampermonkey updates the bridge from there (`@updateURL`, since bridge 8.4.29), and the bridge's "Latest release" button reads the scripts from there. The bridge itself comes only from a full release. `pages.yml` also gives the "Latest" mark on GitHub back to the newest full release.
 
-One-time setup for GitHub Pages: Settings › Pages › Source: "GitHub Actions", and Settings › Environments › github-pages › Deployment branches and tags: add the tag rules `v*` and `*-v*`, because a release runs the workflow on its tag.
-
-A second repo, such as a fork, can hold a backup of the Pages site. The bridge reads it when the main site does not answer. The workflow `backup-site.yml` in the second repo builds the site once an hour from the releases of the main repo, and publishes it when something changed. The second repo needs no releases of its own. Setup in the second repo:
-
-1. Settings › Secrets and variables › Actions › Variables: add `BACKUP_OF` with the value `MPotts93/NAIPhone`.
-2. Settings › Pages › Source: "GitHub Actions".
-3. In the Actions tab, enable **Backup site** if GitHub shows it as disabled, and run it one time by hand.
-
-In a public repo, GitHub stops the schedule after 60 days with no activity in the repo. Enable the workflow again in the Actions tab then.
+The one-time setup of GitHub Pages is in [docs/release-setup.md](docs/release-setup.md), for the main repo and for a backup repo. The backup repo holds a copy of the Pages site, and the bridge reads it when the main site does not answer.
 
 ## Things that have bitten us
 
