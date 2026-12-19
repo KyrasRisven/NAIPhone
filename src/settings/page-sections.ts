@@ -38,6 +38,25 @@ async function _settingsChatScreenPart(): Promise<UIPart> {
         ]
     });
 }
+// 9.1.11: for NovelAI on a phone. Saves as soon as it is ticked.
+async function _settingsPhoneWindowPart(): Promise<UIPart> {
+    return api.v1.ui.part.collapsibleSection({
+        id: "settings-phone-window-section", title: "Phone window", initialCollapsed: false, style: { padding: "0" },
+        content: [
+            api.v1.ui.part.checkboxInput({
+                label: "Fit the window around the on-screen keyboard",
+                initialValue: (await getPrefs()).fitWindowToKeyboard === true,
+                style: { background: "transparent", border: "none" },
+                onChange: async (v) => {
+                    await savePrefs({ ...(await getPrefs()), fitWindowToKeyboard: !!v });
+                    // The hidden part sits in the phone window behind this page.
+                    try { await api.v1.ui.updateParts([{ id: FIT_WINDOW_PART_ID, text: fitWindowPartText(!!v) } as any]); } catch { }
+                }
+            }),
+            api.v1.ui.part.text({ text: "For phones and tablets. The window gets smaller while you type. When the keyboard closes, the window goes back to its old size and place. Needs the bridge 8.4.33 or newer.", style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" } })
+        ]
+    });
+}
 // The roleplay switches that apply to every chat (they used to sit on each
 // character's Roleplay screen).
 async function _settingsRoleplayDefaultsPart(): Promise<UIPart> {

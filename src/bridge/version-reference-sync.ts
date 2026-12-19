@@ -215,6 +215,18 @@ async function bridgeKeepPngPart(): Promise<UIPart> {
     });
 }
 
+// 9.1.11: tells the bridge (8.4.33+) to fit the phone window around the on-screen keyboard
+// (Settings › Look). The script cannot see the keyboard or the window's size.
+const FIT_WINDOW_PART_ID = "nai-bridge-fit-window";
+function fitWindowPartText(on: boolean): string { return on ? "fit:on" : "fit:off"; }
+async function bridgeFitWindowPart(): Promise<UIPart> {
+    return api.v1.ui.part.text({
+        id: FIT_WINDOW_PART_ID,
+        text: fitWindowPartText((await getPrefs()).fitWindowToKeyboard === true),
+        style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
+    });
+}
+
 function requiredBridgePart(): UIPart {
     return api.v1.ui.part.text({
         id: "nai-required-bridge",

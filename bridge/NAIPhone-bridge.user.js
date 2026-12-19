@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.32
+// @version      8.4.33
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1115,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.32';
+    const BRIDGE_VERSION = '8.4.33';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -6475,6 +6475,142 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if (document.querySelector('[role="dialog"]')) return;   // Esc closes pop-ups first
         setFullPage(false);
     }, true);
+
+    // ── Fit the phone window around the keyboard (8.4.33) ─────────────────
+    // On a touch screen, the keyboard makes the page shorter (Android: NovelAI's viewport
+    // tag has interactive-widget=resizes-content). NovelAI then makes its windows smaller
+    // and moves them up, but never puts them back. With the phone setting on, the bridge
+    // remembers the size and place from before the keyboard, and puts them back when the
+    // keyboard closes. On iOS the keyboard lies over the page and NovelAI changes nothing,
+    // so there the bridge also makes the window fit above the keyboard.
+    // The setting comes in the hidden part "nai-bridge-fit-window" ("fit:on" / "fit:off").
+    // This browser remembers the last value, like "Keep photos as PNG".
+    const FIT_WINDOW_KEY = 'naiphone_fit_window_v1';
+    const FIT_KEYBOARD_MIN = 120;   // px: less than this is an address bar, not a keyboard
+    let _fitWindow = (() => { try { return localStorage.getItem(FIT_WINDOW_KEY) === '1'; } catch (_) { return false; } })();
+    // The page without a keyboard, and the window before the keyboard came ({x,y,w,h}).
+    let _fitPage = null, _fitBefore = null, _fitTimer = 0, _fitBusy = false;
+
+    function readFitSetting() {
+        const el = document.querySelector('[data-partid="nai-bridge-fit-window"]');
+        const v = el ? String(el.textContent || '').trim() : '';
+        if (v !== 'fit:on' && v !== 'fit:off') return;
+        const on = v === 'fit:on';
+        if (on === _fitWindow) return;
+        _fitWindow = on;
+        _fitPage = _fitBefore = null;
+        try { localStorage.setItem(FIT_WINDOW_KEY, on ? '1' : '0'); } catch (_) {}
+        if (on) _fitPage = fitPageNow();
+        dbg('fit window around the keyboard: ' + on);
+    }
+    // The window frame: the box around the phone screens that has NovelAI's resize handles.
+    // "nai-required-bridge" is on every phone screen, so it finds the phone and no other window.
+    function fitFrame() {
+        let n = document.querySelector('[data-partid="nai-required-bridge"]');
+        for (let i = 0; n && n !== document.body && i < 24; n = n.parentElement, i++) {
+            if (n.querySelector(':scope > div[direction="s"]')) return n;
+        }
+        return null;
+    }
+    function fitGeometry(frame) {
+        const r = frame.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+    function fitPageNow() {
+        const vv = window.visualViewport;
+        return { w: window.innerWidth, h: Math.round(vv ? vv.height : window.innerHeight), top: vv ? vv.offsetTop : 0 };
+    }
+    const fitWait = (ms) => new Promise(r => setTimeout(r, ms));
+    // NovelAI keeps the size and place in React and sets the style from there, so a style
+    // set here would jump back at the next drag. This does what a player does: it drags the
+    // title bar or a resize handle. NovelAI adds its move listeners after a render, so the
+    // steps need a short wait between them.
+    async function fitDrag(el, dx, dy) {
+        if (!el || (Math.abs(dx) < 1 && Math.abs(dy) < 1)) return;
+        const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const fire = (target, type, cx, cy) => target.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: type === 'mouseup' ? 0 : 1
+        }));
+        fire(el, 'mousedown', x, y);
+        try {
+            await fitWait(40);
+            fire(document, 'mousemove', x + dx, y + dy);
+            await fitWait(40);
+        } finally { fire(document, 'mouseup', x + dx, y + dy); }
+        await fitWait(40);
+    }
+    async function fitSet(frame, want) {
+        const bar = frame.firstElementChild && frame.firstElementChild.firstElementChild;
+        const size = async () => {
+            const g = fitGeometry(frame);
+            await fitDrag(frame.querySelector(':scope > div[direction="se"]'), want.w - g.w, want.h - g.h);
+        };
+        const place = async () => {
+            const g = fitGeometry(frame);
+            await fitDrag(bar, want.x - g.x, want.y - g.y);
+        };
+        // NovelAI keeps a window inside the page, so the smaller step goes first.
+        if (want.h < fitGeometry(frame).h) { await size(); await place(); }
+        else { await place(); await size(); }
+    }
+    async function fitApply() {
+        if (!_fitWindow || _fitBusy || !_fitPage) return;
+        const frame = fitFrame();
+        const page = fitPageNow();
+        // Turned the phone: the old size means nothing now.
+        if (page.w !== _fitPage.w) { _fitPage = page; _fitBefore = null; return; }
+        const open = _fitPage.h - page.h >= FIT_KEYBOARD_MIN;
+        if (!frame || frame.hasAttribute('data-nai-fullpage')) { if (!open) { _fitPage = page; _fitBefore = null; } return; }
+        _fitBusy = true;
+        try {
+            if (!open) {
+                const b = _fitBefore;
+                _fitPage = page;
+                // The address bar can be back, so the page can be a little shorter than before.
+                if (b) await fitSet(frame, { x: b.x, y: Math.max(0, Math.min(b.y, page.h - b.h)), w: b.w, h: Math.min(b.h, page.h) });
+                // Keep it when the keyboard opened again during the drag.
+                if (page.h - fitPageNow().h < FIT_KEYBOARD_MIN) _fitBefore = null;
+            } else if (window.innerHeight - page.h >= FIT_KEYBOARD_MIN && _fitBefore) {
+                // iOS: the keyboard covers the page. Fill the part that the player sees.
+                const h = Math.min(_fitBefore.h, page.h - 8);
+                const g = fitGeometry(frame), y = page.top + 4;
+                if (Math.abs(g.y - y) > 4 || Math.abs(g.h - h) > 4) await fitSet(frame, { x: _fitBefore.x, y, w: _fitBefore.w, h });
+            }
+        } catch (e) { dbg('fit window failed: ' + e); }
+        finally { _fitBusy = false; }
+        // The page changed again during the drag.
+        const after = fitPageNow();
+        if (after.w !== page.w || Math.abs(after.h - page.h) > 4 || Math.abs(after.top - page.top) > 4) fitSoon();
+    }
+    function fitSoon() {
+        clearTimeout(_fitTimer);
+        _fitTimer = setTimeout(fitApply, 180);   // the keyboard moves in steps
+    }
+    // Keeps the window's size from just before the keyboard. NovelAI changes the window a
+    // moment after the page, so in the first resize event the style still has the old size.
+    function fitRemember() {
+        if (!_fitWindow || _fitBusy || _fitBefore) return;
+        if (!_fitPage) _fitPage = fitPageNow();
+        const frame = fitFrame();
+        if (frame && !frame.hasAttribute('data-nai-fullpage')) _fitBefore = fitGeometry(frame);
+    }
+    function fitOnPageChange() {
+        if (!_fitWindow) return;
+        const vv = window.visualViewport;
+        if (vv && Math.abs(vv.scale - 1) > 0.05) return;   // pinch zoom, not a keyboard
+        const page = fitPageNow();
+        if (_fitPage && page.w === _fitPage.w && page.h < _fitPage.h) fitRemember();
+        fitSoon();
+    }
+    if (navigator.maxTouchPoints > 0) {
+        setInterval(() => { try { readFitSetting(); } catch (_) {} }, 1000);
+        if (_fitWindow) _fitPage = fitPageNow();
+        window.addEventListener('resize', fitOnPageChange);
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', fitOnPageChange);
+            window.visualViewport.addEventListener('scroll', fitOnPageChange);
+        }
+    }
 
     function hideDisableThisScriptButton() {
         document.querySelectorAll('button').forEach(btn => {

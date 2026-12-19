@@ -107,6 +107,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `buildChatGenerationContext`: while the card says apart but the location app still has both at one place, the prompt leaves out the app's place and the "together in person" line.
 - Mapr 1.0.57: `runSceneSwitch` runs in the queue of the story moves and follows `narrativeMoves`. In person: instant `initiateCharacterTravel` to the player's place and a 120 min pin. Texting: `pickPlaceAfterVisit` picks the schedule slot, else home, else the last place in the travel log, and the character travels there. Without a slot elsewhere, a 120 min pin keeps the next tick from a return.
 
+## Bridge 8.4.33
+- Pref `fitWindowToKeyboard` (Settings › Look). The script sends it in the hidden part `nai-bridge-fit-window` (`fit:on` / `fit:off`), on every phone screen. The bridge keeps the last value in localStorage (`naiphone_fit_window_v1`). `REQUIRED_BRIDGE_VERSION` stays.
+- NovelAI makes a window smaller when the page gets shorter, and never makes it bigger again. The bridge saves the window's size and place in the first `resize` event, because NovelAI changes the style just after it. A page that is 120 px shorter at the same width counts as an open keyboard. A change of width (rotation) clears the saved size.
+- NovelAI holds the size and place in React. So `fitDrag` sends mouse events to the title bar and to the `se` handle, as a player does, and does not write to the style.
+- iOS: the keyboard changes only `visualViewport`, so there the bridge also moves and shrinks the window to the visible part.
+- It runs only on touch devices, and skips a window in full page mode.
+
 ## Bridge 8.4.32
 - `followStreamrChat` runs on each DOM change. It compares the row count and the first 3 rows of the Streamr chat with the last ones, and sets `scrollTop = 0` only when they changed. It needs no flag from the script, so `REQUIRED_BRIDGE_VERSION` stays.
 

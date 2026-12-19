@@ -3370,7 +3370,7 @@ async function openSettingsModal(
         } else if (_v === "pictures") {
             content = [_imgGenSection];
         } else if (_v === "look") {
-            content = [..._orNone(_homeScreenPrefsSection), _homeWallpaperSection,
+            content = [..._orNone(_homeScreenPrefsSection), await _settingsPhoneWindowPart(), _homeWallpaperSection,
                 api.v1.ui.part.text({ text: "The chat background is under Chats.", style: { fontSize: "0.72em", opacity: "0.6", margin: "6px 0 0" } })];
         } else if (_v === "alerts") {
             content = [_backgroundActivitySection,
@@ -3426,6 +3426,7 @@ async function openSettingsModal(
         content = [
             _imgGenSection,
             ...(_homeScreenPrefsSection ? [_homeScreenPrefsSection] : []),
+            await _settingsPhoneWindowPart(),
             _homeWallpaperSection,
             _backgroundActivitySection,
             ...(_dataManagementSection ? [_dataManagementSection] : [])

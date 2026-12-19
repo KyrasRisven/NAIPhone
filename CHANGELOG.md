@@ -26,6 +26,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: a deleted contact could still show up in the story, in chats and in the apps, such as in the member list of a group chat, a crush, a relationship or an old post. A deleted contact is now left out everywhere, and comes back with its settings when you add it again. It also no longer texts you through Party Starter or a random ping, and an automatic load from the lorebook no longer brings it back (Dressr 1.13.2).
 - Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
 - New: Settings › Updates. Choose a primary, a secondary and a tertiary repo for ⬇ Latest release in NovelAI's User Scripts window. The bridge tries them in this order. The first two are filled in, and the third is free for a repo of your choice. It needs the bridge 8.4.30 or newer.
+- New: Settings › Look › Fit the window around the on-screen keyboard (off at first). For NovelAI on a phone or tablet: when the keyboard closes, the phone window goes back to its old size and place by itself. It needs the bridge 8.4.33 or newer.
 - New: Settings › Memory and model › Phone time in the story. Turn it on, and the story knows the time on the phone clock, plus the date when the date is on. It needs the phone clock. It is off at first.
 - New: Streamr › the streamr: tags of a character can now sit in a separate Lorebook entry. Add for=Name to the tags of that entry. One entry can name several characters, and the character's own entry wins when both set the same tag (Streamr 1.42.0).
 - New: Streamr › 🏷️ Tags, on the edit page of each channel: every streamr: tag as a switch, a choice or a field. Pick All streams or one stream type, such as gaming. Each tap saves, and ↺ undoes a change.
@@ -46,6 +47,9 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Hex goes to 11. Type 11 in a Hex trait (or 0 at the low end) for "beyond reason": confidence 11 thinks they are a god, temper 11 is pure rage, a crush at 11 is a deranged obsession. It overrides their judgement, and they may break the law over it. The character sheet still goes from 1 to 10.
 - New: Settings › Roleplay › "Characters can take a chat in person or back to texting". With it on, a character can turn up where you are and start an in-person scene, or leave and go back to texting, when it fits who they are and what's happening. It's off by default.
 - New: Mapr › when a character takes a chat in person, they come to your place on the map and stay up to 2 hours. When they go back to texting, they return to their schedule, or go home. The scene card shows the right place and keeps following Mapr. To turn it off, untick "Move characters when the story or a chat says they moved" in Mapr's settings. It needs Mapr 1.0.57.
+
+## Bridge 8.4.33
+- New: The phone window can fit around the on-screen keyboard. It gets smaller while you type, and goes back to its old size and place when the keyboard closes. Turn it on in Settings › Look.
 
 ## Bridge 8.4.32
 - New: Streamr › when a new message comes, the chat and the Cinema chat box scroll back to the newest message. It also works after you scrolled away to read older messages.

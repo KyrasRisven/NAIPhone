@@ -351,6 +351,7 @@ async function openMainPhoneWindow(options: WindowOptions): Promise<PhoneWindowH
             _add.push(...phoneCuePart());
             if (!_has("nai-required-bridge")) _add.push(requiredBridgePart());
             if (!_has("nai-bridge-keep-png")) _add.push(await bridgeKeepPngPart());
+            if (!_has(FIT_WINDOW_PART_ID)) _add.push(await bridgeFitWindowPart());
             if (!_has(UPDATE_REPOS_PART_ID)) _add.push(await bridgeUpdateReposPart());
             if (!_has(TTS_CUE_PART_ID)) _add.push(ttsCuePart());
             if (!_has("nai-purge-image-ids")) {
