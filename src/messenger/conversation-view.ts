@@ -1953,6 +1953,63 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _headerThoughtFrozenActive = _headerThoughtFrozen && _headerThoughtHas;
     const _lastReadThought = (_forceImageAppCache.chat_sim_thoughts_read || {})[threadId] ?? null;
     const _thoughtBadge = cotActive && _currentThought !== null && _currentThought !== _lastReadThought;
+    // 9.1.10: the 💭 on the avatar opens the last thought under the header, and
+    // closes it again, without going through the chat menu.
+    const _thoughtPeekOpen = !!(_forceImageAppCache.chat_sim_thought_peek || {})[threadId];
+    const _thoughtPeekShown = cotActive || _headerThoughtHas;
+    const _toggleThoughtPeek = async () => {
+        const _pc = await getAppCache();
+        if (!_pc.chat_sim_thought_peek) _pc.chat_sim_thought_peek = {};
+        _pc.chat_sim_thought_peek[threadId] = !_thoughtPeekOpen;
+        // Opening it counts as reading it, so the red dot on the menu button goes.
+        if (!_thoughtPeekOpen) {
+            if (!_pc.chat_sim_thoughts_read) _pc.chat_sim_thoughts_read = {};
+            _pc.chat_sim_thoughts_read[threadId] = _currentThought;
+        }
+        await saveAppCache(_pc);
+        await renderChatWindow(contactId, isTyping);
+    };
+    // 9.1.10: 🔮 on the avatar's top corner while they are hexed; opens the quick panel.
+    let _hexBadge: HexState | null = null;
+    try { if (contactId && !contact.isGroup) { const _hb = await getHex(contactId); if (hexIsActive(_hb)) _hexBadge = _hb; } } catch { }
+    let _thoughtStrip: UIPart | null = null;
+    if (_thoughtPeekOpen && _thoughtPeekShown) {
+        const _tObj = ((await getChatState()).threadThoughts || {})[threadId];
+        const _tLog = (state.threads[threadId] || []).filter(m => m && m.senderId !== SYSTEM_ID);
+        const _tLast = _tLog[_tLog.length - 1];
+        const _tStale = !!_tObj && !!_tLast && ((_tObj.msgId && _tObj.msgId !== _tLast.id) || _tLast.senderId === state.currentPersonaId);
+        const _tText = (_currentThought || "").trim();
+        _thoughtStrip = api.v1.ui.part.row({
+            style: { gap: "8px", alignItems: "flex-start", margin: "6px 10px 0", padding: "6px 10px", borderRadius: "14px",
+                background: "rgba(56,189,248,0.08)", border: "1px solid rgba(56,189,248,0.25)" },
+            content: [
+                api.v1.ui.part.text({ text: "\u{1F4AD}", style: { fontSize: "1.1em", lineHeight: "1.3", flexShrink: "0" } }),
+                api.v1.ui.part.text({
+                    text: _tText
+                        ? (contact.isGroup && _tObj?.sender ? `${_tObj.sender}: ` : "") + _tText[0].toUpperCase() + _tText.slice(1) + (_tStale ? "\n(from before your last message)" : "")
+                        : (cotActive ? "No thought yet. They think before their next reply." : "Thoughts are off. Turn them on with \u26a1."),
+                    style: { flex: "1", minWidth: "0", whiteSpace: "pre-wrap", fontSize: "0.84em", fontStyle: "italic", lineHeight: "1.4", opacity: _tStale || !_tText ? "0.6" : "0.9", margin: "0" }
+                }),
+                ...(!contact.isGroup && _tText ? [api.v1.ui.part.button({
+                    iconId: _headerThoughtFrozen ? "lock" : "unlock", text: "",
+                    style: { width: "22px", minWidth: "22px", height: "22px", padding: "0", border: "none", background: "transparent", opacity: "0.7", color: _headerThoughtFrozen ? "#38bdf8" : "inherit" },
+                    callback: async () => {
+                        const _fc = await getAppCache();
+                        if (!_fc.chat_sim_thought_frozen) _fc.chat_sim_thought_frozen = {};
+                        _fc.chat_sim_thought_frozen[threadId] = !_headerThoughtFrozen;
+                        await saveAppCache(_fc);
+                        api.v1.ui.toast(_headerThoughtFrozen ? "Thought unlocked: they think afresh each reply." : "Thought locked: they keep this thought until you unlock it.", { type: "info" });
+                        await renderChatWindow(contactId, isTyping);
+                    }
+                })] : []),
+                api.v1.ui.part.button({
+                    iconId: "x", text: "",
+                    style: { width: "22px", minWidth: "22px", height: "22px", padding: "0", border: "none", background: "transparent", opacity: "0.6" },
+                    callback: _toggleThoughtPeek
+                })
+            ]
+        });
+    }
     const _stripFreshContact = state.contacts.find(c => c.lorebookId === contactId) || contact;
     const _banWords = (_stripFreshContact.banWords || "").trim();
     const _banTags = (_stripFreshContact.banTags || "").trim();
@@ -2441,6 +2498,35 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                             else await openCharacterPage(contact.lorebookId);
                                         }
                                     }),
+                                    ...(_hexBadge ? [api.v1.ui.part.button({
+                                        text: "\u{1F52E}",
+                                        style: {
+                                            width: "24px", minWidth: "24px", height: "24px", flexShrink: "0",
+                                            marginLeft: "-20px", marginRight: "-4px", alignSelf: "flex-start", marginTop: "2px",
+                                            padding: "0", borderRadius: "50%", fontSize: "13px", lineHeight: "1",
+                                            display: "flex", alignItems: "center", justifyContent: "center",
+                                            background: "rgba(20,20,28,0.9)",
+                                            // amber while it is still arriving (creeping or a gradual change)
+                                            border: `1.5px solid ${(_hexBadge.creepIdx && _hexBadge.creepStep < HEX_CREEP_STEPS) || _hexBadge.pending ? "#f5b342" : "#a855f7"}`,
+                                            position: "relative", zIndex: "3", cursor: "pointer"
+                                        },
+                                        callback: async () => { await openHexQuickPanel(contactId); }
+                                    })] : []),
+                                    // 9.1.10: 💭 on the avatar's corner: open or close their last thought.
+                                    ...(_thoughtPeekShown ? [api.v1.ui.part.button({
+                                        text: "\u{1F4AD}",
+                                        style: {
+                                            width: "24px", minWidth: "24px", height: "24px", flexShrink: "0",
+                                            marginLeft: "-20px", marginRight: "-4px", alignSelf: "flex-end", marginBottom: contact.isGroup ? "2px" : "4px",
+                                            padding: "0", borderRadius: "50%", fontSize: "13px", lineHeight: "1",
+                                            display: "flex", alignItems: "center", justifyContent: "center",
+                                            background: "rgba(20,20,28,0.9)",
+                                            border: `1.5px solid ${_thoughtPeekOpen ? "#38bdf8" : _thoughtBadge ? "#ef4444" : "rgba(255,255,255,0.25)"}`,
+                                            opacity: _headerThoughtHas || _thoughtPeekOpen ? "1" : "0.55",
+                                            position: "relative", zIndex: "3", cursor: "pointer"
+                                        },
+                                        callback: _toggleThoughtPeek
+                                    })] : []),
                                     api.v1.ui.part.column({
                                         style: { minWidth: 0, overflow: "hidden", alignItems: "flex-start" },
                                         content: [
@@ -2475,6 +2561,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _inputPlaceholder = _isEaves ? "Direct the next message, or write a line and tap a name\u2026" : "Type a message...";
     // Scene bar: a listen-in thread is run from here. The player is not in it.
     const _eavesBar: UIPart[] = [];
+    // 9.1.10: someone left this chat: who, and how to pick it up later.
+    let _leftBar: UIPart | null = null;
+    try { if (contactId) _leftBar = await buildChatLeftBar(contactId, isTyping); } catch { }
     if (_isEaves) {
         const _evState = await getChatState();
         const _evBtn = (text: string, cb: () => Promise<void>) => api.v1.ui.part.button({
@@ -2845,7 +2934,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         api.v1.ui.part.column({
             style: { height: "100%", justifyContent: "space-between", display: "flex", flexDirection: "column" },
             content: [
-                api.v1.ui.part.column({ style: { flexShrink: "0", padding: "0", marginBottom: "6px" }, content: [topStrip, ...headerParts, ...(_sceneStrip ? [_sceneStrip] : [])] }),
+                api.v1.ui.part.column({ style: { flexShrink: "0", padding: "0", marginBottom: "6px" }, content: [topStrip, ...headerParts, ...(_thoughtStrip ? [_thoughtStrip] : []), ...(_sceneStrip ? [_sceneStrip] : [])] }),
                 // ── Group member status bar (group chats only) ─────────────────
                 ...(contact.isGroup && contact.memberIds ? [
         await (async (): Promise<UIPart> => {
@@ -3040,6 +3129,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 }),
                 api.v1.ui.part.column({ style: { flexShrink: 0 }, content: [
                     ...(_eavesBar.length ? [api.v1.ui.part.row({ style: { gap: "5px", padding: "6px 0 0", margin: "0", width: "100%" }, content: _eavesBar })] : []),
+                    ...(_leftBar ? [_leftBar] : []),
                     api.v1.ui.part.row({ id: "chat-sim-input-row", style: { paddingTop: "8px", paddingBottom: "0", margin: "0", alignItems: "center", gap: "6px" }, content: footerRowContent })
                 ]})
             ]

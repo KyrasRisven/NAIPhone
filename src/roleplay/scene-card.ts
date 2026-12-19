@@ -233,6 +233,22 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
 // 9.1.8: the top bar's scene switch. In person turns roleplay on for the chat
 // if it was off. Either way the card is set by hand (auto off), so the location
 // app does not flip it back, and a line in the chat marks the switch.
+// 9.1.10: with "Characters can take a chat in person" on, the character may
+// switch the chat themselves. They end their reply with a line "MODE: in person"
+// or "MODE: texting"; extractModeMarker takes it out and reply-generation.ts
+// calls setChatSceneMode once the reply is saved.
+function sceneSwitchInstruction(name: string, me: string, inPerson: boolean): string {
+    return inPerson
+        ? `[ ENDING THE SCENE (optional). If ${name} leaves or ends this in-person time on their own, because of who they are or what just happened (they walk out, go home, send ${me} away), write that, then add one last line on its own: MODE: texting. Never just because this note exists; most replies stay in person. ]`
+        : `[ TAKING IT IN PERSON (optional). ${name} doesn't have to stay on the phone. If ${name} decides to act in person, because of who they are, what they feel or what just happened (they come over, turn up where ${me} is, come to find them), they can take over and start an in-person scene. Not for plans to meet later, and never just because this note exists; most replies stay texts. To do it, send their last text, if any (like "open the door"), then add one last line on its own: MODE: in person ]`;
+}
+function extractModeMarker(text: string): { text: string; inPerson: boolean | null } {
+    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*MODE[ \t]*:[ \t]*(in[ -]?person|together|texting|text|apart)[ \t]*[\u27eb\])]?[ \t]*\.?[ \t]*(?=\n|$)/i;
+    const m = text.match(re);
+    if (!m) return { text, inPerson: null };
+    return { text: text.replace(re, "$1").replace(/\n{3,}/g, "\n\n").trim(), inPerson: /^(in|together)/i.test(m[2]) };
+}
+
 async function setChatSceneMode(contactId: string, inPerson: boolean): Promise<void> {
     const s = await getChatState();
     const c = s.contacts.find(x => x.lorebookId === contactId);

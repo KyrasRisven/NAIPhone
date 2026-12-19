@@ -2,10 +2,12 @@
 let _initiativeFor: string | null = null;
 // 9.0.1: "Act": one reply that is only something they do, posted as a story blurb.
 let _actOnlyFor: string | null = null;
-type RpSwitchKey = "rp_their_move" | "rp_uncertain" | "rp_act_button" | "rp_npc_hex";
+// rp_npc_scene (9.1.10): characters can switch a chat between texting and in person.
+// rp_npc_leave (9.1.10): characters can end a conversation (on by default).
+type RpSwitchKey = "rp_their_move" | "rp_uncertain" | "rp_act_button" | "rp_npc_hex" | "rp_npc_scene" | "rp_npc_leave";
 async function getRpSwitch(key: RpSwitchKey): Promise<boolean> {
     const v = (await getAppCache() as any)[key];
-    return key === "rp_uncertain" || key === "rp_npc_hex" ? v === true : v !== false;
+    return key === "rp_uncertain" || key === "rp_npc_hex" || key === "rp_npc_scene" ? v === true : v !== false;
 }
 async function setRpSwitch(key: RpSwitchKey, on: boolean): Promise<void> {
     const c = await getAppCache() as any; c[key] = on; await saveAppCache(c);

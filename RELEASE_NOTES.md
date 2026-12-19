@@ -4,6 +4,10 @@
 📅 **Planr 1.5.1**: a calendar on the phone. It keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds you before a plan, and tells the story what comes soon. A plan can have hosts, or be open to every contact, and each contact then decides whether to come.
 
 **New in the phone**
+🔮 **Hex**: quick controls on a hexed character's picture, something that breaks the hex, an aftermath when it ends, and changes that arrive slowly. Traits and crushes now go up to 11, beyond reason. *(by MPotts93)*
+🚪 **End a conversation**: you or the character can leave a chat. Pick it up later, after a time skip. *(by MPotts93)*
+💭 **Last thought**: tap 💭 on a character's picture in a chat to read what they think. *(by MPotts93)*
+🚶 **In person or texting**: characters can start an in-person scene, or leave and text again. Turn it on in Settings › Roleplay. *(by MPotts93)*
 💬 **Texts out of the blue**: set on the character sheet who may text you first, and how often.
 🕐 **Phone time in the story**: the story can know the time on the phone clock. Turn it on in Settings › Memory and model.
 📚 **Lorebook data**: keep contacts and profile pictures out of the story file, and save to the Lorebook automatically. Both are off at first, in Settings › Data Management.

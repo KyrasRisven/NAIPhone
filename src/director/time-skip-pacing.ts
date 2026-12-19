@@ -33,7 +33,8 @@ async function getChatTimeSkip(contactId: string): Promise<ChatTimeSkip | null> 
 }
 
 
-async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "passes" | "head" | "custom", customText: string): Promise<void> {
+// opener (9.1.10): who speaks first after the skip. "you" leaves the chat for you to type.
+async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "passes" | "head" | "custom", customText: string, opener: "them" | "you" = "them"): Promise<void> {
     const span = TIME_SKIP_SPANS[spanIdx] || TIME_SKIP_SPANS[2];
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -83,6 +84,8 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     if (!recap && !gap) throw new Error("time skip: model returned nothing usable");
 
     const dividerText = `\u23e9 ${span.divider}` + (gap ? `\n${gap}` : "");
+    // 9.1.10: a skip picks up a chat someone left.
+    try { if (!contact.isGroup) await setChatLeft(threadId, null); } catch {}
     const newId = await insertSystemMessage(contactId, dividerText);
     if (!newId) throw new Error("time skip: could not insert the divider");
     await setDirectorData(contactId, { skip: { msgId: newId, recap: recap || (prev ? prev.recap : ""), label: span.divider } } as any);
@@ -102,6 +105,7 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
         }
     }
 
+    if (opener === "you") return;
     await generateChatReply(contactId, null, false, false, undefined, undefined,
         `[ Time has passed: ${span.divider.toLowerCase()}. ${gap} Open the conversation from this new situation, as ${contact.isGroup ? "one of them" : contact.displayName} would after that time and those events. Do not pick the previous exchange back up as if no time had passed. ]`);
 }

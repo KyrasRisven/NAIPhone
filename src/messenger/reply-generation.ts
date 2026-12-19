@@ -19,6 +19,15 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             skipAI = true;
         }
     }
+    // 9.1.10: a chat you or they left (messenger/leaving.ts).
+    if (contactId !== LOCATION_CHAT_ID && !isRetry && !skipAI) {
+        try {
+            const _lv = await chatLeftGate(contactId, contextOptions?.replyAsPersona === true ? "" : userMessage, transientInstruction,
+                contextOptions?.backgroundActivity === true || idleToken !== undefined);
+            if (_lv === "stop") return;
+            if (_lv === "quiet") skipAI = true;
+        } catch { }
+    }
     isGeneratingChat = true;
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;
@@ -247,6 +256,21 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     : _tsRule;
             }
         } catch (e) { /* style is a preference, never a blocker */ }
+        // 9.1.10: the character may end the conversation (texting only; in person, MODE covers leaving).
+        try {
+            if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && !_inPersonTx && await getRpSwitch("rp_npc_leave")) {
+                const _lvi = leaveInstruction(String(contact.displayName || "They"));
+                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_lvi}` : _lvi;
+            }
+        } catch (e) { /* never block a reply */ }
+        // 9.1.10: the character may move the chat in person or back to texting
+        // (Settings › Roleplay). Works whether or not roleplay is on for this chat.
+        try {
+            if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_scene")) {
+                const _ssi = sceneSwitchInstruction(String(contact.displayName || "They"), await resolveDisplayName(currentPersonaId), _inPersonTx);
+                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ssi}` : _ssi;
+            }
+        } catch (e) { /* never block a reply */ }
         // 8.66.0: the scene card, for one-to-one roleplay chats.
         try {
             if (!contact.isGroup && !replyAsPersona && roleplayOn(contact)) {
@@ -507,6 +531,39 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 replyText = replyText.replace(/[ \t]*\u27eaSTREAM_END\u27eb?[ \t]*/g, " ").replace(/[ \t]+\n/g, "\n").trim();
                 _streamEndAsked = true;
             }
+            // 9.1.10: "MODE: in person" / "MODE: texting". Taken out here; the switch
+            // happens once the reply is saved, so it lands after their message.
+            var _modeSwitchVar: boolean | null = null;
+            var _leaveVar = false;
+            // 9.1.10: "HEX BROKEN": a hex's break condition happened. Ends every
+            // active hex in this chat that has one (the character, group members, you).
+            var _hexBrokenIds: string[] = [];
+            try {
+                const _hb = extractHexBrokenMarker(replyText);
+                if (_hb.broken) {
+                    replyText = _hb.text;
+                    const _cands = [...(contact.isGroup ? (contact.memberIds || []) : [contactId]), currentPersonaId];
+                    for (const _id of Array.from(new Set(_cands))) {
+                        const _hx = await getHex(_id);
+                        if (hexIsActive(_hx) && _hx.breakWhen.trim()) _hexBrokenIds.push(_id);
+                    }
+                }
+            } catch (e) { /* never block a reply */ }
+            try {
+                const _lm = extractLeaveMarker(replyText);
+                if (_lm.leave) {
+                    replyText = _lm.text;
+                    _leaveVar = !contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_leave");
+                }
+            } catch (e) { /* never block a reply */ }
+            try {
+                const _mm = extractModeMarker(replyText);
+                if (_mm.text !== replyText) {
+                    replyText = _mm.text;
+                    if (_mm.inPerson !== null && _mm.inPerson !== _inPersonTx && !contact.isGroup && !replyAsPersona
+                        && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_scene")) _modeSwitchVar = _mm.inPerson;
+                }
+            } catch (e) { /* never block a reply */ }
             // 9.0.1: a hex they cast on you.
             var _hexCastVar: { text: string; source: string } | null = null;
             try {
@@ -1293,6 +1350,21 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 await awardClickrPoints(2);
             }
 
+            for (const _bid of _hexBrokenIds) {
+                try {
+                    const _hx = await getHex(_bid);
+                    await endHex(_bid, `broken: ${_hx.breakWhen.trim()}`);
+                    api.v1.ui.toast(`The hex on ${await resolveDisplayName(_bid)} is broken.`, { type: "info" });
+                } catch (e) { }
+            }
+            if (_leaveVar) {
+                try { await leaveChatAsThem(contactId); api.v1.log(`[Leave] ${contactName} left the chat`); } catch (e) { }
+            } else if (_modeSwitchVar !== null) {
+                try {
+                    await setChatSceneMode(contactId, _modeSwitchVar);
+                    api.v1.log(`[Scene] ${contactName} took the chat ${_modeSwitchVar ? "in person" : "back to texting"}`);
+                } catch (e) { /* the reply is saved either way */ }
+            }
             if (onSuccess) await onSuccess(contactId, markedText);
             // Story arc: is the current beat done? Every few replies, not awaited.
             if (finalSenderId !== currentPersonaId && finalSenderId !== SYSTEM_ID) {

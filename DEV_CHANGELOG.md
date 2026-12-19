@@ -65,6 +65,31 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - New optional field `needsNaiphone` in `apps/apps.json`: the lowest NAIPhone version that the app works with. `tools/check.mjs` checks its form, and that `draft-release.yml` offers each app of the list.
 - App Store: the hidden input `nai-app-versions` takes the list from the bridge (`readAppOnlineList`), and the window redraws when the list changed. Nothing is stored.
 
+### Hex: changing it mid-way, breaking it, aftermath, 🔮
+- New `HexState` fields: `breakWhen`, `breakKnown`, `pace` (`HEX_PACE`), `pending` ({dials, crushes, steps}), `changed` (lines for the next reply), `aftermath` ({what, how, left, total}).
+- `src/hex/changes.ts`: `applyHexChange` is the one way to change traits and crushes. A running hex keeps its timer (`hexTimerFor`) and records `changed` ("Confidence: 8 → 10"); with a pace it sets `pending` targets instead. `hexPendingStep` runs at the start of a consumed `hexInstructionFor`, stepping in the 0-11 numbers the player sees, so the reply shows the new value and hears the step. Other Hex-screen edits keep the timer too.
+- `hexEndPatch` / `endHex`: wear-off, Lift and a break leave `aftermath` for `HEX_AFTERMATH_REPLIES` (3) replies: a full note, then two lighter ones. Replaces the old one-line `wornOff` note.
+- Break condition: the hex block gives it (known or not) and asks for a last line `HEX BROKEN`; `extractHexBrokenMarker` in reply-generation ends every active hex in the chat that has a break condition (the character, group members, you).
+- 🔮 badge on the header avatar (top corner; amber while creeping or a change is arriving) opens `openHexQuickPanel`.
+- Show, don't tell: the awareness, creep and "let it hit" wording now say it shows in how they act, and the block adds a line against announcing it.
+
+### Leaving a chat
+- `src/messenger/leaving.ts`: `AppCache.chat_sim_left[threadId] = { by: "you" | "them", at }`, one-to-one chats only. `chatLeftGate` runs at the top of `generateChatReply`: they left → your message is saved with no reply (`skipAI`); you left → your message clears it; idle, background and plain "reply" calls stop; any call with an instruction (time skip, Director) goes ahead.
+- The character leaves with a last line `LEAVE` (`rp_npc_leave`, on by default; offered only while texting, since `MODE: texting` covers leaving in person). `leaveChatAsThem` runs after the reply is saved.
+- `buildChatLeftBar` above the input: a span (cycles `TIME_SKIP_SPANS`), "They text first" / "I text first" (`performChatTimeSkip(..., opener)`, new `opener` argument; "you" skips the opening reply), and Undo. `performChatTimeSkip` clears `chat_sim_left` for the chat.
+
+### Thought bubble
+- `src/messenger/conversation-view.ts`: a 💭 button over the header avatar toggles `AppCache.chat_sim_thought_peek[threadId]`; while open, `_thoughtStrip` shows `threadThoughts[threadId]` under the header (stale note, lock for 1:1, ×). Opening it marks the thought read (`chat_sim_thoughts_read`), so the red dot clears.
+
+### Hex: stronger at the ends
+- Testing showed hexed extremes coming out mild, most with thoughts on. Four things pulled them back to normal: the thought reasoned from the written description (the cot prompt asks for "personality"), a trait at 10 or 1 only said "completely shifted", the block's last line said "they are still entirely themselves … can refuse anything they would have refused before", and the Xialong anchor repeated the written description as the very last thing read.
+- Now: the hex block tells the thought to come from who they are now, at full strength; a trait at 10 or 1 adds that it colours every message; the last line keeps only the consent rule; and the Xialong anchor points at the hex instead of the description while a hex is active.
+
+### Hex 11 and characters switching scenes
+- `HEX_BEYOND = 11`. Trait dials (min -10) now store -11..11; ±11 shows as 11 or 0 (`hexStatShown`, `hexOffsetFromShown`), and `HexDial.beyondHigh` / `beyondLow` say what it means. Hex crushes go to 11 (`cleanCrushes(raw, true, HEX_BEYOND)`, `crushWords(11)`), with an 11-only dominance blend. The sheet stays 1-10. A creeping hex reaches 11 only at full strength.
+- With anything at 11, the hex block adds that it overrides their judgement and can include breaking the law, and its last line becomes: it drives their choices on that front, and a hex never changes what they consent to.
+- `rp_npc_scene` (off by default), Settings › Roleplay. One-to-one chats only (not the location chat, not when replying as you), whether or not roleplay is on: `sceneSwitchInstruction` asks for a last line `MODE: in person` or `MODE: texting`. `extractModeMarker` always takes the line out; with the switch on and a real change, `setChatSceneMode` runs after the reply is saved, so the "together now" blurb lands after their message.
+
 ## Bridge 8.4.31
 - `loadReleaseFrom` reads the list `scripts` of `latest.json` and no longer the zip. `downloadScript` gets each ticked file after the tap on Import, and refuses a file whose header has another id or version (the server can send the older file just after a release). With one failed download, nothing is imported.
 - While the App Store is open, the bridge types `{"base","apps":{"<id>":{"v","f","n"}}}` into `nai-app-versions`. It keeps the list for 10 minutes, and tries again after 1 minute when no repo answers.

@@ -31,6 +31,17 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Streamr › <<<STREAMR_DATA>>> blocks in the Lorebook. A [CHANNEL: Name] section holds the channel's streamr: tags, its symbols, its viewers and its running gags. Streamr reads these blocks when it opens, so a channel gets its viewers with no AI generation. See streamr_lorebook_data_format.md.
 - New: Streamr › Settings › 📚 Lorebook Data. "Write Tags menu changes" writes each change in 🏷️ Tags to the Lorebook. The change goes to the entry that holds the tag now, or else to the channel's section in a <<<STREAMR_DATA>>> block. "Live Sync" writes each change of the viewers and the running gags to the blocks. Both are off at first, and NovelAI asks you once for the permission to edit the Lorebook (Streamr 1.43.0).
 - New: The App Store shows app updates that came out after your NAIPhone version. It also says when an app needs a newer NAIPhone. It needs the bridge 8.4.31 or newer.
+- New: 🔮 on a hexed character's picture at the top of a chat. Tap it for quick controls: − / + on each changed trait and crush, how changes arrive, more time, lift it, or the full Hex screen.
+- New: What breaks it. Give a hex a break condition (a kiss, an apology, sunrise) and say whether they know it. When it happens in the chat, the hex ends.
+- New: Aftermath. When a hex ends (wears off, is lifted or broken), they're back to themselves but remember how they acted, and for a few replies that shows: embarrassed, angry, relieved, or quietly missing it.
+- New: Changes to a running hex can land at once or arrive over 3 or 6 replies, and the character's next reply picks up on the change.
+- Changed: Editing a hex while it runs no longer restarts its timer. "Make it last longer" adds time instead.
+- Changed: Hexed characters show the change in how they act instead of keeping on saying they feel strange.
+- Changed: Hex at 10 (or 1) is much stronger, and hexed characters stay changed when thoughts (⚡) are on.
+- New: Ending a conversation. Chat menu › 🚪 End the conversation, or a character can end it themselves (Settings › Roleplay, on by default). A "left the chat" line goes in. If they left, they won't answer until later; if you left, typing brings you back. The bar above the input picks it up later: choose how much time passes, then they text first or you do. Undo puts it back.
+- New: 💭 on a character's picture at the top of a chat. Tap it to show their last thought just under the header, and tap again (or ×) to hide it. The lock there keeps them on that thought, the same as in the chat menu. It shows while thoughts (⚡) are on, or when there is a thought to see.
+- New: Hex goes to 11. Type 11 in a Hex trait (or 0 at the low end) for "beyond reason": confidence 11 thinks they are a god, temper 11 is pure rage, a crush at 11 is a deranged obsession. It overrides their judgement, and they may break the law over it. The character sheet still goes from 1 to 10.
+- New: Settings › Roleplay › "Characters can take a chat in person or back to texting". With it on, a character can turn up where you are and start an in-person scene, or leave and go back to texting, when it fits who they are and what's happening. It's off by default.
 
 ## Bridge 8.4.31
 - New: ⬇ Latest release now lists the newest version of each app, also when an app gets an update of its own between two NAIPhone releases. So you can update one app and leave the rest as it is.

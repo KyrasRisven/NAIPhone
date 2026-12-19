@@ -66,6 +66,18 @@ async function _settingsRoleplayDefaultsPart(): Promise<UIPart> {
                 onChange: async (val) => { await setRpSwitch("rp_npc_hex", !!val); }
             }),
             api.v1.ui.part.checkboxInput({
+                label: "Characters can take a chat in person or back to texting (they turn up, or they leave)",
+                initialValue: await getRpSwitch("rp_npc_scene"),
+                style: { background: "transparent", border: "none" },
+                onChange: async (val) => { await setRpSwitch("rp_npc_scene", !!val); }
+            }),
+            api.v1.ui.part.checkboxInput({
+                label: "Characters can end a conversation (\u201cleft the chat\u201d; pick it up later from the bar above the input)",
+                initialValue: await getRpSwitch("rp_npc_leave"),
+                style: { background: "transparent", border: "none" },
+                onChange: async (val) => { await setRpSwitch("rp_npc_leave", !!val); }
+            }),
+            api.v1.ui.part.checkboxInput({
                 label: "Do mode: actions can fail or only partly work",
                 initialValue: await getRpSwitch("rp_uncertain"),
                 style: { background: "transparent", border: "none" },

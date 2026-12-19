@@ -11,20 +11,24 @@
 //     They stay themselves and can refuse what they would have refused. Raised
 //     arousal is never consent.
 // New: they can KNOW something supernatural is doing it.
-interface HexDial { id: string; label: string; min: number; lowShort: string; highShort: string; low: string; high: string; }
+// beyondHigh / beyondLow (9.1.10): what 11 and 0 mean, past the ends of 1-10 (Hex only).
+interface HexDial { id: string; label: string; min: number; lowShort: string; highShort: string; low: string; high: string; beyondHigh?: string; beyondLow?: string; }
 const HEX_DIALS: HexDial[] = [
-    { id: "warmth", label: "Warmth", min: -10, lowShort: "cold", highShort: "affectionate", low: "cold, distant and curt with people", high: "warm, affectionate and openly fond" },
-    { id: "temper", label: "Temper", min: -10, lowShort: "patient", highShort: "volatile", low: "unusually patient and almost impossible to rile", high: "volatile, irritable and quick to snap" },
-    { id: "confidence", label: "Confidence", min: -10, lowShort: "timid", highShort: "cocky", low: "timid, hesitant and second-guessing everything", high: "cocky, brazen and sure of themselves" },
+    { id: "warmth", label: "Warmth", min: -10, lowShort: "cold", highShort: "affectionate", low: "cold, distant and curt with people", high: "warm, affectionate and openly fond", beyondHigh: "boundless, smothering adoration for everyone: gushes, clings, cannot bear anyone being upset with them, and loves without limit or judgement", beyondLow: "utterly cold and cruel: feels nothing for anyone, treats people as objects, and enjoys their hurt" },
+    { id: "temper", label: "Temper", min: -10, lowShort: "patient", highShort: "volatile", low: "unusually patient and almost impossible to rile", high: "volatile, irritable and quick to snap", beyondHigh: "pure rage: explodes at the smallest thing, screams, smashes things and lashes out, and can turn violent", beyondLow: "eerily, inhumanly calm: nothing reaches them, not insults, not danger, not grief" },
+    { id: "confidence", label: "Confidence", min: -10, lowShort: "timid", highShort: "cocky", low: "timid, hesitant and second-guessing everything", high: "cocky, brazen and sure of themselves", beyondHigh: "believes they are a god: grandiose, delusional and divorced from reality, certain they are destined, untouchable and adored; nothing anyone says or does can dent it", beyondLow: "crushed: total self-loathing, certain they are worthless and that everyone despises them; they apologise for existing" },
     // 9.1.10
-    { id: "dominance", label: "Dominance", min: -10, lowShort: "submissive", highShort: "dominant", low: "submissive: defers to others, follows rather than leads, and likes being told what to do", high: "dominant: takes charge, leads, and expects others to follow" },
-    { id: "jealousy", label: "Jealousy", min: -10, lowShort: "secure", highShort: "possessive", low: "secure and unbothered by rivals", high: "possessive and quick to jealousy" },
-    { id: "honesty", label: "Honesty", min: -10, lowShort: "liar", highShort: "can't lie", low: "evasive, lying easily and smoothly", high: "compulsively honest; at the top they cannot get a lie out at all, even when they try" },
-    { id: "intellect", label: "Intellect", min: -10, lowShort: "dim", highShort: "brilliant", low: "dim-witted, slow on the uptake and easily confused", high: "brilliant, razor-sharp, far quicker than anyone around them" },
+    { id: "dominance", label: "Dominance", min: -10, lowShort: "submissive", highShort: "dominant", low: "submissive: defers to others, follows rather than leads, and likes being told what to do", high: "dominant: takes charge, leads, and expects others to follow", beyondHigh: "tyrannical: demands total control over everyone around them, treats obedience as owed, and will manipulate, threaten or break the law to get it", beyondLow: "utterly abject: no will of their own left; they do whatever they are told and need to be told what to do and what to think" },
+    { id: "jealousy", label: "Jealousy", min: -10, lowShort: "secure", highShort: "possessive", low: "secure and unbothered by rivals", high: "possessive and quick to jealousy", beyondHigh: "consumed by paranoid jealousy: sure everyone is betraying them; they snoop, accuse, sabotage rivals and may do something drastic or criminal", beyondLow: "unable to feel jealousy at all, even when anyone else would" },
+    { id: "honesty", label: "Honesty", min: -10, lowShort: "liar", highShort: "can't lie", low: "evasive, lying easily and smoothly", high: "compulsively honest; at the top they cannot get a lie out at all, even when they try", beyondHigh: "no filter at all: every thought, secret and judgement comes out the moment it forms, about anyone, however much it hurts or costs them", beyondLow: "a pathological liar: they lie about everything, even pointless things, and half-believe their own lies" },
+    { id: "intellect", label: "Intellect", min: -10, lowShort: "dim", highShort: "brilliant", low: "dim-witted, slow on the uptake and easily confused", high: "brilliant, razor-sharp, far quicker than anyone around them", beyondHigh: "a frightening, inhuman genius: sees every move ahead, reads and manipulates everyone, and talks far over everyone's heads", beyondLow: "barely able to follow a conversation: lost by simple things and unable to hold a thought" },
     { id: "arousal", label: "Arousal", min: 0, lowShort: "calm", highShort: "aroused", low: "calm", high: "aroused, and it colours where their attention goes and what they text" },
     { id: "drunk", label: "Drunk", min: 0, lowShort: "sober", highShort: "drunk", low: "sober", high: "drunk" }
 ];
-const HEX_STRENGTH = ["", "slightly", "slightly", "noticeably", "noticeably", "strongly", "strongly", "intensely", "intensely", "overwhelmingly", "completely"];
+const HEX_STRENGTH = ["", "slightly", "slightly", "noticeably", "noticeably", "strongly", "strongly", "intensely", "intensely", "overwhelmingly", "completely", "beyond all reason"];
+// 9.1.10: past the ends. A trait dial (and a crush) can go to 11, or 0 at the
+// low end, in Hex only; the sheet stays 1-10. Stored as a shift of ±11.
+const HEX_BEYOND = 11;
 const HEX_DRUNK = ["", "one drink in", "one drink in", "tipsy", "tipsy", "drunk", "drunk", "very drunk", "very drunk", "absolutely wasted", "barely conscious"];
 const HEX_IMPOSSIBLE_AT = 8;
 const HEX_FACTS_MAX = 600;
@@ -64,7 +68,23 @@ interface HexState {
     // 9.1.10: crush levels the hex sets, by lorebook id: 1-10, or 0 = the hex
     // takes away a crush their sheet gives them. Their usual crushes are on the sheet.
     crushes: Record<string, number>;
+    // 9.1.10 (src/hex/changes.ts): what ends it, and whether they know.
+    breakWhen: string; breakKnown: boolean;
+    // How a change to a running hex arrives: 0 at once, else over HEX_PACE[i].replies.
+    pace: number;
+    // Targets a gradual change is still moving toward, and replies left to get there.
+    pending: { dials: Record<string, number>; crushes: Record<string, number>; steps: number } | null;
+    // What just changed in a running hex, for the next reply only ("Confidence: 8 → 10").
+    changed: string[];
+    // After it ends: what it was, how it ended, and replies left to deal with it.
+    aftermath: { what: string; how: string; left: number; total: number } | null;
 }
+const HEX_PACE: { label: string; replies: number }[] = [
+    { label: "Changes land at once", replies: 0 },
+    { label: "Changes arrive over 3 replies", replies: 3 },
+    { label: "Changes arrive over 6 replies", replies: 6 }
+];
+const HEX_AFTERMATH_REPLIES = 3;
 
 // 8.41.0: Vices & quirks. crave = a stronger pull; cant = still wants it but
 // cannot (the alcoholic who reaches for the glass and can't); gone = the urge
@@ -98,7 +118,8 @@ async function getHex(contactId: string): Promise<HexState> {
     const dials: Record<string, number> = {};
     for (const d of HEX_DIALS) {
         const v = Math.round(Number((m.dials || {})[d.id] || 0));
-        if (v) dials[d.id] = Math.max(d.min, Math.min(10, v));
+        const lim = d.min < 0 ? HEX_BEYOND : 10;
+        if (v) dials[d.id] = Math.max(d.min < 0 ? -lim : d.min, Math.min(lim, v));
     }
     return {
         dials,
@@ -122,7 +143,17 @@ async function getHex(contactId: string): Promise<HexState> {
             .filter((x: HexVice) => hexLineIsAdultSafe(x.name)) : [],
         looks: typeof m.looks === "string" && hexLineIsAdultSafe(m.looks) ? m.looks.slice(0, 300) : "",
         looksNoRef: m.looksNoRef === true,
-        crushes: cleanCrushes(m.crushes, true)
+        crushes: cleanCrushes(m.crushes, true, HEX_BEYOND),
+        breakWhen: typeof m.breakWhen === "string" && hexLineIsAdultSafe(m.breakWhen) ? m.breakWhen.slice(0, 200) : "",
+        breakKnown: m.breakKnown === true,
+        pace: typeof m.pace === "number" ? Math.abs(m.pace) % HEX_PACE.length : 0,
+        pending: m.pending && typeof m.pending === "object" && Number(m.pending.steps) > 0
+            ? { dials: m.pending.dials && typeof m.pending.dials === "object" ? m.pending.dials : {}, crushes: cleanCrushes(m.pending.crushes, true, HEX_BEYOND), steps: Math.round(Number(m.pending.steps)) }
+            : null,
+        changed: Array.isArray(m.changed) ? m.changed.filter((x: any) => typeof x === "string").slice(0, 12) : [],
+        aftermath: m.aftermath && typeof m.aftermath === "object" && Number(m.aftermath.left) > 0
+            ? { what: String(m.aftermath.what || "").slice(0, 400), how: String(m.aftermath.how || "").slice(0, 200), left: Math.round(Number(m.aftermath.left)), total: Math.round(Number(m.aftermath.total)) || HEX_AFTERMATH_REPLIES }
+            : null
     };
 }
 
@@ -241,6 +272,8 @@ function hexReadout(h: HexState): string {
 // still stores how far it moves them (so presets and older hexes still work).
 // No sheet value: counted from 5, the middle.
 function hexStatShown(base: number | null, offset: number): number {
+    if (offset >= HEX_BEYOND) return 11;
+    if (offset <= -HEX_BEYOND) return 0;
     return Math.max(1, Math.min(10, (base === null ? 5 : base) + (offset || 0)));
 }
 // A typed 1-10 back to a shift. 10 and 1 go as far as a hex goes (±10), even
@@ -248,6 +281,8 @@ function hexStatShown(base: number | null, offset: number): number {
 function hexOffsetFromShown(base: number | null, shown: number): number {
     const b = base === null ? 5 : base;
     if (shown === b) return 0;
+    if (shown >= 11) return HEX_BEYOND;          // 9.1.10: beyond reason
+    if (shown <= 0) return -HEX_BEYOND;
     if (shown >= 10) return 10;
     if (shown <= 1) return -10;
     return shown - b;
@@ -290,13 +325,25 @@ function hexTriggeredRules(rules: string[], playerText: string): string[] {
 // "wears off" timer and the creep. threadContactId finds the player's latest
 // message, for triggers.
 async function hexInstructionFor(contactId: string, name: string, consume: boolean, threadContactId?: string): Promise<string> {
-    const h = await getHex(contactId);
+    let h = await getHex(contactId);
     if (!hexIsActive(h)) {
+        // 9.1.10: aftermath. For a few replies after a hex ends they are back to
+        // themselves but remember how they were, and that shows.
+        if (h.aftermath) {
+            const a = h.aftermath;
+            if (consume) await setHex(contactId, { aftermath: a.left > 1 ? { ...a, left: a.left - 1 } : null, wornOff: false });
+            if (a.left === a.total) {
+                return `[ AFTERMATH. The hex on ${name} has just ended (${a.how}). They are back to their usual self, and they remember everything they said and did under it${a.what ? ` (${a.what})` : ""}. `
+                    + (h.awareness === "unaware"
+                        ? "To them it was just them, which may now sit oddly, as if they were not quite themselves. "
+                        : "")
+                    + `Show how they deal with it in how they act: embarrassed, angry, relieved, shaken, defensive, or quietly missing it, as fits them and how far it went. Don't have them explain or announce it. ]`;
+            }
+            return `[ ${name} came out from under a hex only recently and is still dealing with how they acted under it, a little less with each message. Show it, don't explain it. ]`;
+        }
         if (h.wornOff && consume) {
             await setHex(contactId, { wornOff: false });
-            return h.awareness === "unaware"
-                ? `[ ${name} is back to exactly how they were before. ]`
-                : `[ The hex on ${name} has just lifted. They are back to exactly how they were before, and ${h.awareness === "aware" ? "they can feel it let go of them" : "the strange feeling is gone"}. ]`;
+            return `[ ${name} is back to exactly how they were before. ]`;
         }
         return "";
     }
@@ -309,8 +356,16 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
 
     const lines: string[] = [];
     let impossible = false;
+    let beyond = false;   // 9.1.10: something is at 11 (or 0)
     let _hexSheet: CharacterSheet | null = null;
     try { _hexSheet = await getCharacterSheet(contactId); } catch {}
+    // 9.1.10: a gradual change takes its step before this reply, so the reply
+    // already shows the new value and hears what moved.
+    if (consume && h.pending) {
+        const step = await hexPendingStep(h, _hexSheet);
+        await setHex(contactId, { ...step.patch, changed: [...h.changed, ...step.lines].slice(-12) });
+        h = await getHex(contactId);
+    }
     for (const d of HEX_DIALS) {
         const target = h.dials[d.id];
         if (!target) continue;
@@ -320,12 +375,20 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             lines.push(`- Drunk: ${HEX_DRUNK[v]}.` + (v >= 5 ? " It shows in their texting: typos, missing words, oversharing, sending what they would never send sober." : ""));
         } else if (d.id === "arousal") {
             lines.push(`- Arousal: ${HEX_STRENGTH[v]} ${d.high}.`);
+        } else if (Math.abs(v) >= HEX_BEYOND) {
+            beyond = true;
+            const base = _hexSheet && typeof _hexSheet.stats[d.id as SheetStatId] === "number" ? _hexSheet.stats[d.id as SheetStatId] as number : null;
+            lines.push(`- ${d.label}: BEYOND REASON (${v > 0 ? "11" : "0"}, past the end of the scale). ${String(v > 0 ? d.beyondHigh : d.beyondLow).replace(/^./, ch => ch.toUpperCase())}.` + (base !== null ? ` Normally ${base}/10.` : ""));
         } else {
             // 8.40.0: with a character sheet, say where they started and where they are now.
             const base = _hexSheet && typeof _hexSheet.stats[d.id as SheetStatId] === "number" ? _hexSheet.stats[d.id as SheetStatId] as number : null;
             const now = base !== null ? Math.max(1, Math.min(10, base + v)) : null;
+            // 9.1.10: at the end of the scale (10 or 1), say outright that it is
+            // extreme. "Completely shifted" alone still came out moderate.
+            const atEnd = now !== null ? (now >= 10 || now <= 1) : Math.abs(v) >= 9;
             lines.push(`- ${d.label}: ${HEX_STRENGTH[Math.abs(v)]} shifted toward ${v > 0 ? d.high : d.low}.` +
-                (base !== null ? ` Normally ${base}/10 (${sheetStatWords(d.id as SheetStatId, base)}); now ${now}/10 (${sheetStatWords(d.id as SheetStatId, now as number)}).` : ""));
+                (base !== null ? ` Normally ${base}/10 (${sheetStatWords(d.id as SheetStatId, base)}); now ${now}/10 (${sheetStatWords(d.id as SheetStatId, now as number)}).` : "") +
+                (atEnd ? " This is the extreme: it colours how they think, talk and act in every message, not a mild or occasional version of it." : ""));
         }
     }
     for (const vc of h.vices || []) {
@@ -351,8 +414,9 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             _anyCrush = _anyCrush || (id in set ? set[id] : base) >= 3;
             if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base)} (as usual).${styled(base)}`); continue; }
             const now = Math.round(base + (set[id] - base) * frac);
+            if (now >= HEX_BEYOND) beyond = true;
             if (now <= 0) lines.push(base ? `- Crush on ${who}: they usually have one (${base}/10). Now it is gone: no romantic pull toward ${who} at all.` : `- No crush on ${who}.`);
-            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now}/10, ${crushWords(now)}.${styled(now)} It is a feeling: they still decide for themselves what to do about it.`);
+            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now >= HEX_BEYOND ? "11, beyond reason" : now + "/10"}, ${crushWords(now)}.${styled(now)}` + (now >= HEX_BEYOND ? "" : " It is a feeling: they still decide for themselves what to do about it."));
         }
     }
     // 9.1.10: pairs of traits the hex has moved, and drink on top of it all.
@@ -396,9 +460,21 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         }
     }
 
+    // 9.1.10: what just changed (an edit to the running hex, or a step of a
+    // gradual one), and what breaks it.
+    const _changedNow = h.changed.slice();
+    if (_changedNow.length) lines.push(`Just changed: ${_changedNow.join("; ")}. Let it show right away in how they act.`);
+    if (h.breakWhen.trim()) {
+        lines.push(h.breakKnown
+            ? `They know the hex ends if: ${sub(h.breakWhen.trim())}. They may want that or avoid it, as fits who they are now.`
+            : `(They don't know this.) The hex ends if: ${sub(h.breakWhen.trim())}.`);
+        lines.push(`If that happens in ${me}'s last message or in this reply, add one last line on its own: HEX BROKEN`);
+    }
+
     let justCrept = false;
     if (consume) {
         const patch: Partial<HexState> = {};
+        if (_changedNow.length) patch.changed = [];
         if (h.creepIdx && h.creepStep < HEX_CREEP_STEPS) {
             const every = HEX_CREEP[h.creepIdx].every;
             const count = h.creepCount + 1;
@@ -407,7 +483,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         }
         if (h.left !== null) {
             const left = h.left - 1;
-            if (left <= 0) Object.assign(patch, { dials: {}, facts: "", rules: "", vices: [], looks: "", looksNoRef: false, crushes: {}, left: null, wornOff: true, creepStep: 0, creepCount: 0 });
+            if (left <= 0) Object.assign(patch, await hexEndPatch(contactId, h, "it wore off"));
             else patch.left = left;
         }
         if (Object.keys(patch).length) await setHex(contactId, patch);
@@ -415,9 +491,9 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
 
     const cause = await hexCausePhrase(h.cause, me);
     const awareness = h.awareness === "aware"
-        ? `They KNOW something supernatural is changing them; this is not a bad day.${cause} Knowing does not switch it off: they still feel and are all of it. They can talk about it, joke, panic, test it, resist it, or try to find the source.`
+        ? `They KNOW something supernatural is changing them; this is not a bad day.${cause} Knowing does not switch it off: they still feel and are all of it. They can talk about it, joke, panic, test it or try to find the source, now and then, but mostly it shows in how they act.`
         : h.awareness === "uneasy"
-            ? "They feel the change and it unsettles them, but they cannot explain it. They may say they feel off or not themselves, and wonder why."
+            ? "They feel the change and it unsettles them, but they cannot explain it. It shows in how they act; they don't keep saying they feel off."
             : "They notice nothing unusual. As far as they know, they have always been this way.";
     const others = h.othersNotice
         ? "Other people can see the change and may react to it."
@@ -425,12 +501,19 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     return [
         `[ HEX in force on ${name}, cast by ${me}. Their written description and the earlier messages show how they were before. This is how they are NOW, and it overrides that description wherever the two disagree. Play the difference fully, as strongly as stated:`,
         ...lines,
-        creeping && justCrept && h.awareness !== "unaware" ? "It has just crept further, and they can feel it." : "",
+        creeping && justCrept ? "It has just crept further: let it show in how they act now." : "",
         impossible ? "Some of this goes beyond what a person could naturally be. Write it as literally true; do not soften it toward realism." : "",
+        beyond ? "Anything BEYOND REASON is no longer a personality trait but a delusion or a compulsion that overrides their judgement. They act on it, cross lines they never would, and that can include breaking the law. Play it to the hilt." : "",
+        // 9.1.10: with thoughts on, the thought came first and reasoned from
+        // their written description, and the reply followed the thought.
+        `If you write a private thought first, think it as the ${name} of right now, at full strength. Their written description no longer applies wherever this changes it.`,
+        "Show, don't tell: it comes through in what they say and do. They don't announce or keep remarking that they feel different.",
         awareness,
         others,
         `${name} is an adult and stays an adult. No change makes them, or anyone, younger than an adult.`,
-        "They are still entirely themselves: their will, opinions and choices are their own, and they can refuse anything they would have refused before. A hex changes what they feel or what is true of them, never what they consent to. ]"
+        beyond
+            ? "Where something is beyond reason, it drives their choices on that front; everywhere else they are still themselves. A hex never changes what they consent to: nothing sexual happens with them that they would have refused. ]"
+            : "A hex changes what they feel and what is true of them, never what they consent to: nothing sexual happens with them that they would have refused. ]"
     ].filter(Boolean).join("\n");
 }
 
