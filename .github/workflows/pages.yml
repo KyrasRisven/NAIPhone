@@ -3,11 +3,15 @@
 # The release files themselves (github.com/.../releases/download/...) come from a
 # server that sends no CORS header, so a script in the NovelAI page cannot read
 # them. GitHub Pages sends "Access-Control-Allow-Origin: *". This workflow copies
-# the release zip to Pages, without a new build, so Pages holds the same bytes:
+# the release zip to Pages, without a new build:
 #
 #   https://<owner>.github.io/<repo>/latest/NAIPhone.zip           the release zip
 #   https://<owner>.github.io/<repo>/latest/NAIPhone-bridge.user.js the bridge from that zip
-#   https://<owner>.github.io/<repo>/latest/latest.json             tag, name, date, zip size
+#   https://<owner>.github.io/<repo>/latest/latest.json             tag, name, date, zip size, bridge version
+#
+# The bridge file is the one that differs from the zip: its @updateURL and
+# @downloadURL get the address of this Pages site. So a bridge that comes from a
+# fork gets its updates from that fork.
 #
 # The bridge reads latest.json and NAIPhone.zip ("Latest release" in NovelAI's
 # User Scripts window), and Tampermonkey updates the bridge from
@@ -41,8 +45,13 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      # First, because the next step needs the address of the Pages site.
+      - id: pages
+        uses: actions/configure-pages@v5
+
       - name: Download the release zip
         env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
@@ -61,14 +70,23 @@ jobs:
           zip=$(ls dl/*.zip | head -n 1)
           cp "$zip" site/latest/NAIPhone.zip
           unzip -o -j "$zip" NAIPhone-bridge.user.js -d site/latest
+          bridge=site/latest/NAIPhone-bridge.user.js
+          url="${PAGES_URL%/}/latest/NAIPhone-bridge.user.js"
+          url="https://${url#*://}"
+          sed -i -E "s#^(// @(updateURL|downloadURL)[[:space:]]+).*#\1$url#" "$bridge"
+          # A bridge older than 8.4.29 has no such lines. Tampermonkey then uses the
+          # address of the install.
+          if grep -E '^// @(updateURL|downloadURL)' "$bridge" | grep -vqF " $url"; then
+            echo "::error::Could not write the update address into the bridge"
+            exit 1
+          fi
+          bridgever=$(sed -n -E 's#^// @version[[:space:]]+([0-9.]+).*#\1#p' "$bridge" | head -n 1)
           name=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name -q .name)
           date=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json publishedAt -q .publishedAt)
           size=$(stat -c %s site/latest/NAIPhone.zip)
-          TAG="$TAG" NAME="$name" DATE="$date" SIZE="$size" python3 -c 'import json,os; print(json.dumps({"tag": os.environ["TAG"], "name": os.environ["NAME"], "publishedAt": os.environ["DATE"], "zip": "NAIPhone.zip", "zipBytes": int(os.environ["SIZE"])}))' > site/latest/latest.json
+          TAG="$TAG" NAME="$name" DATE="$date" SIZE="$size" BRIDGE="$bridgever" python3 -c 'import json,os; print(json.dumps({"tag": os.environ["TAG"], "name": os.environ["NAME"], "publishedAt": os.environ["DATE"], "zip": "NAIPhone.zip", "zipBytes": int(os.environ["SIZE"]), "bridgeVersion": os.environ["BRIDGE"]}))' > site/latest/latest.json
           cat site/latest/latest.json
           printf '<!doctype html><meta charset="utf-8"><title>NAIPhone</title><p>NAIPhone %s: <a href="latest/NAIPhone.zip">NAIPhone.zip</a>, <a href="latest/NAIPhone-bridge.user.js">bridge</a>.</p>\n' "$TAG" > site/index.html
-
-      - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v3
         with:

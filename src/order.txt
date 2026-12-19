@@ -75,6 +75,7 @@ weather/phone-background-images.ts
 weather/tempest-app.ts
 ui/background-parsing.ts
 settings/page-sections.ts
+settings/updates.ts
 settings/modal.ts
 settings/outfit-location-providers.ts
 contacts/colors-fields-adding.ts

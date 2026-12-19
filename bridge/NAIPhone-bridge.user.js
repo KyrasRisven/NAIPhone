@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.29
+// @version      8.4.30
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -15,7 +15,11 @@
 // day by default, when the @version there is higher. The link points at GitHub
 // Pages: the workflow .github/workflows/pages.yml copies the bridge out of each
 // new release zip to that place. So the release zip must hold this file under
-// the exact name "NAIPhone-bridge.user.js".
+// the exact name "NAIPhone-bridge.user.js". The workflow
+// writes the address of its own Pages site into the two links of its copy, so a
+// bridge that you install from a repo gets its updates from that repo. Tampermonkey
+// takes only one address. The repo list of the phone (8.4.30, Settings > Updates)
+// does not change it, so bridgeUpdateCheck below looks in the repos of that list.
 
 /* global JSZip */
 
@@ -1111,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.29';
+    const BRIDGE_VERSION = '8.4.30';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8340,7 +8344,39 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         // version. If the window has no NAIPhone at all, the full NAIPhone is
         // ticked. Files with the same script ID (NAIPhone and NAIPhone Lite)
         // exclude each other, because the second one would replace the first.
-        const RELEASE_BASE = 'https://mpotts93.github.io/NAIPhone/latest/';
+        // 8.4.30: the phone page Settings > Updates holds up to three repos. The
+        // script sends them in the hidden part "nai-bridge-update-repos" as
+        // "repos:<address> <address> ...". The bridge tries them in this order and
+        // uses the first one that answers. It remembers the last list in this
+        // browser, because the phone can be closed while the window is open.
+        const RELEASE_REPOS_KEY = 'naiphone_update_repos_v1';
+        const RELEASE_REPO_DEFAULTS = ['https://mpotts93.github.io/NAIPhone', 'https://kyrasrisven.github.io/NAIPhone'];
+        const parseRepoPart = (v) => {
+            const m = /^repos:(.*)$/.exec(String(v || '').trim());
+            if (!m) return null;
+            const list = m[1].split(' ').map(u => u.replace(/\/+$/, '')).filter(u => /^https:\/\/[^\s\/]+/i.test(u));
+            return Array.from(new Set(list)).slice(0, 3);
+        };
+        let _lastRepoPart = '';
+        const readRepoPart = () => {
+            const el = document.querySelector('[data-partid="nai-bridge-update-repos"]');
+            const v = el ? String(el.textContent || '').trim() : '';
+            if (!v || v === _lastRepoPart) return;
+            const list = parseRepoPart(v);
+            if (!list) return;
+            _lastRepoPart = v;
+            try { localStorage.setItem(RELEASE_REPOS_KEY, JSON.stringify(list)); } catch (_) {}
+        };
+        const releaseRepos = () => {
+            const now = parseRepoPart(_lastRepoPart);
+            if (now) return now;
+            try {
+                const a = JSON.parse(localStorage.getItem(RELEASE_REPOS_KEY) || 'null');
+                if (Array.isArray(a)) return a.filter(u => typeof u === 'string' && /^https:\/\//i.test(u));
+            } catch (_) {}
+            return RELEASE_REPO_DEFAULTS;
+        };
+        const repoLabel = (u) => u.replace(/^https:\/\//i, '');
         const MAIN_SCRIPT_ID = 'chat-simulator-v3';
         const headerOf = (text) => {
             const m = /^\s*\/\*---\r?\n([\s\S]*?)---\*\//.exec(text);
@@ -8373,10 +8409,33 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             return out;
         };
         async function loadRelease() {
-            const infoRes = await fetch(RELEASE_BASE + 'latest.json', { cache: 'no-store' });
-            if (!infoRes.ok) throw new Error('latest.json: HTTP ' + infoRes.status);
-            const info = await infoRes.json();
-            const zipRes = await fetch(RELEASE_BASE + (info.zip || 'NAIPhone.zip'), { cache: 'no-store' });
+            readRepoPart();
+            const repos = releaseRepos();
+            if (!repos.length) throw new Error('no repo is set in the phone, Settings > Updates');
+            const failed = [];
+            for (const repo of repos) {
+                try {
+                    return Object.assign(await loadReleaseFrom(repo + '/latest/'), { repo, failed });
+                } catch (e) {
+                    console.warn('[NAI Bridge] no release from ' + repo + ':', e);
+                    failed.push(repo);
+                }
+            }
+            throw new Error('no answer from ' + failed.map(repoLabel).join(', '));
+        }
+        async function loadReleaseInfo(base) {
+            // A server that does not answer must not block the next repo.
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 15000);
+            try {
+                const infoRes = await fetch(base + 'latest.json', { cache: 'no-store', signal: ctl.signal });
+                if (!infoRes.ok) throw new Error('latest.json: HTTP ' + infoRes.status);
+                return await infoRes.json();
+            } finally { clearTimeout(timer); }
+        }
+        async function loadReleaseFrom(base) {
+            const info = await loadReleaseInfo(base);
+            const zipRes = await fetch(base + (info.zip || 'NAIPhone.zip'), { cache: 'no-store' });
             if (!zipRes.ok) throw new Error('zip: HTTP ' + zipRes.status);
             const zip = await JSZip.loadAsync(await zipRes.arrayBuffer());
             const scripts = [];
@@ -8395,7 +8454,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 if (h && h.id) scripts.push(Object.assign({ file: base, text }, h));
             }
             scripts.sort((a, b) => (a.id === MAIN_SCRIPT_ID ? 0 : 1) - (b.id === MAIN_SCRIPT_ID ? 0 : 1) || a.name.localeCompare(b.name));
-            return { info, scripts, bridgeVersion };
+            if (!scripts.length) throw new Error('zip: no scripts');
+            return { base, info, scripts, bridgeVersion };
         }
         function showReleasePicker(host, rel) {
             const have = installedScripts(host);
@@ -8408,15 +8468,20 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             title.textContent = (rel.info.name || rel.info.tag || 'Latest release') + ': choose the scripts';
             title.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:6px;';
             box.appendChild(title);
+            const src = document.createElement('div');
+            src.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:6px;line-height:1.4;';
+            src.textContent = 'From ' + repoLabel(rel.repo) + '.'
+                + (rel.failed.length ? ' No answer from ' + rel.failed.map(repoLabel).join(', ') + '.' : '');
+            box.appendChild(src);
             if (rel.bridgeVersion) {
                 const b = document.createElement('div');
                 b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
                 const newer = cmpVer(rel.bridgeVersion, BRIDGE_VERSION) > 0;
                 b.textContent = 'Bridge in this release: ' + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
-                    + (newer ? 'Tampermonkey updates the bridge by itself within a day. To update now: ' : '');
+                    + (newer ? 'To update: ' : '');
                 if (newer) {
                     const a = document.createElement('a');
-                    a.href = RELEASE_BASE + 'NAIPhone-bridge.user.js';
+                    a.href = rel.base + 'NAIPhone-bridge.user.js';
                     a.target = '_blank';
                     a.rel = 'noopener';
                     a.textContent = 'install the new bridge';
@@ -8484,9 +8549,62 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             ov.appendChild(box);
             document.body.appendChild(ov);
         }
+        // 8.4.30: once a day, look for a newer bridge in the repos of the list. The
+        // first repo that names a bridge version decides, as for the scripts. The
+        // install link opens Tampermonkey's install page, so you confirm there.
+        // With no answer from any repo, the next try is one hour later.
+        const BRIDGE_CHECK_KEY = 'naiphone_bridge_check_v1';
+        const BRIDGE_CHECK_MS = 24 * 60 * 60 * 1000;
+        function showBridgeNotice(version, base, repo) {
+            const old = document.querySelector('[data-nai-bridge-notice]');
+            if (old) old.remove();
+            const box = document.createElement('div');
+            box.setAttribute('data-nai-bridge-notice', '1');
+            box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:999998;max-width:320px;background:#1a1a2e;color:#fff;border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.4;box-shadow:0 2px 12px rgba(0,0,0,0.6);';
+            const txt = document.createElement('div');
+            txt.textContent = 'NAIPhone bridge ' + version + ' is out. You have ' + BRIDGE_VERSION + '. Source: ' + repoLabel(repo) + '. Reload NovelAI after the install.';
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;gap:14px;justify-content:flex-end;align-items:center;margin-top:8px;';
+            const later = document.createElement('button');
+            later.type = 'button';
+            later.textContent = 'Later';
+            later.style.cssText = 'background:transparent;border:0;color:#fff;opacity:0.75;cursor:pointer;font-size:13px;';
+            later.addEventListener('click', () => box.remove());
+            const a = document.createElement('a');
+            a.href = base + 'NAIPhone-bridge.user.js';
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.textContent = 'Install';
+            a.style.cssText = 'color:#93c5fd;font-weight:700;';
+            a.addEventListener('click', () => box.remove());
+            row.append(later, a);
+            box.append(txt, row);
+            document.body.appendChild(box);
+        }
+        async function bridgeUpdateCheck() {
+            let last = 0;
+            try { last = Number(localStorage.getItem(BRIDGE_CHECK_KEY)) || 0; } catch (_) {}
+            const age = Date.now() - last;
+            if (age >= 0 && age < BRIDGE_CHECK_MS) return;
+            readRepoPart();
+            for (const repo of releaseRepos()) {
+                try {
+                    const base = repo + '/latest/';
+                    const version = String((await loadReleaseInfo(base)).bridgeVersion || '');
+                    if (!/^\d+(\.\d+)+$/.test(version)) continue;
+                    try { localStorage.setItem(BRIDGE_CHECK_KEY, String(Date.now())); } catch (_) {}
+                    if (cmpVer(version, BRIDGE_VERSION) > 0) showBridgeNotice(version, base, repo);
+                    return;
+                } catch (_) {}
+            }
+        }
+        setTimeout(bridgeUpdateCheck, 20000);
+        setInterval(bridgeUpdateCheck, 60 * 60 * 1000);
+
         let _releaseBusy = false;
         setInterval(() => {
             try {
+                readRepoPart();
                 const input = findScriptInput();
                 const host = input && input.closest('[role="dialog"]');
                 if (!host || host.querySelector('[data-nai-release-btn]')) return;
@@ -8510,7 +8628,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                         showReleasePicker(host, await loadRelease());
                     } catch (e) {
                         console.warn('[NAI Bridge] latest release failed:', e);
-                        toast('Could not load the latest release: ' + String(e && e.message || e).slice(0, 80), '#7f1d1d');
+                        toast('Could not load the latest release: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d');
                     } finally {
                         _releaseBusy = false;
                         btn.textContent = '⬇ Latest release';
