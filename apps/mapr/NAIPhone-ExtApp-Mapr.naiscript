@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797465600000
-version: 1.0.56
+updatedAt: 1797552000000
+version: 1.0.57
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.56";
+const APP_VERSION = "1.0.57";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -12384,6 +12384,100 @@ async function runNarrativeMoveScan(data) {
     }
 }
 
+// 1.0.57: a character took their chat with the player in person, or went back to texting
+// (naiphone:scene:switched, host hooks 1.8). In person: they come to the player's place at
+// once and stay up to 2 hours, like a story move. Texting: they leave it. No AI call.
+// Follows the same setting as the story moves, and runs in the same queue, because both
+// load and save the state.
+function enqueueSceneSwitch(data) {
+    const run = function () { return runSceneSwitch(data); };
+    _narrativeMoveQueue = _narrativeMoveQueue.then(run, run).catch(function (e) {
+        logError("scene switch move failed", e);
+    });
+}
+
+// Where a character goes after a visit: the place of their schedule now, else home, else the
+// place they last came from. Never the player's place. null = nowhere else to go.
+// scheduled = the schedule wants them there, so no pin is necessary.
+function pickPlaceAfterVisit(state, cid, hereId) {
+    const currTs = _clockInfo.currTimestamp || 0;
+    const firstSub = function (loc) { return loc.subZones.length > 0 ? loc.subZones[0].id : null; };
+    const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
+    if (slot && state.locations[slot.locationId]) {
+        const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
+        const r = resolveEffectiveSlotWithDetours(state, cid, slot, _clockInfo.clock, currTs, hazardous);
+        if (r && r.targetLoc && r.targetLoc.id !== hereId && adultPlaceAllowedFor(cid, r.targetLoc)) {
+            return {
+                loc: r.targetLoc, subId: r.targetSubId, activity: r.targetActivity, scheduled: true,
+                slotKey: getScheduleDayKey(_clockInfo.clock, currTs) + ":" + (slot._key || "")
+            };
+        }
+    }
+    const homeId = findHomeLocationForCharacter(state, cid);
+    if (homeId && homeId === hereId) {
+        // They live here, so they only leave the room.
+        const loc = state.locations[hereId];
+        const other = loc.subZones.find(function (z) { return z.id !== state.protagonistSubZoneId && isSubZoneOpenTo(state, cid, loc, z); });
+        return other && state.protagonistSubZoneId ? { loc: loc, subId: other.id, activity: "In " + other.name, scheduled: false, slotKey: "" } : null;
+    }
+    if (homeId && state.locations[homeId]) {
+        const h = state.locations[homeId];
+        return { loc: h, subId: firstSub(h), activity: "At home", scheduled: false, slotKey: "" };
+    }
+    for (let i = state.travelLog.length - 1; i >= 0; i--) {
+        const t = state.travelLog[i];
+        if (t.actorId !== cid || t.toLocationId !== hereId || !t.fromLocationId || t.fromLocationId === hereId) continue;
+        const from = state.locations[t.fromLocationId];
+        if (from && adultPlaceAllowedFor(cid, from)) return { loc: from, subId: firstSub(from), activity: "At " + from.name, scheduled: false, slotKey: "" };
+    }
+    return null;
+}
+
+async function runSceneSwitch(data) {
+    const cid = String((data && data.characterId) || "");
+    const state = await loadState();
+    if (!cid || state.settings.narrativeMoves === false) return;
+    const here = state.locations[state.protagonistLocationId];
+    if (!here) return;
+    await refreshHostContactsAndClock(state);
+    if (!getPersonalContacts().some(function (c) { return c.lorebookId === cid; })) return;
+    const name = getContactDisplayName(cid);
+    let note = "";
+
+    if (data.inPerson === true) {
+        if (!adultPlaceAllowedFor(cid, here)) return;
+        const subId = state.protagonistSubZoneId || null;
+        const act = "With " + String((_personaInfo && _personaInfo.displayName) || "you") + " at " + here.name;
+        if (!state.presence[cid]) state.presence[cid] = createDefaultPresenceRecord(cid, here.id, subId, act);
+        const pr = state.presence[cid];
+        const isHere = pr.status === "present" && pr.locationId === here.id && (!subId || pr.subZoneId === subId);
+        if (!isHere) await initiateCharacterTravel(state, cid, here, subId, act, { instant: true, allowPrivate: true });
+        setCharacterPin(state, cid, 120);
+        note = name + " → " + here.name;
+    } else {
+        const pr = state.presence[cid];
+        // Already somewhere else on the map: nothing to undo.
+        if (!pr || pr.status !== "present" || pr.locationId !== here.id) return;
+        const next = pickPlaceAfterVisit(state, cid, here.id);
+        if (!next) return;
+        pr.pinnedUntilTs = null;
+        pr.pinnedAtTs = null;
+        if (next.slotKey) pr.appliedSlotKey = next.slotKey;
+        await initiateCharacterTravel(state, cid, next.loc, next.subId, next.activity, { instant: next.loc.id === here.id, allowImmediateShortTrip: true });
+        // The schedule can still want them here. Hold them away, or the next tick sends them back.
+        if (!next.scheduled) setCharacterPin(state, cid, 120);
+        note = name + " → " + next.loc.name;
+    }
+
+    await saveState(state);
+    await syncHostContextAndHooks(state);
+    logInfo("Scene switch: " + note);
+    if (_isOpen) {
+        toast("📍 " + note, "info");
+        await renderApp();
+    }
+}
+
 // ── Bridge Image Generation (Postcards, Map Backdrop, Co-Located Scene Photos) ──
 
 function buildPostcardPrompt(state, loc, subZone) {
@@ -20834,6 +20928,12 @@ async function handleIncomingMessage(arg0, arg1) {
     // 1.0.23: new story text or a chat batch from Core.
     if (msgType === "naiphone:narrative:passage") {
         enqueueNarrativeMoveScan(data);
+        return;
+    }
+
+    // 1.0.57: a character took a chat in person, or went back to texting.
+    if (msgType === "naiphone:scene:switched") {
+        enqueueSceneSwitch(data);
         return;
     }
 

@@ -14,7 +14,7 @@
 🖼️ **WebP pictures**: uploaded contact pictures can become smaller WebP files. Turn it on in Settings › Data Management.
 
 **Add-ons**
-🗺️ **Mapr 1.0.56**: characters go to their Planr plans. The story hears only the schedules of the characters in the scene. Live Sync writes map changes to the Lorebook, and the AI can fill empty schedule slots.
+🗺️ **Mapr 1.0.57**: characters go to their Planr plans. The story hears only the schedules of the characters in the scene. Live Sync writes map changes to the Lorebook, and the AI can fill empty schedule slots. A character who takes a chat in person also comes to you on the map.
 👗 **Dressr 1.13.1**: a Dress Rules page with a switch or a field for every rule. Live Sync writes outfits to the Lorebook, and the AI can make a missing outfit for a place.
 📺 **Streamr 1.43.1**: a 🏷️ Tags menu for each channel. Viewers, symbols and running gags can now sit in the Lorebook.
 

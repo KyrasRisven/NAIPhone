@@ -672,8 +672,12 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                     const _rl = await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false });
                     const _me = await resolveEffectiveLocation(currentPersonaId, { appId: "messenger", allowLiveQuery: false });
                     // 9.1.6: the same sub-zone too, not only the same locationId.
-                    const _together = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
-                    if (_rl.source === "provider") {
+                    // 9.1.11: they left the scene (MODE: texting), but the app did not move them yet. Its
+                    // place is then the one they left, so neither that place nor "together" goes in.
+                    const _sameSpot = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
+                    const _justLeft = _sameSpot && !!_scCard && _scCard.together === false;
+                    const _together = _sameSpot && !_justLeft;
+                    if (_rl.source === "provider" && !_justLeft) {
                         const _sum = formatLocationContextSummary(_rl);
                         if (_sum) {
                             const _cName = String(contact.displayName || "They");

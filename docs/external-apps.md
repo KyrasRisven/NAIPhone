@@ -46,7 +46,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 
 Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
 
-## Cross-App Hooks (`extHooksVersion: "1.7"`)
+## Cross-App Hooks (`extHooksVersion: "1.8"`)
 
 NAIPhone exposes four additive cross-app hooks so external apps can share clothing state, world time, gallery images, and character locations with core apps and with each other. All hooks are optional; when no provider is registered, core apps behave identically to stock NAIPhone.
 
@@ -175,6 +175,10 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 ### Story passages
 
 `naiphone:narrative:passage` (Core → Broadcast, since 9.1.5): `{ source ("story" \| "rp" \| "texting"), text, priorText, characterIds, personaId, updatedAt }`. Core sends one after each story generation (the new text) and after each chat batch (the player's line and the reply, each line labelled `Name: text`). `characterIds` lists the chat's characters (empty for story text). `priorText` is the lines just before, for context only. Image prompt blocks are removed. It is sent whatever the outfit sync settings are. Mapr uses it to move characters from the story.
+
+### Scene switches (since 9.1.11, hooks 1.8)
+
+`naiphone:scene:switched` (Core → Broadcast): `{ characterId, personaId, inPerson, updatedAt }`. Core sends it when a character takes their own one-to-one chat in person (`inPerson: true`: they come to the player's place) or goes back to texting (`false`: they leave). It is sent only while a location provider runs and Hook D is on for Messenger, and not for the player's own scene button. A location app should move the character and push the new snapshot. The scene card in Core then follows that snapshot. Mapr does this since 1.0.57.
 
 ## Host methods (`rpc:request`)
 

@@ -29,6 +29,9 @@ async function getSceneCard(threadId: string): Promise<SceneCard> {
     }
     return c;
 }
+function scenePlaceText(loc: ResolvedEffectiveLocation): string {
+    return [loc.locationName, loc.areaName ? `(${loc.areaName})` : ""].filter(Boolean).join(" ").trim();
+}
 // 9.1.6: an automatic card takes its place (and together / apart) from the location app (Mapr)
 // when the app reports a new place. The card only changed from the AI's SCENE lines before,
 // so it kept "Mira's Flower Shop" after Mapr moved her, and the prompt said the card overrides
@@ -66,8 +69,7 @@ async function syncSceneCardFromLocation(threadId: string, contactId: string, pe
         const together: boolean | null = !meKnown ? null : areLocationsCoLocated(me, loc);
         const key = [loc.locationId, loc.areaName || "", together === null ? "" : together ? "1" : "0"].join("|");
         if (key === card.locKey) return card;
-        const place = traveling ? String(loc.locationName || "").trim()
-            : [loc.locationName, loc.areaName ? `(${loc.areaName})` : ""].filter(Boolean).join(" ").trim();
+        const place = traveling ? String(loc.locationName || "").trim() : scenePlaceText(loc);
         if (!place) return card;
         card.place = place.slice(0, 300);
         if (together !== null) {
@@ -249,7 +251,12 @@ function extractModeMarker(text: string): { text: string; inPerson: boolean | nu
     return { text: text.replace(re, "$1").replace(/\n{3,}/g, "\n\n").trim(), inPerson: /^(in|together)/i.test(m[2]) };
 }
 
-async function setChatSceneMode(contactId: string, inPerson: boolean): Promise<void> {
+// 9.1.11: byCharacter = the character's own MODE line, with what the SCENE line of the same
+// reply already set. While a location app (Mapr) runs, such a switch leaves "auto" alone, so
+// the card follows the app again at its next move, and the app hears about it
+// (naiphone:scene:switched) and moves the character. Before, the card kept the place the
+// character came from, and never followed the app again.
+async function setChatSceneMode(contactId: string, inPerson: boolean, byCharacter?: { placeGiven: boolean; presentGiven: boolean }): Promise<void> {
     const s = await getChatState();
     const c = s.contacts.find(x => x.lorebookId === contactId);
     if (!c || c.isGroup) return;
@@ -258,14 +265,52 @@ async function setChatSceneMode(contactId: string, inPerson: boolean): Promise<v
         c.allowRoleplay = true;
         await saveChatState(s);
     }
-    const card = await getSceneCard(tid);
+    let card = await getSceneCard(tid);
+    const followApp = !!byCharacter && await locationChatAvailable();
+    if (followApp) {
+        const given = { place: card.place, present: card.present };
+        // Copy the app's places first. Without a locKey (roleplay was off until now), the next
+        // sync would see a new place and undo this switch.
+        card = await syncSceneCardFromLocation(tid, contactId, s.currentPersonaId);
+        const keepPlace = card.auto && byCharacter!.placeGiven;
+        if (keepPlace) card.place = given.place;
+        // A place the player typed on a card set by hand stays. The app's own copy does not.
+        else if (card.auto || !card.place.trim() || card.place === card.locPlace) {
+            let here = "";
+            if (inPerson) {
+                // They came to the player, so the scene is where the player is.
+                const meLoc = await resolveEffectiveLocation(s.currentPersonaId, { appId: "messenger", allowLiveQuery: false });
+                if (meLoc.source === "provider" && meLoc.locationId) here = scenePlaceText(meLoc);
+            }
+            // Leaving: empty until the app says where they went.
+            card.place = here.slice(0, 300);
+            // locPlace stays the old copy on an automatic card: a place that differs from it
+            // wins over the app's place in the prompt (generation-context.ts).
+            if (!card.auto) card.locPlace = card.place;
+        }
+        if (card.auto) {
+            if (byCharacter!.presentGiven) card.present = given.present;
+            else {
+                const meName = String(await resolveContextName(s.currentPersonaId) || "").trim();
+                card.present = (inPerson ? [c.displayName, meName] : [c.displayName]).filter(Boolean).join(", ").slice(0, 300);
+            }
+        }
+    } else card.auto = false;
     card.together = inPerson;
-    card.auto = false;
     await saveSceneCard(tid, card);
     const me = await resolveDisplayName(s.currentPersonaId);
     await insertBlurbMessage(contactId, inPerson
         ? `${me} and ${c.displayName} are together now, in person.${card.place.trim() ? ` (${card.place.trim()})` : ""}`
         : `${me} and ${c.displayName} go their separate ways. Back to texting.`,
-        inPerson ? "Scene" : "Texting", false);
+        inPerson ? "Scene" : "Texting", false, false, false);
+    if (followApp) {
+        await _broadcastHookMessage({
+            type: "naiphone:scene:switched",
+            characterId: contactId,
+            personaId: s.currentPersonaId,
+            inPerson,
+            updatedAt: Date.now()
+        });
+    }
     api.v1.ui.toast(inPerson ? `In person with ${c.displayName}` : `Texting ${c.displayName}`, { type: "info" });
 }

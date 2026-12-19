@@ -59,7 +59,9 @@ function blurbContextLine(msg: ChatMessage): string | null {
     const src = msg.blurb.source && msg.blurb.source !== "Narration" ? ` (${msg.blurb.source})` : "";
     return `[ Narration${src}: ${String(msg.text || "").trim()} ]`;
 }
-async function insertBlurbMessage(contactId: string, text: string, source: string, render = true, hex = false): Promise<string | null> {
+// 9.1.11: story = false for a line that only reports a switch of the chat. It names a place, and
+// Mapr's scan of chat text could take it for a move of the player.
+async function insertBlurbMessage(contactId: string, text: string, source: string, render = true, hex = false, story = true): Promise<string | null> {
     const t = String(text || "").trim();
     if (!t) return null;
     const state = await getChatState();
@@ -72,7 +74,7 @@ async function insertBlurbMessage(contactId: string, text: string, source: strin
     state.threads[threadId] = history;
     await saveChatState(state);
     // 9.1.5: narration can undress someone too.
-    if (roleplayOn(contact)) queueNarrativeOutfitText(contactId, t);
+    if (story && roleplayOn(contact)) queueNarrativeOutfitText(contactId, t);
     // 9.1.7: a Do or Narrate line in the Location Chat reaches a live stream in the room.
     void emitLocationChatToStreamr(contactId, [history[history.length - 1]]);
     const _cache = await getAppCache();

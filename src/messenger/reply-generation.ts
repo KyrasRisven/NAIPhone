@@ -507,6 +507,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // "[ Narration:" off one and left the "]"), so turn them into the
             // blurb marker first; they become a blurb further on.
             // 8.66.0: a SCENE line updates the scene card and never reaches the chat.
+            // 9.1.11: what it set, for a MODE line in the same reply (setChatSceneMode).
+            var _sceneGiven = { placeGiven: false, presentGiven: false };
             try {
                 const _sm = extractSceneMarker(replyText);
                 if (_sm.text !== replyText) {
@@ -516,6 +518,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                         const _card = await getSceneCard(_stid);
                         if (_card.auto) {
                             await saveSceneCard(_stid, { ..._card, ..._sm.patch });
+                            _sceneGiven = { placeGiven: !!_sm.patch.place, presentGiven: !!_sm.patch.present };
                             api.v1.log(`[Scene] updated: ${Object.keys(_sm.patch).map(k => k + " \u2192 " + (_sm.patch as any)[k]).join("; ")}`);
                         }
                         // 9.1.5: zero-token outfit sync; this turn then skips the extractor.
@@ -1361,7 +1364,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 try { await leaveChatAsThem(contactId); api.v1.log(`[Leave] ${contactName} left the chat`); } catch (e) { }
             } else if (_modeSwitchVar !== null) {
                 try {
-                    await setChatSceneMode(contactId, _modeSwitchVar);
+                    await setChatSceneMode(contactId, _modeSwitchVar, _sceneGiven);
                     api.v1.log(`[Scene] ${contactName} took the chat ${_modeSwitchVar ? "in person" : "back to texting"}`);
                 } catch (e) { /* the reply is saved either way */ }
             }
