@@ -18,8 +18,8 @@
 🔧 An app's AI request no longer gives up while it waits behind other generations.
 🔧 The chats that the story sees now show the time from the phone clock.
 
-**Bridge 8.4.30**
-⬇️ **Latest release**: a new button in NovelAI's User Scripts window imports the newest scripts for you. Choose where it looks in Settings › Updates.
+**Bridge 8.4.31**
+⬇️ **Latest release**: a new button in NovelAI's User Scripts window imports the newest scripts for you, also when only one app has an update. Choose where it looks in Settings › Updates.
 📥 **Several scripts at once**: tap Import, select all the files, and choose the account or the story one time.
 🔄 **Updates by itself**: install this bridge once by hand. After that, Tampermonkey updates it.
 

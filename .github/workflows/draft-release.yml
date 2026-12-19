@@ -1,18 +1,24 @@
 # Creates a draft release, ready to read and publish.
 #
-# Before you run it: bump the version, write RELEASE_NOTES.md for that version,
-# and commit both. RELEASE_NOTES.md is the whole text of the release. Its first
-# line must name the version, so the text of the last release cannot go out again.
+# There are two types of release, and you choose one when you run the workflow:
+#
+#   full release   tag v9.1.11, text from RELEASE_NOTES.md, with one .zip of the
+#                  scripts, the bridge and the apps
+#   one app        tag mapr-v1.0.57, text from apps/mapr/RELEASE_NOTES.md, with
+#                  the .naiscript file of that app
+#
+# Before you run it: bump the version, write the release notes for that version, and
+# commit both. The notes file is the whole text of the release. Its first line must
+# name the version, so the text of the last release cannot go out again.
 #
 # To run it: Actions tab > "Draft release" > Run workflow. It runs the release
-# checks, puts the scripts, the bridge and the apps into NAIPhone-<version>.zip,
-# and creates the draft v<version>. Read the draft on the Releases page, then click
+# checks and creates the draft. Read the draft on the Releases page, then click
 # "Publish release". GitHub creates the tag at that moment, on the commit that this
 # workflow built.
 #
-# A second run for the same version replaces the text and the zip of the draft, so
-# make text changes in RELEASE_NOTES.md, not in the draft. A version that is
-# already published is never changed.
+# A second run for the same version replaces the text and the file of the draft, so
+# make text changes in the notes file, not in the draft. A version that is already
+# published is never changed.
 #
 # A person must publish the draft. A release that a workflow publishes with the
 # default token starts no other workflow, so pages.yml would not run.
@@ -20,6 +26,22 @@ name: Draft release
 
 on:
   workflow_dispatch:
+    inputs:
+      what:
+        description: What to release
+        type: choice
+        default: full release
+        # Each app of apps/apps.json, by its id. tools/check.mjs compares the two lists.
+        options:
+          - full release
+          - dressr
+          - mapr
+          - needr
+          - streamr
+          - ourspace
+          - discard
+          - planr
+          - helper
 
 permissions:
   contents: write
@@ -39,29 +61,53 @@ jobs:
 
       - name: Read version and check the notes
         id: ver
+        env:
+          WHAT: ${{ inputs.what }}
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^version:[[:space:]]*\([0-9][0-9.]*\).*$/\1/p' src/core/header.ts | head -n 1)
+          if [ "$WHAT" = "full release" ]; then
+            app=""
+            name="NAIPhone"
+            source=src/core/header.ts
+            notes=RELEASE_NOTES.md
+          else
+            app="$WHAT"
+            name=$(jq -r --arg id "$app" '.apps[] | select(.id == $id) | .name' apps/apps.json)
+            source=$(jq -r --arg id "$app" '.apps[] | select(.id == $id) | .file' apps/apps.json)
+            notes="apps/$app/RELEASE_NOTES.md"
+            if [ -z "$source" ]; then
+              echo "::error::apps/apps.json has no app with the id $app"
+              exit 1
+            fi
+          fi
+          version=$(sed -n 's/^version:[[:space:]]*\([0-9][0-9.]*\).*$/\1/p' "$source" | head -n 1)
           if [ -z "$version" ]; then
-            echo "::error::No version found in src/core/header.ts"
+            echo "::error::No version found in $source"
             exit 1
           fi
-          if [ ! -s RELEASE_NOTES.md ]; then
-            echo "::error::RELEASE_NOTES.md is missing or empty"
+          if [ ! -s "$notes" ]; then
+            echo "::error::$notes is missing or empty"
             exit 1
           fi
-          first=$(head -n 1 RELEASE_NOTES.md)
+          first=$(head -n 1 "$notes")
           if ! printf '%s\n' "$first" | grep -qE "(^|[^0-9.])${version//./\\.}([^0-9.]|\$)"; then
-            echo "::error::The first line of RELEASE_NOTES.md does not name version $version: $first"
+            echo "::error::The first line of $notes does not name version $version: $first"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "app=$app"
+            echo "source=$source"
+            echo "notes=$notes"
+            echo "version=$version"
+            echo "tag=${app:+$app-}v$version"
+            echo "title=$name v$version"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Look for a release of this version
         id: rel
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
           if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft 2>err.txt); then
@@ -87,32 +133,45 @@ jobs:
       - name: Build and check
         run: npm run check
 
-      - name: Pack the zip
+      - name: Pack the file
+        id: pack
         env:
+          APP: ${{ steps.ver.outputs.app }}
+          SOURCE: ${{ steps.ver.outputs.source }}
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
+          if [ -n "$APP" ]; then
+            # The file name stays the same in each release. pages-site.mjs finds the
+            # app by this name.
+            echo "file=$SOURCE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           mkdir -p out
           cp dist/NAIPhone.naiscript "out/NAIPhone-v$VERSION.naiscript"
           cp dist/NAIPhone-Lite.naiscript "out/NAIPhone-Lite-v$VERSION.naiscript"
           cp bridge/NAIPhone-bridge.user.js out/
           cp apps/*/*.naiscript out/
-          # -j: all files at the top level, where pages.yml looks for the bridge.
+          # -j: all files at the top level, where pages-site.mjs looks for the bridge.
           zip -j "NAIPhone-$VERSION.zip" out/*
+          echo "file=NAIPhone-$VERSION.zip" >> "$GITHUB_OUTPUT"
 
       - name: Create or update the draft
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          TITLE: ${{ steps.ver.outputs.title }}
+          NOTES: ${{ steps.ver.outputs.notes }}
+          FILE: ${{ steps.pack.outputs.file }}
           EXISTS: ${{ steps.rel.outputs.exists }}
         run: |
           set -euo pipefail
           if [ "$EXISTS" = "true" ]; then
-            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft \
-              --target "$GITHUB_SHA" --title "NAIPhone v$VERSION" --notes-file RELEASE_NOTES.md
-            gh release upload "v$VERSION" "NAIPhone-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES"
+            gh release upload "$TAG" "$FILE" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "v$VERSION" "NAIPhone-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --draft \
-              --target "$GITHUB_SHA" --title "NAIPhone v$VERSION" --notes-file RELEASE_NOTES.md
+            gh release create "$TAG" "$FILE" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES"
           fi
-          echo "Draft v$VERSION: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"
+          echo "Draft $TAG: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"

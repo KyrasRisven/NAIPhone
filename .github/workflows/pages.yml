@@ -1,34 +1,40 @@
-# Publishes the newest release on GitHub Pages, so the bridge can download it.
+# Publishes the newest scripts on GitHub Pages, so the bridge can download them.
 #
 # The release files themselves (github.com/.../releases/download/...) come from a
 # server that sends no CORS header, so a script in the NovelAI page cannot read
-# them. GitHub Pages sends "Access-Control-Allow-Origin: *". This workflow copies
-# the release zip to Pages, without a new build:
+# them. GitHub Pages sends "Access-Control-Allow-Origin: *". After each release,
+# tools/pages-site.mjs builds the whole site again from all published releases:
 #
-#   https://<owner>.github.io/<repo>/latest/NAIPhone.zip           the release zip
-#   https://<owner>.github.io/<repo>/latest/NAIPhone-bridge.user.js the bridge from that zip
-#   https://<owner>.github.io/<repo>/latest/latest.json             tag, name, date, zip size, bridge version
+#   https://<owner>.github.io/<repo>/latest/latest.json             the list of scripts and versions
+#   https://<owner>.github.io/<repo>/latest/<file>.naiscript        the newest version of each script
+#   https://<owner>.github.io/<repo>/latest/NAIPhone-bridge.user.js the bridge from the newest full release
+#   https://<owner>.github.io/<repo>/latest/NAIPhone.zip            the zip of the newest full release
+#
+# There are two types of release:
+#   v9.1.11        full release, with one .zip: NAIPhone-bridge.user.js and the
+#                  .naiscript files at its top level
+#   mapr-v1.0.57   app release, with the .naiscript file of one app. The part
+#                  before "-v" is the id of the app in apps/apps.json
+# For each app, the list holds the highest version of the two.
 #
 # The bridge file is the one that differs from the zip: its @updateURL and
 # @downloadURL get the address of this Pages site. So a bridge that comes from a
 # fork gets its updates from that fork.
 #
-# The bridge reads latest.json and NAIPhone.zip ("Latest release" in NovelAI's
+# The bridge reads latest.json and the ticked files ("Latest release" in NovelAI's
 # User Scripts window), and Tampermonkey updates the bridge from
 # NAIPhone-bridge.user.js (@updateURL).
 #
 # One-time setup by the repo owner:
 #   1. Settings > Pages > Build and deployment > Source: "GitHub Actions".
 #   2. Settings > Environments > github-pages > Deployment branches and tags:
-#      add a tag rule "v*". A release runs this workflow on its tag (for example
-#      refs/tags/v9.1.10), and by default the github-pages environment lets only
-#      the default branch deploy. Without the rule, GitHub stops the deploy with
-#      "Tag ... is not allowed to deploy to github-pages due to environment
-#      protection rules". A run by hand from main works without the rule.
-# Each release needs one .zip file attached, with
-# NAIPhone-bridge.user.js and the .naiscript files at its top level. To publish
-# again by hand (for example after the zip was added late), run this workflow from
-# the Actions tab.
+#      add the tag rules "v*" and "*-v*". A release runs this workflow on its tag
+#      (for example refs/tags/v9.1.10), and by default the github-pages environment
+#      lets only the default branch deploy. Without the rules, GitHub stops the
+#      deploy with "Tag ... is not allowed to deploy to github-pages due to
+#      environment protection rules". A run by hand from main works without them.
+# To publish again by hand (for example after a file was added late, or after a
+# release was deleted), run this workflow from the Actions tab.
 name: Publish release to Pages
 
 on:
@@ -38,8 +44,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -48,52 +52,32 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      # First, because the next step needs the address of the Pages site.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Before the next step, which needs the address of the Pages site.
       - id: pages
         uses: actions/configure-pages@v5
 
-      - name: Download the release zip
+      - name: Build the site from the releases
         env:
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          if [ -z "${TAG:-}" ]; then
-            TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
-          fi
-          echo "Release $TAG"
-          mkdir -p dl site/latest
-          # A zip that is uploaded right after "Publish" can come a little late.
-          for i in $(seq 1 20); do
-            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir dl --clobber && ls dl/*.zip >/dev/null 2>&1 && break
-            echo "No zip on $TAG yet, try $i of 20"
-            sleep 15
-          done
-          zip=$(ls dl/*.zip | head -n 1)
-          cp "$zip" site/latest/NAIPhone.zip
-          unzip -o -j "$zip" NAIPhone-bridge.user.js -d site/latest
-          bridge=site/latest/NAIPhone-bridge.user.js
-          url="${PAGES_URL%/}/latest/NAIPhone-bridge.user.js"
-          url="https://${url#*://}"
-          sed -i -E "s#^(// @(updateURL|downloadURL)[[:space:]]+).*#\1$url#" "$bridge"
-          # A bridge older than 8.4.29 has no such lines. Tampermonkey then uses the
-          # address of the install.
-          if grep -E '^// @(updateURL|downloadURL)' "$bridge" | grep -vqF " $url"; then
-            echo "::error::Could not write the update address into the bridge"
-            exit 1
-          fi
-          bridgever=$(sed -n -E 's#^// @version[[:space:]]+([0-9.]+).*#\1#p' "$bridge" | head -n 1)
-          name=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name -q .name)
-          date=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json publishedAt -q .publishedAt)
-          size=$(stat -c %s site/latest/NAIPhone.zip)
-          TAG="$TAG" NAME="$name" DATE="$date" SIZE="$size" BRIDGE="$bridgever" python3 -c 'import json,os; print(json.dumps({"tag": os.environ["TAG"], "name": os.environ["NAME"], "publishedAt": os.environ["DATE"], "zip": "NAIPhone.zip", "zipBytes": int(os.environ["SIZE"]), "bridgeVersion": os.environ["BRIDGE"]}))' > site/latest/latest.json
-          cat site/latest/latest.json
-          printf '<!doctype html><meta charset="utf-8"><title>NAIPhone</title><p>NAIPhone %s: <a href="latest/NAIPhone.zip">NAIPhone.zip</a>, <a href="latest/NAIPhone-bridge.user.js">bridge</a>.</p>\n' "$TAG" > site/index.html
+        run: node tools/pages-site.mjs site
 
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -101,3 +85,27 @@ jobs:
 
       - id: deploy
         uses: actions/deploy-pages@v4
+
+  # GitHub marks each newly published release as "Latest", also an app release. The
+  # App Store and the README link to the latest release, so this job gives the mark
+  # back to the newest full release. It runs each time, because GitHub can drop a
+  # waiting run when a newer one starts.
+  mark-latest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark the newest full release as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            -q '.[] | select((.draft or .prerelease) | not) | .tag_name')
+          full=$(printf '%s\n' "$tags" | sed -n -E '/^v[0-9]+(\.[0-9]+)*$/p' | sort -V | tail -n 1)
+          if [ -z "$full" ]; then
+            echo "No full release yet"
+            exit 0
+          fi
+          echo "Latest: $full"
+          gh release edit "$full" --repo "$GITHUB_REPOSITORY" --latest

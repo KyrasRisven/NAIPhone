@@ -87,6 +87,15 @@ try {
         const mv = (t.match(/\b(?:APP|DRESSR)_VERSION\s*=\s*"([^"]+)"/) || t.match(/^\s*version:\s*"([^"]+)",\s*$/m) || [])[1];
         if (mv && mv !== a.version) fail(`apps.json: ${a.id} is ${a.version} but its manifest reports ${mv}`);
     }
+    // needsNaiphone (optional): the lowest NAIPhone version that the app works with.
+    // The bridge and the App Store warn a player who has an older one.
+    for (const a of cat.apps || [])
+        if (a.needsNaiphone !== undefined && !/^\d+\.\d+\.\d+$/.test(a.needsNaiphone)) fail(`apps.json: needsNaiphone of ${a.id} must look like "9.1.11"`);
+    // The "Draft release" workflow can release each app of the list.
+    const wf = fs.readFileSync(path.join(root, ".github/workflows/draft-release.yml"), "utf8");
+    const choices = ((wf.match(/\n +options:\n((?: +- .+\n)+)/) || [])[1] || "").split("\n").map(l => l.replace(/^ +- /, "").trim()).filter(l => l && l !== "full release");
+    const ids = (cat.apps || []).map(a => a.id);
+    if ([...choices].sort().join() !== [...ids].sort().join()) fail(`draft-release.yml offers the apps ${choices.join(", ") || "(none)"}, but apps.json lists ${ids.join(", ")}`);
     console.log(`app list: ${(cat.apps || []).length} apps`);
 } catch (e) { fail("apps/apps.json: " + e.message); }
 

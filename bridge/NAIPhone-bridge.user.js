@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.30
+// @version      8.4.31
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1115,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.30';
+    const BRIDGE_VERSION = '8.4.31';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8335,11 +8335,14 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         }, true);
 
         // 8.4.29: "Latest release" button under Import / New in the User Scripts
-        // window. It reads the newest release from GitHub Pages (the workflow
-        // .github/workflows/pages.yml copies the release zip there, because the
-        // release files on github.com send no CORS header). It opens the zip with
-        // JSZip, lists its .naiscript files, and imports the ticked ones through
+        // window. It reads the newest scripts from GitHub Pages (the workflow
+        // .github/workflows/pages.yml puts them there, because the release files on
+        // github.com send no CORS header). It imports the ticked ones through
         // runBatch above, so the first place prompt still waits for your click.
+        // 8.4.31: latest.json has the list "scripts" ({ app, id, name, version,
+        // file, release, needsNaiphone }), with the newest version of each script
+        // from the full releases and the app releases (tools/pages-site.mjs). Only
+        // the ticked files are downloaded, after the tap on Import.
         // A tick is on at first for a script that is in this window with a lower
         // version. If the window has no NAIPhone at all, the full NAIPhone is
         // ticked. Files with the same script ID (NAIPhone and NAIPhone Lite)
@@ -8435,27 +8438,24 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         }
         async function loadReleaseFrom(base) {
             const info = await loadReleaseInfo(base);
-            const zipRes = await fetch(base + (info.zip || 'NAIPhone.zip'), { cache: 'no-store' });
-            if (!zipRes.ok) throw new Error('zip: HTTP ' + zipRes.status);
-            const zip = await JSZip.loadAsync(await zipRes.arrayBuffer());
-            const scripts = [];
-            let bridgeVersion = '';
-            for (const f of Object.values(zip.files)) {
-                if (f.dir) continue;
-                const base = f.name.split('/').pop();
-                if (/bridge.*\.user\.js$/i.test(base)) {
-                    const m = /@version\s+(\S+)/.exec((await f.async('string')).slice(0, 2000));
-                    if (m) bridgeVersion = m[1];
-                    continue;
-                }
-                if (!/\.naiscript$/i.test(base)) continue;
-                const text = await f.async('string');
-                const h = headerOf(text);
-                if (h && h.id) scripts.push(Object.assign({ file: base, text }, h));
-            }
+            const scripts = (Array.isArray(info.scripts) ? info.scripts : []).filter(x => x && x.id && x.name
+                && /^\d+(\.\d+)*$/.test(String(x.version)) && /^[\w.-]+\.naiscript$/i.test(String(x.file)));
+            if (!scripts.length) throw new Error('latest.json: no scripts');
             scripts.sort((a, b) => (a.id === MAIN_SCRIPT_ID ? 0 : 1) - (b.id === MAIN_SCRIPT_ID ? 0 : 1) || a.name.localeCompare(b.name));
-            if (!scripts.length) throw new Error('zip: no scripts');
-            return { base, info, scripts, bridgeVersion };
+            return { base, info, scripts, bridgeVersion: String(info.bridgeVersion || '') };
+        }
+        async function downloadScript(base, s) {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 60000);
+            try {
+                const res = await fetch(base + s.file + '?v=' + s.version, { cache: 'no-store', signal: ctl.signal });
+                if (!res.ok) throw new Error(s.file + ': HTTP ' + res.status);
+                const text = await res.text();
+                // Just after a release, the server can still send the older file.
+                const h = headerOf(text);
+                if (!h || h.id !== s.id || h.version !== s.version) throw new Error(s.file + ' is not version ' + s.version + ' yet. Try again in a few minutes');
+                return new File([text], s.file, { type: '' });
+            } finally { clearTimeout(timer); }
         }
         function showReleasePicker(host, rel) {
             const have = installedScripts(host);
@@ -8465,19 +8465,19 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const box = document.createElement('div');
             box.style.cssText = 'background:#1a1a2e;color:#fff;border-radius:10px;padding:16px;max-width:520px;width:92vw;max-height:85vh;overflow:auto;font-size:14px;box-shadow:0 4px 24px rgba(0,0,0,0.7);';
             const title = document.createElement('div');
-            title.textContent = (rel.info.name || rel.info.tag || 'Latest release') + ': choose the scripts';
+            title.textContent = 'Newest versions: choose the scripts';
             title.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:6px;';
             box.appendChild(title);
             const src = document.createElement('div');
             src.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:6px;line-height:1.4;';
-            src.textContent = 'From ' + repoLabel(rel.repo) + '.'
+            src.textContent = 'From ' + repoLabel(rel.repo) + '. Last full release: ' + (rel.info.name || rel.info.tag || 'unknown') + '.'
                 + (rel.failed.length ? ' No answer from ' + rel.failed.map(repoLabel).join(', ') + '.' : '');
             box.appendChild(src);
             if (rel.bridgeVersion) {
                 const b = document.createElement('div');
                 b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
                 const newer = cmpVer(rel.bridgeVersion, BRIDGE_VERSION) > 0;
-                b.textContent = 'Bridge in this release: ' + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
+                b.textContent = 'Newest bridge: ' + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
                     + (newer ? 'To update: ' : '');
                 if (newer) {
                     const a = document.createElement('a');
@@ -8505,13 +8505,26 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 const txt = document.createElement('span');
                 txt.style.cssText = 'flex:1 1 auto;min-width:0;line-height:1.3;';
                 txt.textContent = s.name + ' ' + s.version;
+                const need = document.createElement('div');
+                need.style.cssText = 'font-size:12px;color:#fbbf24;';
+                txt.appendChild(need);
                 const st = document.createElement('span');
                 st.style.cssText = 'font-size:12px;opacity:0.7;white-space:nowrap;';
                 st.textContent = !inst ? 'new' : cmpVer(s.version, inst) > 0 ? 'you have ' + inst : cmpVer(s.version, inst) < 0 ? 'you have ' + inst + ' (newer)' : 'up to date';
                 row.append(cb, txt, st);
                 box.appendChild(row);
-                rows.push({ s, cb });
+                rows.push({ s, cb, need });
             }
+            // 8.4.31: an app can need a newer NAIPhone (needsNaiphone in
+            // apps/apps.json). The NAIPhone that counts is the one that you have
+            // after the import: the ticked one, or else the one in this window.
+            const mainVersion = () => {
+                const ticked = rows.find(r => r.cb.checked && r.s.id === MAIN_SCRIPT_ID);
+                if (ticked) return ticked.s.version;
+                return rel.scripts.filter(s => s.id === MAIN_SCRIPT_ID && have.has(s.name)).map(s => have.get(s.name)).sort(cmpVer).pop() || '';
+            };
+            const unmet = (s) => !!s.needsNaiphone && cmpVer(mainVersion(), s.needsNaiphone) < 0;
+            rows.forEach((r) => { if (unmet(r.s)) r.cb.checked = false; });
             const btnRow = document.createElement('div');
             btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
             const mk = (label, bg) => {
@@ -8523,11 +8536,16 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             };
             const cancel = mk('Cancel', 'transparent');
             const go = mk('', '#166534');
+            let loading = false;
             const refresh = () => {
                 const n = rows.filter(r => r.cb.checked).length;
-                go.textContent = 'Import ' + n;
-                go.disabled = n === 0;
-                go.style.opacity = n === 0 ? '0.5' : '1';
+                go.textContent = loading ? 'Loading…' : 'Import ' + n;
+                go.disabled = loading || n === 0;
+                go.style.opacity = go.disabled ? '0.5' : '1';
+                rows.forEach((r) => {
+                    r.cb.disabled = loading;
+                    r.need.textContent = unmet(r.s) ? 'Needs NAIPhone ' + r.s.needsNaiphone + ' or newer' : '';
+                });
             };
             rows.forEach((r) => r.cb.addEventListener('change', () => {
                 if (r.cb.checked) rows.forEach(o => { if (o !== r && o.s.id === r.s.id) o.cb.checked = false; });
@@ -8537,10 +8555,28 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const close = () => ov.remove();
             cancel.addEventListener('click', close);
             ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
-            go.addEventListener('click', () => {
-                const files = rows.filter(r => r.cb.checked).map(r => new File([r.s.text], r.s.file, { type: '' }));
+            go.addEventListener('click', async () => {
+                if (loading) return;
+                if (_running) { toast('Wait until the script import ends', '#78350f'); return; }
+                const picked = rows.filter(r => r.cb.checked).map(r => r.s);
+                if (!picked.length) return;
+                loading = true;
+                refresh();
+                let files;
+                try {
+                    files = await Promise.all(picked.map(s => downloadScript(rel.base, s)));
+                } catch (e) {
+                    // Nothing is imported, so a failed download leaves no mixed versions.
+                    console.warn('[NAI Bridge] script download failed:', e);
+                    toast('Download failed: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d');
+                    loading = false;
+                    refresh();
+                    return;
+                }
+                // Cancel during the download, or a closed User Scripts window.
+                if (!ov.isConnected) return;
                 close();
-                if (!files.length) return;
+                if (!host.isConnected) { toast('The User Scripts window is closed, so nothing was imported', '#78350f'); return; }
                 if (_running) { toast('Wait until the script import ends', '#78350f'); return; }
                 runBatch(host, files);
             });
@@ -8601,6 +8637,39 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         setTimeout(bridgeUpdateCheck, 20000);
         setInterval(bridgeUpdateCheck, 60 * 60 * 1000);
 
+        // 8.4.31: the App Store of the phone has the app versions of the NAIPhone
+        // build. An app release can be newer, so the bridge types the list from
+        // GitHub Pages into the hidden input "nai-app-versions" of the App Store:
+        // {"base":"https://.../latest/","apps":{"mapr":{"v":"1.0.57","f":"<file>","n":"9.1.12"}}}
+        // ("n" = needsNaiphone, or ""). Each input gets the same list only once.
+        const STORE_KEEP_MS = 10 * 60 * 1000, STORE_RETRY_MS = 60 * 1000;
+        const _storeSent = new WeakMap();
+        let _storeText = '', _storeNext = 0, _storeBusy = false;
+        setInterval(async () => {
+            if (_storeBusy) return;
+            const part = document.querySelector('[data-partid="nai-app-versions"]');
+            const input = part && (part.matches('input,textarea') ? part : part.querySelector('input,textarea'));
+            if (!input) return;
+            _storeBusy = true;
+            try {
+                if (Date.now() >= _storeNext) {
+                    _storeNext = Date.now() + STORE_RETRY_MS;
+                    const rel = await loadRelease();
+                    const apps = {};
+                    for (const x of rel.scripts) if (x.app) apps[x.app] = { v: x.version, f: x.file, n: String(x.needsNaiphone || '') };
+                    _storeText = JSON.stringify({ base: rel.base, apps });
+                    _storeNext = Date.now() + STORE_KEEP_MS;
+                }
+                if (!_storeText || !input.isConnected || _storeSent.get(input) === _storeText) return;
+                _storeSent.set(input, _storeText);
+                // Through the setter of the prototype, so that NovelAI's page sees the change.
+                const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, _storeText);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (_) {} finally { _storeBusy = false; }
+        }, 1000);
+
         let _releaseBusy = false;
         setInterval(() => {
             try {
@@ -8617,7 +8686,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 btn.type = 'button';
                 btn.setAttribute('data-nai-release-btn', '1');
                 btn.className = imp.className;
-                btn.title = 'Import scripts from the newest NAIPhone release';
+                btn.title = 'Import the newest NAIPhone and apps';
                 btn.textContent = '⬇ Latest release';
                 btn.style.cssText = 'flex:1 1 0%;width:100%;justify-content:center;font-size:0.875rem;';
                 btn.addEventListener('click', async () => {

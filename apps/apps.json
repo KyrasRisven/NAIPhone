@@ -1,5 +1,5 @@
 {
-  "about": "The App Store list. Each entry is an add-on in apps/. NAIPhone's build copies this list into the script, and the phone's App Store screen shows it. When you change an app's version, change it here too: tools/check.mjs fails when they differ.",
+  "about": "The App Store list. Each entry is an add-on in apps/. NAIPhone's build copies this list into the script, and the phone's App Store screen shows it. When you change an app's version, change it here too: tools/check.mjs fails when they differ. An app that does not work with older NAIPhone versions can have needsNaiphone, the lowest version that it works with, for example 9.1.11.",
   "apps": [
     {
       "id": "dressr",
