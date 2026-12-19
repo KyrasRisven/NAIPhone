@@ -6,9 +6,12 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ### Do mode: difficulty from the AI
 - New switch `rp_ai_difficulty` (app cache, off by default), only read when `rp_uncertain` is on.
-- `rateActionDifficulty` (`src/roleplay/switches.ts`) asks for one word. The prompt holds the persona's lorebook text, abilities and conditions, the scene card and the last 6 messages. `ACTION_DIFFICULTY_ROLLS` maps each difficulty to its breakpoints, and the AI never sees the numbers.
+- `rateActionDifficulty` (`src/roleplay/switches.ts`) asks for one word. The prompt holds `doContext` and the last 6 messages.
+- `doContext` collects the persona and the other characters of the chat (the contact, or up to 8 group members, the ones named in the action first): gender, lorebook text, abilities, conditions and hex facts. It also holds the scene card, or the place for the Location Chat. `actionToProse` gets it too, for every Do action.
+- `ACTION_DIFFICULTY_ROLLS` maps each difficulty to its breakpoints, and the AI never sees the numbers.
 - No usable answer gives the `normal` breakpoints, which are the odds without the switch. `trivial` has no roll and no outcome note.
 - `actionToProse` has a new `rated` argument. With a rated action, the text model can no longer ignore the outcome.
+- `rp_base_difficulty` (app cache, -2 to 2, 0 = standard) multiplies the odds of each breakpoint in `actionRollsFor` by 0.4, 0.65, 1, 1.6 or 2.5. The breakpoints 0 and 100 do not move.
 - `setRpSwitch` saves one switch at a time (`_rpSwitchQueue`). Two quick ticks both read the old cache before, so the second save removed the first tick.
 
 ## 9.1.11

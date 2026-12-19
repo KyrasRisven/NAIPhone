@@ -3,7 +3,10 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.12
-- New: Settings › Chats › Roleplay › "The AI rates how hard the action is, and that sets the odds" (off by default). It works together with "Do mode: actions can fail or only partly work". Before the 🎲 roll, the AI picks a difficulty from easy to impossible for your character in this scene. A harder action fails more often, and an action that cannot fail has no roll. It uses one more short generation for each Do action.
+- New: Settings › Chats › Roleplay › 🎲 Do rolls. All options for the roll of a Do action are now in this section.
+- New: 🎲 Do rolls › Base difficulty. Make every roll easier or harder in five steps, for a light story or a harsh one. The section shows the odds for the step that you choose.
+- New: 🎲 Do rolls › "The AI rates how hard the action is, and that sets the odds" (off by default). It works together with "Do actions can fail or only partly work". Before the 🎲 roll, the AI picks a difficulty from easy to impossible for your character in this scene. A harder action fails more often, and an action that cannot fail has no roll. It uses one more short generation for each Do action.
+- Change: Messenger › Do actions now know the characters of the chat, in private and group chats. So the text of your action and its difficulty fit the people around you.
 - Fixed: Settings › Chats › Roleplay › when you tick two boxes quickly, both now stay ticked.
 
 ## 9.1.11

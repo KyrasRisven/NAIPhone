@@ -21,7 +21,8 @@ const _composeMode = new Map<string, ComposeMode>();
 // Write "runs away" up as "Mike runs away as fast as he can." One short
 // generation; falls back to the plain words if it fails.
 // rated (9.1.12): the AI already rated the difficulty, so the outcome always counts.
-async function actionToProse(personaName: string, gender: string | undefined, action: string, outcomeNote = "", rated = false): Promise<string> {
+// ctx (9.1.12): who acts, the other characters of the chat, and the scene.
+async function actionToProse(personaName: string, gender: string | undefined, action: string, outcomeNote = "", rated = false, ctx: DoContext | null = null): Promise<string> {
     const a = action.trim().replace(/^\*+|\*+$/g, "").trim();
     const fallback = `${personaName} ${a.replace(/[.!?]*$/, "")}.`;
     try {
@@ -29,7 +30,8 @@ async function actionToProse(personaName: string, gender: string | undefined, ac
         const _baseRule = outcomeNote
             ? `Rewrite this action by ${personaName}${pron} as ONE or TWO sentences of third-person, present-tense story narration. Incorporate the outcome below naturally. Do not add dialogue or other people's reactions. Output only the narration.`
             : `Rewrite this action by ${personaName}${pron} as ONE or TWO sentences of third-person, present-tense story narration. Keep exactly what they do, in a natural, vivid way. Do not add dialogue, other people's reactions, or new events. Output only the narration.`;
-        const prompt = `${_baseRule}\n\nACTION: ${a}`;
+        const _who = [ctx?.people || "", ctx?.scene || ""].filter(Boolean).join("\n\n");
+        const prompt = `${_baseRule}${_who ? ` Use the notes below only to get names, pronouns, places and details right. The other characters do not act, speak or react. The one who acts is ${personaName}: use this name, also when the notes talk about someone else.\n\n${_who}` : ""}\n\nACTION: ${a}`;
         const gp = await getEffectiveGenParams();
         const _on = outcomeNote ? `\n${outcomeNote.trim()}${rated ? "" : " If the action is something that cannot reasonably fail (smiling, sitting down, speaking), ignore the outcome and just write it."}` : "";
         const res = await routedGenerate([{ role: "user", content: prompt + _on }], { ...gp, max_tokens: outcomeNote ? 320 : 260, temperature: 0.6 });
