@@ -64,6 +64,7 @@ Each entry of `plans` is one plan on one day.
 | `status` | `confirmed` (in the future), `now` (in progress), `done`, `missed` or `cancelled`. |
 | `source` | `player` or `lorebook`. |
 | `community` | True for a community event: a plan that is open to every contact (since Planr 1.2.0). |
+| `major` | True for a major event: Planr keeps the plan in the story context however far away it is (since Planr 1.6.0). |
 | `rsvp` | The answers so far for a community event, by character id: `{ answer: "yes" \| "no" \| "maybe", reason }`. An empty object for other plans. A contact with no entry has no answer yet. |
 | `whenText` | The time as words, relative to the phone's clock: `today at 19:30`. |
 | `expectedText` | One sentence for each attendee, by character id, ready for a prompt. Empty for an all-day plan. |
