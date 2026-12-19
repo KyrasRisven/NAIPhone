@@ -154,6 +154,7 @@ When `sheet.replace` is `true`, NAIPhone builds the text for the AI from the fie
 | `sheet.notes` | Anything else: backstory, relationships. Use several lines if needed. | | Added as its own paragraph. |
 | `sheet.replace` | `true` makes the AI read the sheet in place of the lorebook text. | `false` | |
 | `sheet.daily_outfit` | `true` gives the character a new outfit each phone day, in the style of `sheet.clothing`. | `true` | |
+| `sheet.crushes` | The crushes of the character, as JSON on one line. See below. | `{"__PROTAGONIST__": 4}` | With the name of each person and a description of the feeling. |
 
 The stats are whole numbers from 1 to 10. Load ignores other values. A value of 3 or lower uses the "low" description, 8 or higher uses the "high" description, and 4 to 7 means "between the two".
 
@@ -162,9 +163,12 @@ The stats are whole numbers from 1 to 10. Load ignores other values. A value of 
 | `stat.warmth` | cold, distant and curt | warm, affectionate and openly fond |
 | `stat.temper` | patient and almost impossible to rile | volatile, irritable and quick to snap |
 | `stat.confidence` | timid and hesitant | cocky and sure of themselves |
+| `stat.dominance` | submissive: defers to others and follows | dominant: takes charge and leads |
 | `stat.jealousy` | secure and unbothered by rivals | possessive and quick to jealousy |
 | `stat.honesty` | evasive and lies easily | compulsively honest |
 | `stat.intellect` | slow and easily confused | brilliant and quick |
+
+In `sheet.crushes`, each key is the `lorebook_id` of the other person, and each value is a whole number from 1 (butterflies) to 10 (absolute obsession). Use `__PROTAGONIST__` for the player. A character can have up to 12 crushes. Load ignores other values. The line replaces the full list of crushes, so write all of them.
 
 If a story already has a sheet for the character, Load changes only the sheet fields in the block. If the character has only an automatic sheet, Load replaces that sheet with a manual sheet.
 
