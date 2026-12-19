@@ -41,6 +41,11 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Dressr › text that you typed and did not save yet stays when the screen changes, such as a color on the Dress Rules page or a prompt (Dressr 1.14.0).
 - Fixed: Dressr › after Purge All Dressr Data, the Dressr Data in the Lorebook no longer brings everything back on the next open. Tap Parse Dressr Data to load it again (Dressr 1.14.0).
 - Dressr › the 🏷️ Re-tag button of a saved outfit is now ✏️ Edit. ➕ Add Clothing tells you when the name is missing (Dressr 1.14.0).
+- New: Dressr › ↶ Undo. Take back the last change of clothes, or a deleted piece or outfit. The button is in the green message and on the Closet page, and it goes back up to 10 steps for each character until you reload (Dressr 1.15.0).
+- New: Dressr › change the pieces of a saved outfit. Tap ✏️ Edit, then ✏️ Change next to a slot, and choose another piece from the closet. Accessories can have several. When the outfit is worn, the new piece goes on at once (Dressr 1.15.0).
+- New: Dressr › Opts › Follow the time and the weather (off by default, no AI). At night at home, a saved Sleepwear outfit goes on, and the earlier clothes come back in the morning. Outdoors in rain, snow or cold, a coat or jacket from the closet goes on. Clothes that you change by hand stay (Dressr 1.15.0).
+- New: Dressr › a closet for you. Your own profile is now last in the character list (Dressr 1.15.0).
+- New: Dressr › when you delete a saved outfit, you can also delete the pieces that nothing else uses (Dressr 1.15.0).
 - Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
 - New: Settings › Updates. Choose a primary, a secondary and a tertiary repo for ⬇ Latest release in NovelAI's User Scripts window. The bridge tries them in this order. The first two are filled in, and the third is free for a repo of your choice. It needs the bridge 8.4.30 or newer.
 - New: Settings › Look › Fit the window around the on-screen keyboard (off at first). For NovelAI on a phone or tablet: when the keyboard closes, the phone window goes back to its old size and place by itself. It needs the bridge 8.4.33 or newer.
