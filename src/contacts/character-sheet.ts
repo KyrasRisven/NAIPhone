@@ -19,6 +19,8 @@ type CharacterSheet = {
     stats: Partial<Record<SheetStatId, number>>;
     // 8.52.0: a new outfit every day, in the style of the clothing field.
     dailyOutfit?: boolean;
+    // Manual-only adult eligibility flag for ageless, unknown, or non-standard ages.
+    adultOverride?: boolean;
     // 9.1.10: who they have a crush on, by lorebook id: 1 butterflies … 10 absolute obsession.
     crushes?: Record<string, number>;
 };
@@ -123,7 +125,17 @@ async function getCharacterSheets(): Promise<Record<string, CharacterSheet>> {
 async function getCharacterSheet(lorebookId: string): Promise<CharacterSheet | null> {
     const all = await getCharacterSheets();
     const sh = all[lorebookId];
-    return sh && typeof sh === "object" ? { replace: sh.replace === true, auto: sh.auto === true, fields: sh.fields || {}, stats: sh.stats || {}, dailyOutfit: sh.dailyOutfit === true, crushes: cleanCrushes(sh.crushes) } : null;
+    return sh && typeof sh === "object"
+        ? {
+            replace: sh.replace === true,
+            auto: sh.auto === true,
+            adultOverride: sh.adultOverride === true,
+            fields: sh.fields || {},
+            stats: sh.stats || {},
+            dailyOutfit: sh.dailyOutfit === true,
+            crushes: cleanCrushes(sh.crushes)
+        }
+        : null;
 }
 async function saveCharacterSheet(lorebookId: string, sheet: CharacterSheet | null): Promise<void> {
     const all = await getCharacterSheets();
@@ -132,7 +144,10 @@ async function saveCharacterSheet(lorebookId: string, sheet: CharacterSheet | nu
 }
 function sheetHasContent(sh: CharacterSheet | null | undefined): boolean {
     if (!sh) return false;
-    return sh.dailyOutfit === true || Object.values(sh.fields || {}).some(v => String(v || "").trim()) || Object.values(sh.stats || {}).some(v => typeof v === "number")
+    return sh.dailyOutfit === true
+        || sh.adultOverride === true
+        || Object.values(sh.fields || {}).some(v => String(v || "").trim())
+        || Object.values(sh.stats || {}).some(v => typeof v === "number")
         || Object.keys(cleanCrushes(sh.crushes)).length > 0;
 }
 function sheetStatWords(id: SheetStatId, v: number): string {
@@ -352,15 +367,50 @@ function readLoreAge(text: string): { age: string | null; ambiguous: boolean } {
 // age: the sheet age, else the lorebook age. under18: that age is under 18. from: its source.
 // 9.1.9: the sheet wins. Before, a lorebook number under 18 ("looks 16 years old", "a
 // 15-year-old car") blocked a character whose sheet said 25, and the toast fix did not help.
-function readContactAges(contactId: string, src: AdultCheckSources): { age: number | null; under18: boolean; loreAmbiguous: boolean; from: "sheet" | "lore" | null } {
+function readContactAges(contactId: string, src: AdultCheckSources): {
+    age: number | null;
+    under18: boolean;
+    adultOverride: boolean;
+    loreAmbiguous: boolean;
+    from: "sheet" | "lore" | null;
+} {
     const id = String(contactId || "").trim();
-    const out = { age: null as number | null, under18: false, loreAmbiguous: false, from: null as "sheet" | "lore" | null };
+    const out = {
+        age: null as number | null,
+        under18: false,
+        adultOverride: false,
+        loreAmbiguous: false,
+        from: null as "sheet" | "lore" | null
+    };
     if (!id || id === SYSTEM_ID) return out;
     const sheet: any = (src.sheets || {})[id] || null;
     // 9.1.9: a recreated lorebook entry has a new id. Find it by name, as the prompts do.
     const contacts = src.contacts || [];
-    const entry: any = findLoreEntryForContact(src.entries || [], id, contacts.find(c => c.lorebookId === id)?.displayName, new Set(contacts.map(c => c.lorebookId))) || null;
+    const entry: any = findLoreEntryForContact(
+        src.entries || [],
+        id,
+        contacts.find(c => c.lorebookId === id)?.displayName,
+        new Set(contacts.map(c => c.lorebookId))
+    ) || null;
     const lore = readLoreAge(String(entry?.text || ""));
+    if (sheet?.adultOverride === true) {
+        let numericAge: number | null = null;
+        for (const a of [sheet?.fields?.age, lore.age]) {
+            if (a == null || String(a).trim() === "") continue;
+            const r = parseAdultAgeInput(a, { extractDigits: true });
+            if (!r.empty && r.valid) {
+                numericAge = r.age;
+                break;
+            }
+        }
+        return {
+            age: numericAge,
+            under18: false,
+            adultOverride: true,
+            loreAmbiguous: false,
+            from: "sheet"
+        };
+    }
     for (const [a, from] of [[sheet?.fields?.age, "sheet"], [lore.age, "lore"]] as Array<[unknown, "sheet" | "lore"]>) {
         if (a == null || String(a).trim() === "") continue;
         // 9.1.7: no upper limit on the age (it was clamped to 200, which apps then read as no age).
@@ -382,6 +432,7 @@ async function getContactKnownAge(contactId: string, sources?: AdultCheckSources
 
 async function isContactKnownAdult(contactId: string, sources?: AdultCheckSources): Promise<boolean> {
     const r = readContactAges(contactId, sources || await loadAdultCheckSources());
+    if (r.adultOverride) return true;
     // under18 covers every age below 18 (parseAdultAgeInput).
     return !r.under18 && r.age !== null;
 }
@@ -390,17 +441,18 @@ async function isContactKnownAdult(contactId: string, sources?: AdultCheckSource
 async function adultBlockedToast(app: string, contactId: string, name: string, sources?: AdultCheckSources): Promise<void> {
     const r = readContactAges(contactId, sources || await loadAdultCheckSources());
     const who = name || "This character";
-    const how = `Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`;
+    const overrideNote = `For adult characters with an unknown, ageless, or non-standard age, tick "Treat as adult" on their character sheet.`;
+    const how = `Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry. ${overrideNote}`;
     // 9.1.9: name the source. A lorebook misread has a fix: the sheet age wins.
     const why = r.under18 && r.from === "lore"
-        ? `${who} is under 18 by their lorebook entry, and ${app} is for adults only. If that is a wrong read of the entry, enter their age in their character sheet.`
+        ? `${who} is under 18 by their lorebook entry, and ${app} is for adults only. If that is a wrong read of the entry, enter their age in their character sheet. ${overrideNote}`
         : r.under18
-        ? `${who} is under 18 by their character sheet, and ${app} is for adults only.`
+        ? `${who} is under 18 by their character sheet, and ${app} is for adults only. ${overrideNote}`
         : r.age === null && r.loreAmbiguous
             ? `${who}'s lorebook "Age:" line has more than one number, so ${app} cannot tell their age. ${how}`
             : r.age === null
                 ? `${who} has no known age, and ${app} needs an age of 18 or more. ${how}`
-                : `${who} cannot use ${app}. ${app} needs a known age of 18 or more.`;
+                : `${who} cannot use ${app}. ${app} needs a known age of 18 or more. ${overrideNote}`;
     api.v1.ui.toast(why, { type: "warning" });
 }
 
@@ -517,7 +569,7 @@ function messengerInboxRateLabel(rate: number): string {
 const SHEET_LOOK_SECTIONS = ["Physical appearance"];
 async function openCharacterSheetModal(lorebookId: string, name: string, parentReopen?: () => Promise<void>, part?: "who" | "looks"): Promise<void> {
     const existing = await getCharacterSheet(lorebookId);
-    const draft: CharacterSheet = existing || { replace: false, fields: {}, stats: {} };
+    const draft: CharacterSheet = existing || { replace: false, adultOverride: false, fields: {}, stats: {} };
     let handle: any = null;
     const reopen = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part); };
     // 9.1.11: texts out of the blue. The two values live on the contact (messengerInboxActivity,
@@ -568,6 +620,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 const cur = await getCharacterSheet(lorebookId);
                 const merged: CharacterSheet = {
                     replace: (cur && cur.replace) || draft.replace === true,
+                    adultOverride: (cur && cur.adultOverride) || draft.adultOverride === true,
                     // Only empty fields are filled; nothing you wrote is replaced.
                     fields: { ...filled.fields, ...Object.fromEntries(Object.entries({ ...(cur?.fields || {}), ...draft.fields }).filter(([, v]) => String(v || "").trim())) },
                     stats: { ...filled.stats, ...(cur?.stats || {}), ...draft.stats },
@@ -592,6 +645,17 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
             content.push(fd.multi
                 ? api.v1.ui.part.multilineTextInput({ initialValue: draft.fields[fd.key] || "", placeholder: fd.ph || "", onChange: (v: string) => { draft.fields[fd.key] = v; }, style: { width: "100%", minHeight: "60px", resize: "none", margin: "0" } })
                 : api.v1.ui.part.textInput({ initialValue: draft.fields[fd.key] || "", placeholder: fd.ph || "", onChange: (v: string) => { draft.fields[fd.key] = v; }, style: { width: "100%", margin: "0", padding: "5px 8px" } }));
+            if (fd.key === "age") {
+                content.push(api.v1.ui.part.checkboxInput({
+                    label: "Treat as adult",
+                    initialValue: draft.adultOverride === true,
+                    onChange: (v: boolean) => { draft.adultOverride = v; }
+                }));
+                content.push(api.v1.ui.part.text({
+                    text: "For adult characters whose age is unknown, ageless, or not a standard human number.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 4px", lineHeight: "1.4" }
+                }));
+            }
             if (fd.key === "clothing") {
                 // 8.52.0: daily outfits live here, next to the style they follow.
                 content.push(api.v1.ui.part.checkboxInput({

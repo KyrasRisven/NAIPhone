@@ -158,7 +158,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                             const skipped = visible.length - eligible.length;
                             selectedIds = eligible.map(e => e.id);
                             if (skipped > 0) {
-                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
+                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry. For adult characters with an unknown, ageless, or non-standard age, tick "Treat as adult" on their character sheet.`, { type: "warning" });
                             }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
@@ -174,7 +174,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                             const skipped = missing.length - eligible.length;
                             selectedIds = eligible.map(e => e.id);
                             if (skipped > 0) {
-                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
+                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry. For adult characters with an unknown, ageless, or non-standard age, tick "Treat as adult" on their character sheet.`, { type: "warning" });
                             }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });

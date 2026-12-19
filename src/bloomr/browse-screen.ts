@@ -228,7 +228,7 @@ async function renderBloomrProfileView(lorebookId: string, countView: boolean = 
     }
     if (profileIds.length === 0) {
         if (Object.keys(bloomrData).some(id => id !== _bpPersona && id !== PROTAGONIST_ID)) {
-            api.v1.ui.toast(`No profile to show: each character with a profile is under 18 or has no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
+            api.v1.ui.toast(`No profile to show: each character with a profile is under 18 or has no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry. For adult characters with an unknown, ageless, or non-standard age, tick "Treat as adult" on their character sheet.`, { type: "warning" });
         }
         _bloomrActiveBrowseId = null; await renderPhoneBloomr(); return;
     }

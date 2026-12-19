@@ -760,9 +760,9 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const matchTuple: [
                 string,
-                number,
+                number | null,
                 number
-            ] = [String(rawMatch[0] || ""), Number(rawMatch[1]) || 25, Number(rawMatch[2]) === 0 ? 0 : Number(rawMatch[2]) === 2 ? 2 : 1];
+            ] = [String(rawMatch[0] || ""), rawMatch[1] == null ? null : Number(rawMatch[1]) || 25, Number(rawMatch[2]) === 0 ? 0 : Number(rawMatch[2]) === 2 ? 2 : 1];
             const partnerId = typeof params.partnerLorebookId === "string" ? params.partnerLorebookId : undefined;
             const ok = await generateScrollrDatePostFromBloomrMatch(lorebookId, matchTuple, partnerId);
             await reply(true, { ok });

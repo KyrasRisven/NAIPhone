@@ -201,6 +201,7 @@ async function buildNaiphoneLoreData(): Promise<{ text: string; pics: string | n
         if (sh && sh.auto !== true && sheetHasContent(sh)) {
             if (sh.replace) L.push("sheet.replace: true");
             if (sh.dailyOutfit) L.push("sheet.daily_outfit: true");
+            if (sh.adultOverride) L.push("sheet.adult_override: true");
             for (const k in sh.fields || {}) npdPut(L, "sheet." + k, sh.fields[k], "s");
             for (const k in sh.stats || {}) npdPut(L, "stat." + k, (sh.stats as any)[k], "n");
             // 9.1.10: one JSON line, since keys here lose their case and dashes and lorebook ids would not survive.
@@ -355,6 +356,7 @@ async function npdImport(auto: boolean): Promise<void> {
                         if (st && n >= 1 && n <= 10) sh.stats[st] = n;
                     } else if (sub === "replace") sh.replace = npdGet(v, "b") === true;
                     else if (sub === "dailyoutfit") sh.dailyOutfit = npdGet(v, "b") === true;
+                    else if (sub === "adultoverride") sh.adultOverride = npdGet(v, "b") === true;
                     else if (sheetKey[sub]) sh.fields[sheetKey[sub]] = v;
                 }
                 sheets[id] = sh;

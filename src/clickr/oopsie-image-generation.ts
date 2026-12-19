@@ -17,13 +17,13 @@ async function clickrAdultTargets(state: ChatStorage, withGroups: boolean): Prom
         let ok = ids.some(id => id !== PROTAGONIST_ID);
         for (const id of ids) {
             const r = readContactAges(id, sources);
-            if (r.under18 || (r.age === null && id !== PROTAGONIST_ID)) ok = false;
+            if (!r.adultOverride && (r.under18 || (r.age === null && id !== PROTAGONIST_ID))) ok = false;
         }
         if (ok) out.push(c);
     }
     return out;
 }
-const CLICKR_NO_ADULTS = "No chat fits. This needs characters with a known age of 18 or more. Enter the age in their character sheet, or write \"Age: N\" in their lorebook entry.";
+const CLICKR_NO_ADULTS = "No chat fits. This needs characters with a known age of 18 or more. Enter the age in their character sheet, or write \"Age: N\" in their lorebook entry. For adult characters with an unknown, ageless, or non-standard age, tick \"Treat as adult\" on their character sheet.";
 
 async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0): Promise<void> {
     const _refund = async () => {

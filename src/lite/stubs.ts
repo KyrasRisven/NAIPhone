@@ -30,7 +30,7 @@ async function ensureContactFromBloomr(state: ChatStorage, contactId: string): P
     return state.contacts.find(c => c.lorebookId === contactId) || null;
 }
 async function handleBloomrHeartAdoration(_contactId: string): Promise<void> {}
-async function generateScrollrDatePostFromBloomrMatch(_lorebookId: string, _match: [string, number, number], _partnerLorebookId?: string): Promise<boolean> { return false; }
+async function generateScrollrDatePostFromBloomrMatch(_lorebookId: string, _match: [string, number | null, number], _partnerLorebookId?: string): Promise<boolean> { return false; }
 
 // Background activity: Lite turns Scrollr and Lustron activity off, so these never run.
 async function triggerBackgroundLustronActivity(_probabilityFactor: number): Promise<boolean> { return false; }

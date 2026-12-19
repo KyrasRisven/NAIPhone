@@ -13,26 +13,43 @@ function _bloomrSexCodeToSymbol(sexCode: number): string {
     return sexCode === 0 ? "♀️" : "♂️";
 }
 
-function _normalizeBloomrMatches(raw: any): Array<[string, number, number]> {
+function _normalizeBloomrMatches(raw: any): Array<[string, number | null, number]> {
     if (!Array.isArray(raw)) return [];
-    const out: Array<[string, number, number]> = [];
+    const out: Array<[string, number | null, number]> = [];
     for (const row of raw) {
         if (!Array.isArray(row) || row.length < 3) continue;
         const name = String(row[0] || "").trim();
-        const parsedAge = parseAdultAgeInput(row[1]);
-        if (!name || !parsedAge.valid || parsedAge.empty) continue;
+        if (!name) continue;
+        let ageVal: number | null = null;
+        if (row[1] !== null && row[1] !== undefined && String(row[1]).trim() !== "") {
+            const parsedAge = parseAdultAgeInput(row[1]);
+            if (!parsedAge.valid || parsedAge.empty) continue;
+            ageVal = parsedAge.age;
+        }
         const sex = Number(row[2]) === 0 ? 0 : Number(row[2]) === 2 ? 2 : 1;
-        out.push([name, parsedAge.age, sex]);
+        out.push([name, ageVal, sex]);
     }
     return out;
 }
 
 // 9.1.6: age is getContactKnownAge, after the caller's isContactKnownAdult check.
-function _bloomrProfileToMatchTuple(profile: any, displayNameFallback: string, age: number | null): [string, number, number] | null {
+function _bloomrProfileToMatchTuple(
+    profile: any,
+    displayNameFallback: string,
+    age: number | null,
+    allowNoAge: boolean = false
+): [string, number | null, number] | null {
     const name = String(profile?.name || displayNameFallback || "").trim();
-    if (!name || age === null) return null;
+    if (!name) return null;
+    if (age === null) {
+        if (!allowNoAge) return null;
+        return [name, null, _normalizeBloomrSexCode(profile?.sex, 2)];
+    }
     const parsedAge = parseAdultAgeInput(age);
-    if (!parsedAge.valid || parsedAge.empty) return null;
+    if (!parsedAge.valid || parsedAge.empty) {
+        if (!allowNoAge) return null;
+        return [name, null, _normalizeBloomrSexCode(profile?.sex, 2)];
+    }
     return [name, parsedAge.age, _normalizeBloomrSexCode(profile?.sex, 2)];
 }
 
@@ -141,7 +158,7 @@ async function generateBloomrMatchesForProfile(lorebookId: string): Promise<numb
 
 async function generateScrollrDatePostFromBloomrMatch(
     lorebookId: string,
-    match: [string, number, number],
+    match: [string, number | null, number],
     partnerLorebookId?: string
 ): Promise<boolean> {
     if (_isGeneratingScrollr) {
@@ -168,7 +185,8 @@ async function generateScrollrDatePostFromBloomrMatch(
         }
 
         const authorName = entry.displayName || profile.name || lorebookId;
-        const partnerData = `${match[0]}, ${match[1]} (${_bloomrSexCodeToWord(match[2])})`;
+        const partnerAgePart = typeof match[1] === "number" && Number.isFinite(match[1]) && match[1] > 0 ? `, ${match[1]}` : "";
+        const partnerData = `${match[0]}${partnerAgePart} (${_bloomrSexCodeToWord(match[2])})`;
         const spicy = Math.max(1, Math.min(5, Math.trunc(Number((profile as any).spiciness) || 1)));
         const spicyChance = Math.max(0, Math.min(100, Math.round(Math.pow(spicy + 5, 2) - 20)));
         const spicyEnable = (await getConfigValue("enable_adult_content")) === true && api.v1.random.int(1, 100) <= spicyChance;

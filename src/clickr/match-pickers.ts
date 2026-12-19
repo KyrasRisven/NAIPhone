@@ -11,7 +11,8 @@ async function openBloomrMatchesModal(lorebookId: string): Promise<void> {
 
     let modalHandle: any = null;
     const rows: UIPart[] = matches.map((m) => {
-        const label = `${m[0]}, ${m[1]} ${_bloomrSexCodeToSymbol(m[2])}`;
+        const agePart = typeof m[1] === "number" && Number.isFinite(m[1]) && m[1] > 0 ? `, ${m[1]}` : "";
+        const label = `${m[0]}${agePart} ${_bloomrSexCodeToSymbol(m[2])}`;
         return api.v1.ui.part.row({
             style: { width: "100%", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0" },
             content: [
@@ -21,7 +22,7 @@ async function openBloomrMatchesModal(lorebookId: string): Promise<void> {
                     style: { height: "20px", minHeight: "20px", padding: "0 8px", margin: "0", textAlign: "right", justifyContent: "center" },
                     callback: async () => {
                         let removedIndex = -1;
-                        let removedEntry: [string, number, number] | null = null;
+                        let removedEntry: [string, number | null, number] | null = null;
                         const fresh = await getBloomrData();
                         const p = fresh[lorebookId];
                         if (p && typeof p === "object") {
@@ -304,7 +305,11 @@ async function openMatchMakerTargetSelection(startedOnClickr: boolean): Promise<
                         const partnerDisplay = String(
                             partnerEntry?.displayName || partnerProfile?.name || partnerId
                         ).trim();
-                        const matchTuple = (await isContactKnownAdult(partnerId)) ? _bloomrProfileToMatchTuple(partnerProfile, partnerDisplay, await getContactKnownAge(partnerId)) : null;
+                        const partnerSources = await loadAdultCheckSources();
+                        const partnerAges = readContactAges(partnerId, partnerSources);
+                        const matchTuple = (await isContactKnownAdult(partnerId, partnerSources))
+                            ? _bloomrProfileToMatchTuple(partnerProfile, partnerDisplay, partnerAges.age, partnerAges.adultOverride)
+                            : null;
                         if (!matchTuple) {
                             throw new Error("Partner Bloomr profile is incomplete.");
                         }

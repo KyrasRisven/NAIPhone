@@ -36,7 +36,7 @@ async function scrollrTopicForAuthor(prefs: any, authorId: string): Promise<stri
     if (ages.under18) return "normal";
     if (topic === "creepy") return topic;
     if ((await getConfigValue("enable_adult_content")) !== true) return "normal";
-    return ages.age !== null || authorId === PROTAGONIST_ID ? topic : "normal";
+    return ages.adultOverride || ages.age !== null || authorId === PROTAGONIST_ID ? topic : "normal";
 }
 // 9.1.11: a comment on one of these topics never comes from a child.
 function scrollrTopicNeedsAdults(topic: string): boolean {
