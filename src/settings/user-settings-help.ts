@@ -194,17 +194,18 @@ async function openUserSettingsModal(): Promise<void> {
                     }),
                     api.v1.ui.part.button({ text: "📤 Upload", style: { flexGrow: 1, marginTop: "0", padding: "8px", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
                         callback: async () => {
-                            const fd = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+                            const fd = await api.v1.file.prompt({ accept: await avatarUploadAccept(), readAs: "dataURL" });
                             if (!fd) return;
                             if (fd.length * 0.75 > 300 * 1024) { api.v1.ui.toast("Max 300 KB.", { type: "error" }); return; }
+                            // 9.1.11: the typed text is saved, and the window opens again with the new picture.
+                            await saveProto();
                             const s = await getChatState();
-                            let c = s.contacts.find(x => x.lorebookId === _playerLbId);
-                            if (!c) { c = { lorebookId: _playerLbId, displayName: newName || "Player", isGroup: false }; s.contacts.push(c); }
-                            c.avatar = fd;
+                            const c = s.contacts.find(x => x.lorebookId === _playerLbId);
+                            if (c) c.avatar = fd;
                             await saveChatState(s);
-                            await renderChatWindow(null, false);
+                            await rerenderCurrentPhoneScreen();
                             api.v1.ui.toast("Profile picture updated.", { type: "success" });
-                            if (modalHandle) modalHandle.close();
+                            await reopen();
                         }
                     }),
                     api.v1.ui.part.box({ id: `nai-avatar-sd-prompt-${_playerLbId}`, style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "-2px", padding: "0", lineHeight: "0", border: "none" }, content: [api.v1.ui.part.text({ id: `nai-avatar-sd-prompt-text-${_playerLbId}`, text: sdPrompt, style: { fontSize: "0px" } })] }),
@@ -225,7 +226,8 @@ async function openUserSettingsModal(): Promise<void> {
                             const s = await getChatState();
                             const c = s.contacts.find(x => x.lorebookId === _playerLbId);
                             if (c) { c.avatar = undefined; await saveChatState(s); }
-                            if (modalHandle) modalHandle.close();
+                            await rerenderCurrentPhoneScreen();
+                            await reopen();
                         }
                     })
                 ]}),
@@ -249,7 +251,7 @@ async function openUserSettingsModal(): Promise<void> {
                                 justifyContent: "center", marginLeft: "-24px",
                                 flexShrink: "0", zIndex: "2"
                             },
-                            callback: async () => { tempAvatarDecryption = ""; }
+                            callback: async () => { tempAvatarDecryption = ""; await reopen(); }
                         })
                     ]
                 })

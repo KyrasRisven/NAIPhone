@@ -69,12 +69,17 @@ async function switchPersonaModal() {
                 textAlign: "left", display: "flex", alignItems: "center"
             },
             callback: async () => {
-                const _prevPersona = state.currentPersonaId;
-                state.currentPersonaId = id;
+                // 9.1.11: read it now. The state from when the window opened put
+                // back older messages and an older clock.
+                const fresh = await getChatState();
+                const _prevPersona = fresh.currentPersonaId;
+                fresh.currentPersonaId = id;
+                const _self = fresh.contacts.find(c => c.lorebookId === id);
+                if (_self && _self.inContacts === false) delete _self.inContacts; // 9.1.11: a deleted "Player" comes back
                 if (_prevPersona !== id) await clearRecentChatsOnPersonaChange();
-                migrateLegacyContactRealism(state);
-                pruneAllEmptyThreadRealism(state);
-                await saveChatState(state);
+                migrateLegacyContactRealism(fresh);
+                pruneAllEmptyThreadRealism(fresh);
+                await saveChatState(fresh);
                 await renderChatWindow(null, false);
                 modalHandle?.close();
             }
@@ -82,7 +87,7 @@ async function switchPersonaModal() {
     };
 
     state.contacts
-        .filter(c => !c.isGroup && c.inContacts !== false)
+        .filter(c => !c.isGroup && (c.inContacts !== false || c.lorebookId === PROTAGONIST_ID))
         .sort((a, b) => a.displayName.localeCompare(b.displayName))
         .forEach(c => {
             const btnIcon: IconId = c.lorebookId === PROTAGONIST_ID ? "star" : "user";
@@ -103,9 +108,30 @@ async function switchPersonaModal() {
     });
 }
 
+// 9.1.11: for a button whose work waits before its window closes. A second tap
+// does nothing while the first one still runs, so nothing happens twice.
+function noDoubleTap<A extends any[]>(job: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+    let busy = false;
+    return async (...args: A) => {
+        if (busy) return;
+        busy = true;
+        try { await job(...args); } finally { busy = false; }
+    };
+}
+
+// 9.1.11: the "accept" value for a contact picture upload. NovelAI copies it onto
+// the hidden <input type=file> that file.prompt makes. With "Convert uploaded
+// contact pictures to WebP" on (Data Management), the extra ".naiphone-webp"
+// entry tells the bridge (8.4.27+) to swap the picked file for a WebP copy before
+// NovelAI reads it. No real file has that extension, so the picker is unchanged.
+// Without the bridge, the upload works as before.
+async function avatarUploadAccept(): Promise<string> {
+    return (await getAppCache()).avatar_webp === true ? "image/*,.naiphone-webp" : "image/*";
+}
+
 // Prompts the user to pick an image file, enforces 300 KB limit, then stores it as avatar data URL.
 async function uploadAvatar(contactId: string) {
-    const fileData = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+    const fileData = await api.v1.file.prompt({ accept: await avatarUploadAccept(), readAs: "dataURL" });
     if (!fileData) return;
     
     const sizeInBytes = fileData.length * 0.75;
@@ -143,7 +169,7 @@ async function deleteLastMessage(contactId: string) {
         if ((state.threads[threadId] || []).length === 0) {
             resetThreadRealismDefaults(state, threadId);
         }
-        await rollbackClockToMessage(removed?.displayTime, state);
+        if (removed) await rollbackClockToMessage(removed.displayTime, state, removed.timestamp);
         await saveChatState(state, { fastPath: true });
         await pruneStaleMessengerImageRequests(state);
     } else {

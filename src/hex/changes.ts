@@ -18,6 +18,27 @@ function hexTimerFor(cur: HexState, next: HexState): number | null {
     return hexIsActive(next) ? HEX_DURATIONS[cur.durIdx].replies : null;
 }
 
+// 9.1.11: a hex that becomes active again starts its creep again. Before, only "end hex",
+// presets and the creep buttons did that, so a hex cleared by hand came back at 100%.
+function hexFreshCreep(cur: HexState, next: HexState): Partial<HexState> {
+    return !hexIsActive(cur) && hexIsActive(next) ? { creepStep: cur.creepIdx ? 1 : 0, creepCount: 0 } : {};
+}
+// 9.1.11: adds "Confidence: 8 \u2192 10" lines, one for each trait, from the first value to the
+// last. Each typed key is a change, so "10" gave "5 \u2192 1" and "1 \u2192 10".
+function hexAddChanges(old: string[], add: string[]): string[] {
+    const re = /^(.*): (-?\d+) \u2192 (-?\d+)(.*)$/;
+    const out = old.slice();
+    for (const line of add) {
+        const m = line.match(re);
+        const i = m ? out.findIndex(x => { const q = x.match(re); return !!q && q[1] === m[1]; }) : -1;
+        if (!m || i < 0) { out.push(line); continue; }
+        const from = (out[i].match(re) as RegExpMatchArray)[2];
+        out.splice(i, 1);
+        if (from !== m[3] || m[4]) out.push(`${m[1]}: ${from} \u2192 ${m[3]}${m[4]}`);
+    }
+    return out.slice(-12);
+}
+
 function _hexStepToward(cur: number, target: number, steps: number): number {
     const d = target - cur;
     if (!d) return cur;
@@ -73,12 +94,18 @@ async function hexPendingStep(h: HexState, sh: CharacterSheet | null | undefined
 
 // Change traits and crushes. dials: offsets (0 = back to normal). crushes: a
 // level, or null = back to their sheet's.
-async function applyHexChange(contactId: string, change: { dials?: Record<string, number>; crushes?: Record<string, number | null> }): Promise<void> {
+// win (9.1.11): the hex as the Hex screen opened. An emptied box that gets a new number there
+// is an edit of the running hex, and the keys of a new hex are not changes to hear about.
+async function applyHexChange(contactId: string, change: { dials?: Record<string, number>; crushes?: Record<string, number | null> }, win?: { from: HexState }): Promise<void> {
     const cur = await getHex(contactId);
     let sh: CharacterSheet | null = null;
     try { sh = await getCharacterSheet(contactId); } catch {}
     const usual = cleanCrushes(sh?.crushes);
-    const running = hexIsActive(cur);
+    const active = hexIsActive(cur);
+    const edit = !active && !!win && hexIsActive(win.from) && !cur.aftermath && !cur.wornOff
+        && (Object.keys(change.dials || {}).some(id => !!win.from.dials[id]) || Object.keys(change.crushes || {}).some(id => id in (win.from.crushes || {})));
+    if (win && !active && !edit) win.from = cur;
+    const running = win ? hexIsActive(win.from) && (active || edit) : active;
     // Where things are headed: the hex now, plus anything still arriving.
     const tDials: Record<string, number> = { ...cur.dials, ...(cur.pending ? cur.pending.dials : {}) };
     const tCrush: Record<string, number> = {};
@@ -88,7 +115,7 @@ async function applyHexChange(contactId: string, change: { dials?: Record<string
     for (const id of Object.keys(change.dials || {})) tDials[id] = change.dials![id] || 0;
     for (const id of Object.keys(change.crushes || {})) { const v = change.crushes![id]; tCrush[id] = v === null ? (usual[id] || 0) : v; }
 
-    if (running && cur.pace > 0) {
+    if (running && active && cur.pace > 0) {
         // Gradual: record where to go; hexPendingStep gets there a reply at a time.
         const pd: Record<string, number> = { ...(cur.pending ? cur.pending.dials : {}) };
         const pc: Record<string, number> = { ...(cur.pending ? cur.pending.crushes : {}) };
@@ -103,7 +130,7 @@ async function applyHexChange(contactId: string, change: { dials?: Record<string
     for (const id of Object.keys(tCrush)) if (tCrush[id] !== (usual[id] || 0)) crushes[id] = tCrush[id];
     const next: HexState = { ...cur, dials, crushes };
     // On a running hex, the next reply hears what changed.
-    const lines: string[] = running ? cur.changed.slice() : [];
+    const lines: string[] = [];
     if (running) {
         for (const id of Object.keys(change.dials || {})) {
             const d = HEX_DIALS.find(x => x.id === id);
@@ -116,9 +143,10 @@ async function applyHexChange(contactId: string, change: { dials?: Record<string
         }
     }
     await setHex(contactId, {
-        dials, crushes, pending: null, changed: lines.slice(-12),
+        dials, crushes, pending: null, changed: running ? hexAddChanges(cur.changed, lines) : [],
+        ...(edit ? {} : hexFreshCreep(cur, next)),
         wornOff: false, aftermath: hexIsActive(next) ? null : cur.aftermath,
-        left: hexTimerFor(cur, next)
+        left: edit ? cur.left : hexTimerFor(cur, next)
     });
 }
 
@@ -147,9 +175,20 @@ async function endHex(contactId: string, how: string): Promise<void> {
 }
 // "HEX BROKEN" on a line of its own: the break condition happened.
 function extractHexBrokenMarker(text: string): { text: string; broken: boolean } {
-    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*HEX[ \t]+BROKEN[ \t]*[\u27eb\])]?[ \t]*[.!]?[ \t]*(?=\n|$)/;
+    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*HEX[ \t]+BROKEN[ \t]*[\u27eb\])]?[ \t]*[.!]?[ \t]*(?=\n|$)/gi;
     if (!re.test(text)) return { text, broken: false };
     return { text: text.replace(re, "$1").replace(/\n{3,}/g, "\n\n").trim(), broken: true };
+}
+
+// 9.1.11: the 🔮 on the chat header is drawn with the chat, so draw the chat again when a Hex
+// window closes and the hex started or ended in it.
+function hexBadgeAfterClose(handle: any, contactId: string, wasActive: boolean, saved?: () => Promise<any>): void {
+    try {
+        handle?.closed?.then?.(async () => {
+            try { await saved?.(); } catch { }
+            if (hexIsActive(await getHex(contactId)) !== wasActive) await redrawChatIfOpen(contactId);
+        })?.catch?.(() => { });
+    } catch { }
 }
 
 // ── The 🔮 quick panel ──
@@ -237,4 +276,5 @@ async function openHexQuickPanel(contactId: string): Promise<void> {
         ]
     }));
     handle = await navModalOpen({ title: `\u{1F52E} ${contact.displayName}`, size: "small", content }, () => openHexQuickPanel(contactId));
+    hexBadgeAfterClose(handle, contactId, hexIsActive(h));
 }

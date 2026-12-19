@@ -96,6 +96,8 @@ async function renderScrollrWindow(): Promise<void> {
             const _fanEmoji = cIsPublicUser ? (c.userImage || "👤") : null;
 
             const _cLiked = !!(c as any).liked;
+            // 9.1.11: finds the comment by its id. Its position changes when one above it is deleted.
+            const _cPos = (list: ScrollrComment[]): number => c.id ? list.findIndex(x => x.id === c.id) : i;
             commentParts.push(api.v1.ui.part.box({
                 style: { margin: "3px 0", padding: "4px 6px", background: "rgba(255,255,255,0.06)", borderRadius: "6px", border: "1px solid rgb(80,120,140)", fontSize: "0.9em" },
                 content: [
@@ -147,7 +149,8 @@ async function renderScrollrWindow(): Promise<void> {
                                         callback: async () => {
                                             const ls = await getScrollrState();
                                             const lp = ls.posts.find(px => px.id === post.id);
-                                            if (lp && lp.comments[i]) { (lp.comments[i] as any).liked = !_cLiked; await saveScrollrState(ls); await renderScrollrWindow(); }
+                                            const lc = lp?.comments[_cPos(lp.comments)];
+                                            if (lc) { (lc as any).liked = !_cLiked; await saveScrollrState(ls); await renderScrollrWindow(); }
                                         }
                                     }),
                                     api.v1.ui.part.button({
@@ -195,8 +198,9 @@ async function renderScrollrWindow(): Promise<void> {
                                                                         callback: async () => {
                                                                             const ls = await getScrollrState();
                                                                             const lp = ls.posts.find(px => px.id === post.id);
-                                                                            if (lp && lp.comments[i]) {
-                                                                                lp.comments[i].text = editedComment.trim();
+                                                                            const lc = lp?.comments[_cPos(lp.comments)];
+                                                                            if (lc) {
+                                                                                lc.text = editedComment.trim();
                                                                                 await saveScrollrState(ls);
                                                                             }
                                                                             if (editHandle) editHandle.close();
@@ -220,7 +224,8 @@ async function renderScrollrWindow(): Promise<void> {
                                         callback: async () => {
                                             const ls = await getScrollrState();
                                             const lp = ls.posts.find(px => px.id === post.id);
-                                            if (lp) { lp.comments.splice(i, 1); await saveScrollrState(ls); await renderScrollrWindow(); }
+                                            const at = lp ? _cPos(lp.comments) : -1;
+                                            if (lp && at >= 0) { lp.comments.splice(at, 1); await saveScrollrState(ls); await renderScrollrWindow(); }
                                         }
                                     })
                                 ]
@@ -358,7 +363,7 @@ async function renderScrollrWindow(): Promise<void> {
                 })
             );
 
-            const _mdlS = { model: _scrollrDefaultImageModel, preciseReference: _scrollrReq.preciseReference };
+            const _mdlS = { model: imageRequestModel(_scrollrReq, _scrollrDefaultImageModel), preciseReference: _scrollrReq.preciseReference };
             const _scrollrMetaJson = JSON.stringify({
                 msgId:        post.id,
                 prompt:       _scrollrReq.prompt || (_scrollrPrefs.imageQualityTags ? _scrollrPrefs.imageQualityTags + ", " + innerPrompt : innerPrompt),
@@ -592,9 +597,13 @@ async function renderScrollrWindow(): Promise<void> {
                 await saveScrollrState(freshSState);
                 await awardClickrPoints(5);
 
+                // 9.1.11: the answer first, then the inbox message. Two generations at once fail.
+                let _forcedReply: (() => Promise<void>) | null = null;
+                let _inboxDm: (() => Promise<void>) | null = null;
+
                 // If user comments under a character post, give the post author a
                 // chance to answer next: 50% normally, 80% when @author is mentioned.
-                const _authorContact = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup);
+                const _authorContact = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.inContacts !== false);
                 if (_authorContact && freshPost.authorId !== freshState.currentPersonaId) {
                     const _allEntries = await getLorebookEntriesBrief();
                     const _mentions = Array.from(new Set(
@@ -621,22 +630,28 @@ async function renderScrollrWindow(): Promise<void> {
                     const _mentionedAuthor = _mentions.some(mt => _aliases.has(mt));
                     const _replyChance = _mentionedAuthor ? SCROLLR_AUTHOR_REPLY_CHANCE_MENTION : SCROLLR_AUTHOR_REPLY_CHANCE_DEFAULT;
                     if (api.v1.random.int(1, 100) <= _replyChance) {
-                        generateScrollrComment(freshPost.id, freshPost.authorId)
-                            .catch(e => api.v1.error("Scrollr forced author comment error:", e));
+                        _forcedReply = () => generateScrollrComment(freshPost.id, freshPost.authorId);
                     }
                 }
 
                 // Inbox DM chance: 40% normally, 80% when comment includes @mention.
                 const _iPrefs = await getPrefs();
                 if ((_iPrefs as any).scrollrEnableInbox !== false) {
-                    const _ac = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.lorebookId !== PROTAGONIST_ID);
+                    const _ac = freshState.contacts.find(c => c.lorebookId === freshPost.authorId && !c.isGroup && c.inContacts !== false && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== freshState.currentPersonaId);
                     const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
                     const _inboxChance = _hasMentionTag ? 80 : 40;
                     if (_ac && api.v1.random.int(1, 100) <= _inboxChance) {
-                        triggerScrollrInboxDM(freshPost, commentText, _ac, freshState)
-                            .catch(e => api.v1.error("Scrollr inbox DM error:", e));
+                        _inboxDm = () => asOtherGeneration(() => triggerScrollrInboxDM(freshPost, commentText, _ac, freshState));
                     }
                 }
+                void (async () => {
+                    for (const job of [_forcedReply, _inboxDm]) {
+                        if (!job) continue;
+                        for (let i = 0; i < 60 && anyGenerationInProgress(); i++) await new Promise<void>(r => api.v1.timers.setTimeout(() => r(), 1000));
+                        if (anyGenerationInProgress()) return;
+                        try { await job(); } catch (e) { api.v1.error("Scrollr answer to a comment failed:", e); }
+                    }
+                })();
             }
             await renderScrollrWindow();
         };

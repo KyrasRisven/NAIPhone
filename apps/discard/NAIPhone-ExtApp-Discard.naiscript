@@ -4,7 +4,7 @@ id: naiphone-ext-discard
 name: NAIPhone External App - Discard (Card Games)
 createdAt: 1796950000000
 updatedAt: 1796950000000
-version: 1.1.1
+version: 1.1.2
 author: Shizuku / External Port
 description: Standalone Discard card games app for NAIPhone v9.2.0+ (naiphone-ext v1.1). Includes Texas Hold'em, Blackjack, Durak, and Strip Poker (adult content only) with full character dialogue, dynamic wardrobe generation, companion bridge portrait & card animations, Clickr credit wagers, and Instructions Manager integration.
 memoryLimit: 12
@@ -108,7 +108,7 @@ class NAIPhoneExternalAppClient {
   private hostScriptId: string | null = null;
   private pendingRpcs = new Map<
     string,
-    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any }
+    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any; arm?: (ms: number) => any; timeoutMs?: number }
   >();
   private openHandler: ((reason: string, hostCtx: any) => Promise<void>) | null = null;
   private leaveHandler: ((nextScreen: string, hostCtx: any) => Promise<void>) | null = null;
@@ -286,13 +286,24 @@ class NAIPhoneExternalAppClient {
   async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
     const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
-      const timer = api.v1.timers.setTimeout(() => {
-        if (this.pendingRpcs.has(requestId)) {
-          this.pendingRpcs.delete(requestId);
-          reject(new Error(`NAIPhone RPC "${method}" timed out`));
-        }
-      }, timeoutMs);
-      this.pendingRpcs.set(requestId, { resolve, reject, timer });
+      // 1.1.2: the host sends rpc:progress (host 9.1.11+) while an AI call waits
+      // in its line ("queued") and when it starts ("started"). The timeout counts
+      // from "started", so time in line does not end a call that the host still
+      // runs later.
+      // arm() starts the timeout again. An older timer does nothing.
+      let token = 0;
+      const arm = (wait: number): any => {
+        const mine = ++token;
+        return api.v1.timers.setTimeout(() => {
+          if (mine !== token) return;
+          if (this.pendingRpcs.has(requestId)) {
+            this.pendingRpcs.delete(requestId);
+            reject(new Error(`NAIPhone RPC "${method}" timed out`));
+          }
+        }, wait);
+      };
+      const timer = arm(timeoutMs);
+      this.pendingRpcs.set(requestId, { resolve, reject, timer, arm, timeoutMs });
       void this.sendToHost({
         type: "rpc:request",
         requestId,
@@ -346,6 +357,15 @@ class NAIPhoneExternalAppClient {
     if (t === "app:registered") {
       if (data.hostScriptId) this.hostScriptId = String(data.hostScriptId);
       if (this.hostReadyHandler) await this.hostReadyHandler(data);
+      return;
+    }
+    // 1.1.2: see rpc().
+    if (t === "rpc:progress") {
+      const pending = this.pendingRpcs.get(String(data.requestId || ""));
+      if (pending && pending.arm) {
+        if (data.stage === "queued") pending.timer = pending.arm(15 * 60 * 1000);
+        else if (data.stage === "started") pending.timer = pending.arm(pending.timeoutMs || 15000);
+      }
       return;
     }
     if (t === "rpc:response") {
@@ -403,7 +423,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "discard",
-  version: "1.1.1",
+  version: "1.1.2",
   label: "Discard",
   emoji: "♦️",
   homePartId: "chat-sim-home-app-icon-discard",

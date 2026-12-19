@@ -52,10 +52,42 @@ type ChatContextBuildOptions = {
     replyAsPersona?: boolean;
     /** Screen-triggered background messenger activity: use BASE_CONTEXT_BUDGET, no typing UI. */
     backgroundActivity?: boolean;
+    /** 9.1.11: redo. The model does not see this message, and the new reply takes its place.
+     *  It stays stored until the new reply is saved, so a failed redo loses nothing. */
+    replaceMsgId?: string;
+    /** 9.1.11: swipe. The model sees the chat up to this message. The result comes back in
+     *  `text` and `thought`, and the chat itself is not changed. */
+    altReply?: { msgId: string; senderId?: string; text?: string; thought?: string };
 };
 
+// 9.1.11: the messages that the model sees for a redo or a swipe.
+function replyHistoryView(msgs: ChatMessage[], options?: ChatContextBuildOptions): ChatMessage[] {
+    const list = msgs || [];
+    const altId = options?.altReply?.msgId, redoId = options?.replaceMsgId;
+    if (altId) {
+        const i = list.findIndex(m => m.id === altId);
+        return i === -1 ? list : list.slice(0, i);
+    }
+    return redoId ? list.filter(m => !isPartOfReply(m, redoId)) : list;
+}
+// The message itself, or narration that came with it.
+function isPartOfReply(m: ChatMessage, replyMsgId: string): boolean {
+    return m.id === replyMsgId || (!!m.replyId && m.replyId === replyMsgId);
+}
+// 9.1.11: what Redo writes again: the last message when a character wrote it, or the
+// reply that the last narration came with. null when the last line is something else.
+function redoTargetOf(thread: ChatMessage[], personaId: string): { msgId: string; senderId: string } | null {
+    const last = (thread || [])[(thread || []).length - 1];
+    if (!last) return null;
+    const msgId = last.replyId || (last.senderId !== SYSTEM_ID ? last.id : "");
+    const main = msgId ? thread.find(m => m.id === msgId) : undefined;
+    const senderId = main && main.senderId !== SYSTEM_ID ? main.senderId : String(last.replyBy || "");
+    return msgId && senderId && senderId !== personaId ? { msgId, senderId } : null;
+}
+
 async function buildChatGenerationContext(contactId: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, options?: ChatContextBuildOptions): Promise<ChatGenerationContext | null> {
-    const state = await getChatState();
+    // 9.1.11: a copy without deleted contacts. Do not save it.
+    const state = await withoutDeletedContacts(await getChatState(), contactId);
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
 
@@ -64,10 +96,12 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // After a time skip the model sees the recap, not the messages before it.
     // If the divider message has been deleted, the skip no longer applies.
     const _fullHistory = state.threads[threadId] || [];
-    const _skipCut = await getChatTimeSkip(contactId);
-    const _skipCutIdx = _skipCut ? _fullHistory.findIndex(m => m.id === _skipCut.msgId) : -1;
-    if (_skipCut && _skipCutIdx === -1) { try { await setDirectorData(contactId, { skip: null } as any); } catch {} }
-    const history = _skipCutIdx >= 0 ? _fullHistory.slice(_skipCutIdx) : _fullHistory;
+    const _skipCut = await getChatTimeSkip(contactId, threadId);
+    if (_skipCut && !_fullHistory.some(m => m.id === _skipCut.msgId)) { try { await setChatTimeSkip(contactId, threadId, null); } catch {} }
+    const _viewHistory = replyHistoryView(_fullHistory, options);
+    state.threads[threadId] = _viewHistory;
+    const _skipCutIdx = _skipCut ? _viewHistory.findIndex(m => m.id === _skipCut.msgId) : -1;
+    const history = _skipCutIdx >= 0 ? _viewHistory.slice(_skipCutIdx) : _viewHistory;
 
     const personaInstructionTemplate = await getLlmInstructionText("online_persona_prompt");
     const messengerContextLine = await getLlmInstructionText("messenger_context");
@@ -85,8 +119,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // (the placeholder goes first, so its sentence is not lost with it), and the *sighs* line:
     // actions there go in their own bubble.
     const _isLocChat = contactId === LOCATION_CHAT_ID;
+    const _noEmojiForPersona = _isLocChat || (contact.emojiFrequency ?? -1) === 0 || !_casualEmoji && !contact.isGroup && (contact.emojiType ?? null) === null;
     const personaInstruction = buildMessagingPersonaInstruction(
-        _isLocChat
+        _noEmojiForPersona
             ? dropEmojiSentences(String(personaInstructionTemplate || "").replace(/\{, expressive emojis\/kaomojis\}/g, ""))
             : (personaInstructionTemplate || ""),
         messengerContextLine,
@@ -102,6 +137,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const enableCoT = forceDisableCoT ? false : (genPrefs.enableCoT || false);
     const enableChatImages = genPrefs.enableChatImages !== false;
     const forceImgReq = (appCache.chat_sim_force_image || {})[contactId] === true;
+    const _mustIncludeImage = forceImgReq || forceRequireImagePrompt === true;
     // enableChatImages === false is the hard "no images" block: it wins over force.
     const allowImagePromptInReply = !enableChatImages ? false : (forceRequireImagePrompt ? true : (forceDisableImagePrompt ? false : (forceImgReq || enableChatImages)));
     const imageGenInstructionRaw = await getLlmInstructionText("image_gen_prompt");
@@ -136,6 +172,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (effectiveEnableCoT && cotPromptBase) {
         maxOutputTokens += cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit);
     }
+    if (allowImagePromptInReply && _mustIncludeImage) {
+        maxOutputTokens += 220;
+    }
 
     const genParams = await getEffectiveGenParams();
     // Xialong does not end its own turn: it writes until the budget runs out,
@@ -143,7 +182,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // A smaller ceiling means less to cut away, and less temptation to fill.
     if (isXialongModelCode(String(genParams.model || ""))) {
         maxOutputTokens = XIALONG_REPLY_BASE_TOKENS
-            + ((effectiveEnableCoT && cotPromptBase) ? cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit) : 0);
+            + ((effectiveEnableCoT && cotPromptBase) ? cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit) : 0)
+            + (allowImagePromptInReply ? (_mustIncludeImage ? 220 : 120) : 0);
     }
     const contextMode: ContextMode = contact.isGroup ? 'group' : 'dm';
     const totalContextBudget = await resolveContextTokenBudget(options?.backgroundActivity === true);
@@ -160,6 +200,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     let loreText = globalContext;
     let chatModeInstruction = "";
     let relatedChatsBlock = "";
+    const _relatedChats: { head: string; lines: string[] }[] = [];   // 9.1.11: the same text, one item for each group
     let groupMembersInfo: {id: string, name: string, keys: string[]}[] = [];
     const addedLorebookIds = new Set<string>();
     const allEntries = await loreEntriesForContext();
@@ -220,7 +261,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         ...genParams,
         max_tokens: maxOutputTokens,
         stop: [
-            ...(replyAsPersona && !contact.isGroup ? _stopFor(contactName) : _stopFor(currentPersonaName)),
+            ...(replyAsPersona && contact.isGroup
+                ? []
+                : (replyAsPersona && !contact.isGroup ? _stopFor(contactName) : _stopFor(currentPersonaName))),
             `\nSystem:`,
             `\n[System]`
         ]
@@ -242,8 +285,17 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 }
                 const cleanKeys = (entry.keys || []).map(k => k.replace(/^\/|\/$/g, ''));
                 groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: cleanKeys });
+            } else if (state.contacts.some(c => c.lorebookId === memberId)) {
+                // 9.1.11: a member with no lorebook entry is in the group too.
+                groupMembersInfo.push({ id: memberId, name: await resolveContextName(memberId), keys: [] });
             }
         }
+        // 9.1.11: two members with the same short name ("Anna") get their full names here.
+        const _short = groupMembersInfo.map(m => m.name.toLowerCase());
+        groupMembersInfo.forEach((m, i) => {
+            if (_short.indexOf(m.name.toLowerCase()) === _short.lastIndexOf(m.name.toLowerCase())) return;
+            m.name = _contactNameFor(m.id).trim() || m.name;
+        });
         const _effectiveOnlineState = await getEffectiveOnlineState(contact);
         const _groupOfflineStates = _effectiveOnlineState.memberOffline;
         const _offlineIds = new Set(
@@ -288,13 +340,17 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _offlineNames = [..._offlineIds]
             .map(id => groupMembersInfo.find(m => m.id === id)?.name)
             .filter((n): n is string => !!n);
-        const _forbiddenRoles = [`${currentPersonaName} (user)`, ..._offlineNames];
+        const _forbiddenRoles = replyAsPersona
+            ? [..._offlineNames]
+            : [`${currentPersonaName} (user)`, ..._offlineNames];
         const _forcedMemberName = _forcedGenSenderId
             ? (groupMembersInfo.find(m => m.id === _forcedGenSenderId)?.name || "")
             : "";
         let _constraintLine = "";
         _groupReplyAsTailRef.v = "";
-        if ((_forcedGenSenderId && _forcedMemberName) || _availableMembers.length === 1) {
+        if (replyAsPersona) {
+            _constraintLine = "";
+        } else if ((_forcedGenSenderId && _forcedMemberName) || _availableMembers.length === 1) {
             const _target = _forcedMemberName || _availableMembers[0]?.name || "";
             if (_target) _constraintLine = `You must reply as ${_target}.`;
         } else if (_availableMembers.length >= 2) {
@@ -305,17 +361,20 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _groupLangOverrideLine = (_overridePreferableLanguage && _groupReplyLanguage)
             ? `\nMembers must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${_groupReplyLanguage}.\n`
             : "";
-        const _groupModeTemplate = _isLocChat
+        let _groupModeTemplate = _isLocChat
             ? dropEmojiSentences(await getLlmInstructionText("messenger_group_mode"))
             : await getLlmInstructionText("messenger_group_mode");
+        if (replyAsPersona) {
+            _groupModeTemplate = _groupModeTemplate.replace(/\nFormat your reply[^\n]*\n?/i, "\n");
+        }
         chatModeInstruction = applyLlmInstructionVars(_groupModeTemplate, {
             GROUP_NAME: contact.displayName || "",
             MEMBERS_LIST: _membersLine,
             // 8.51.0: who may reply changes every turn, so it is said at the end
             // of the prompt (see _groupReplyAsTail), keeping this block cached.
             REPLY_AS: "",
-            S: _offlineNames.length === 0 ? "" : "s",
-            FORBIDDEN_NAMES: _forbiddenRoles.join(", "),
+            S: _forbiddenRoles.length <= 1 ? "" : "s",
+            FORBIDDEN_NAMES: _forbiddenRoles.length ? _forbiddenRoles.join(", ") : "none",
             MEMBER_STYLE_RULES: _memberStyleBlock,
             LANGUAGE_OVERRIDE: _groupLangOverrideLine
         });
@@ -327,13 +386,17 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             : ((_forcedGenSenderId !== null || _availableMembers.length === 1)
                 ? `You must reply as ${_forcedMemberName || _availableMembers[0]?.name || ""}.`
                 : `Choose a character from these available members: ${_groupAvailableNames}.`);
-        const _forbidCurrentPersonaLine = groupMembersInfo.some(m => m.id === currentPersonaId)
+        const _forbidCurrentPersonaLine = (!replyAsPersona && groupMembersInfo.some(m => m.id === currentPersonaId))
             ? ` Do not reply as ${currentPersonaName}.`
             : "";
-        const _groupImageClause = forceImgReq
-            ? "It must include an image prompt. "
-            : (enableChatImages ? "It may contain an image prompt if mentioned in character's last message or implied by context. " : "");
-        const _groupImageFormat = forceImgReq ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘";
+        const _groupImageClause = !allowImagePromptInReply
+            ? ""
+            : (_mustIncludeImage
+                ? " It must include an image prompt."
+                : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
+        const _groupImageFormat = !allowImagePromptInReply
+            ? ""
+            : (_mustIncludeImage ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘");
         const _groupCotMiddle = effectiveEnableCoT ? "their thought block followed by " : "";
         const _groupCotFormat = effectiveEnableCoT ? "\n⟅THOUGHT: ...⟆\n" : " ";
         const _groupReplyTemplate = _isLocChat
@@ -396,16 +459,23 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 const _n = await resolveContextName(id);
                 return id === currentPersonaId ? `${_n} (user)` : _n;
             }));
-            relatedChatsBlock += `\n[ Group SMS Thread: ${_grp.displayName} ]\nMembers: ${_memberNames.join(', ')}\n`;
+            const _related = { head: `\n[ Group SMS Thread: ${_grp.displayName} ]\nMembers: ${_memberNames.join(', ')}`, lines: [] as string[] };
+            _relatedChats.push(_related);
+            // 9.1.11: one name lookup for each sender. It was one for each message, and
+            // each lookup copies all phone data, so a long group took many seconds.
+            const _gNames = new Map<string, string>();
             for (const _gm of _grpMsgs) {
+                if (_gm.senderId !== SYSTEM_ID && !_gm.senderNameFallback && !_gNames.has(_gm.senderId))
+                    _gNames.set(_gm.senderId, await resolveContextName(_gm.senderId));
                 if (_gm.senderId === SYSTEM_ID) {
-                    relatedChatsBlock += `${_gm.text}\n`;
+                    _related.lines.push(_gm.text);
                 } else {
-                    const _gSpk = _gm.senderNameFallback ? cleanNameForContext(_gm.senderNameFallback) || _gm.senderNameFallback : await resolveContextName(_gm.senderId);
+                    const _gSpk = _gm.senderNameFallback ? cleanNameForContext(_gm.senderNameFallback) || _gm.senderNameFallback : _gNames.get(_gm.senderId);
                     const _gTime = (showTimeInContext && state.virtualClock.enabled && _gm.displayTime) ? ` (${_gm.displayTime})` : "";
-                    relatedChatsBlock += `${_gSpk}${_gTime}: ${_gm.text}\n`;
+                    _related.lines.push(`${_gSpk}${_gTime}: ${_gm.text}`);
                 }
             }
+            relatedChatsBlock += `${_related.head}\n${_related.lines.join("\n")}\n`;
         }
         
         const _privateStyleContact = replyAsPersona
@@ -423,7 +493,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _privateLangOverride = _privateChatLanguage
             ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${_privateChatLanguage}.\n`
             : "";
-        const _privateModeTemplate = await getLlmInstructionText("messenger_private_mode");
+        const _privateModeTemplate = (_privateStyleContact.emojiFrequency ?? -1) === 0
+            ? dropEmojiSentences(await getLlmInstructionText("messenger_private_mode"))
+            : await getLlmInstructionText("messenger_private_mode");
         chatModeInstruction = applyLlmInstructionVars(_privateModeTemplate, {
             CONTACT_NAME: contactName,
             PERSONA_NAME: currentPersonaName,
@@ -493,7 +565,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     };
 
     // Explicit awareness chats (Add Chat): messenger thread IDs with at least one message.
+    // 9.1.11: one item for each chat, so the block can be cut to a share of the context below.
     let explicitAwarenessChatsBlock = "";
+    const _awareChats: { head: string; lines: string[] }[] = [];
     for (const awareThreadId of explicitChatAwareness) {
         if (awareThreadId === threadId) continue;
         const awareMessages = state.threads[awareThreadId] || [];
@@ -528,25 +602,28 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         if (awareMessages.length === 0) continue;
 
         const visibleAwareMessages = awareMessages.slice(-40);
+        const _aware: { head: string; lines: string[] } = { head: "", lines: [] };
         const awareGroup = getGroupContactForThread(awareThreadId, state);
         if (awareGroup) {
             const awareMembers = await Promise.all((awareGroup.memberIds || []).map(async (id) => {
                 const n = await resolveContextName(id);
                 return id === currentPersonaId ? `${n} (user)` : n;
             }));
-            explicitAwarenessChatsBlock += `\n[ Group SMS Thread: ${awareGroup.displayName} ]\nMembers: ${awareMembers.join(', ')}\n`;
+            _aware.head = `\n[ Group SMS Thread: ${awareGroup.displayName} ]\nMembers: ${awareMembers.join(', ')}`;
         } else {
             const pair = resolveDmThreadParticipantIds(awareThreadId, state);
             if (pair) {
                 const nameA = await resolveContextName(pair[0]);
                 const nameB = await resolveContextName(pair[1]);
-                explicitAwarenessChatsBlock += `\n[ Private SMS Thread: ${nameA} & ${nameB} ]\n`;
+                _aware.head = `\n[ Private SMS Thread: ${nameA} & ${nameB} ]`;
             }
         }
 
         for (const awareMsg of visibleAwareMessages) {
-            explicitAwarenessChatsBlock += `${await _buildTranscriptLine(awareMsg)}\n`;
+            _aware.lines.push(await _buildTranscriptLine(awareMsg));
         }
+        _awareChats.push(_aware);
+        explicitAwarenessChatsBlock += `${_aware.head}\n${_aware.lines.join("\n")}\n`;
     }
 
     const keywordScanParts: string[] = [];
@@ -592,7 +669,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         api.v1.ui.toast(_loreCapped.note, { type: "info" });
     }
     const loreTokens = _loreCapped.tokens;
-    const availableBudget = Math.max(1024, totalContextBudget - reservedOverhead - loreTokens);
+    // 9.1.11: the added chats (Add Chat) count in the token plan. They get at most 30% of what the
+    // lore leaves, newest messages first. Before, up to 40 messages of each went in on top of it.
+    const _roomAfterLore = Math.max(1024, totalContextBudget - reservedOverhead - loreTokens);
+    explicitAwarenessChatsBlock = await trimChatsToTokenLimit(_awareChats, genParams.model, Math.floor(_roomAfterLore * 0.3));
+    const availableBudget = Math.max(1024, _roomAfterLore - (explicitAwarenessChatsBlock ? await countTokens(explicitAwarenessChatsBlock, genParams.model) : 0));
     const caps = getBudgetCaps(contextMode);
     // Only the tail of the history can ever fit, so only the tail is examined.
     // This used to build and count a line for every message in the thread, all
@@ -672,8 +753,12 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                     const _rl = await resolveEffectiveLocation(contactId, { appId: "messenger", allowLiveQuery: false });
                     const _me = await resolveEffectiveLocation(currentPersonaId, { appId: "messenger", allowLiveQuery: false });
                     // 9.1.6: the same sub-zone too, not only the same locationId.
-                    const _together = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
-                    if (_rl.source === "provider") {
+                    // 9.1.11: they left the scene (MODE: texting), but the app did not move them yet. Its
+                    // place is then the one they left, so neither that place nor "together" goes in.
+                    const _sameSpot = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
+                    const _justLeft = _sameSpot && !!_scCard && _scCard.together === false;
+                    const _together = _sameSpot && !_justLeft;
+                    if (_rl.source === "provider" && !_justLeft) {
                         const _sum = formatLocationContextSummary(_rl);
                         if (_sum) {
                             const _cName = String(contact.displayName || "They");
@@ -701,10 +786,14 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         } catch {}
     }
     const chatLanguage = (contact.replyLanguage || "").trim();
-    const languageInstruction = chatLanguage ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${chatLanguage}.\n` : "";
     const messengerLanguage = (genPrefs.messengerLanguage || "").trim();
-    const messengerLanguageBlock = messengerLanguage ? `\n[ Use following language: ${messengerLanguage} ]` : "";
-    const reinforcementRaw = enableChatImages ? await getLlmInstructionText("messenger_image_reinforcement") : "";
+    // Deduplicate language instructions: chatModeInstruction already contains contact language for DMs
+    // and global override for groups when overridePreferableLanguage is on.
+    const _emitFallbackGlobalLang = messengerLanguage && !chatLanguage && !contact.isGroup;
+    const messengerLanguageBlock = _emitFallbackGlobalLang ? `[ Use following language: ${messengerLanguage} ]` : "";
+    const _emitImagesNow = allowImagePromptInReply && !(_inPerson && !_mustIncludeImage);
+    const _effectiveImageGenInstruction = _emitImagesNow ? imageGenInstruction : "";
+    const reinforcementRaw = _emitImagesNow ? await getLlmInstructionText("messenger_image_reinforcement") : "";
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
     const _speaker = replyAsPersona ? currentPersonaName : String(contact.displayName || contactName || "They");
     const _listener = replyAsPersona ? String(contact.displayName || contactName || "them") : currentPersonaName;
@@ -718,9 +807,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const systemBlocks = [
         loreText.trim(),
         personaInstruction,
-        languageInstruction.trim(),
-        imageGenInstruction,
-        messengerLanguageBlock.trim(),
+        _effectiveImageGenInstruction,
+        messengerLanguageBlock,
         localCtxBlock.trim(),
         providerLocationBlock.trim(),
         chatModeInstruction.trim(),
@@ -732,11 +820,16 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
 
     const messages: Message[] = [];
     const narrativeAwarenessInstr = await getLlmInstructionText("messenger_narrative_awareness");
-    if (storyText) messages.push({ role: 'system', content: `[ NARRATIVE CONTEXT ]\nThe following is the recent story text. The characters are aware of these events:\n---\n${storyText}\n---\n[ END CONTEXT ]\n\n${narrativeAwarenessInstr}` });
-    messages.push({ role: 'system', content: systemBlock });
+    const _narrativeBlock = storyText
+        ? `[ NARRATIVE CONTEXT ]\nThe following is the recent story text. The characters are aware of these events:\n---\n${storyText}\n---\n[ END CONTEXT ]\n\n${narrativeAwarenessInstr}`
+        : "";
+    // Merge narrative context and system block into one leading system turn for standard chat-template compatibility.
+    const _combinedSystem = [_narrativeBlock, systemBlock].filter(Boolean).join("\n\n");
+    messages.push({ role: 'system', content: _combinedSystem });
     const userBanWords = (contact.banWords || "").trim();
-    const autoEmoBans = genPrefs.filterSameEmos !== false
-        ? collectRecentNpcEmoticonBans(history).join(", ").trim()
+    const _emojiBannedNow = _isLocChat || _inPerson || (contact.emojiFrequency ?? -1) === 0;
+    const autoEmoBans = (!_emojiBannedNow && genPrefs.filterSameEmos !== false)
+        ? collectRecentNpcEmoticonBans(history, replyAsPersona ? contactId : currentPersonaId).join(", ").trim()
         : "";
     const banWordsMerged = [userBanWords, autoEmoBans].filter(Boolean).join(", ");
     const banWordsLine = banWordsMerged.trim();
@@ -840,7 +933,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     }
     // Related chats (DM mode: other group threads; Group mode: private threads)
     if (!contact.isGroup && relatedChatsBlock.trim()) {
-        const trimmedRelated = await trimLinesToTokenLimit(relatedChatsBlock, genParams.model, budgetUsage.relatedChats);
+        const trimmedRelated = await trimChatsToTokenLimit(_relatedChats, genParams.model, budgetUsage.relatedChats);
         if (trimmedRelated) {
             _parts.push(trimmedRelated);
             _hasRelatedChatsInContext = true;
@@ -878,7 +971,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     }
     const userContent = _parts.join("\n\n").replace(/\n{3,}/g, "\n\n");
     const _dmOtherChatsFragment = _hasRelatedChatsInContext
-        ? "Use other chats for context awareness but do not reply to them. "
+        ? " Use other chats for context awareness but do not reply to them."
         : "";
     const _likeReactionInstruction = options?.reactionOnLikedPost
         ? ` It must be a reaction on ${currentPersonaName} liking their recent social media post shown above.`
@@ -886,9 +979,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const _personaCotLead = effectiveEnableCoT
         ? " First output your private thought in ⟅THOUGHT: ...⟆, then"
         : "";
-    const _imageClause = forceImgReq
-        ? " It must include an image prompt."
-        : (enableChatImages ? " it may contain an image prompt if mentioned in character's last message or implied by context." : "");
+    const _imageClause = !_emitImagesNow
+        ? ""
+        : (_mustIncludeImage
+            ? " It must include an image prompt."
+            : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
     const _replyVerbosityContact = replyAsPersona
         ? (state.contacts.find(c => c.lorebookId === currentPersonaId) || contact)
         : contact;
@@ -915,6 +1010,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     } else {
         nextReplyInstruction = await getLlmInstructionText("messenger_dm_reply_npc", undefined, _replyVars);
     }
+    if (_emojiBannedNow) nextReplyInstruction = dropEmojiSentences(nextReplyInstruction);
     // The phone clock changes every reply, so it goes here at the end (8.51.0)
     // instead of high up in the prompt where it made everything after it uncached.
     // 8.52.0: today's outfits, so what they say matches the photos.

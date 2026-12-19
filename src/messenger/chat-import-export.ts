@@ -1,5 +1,27 @@
 // ── Messenger: chat import & export ─────────────────────────────────────────
 
+// 9.1.11: the contact settings that go into a .chat file, with the value that "not set"
+// stands for. An unset setting stays out of the file (unset roleplay means "on while a
+// location app runs", which is not the same as off), and the import compares with these.
+const CHAT_FILE_FIELDS: Record<string, any> = {
+    displayName: "", charId: "", emojiFrequency: -1, replyVerbosity: 0, avatarColor: "", fullName: "",
+    appendLoreTraits: true, avatarPrompt: "", allowRoleplay: false, emojiType: "", enableVoice: false,
+    ttsVoice: "", ttsRate: "", ttsPitch: "", replyLanguage: "", gender: "", imageNegativeTags: "", banWords: "", banTags: "",
+    forceTags: "", localContext: "", strengthenLocalContext: false, overridePreferableLanguage: false,
+    textingStyle: -1, textRules: "", soloPhotos: false, narrateActions: false, styleOverride: "",
+    lorebookAwareness: "", chatsAwareness: "", contextVisible: true, avatarDecryption: "", isEavesdrop: false
+};
+function chatFileField(c: any, key: string): string {
+    const std = CHAT_FILE_FIELDS[key];
+    let v = c?.[key];
+    if (key === "localContext") v = getContactLocalContext(c || {});
+    else if (key === "strengthenLocalContext") v = getContactStrengthenLocalContext(c || {});
+    else if (key === "overridePreferableLanguage") v = getContactOverridePreferableLanguage(c || {});
+    else if (key === "emojiFrequency") { const n = Number(v); v = v !== undefined && Number.isFinite(n) && n >= -1 && n <= 3 ? Math.trunc(n) : -1; }
+    if (v === undefined || v === null || (Array.isArray(v) && !v.length) || (typeof v === "object" && !Object.keys(v).length)) v = std;
+    return JSON.stringify(v);
+}
+
 // Exports a single contact's lorebook entry, contact record and chat thread to a .chat JSON file.
 async function exportChat(contactId: string) {
     try {
@@ -16,7 +38,8 @@ async function exportChat(contactId: string) {
         // Collect image data for all thread messages that have generation data in storage
         const images: Record<string, any> = {};
         for (const msg of thread) {
-            if (msg?.id && allImgRequests[msg.id]) images[msg.id] = allImgRequests[msg.id];
+            // 9.1.11: the photos of every swipe too.
+            for (const _iid of allImageIdsForMessage(msg)) if (allImgRequests[_iid]) images[_iid] = allImgRequests[_iid];
         }
 
         const serializeContact = async (c: ChatContact) => {
@@ -31,12 +54,12 @@ async function exportChat(contactId: string) {
                 isGroup:          !!c.isGroup,
                 inContacts:       c.inContacts !== false,
                 emojiFrequency:   _emojiFreq,
-                replyVerbosity:   c.replyVerbosity ?? 0,
+                replyVerbosity:   c.replyVerbosity,
                 avatarColor:      c.avatarColor || "",
                 fullName:         c.fullName || "",
-                appendLoreTraits: c.appendLoreTraits !== false,
+                appendLoreTraits: c.appendLoreTraits,
                 avatarPrompt:     c.avatarPrompt || "",
-                allowRoleplay:    !!c.allowRoleplay,
+                allowRoleplay:    c.allowRoleplay,
                 emojiType:        c.emojiType ?? null,
                 enableVoice:      !!c.enableVoice,
                 // legacy alias for compatibility with old importers
@@ -52,9 +75,15 @@ async function exportChat(contactId: string) {
                 banWords:         c.banWords || "",
                 banTags:          c.banTags || ""
             };
+            // 9.1.11: the settings that were missing in the file (JSON leaves the unset ones out).
+            for (const k of ["forceTags", "textingStyle", "textRules", "soloPhotos", "narrateActions", "styleOverride",
+                "lorebookAwareness", "chatsAwareness", "contextVisible", "avatarDecryption", "isEavesdrop"]) base[k] = (c as any)[k];
+            base.localContext = getContactLocalContext(c) || undefined;
+            base.strengthenLocalContext = getContactStrengthenLocalContext(c) || undefined;
+            base.overridePreferableLanguage = getContactOverridePreferableLanguage(c) || undefined;
             if (c.avatar) base.avatar = c.avatar;
             const ref = _exportRefs[c.lorebookId];
-            return attachReferenceToExportContact(base, referenceEntryHasImage(ref) ? normalizeReferenceForExport(ref!) : undefined);
+            return attachReferenceToExportContact(base, referenceEntryHasPhoto(ref) ? normalizeReferenceForExport(ref!) : undefined);
         };
 
         let exportData: any;
@@ -79,6 +108,9 @@ async function exportChat(contactId: string) {
                 : null;
             exportData = { lorebook: lorebookEntry, character: await serializeContact(contact), thread, images };
         }
+
+        // 9.1.11: whose messages are "mine". The import gives them to the persona who is logged in then.
+        exportData.personaId = state.currentPersonaId;
 
         const refIds = collectImageReferenceIdsForChatExport(contact);
         const refSubset = await exportImageReferencesSubset(refIds);
@@ -135,6 +167,12 @@ async function importChat() {
             api.v1.ui.toast("Import failed: " + String(e).slice(0, 120), { type: "error" }); return;
         }
 
+        // 9.1.11: another kind of JSON file used to give "File matches current state".
+        if (!fileData || typeof fileData !== "object" || Array.isArray(fileData)
+            || !["character", "characters", "thread"].some(k => fileData[k] && typeof fileData[k] === "object")) {
+            api.v1.ui.toast("Import failed: this is not a chat file.", { type: "error" }); return;
+        }
+
         const isGroup = Array.isArray(fileData?.lorebooks) || Array.isArray(fileData?.characters);
 
         const asArray = (v: any): any[] => Array.isArray(v) ? v : [];
@@ -181,12 +219,38 @@ async function importChat() {
         };
         for (let i = 0; i < fileCharacters.length; i++) {
             fileCharacters[i] = normalizeImportedContact(fileCharacters[i]);
+            // 9.1.11: a contact without a name breaks the lists that sort by name.
+            const fc = fileCharacters[i];
+            const _lbName = fileLorebooks.find(l => l && l.id === fc.lorebookId)?.displayName;
+            fc.displayName = (typeof fc.displayName === "string" && fc.displayName.trim()) || (typeof _lbName === "string" && _lbName.trim()) || "";
+            if (!fc.displayName || typeof fc.lorebookId !== "string" || !fc.lorebookId) {
+                api.v1.ui.toast("Import failed: a character in this file has no name or no id.", { type: "error" });
+                return;
+            }
         }
-        const fileThread: any[] = asArray(fileData?.thread);
+        // 9.1.11: only real messages, each with an id.
+        const fileThread: any[] = asArray(fileData?.thread)
+            .filter(m => m && typeof m === "object" && !Array.isArray(m))
+            .map(m => ({
+                ...m,
+                id: typeof m.id === "string" && m.id ? m.id : api.v1.uuid(),
+                senderId: typeof m.senderId === "string" && m.senderId ? m.senderId : (fileCharacters[0]?.lorebookId || SYSTEM_ID),
+                text: typeof m.text === "string" ? m.text : String(m.text ?? ""),
+                timestamp: Number.isFinite(m.timestamp) ? m.timestamp : Date.now()
+            }));
         const fileImages: Record<string, any> = asObject(fileData?.images);
         const fileImageRefs = parseImageReferencesImportPayload((fileData as any)?.image_references);
 
         const state  = await getChatState();
+        // 9.1.11: the player's side of the chat goes to the persona who is logged in now. If that
+        // persona is already in this chat, nobody changes.
+        const _filePersona = typeof fileData.personaId === "string" ? fileData.personaId : "";
+        const _myPersona = state.currentPersonaId;
+        const _inFileChat = fileCharacters.some(c => c.lorebookId === _myPersona || (Array.isArray(c.memberIds) && c.memberIds.includes(_myPersona)));
+        if (_filePersona && _filePersona !== _myPersona && !_inFileChat) {
+            for (const m of fileThread) if (m.senderId === _filePersona) m.senderId = _myPersona;
+            for (const c of fileCharacters) if (Array.isArray(c.memberIds)) c.memberIds = c.memberIds.map((id: any) => id === _filePersona ? _myPersona : id);
+        }
         const _lbAllRaw = await api.v1.lorebook.entries();
         const lbAll = Array.isArray(_lbAllRaw) ? _lbAllRaw : [];
         const imgReq: Record<string, any> = await getImageRequests() || {};
@@ -222,20 +286,9 @@ async function importChat() {
             if (!fc?.lorebookId) continue;
             const sc = state.contacts.find(c => c.lorebookId === fc.lorebookId);
             if (!sc) { pendingProfiles.push(fc.lorebookId); continue; }
-            const strip = (c: any) => JSON.stringify({
-                displayName: c.displayName,
-                charId: c.charId,
-                emojiFrequency: (Number.isFinite(Number(c.emojiFrequency)) && Number(c.emojiFrequency) >= -1 && Number(c.emojiFrequency) <= 3)
-                    ? Math.trunc(Number(c.emojiFrequency)) : -1,
-                replyVerbosity: c.replyVerbosity, avatarColor: c.avatarColor, fullName: c.fullName,
-                appendLoreTraits: c.appendLoreTraits,
-                allowRoleplay: c.allowRoleplay,
-                emojiType: c.emojiType ?? null,
-                enableVoice: !!c.enableVoice,
-                replyLanguage: c.replyLanguage || "",
-                imageNegativeTags: c.imageNegativeTags || ""
-            });
-            if (strip(sc) !== strip(fc)) pendingProfiles.push(fc.lorebookId);
+            // 9.1.11: a setting that is not in the file stays as it is, so it is no difference.
+            const _differs = Object.keys(CHAT_FILE_FIELDS).some(k => (k === "emojiType" || fc[k] !== undefined) && chatFileField(sc, k) !== chatFileField(fc, k));
+            if (_differs) pendingProfiles.push(fc.lorebookId);
         }
 
         for (const fc of fileCharacters) {
@@ -268,9 +321,9 @@ async function importChat() {
                     // Current thread is empty — auto-import without asking
                     replaceChat = true;
                 } else {
-                    const sameLen  = cur.length === fileThread.length;
-                    const sameLast = cur[cur.length - 1]?.id === fileThread[fileThread.length - 1]?.id;
-                    if (!sameLen || !sameLast) pendingChat = true;
+                    // 9.1.11: every message counts. An edited line in the middle was "nothing to import".
+                    const _sig = (m: any) => JSON.stringify([m?.id, m?.senderId, m?.text, m?.activeAttemptIndex || 0, (m?.attempts || []).map((a: any) => a?.text)]);
+                    if (cur.length !== fileThread.length || cur.some((m, i) => _sig(m) !== _sig(fileThread[i]))) pendingChat = true;
                 }
             }
         }
@@ -387,6 +440,7 @@ async function importChat() {
                 if (_refId) {
                     const tId = getThreadId(freshState.currentPersonaId, _refId, isGroup);
                     freshState.threads[tId] = fileThread;
+                    await markImportedThreadsSeen({ [tId]: fileThread });
                 }
             }
 
@@ -401,6 +455,7 @@ async function importChat() {
             }
 
             await saveChatState(freshState);
+            void broadcastNaiphoneHostReady(undefined, true);
             await renderChatWindow(null, false);
             api.v1.ui.toast("Import applied successfully.", { type: "success" });
         };

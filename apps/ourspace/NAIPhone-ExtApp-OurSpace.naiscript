@@ -4,7 +4,7 @@ id: naiphone-ext-ourspace
 name: NAIPhone ExtApp - OurSpace
 createdAt: 1796850000000
 updatedAt: 1797529275981
-version: 1.12.0
+version: 1.12.1
 author: NAIPhone Community
 description: "OurSpace: a PG-13 retro social network inspired by classic MySpace. Customize profile themes, profile songs, candid Photo Albums, Top 8 Friends, About Me blurbs, moods, Bulletins, and Friends Comments walls. No age restrictions — PG-13 content only (strictly no sexual or explicit content)."
 memoryLimit: 8
@@ -327,6 +327,8 @@ type PendingRpc = {
     resolve: (val: any) => void;
     reject: (err: Error) => void;
     timer: any;
+    arm?: (ms: number) => any;
+    timeoutMs?: number;
 };
 
 class NAIPhoneExternalAppClient {
@@ -503,11 +505,22 @@ class NAIPhoneExternalAppClient {
     async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs: number = 20000): Promise<T> {
         const requestId = api.v1.uuid();
         return new Promise<T>((resolve, reject) => {
-            const timer = api.v1.timers.setTimeout(() => {
-                this.pendingRpcs.delete(requestId);
-                reject(new Error(`RPC timeout: ${method}`));
-            }, timeoutMs);
-            this.pendingRpcs.set(requestId, { resolve, reject, timer });
+            // 1.12.1: the host sends rpc:progress (host 9.1.11+) while an AI call waits
+            // in its line ("queued") and when it starts ("started"). The timeout counts
+            // from "started", so time in line does not end a call that the host still
+            // runs later.
+            // arm() starts the timeout again. An older timer does nothing.
+            let token = 0;
+            const arm = (wait: number): any => {
+                const mine = ++token;
+                return api.v1.timers.setTimeout(() => {
+                    if (mine !== token) return;
+                    this.pendingRpcs.delete(requestId);
+                    reject(new Error(`RPC timeout: ${method}`));
+                }, wait);
+            };
+            const timer = arm(timeoutMs);
+            this.pendingRpcs.set(requestId, { resolve, reject, timer, arm, timeoutMs });
             void this.sendHost({
                 type: "rpc:request",
                 appId: APP_ID,
@@ -537,6 +550,15 @@ class NAIPhoneExternalAppClient {
             this.registered = true;
             if (this.onRegisteredCb) {
                 try { await this.onRegisteredCb(); } catch (e) { api.v1.error("[OurSpace] onRegistered error:", e); }
+            }
+            return;
+        }
+        // 1.12.1: see rpc().
+        if (t === "rpc:progress") {
+            const pending = this.pendingRpcs.get(String(data.requestId || ""));
+            if (pending && pending.arm) {
+                if (data.stage === "queued") pending.timer = pending.arm(15 * 60 * 1000);
+                else if (data.stage === "started") pending.timer = pending.arm(pending.timeoutMs || 20000);
             }
             return;
         }
@@ -4704,7 +4726,7 @@ async function handleUiEvent(evt: {
 
 const client = new NAIPhoneExternalAppClient({
     appId: APP_ID,
-    version: "1.12.0",
+    version: "1.12.1",
     label: "OurSpace",
     emoji: "🌟",
     iconBg: "linear-gradient(135deg, #003399, #1d5fd6, #4ea1ff)",

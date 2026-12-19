@@ -131,6 +131,7 @@ async function openScrollrEditPostModal(postId: string): Promise<void> {
                                                 : editedText.trim();
                                             const _savedBlock = extractFullPromptBlock(freshPost.text);
                                             const _savedPrompt = _savedBlock ? _savedBlock.full : "";
+                                            if (!_savedPrompt) delete freshPost.generatedImagePrompt;
                                             await saveScrollrState(freshState);
                                             if (_savedPrompt) {
                                                 const _chatSt = await getChatState();
@@ -138,6 +139,9 @@ async function openScrollrEditPostModal(postId: string): Promise<void> {
                                                 const _scrollrReqs = await getImageRequests() || {};
                                                 const _scrollrAspect = getImageRequestDimensions(_scrollrReqs[postId] || {}, 'H').aspect;
                                                 await upsertImgRequest(postId, _savedPrompt, _scrollrAspect, false, false, _scrollrSender, { sourceApp: "scrollr" });
+                                            } else {
+                                                // 9.1.11: the prompt is gone from the text, so the picture goes too.
+                                                await purgeImageRequestIds([postId], { sourceApp: "scrollr" });
                                             }
                                         }
                                         if (modalHandle) await modalHandle.close();
@@ -191,7 +195,14 @@ async function triggerScrollrInboxDM(
     const langInstr    = chatLang ? `\nYou must use the following language: ${chatLang}.` : "";
     const timeCtx      = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
 
-    const systemBlock = `${loreText}\n${personaInstr}${langInstr}\n${imageInstr}${timeCtx}`;
+    const _dmStyleLine = buildPersonaStyleLine(
+        authorContact.emojiType ?? null,
+        authorContact.emojiFrequency ?? -1,
+        roleplayOn(authorContact)
+    );
+    const _dmVerbosityLine = buildPersonaVerbosityLine(authorContact.replyVerbosity);
+    const _dmStyleBlock = [_dmStyleLine, _dmVerbosityLine].filter(Boolean).join(" ");
+    const systemBlock = `${loreText}\n${personaInstr}${_dmStyleBlock ? `\n${_dmStyleBlock}` : ""}${langInstr}\n${imageInstr}${timeCtx}`;
 
     const threadId = getThreadId(chatState.currentPersonaId, authorContact.lorebookId, false);
     const thread   = (chatState.threads[threadId] || []).slice(-20);
@@ -226,15 +237,15 @@ async function triggerScrollrInboxDM(
 
     const response = await routedGenerate(messages, { ...genParams, max_tokens: maxOut });
     await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
-    let replyText = (response.choices[0].text || "").trim()
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
-        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
+    let replyText = stripReasoningArtifacts(response.choices[0].text || "")
+        .replace(new RegExp(`^\\s*${escapeRegExp(authorName)}\\s*[:：]\\s*`, "i"), "")
         .trim();
     if (!replyText) return;
 
     const freshState = await getChatState();
-    const dmThreadId = getThreadId(freshState.currentPersonaId, authorContact.lorebookId, false);
+    // 9.1.11: the persona who wrote the comment, also after a switch during the generation.
+    if (!freshState.contacts.some(c => c.lorebookId === authorContact.lorebookId && c.inContacts !== false)) return;
+    const dmThreadId = getThreadId(chatState.currentPersonaId, authorContact.lorebookId, false);
     if (!freshState.threads[dmThreadId]) freshState.threads[dmThreadId] = [];
     const aiTime = freshState.virtualClock.enabled ? formatClockTime(freshState.virtualClock) : undefined;
     freshState.threads[dmThreadId].push({
@@ -254,7 +265,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
     const DRAFT_KEY = "scrollr_user_comment_input";
     let _commentDraft = "";   // 8.71.0: what was typed, in case the stored copy is empty
 
-    const submitComment = async (v?: any) => {
+    const submitComment = noDoubleTap(async (v?: any) => {
         const commentText = String((typeof v === "string" && v) || _commentDraft || (await guardedStorageGet(DRAFT_KEY) as string) || "").trim();
         if (!commentText) return;
         await guardedStorageSet(DRAFT_KEY, "");
@@ -273,7 +284,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
             const _inboxPrefs = await getPrefs();
             const _inboxEnabled = (_inboxPrefs as any).scrollrEnableInbox !== false;
             const _authorContact = chatState.contacts.find(c =>
-                c.lorebookId === post.authorId && c.lorebookId !== PROTAGONIST_ID && !c.isGroup
+                c.lorebookId === post.authorId && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && !c.isGroup && c.inContacts !== false
             );
             const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
             const _inboxChance = _hasMentionTag ? 80 : 40;
@@ -284,7 +295,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
         }
         if (modalHandle) { modalHandle.close(); modalHandle = null; }
         await renderScrollrWindow();
-    };
+    });
 
     modalHandle = await navModalOpen({
         title: "Write a Comment",
@@ -310,7 +321,7 @@ async function triggerScrollrLikeReactionDM(post: ScrollrPost): Promise<void> {
 
     const state = await getChatState();
     if (post.authorId === state.currentPersonaId) return;
-    const authorContact = state.contacts.find(c => c.lorebookId === post.authorId && !c.isGroup);
+    const authorContact = state.contacts.find(c => c.lorebookId === post.authorId && !c.isGroup && c.inContacts !== false);
     if (!authorContact) return;
 
     // 20% chance to trigger DM reaction on like activation.

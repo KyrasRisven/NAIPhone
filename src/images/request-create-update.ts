@@ -1,4 +1,12 @@
 // ── Images: request create & update ─────────────────────────────────────────
+// 9.1.11: photos whose prompt is in the story pass now, with the start time. The time is a
+// limit, so a reply that fails there does not hold its photo for always.
+const _photoPromptsInWork = new Map<string, number>();
+function photoPromptIsInWork(imageId: string): boolean {
+    const since = _photoPromptsInWork.get(imageId);
+    return since !== undefined && Date.now() - since < 120000;
+}
+
 async function upsertImgRequest(
     msgId: string,
     rawPrompt: string,     // raw text from the message (new or legacy format)
@@ -21,6 +29,8 @@ async function upsertImgRequest(
         chatContactId?: string;
         // 9.1.6: a place the caller already looked up (Camera, snapshots). null means none.
         resolvedLocation?: ResolvedEffectiveLocation | null;
+        // 9.1.11: the prompt before the player's Adjust Photo tags (see chatPhotoBasePrompt).
+        sourcePrompt?: string;
     }
 ): Promise<Record<string, any>> {
     const prefs = await getPrefs();
@@ -53,7 +63,9 @@ async function upsertImgRequest(
             height: dims.height,
             // Keep currently visible thumbnail size stable after aspect-toggle click.
             // New size should apply only when user starts generation/retry.
-            previewAspectLocked: existing.previewAspectLocked
+            previewAspectLocked: existing.previewAspectLocked,
+            // 9.1.11: the player's shape wins over the "aspect:" line of the message.
+            aspectChosen: true
         };
         delete nextReq.aspect;
         requests[msgId] = nextReq;
@@ -75,6 +87,8 @@ async function upsertImgRequest(
     let _globalNegative  = _declaredNeg     || globalNegative;
     const rawPromptBody = _importMetaStrip.text || rawPrompt;
     const inlineImportSeed = _importMetaStrip.seed;
+    // 9.1.11: kept only when flexyPrompt is not enough to make the prompt again.
+    const _sourcePrompt = options?.sourcePrompt || (rawPromptBody !== rawPrompt ? rawPrompt : "");
 
     const senderFullName = asText(senderContact?.fullName).trim();
     const appendTraits   = senderContact ? senderContact.appendLoreTraits !== false : true;
@@ -103,7 +117,8 @@ async function upsertImgRequest(
     // 8.54.0: a character set to "just them" only ever sends photos of themselves.
     if (isNewFormat && senderContact && senderContact.soloPhotos === true && !msgId.startsWith("cam_")
         && (!options?.sourceApp || options.sourceApp === "messenger")) {
-        const _soloAvoid = (await getChatState()).contacts.filter(c => !c.isGroup && c.lorebookId !== senderContact.lorebookId).map(c => c.displayName).filter(Boolean);
+        const _soloSt = await getChatState();
+        const _soloAvoid = _soloSt.contacts.filter(c => !c.isGroup && c.lorebookId !== senderContact.lorebookId && !isDeletedContact(_soloSt, c.lorebookId)).map(c => c.displayName).filter(Boolean);
         promptForParse = soloImagePrompt(promptForParse, senderContact, _soloAvoid);
         _globalNegative = [_globalNegative, SOLO_NEGATIVE].filter(x => String(x || "").trim()).join(", ");
     }
@@ -160,24 +175,14 @@ async function upsertImgRequest(
         
         // Replace ⟨Name⟩ inside base prompt by finding the contact and using its fullName
         let sceneWithNameReplaced = sceneResolved;
-        const baseNameMatch = sceneResolved.match(/\u27e8([^\u27e9]*)\u27e9/);
-        if (baseNameMatch) {
-            const baseNamePart = baseNameMatch[1].trim();
-            const baseContact = (() => {
-                if (!baseNamePart) return senderContact || null;
-                return bestContactForImageName(baseNamePart, _allContacts, _loreKeysById);
-            })();
-            const baseFullName = asText(baseContact?.fullName).trim();
-            if (baseFullName) {
-                // Replace entire ⟨Name⟩ block with fullName
-                sceneWithNameReplaced = sceneWithNameReplaced.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, baseFullName + ', ');
-            } else {
-                // Strip brackets, keep name as plain text
-                sceneWithNameReplaced = sceneWithNameReplaced.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,
-                    (_, n) => n.trim() ? n.trim() + ', ' : '');
-            }
-        }
-        
+        // 9.1.11: each name by its own contact, and by a function ("$" has a meaning in a replacement text).
+        sceneWithNameReplaced = sceneResolved.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g, (_m: string, n: string) => {
+            const _nm = n.trim();
+            const _c = _nm ? bestContactForImageName(_nm, _allContacts, _loreKeysById) : (senderContact || null);
+            const _t = asText(_c?.fullName).trim() || _nm;
+            return _t ? _t + ", " : "";
+        });
+
         const _nsfwMatch    = sceneWithNameReplaced.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
         const _nsfwPrefix   = _nsfwMatch ? _nsfwMatch[1] : "";
         const _sceneBody    = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
@@ -199,14 +204,16 @@ async function upsertImgRequest(
                 if (!_namePart) return senderContact || null;
                 return bestContactForImageName(_namePart, _allContacts, _loreKeysById);
             })();
-            const charNegative  = asText(_charContact?.imageNegativeTags).trim() || senderNegative;
+            // 9.1.11: the sender's negative tags are only for the sender (or a part with no name).
+            const _isSenderPart = !_namePart || (!!_charContact && _charContact.lorebookId === senderContact?.lorebookId);
+            const charNegative  = asText(_charContact?.imageNegativeTags).trim() || (_isSenderPart ? senderNegative : "");
             const charFullName  = asText(_charContact?.fullName).trim();
 
             // Build char prompt: replace ⟨Name⟩ with fullName (if set) or strip brackets keeping name
             let charPromptRaw = block;
             if (charFullName) {
                 // Replace entire ⟨Name⟩ block with fullName
-                charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, charFullName + ', ');
+                charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, () => charFullName + ', ');
             } else {
                 // Strip brackets, keep name as plain text with trailing comma
                 charPromptRaw = charPromptRaw.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,
@@ -241,21 +248,33 @@ async function upsertImgRequest(
                 const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
                 const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
                 const _outfitAppId = effectiveAppId;
-                const _resolvedOutfit = _charIdForOutfit
+                const _manualCastOutfit = (_castE && (_castE.outfit || "").trim()) || "";
+                const _resolvedOutfit = _charIdForOutfit && !_manualCastOutfit
                     ? await resolveEffectiveOutfit(_charIdForOutfit, {
                         appId: _outfitAppId,
                         allowIntimate: _allowIntimateOutfit,
                         allowLiveQuery: false
                     })
                     : null;
-                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.v5Tags) {
+                if (_manualCastOutfit) {
+                    // 9.1.11: manual Camera Cast outfit always takes priority over provider/narrative outfits.
+                    const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _manualCastOutfit);
+                    charPromptFinal = _o.prompt;
+                    _charNeg = _o.negative;
+                } else if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.v5Tags) {
                     if (_resolvedOutfit.mode === "override") {
                         const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags, true);
                         charPromptFinal = _o.prompt;
                         _charNeg = _o.negative;
                     } else if (_resolvedOutfit.mode === "patch") {
-                        // Slot-aware merge: replaces only conflicting top/bottom/full-body slots while preserving complementary garments.
-                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags, false);
+                        // 9.1.11: preserve dailyOutfit under patch layers, then merge slot-aware onto the caption.
+                        const _dailyBase = _charIdForOutfit
+                            ? await dailyOutfitWithout(_charIdForOutfit, _charLabelForOutfit, _resolvedOutfit.suppressTags || "")
+                            : "";
+                        const _patchTags = _dailyBase
+                            ? mergeOutfitTagsBySlot(_tagList(_dailyBase), _tagList(_resolvedOutfit.v5Tags)).merged.join(", ")
+                            : _resolvedOutfit.v5Tags;
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _patchTags, false);
                         charPromptFinal = _o.prompt;
                         _charNeg = _o.negative;
                     }
@@ -268,8 +287,18 @@ async function upsertImgRequest(
                 }
                 // 9.1.5: suppressTags apply even when the top layer only took pieces
                 // off and carries no v5Tags (e.g. a narrative "not wearing jacket" patch).
-                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.suppressTags) {
+                if (!_manualCastOutfit && _resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.suppressTags) {
                     const _supParts = _resolvedOutfit.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+                    const _bareSupTerms = _supParts.map(t => t.replace(/^[+-]?\d+(?:\.\d+)?::|::$/g, "").trim()).filter(Boolean);
+                    if (_bareSupTerms.length) {
+                        // 9.1.11: strip suppressed garments from the positive prompt as well as adding negatives.
+                        const _posTokens = charPromptFinal.split(",").map(t => t.trim()).filter(Boolean);
+                        charPromptFinal = _posTokens.filter((tok, idx) => {
+                            if (idx === 0) return true;
+                            const tokLc = tok.toLowerCase();
+                            return !_bareSupTerms.some(sup => tokLc === sup.toLowerCase() || garmentTagMatchesPiece(tok, sup));
+                        }).join(", ");
+                    }
                     const _negCur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
                     const _posSup: string[] = [];
                     for (const _st of _supParts) {
@@ -347,14 +376,22 @@ async function upsertImgRequest(
     // survive a reroll, which is the whole point of writing one down.
     const mergedImportMeta: PendingImportMeta = {
         ...(existing.declaredSeed !== undefined ? { seed: existing.declaredSeed } : {}),
-        ...(existing.declaredAspect ? { aspect: existing.declaredAspect } : {}),
+        ...(existing.declaredWidth && existing.declaredHeight ? { width: existing.declaredWidth, height: existing.declaredHeight }
+            : (existing.declaredAspect ? { aspect: existing.declaredAspect } : {})),
         ...(pendingMeta || {}),
         ...(inlineImportSeed !== null ? { seed: inlineImportSeed } : {}),
         ...(_importMetaStrip.importWidth && _importMetaStrip.importHeight
             ? { width: _importMetaStrip.importWidth, height: _importMetaStrip.importHeight }
             : (_importMetaStrip.importAspect ? { aspect: _importMetaStrip.importAspect } : {}))
     };
-    const genDims = resolveGenerationDimensions(aspect, mergedImportMeta);
+    // 9.1.11: the newest declared shape is a word, so an older size does not count.
+    const _newShape = _importMetaStrip.importWidth && _importMetaStrip.importHeight ? "size" : _importMetaStrip.importAspect ? "word"
+        : pendingMeta?.width && pendingMeta?.height ? "size" : pendingMeta?.aspect ? "word" : "";
+    if (_newShape === "word") { delete mergedImportMeta.width; delete mergedImportMeta.height; }
+    const _shapeNow = mergedImportMeta.width && mergedImportMeta.height ? `${mergedImportMeta.width}x${mergedImportMeta.height}` : (mergedImportMeta.aspect || "");
+    // 9.1.11: after a tap on the shape button, the same declared shape has no effect. A different one has.
+    const _aspectChosen = existing.aspectChosen === true && (existing.declaredShape === undefined || existing.declaredShape === _shapeNow);
+    const genDims = resolveGenerationDimensions(aspect, _aspectChosen ? { seed: mergedImportMeta.seed } : mergedImportMeta);
     if (pendingMeta) delete _pendingImportMeta[msgId];
 
     const _randomSeed = () => Math.floor(Math.random() * 4294967296);
@@ -366,7 +403,7 @@ async function upsertImgRequest(
     // remembered as such rather than being frozen into one rolled value.
     const _declaredSeed = pendingSeed !== undefined ? pendingSeed
         : (inlineImportSeed !== null ? inlineImportSeed : existing.declaredSeed);
-    const _declaredAspect = _importMetaStrip.importAspect || existing.declaredAspect;
+    const _declaredAspect = mergedImportMeta.aspect;
     if (forceNewSeed) {
         if (pendingSeed !== undefined) {
             seed = _seedFromImportValue(pendingSeed);
@@ -393,8 +430,10 @@ async function upsertImgRequest(
     //
     // Camera shots are excluded: they resolve and charge their own per-shot
     // model at the shutter, and charging again here would double-count them.
-    if (options?.sourceApp !== "various" && (!existing.seed || forceNewSeed)) {
-        try { await resolveImageModel(null, undefined, true); }
+    // 9.1.11: by the id. The photos of external apps are "various" too, and did not count.
+    let _imageModel: string | undefined = existing.imageModel;
+    if (!msgId.startsWith("cam_") && (!existing.seed || forceNewSeed)) {
+        try { _imageModel = (await resolveImageModel(null, undefined, true)).model; }
         catch (e) { /* budget accounting must never block a generation */ }
     }
 
@@ -495,12 +534,19 @@ async function upsertImgRequest(
         c.charPrompt = c.charPrompt.replace(/[\s,]+$/, "") + ". " + _sent;
     });
 
+    // 9.1.11: Adjust Photo of a chat photo: its negatives and its reference strength. The
+    // Camera puts its own in at the bridge (buildCameraBridgeParts).
+    const _photoAdjust = msgId.startsWith("cam_") ? undefined : await getPhotoAdjust(msgId);
     requests[msgId] = {
         declaredSeed:   _declaredSeed,
         declaredAspect: _declaredAspect,
+        ...(mergedImportMeta.width && mergedImportMeta.height ? { declaredWidth: mergedImportMeta.width, declaredHeight: mergedImportMeta.height } : {}),
+        ...(_shapeNow ? { declaredShape: _shapeNow } : {}),
+        ...(_aspectChosen ? { aspectChosen: true } : {}),
+        ...(_imageModel ? { imageModel: _imageModel } : {}),
         prompt:       baseCaption,   // base scene prompt (TM sends as base_caption)
         charCaptions,                // array of {charPrompt, charNegative} for v4 char_captions
-        negative:     _globalNegative,
+        negative:     [_globalNegative, ...(_photoAdjust?.negTags || [])].map(x => String(x || "").trim()).filter(Boolean).join(", "),
         seed,
         width:        genDims.width,
         height:       genDims.height,
@@ -511,6 +557,7 @@ async function upsertImgRequest(
         flexyNegative: _globalNegative,
         flexyPrompt:  fixUtf8Mojibake(isNewFormat ? promptForParse : rawPromptBody.trim()),
         status: "pending",
+        ...(_sourcePrompt ? { sourcePrompt: _sourcePrompt } : {}),
         ...(skipLocation ? { noLocation: true } : {}),
         ...(chatContactId ? { chatContactId } : {}),
         ...(options?.hookAppId ? { hookAppId: options.hookAppId } : (existing.hookAppId ? { hookAppId: existing.hookAppId } : {}))
@@ -531,7 +578,7 @@ async function upsertImgRequest(
 
     const _preciseReference = buildPreciseReferencePayload(_refContactIds, _refStore);
     if (_preciseReference) {
-        requests[msgId].preciseReference = sanitizePreciseReferenceForPersistence(_preciseReference);
+        requests[msgId].preciseReference = sanitizePreciseReferenceForPersistence(applyCameraRefStrength(_preciseReference, _photoAdjust?.refStrength));
     } else {
         delete requests[msgId].preciseReference;
     }
@@ -614,7 +661,7 @@ function soloImagePrompt(prompt: string, sender: ChatContact, avoidNames: string
     const g = sender.gender === "male" ? "1boy" : sender.gender === "female" ? "1girl" : "";
     out = out.replace(/\u2997([\s\S]*?)\u2998/, (_m: string, inner: string) => {
         const tags = inner.split(",").map(t => t.trim()).filter(Boolean)
-            .filter(t => !SOLO_COUNT_TAG_RE.test(t.replace(/^[\d.]+::|::$/g, "").trim()))
+            .filter(t => !SOLO_COUNT_TAG_RE.test(t.replace(/^-?[\d.]+::|::$/g, "").trim()))
             .filter(t => !(g && /^1(girl|boy)$/i.test(t)));
         const lead = ["solo", ...(g ? [g] : [])];
         return "\u2997" + [...lead, ...tags.filter(t => lead.indexOf(t.toLowerCase()) === -1)].join(", ") + "\u2998";

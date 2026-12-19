@@ -1,7 +1,8 @@
 // ── Contacts: Edit Contact screen ───────────────────────────────────────────
 
 // Persist "Other" relationship selection and draft text across modal reopen cycles
-let _relOtherContactId: string | null = null;
+// 9.1.11: the key holds the persona too, because the text is about the two of them.
+let _relOtherKey: string | null = null;
 
 let _relOtherFromDraft = "";
 
@@ -69,9 +70,12 @@ async function editContact(contact: ChatContact) {
         await renderChatWindow(null, false);
     };
 
-    const _draftContact = (): ChatContact => {
+    // 9.1.11: saves a typed custom relationship. Save Changes runs it.
+    let _saveOtherRelationship: (() => Promise<void>) | null = null;
+
+    const _draftContact = (base: ChatContact = contact): ChatContact => {
         const d: ChatContact = {
-            ...contact,
+            ...base,
             displayName: newName.trim() || contact.displayName,
             charId: newCharId.trim() || contact.charId,
             fullName: newFullName.trim(),
@@ -108,6 +112,9 @@ async function editContact(contact: ChatContact) {
         let _draftFromText = "";
         let _draftToText = "";
         let _selectedButton = "AUTO";
+        const _relKey = `${_currentPersonaId}|${contact.lorebookId}`;
+        let _hadOther = false;
+        const _keepOtherDraft = () => { _relOtherKey = _relKey; _relOtherFromDraft = _draftFromText; _relOtherToDraft = _draftToText; };
         
         const _relationshipButtons: { label: string; color?: string; textColor?: string }[] = [
             { label: "AUTO" },
@@ -127,31 +134,30 @@ async function editContact(contact: ChatContact) {
         const _currentPersonaName = await resolveDisplayName(_currentPersonaId);
         const _contactName = await resolveDisplayName(contact.lorebookId);
         
+        const _presetOf = (v: string) => _relationshipButtons.find(b => b.label !== "Other" && b.label !== "AUTO" && b.label.toLowerCase() === v.trim().toLowerCase())?.label || "";
         const _loadRelationships = async () => {
             _currentRelationships = await getRelationships();
             // Restore "Other" selection + draft text if the user clicked Other in this session
-            if (_relOtherContactId === contact.lorebookId) {
+            if (_relOtherKey === _relKey) {
                 _selectedButton = "Other";
                 _draftFromText = _relOtherFromDraft;
                 _draftToText = _relOtherToDraft;
                 return;
             }
-            const fromRel = findRelationship(_currentPersonaId, contact.lorebookId, _currentRelationships);
-            if (fromRel) {
-                const buttonMatch = _relationshipButtons.find(b => b.label.toLowerCase() === fromRel.value.toLowerCase());
-                if (buttonMatch) {
-                    _selectedButton = buttonMatch.label;
-                } else {
-                    _selectedButton = "Other";
-                    _draftFromText = fromRel.value ? fromRel.value.charAt(0).toUpperCase() + fromRel.value.slice(1) : "";
-                }
-            } else {
+            // 9.1.11: two directions that are not the same always show in the two fields.
+            const _fromV = (findRelationship(_currentPersonaId, contact.lorebookId, _currentRelationships)?.value || "").trim();
+            const _toV = (findRelationship(contact.lorebookId, _currentPersonaId, _currentRelationships)?.value || "").trim();
+            const _a = _fromV || _toV, _b = _toV || _fromV;
+            if (!_a) {
                 _selectedButton = "AUTO";
+            } else if (_a.toLowerCase() === _b.toLowerCase() && _presetOf(_a)) {
+                _selectedButton = _presetOf(_a);
+            } else {
+                _selectedButton = "Other";
+                _draftFromText = _presetOf(_fromV) || _fromV;
+                _draftToText = _presetOf(_toV) || _toV;
             }
-            const toRel = findRelationship(contact.lorebookId, _currentPersonaId, _currentRelationships);
-            if (toRel && _selectedButton === "Other") {
-                _draftToText = toRel.value ? toRel.value.charAt(0).toUpperCase() + toRel.value.slice(1) : "";
-            }
+            _hadOther = _selectedButton === "Other";
         };
         
         await _loadRelationships();
@@ -159,32 +165,40 @@ async function editContact(contact: ChatContact) {
         const _updateSelection = async (buttonLabel: string) => {
             _selectedButton = buttonLabel;
             if (buttonLabel === "AUTO") {
-                _relOtherContactId = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
+                _relOtherKey = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
                 await updateRelationship(_currentPersonaId, contact.lorebookId, null);
                 await updateRelationship(contact.lorebookId, _currentPersonaId, null);
             } else if (buttonLabel === "Other") {
-                _relOtherContactId = contact.lorebookId;
+                _keepOtherDraft();
                 // Don't save to storage yet — wait for user to fill in the text fields
             } else {
-                _relOtherContactId = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
+                _relOtherKey = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
                 await updateRelationship(_currentPersonaId, contact.lorebookId, buttonLabel.toLowerCase());
                 await updateRelationship(contact.lorebookId, _currentPersonaId, buttonLabel.toLowerCase());
             }
         };
         
-        const _updateOther = async () => {
+        const _storeOther = async () => {
             if (_draftFromText || _draftToText) {
-                const fromValue = (_draftFromText || _draftToText).toLowerCase();
-                const toValue = (_draftToText || _draftFromText).toLowerCase();
+                // 9.1.11: your own words keep their capitals (names). A preset is stored in small letters.
+                const _keep = (v: string) => _presetOf(v) ? v.trim().toLowerCase() : v.trim();
+                const fromValue = _keep(_draftFromText || _draftToText);
+                const toValue = _keep(_draftToText || _draftFromText);
                 await updateRelationship(_currentPersonaId, contact.lorebookId, fromValue);
                 await updateRelationship(contact.lorebookId, _currentPersonaId, toValue);
             } else {
                 await updateRelationship(_currentPersonaId, contact.lorebookId, null);
                 await updateRelationship(contact.lorebookId, _currentPersonaId, null);
             }
-            _relOtherContactId = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
+            _relOtherKey = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
+        };
+        const _updateOther = async () => {
+            await _storeOther();
             if (modalHandle) modalHandle.close();
             await editContact(_draftContact());
+        };
+        _saveOtherRelationship = async () => {
+            if (_selectedButton === "Other" && (_draftFromText || _draftToText || _hadOther)) await _storeOther();
         };
         
         return api.v1.ui.part.collapsibleSection({
@@ -242,14 +256,14 @@ async function editContact(contact: ChatContact) {
                         api.v1.ui.part.textInput({
                             placeholder: `${_currentPersonaName} to ${_contactName}`,
                             initialValue: _draftFromText,
-                            onChange: (val) => { _draftFromText = val; _relOtherFromDraft = val; },
+                            onChange: (val) => { _draftFromText = val; _keepOtherDraft(); },
                             onSubmit: _updateOther,
                             style: { margin: "0", height: "24px", flexGrow: 1, minWidth: "80px", ...(_selectedButton !== "Other" ? { opacity: "0.35", pointerEvents: "none" } : {}) }
                         }),
                         api.v1.ui.part.textInput({
                             placeholder: `${_contactName} to ${_currentPersonaName}`,
                             initialValue: _draftToText,
-                            onChange: (val) => { _draftToText = val; _relOtherToDraft = val; },
+                            onChange: (val) => { _draftToText = val; _keepOtherDraft(); },
                             onSubmit: _updateOther,
                             style: { margin: "0", height: "24px", flexGrow: 1, minWidth: "80px", ...(_selectedButton !== "Other" ? { opacity: "0.35", pointerEvents: "none" } : {}) }
                         })
@@ -263,7 +277,7 @@ async function editContact(contact: ChatContact) {
         if (modalHandle) modalHandle.close();
         const s = await getChatState();
         const fresh = s.contacts.find(c => c.lorebookId === contact.lorebookId);
-        if (fresh) await editContact(fresh);
+        if (fresh) await editContact(_draftContact(fresh));
     };
     const _avatarPreciseRef = buildPreciseReferencePayload(
         [contact.lorebookId],
@@ -344,10 +358,13 @@ async function editContact(contact: ChatContact) {
                                 style: { height: "28px", margin: "0", padding: "0 8px", flexShrink: 0, gap: "4px" },
                                 callback: async () => {
                                     if (modalHandle) modalHandle.close();
-                                    await openLinkLorebookModal(contact, async () => {
+                                    // 9.1.11: the link gives the contact a new id. Before, the window did not
+                                    // find the contact again, and the typed text was lost.
+                                    await openLinkLorebookModal(contact, async (newId) => {
                                         const _s = await getChatState();
-                                        const _upd = _s.contacts.find(x => x.lorebookId === contact.lorebookId);
-                                        if (_upd) await editContact(_upd);
+                                        const _upd = _s.contacts.find(x => x.lorebookId === newId);
+                                        if (_charPageCtx && _charPageCtx.id === contact.lorebookId) _charPageCtx.id = newId;
+                                        if (_upd) await editContact(_draftContact(_upd));
                                     });
                                 }
                             }),
@@ -813,13 +830,17 @@ async function editContact(contact: ChatContact) {
                 content: [
                     api.v1.ui.part.button({
                         text: "❌ Cancel",
-                        callback: async () => { if (modalHandle) modalHandle.close(); if (_cpView) await openCharacterPage(contact.lorebookId); }
+                        callback: async () => {
+                            _relOtherKey = null; _relOtherFromDraft = ""; _relOtherToDraft = "";
+                            if (modalHandle) modalHandle.close();
+                            if (_cpView) await openCharacterPage(contact.lorebookId);
+                        }
                     }),
                     api.v1.ui.part.button({
                         text: "✔️ Save Changes",
                         style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
                         callback: async () => {
-                            if (!newName.trim()) return;
+                            if (!newName.trim()) { api.v1.ui.toast("The name cannot be empty.", { type: "warning" }); return; }
                             const state = await getChatState();
                             const c = state.contacts.find(x => x.lorebookId === contact.lorebookId);
                             if (c) {
@@ -848,8 +869,10 @@ async function editContact(contact: ChatContact) {
                                     if (c.lorebookId === PROTAGONIST_ID) await savePrefs({ ...await getPrefs(), protagonistName: newName.trim() || "Player" });
                                 }
                                 await saveChatState(state);
+                                void broadcastNaiphoneHostReady(undefined, true);   // 9.1.11: the apps read the new name
+                                if (_saveOtherRelationship) await _saveOtherRelationship();
                                 await _refreshEditContactOrigin();
-                                if (modalHandle) modalHandle.close();
+                                if (modalHandle) { if (_cpView) modalHandle.close(); else modalHandle.finish(); }
                                 if (_cpView) await openCharacterPage(contact.lorebookId);
                             }
                         }

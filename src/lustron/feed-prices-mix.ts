@@ -52,22 +52,22 @@ function lustronSpicinessLabel(kind: "image" | "story" | "fetish", spiciness: nu
     if (kind === "fetish") {
         if (s <= 3) return "A fetish must be light yet sexual.";
         if (s <= 5) return "A fetish must be niche and sexual.";
-        if (s <= 7) return "A fetish must be courageouns and inappropriate.";
+        if (s <= 7) return "A fetish must be courageous and inappropriate.";
         if (s <= 9) return "A fetish must be borderline and audacious.";
         return "A fetish must be flagrant and extreme.";
     }
     if (kind === "story") {
         if (s <= 3) return "a slightly sexually suggestive and teasing story.";
         if (s <= 5) return "an erotic, sensual or daring story that might mention nudity or intimate details with mild influence of fetishes.";
-        if (s <= 7) return "an undisguised sexual story with downright lexics, inapropriate details, description of indecent acts or exploitation of fetishes.";
-        if (s <= 9) return "a lewd story of explicit acts end events with unfiltered etails, heavy sexual focus and borderline fetishes exploitation.";
-        return "a highly exlicit story containing heavily inappropriate sexual content with extreme details and use of fetishes, obscene lexics and blatant descriptions.";
+        if (s <= 7) return "an undisguised sexual story with explicit language, inappropriate details, description of indecent acts or exploitation of fetishes.";
+        if (s <= 9) return "a lewd story of explicit acts and events with unfiltered details, heavy sexual focus and borderline fetish exploitation.";
+        return "a highly explicit story containing heavily inappropriate sexual content with extreme details and use of fetishes, obscene language and blatant descriptions.";
     }
     if (s <= 3) return "a slightly sexually suggestive and teasing image - e.g. lingerie, partial nudity, artistic nudity.";
     if (s <= 5) return "an erotic, sensual or daring image with partial or full nudity and mild influence of fetishes.";
-    if (s <= 7) return "an undisguised sexual image with downright nudity, inapropriate poses, acts or exploitation of fetishes.";
-    if (s <= 9) return "a lewd image with explicit content, heavy sexual focus and borderline fetishes exploitation.";
-    return "a highly exlicit image containing heavily inappropriate sexual content with extreme imagery and use of fetishes.";
+    if (s <= 7) return "an undisguised sexual image with downright nudity, inappropriate poses, acts or exploitation of fetishes.";
+    if (s <= 9) return "a lewd image with explicit content, heavy sexual focus and borderline fetish exploitation.";
+    return "a highly explicit image containing heavily inappropriate sexual content with extreme imagery and use of fetishes.";
 }
 
 function lustronCountPostsSinceLastPoll(posts: LustronPost[]): number {

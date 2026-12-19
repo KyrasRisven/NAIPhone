@@ -32,7 +32,8 @@
 // standing forever unless something tears it down. Three teardown paths exist,
 // deliberately, because each covers a hole the others do not:
 //   • the bridge clicks nai-cam-fail-<id>      (fast path, panel open)
-//   • CAMERA_PENDING_TIMEOUT_MS reaps it       (panel closed / bridge absent)
+//   • CAMERA_PENDING_TIMEOUT_MS reaps it       (panel closed / bridge absent; the
+//     next time the Camera is open, see reapStaleCameraAnchors)
 //   • clearAllCameraWidgets()                  (user-facing nuke, Camera screen)
 // ============================================================================
 
@@ -42,7 +43,8 @@ const STORAGE_KEY_CAMERA   = "camera_anchors";
 const CAM_SENTINEL         = "nai-cam:";
 
 const CAMERA_PENDING_TIMEOUT_MS = 180000;  // 3 min, then a pending anchor is reaped
-const CAMERA_MAX_ANCHORS        = 40;      // storage guard; oldest done anchors evicted first
+const CAMERA_MAX_ANCHORS        = 40;      // photos with their full record; older done ones keep a small record
+const CAMERA_MAX_SMALL_ANCHORS  = 400;     // 9.1.11: storage guard for the small records (see saveCameraAnchors)
 const CAMERA_MAX_CRITIQUES      = 3;       // notes carried into a revision; see reviseCameraPrompt
 
 type CameraAnchorStatus = "pending" | "done" | "failed";
@@ -80,4 +82,8 @@ let _cameraSelectedId: string | null = null;
 // Session-only disposal handles. Deliberately NOT persisted: a handle from a
 // previous page load is a dead object, and calling dispose() on one throws.
 const _camWidgets = new Map<string, any>();
+
+// 9.1.11: settings for the shot that runs now (Coverage, the epilogue snapshot). The
+// player's own settings stay as they are, so a change during the shot is kept.
+const _cameraShotSettings: { shot?: CameraShot; mode?: CameraShotMode; focus?: string } = {};
 

@@ -48,7 +48,7 @@ async function rewriteChatPhotoPrompt(raw: string, senderName: string, msgText: 
         "- This is a phone photo, not a film still. Do not add cinematic framing the draft did not ask for.",
         "- Output ONLY the prompt.",
         "",
-        msgText.trim() ? `What they said as they sent it: ${msgText.trim()}` : "",
+        stripImagePromptsForNoImages(msgText || "").trim() ? `What they said as they sent it: ${stripImagePromptsForNoImages(msgText || "").trim()}` : "",
         "",
         "Draft prompt:",
         raw
@@ -64,9 +64,10 @@ async function rewriteChatPhotoPrompt(raw: string, senderName: string, msgText: 
             'background'
         );
         await appendOutputTokenUsage((res?.choices?.[0]?.text || ""), genP.model, "Chat");
-        const out = stripThinkBlocks((res && res.choices && res.choices[0] && res.choices[0].text) || "");
+        const out = stripReasoningArtifacts((res && res.choices && res.choices[0] && res.choices[0].text) || "");
+        const extracted = extractFullPromptBlock(out);
         // A rewrite that lost the format is worse than no rewrite.
-        return out.includes("\u2997") ? out : raw;
+        return extracted && extracted.full.includes("\u2997") ? extracted.full : raw;
     } catch (e) {
         api.v1.error("[Photo] story rewrite failed, using the draft", e);
         return raw;

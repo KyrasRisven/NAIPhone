@@ -4,13 +4,22 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
     const method = String(data.method || "");
     const params = (data.params && typeof data.params === "object") ? data.params : {};
     const reply = async (ok: boolean, result?: any, error?: string) => {
-        await sendToExternalScript(fromScriptId, {
+        const sent = await sendToExternalScript(fromScriptId, {
             type: "rpc:response",
             requestId,
             ok,
             result,
             error
         });
+        // 9.1.11: a short answer instead, so the app does not wait for its time limit.
+        if (!sent && ok) {
+            await sendToExternalScript(fromScriptId, {
+                type: "rpc:response",
+                requestId,
+                ok: false,
+                error: `NAIPhone could not send the answer of ${method}. It can be too large.`
+            });
+        }
     };
     try {
         if (method === "getHostInfo") {
@@ -49,7 +58,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     fullName: String(c.fullName || ""),
                     gender: normalizeContactGender(c.gender),
                     isGroup: !!c.isGroup,
-                    memberIds: Array.isArray(c.memberIds) ? [...c.memberIds] : [],
+                    memberIds: (c.memberIds || []).filter(id => params.includeHidden || !isDeletedContact(st, id)),
                     inContacts: c.inContacts !== false,
                     online: !!(c as any).online,
                     bio: String((c as any).bio || ""),
@@ -266,6 +275,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 await reply(false, undefined, "Missing messages");
                 return;
             }
+            // 9.1.11: rpc:progress tells the app when its call waits in line ("queued")
+            // and when it runs ("started"). An app timeout that counted the time in
+            // line gave up while Core still ran the call later, so that AI
+            // generation went to waste. The app now counts its timeout from "started".
+            const progress = (stage: string) => sendToExternalScript(fromScriptId, { type: "rpc:progress", requestId, stage }).catch(() => { });
+            await progress("queued");
             if (params.waitForIdle !== false) {
                 const waitStart = Date.now();
                 while (anyGenerationInProgress() && Date.now() - waitStart < 120000) {
@@ -274,7 +289,16 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const baseGen = await getEffectiveGenParams();
             const mergedParams = { ...baseGen, ...(params.params && typeof params.params === "object" ? params.params : {}) };
-            const resp = await runSideGeneration(() => routedGenerate(messages, mergedParams));
+            const resp = await runSideGeneration(async () => {
+                // 9.1.11: the wait for NovelAI's input allowance counts as time in
+                // line too. With helper scripts on, a helper may serve the call, so
+                // there is no wait here.
+                if (!(await isPhoneHelpersEnabled())) {
+                    try { await waitForInputAllowance(messages); } catch (e) { }
+                }
+                await progress("started");
+                return routedGenerate(messages, mergedParams);
+            });
             const rawText = String(resp?.choices?.[0]?.text || "");
             if (typeof params.logSource === "string" && params.logSource.trim()) {
                 await appendOutputTokenUsage(rawText, mergedParams.model, params.logSource.trim());
@@ -333,7 +357,9 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             return;
         }
         if (method === "advanceClock") {
+            // 9.1.11: advanceClock itself takes a year at most.
             const mins = Math.trunc(Number(params.minutes) || 0);
+            if (!Number.isFinite(mins)) { await reply(false, undefined, "minutes must be a finite number"); return; }
             const formatted = mins !== 0 ? await advanceClock(mins) : "";
             const snap = await buildExternalHostSnapshot();
             if (currentWindowId === "chat-sim-main-window" && _currentScreen.startsWith("ext:")) {
@@ -356,15 +382,18 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         }
         if (method === "adjustClickrBalance") {
             const delta = Math.trunc(Number(params.delta) || 0);
-            const cd = await getClickrData();
-            if (delta < 0 && cd.clickrScore + delta < 0 && params.allowNegative !== true) {
-                await reply(true, { applied: false, insufficient: true, credits: cd.clickrScore });
-                return;
-            }
-            const nextScore = Math.max(0, cd.clickrScore + delta);
-            const nextTotal = delta > 0 ? cd.clickrScoreTotal + delta : cd.clickrScoreTotal;
-            await saveClickrData({ ...cd, clickrScore: nextScore, clickrScoreTotal: nextTotal });
-            await reply(true, { applied: true, insufficient: false, credits: nextScore, totalCredits: nextTotal });
+            // 9.1.11: one call at a time, so two calls cannot spend the same Credits.
+            const _adj = await runInStoreQueue("clickrAdjust", async () => {
+                const cd = await getClickrData();
+                if (delta < 0 && cd.clickrScore + delta < 0 && params.allowNegative !== true) {
+                    return { applied: false, insufficient: true, credits: cd.clickrScore };
+                }
+                cd.clickrScore = Math.max(0, cd.clickrScore + delta);
+                if (delta > 0) cd.clickrScoreTotal += delta;
+                await saveClickrData(cd, true);
+                return { applied: true, insufficient: false, credits: cd.clickrScore, totalCredits: cd.clickrScoreTotal };
+            });
+            await reply(true, _adj);
             return;
         }
         if (method === "notifyBanner") {
@@ -525,8 +554,12 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             else if (lorebookId !== PROTAGONIST_ID) {
                 c = await ensureContactFromBloomr(st, lorebookId);
-                if (c)
+                if (c) {
+                    // 9.1.11: an app that asks only for the record does not put them in the list.
+                    if (params.addToContacts === false)
+                        c.inContacts = false;
                     changed = true;
+                }
             }
             if (changed) {
                 await saveChatState(st);
@@ -745,9 +778,9 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             const matchTuple: [
                 string,
-                number,
+                number | null,
                 number
-            ] = [String(rawMatch[0] || ""), Number(rawMatch[1]) || 25, Number(rawMatch[2]) === 0 ? 0 : Number(rawMatch[2]) === 2 ? 2 : 1];
+            ] = [String(rawMatch[0] || ""), rawMatch[1] == null ? null : Number(rawMatch[1]) || 25, Number(rawMatch[2]) === 0 ? 0 : Number(rawMatch[2]) === 2 ? 2 : 1];
             const partnerId = typeof params.partnerLorebookId === "string" ? params.partnerLorebookId : undefined;
             const ok = await generateScrollrDatePostFromBloomrMatch(lorebookId, matchTuple, partnerId);
             await reply(true, { ok });

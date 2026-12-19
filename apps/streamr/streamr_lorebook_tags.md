@@ -1,6 +1,6 @@
 # Streamr lorebook tags
 
-Streamr reads `streamr:` tags from a character's own lorebook entry. The first version of this list (for Streamr 1.9.7) was a proposal. This version describes what Streamr 1.12.11 does with each tag. Streamr builds every part of the proposal since 1.10.0.
+Streamr reads `streamr:` tags from a character's own lorebook entry, or from a separate entry that names the character (see "Tags in a separate entry"). The first version of this list (for Streamr 1.9.7) was a proposal. This version describes what Streamr 1.12.11 does with each tag. Streamr builds every part of the proposal since 1.10.0.
 
 ## Decisions
 
@@ -23,6 +23,34 @@ These answers apply to the whole list:
 - A value with spaces uses quotes (`greeting="hi chat!"`) or underscores (`games=stardew_valley`). The app turns underscores into spaces, except inside quotes.
 - A `scope.` prefix limits a tag to one scope: `lewd.max_spiciness=3`. A scoped value replaces the plain value inside that scope.
 - Tag names are not case sensitive.
+
+## Tags in a separate entry
+
+The tags can sit in a separate lorebook entry instead of the character's own entry (since Streamr 1.42.0).
+
+- Add `for=Name` to the tags of the separate entry: `## streamr: for=Chloe schedule=night games=minecraft`
+- `for=` takes an entry name, a first name that only one entry has, or an entry ID. A comma list gives the same tags to more characters: `for=Chloe,Maya`.
+- A name with spaces uses quotes or underscores: `for="Chloe Park"` or `for=Chloe_Park`.
+- When the character's own entry and a separate entry set the same tag, the character's own entry wins.
+- A separate entry is never a character of its own. It can stay disabled, because a disabled entry still counts.
+- With debug on, the log names each `for=` value that matches no single character entry.
+- The VTuber edit screen saves to the entry that holds the VTuber tags now. With no VTuber tags yet, it saves to a separate entry that names only this character, if one exists. Else it saves to the character's own entry.
+
+## Tags in Streamr Data and the Tags menu
+
+Since Streamr 1.43.0, a `## streamr:` line can also sit in a character's `[CHANNEL: Name]` section of a `<<<STREAMR_DATA>>>` block. [streamr_lorebook_data_format.md](streamr_lorebook_data_format.md) describes these blocks.
+
+- When more than one place sets the same tag, the first place in this list wins:
+  1. The character's own entry.
+  2. The character's `[CHANNEL]` section.
+  3. A separate entry with `for=`.
+- The 🏷️ Tags button on the character's ✏️ page opens the Tags menu. The menu shows every tag as a switch, a choice or a field, for all streams or for one scope. Next to each tag, the menu shows where its value comes from.
+- A change in the Tags menu saves in Streamr at once, and it wins over the Lorebook.
+- With "Write Tags menu changes to the ## streamr: tags in the Lorebook" on in ⚙️ Settings › 📚 Lorebook Data, Streamr writes each change to the Lorebook a few seconds later:
+  - It goes to the place that holds the tag now: the own entry, a separate entry that names only this character, or the `[CHANNEL]` section.
+  - A tag that no place holds yet goes into the character's `[CHANNEL]` section. A character with no section gets one.
+  - A separate entry that names more than one character never changes. So "Not set" cannot remove a tag that comes from such an entry. Set the tag to another value, or use "Off" for a flag.
+- With the option off, the changes stay in Streamr. The ↺ button next to a tag drops its change.
 
 ## How the app reads the tags
 

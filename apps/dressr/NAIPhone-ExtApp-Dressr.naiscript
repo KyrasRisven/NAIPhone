@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.8.0
+version: 1.15.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.8.0)
+// NAIPhone External App: Dressr (v1.15.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.8.0";
+const DRESSR_VERSION = "1.15.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -142,6 +142,21 @@ interface CharacterWardrobeState {
     // "default". Before, "default" told other apps that Dressr had no outfit,
     // so a Mapr scene photo drew the lore clothes on a nude character.
     wornEmpty?: boolean;
+    // 1.11.0: dress rules kept in Dressr ("no_bra", "pool.never_bikinis",
+    // "never_color=pink,yellow"), from the "## dressr:" lines of the character's
+    // Dressr Data section or from the Closet. They apply on top of the rules in
+    // the character's own lorebook entry, and export and Live Sync write them.
+    dressRules?: string[];
+    // 1.15.0: what "Follow the time and the weather" put on, and what to put back.
+    ambient?: AmbientWear;
+}
+
+// 1.15.0
+interface AmbientWear {
+    /** the Sleepwear outfit of this night ("" when they already wore one), and the clothes before it */
+    night?: { outfitId: string; prev: Partial<Record<WearKey, string>>; prevEmpty?: boolean };
+    /** the coat that the weather put on */
+    coat?: string;
 }
 
 interface DressrSettings {
@@ -150,11 +165,19 @@ interface DressrSettings {
     allowIntimateTier: boolean;
     showImagePromptEditor: boolean;
     storyContextSyncEnabled: boolean;
+    /** 1.9.0: the story context lists only the characters in the scene (NAIPhone 9.1.11 or newer) */
+    storyContextSceneOnly: boolean;
     autoMatchLocationOutfits: boolean;
+    /** 1.13.0: a place with no saved outfit of its category gets one from the AI */
+    autoGenerateLocationOutfits: boolean;
     autoParseLoreDressrData: boolean;
     ignoreLoreDressrData: boolean;
     /** 1.5.0: lets the player unlock a piece that a script locked */
     allowForceUnlock: boolean;
+    /** 1.10.0: write closet changes to the Dressr Data blocks of the Lorebook */
+    liveSyncLoreDressrData: boolean;
+    /** 1.15.0: Sleepwear at night at home, and a coat outdoors in wet or cold weather */
+    followTimeAndWeather: boolean;
 }
 
 interface ExternalOutfitOverrideInfo {
@@ -170,6 +193,8 @@ interface CharacterLocationStatus {
     known: boolean;
     isHome: boolean;
     locationLabel: string;
+    /** 1.15.0: missing when the message did not say */
+    outdoors?: boolean;
     updatedAt: number;
 }
 
@@ -235,6 +260,8 @@ interface WornUniformState {
 interface DressrState {
     version: number;
     lastDressrDataHash: string;
+    // 1.10.0: what Live Sync last saw of each character (see "Live Sync to the Lorebook").
+    liveSyncKnown?: Record<string, string>;
     itemsById: Record<string, DressrItem>;
     wardrobes: Record<string, CharacterWardrobeState>;
     savedOutfits: Record<string, SavedOutfit[]>;
@@ -244,6 +271,8 @@ interface DressrState {
 
 interface ContactSummary {
     lorebookId: string;
+    /** 1.15.0: the player's own profile */
+    isPlayer?: boolean;
     displayName: string;
     fullName: string;
     gender: string;
@@ -297,6 +326,8 @@ interface ExternalUiNode {
     step?: number;
     disabled?: boolean;
     immediate?: boolean;
+    // 1.14.0: typed text stays across redraws (NAIPhone API 1.12 or newer)
+    keepTyped?: boolean;
     payload?: any;
     style?: Record<string, any>;
     content?: ExternalUiNode[];
@@ -606,10 +637,14 @@ const DEFAULT_SETTINGS: DressrSettings = {
     allowIntimateTier: true,
     showImagePromptEditor: false,
     storyContextSyncEnabled: true,
+    storyContextSceneOnly: true,
+    followTimeAndWeather: false,
     autoMatchLocationOutfits: false,
+    autoGenerateLocationOutfits: false,
     autoParseLoreDressrData: true,
     ignoreLoreDressrData: false,
-    allowForceUnlock: false
+    allowForceUnlock: false,
+    liveSyncLoreDressrData: false
 };
 
 const DEFAULT_PROMPTS: Record<DressrPromptKey, { label: string; description: string; template: string }> = {
@@ -731,6 +766,9 @@ let _contacts: ContactSummary[] = [];
 const CHAR_SELECTOR_PAGE_SIZE = 6;
 
 let _activeScreen: DressrScreen = "closet";
+// 1.12.0: the Dress Rules page of Opts, and the scope it shows ("" = all outfits).
+let _optionsPage: "main" | "rules" = "main";
+let _rulesScope: "" | OutfitCategory = "";
 let _selectedCharacterId = "";
 let _characterSearchQuery = "";
 let _characterPage = 0;
@@ -738,6 +776,15 @@ let _characterPage = 0;
 let _busyMessage = "";
 let _statusToast = "";
 let _isOpen = false;
+// 1.14.0: true from app:open until the contact list is there for the first time.
+let _loadingContacts = false;
+// 1.14.0: "on" while a batch runs that the player can stop, "stop" after the tap.
+let _batchStop: "" | "on" | "stop" = "";
+// 1.14.0: search, slot filter and length of the Closet's OWNED WARDROBE list.
+const CLOSET_PAGE_SIZE = 30;
+let _closetQuery = "";
+let _closetSlotFilter: "all" | DressrSlot = "all";
+let _closetShown = CLOSET_PAGE_SIZE;
 let _expandedPromptEditors: Record<string, boolean> = {};
 let _bridgeCardMetaCache: Record<string, BridgeImageCardMeta> = {};
 let _slotValidationCache: Record<string, OutfitSlotValidationResult> = {};
@@ -802,17 +849,27 @@ let _editOutfitDraft: {
     category: OutfitCategory;
     description: string;
     wearMode: "override" | "patch";
-    slotTags: Partial<Record<WearKey, { v5Tags: string; suppressTags: string; proseSummary: string }>>;
+    // 1.15.0: by item ID. By slot, a tag edit went to another piece after a piece changed.
+    itemTags: Record<string, { v5Tags: string; suppressTags: string; proseSummary: string }>;
+    // 1.15.0: the pieces as the player set them here, and the slot whose list is open.
+    pieces: Partial<Record<WearKey, string>>;
+    pickSlot?: DressrSlot;
     // 1.7.0
     slotModes: Partial<Record<DressrSlot, OutfitSlotMode>>;
     // 1.8.0
     kind?: OutfitSetKind;
     setPicks: Partial<Record<OutfitSetGroup, string>>;
 } | null = null;
+// 1.15.0: the pieces whose tag fields the Edit window shows now. Only their typed
+// values are read, because the host keeps the values of fields that are gone.
+let _editTagIds: string[] = [];
 
 // RPC Plumbing
 let _rpcCounter = 0;
-const _pendingRpcs = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void }>();
+// 1.13.1: arm() starts the timeout again. "token" makes an older timer do nothing.
+const _pendingRpcs = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; arm?: (ms: number) => void; timeoutMs?: number }>();
+// 1.13.1: the longest wait in NAIPhone's line before a call starts (host 9.1.11+).
+const RPC_QUEUE_LIMIT_MS = 15 * 60 * 1000;
 let _stateCache: DressrState | null = null;
 let _saveQueue: Promise<void> = Promise.resolve();
 let _initialized = false;
@@ -1106,6 +1163,11 @@ function normalizeState(raw: any): DressrState {
     if (!raw || typeof raw !== "object") return base;
     base.version = 2;
     base.lastDressrDataHash = typeof raw.lastDressrDataHash === "string" ? raw.lastDressrDataHash : "";
+    if (raw.liveSyncKnown && typeof raw.liveSyncKnown === "object" && !Array.isArray(raw.liveSyncKnown)) {
+        const known: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw.liveSyncKnown)) if (typeof v === "string" && v) known[k] = v;
+        base.liveSyncKnown = known;
+    }
     // 1.1.0: wishlists, gift checkout and shipping are gone; Dressr only manages closets.
     // Migration from version 1: wishlisted and refused items are dropped, and a gift that
     // was paid for but not yet unboxed goes straight into the character's closet.
@@ -1183,11 +1245,13 @@ function normalizeState(raw: any): DressrState {
                 ...(ww.storyOnly === true ? { storyOnly: true } : {}),
                 // 1.1.7: keep the "wears an empty outfit" flag across loads.
                 ...(ww.wornEmpty === true ? { wornEmpty: true } : {}),
+                ...(Array.isArray(ww.dressRules) && sanitizeDressRuleTokens(ww.dressRules).length ? { dressRules: sanitizeDressRuleTokens(ww.dressRules) } : {}),
                 recentOutfitIds: Array.isArray(ww.recentOutfitIds) ? Array.from(new Set(ww.recentOutfitIds.map((x: any) => String(x || "").trim()).filter(Boolean))) : [],
                 lastTryOnPhotoId: typeof ww.lastTryOnPhotoId === "string" && ww.lastTryOnPhotoId ? ww.lastTryOnPhotoId : null,
                 lastTryOnPrompt: typeof ww.lastTryOnPrompt === "string" && ww.lastTryOnPrompt ? ww.lastTryOnPrompt : null,
                 updatedAt: Number(ww.updatedAt) || nowMs(),
-                uniform: normalizeWornUniform(ww.uniform)
+                uniform: normalizeWornUniform(ww.uniform),
+                ...normalizeAmbient(ww.ambient)
             };
         }
     }
@@ -1268,6 +1332,15 @@ function normalizeState(raw: any): DressrState {
             }
         }
     }
+    // 1.13.3: an older version could leave a locked piece in two slots after an
+    // edit of its slot. It stays only in the slot it has now.
+    for (const w of Object.values(base.wardrobes)) {
+        for (const k of WEAR_KEYS) {
+            const it = base.itemsById[w.equippedBySlot[k] || ""];
+            if (it && it.slot !== wearKeySlot(k) && WEAR_KEYS.some(k2 => k2 !== k && w.equippedBySlot[k2] === it.id)) delete w.equippedBySlot[k];
+        }
+        compactAccessoryKeys(w.equippedBySlot);
+    }
     // 1.5.0: locked pieces are on.
     enforceItemLocks(base);
     return base;
@@ -1280,6 +1353,10 @@ let _loadPromise: Promise<DressrState> | null = null;
 // 1.1.1: true when the stored state could not be read. Saves are then
 // blocked, so an empty default state never overwrites the real closet.
 let _stateLoadFailed = false;
+// 1.13.3: the empty states that loadState gave out after a failed read. A
+// handler can hold one while a later read succeeds, which turns
+// _stateLoadFailed off, so saveState refuses these objects themselves.
+const _unreadStates = new WeakSet<object>();
 
 async function loadState(forceReload = false): Promise<DressrState> {
     if (_stateCache && !forceReload) return _stateCache;
@@ -1317,14 +1394,17 @@ async function loadStateFromStorage(): Promise<DressrState> {
         _stateLoadFailed = true;
         api.v1.error(`[Dressr] Failed to load state: ${String((e as any)?.message || e)}. Saves are paused until the closet loads.`);
         // Not cached: the next call tries to read storage again.
-        return createDefaultState();
+        const unread = createDefaultState();
+        _unreadStates.add(unread);
+        return unread;
     }
     _stateCache = createDefaultState();
     return _stateCache;
 }
 
-async function saveState(state: DressrState): Promise<void> {
-    if (_stateLoadFailed && state !== _stateCache) {
+// 1.10.0: skipLiveSync for the save of a Live Sync pass itself.
+async function saveState(state: DressrState, skipLiveSync = false): Promise<void> {
+    if (_unreadStates.has(state) || (_stateLoadFailed && state !== _stateCache)) {
         api.v1.error("[Dressr] Save skipped: the stored closet could not be read, and this save would overwrite it.");
         return;
     }
@@ -1339,6 +1419,7 @@ async function saveState(state: DressrState): Promise<void> {
         }
     });
     await _saveQueue;
+    if (!skipLiveSync) scheduleLiveDressrSync();
 }
 
 function getEffectivePrompt(state: DressrState, key: DressrPromptKey): string {
@@ -1413,16 +1494,22 @@ async function broadcastHostDiscover(): Promise<void> {
 function callHostRpc(method: string, params: Record<string, any> = {}, timeoutMs = 45000): Promise<any> {
     return new Promise((resolve, reject) => {
         const requestId = `wb_rpc_${++_rpcCounter}_${Date.now().toString(36)}`;
-        _pendingRpcs.set(requestId, { resolve, reject });
-        try {
-            api.v1.timers.setTimeout(() => {
-                const entry = _pendingRpcs.get(requestId);
-                if (entry) {
-                    _pendingRpcs.delete(requestId);
-                    entry.reject(new Error(`RPC timeout: ${method}`));
-                }
-            }, timeoutMs);
-        } catch { }
+        let token = 0;
+        const entry = {
+            resolve, reject, timeoutMs,
+            arm: (ms: number) => {
+                const mine = ++token;
+                try {
+                    api.v1.timers.setTimeout(() => {
+                        if (mine !== token || _pendingRpcs.get(requestId) !== entry) return;
+                        _pendingRpcs.delete(requestId);
+                        reject(new Error(`RPC timeout: ${method}`));
+                    }, ms);
+                } catch { }
+            }
+        };
+        _pendingRpcs.set(requestId, entry);
+        entry.arm(timeoutMs);
         sendToHost({
             type: "rpc:request",
             requestId,
@@ -1478,6 +1565,8 @@ async function registerWithHost(): Promise<void> {
 // back to the raw id, so the story text waits for the list (see
 // ensureContactsLoaded). Before, Dressr wrote "04b1f3b4-...'s other clothes"
 // into the story context after every reload until the app was opened.
+// 1.13.3: and once the ages are known too (refreshAdultFlags), since code that
+// waits for the list also asks isIntimateAllowed.
 let _contactsLoaded = false;
 let _contactsLoadPromise: Promise<void> | null = null;
 
@@ -1489,6 +1578,9 @@ async function ensureContactsLoaded(): Promise<boolean> {
     await _contactsLoadPromise;
     return _contactsLoaded;
 }
+
+// 1.15.0: the ID of the player's own profile in NAIPhone.
+const PLAYER_ID = "__PROTAGONIST__";
 
 async function refreshAdultFlags(): Promise<void> {
     const ids = _contacts.map(c => c.lorebookId).filter(Boolean);
@@ -1505,13 +1597,15 @@ async function refreshHostData(): Promise<void> {
     try {
         const contactsRes = await callHostRpc("getContacts", { avatarSize: 44 }, 15000);
         if (contactsRes && Array.isArray(contactsRes.contacts)) {
-            _contactsLoaded = true;
             _contacts = contactsRes.contacts
                 // 1.1.6: the host ids are "__PROTAGONIST__" and "__SYSTEM__", so the player profile
                 // ("Player") showed as a character and was picked first.
-                .filter((c: any) => !c.isGroup && c.lorebookId && ["protagonist", "system", "__PROTAGONIST__", "__SYSTEM__"].indexOf(String(c.lorebookId)) === -1)
+                // 1.15.0: the player's profile has a closet too. It is last in the list, so it is never picked first.
+                .filter((c: any) => !c.isGroup && c.lorebookId && ["protagonist", "system", "__SYSTEM__"].indexOf(String(c.lorebookId)) === -1)
+                .sort((a: any, b: any) => Number(a.lorebookId === PLAYER_ID) - Number(b.lorebookId === PLAYER_ID))
                 .map((c: any) => ({
                     lorebookId: String(c.lorebookId),
+                    ...(c.lorebookId === PLAYER_ID ? { isPlayer: true } : {}),
                     displayName: String(c.displayName || c.fullName || c.lorebookId),
                     fullName: String(c.fullName || c.displayName || c.lorebookId),
                     gender: String(c.gender || "").trim().toLowerCase(),
@@ -1525,6 +1619,7 @@ async function refreshHostData(): Promise<void> {
             if (contactsRes.currentPersonaId) _currentPersonaId = String(contactsRes.currentPersonaId);
             syncAdultFlagFromPayload(contactsRes);
             await refreshAdultFlags();
+            _contactsLoaded = true;
         }
     } catch (e) {
         api.v1.error(`[Dressr] getContacts failed: ${String((e as any)?.message || e)}`);
@@ -1641,15 +1736,29 @@ function getEquippedItemsForCharacter(state: DressrState, characterId: string): 
     return { wearable, props, bySlot };
 }
 
+// 1.13.3: the base pieces that are worn together: the first one of each slot
+// (accessories up to 6). A dress never goes on with a top or a bottom: the two
+// win when both are there, else the dress, as in generateBaseOutfitItemsForCharacter.
+function baseOutfitPieces(state: DressrState, w: CharacterWardrobeState): DressrItem[] {
+    const out: DressrItem[] = [];
+    for (const id of w.baseItemIds || []) {
+        const it = state.itemsById[id];
+        if (!it || it.slot === "room_prop" || out.includes(it)) continue;
+        const same = out.filter(x => x.slot === it.slot).length;
+        if (same < (it.slot === "accessory" ? ACCESSORY_KEYS.length : 1)) out.push(it);
+    }
+    const has = (sl: DressrSlot) => out.some(it => it.slot === sl);
+    if (!has("full_body") || (!has("top") && !has("bottom"))) return out;
+    const twoPiece = has("top") && has("bottom");
+    return out.filter(it => twoPiece ? it.slot !== "full_body" : (it.slot !== "top" && it.slot !== "bottom"));
+}
+
 function isWearingExactBaseOutfit(state: DressrState, characterId: string): boolean {
     const w = state.wardrobes[characterId];
     if (!w || !Array.isArray(w.baseItemIds) || w.baseItemIds.length === 0) return false;
     const { wearable } = getEquippedItemsForCharacter(state, characterId);
     const activeIds = new Set(wearable.map(it => it.id));
-    const baseWearableIds = w.baseItemIds.filter(id => {
-        const it = state.itemsById[id];
-        return !!it && it.slot !== "room_prop";
-    });
+    const baseWearableIds = baseOutfitPieces(state, w).map(it => it.id);
     if (baseWearableIds.length === 0 || activeIds.size !== baseWearableIds.length) return false;
     return baseWearableIds.every(id => activeIds.has(id));
 }
@@ -1799,6 +1908,195 @@ function newDressRules(): DressRules {
     return { keys: new Set(), values: {} };
 }
 
+// 1.11.0: clean rule words, as "## dressr:" holds them without the prefix:
+// "no_bra", "pool.never_bikinis", "never_color=pink,yellow". The name part is
+// lower case, and each word appears once.
+const DRESS_RULE_TOKEN_RE = /^[a-z_]+(?:\.[a-z_]+)?(?:=[^\s#]+)?$/;
+function sanitizeDressRuleTokens(raw: any): string[] {
+    const list = Array.isArray(raw) ? raw : String(raw || "").split(/\s+/);
+    const out: string[] = [];
+    for (const r of list) {
+        let t = String(r || "").trim().replace(/^#+/, "").replace(/^(?:dressr|dress):/i, "");
+        const eq = t.indexOf("=");
+        t = eq >= 0 ? t.slice(0, eq).toLowerCase() + t.slice(eq) : t.toLowerCase();
+        if (t && DRESS_RULE_TOKEN_RE.test(t) && out.indexOf(t) < 0) out.push(t);
+        if (out.length >= 60) break;
+    }
+    return out;
+}
+
+// The rule words of a "## dressr:" line, or [] for any other line.
+function dressRuleTokensOfLine(line: string): string[] {
+    if (!/^\s*##/.test(line)) return [];
+    const words: string[] = [];
+    DRESS_RULE_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = DRESS_RULE_RE.exec(line)) !== null) words.push(m[1] + (m[2] ? "=" + m[2] : ""));
+    return sanitizeDressRuleTokens(words);
+}
+
+// One "## dressr:" line for the rule words, or "" when there are none.
+function dressRuleLine(tokens: string[] | undefined): string {
+    const t = sanitizeDressRuleTokens(tokens || []);
+    return t.length ? "## " + t.map(x => "dressr:" + x).join(" ") : "";
+}
+
+// ── Dress rule editor (1.12.0) ───────────────────────────────────────────────
+// The Dress Rules page in Opts edits w.dressRules with switches, choices and
+// fields. A rule word is "[category.]name[=value]". The page works on one
+// scope at a time: "" for all outfits, or one outfit category.
+
+// The canonical scope of a category prefix, or null when it is no category.
+function dressRuleScope(raw: string): OutfitCategory | null {
+    const c = raw.toLowerCase();
+    return DRESS_CATEGORY_ALIASES[c] || (OUTFIT_CATEGORY_META[c as OutfitCategory] ? c as OutfitCategory : null);
+}
+
+function splitDressRuleWord(t: string): { scope: string; name: string; value: string } | null {
+    const m = /^(?:([a-z_]+)\.)?([a-z_]+)(?:=(.*))?$/.exec(t);
+    if (!m) return null;
+    let scope = "";
+    if (m[1]) {
+        const sc = dressRuleScope(m[1]);
+        if (!sc) return null;
+        scope = sc;
+    }
+    let name = canonDressRule(m[2]);
+    name = DRESS_SLEEP_ALIASES[name] || name;
+    return { scope, name, value: m[3] || "" };
+}
+
+function joinDressRuleWord(scope: string, name: string, value: string): string {
+    return (scope ? scope + "." : "") + name + (value ? "=" + value : "");
+}
+
+// The words in canonical form: aliases become their rule name, and
+// "no_underwear" / "always_underwear" become their two parts, so the page can
+// switch the bra and the bottoms one at a time. A word that the page cannot
+// read stays as it is.
+function canonDressRuleWords(words: string[] | undefined): string[] {
+    const out: string[] = [];
+    const add = (t: string) => { if (out.indexOf(t) < 0) out.push(t); };
+    for (const t of sanitizeDressRuleTokens(words || [])) {
+        const p = splitDressRuleWord(t);
+        if (!p) { add(t); continue; }
+        if (p.name === "no_underwear") { add(joinDressRuleWord(p.scope, "no_bra", "")); add(joinDressRuleWord(p.scope, "no_panties", "")); continue; }
+        if (p.name === "always_underwear") { add(joinDressRuleWord(p.scope, "always_bra", "")); add(joinDressRuleWord(p.scope, "always_panties", "")); continue; }
+        add(joinDressRuleWord(p.scope, p.name, p.value));
+    }
+    return out;
+}
+
+// name -> value ("" for a plain rule) of the words in one scope.
+function dressRulesInScope(words: string[] | undefined, scope: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const t of canonDressRuleWords(words)) {
+        const p = splitDressRuleWord(t);
+        if (!p || p.scope !== scope) continue;
+        out[p.name] = out[p.name] && p.value ? out[p.name] + "," + p.value : (out[p.name] || p.value);
+    }
+    return out;
+}
+
+// Removes the words with these names in the scope, then adds the new words.
+function replaceDressRuleWords(words: string[] | undefined, scope: string, names: string[], add: string[]): string[] {
+    const kept = canonDressRuleWords(words).filter(t => {
+        const p = splitDressRuleWord(t);
+        return !p || p.scope !== scope || names.indexOf(p.name) < 0;
+    });
+    return sanitizeDressRuleTokens([...kept, ...add.map(a => (scope ? scope + "." : "") + a)]);
+}
+
+// "hot pink, lime green" -> "hot_pink,lime_green".
+function dressRuleValueOfText(text: string): string {
+    return String(text || "").split(",").map(s => s.trim().toLowerCase().replace(/\s+/g, "_").replace(/[#=]/g, "")).filter(Boolean).join(",");
+}
+
+type DressRuleChoice = { id: string; label: string; options: Array<[string, string]> };
+type DressRuleGroup = {
+    title: string;
+    adult?: boolean;
+    allOnly?: boolean;
+    note?: string;
+    toggles?: Array<[string, string]>;
+    choices?: DressRuleChoice[];
+    texts?: Array<[string, string, string]>;
+};
+
+// Every rule that Dressr knows. A choice option is a whole word, such as
+// "presents=feminine". A text field is a rule with a value list.
+const DRESS_RULE_GROUPS: DressRuleGroup[] = [
+    {
+        title: "👙 Underwear", adult: true,
+        choices: [
+            { id: "bra", label: "Bra", options: [["", "Default"], ["no_bra", "Never"], ["always_bra", "Always"]] },
+            { id: "panties", label: "Underwear bottoms", options: [["", "Default"], ["no_panties", "Never"], ["always_panties", "Always"]] }
+        ],
+        toggles: [["never_thongs", "No thongs"], ["never_lingerie", "No lingerie"]]
+    },
+    {
+        title: "👗 Garments",
+        toggles: [
+            ["never_skirts", "No skirts"], ["never_short_skirts", "No short skirts"], ["never_dresses", "No dresses"],
+            ["never_pants", "No pants"], ["never_jeans", "No jeans"], ["never_shorts", "No shorts"],
+            ["never_crop_tops", "No crop tops"], ["never_sleeveless", "No sleeveless"], ["never_hoodies", "No hoodies"],
+            ["never_hats", "No hats"], ["never_ties", "No ties"], ["never_bikinis", "No bikinis"],
+            ["never_socks", "No socks"], ["never_stockings", "No stockings"]
+        ],
+        choices: [{ id: "bottom", label: "Always wears", options: [["", "Default"], ["always_skirts", "Skirts"], ["always_pants", "Pants"], ["always_dresses", "Dresses"]] }]
+    },
+    {
+        title: "👠 Shoes",
+        toggles: [["never_heels", "No heels"], ["never_boots", "No boots"], ["never_sandals", "No sandals"], ["barefoot_at_home", "Barefoot at home"]],
+        choices: [{ id: "shoes", label: "Shoes are always", options: [["", "Default"], ["always_heels", "Heels"], ["always_flats", "Flats"], ["always_boots", "Boots"], ["always_sneakers", "Sneakers"]] }]
+    },
+    {
+        title: "🧶 Materials",
+        toggles: [["never_leather", "No leather"], ["never_fur", "No fur"], ["never_wool", "No wool"], ["never_silk", "No silk"], ["never_latex", "No latex"]]
+    },
+    {
+        title: "🎨 Colors & Patterns",
+        toggles: [["never_prints", "Solid colors only"], ["never_logos", "No logos"]],
+        texts: [["never_color", "Never these colors", "pink, yellow"], ["only_colors", "Only these colors", "black, grey, purple"], ["colors", "Prefers these colors", "black, navy"]]
+    },
+    {
+        title: "🧕 Modesty",
+        toggles: [["modest", "Modest"], ["always_long_sleeves", "Always long sleeves"]],
+        choices: [{ id: "head", label: "Head covering", options: [["", "None"], ["always_hijab", "Hijab"], ["always_headscarf", "Headscarf"]] }]
+    },
+    {
+        title: "🌙 Sleep", adult: true, allOnly: true, note: "Only for Sleepwear outfits, with adult content on.",
+        choices: [{ id: "sleep", label: "Sleeps", options: [["", "Default"], ["sleeps_nude", "Nude"], ["sleeps_underwear", "In underwear"], ["sleeps_bottoms", "In bottoms only"]] }],
+        texts: [["sleeps_in", "Sleeps in", "oversized tee"]]
+    },
+    {
+        title: "✨ Style",
+        choices: [{ id: "presents", label: "Presents", options: [["", "Default"], ["presents=masculine", "Masculine"], ["presents=feminine", "Feminine"], ["presents=androgynous", "Androgynous"]] }],
+        texts: [["style", "Style", "dark academia"]]
+    }
+];
+
+function dressRuleNameOf(word: string): string {
+    const i = word.indexOf("=");
+    return i < 0 ? word : word.slice(0, i);
+}
+
+// The names that the page shows. Every other word goes in "Other rules".
+function knownDressRuleNames(): string[] {
+    const out: string[] = [];
+    for (const g of DRESS_RULE_GROUPS) {
+        for (const t of g.toggles || []) out.push(t[0]);
+        for (const c of g.choices || []) for (const o of c.options) if (o[0]) out.push(dressRuleNameOf(o[0]));
+        for (const x of g.texts || []) out.push(x[0]);
+    }
+    return out;
+}
+
+function findDressRuleChoice(id: string): DressRuleChoice | null {
+    for (const g of DRESS_RULE_GROUPS) for (const c of g.choices || []) if (c.id === id) return c;
+    return null;
+}
+
 function parseDressRules(text: string): DressRules {
     const rules = newDressRules();
     for (const line of String(text || "").split("\n")) {
@@ -1840,8 +2138,14 @@ function dressRulesFor(rules: DressRules | undefined, category: OutfitCategory |
 
 const _dressRulesCache: Record<string, { at: number; rules: DressRules }> = {};
 
+// 1.12.0: the rule words of each character's own lorebook entry, for the Dress Rules page.
+const _entryDressRuleWords: Record<string, string[]> = {};
+
 function rememberDressRules(characterId: string, text: string): DressRules {
-    const rules = parseDressRules(text);
+    _entryDressRuleWords[characterId] = sanitizeDressRuleTokens(String(text || "").split("\n").reduce((acc: string[], l) => acc.concat(dressRuleTokensOfLine(l)), []));
+    // 1.11.0: the rules kept in Dressr apply too.
+    const own = dressRuleLine(_stateCache?.wardrobes?.[characterId]?.dressRules);
+    const rules = parseDressRules(own ? `${text}\n${own}` : text);
     _dressRulesCache[characterId] = { at: nowMs(), rules };
     return rules;
 }
@@ -3883,6 +4187,8 @@ async function pushAllActiveOutfitSnapshots(
     // ("adult_toggle" goes to other apps, Core still gets "sync").
     coverageReason?: string
 ): Promise<void> {
+    // 1.14.0: the places first, several at a time. pushWardrobeForCharacter reads them from the cache.
+    await forEachLimited(Object.keys(state.wardrobes), 8, async cid => { await fetchCharacterLocationStatus(cid); });
     for (const cid of Object.keys(state.wardrobes)) {
         const snap = assembleOutfitSnapshot(state, cid);
         const coverage = computeCoverageForCharacter(state, cid);
@@ -3907,8 +4213,9 @@ async function hydrateExternalOverridesFromCore(state: DressrState): Promise<voi
     for (const c of _contacts) {
         if (c && c.lorebookId) candidateIds.add(c.lorebookId);
     }
-    for (const cid of candidateIds) {
-        if (!cid) continue;
+    // 1.14.0: several at a time. One after another, many contacts made Dressr open slowly.
+    await forEachLimited(Array.from(candidateIds), 8, async cid => {
+        if (!cid) return;
         try {
             const stack = await callHostRpc("getOutfitStack", {
                 characterId: cid,
@@ -3937,7 +4244,265 @@ async function hydrateExternalOverridesFromCore(state: DressrState): Promise<voi
         } catch {
             // Core may be older or busy; fall back silently to live invalidation events
         }
+    });
+}
+
+// 1.14.0: runs fn for each entry, at most `limit` at the same time.
+async function forEachLimited<T>(list: T[], limit: number, fn: (x: T) => Promise<void>): Promise<void> {
+    let next = 0;
+    const worker = async () => {
+        while (next < list.length) await fn(list[next++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
+}
+
+// ── Outfits for a place, made by AI (1.13.0) ────────────────────────────────
+// With the setting "autoGenerateLocationOutfits" on, a character who goes to
+// a place whose outfit hint (Mapr's suggestedOutfitCategory) has no saved
+// outfit of that category gets one from ✨ Generate Outfit. One generation
+// runs at a time, so a schedule that moves many characters at once does not
+// start a burst of them. A failed generation waits LOCATION_GEN_RETRY_MS
+// before the same character and category try again. The new outfit goes on
+// only with "autoMatchLocationOutfits" on and the character still at a place
+// of that category.
+const LOCATION_GEN_RETRY_MS = 30 * 60 * 1000;
+const _locationGenQueue: Array<{ cid: string; cat: OutfitCategory }> = [];
+const _locationGenFailedAt: Record<string, number> = {};
+let _locationGenRunning = "";
+// The outfit category of each character's place, from the last location message.
+const _lastLocationCategory: Record<string, OutfitCategory> = {};
+
+// =============================================================================
+// 1.15.0: Follow the time and the weather (setting followTimeAndWeather, off by default)
+// Night at home (or at no known place): a saved Sleepwear outfit goes on, and
+// the earlier clothes come back in the morning or when they leave. Outdoors in
+// wet or cold weather: a coat or jacket from the closet goes on over the
+// clothes, and comes off again. Both happen once: after the player changes the
+// clothes by hand, nothing changes them again until the night or the weather ends.
+// No AI generation. Not for the character that the player plays.
+// =============================================================================
+
+const COAT_RE = /\b(?:coats?|overcoat|raincoat|jacket|parka|anorak|windbreaker|poncho|puffer|peacoat|slicker|mackintosh)\b/i;
+const NOT_COAT_RE = /\b(?:lab coat|suit jacket|dinner jacket|tuxedo jacket|bed jacket)\b/i;
+const RAIN_COAT_RE = /\b(?:rain|raincoat|waterproof|slicker|poncho|trench|mackintosh|anorak|windbreaker)\b/i;
+const WARM_COAT_RE = /\b(?:wool|woolen|puffer|parka|down|winter|peacoat|overcoat|camel|fleece|fur|padded|quilted|thick)\b/i;
+const COLD_DEGREES = 8;
+
+let _ambientClock: { night: boolean; wet: boolean; cold: boolean } | null = null;
+let _ambientQueue: Promise<void> = Promise.resolve();
+
+// A naiphone:clock:tick message. True when something that matters here changed.
+function noteAmbientClock(data: any): boolean {
+    if (!data || typeof data !== "object" || !data.timeOfDay) return false;
+    const cond = String(data.weather?.condition || "").toLowerCase();
+    const temp = Number(data.weather?.temperature ?? NaN);
+    const next = {
+        night: data.timeOfDay === "night" && data.clock?.enabled !== false,
+        wet: /rain|shower|thunder|lightning|snow/.test(cond),
+        cold: cond === "snow" || (isFinite(temp) && temp <= COLD_DEGREES)
+    };
+    const was = _ambientClock;
+    _ambientClock = next;
+    return !was || was.night !== next.night || was.wet !== next.wet || was.cold !== next.cold;
+}
+
+// One check at a time. Without cids, every character with a closet.
+function queueAmbientCheck(cids?: string[]): Promise<void> {
+    _ambientQueue = _ambientQueue.then(() => runAmbientCheck(cids)).catch(e => {
+        api.v1.error(`[Dressr] Time and weather check failed: ${formatErr(e)}`);
+    });
+    return _ambientQueue;
+}
+
+async function runAmbientCheck(cids?: string[]): Promise<void> {
+    const state = await loadState();
+    const ids = (cids || Object.keys(state.wardrobes)).filter(cid => !!state.wardrobes[cid] && (state.settings.followTimeAndWeather || !!state.wardrobes[cid].ambient));
+    if (!ids.length) return;
+    if (!_ambientClock) {
+        try { noteAmbientClock(await callHostRpc("getClockState", {}, 8000)); } catch { }
     }
+    if (!_ambientClock || !(await ensureContactsLoaded())) return;
+    await forEachLimited(ids, 8, async cid => { await fetchCharacterLocationStatus(cid); });
+    let redraw = false;
+    for (const cid of ids) if (await ambientCheckFor(state, cid) && cid === _selectedCharacterId) redraw = true;
+    if (redraw && _isOpen) await renderCurrentScreen(false);
+}
+
+function pickWeatherCoat(state: DressrState, cid: string, wet: boolean, cold: boolean): DressrItem | null {
+    const w = ensureWardrobe(state, cid);
+    let best: DressrItem | null = null;
+    let bestScore = 0;
+    for (const id of w.ownedItemIds) {
+        const it = state.itemsById[id];
+        if (!it || it.slot !== "overwear" || it.temporary) continue;
+        const text = `${it.name} ${it.v5Tags}`;
+        if (!COAT_RE.test(text) || NOT_COAT_RE.test(text)) continue;
+        const score = 1 + (wet && RAIN_COAT_RE.test(text) ? 2 : 0) + (cold && WARM_COAT_RE.test(text) ? 2 : 0);
+        if (score > bestScore) { best = it; bestScore = score; }
+    }
+    return best;
+}
+
+// True when the clothes changed.
+async function ambientCheckFor(state: DressrState, cid: string): Promise<boolean> {
+    const w = state.wardrobes[cid];
+    const clock = _ambientClock;
+    const contact = getContactById(cid);
+    if (!w || !clock || !contact || contact.isPlayer || cid === _persona.id || w.storyOnly) return false;
+    // Another app dresses them now.
+    if (w.uniform || _externalOverrideByChar[cid]?.mode === "override") return false;
+    const on = state.settings.followTimeAndWeather;
+    let loc = await fetchCharacterLocationStatus(cid);
+    const badWeather = clock.wet || clock.cold;
+    if (on && loc.known && !loc.isHome && badWeather && loc.outdoors === undefined) loc = await fetchCharacterLocationStatus(cid, true);
+    const away = loc.known && !loc.isHome;
+    const wantCoat = on && away && badWeather && loc.outdoors === true;
+    const wantSleepwear = on && clock.night && !away;
+    const amb: AmbientWear = { ...(w.ambient || {}) };
+    const store = () => { if (amb.night || amb.coat) w.ambient = amb; else delete w.ambient; };
+    let changed = false;
+    const finish = async (undo: UndoMark, label: string) => {
+        w.updatedAt = nowMs();
+        delete _slotValidationCache[cid];
+        store();
+        await saveState(state);
+        commitUndo(state, undo, label, true);
+        await pushOutfitSnapshotForCharacter(state, cid, "time_weather");
+        changed = true;
+    };
+
+    // 1. The coat comes off.
+    if (amb.coat && !wantCoat) {
+        const id = amb.coat;
+        const undo = beginUndo(state, cid);
+        delete amb.coat;
+        if (w.equippedBySlot.overwear === id && !isItemLocked(state, id)) {
+            delete w.equippedBySlot.overwear;
+            await finish(undo, `Took off "${state.itemsById[id]?.name || "the coat"}"`);
+        } else {
+            store();
+            await saveState(state);
+        }
+    }
+    // 2. Sleepwear on, or the earlier clothes back.
+    if (wantSleepwear && !amb.night) {
+        const outfits = getSavedOutfitsForCharacter(state, cid).filter(o => !isOutfitSet(o) && o.category === "sleepwear");
+        if (outfits.length) {
+            const worn = outfits.some(o => isSavedOutfitCurrentlyEquipped(state, cid, o, true));
+            const fresh = outfits.filter(o => !w.recentOutfitIds.includes(o.id));
+            const pool = fresh.length ? fresh : outfits;
+            const pick = pool[Math.floor(Math.random() * pool.length)];
+            amb.night = worn ? { outfitId: "", prev: {} } : { outfitId: pick.id, prev: { ...w.equippedBySlot }, ...(w.wornEmpty ? { prevEmpty: true } : {}) };
+            store();
+            if (worn) {
+                await saveState(state);
+            } else {
+                if (!fresh.length) w.recentOutfitIds = w.recentOutfitIds.filter(id => !outfits.some(o => o.id === id));
+                await loadSavedOutfitForCharacter(state, cid, pick.id, "time_weather");
+                changed = true;
+            }
+        }
+    } else if (!wantSleepwear && amb.night) {
+        const n = amb.night;
+        const outfit = n.outfitId ? getSavedOutfitsForCharacter(state, cid).find(o => o.id === n.outfitId) : undefined;
+        const still = !!outfit && isSavedOutfitCurrentlyEquipped(state, cid, outfit, true);
+        const undo = beginUndo(state, cid);
+        delete amb.night;
+        if (still) {
+            const prop = w.equippedBySlot.room_prop;
+            const back: WearMap = {};
+            for (const k of WEAR_KEYS) if (k !== "room_prop" && n.prev[k] && state.itemsById[n.prev[k]!]) back[k] = n.prev[k];
+            compactAccessoryKeys(back);
+            w.equippedBySlot = { ...back, ...(prop ? { room_prop: prop } : {}) };
+            if (n.prevEmpty) w.wornEmpty = true;
+            else delete w.wornEmpty;
+            await finish(undo, "Changed out of sleepwear");
+        } else {
+            store();
+            await saveState(state);
+        }
+    }
+    // 3. A coat over clothes. With nothing worn, a coat alone would be the whole outfit.
+    const dressed = WEAR_KEYS.some(k => k !== "room_prop" && k !== "overwear" && !!w.equippedBySlot[k]);
+    if (wantCoat && !amb.coat && dressed && !w.equippedBySlot.overwear && !w.equippedBySlot.lingerie) {
+        const coat = pickWeatherCoat(state, cid, clock.wet, clock.cold);
+        if (coat) {
+            const undo = beginUndo(state, cid);
+            if (equipItemInWardrobe(state, cid, coat.id)) {
+                amb.coat = coat.id;
+                await finish(undo, `Put on "${coat.name}" for the weather`);
+            }
+        }
+    }
+    return changed;
+}
+
+// After a place put a whole new outfit on, the coat of the weather is gone, so it can go on again.
+async function ambientAfterPlaceOutfit(state: DressrState, cid: string): Promise<void> {
+    const w = state.wardrobes[cid];
+    if (w && w.ambient && w.ambient.coat && w.equippedBySlot.overwear !== w.ambient.coat) {
+        const night = w.ambient.night;
+        if (night) w.ambient = { night };
+        else delete w.ambient;
+    }
+    await queueAmbientCheck([cid]);
+}
+
+function queueLocationOutfitGeneration(cid: string, cat: OutfitCategory): void {
+    const key = `${cid}|${cat}`;
+    if (_locationGenRunning === key || _locationGenQueue.some(q => q.cid === cid && q.cat === cat)) return;
+    if (nowMs() - (_locationGenFailedAt[key] || 0) < LOCATION_GEN_RETRY_MS) return;
+    _locationGenQueue.push({ cid, cat });
+    if (!_locationGenRunning) {
+        runLocationOutfitQueue().catch(e => api.v1.error(`[Dressr] Place outfit queue failed: ${formatErr(e)}`));
+    }
+}
+
+async function runLocationOutfitQueue(): Promise<void> {
+    while (_locationGenQueue.length) {
+        const job = _locationGenQueue.shift()!;
+        const key = `${job.cid}|${job.cat}`;
+        _locationGenRunning = key;
+        try {
+            if (!(await generateLocationOutfit(job.cid, job.cat))) _locationGenFailedAt[key] = nowMs();
+        } catch (e) {
+            _locationGenFailedAt[key] = nowMs();
+            api.v1.error(`[Dressr] Place outfit for ${job.cid} failed: ${formatErr(e)}`);
+        } finally {
+            _locationGenRunning = "";
+        }
+    }
+}
+
+// False when the generation failed. True when it made an outfit, or when
+// nothing was needed any more.
+async function generateLocationOutfit(cid: string, cat: OutfitCategory): Promise<boolean> {
+    const state = await loadState();
+    if (!state.settings.autoGenerateLocationOutfits || !getContactById(cid)) return true;
+    if (OUTFIT_CATEGORY_META[cat].adultOnly && !isIntimateAllowed(state, cid)) return true;
+    // An outfit of this category may have come in the meantime.
+    if (getSavedOutfitsForCharacter(state, cid).some(o => !isOutfitSet(o) && o.category === cat)) return true;
+    const place = _characterLocationCache[cid]?.locationLabel || "";
+    const notes = place ? `For ${place}.` : "";
+    const res = await generateOutfitForCharacter(state, cid, cat, notes, false);
+    if (!res.ok || !res.outfit) {
+        api.v1.error(`[Dressr] Place outfit for ${getContactName(cid)} (${cat}): ${res.error || "no outfit"}`);
+        return false;
+    }
+    const st = await loadState();
+    const w = st.wardrobes[cid];
+    const wears = st.settings.autoMatchLocationOutfits && _lastLocationCategory[cid] === cat &&
+        !_externalOverrideByChar[cid] && !(w && w.uniform) && !(w && w.ambient && w.ambient.night);
+    if (wears) {
+        await loadSavedOutfitForCharacter(st, cid, res.outfit.id, "location_match");
+        await ambientAfterPlaceOutfit(st, cid);
+    }
+    const label = OUTFIT_CATEGORY_META[cat].label;
+    try {
+        api.v1.ui.toast(`Dressr: made a ${label} outfit for ${getContactName(cid)}${place ? ` at ${place}` : ""}${wears ? " and put it on" : ""}.`, { type: "info" });
+    } catch { }
+    if (_isOpen) await renderCurrentScreen(false);
+    return true;
 }
 
 function mapSuggestedLocationCategory(raw: string): OutfitCategory | null {
@@ -3952,6 +4517,138 @@ function mapSuggestedLocationCategory(raw: string): OutfitCategory | null {
     if (s === "home" || s === "lounge") return "loungewear";
     if (s === "dressy" || s === "party" || s === "evening" || s === "date") return "formal";
     return null;
+}
+
+// =============================================================================
+// 1.15.0: Undo of the last change of clothes, or of a delete
+// Kept in memory for each character, the newest last. An entry holds only what
+// the action changed, so an undo leaves later changes of other slots alone.
+// =============================================================================
+
+const UNDO_LIMIT = 10;
+type WearMap = Partial<Record<WearKey, string>>;
+
+interface UndoMark {
+    cid: string;
+    worn: WearMap;
+    empty: boolean;
+    uniform: string;
+    /** the pieces as they were: a delete only drops them from the state */
+    items: Record<string, DressrItem>;
+    ownedIds: string[];
+    baseIds: string[];
+    outfits: { outfit: SavedOutfit; ids: WearMap; picks: Partial<Record<OutfitSetGroup, string>> }[];
+}
+
+interface UndoEntry {
+    id: string;
+    label: string;
+    auto: boolean;
+    before: UndoMark;
+    wornAfter: WearMap;
+    uniformAfter: string;
+    lostItemIds: string[];
+    lostOutfitIds: string[];
+}
+
+let _undoByChar: Record<string, UndoEntry[]> = {};
+// The entry that the green message belongs to. Only that message shows an Undo button.
+let _toastUndoId = "";
+
+function lastUndo(cid: string): UndoEntry | null {
+    const list = _undoByChar[cid];
+    return list && list.length ? list[list.length - 1] : null;
+}
+
+// Call it right before the change.
+function beginUndo(state: DressrState, cid: string): UndoMark {
+    const w = ensureWardrobe(state, cid);
+    const items: Record<string, DressrItem> = {};
+    for (const id of [...w.ownedItemIds, ...(Object.values(w.equippedBySlot) as string[])]) if (id && state.itemsById[id]) items[id] = state.itemsById[id];
+    return {
+        cid,
+        worn: { ...w.equippedBySlot },
+        empty: w.wornEmpty === true,
+        uniform: JSON.stringify(w.uniform || null),
+        items,
+        ownedIds: [...w.ownedItemIds],
+        baseIds: [...(w.baseItemIds || [])],
+        outfits: getSavedOutfitsForCharacter(state, cid).map(o => ({ outfit: o, ids: { ...o.slotItemIds }, picks: { ...(o.setPicks || {}) } }))
+    };
+}
+
+// Call it right after the save (which puts locked pieces back), before the push.
+function commitUndo(state: DressrState, before: UndoMark, label: string, auto = false): void {
+    const w = ensureWardrobe(state, before.cid);
+    const uniformAfter = JSON.stringify(w.uniform || null);
+    const left = new Set(getSavedOutfitsForCharacter(state, before.cid).map(o => o.id));
+    const lostItemIds = Object.keys(before.items).filter(id => !state.itemsById[id]);
+    const lostOutfitIds = before.outfits.map(x => x.outfit.id).filter(id => !left.has(id));
+    const same = WEAR_KEYS.every(k => before.worn[k] === w.equippedBySlot[k]) && before.empty === (w.wornEmpty === true);
+    if (same && uniformAfter === before.uniform && !lostItemIds.length && !lostOutfitIds.length) return;
+    const list = _undoByChar[before.cid] || (_undoByChar[before.cid] = []);
+    const entry: UndoEntry = { id: makeId("undo"), label, auto, before, wornAfter: { ...w.equippedBySlot }, uniformAfter, lostItemIds, lostOutfitIds };
+    list.push(entry);
+    if (list.length > UNDO_LIMIT) list.splice(0, list.length - UNDO_LIMIT);
+    if (!auto) _toastUndoId = entry.id;
+}
+
+function undoLastChange(state: DressrState, cid: string): UndoEntry | null {
+    const list = _undoByChar[cid];
+    const u = list && list.pop();
+    if (!u) return null;
+    const b = u.before;
+    const w = ensureWardrobe(state, cid);
+    // 1. Deleted pieces go back to the closet and to the base outfit.
+    for (const id of u.lostItemIds) {
+        if (!state.itemsById[id]) state.itemsById[id] = b.items[id];
+        if (b.ownedIds.includes(id) && !w.ownedItemIds.includes(id)) w.ownedItemIds.push(id);
+        if (b.baseIds.includes(id) && !w.baseItemIds.includes(id)) {
+            w.baseItemIds.push(id);
+            w.baseOutfitTags = joinTags(w.baseItemIds.map(x => state.itemsById[x]?.v5Tags || "").filter(Boolean));
+        }
+    }
+    // 2. Deleted outfits, and the deleted pieces and sets inside the other outfits.
+    const outfits = getSavedOutfitsForCharacter(state, cid);
+    b.outfits.forEach((x, i) => {
+        if (u.lostOutfitIds.includes(x.outfit.id) && !outfits.some(o => o.id === x.outfit.id)) outfits.splice(Math.min(i, outfits.length), 0, x.outfit);
+        const o = outfits.find(y => y.id === x.outfit.id);
+        if (!o) return;
+        let changed = false;
+        for (const k of WEAR_KEYS) {
+            const id = x.ids[k];
+            if (id && !o.slotItemIds[k] && u.lostItemIds.includes(id)) { o.slotItemIds[k] = id; changed = true; }
+        }
+        for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+            const pick = x.picks[g];
+            if (pick && u.lostOutfitIds.includes(pick) && !(o.setPicks && o.setPicks[g])) { o.setPicks = { ...(o.setPicks || {}), [g]: pick }; changed = true; }
+        }
+        if (changed) { o.updatedAt = nowMs(); recomputeSavedOutfitSummary(state, o); }
+    });
+    // 3. The worn clothes, slot by slot. A slot that changed again later stays as it is.
+    // A piece that was lent for now left the storage when it came off.
+    const usable = (id: string): boolean => {
+        if (!state.itemsById[id] && b.items[id] && b.items[id].temporary) state.itemsById[id] = b.items[id];
+        return !!state.itemsById[id];
+    };
+    const cur = w.equippedBySlot;
+    for (const sl of SLOT_ORDER) {
+        const was = b.worn[sl];
+        if (sl === "accessory" || was === u.wornAfter[sl] || cur[sl] !== u.wornAfter[sl]) continue;
+        if (!was || !usable(was)) { delete cur[sl]; continue; }
+        cur[sl] = was;
+        for (const t of EQUIP_TAKES_OFF[sl] || []) if (cur[t] && cur[t] !== b.worn[t]) delete cur[t];
+    }
+    const accBefore = accessoryIdsOf(b.worn);
+    const accAfter = accessoryIdsOf(u.wornAfter);
+    const acc = accessoryIdsOf(cur).filter(id => accBefore.includes(id) || !accAfter.includes(id));
+    for (const id of accBefore) if (!accAfter.includes(id) && !acc.includes(id) && usable(id)) acc.push(id);
+    ACCESSORY_KEYS.forEach((k, i) => { if (acc[i]) cur[k] = acc[i]; else delete cur[k]; });
+    if (b.empty && !WEAR_KEYS.some(k => k !== "room_prop" && !!cur[k])) w.wornEmpty = true;
+    else delete w.wornEmpty;
+    if (b.uniform !== u.uniformAfter && JSON.stringify(w.uniform || null) === u.uniformAfter) w.uniform = normalizeWornUniform(JSON.parse(b.uniform));
+    w.updatedAt = nowMs();
+    return u;
 }
 
 function equipItemInWardrobe(state: DressrState, characterId: string, itemId: string): boolean {
@@ -4549,6 +5246,19 @@ async function handleHookAddItemCommand(fromScriptId: string, data: any): Promis
     if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
 }
 
+// 1.15.0
+function normalizeAmbient(raw: any): { ambient?: AmbientWear } {
+    if (!raw || typeof raw !== "object") return {};
+    const out: AmbientWear = {};
+    if (raw.night && typeof raw.night === "object") {
+        const prev: Partial<Record<WearKey, string>> = {};
+        for (const k of WEAR_KEYS) if (typeof raw.night.prev?.[k] === "string" && raw.night.prev[k]) prev[k] = raw.night.prev[k];
+        out.night = { outfitId: String(raw.night.outfitId || ""), prev, ...(raw.night.prevEmpty === true ? { prevEmpty: true } : {}) };
+    }
+    if (typeof raw.coat === "string" && raw.coat) out.coat = raw.coat;
+    return out.night || out.coat ? { ambient: out } : {};
+}
+
 function normalizeWornUniform(raw: any): WornUniformState | null {
     if (!raw || typeof raw !== "object" || typeof raw.outfitId !== "string" || !raw.outfitId) return null;
     const prev: Partial<Record<WearKey, string>> = {};
@@ -4785,12 +5495,16 @@ function endUniformInWardrobe(state: DressrState, cid: string): boolean {
 // out of the closet, worn slots, saved outfits and the uniform's restore list.
 // Before, loading an outfit or ending a uniform brought it back.
 function forgetItemEverywhere(state: DressrState, cid: string, itemId: string): void {
-    // 1.5.0: a piece that is gone is not locked. Callers refuse locked pieces first.
-    if (state.itemsById[itemId]) delete state.itemsById[itemId].lock;
+    // 1.5.0: callers refuse locked pieces first. 1.13.3: the piece leaves the
+    // storage too. Before, Sync Base found a deleted base piece there.
+    delete state.itemsById[itemId];
     const w = state.wardrobes[cid];
     if (w) {
         w.ownedItemIds = w.ownedItemIds.filter(id => id !== itemId);
-        if (Array.isArray(w.baseItemIds)) w.baseItemIds = w.baseItemIds.filter(id => id !== itemId);
+        if (Array.isArray(w.baseItemIds) && w.baseItemIds.includes(itemId)) {
+            w.baseItemIds = w.baseItemIds.filter(id => id !== itemId);
+            w.baseOutfitTags = joinTags(w.baseItemIds.map(id => state.itemsById[id]?.v5Tags || "").filter(Boolean));
+        }
         for (const sl of WEAR_KEYS) if (w.equippedBySlot[sl] === itemId) delete w.equippedBySlot[sl];
         compactAccessoryKeys(w.equippedBySlot);
         if (w.uniform) {
@@ -4840,6 +5554,8 @@ async function handleHookReleaseOutfitCommand(fromScriptId: string, data: any): 
     if (restored) await pushOutfitSnapshotForCharacter(state, cid, String(data.reason || "hook_command"), () => ack(true, true), hookSourceApp(data));
     else await ack(true, false);
     if (_isOpen && _selectedCharacterId === cid) await renderCurrentScreen(false);
+    // 1.15.0: the night can have started during the uniform.
+    await queueAmbientCheck([cid]);
 }
 
 // 1.5.0: the app and reason of a script lock.
@@ -5027,13 +5743,9 @@ function resetWardrobeToDefault(state: DressrState, characterId: string): void {
     w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
 
     // If base outfit items were generated from the character's lorebook, re-equip them cleanly
-    if (Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0) {
-        for (const id of w.baseItemIds) {
-            const item = state.itemsById[id];
-            if (!item || item.slot === "room_prop") continue;
-            if (!w.ownedItemIds.includes(id)) w.ownedItemIds.push(id);
-            putInWearMap(w.equippedBySlot, item.slot, id);
-        }
+    for (const item of baseOutfitPieces(state, w)) {
+        if (!w.ownedItemIds.includes(item.id)) w.ownedItemIds.push(item.id);
+        putInWearMap(w.equippedBySlot, item.slot, item.id);
     }
 
     w.updatedAt = nowMs();
@@ -5082,6 +5794,8 @@ interface ParsedDressrCharacterDef {
     resolvedLorebookEntryId: string;
     stickyAcrossApps: boolean | null;
     intimateTopWhenUnknown: boolean | null;
+    // 1.11.0: the words of its "## dressr:" lines, or null when it has none.
+    dressRules: string[] | null;
     baseItems: ParsedDressrItemDef[];
     outfits: ParsedDressrOutfitDef[];
     _sourceEntryId: string;
@@ -5229,6 +5943,7 @@ function createEmptyParsedDressrChar(charRef: string, sourceEntryId: string): Pa
         resolvedLorebookEntryId: "",
         stickyAcrossApps: null,
         intimateTopWhenUnknown: null,
+        dressRules: null,
         baseItems: [],
         outfits: [],
         _sourceEntryId: sourceEntryId
@@ -5266,6 +5981,11 @@ function parseDressrDataBlocksFromText(rawText: string, sourceEntryId: string): 
         for (let i = 0; i < lines.length; i++) {
             const trimmed = lines[i].trim();
             if (!trimmed) continue;
+            // 1.11.0: a "## dressr:" line in a character's part holds dress rules.
+            if (curChar && trimmed.indexOf("##") === 0) {
+                const ruleWords = dressRuleTokensOfLine(trimmed);
+                if (ruleWords.length) curChar.dressRules = sanitizeDressRuleTokens([...(curChar.dressRules || []), ...ruleWords]);
+            }
             if (trimmed.charAt(0) === "#" || trimmed.indexOf("//") === 0) continue;
 
             const secMatch = trimmed.match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
@@ -5512,6 +6232,7 @@ function collectDressrDataFromEntries(allEntries: any[]): DressrDataCollection {
                 if (pc.name && !target.name) target.name = pc.name;
                 if (pc.stickyAcrossApps !== null) target.stickyAcrossApps = pc.stickyAcrossApps;
                 if (pc.intimateTopWhenUnknown !== null) target.intimateTopWhenUnknown = pc.intimateTopWhenUnknown;
+                if (pc.dressRules) target.dressRules = sanitizeDressRuleTokens([...(target.dressRules || []), ...pc.dressRules]);
                 target.baseItems.push(...pc.baseItems);
                 target.outfits.push(...pc.outfits);
             }
@@ -5629,6 +6350,12 @@ function applyParsedDressrCharacterToState(
     if (parsedChar.intimateTopWhenUnknown !== null) {
         w.intimateTopAppliesWhenUnknown = parsedChar.intimateTopWhenUnknown;
     }
+    // 1.11.0: a section with rule lines sets the rules. A section with none
+    // keeps the rules that Dressr has, so an older section does not clear them.
+    if (parsedChar.dressRules && parsedChar.dressRules.length) {
+        w.dressRules = parsedChar.dressRules.slice();
+        delete _dressRulesCache[cid];
+    }
 
     let baseAdded = 0;
     let baseUpdated = 0;
@@ -5714,6 +6441,13 @@ function applyParsedDressrCharacterToState(
                     putInWearMap(w.equippedBySlot, slot, id);
                 }
                 baseAdded++;
+            }
+        }
+        // 1.13.3: no dress together with a top or a bottom.
+        if (!hadEquippedWearable) {
+            const fits = new Set(baseOutfitPieces(state, w).map(it => it.id));
+            for (const sl of ["full_body", "top", "bottom"] as DressrSlot[]) {
+                if (w.equippedBySlot[sl] && !fits.has(w.equippedBySlot[sl]!)) delete w.equippedBySlot[sl];
             }
         }
 
@@ -5998,6 +6732,95 @@ async function syncDressrDataFromLorebook(
     };
 }
 
+// 1.10.0: the lines of one character's section, from "[CHARACTER: name]" to
+// the end of its last outfit, or [] when the character has nothing to write.
+// Live Sync leaves out "equipped: true", so a change of clothes writes nothing.
+function dressrDataCharacterLines(state: DressrState, cid: string, withEquipped: boolean): string[] {
+    const lines: string[] = [];
+    const w = state.wardrobes[cid];
+    const baseItems = (w?.baseItemIds || [])
+        .map(id => state.itemsById[id])
+        .filter((it): it is DressrItem => !!it && it.slot !== "room_prop");
+    const outfits = getSavedOutfitsForCharacter(state, cid);
+
+    const ruleLine = dressRuleLine(w?.dressRules);
+    if (baseItems.length === 0 && outfits.length === 0 && !ruleLine) return [];
+
+    const charName = getContactName(cid);
+    lines.push(`[CHARACTER: ${charName}]`);
+    if (cid && cid !== charName) lines.push(`lorebook_entry: ${cid}`);
+    if (w) {
+        if (w.stickyAcrossApps === false) lines.push("sticky_across_apps: false");
+        if (w.intimateTopAppliesWhenUnknown === true) lines.push("intimate_top_when_unknown: true");
+    }
+    if (ruleLine) lines.push(ruleLine);
+    lines.push("");
+
+    // 1. Base Outfit Items
+    for (const it of baseItems) {
+        lines.push(`[BASE_ITEM: ${it.slot}]`);
+        lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+        if (it.tier && it.tier !== "everyday" && !isIntimateSlot(it.slot)) lines.push(`tier: ${it.tier}`);
+        if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+        if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+        if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+        if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+        lines.push(...formatCoverageConfigLines(it.coverageConfig));
+        lines.push("");
+    }
+
+    // 2. Saved Outfits
+    for (const outfit of outfits) {
+        const isEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit);
+        const oName = outfit.name.replace(/\r?\n/g, " ");
+        // 1.1.1: a "/" in the header means "Character / Outfit", and "]" ends
+        // the header, so such names go on a name: line instead.
+        if (/[\/\[\]]/.test(oName)) {
+            lines.push("[OUTFIT]");
+            lines.push(`name: ${oName}`);
+        } else {
+            lines.push(`[OUTFIT: ${oName}]`);
+        }
+        lines.push(`category: ${outfit.category}`);
+        if (outfit.wearMode === "patch") lines.push("mode: patch");
+        // 1.8.0
+        if (outfit.kind) lines.push(`kind: ${outfit.kind}`);
+        for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
+            const pick = isOutfitSet(outfit) ? "" : outfit.setPicks?.[g];
+            const set = pick && pick !== RANDOM_SET_PICK ? outfits.find(so => so.id === pick) : null;
+            if (pick === RANDOM_SET_PICK || set) lines.push(`${g}_set: ${set ? set.name.replace(/\r?\n/g, " ") : RANDOM_SET_PICK}`);
+        }
+        for (const m of ["keep", "random"] as OutfitSlotMode[]) {
+            const sls = OUTFIT_MODE_SLOTS.filter(sl => outfit.slotModes?.[sl] === m);
+            if (sls.length) lines.push(`${m}: ${sls.join(", ")}`);
+        }
+        if (outfit.sourceKey) lines.push(`source: ${outfit.sourceKey}`);
+        if (outfit.sourceRevision) lines.push(`source_revision: ${outfit.sourceRevision}`);
+        if (outfit.description) lines.push(`description: ${outfit.description.replace(/\r?\n/g, " ")}`);
+        if (withEquipped && isEquipped) lines.push("equipped: true");
+        lines.push("");
+
+        for (const sl of WEAR_KEYS) {
+            if (sl === "room_prop") continue;
+            const itemId = outfit.slotItemIds[sl];
+            if (!itemId) continue;
+            const it = state.itemsById[itemId] || outfit.slotItemSnapshots[sl];
+            if (!it) continue;
+            lines.push(`[OUTFIT_ITEM: ${wearKeySlot(sl)}]`);
+            lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
+            if (it.tier && it.tier !== "everyday" && !isIntimateSlot(wearKeySlot(sl))) lines.push(`tier: ${it.tier}`);
+            if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
+            if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
+            if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
+            if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
+            lines.push(...formatCoverageConfigLines(it.coverageConfig));
+            lines.push("");
+        }
+    }
+
+    return lines;
+}
+
 function serializeStateToDressrData(state: DressrState, filterCharId?: string): string {
     const lines: string[] = [];
     lines.push("## APP IGNORE");
@@ -6017,87 +6840,9 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
 
     let exportedChars = 0;
     for (const cid of allCharIds) {
-        const w = state.wardrobes[cid];
-        const baseItems = (w?.baseItemIds || [])
-            .map(id => state.itemsById[id])
-            .filter((it): it is DressrItem => !!it && it.slot !== "room_prop");
-        const outfits = getSavedOutfitsForCharacter(state, cid);
-
-        if (baseItems.length === 0 && outfits.length === 0) {
-            continue;
-        }
-
-        const charName = getContactName(cid);
-        lines.push(`[CHARACTER: ${charName}]`);
-        if (cid && cid !== charName) lines.push(`lorebook_entry: ${cid}`);
-        if (w) {
-            if (w.stickyAcrossApps === false) lines.push("sticky_across_apps: false");
-            if (w.intimateTopAppliesWhenUnknown === true) lines.push("intimate_top_when_unknown: true");
-        }
-        lines.push("");
-
-        // 1. Base Outfit Items
-        for (const it of baseItems) {
-            lines.push(`[BASE_ITEM: ${it.slot}]`);
-            lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
-            if (it.tier && it.tier !== "everyday" && !isIntimateSlot(it.slot)) lines.push(`tier: ${it.tier}`);
-            if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
-            if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
-            if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
-            if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
-            lines.push(...formatCoverageConfigLines(it.coverageConfig));
-            lines.push("");
-        }
-
-        // 2. Saved Outfits
-        for (const outfit of outfits) {
-            const isEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit);
-            const oName = outfit.name.replace(/\r?\n/g, " ");
-            // 1.1.1: a "/" in the header means "Character / Outfit", and "]" ends
-            // the header, so such names go on a name: line instead.
-            if (/[\/\[\]]/.test(oName)) {
-                lines.push("[OUTFIT]");
-                lines.push(`name: ${oName}`);
-            } else {
-                lines.push(`[OUTFIT: ${oName}]`);
-            }
-            lines.push(`category: ${outfit.category}`);
-            if (outfit.wearMode === "patch") lines.push("mode: patch");
-            // 1.8.0
-            if (outfit.kind) lines.push(`kind: ${outfit.kind}`);
-            for (const g of ["accessory", "intimate"] as OutfitSetGroup[]) {
-                const pick = isOutfitSet(outfit) ? "" : outfit.setPicks?.[g];
-                const set = pick && pick !== RANDOM_SET_PICK ? outfits.find(so => so.id === pick) : null;
-                if (pick === RANDOM_SET_PICK || set) lines.push(`${g}_set: ${set ? set.name.replace(/\r?\n/g, " ") : RANDOM_SET_PICK}`);
-            }
-            for (const m of ["keep", "random"] as OutfitSlotMode[]) {
-                const sls = OUTFIT_MODE_SLOTS.filter(sl => outfit.slotModes?.[sl] === m);
-                if (sls.length) lines.push(`${m}: ${sls.join(", ")}`);
-            }
-            if (outfit.sourceKey) lines.push(`source: ${outfit.sourceKey}`);
-            if (outfit.sourceRevision) lines.push(`source_revision: ${outfit.sourceRevision}`);
-            if (outfit.description) lines.push(`description: ${outfit.description.replace(/\r?\n/g, " ")}`);
-            if (isEquipped) lines.push("equipped: true");
-            lines.push("");
-
-            for (const sl of WEAR_KEYS) {
-                if (sl === "room_prop") continue;
-                const itemId = outfit.slotItemIds[sl];
-                if (!itemId) continue;
-                const it = state.itemsById[itemId] || outfit.slotItemSnapshots[sl];
-                if (!it) continue;
-                lines.push(`[OUTFIT_ITEM: ${wearKeySlot(sl)}]`);
-                lines.push(`name: ${it.name.replace(/\r?\n/g, " ")}`);
-                if (it.tier && it.tier !== "everyday" && !isIntimateSlot(wearKeySlot(sl))) lines.push(`tier: ${it.tier}`);
-                if (it.description) lines.push(`description: ${it.description.replace(/\r?\n/g, " ")}`);
-                if (it.v5Tags) lines.push(`v5_tags: ${it.v5Tags.replace(/\r?\n/g, " ")}`);
-                if (it.suppressTags) lines.push(`suppress: ${it.suppressTags.replace(/\r?\n/g, " ")}`);
-                if (it.proseSummary && it.proseSummary !== it.name) lines.push(`prose: ${it.proseSummary.replace(/\r?\n/g, " ")}`);
-                lines.push(...formatCoverageConfigLines(it.coverageConfig));
-                lines.push("");
-            }
-        }
-
+        const charLines = dressrDataCharacterLines(state, cid, true);
+        if (!charLines.length) continue;
+        lines.push(...charLines);
         exportedChars++;
     }
 
@@ -6108,6 +6853,542 @@ function serializeStateToDressrData(state: DressrState, filterCharId?: string): 
 
     lines.push(DRESSR_DATA_END);
     return lines.join("\n");
+}
+
+// ── Live Sync to the Lorebook (1.10.0) ──────────────────────────────────────
+// With the setting "liveSyncLoreDressrData" on, Dressr writes closet changes
+// to the <<<DRESSR_DATA>>> blocks of the Lorebook, like Live Sync in Mapr.
+// A "thing" is one character's section: "[CHARACTER: name]" with its base
+// items and saved outfits. Dressr writes only the section of a character whose
+// data changed, and all other text of the entry stays as it is.
+// state.liveSyncKnown[key] is "<hash of the section>:<hash of entry ID and
+// section header>", key "c:<character ID>". A character with a section but no
+// value yet is only recorded (no write), so a section that the author wrote
+// and Dressr did not change is never written. A character with no section
+// gets one in the one Dressr Data entry, or in a new disabled entry
+// "Dressr Data: <name>" when the Lorebook has several Dressr Data entries or none.
+// A removed character keeps its section until the player answers in Opts.
+
+const LIVE_SYNC_DELAY_MS = 3000;
+const LIVE_SYNC_ENTRY_PREFIX = "Dressr Data: ";
+const LIVE_SYNC_PERMISSION_REASON = "Dressr writes closet changes to the Dressr Data entries of the Lorebook.";
+
+let _liveSyncTimer: any = null;
+let _liveSyncRunning = false;
+let _liveSyncAgain = false;
+// note: the last result, for Opts. heldBack: the keys of removed characters
+// whose sections wait for an answer, joined by "|".
+const _liveSyncInfo = { note: "", heldBack: "" };
+
+type LiveSyncThing = { hash: string; lines: string[]; name: string };
+
+// The section of each character that has something to write.
+function liveSyncThingMap(state: DressrState): Record<string, LiveSyncThing> {
+    const ids = new Set<string>();
+    for (const c of _contacts) ids.add(c.lorebookId);
+    for (const cid of Object.keys(state.wardrobes || {})) ids.add(cid);
+    for (const cid of Object.keys(state.savedOutfits || {})) ids.add(cid);
+    const out: Record<string, LiveSyncThing> = {};
+    for (const cid of ids) {
+        if (!cid) continue;
+        const lines = dressrDataCharacterLines(state, cid, false);
+        while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+        if (!lines.length) continue;
+        out["c:" + cid] = { hash: computeDressrDataHash(lines.join("\n")), lines, name: getContactName(cid) };
+    }
+    return out;
+}
+
+function liveSyncHolderHash(entryId: string, header: string): string {
+    return computeDressrDataHash(String(entryId || "") + "|" + String(header || "").trim());
+}
+
+// Keys that Live Sync knows, for characters with nothing left to write.
+function liveSyncGoneKeys(state: DressrState, cur: Record<string, LiveSyncThing>): string[] {
+    return Object.keys(state.liveSyncKnown || {}).filter(k => !cur[k]);
+}
+
+// True when every section is as Live Sync last saw it.
+function liveSyncNothingToDo(state: DressrState, cur: Record<string, LiveSyncThing>): boolean {
+    const known = state.liveSyncKnown || {};
+    for (const k of Object.keys(cur)) {
+        if (!known[k] || known[k].split(":")[0] !== cur[k].hash) return false;
+    }
+    return liveSyncGoneKeys(state, cur).every(k => _liveSyncInfo.heldBack.split("|").indexOf(k) !== -1);
+}
+
+function dressrDataBlockRegex(): RegExp {
+    return /<<<DRESSR_DATA>>>([\s\S]*?)(?:<<<END_DRESSR_DATA>>>|$)/gi;
+}
+
+// One part of a block body, in order. owner -1: text that Live Sync keeps as
+// it is (lines before the first character, and sections that name another
+// character, such as "[OUTFIT: Ann / Gym]"). Otherwise the index of the
+// character chunk that the lines belong to. A plain section after such a
+// detached section still belongs to the character above, as in the import,
+// so one chunk can own more than one segment.
+type LiveSyncSegment = { owner: number; lines: string[] };
+type LiveSyncChunk = { header: string; lines: string[]; key: string; act: "keep" | "replace" | "gone" | "drop" };
+
+function splitDressrDataBody(body: string): { segments: LiveSyncSegment[]; chunks: LiveSyncChunk[] } {
+    const segments: LiveSyncSegment[] = [];
+    const chunks: LiveSyncChunk[] = [];
+    let curChunk = -1;
+    let seg: LiveSyncSegment | null = null;
+    // True while the lines belong to a detached section or its pieces.
+    let detached = false;
+    const open = (owner: number) => {
+        if (!seg || seg.owner !== owner) {
+            seg = { owner, lines: [] };
+            segments.push(seg);
+        }
+    };
+    for (const raw of String(body || "").split(/\r?\n/)) {
+        const m = raw.trim().match(/^\[([A-Za-z_]+)(?:\s*:\s*([^\]]+))?\]$/);
+        if (m) {
+            const kind = m[1].trim().toUpperCase();
+            const arg = String(m[2] || "").trim();
+            const isChar = kind === "CHARACTER" || kind === "CHAR" || kind === "WARDROBE" || ((kind === "BASE_OUTFIT" || kind === "BASE") && !!arg);
+            if (isChar) {
+                chunks.push({ header: raw.trim(), lines: [], key: "", act: "keep" });
+                curChunk = chunks.length - 1;
+                detached = false;
+                seg = null;
+            } else if (kind === "OUTFIT_ITEM" || kind === "PIECE") {
+                // A piece follows its outfit, unless it names another outfit.
+                if (arg.indexOf("/") !== -1) detached = true;
+            } else {
+                detached = arg.indexOf("/") !== -1 || curChunk < 0;
+            }
+        }
+        const owner = detached || curChunk < 0 ? -1 : curChunk;
+        open(owner);
+        seg!.lines.push(raw);
+        if (owner >= 0) chunks[owner].lines.push(raw);
+    }
+    return { segments, chunks };
+}
+
+// The character of a chunk, by the rules of the import. "" when unknown.
+function resolveDressrDataChunkKey(ch: LiveSyncChunk, entryId: string, entries: any[]): string {
+    const parsed = parseDressrDataBlocksFromText(`${DRESSR_DATA_START}\n${ch.lines.join("\n")}\n${DRESSR_DATA_END}`, entryId);
+    const pc = parsed.characters[0];
+    if (!pc) return "";
+    const cid = resolveCharacterIdForDressrData(pc, entries);
+    return cid ? "c:" + cid : "";
+}
+
+async function liveSyncAllowed(ask: boolean): Promise<boolean> {
+    try {
+        const p = (api.v1 as any).permissions;
+        if (!p || typeof p.has !== "function") return true;
+        if (await p.has("lorebookEdit")) return true;
+        if (!ask || typeof p.request !== "function") return false;
+        return !!(await p.request("lorebookEdit", LIVE_SYNC_PERMISSION_REASON));
+    } catch {
+        return false;
+    }
+}
+
+type LiveSyncResult = { ok: boolean; wrote: number; made: number; removed: number; heldBack: number; failed: number; note: string };
+
+function liveSyncCountText(res: LiveSyncResult): string {
+    const bits: string[] = [];
+    if (res.wrote > 0) bits.push(`changed ${res.wrote} ${res.wrote === 1 ? "entry" : "entries"}`);
+    if (res.made > 0) bits.push(`made ${res.made} ${res.made === 1 ? "entry" : "entries"}`);
+    if (res.removed > 0) bits.push(`removed ${res.removed} ${res.removed === 1 ? "entry" : "entries"}`);
+    return bits.length ? `Lorebook: ${bits.join(", ")}.` : "The Lorebook needed no change.";
+}
+
+// One pass. opts.full writes the section of every character again.
+// opts.removeGone: "apply" removes the sections of removed characters, "keep"
+// leaves them and forgets those characters. opts.ask may ask for the
+// permission (only from an action of the player).
+async function runLiveDressrSync(state: DressrState, opts?: { full?: boolean; removeGone?: "apply" | "keep"; ask?: boolean }): Promise<LiveSyncResult> {
+    const o = opts || {};
+    const res: LiveSyncResult = { ok: false, wrote: 0, made: 0, removed: 0, heldBack: 0, failed: 0, note: "" };
+    if (state.settings.liveSyncLoreDressrData !== true) return res;
+    // The names in the sections come from the contact list of the phone.
+    if (!_contactsLoaded) {
+        res.note = "wait";
+        return res;
+    }
+    if (!state.liveSyncKnown) state.liveSyncKnown = {};
+    const known = state.liveSyncKnown;
+    const cur = liveSyncThingMap(state);
+    let stateDirty = false;
+
+    if (o.removeGone === "keep") {
+        for (const k of liveSyncGoneKeys(state, cur)) delete known[k];
+        stateDirty = true;
+        _liveSyncInfo.heldBack = "";
+    }
+    if (!o.full && !o.removeGone && liveSyncNothingToDo(state, cur)) {
+        res.ok = true;
+        return res;
+    }
+
+    const lb = (api.v1 as any).lorebook;
+    if (!lb || typeof lb.entries !== "function" || !(await liveSyncAllowed(o.ask === true))) {
+        _liveSyncInfo.note = "Dressr has no permission to edit the Lorebook. Turn Live Sync off and on again to give it.";
+        res.note = "permission";
+        if (stateDirty) await saveState(state);
+        return res;
+    }
+
+    const entries: any[] = ((await lb.entries()) || []).filter((e: any) => e && e.id);
+    // In step: the closet holds what the blocks say, so the next open reads nothing again.
+    const inStep = collectDressrDataFromEntries(entries).hash === state.lastDressrDataHash;
+    const goneKeys = liveSyncGoneKeys(state, cur);
+    const goneFound: Record<string, boolean> = {};
+    const held: Record<string, boolean> = {};
+    const plans: Array<{ entry: any; blocks: Array<{ segments: LiveSyncSegment[]; chunks: LiveSyncChunk[] }> }> = [];
+    const catCount: Record<string, number> = {};
+
+    // 1. Read every Dressr Data entry and decide what happens to each section.
+    for (const e of entries) {
+        if (!hasDressrDataBlock(e.text)) continue;
+        const plan = { entry: e, blocks: [] as Array<{ segments: LiveSyncSegment[]; chunks: LiveSyncChunk[] }> };
+        const rx = dressrDataBlockRegex();
+        let m: RegExpExecArray | null;
+        while ((m = rx.exec(String(e.text || ""))) !== null) plan.blocks.push(splitDressrDataBody(String(m[1] || "")));
+        for (const blk of plan.blocks) {
+            for (const ch of blk.chunks) {
+                const key = resolveDressrDataChunkKey(ch, String(e.id), entries);
+                const holder = liveSyncHolderHash(String(e.id), ch.header);
+                // The section of a character who is gone. A match with a
+                // character who still has data wins over it.
+                const goneKey = key && cur[key] ? "" : (goneKeys.find(g => String(known[g]).split(":")[1] === holder) || "");
+                if (goneKey) {
+                    ch.act = "gone";
+                    ch.key = goneKey;
+                    goneFound[goneKey] = true;
+                    continue;
+                }
+                if (!key || !cur[key]) continue;
+                ch.key = key;
+                const k = known[key];
+                if (held[key]) {
+                    // 1.10.0: a second section of the same character. The first
+                    // one gets all of the character's data, so this one goes.
+                    if (o.full || (k && k.split(":")[0] !== cur[key].hash)) ch.act = "drop";
+                    continue;
+                }
+                if (o.full || (k && k.split(":")[0] !== cur[key].hash)) {
+                    ch.act = "replace";
+                } else if (k !== cur[key].hash + ":" + holder) {
+                    // First sight of this section (or it moved): record it, write nothing.
+                    known[key] = cur[key].hash + ":" + holder;
+                    stateDirty = true;
+                }
+                held[key] = true;
+            }
+        }
+        plans.push(plan);
+        const cat = String(e.category || "");
+        catCount[cat] = (catCount[cat] || 0) + 1;
+    }
+
+    // 2. Removed characters. One with no section left is forgotten. A section
+    // goes only after the player says so in Opts.
+    const applyGone: Record<string, boolean> = {};
+    const waiting: string[] = [];
+    for (const g of goneKeys) {
+        if (!goneFound[g]) {
+            delete known[g];
+            stateDirty = true;
+        } else if (o.removeGone === "apply") {
+            applyGone[g] = true;
+        } else {
+            waiting.push(g);
+        }
+    }
+    res.heldBack = waiting.length;
+
+    // 3. Characters with no section in the Lorebook.
+    const freshKeys = Object.keys(cur).filter(k => !held[k]);
+    const newEntries: Array<{ id: string; displayName: string; text: string; keys: string[] }> = [];
+    const entryNote = "# Keep this entry disabled, with no keys. Dressr Live Sync keeps it in step with the closets.";
+    const makeEntry = (title: string, keys: string[]) => {
+        const body: string[] = [];
+        keys.forEach((k, i) => {
+            if (i > 0) body.push("");
+            body.push(...cur[k].lines);
+        });
+        newEntries.push({
+            id: api.v1.uuid(),
+            displayName: LIVE_SYNC_ENTRY_PREFIX + String(title || "Closets").replace(/[\r\n]+/g, " ").trim(),
+            text: `## APP IGNORE\n${DRESSR_DATA_START}\n${entryNote}\n\n${body.join("\n")}\n${DRESSR_DATA_END}`,
+            keys
+        });
+    };
+    const appendTo: Array<{ planIndex: number; key: string }> = [];
+    if (freshKeys.length > 0) {
+        if (plans.length === 1) {
+            for (const k of freshKeys) appendTo.push({ planIndex: 0, key: k });
+        } else {
+            for (const k of freshKeys) makeEntry(cur[k].name || k.slice(2), [k]);
+        }
+    }
+
+    // 4. Build the new text of each entry that changes, then write.
+    const after: any[] = [];
+    const setKnown: Array<{ key: string; entryId: string; header: string }> = [];
+    for (let p = 0; p < plans.length; p++) {
+        const plan = plans[p];
+        const e = plan.entry;
+        const appendKeys = appendTo.filter(a => a.planIndex === p).map(a => a.key);
+        let changes = appendKeys.length > 0;
+        let left = 0;
+        for (const blk of plan.blocks) {
+            for (const ch of blk.chunks) {
+                if (ch.act === "gone" && !applyGone[ch.key]) ch.act = "keep";
+                if (ch.act !== "keep") changes = true;
+                if (ch.act !== "gone" && ch.act !== "drop") left++;
+            }
+        }
+        if (!changes) {
+            after.push(e);
+            continue;
+        }
+        const firstSeen: string[] = [];
+        let bi = 0;
+        const build = (whole: string): string => {
+            const blk = plan.blocks[bi];
+            const isLast = bi === plan.blocks.length - 1;
+            bi++;
+            if (!blk) return whole;
+            const out: string[] = [];
+            let touched = false;
+            const written = new Set<number>();
+            for (const seg of blk.segments) {
+                const ch = seg.owner >= 0 ? blk.chunks[seg.owner] : null;
+                if (!ch || ch.act === "keep") {
+                    out.push(...seg.lines);
+                    continue;
+                }
+                touched = true;
+                if (ch.act !== "replace" || written.has(seg.owner)) continue;
+                written.add(seg.owner);
+                while (out.length && !out[out.length - 1].trim()) out.pop();
+                if (out.length) out.push("");
+                out.push(...cur[ch.key].lines, "");
+                firstSeen.push(ch.key);
+            }
+            if (isLast && appendKeys.length) {
+                touched = true;
+                while (out.length && !out[out.length - 1].trim()) out.pop();
+                for (const k of appendKeys) {
+                    if (out.length) out.push("");
+                    out.push(...cur[k].lines);
+                    firstSeen.push(k);
+                }
+            }
+            if (!touched) return whole;
+            while (out.length && !out[0].trim()) out.shift();
+            while (out.length && !out[out.length - 1].trim()) out.pop();
+            return `${DRESSR_DATA_START}\n${out.join("\n")}${out.length ? "\n" : ""}${DRESSR_DATA_END}`;
+        };
+        let text = String(e.text || "");
+        text = text.replace(dressrDataBlockRegex(), build);
+        const rest = text.replace(dressrDataBlockRegex(), "").replace(/^[ \t]*##[ \t]*APP[ \t]+IGNORE[ \t]*$/gim, "").trim();
+        try {
+            if (left === 0 && !appendKeys.length && !rest) {
+                // The entry held only removed characters, so nothing is left to keep.
+                await lb.removeEntry(e.id);
+                res.removed++;
+            } else if (text === String(e.text || "")) {
+                after.push(e);
+            } else {
+                if (typeof lb.updateEntry === "function") {
+                    await lb.updateEntry(e.id, { text });
+                } else {
+                    await lb.removeEntry(e.id);
+                    await lb.createEntry({ ...e, text });
+                }
+                res.wrote++;
+                after.push({ ...e, text });
+            }
+            for (const blk of plan.blocks) for (const ch of blk.chunks) if (ch.act === "gone") delete known[ch.key];
+            for (const k of firstSeen) setKnown.push({ key: k, entryId: String(e.id), header: cur[k].lines[0] });
+            stateDirty = true;
+        } catch (err) {
+            api.v1.error(`[Dressr] Live Sync could not write the entry ${String(e.displayName || e.id)}: ${formatErr(err)}`);
+            res.failed++;
+            after.push(e);
+        }
+    }
+    let bestCat = "";
+    for (const c of Object.keys(catCount)) if (c && (!bestCat || catCount[c] > catCount[bestCat])) bestCat = c;
+    for (const ne of newEntries) {
+        const rec: any = { id: ne.id, displayName: ne.displayName, text: ne.text, keys: [], enabled: false, forceActivation: false };
+        if (bestCat) rec.category = bestCat;
+        try {
+            await lb.createEntry(rec);
+            res.made++;
+            after.push(rec);
+            for (const k of ne.keys) setKnown.push({ key: k, entryId: ne.id, header: cur[k].lines[0] });
+            stateDirty = true;
+        } catch (err) {
+            api.v1.error(`[Dressr] Live Sync could not make the entry ${ne.displayName}: ${formatErr(err)}`);
+            res.failed++;
+        }
+    }
+    for (const sk of setKnown) known[sk.key] = cur[sk.key].hash + ":" + liveSyncHolderHash(sk.entryId, sk.header);
+
+    // 5. Keep the "in step" mark, so the next open does not read the same data again.
+    if (res.wrote + res.made + res.removed > 0 && inStep) {
+        state.lastDressrDataHash = collectDressrDataFromEntries(after).hash;
+    }
+    const oldHeld = _liveSyncInfo.heldBack;
+    _liveSyncInfo.heldBack = waiting.join("|");
+    if (res.failed > 0) {
+        _liveSyncInfo.note = `Dressr could not write ${res.failed} ${res.failed === 1 ? "entry" : "entries"}. See the script log.`;
+    } else if (res.wrote + res.made + res.removed > 0) {
+        _liveSyncInfo.note = "Last write: " + liveSyncCountText(res).replace(/^Lorebook: /, "");
+    } else if (_liveSyncInfo.note.indexOf("Last write") !== 0) {
+        _liveSyncInfo.note = "";
+    }
+    if (res.heldBack > 0 && _liveSyncInfo.heldBack !== oldHeld && !o.removeGone) {
+        try { api.v1.ui.toast(`Dressr Live Sync: ${res.heldBack} removed ${res.heldBack === 1 ? "closet is" : "closets are"} still in the Lorebook. See Opts in Dressr.`, { type: "info" }); } catch { }
+    }
+    res.ok = res.failed === 0;
+    if (stateDirty) await saveState(state, true);
+    return res;
+}
+
+// Runs one pass, never two at the same time. null: another pass was at work.
+async function liveDressrSyncNow(state: DressrState, opts?: { full?: boolean; removeGone?: "apply" | "keep"; ask?: boolean }): Promise<LiveSyncResult | null> {
+    if (_liveSyncRunning) {
+        _liveSyncAgain = true;
+        return null;
+    }
+    _liveSyncRunning = true;
+    try {
+        return await runLiveDressrSync(state, opts);
+    } catch (e) {
+        api.v1.error(`[Dressr] Live Sync failed: ${formatErr(e)}`);
+        _liveSyncInfo.note = "The last write to the Lorebook failed. See the script log.";
+        return null;
+    } finally {
+        _liveSyncRunning = false;
+        if (_liveSyncAgain) {
+            _liveSyncAgain = false;
+            scheduleLiveDressrSync();
+        }
+    }
+}
+
+// Each save of the state calls this. The pass runs once, a short time after the last save.
+function scheduleLiveDressrSync(): void {
+    const st = _stateCache;
+    if (!st || st.settings.liveSyncLoreDressrData !== true) return;
+    if (_liveSyncRunning) {
+        _liveSyncAgain = true;
+        return;
+    }
+    try {
+        if (_liveSyncTimer != null) api.v1.timers.clearTimeout(_liveSyncTimer);
+    } catch { }
+    _liveSyncTimer = api.v1.timers.setTimeout(() => {
+        _liveSyncTimer = null;
+        // A long job (an import, a base outfit from the AI) saves half-made data. Wait for its end.
+        if (_busyMessage) {
+            scheduleLiveDressrSync();
+            return;
+        }
+        loadState()
+            .then(state => liveDressrSyncNow(state, {}))
+            .then(res => {
+                if (res && (res.wrote + res.made + res.removed + res.heldBack + res.failed) > 0 && _isOpen && _activeScreen === "options") {
+                    return renderCurrentScreen();
+                }
+            })
+            .catch(e => api.v1.error(`[Dressr] Live Sync timer failed: ${formatErr(e)}`));
+    }, LIVE_SYNC_DELAY_MS);
+}
+
+// The Live Sync rows of the Opts screen.
+function buildLiveSyncOptsRows(state: DressrState): ExternalUiNode[] {
+    const on = state.settings.liveSyncLoreDressrData === true;
+    const rows: ExternalUiNode[] = [{
+        kind: "checkboxInput",
+        fieldKey: "opt_liveSyncLoreDressrData",
+        label: "Live Sync: write each closet change to the <<<DRESSR_DATA>>> blocks of the Lorebook",
+        initialValue: on,
+        changeActionId: "toggle_setting",
+        payload: { key: "liveSyncLoreDressrData" }
+    }];
+    if (!on) return rows;
+    rows.push({
+        kind: "text",
+        text: "Dressr writes the section of a character when their base outfit or saved outfits change. What a character wears now is not written. A new character gets a section in your Dressr Data entry, or an entry of their own when the Lorebook has several Dressr Data entries." +
+            (_liveSyncInfo.note ? " " + _liveSyncInfo.note : ""),
+        style: UI_STYLES.mutedText
+    });
+    const waiting = _liveSyncInfo.heldBack ? _liveSyncInfo.heldBack.split("|").length : 0;
+    if (waiting > 0) {
+        rows.push({
+            kind: "text",
+            text: `${waiting} removed ${waiting === 1 ? "closet is" : "closets are"} still in the Lorebook. Remove ${waiting === 1 ? "its section" : "their sections"} there too?`,
+            style: { fontSize: "11px", color: "#fde68a" }
+        });
+        rows.push({
+            kind: "row",
+            style: { gap: "6px", flexWrap: "wrap" },
+            content: [
+                { kind: "button", text: "Remove from Lorebook", actionId: "live_sync_gone_apply", style: UI_STYLES.dangerBtn },
+                { kind: "button", text: "Keep in Lorebook", actionId: "live_sync_gone_keep", style: UI_STYLES.secondaryBtn }
+            ]
+        });
+    }
+    rows.push({ kind: "button", text: "📝 Write all closets to the Lorebook now", actionId: "open_live_sync_full", style: UI_STYLES.secondaryBtn });
+    return rows;
+}
+
+async function openConfirmLiveSyncFullModal(): Promise<void> {
+    await sendToHost({
+        type: "app:open-modal",
+        modalId: "confirm_live_sync_full",
+        title: "📝 Write all closets?",
+        size: "small",
+        replaceExisting: true,
+        content: [
+            {
+                kind: "text",
+                text: "Dressr writes the section of every character into the Lorebook again. The comments and the line order inside these sections go back to the form that Dressr writes, and \"equipped: true\" lines go. Text outside the sections stays.",
+                style: UI_STYLES.mutedText
+            },
+            {
+                kind: "row",
+                style: { gap: "8px", justifyContent: "flex-end", marginTop: "4px" },
+                content: [
+                    { kind: "button", text: "Cancel", actionId: "noop", closeModalId: "confirm_live_sync_full", style: UI_STYLES.secondaryBtn },
+                    { kind: "button", text: "📝 Write all", actionId: "confirm_live_sync_full", closeModalId: "confirm_live_sync_full", style: UI_STYLES.primaryBtn }
+                ]
+            }
+        ]
+    });
+}
+
+// The Live Sync actions of the Opts screen. True when the action was one of them.
+async function handleLiveSyncAction(actionId: string, state: DressrState): Promise<boolean> {
+    if (actionId === "open_live_sync_full") {
+        await openConfirmLiveSyncFullModal();
+        return true;
+    }
+    let opts: { full?: boolean; removeGone?: "apply" | "keep"; ask?: boolean } | null = null;
+    if (actionId === "confirm_live_sync_full") opts = { full: true, ask: true };
+    else if (actionId === "live_sync_gone_apply") opts = { removeGone: "apply", ask: true };
+    else if (actionId === "live_sync_gone_keep") opts = { removeGone: "keep", ask: true };
+    if (!opts) return false;
+    await ensureContactsLoaded();
+    const res = await liveDressrSyncNow(state, opts);
+    if (!res) _statusToast = "Live Sync is at work. Try again in a moment.";
+    else if (res.note === "permission") _statusToast = "❌ Dressr needs the permission to edit the Lorebook for Live Sync.";
+    else _statusToast = res.ok ? `📝 ${liveSyncCountText(res)}` : `❌ ${_liveSyncInfo.note}`;
+    await renderCurrentScreen();
+    return true;
 }
 
 async function fetchCharacterLoreAndClothingText(characterId: string): Promise<{
@@ -6204,15 +7485,10 @@ async function generateBaseOutfitItemsForCharacter(
                 });
                 if (res.baseAdded > 0 || res.baseUpdated > 0) {
                     // 1.1.1: the same rules as the full base pass: no intimate
-                    // pieces while adult content is off, and a dress wins over a
-                    // separate top and bottom.
+                    // pieces while adult content is off, and no dress together with
+                    // a separate top or bottom (1.13.3: baseOutfitPieces decides).
                     const allowIntBase = isIntimateAllowed(state, characterId);
-                    let loadedItems = (w.baseItemIds || [])
-                        .map(id => state.itemsById[id])
-                        .filter((it): it is DressrItem => !!it && it.slot !== "room_prop" && (allowIntBase || !isIntimateSlot(it.slot)));
-                    if (loadedItems.some(it => it.slot === "full_body")) {
-                        loadedItems = loadedItems.filter(it => it.slot !== "top" && it.slot !== "bottom");
-                    }
+                    const loadedItems = baseOutfitPieces(state, w).filter(it => allowIntBase || !isIntimateSlot(it.slot));
                     if (!preserveNonBase) {
                         const keepProp = w.equippedBySlot.room_prop;
                         w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
@@ -6240,7 +7516,7 @@ async function generateBaseOutfitItemsForCharacter(
         } catch { }
     }
 
-    // 1. Collect all existing items marked as base for this character (both w.baseItemIds and state.itemsById)
+    // 1. Collect all existing items marked as base for this character (w.baseItemIds and the closet)
     const candidateBaseIds: string[] = [];
     const seenBaseId = new Set<string>();
     const addCandidate = (id: string): void => {
@@ -6256,11 +7532,8 @@ async function generateBaseOutfitItemsForCharacter(
     if (Array.isArray(w.ownedItemIds)) {
         for (const id of w.ownedItemIds) addCandidate(id);
     }
-    for (const [id, it] of Object.entries(state.itemsById)) {
-        if (it && it.characterId === characterId && it.isBaseItem) {
-            addCandidate(id);
-        }
-    }
+    // 1.13.3: no search of all stored items here. Pieces that the player deleted
+    // in an older version are still stored, and they came back.
 
     // Deduplicate existing base items by slot and resolve any full_body vs top/bottom conflict
     const existingBaseBySlot = new Map<DressrSlot, DressrItem>();
@@ -7085,7 +8358,12 @@ function parseOutfitWearMode(raw: any): "override" | "patch" | undefined {
     return undefined;
 }
 
-function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string, outfit: SavedOutfit): boolean {
+// 1.13.3: a locked worn piece that the outfit does not name does not count
+// against it, since the outfit could not take that piece off. With
+// lockedOutCounts, the outfit's pieces that such a locked piece keeps off count
+// as worn too: the place auto-equip uses it, because a new try changes nothing.
+// Before, one locked bracelet made every place message pick another outfit.
+function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string, outfit: SavedOutfit, lockedOutCounts = false): boolean {
     const w = state.wardrobes[characterId];
     if (!w) return false;
     // 1.8.0: a set is worn when all its pieces are worn.
@@ -7096,18 +8374,29 @@ function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string,
     // 1.4.0: the accessories count as a set, in any order.
     // 1.7.0: keep and random slots match whatever is worn in them (1.8.0: and set choices).
     const skip = (sl: DressrSlot) => outfitIgnoresSlot(outfit, sl);
+    const named = new Set(WEAR_KEYS.map(k => outfit.slotItemIds[k]).filter(Boolean) as string[]);
+    const otherLocked = WEAR_KEYS.filter(k => k !== "room_prop" && isItemLocked(state, w.equippedBySlot[k]) && !named.has(w.equippedBySlot[k]!));
+    const lockedSlots = new Set(otherLocked.map(k => wearKeySlot(k)));
+    const lockedOut = (sl: DressrSlot) => lockedOutCounts && (lockedSlots.has(sl) || (EQUIP_TAKES_OFF[sl] || []).some(s => lockedSlots.has(s)));
+    const lockedAcc = otherLocked.filter(k => wearKeySlot(k) === "accessory").map(k => w.equippedBySlot[k]!);
     const outfitAcc = skip("accessory") ? [] : accessoryIdsOf(outfit.slotItemIds);
-    const wornAcc = skip("accessory") ? [] : accessoryIdsOf(w.equippedBySlot);
-    const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!outfit.slotItemIds[sl]);
+    const wornAcc = skip("accessory") ? [] : accessoryIdsOf(w.equippedBySlot).filter(id => !lockedAcc.includes(id));
+    // Locked accessories leave less room, so some of the outfit's may not fit.
+    const accNeeded = lockedOutCounts ? Math.min(outfitAcc.length, ACCESSORY_KEYS.length - lockedAcc.length) : outfitAcc.length;
+    // 1.15.0: a coat that the weather put on over the outfit does not count.
+    const coatOver = !outfit.slotItemIds.overwear && !!w.ambient?.coat && w.equippedBySlot.overwear === w.ambient.coat;
+    const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!outfit.slotItemIds[sl] && !lockedOut(sl));
     // 1.1.7: an empty override outfit is worn when nothing is worn.
     if (outfitSlots.length === 0 && outfitAcc.length === 0) {
-        return outfit.wearMode !== "patch" && !WEAR_KEYS.some(sl => sl !== "room_prop" && !skip(wearKeySlot(sl)) && !!w.equippedBySlot[sl]);
+        // 1.13.3: a patch whose every piece is locked out counts as worn too.
+        if (outfit.wearMode === "patch") return SLOT_ORDER.some(sl => sl !== "room_prop" && !skip(sl) && !!outfit.slotItemIds[sl] && lockedOut(sl));
+        return !WEAR_KEYS.some(sl => sl !== "room_prop" && !skip(wearKeySlot(sl)) && !!w.equippedBySlot[sl] && !otherLocked.includes(sl));
     }
-    const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.every(id => wornAcc.includes(id));
+    const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.filter(id => wornAcc.includes(id)).length >= accNeeded;
     // 1.1.0: a patch outfit is worn when its own slots match; other slots are free.
     if (outfit.wearMode === "patch") return ownMatch;
-    const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!w.equippedBySlot[sl]);
-    if (outfitSlots.length !== equippedWearableSlots.length || outfitAcc.length !== wornAcc.length) return false;
+    const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !(sl === "overwear" && coatOver) && !!w.equippedBySlot[sl] && !otherLocked.includes(sl));
+    if (outfitSlots.length !== equippedWearableSlots.length || !wornAcc.every(id => outfitAcc.includes(id))) return false;
     return ownMatch;
 }
 
@@ -7180,6 +8469,7 @@ async function loadSavedOutfitForCharacter(
     if (!outfit) return { ok: false, error: "Saved outfit not found." };
 
     const w = ensureWardrobe(state, characterId);
+    const undo = beginUndo(state, characterId);
     const equippedCount = equipSavedOutfitPieces(state, characterId, outfit).length;
 
     // 1.1.7: an override outfit with no pieces at all (such as "Sleeps Nude")
@@ -7202,8 +8492,25 @@ async function loadSavedOutfitForCharacter(
     w.updatedAt = nowMs();
     delete _slotValidationCache[characterId];
     await saveState(state);
+    commitUndo(state, undo, `Put on "${outfit.name}"`, reason !== "user_action");
     await pushOutfitSnapshotForCharacter(state, characterId, reason);
     return { ok: true, outfit };
+}
+
+// 1.15.0: the pieces of an outfit that nothing else needs. Not a base piece, a
+// piece that the player or an app added by hand, a locked piece, a worn piece,
+// a piece to put back on later, or a piece of another outfit.
+function piecesOnlyInOutfit(state: DressrState, cid: string, outfit: SavedOutfit): DressrItem[] {
+    const w = ensureWardrobe(state, cid);
+    const used = new Set<string>([
+        ...(w.baseItemIds || []),
+        ...(Object.values(w.equippedBySlot) as string[]),
+        ...(Object.values(w.uniform?.previousEquipped || {}) as string[]),
+        ...(Object.values(w.ambient?.night?.prev || {}) as string[])
+    ]);
+    for (const o of getSavedOutfitsForCharacter(state, cid)) if (o.id !== outfit.id) for (const id of Object.values(o.slotItemIds)) if (id) used.add(id);
+    const ids = Array.from(new Set(WEAR_KEYS.map(k => outfit.slotItemIds[k]).filter((id): id is string => !!id)));
+    return ids.map(id => state.itemsById[id]).filter(it => !!it && !it.isBaseItem && !it.isCustom && !it.lock && it.slot !== "room_prop" && !used.has(it.id));
 }
 
 async function deleteSavedOutfitForCharacter(
@@ -7683,8 +8990,12 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
     // story text until the list loads.
     if (!(await ensureContactsLoaded())) return;
 
-    const lines: string[] = [];
+    // 1.9.0: one section for each character. NAIPhone 9.1.11 puts a section in
+    // the story context only while that character is in the scene. body keeps
+    // all the lines for an older NAIPhone, which ignores sections.
+    const sections: { characterId: string; body: string }[] = [];
     for (const [cid, w] of Object.entries(state.wardrobes)) {
+        const lines: string[] = [];
         // A wardrobe whose contact is gone (or a stray id) has no name to show.
         const contact = getContactById(cid);
         if (!contact) continue;
@@ -7728,15 +9039,17 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
                 ? `${charName}'s other clothes are at home, out of reach while they are ${placePhrase(loc!.locationLabel)}: ${listed}.`
                 : `${charName}'s other clothes, at home: ${listed}.`);
         }
+        if (lines.length) sections.push({ characterId: cid, body: lines.join("\n") });
     }
 
-    const body = lines.join("\n").trim();
+    const body = sections.map(s => s.body).join("\n").trim();
     await sendToHost({
         type: "app:set-context",
         header: DRESSR_CONTEXT_HEADER,
         enabled: body.length > 0,
         priority: 45,
-        body
+        body,
+        ...(state.settings.storyContextSceneOnly ? { sections, sharedBody: "" } : {})
     });
 }
 
@@ -7748,6 +9061,15 @@ const HOME_LOCATION_POSITIVE_RE = /\b(?:at\s+home|back\s+home|own\s+home|their\s
 const HOME_LOCATION_NEGATIVE_RE = /\b(?:away\s+from\s+home|not\s+(?:at\s+)?home|left\s+home|outside\s+home)\b/i;
 
 function parseLocationStatusFromPayload(characterId: string, raw: any): CharacterLocationStatus {
+    const out = parseLocationStatusInner(characterId, raw);
+    // 1.15.0: the getEffectiveLocation answer always has this field, the
+    // naiphone:location:invalidated message does not.
+    const loc = raw && typeof raw === "object" ? (raw.effective || raw.location || raw) : null;
+    if (loc && typeof loc.indoorOutdoor === "string") out.outdoors = loc.indoorOutdoor === "outdoors";
+    return out;
+}
+
+function parseLocationStatusInner(characterId: string, raw: any): CharacterLocationStatus {
     const unknownFallback: CharacterLocationStatus = {
         characterId,
         known: false,
@@ -8399,6 +9721,8 @@ function buildPromptEditorBlock(
                 {
                     kind: "multilineTextInput",
                     fieldKey: `img_prompt_${editorKey}`,
+                    // 1.14.0: typed text stays across redraws (NAIPhone API 1.12 or newer).
+                    keepTyped: true,
                     initialValue: currentPrompt,
                     placeholder: "Edit NovelAI V5 image prompt...",
                     style: { width: "100%", minHeight: "64px", fontSize: "11px" }
@@ -8477,7 +9801,7 @@ function buildCharacterSelectorBar(state: DressrState): ExternalUiNode {
             content: [
                 {
                     kind: "text",
-                    text: "No contacts found in NAIPhone yet. Add a character in Contacts first.",
+                    text: _loadingContacts ? "⏳ Loading your contacts…" : "No contacts found in NAIPhone yet. Add a character in Contacts first.",
                     style: UI_STYLES.mutedText
                 }
             ]
@@ -8494,6 +9818,7 @@ function buildCharacterSelectorBar(state: DressrState): ExternalUiNode {
         {
             kind: "textInput",
             fieldKey: "char_search_input",
+            keepTyped: true,
             initialValue: _characterSearchQuery,
             placeholder: "Search characters...",
             submitActionId: "char_search_apply",
@@ -8537,7 +9862,7 @@ function buildCharacterSelectorBar(state: DressrState): ExternalUiNode {
             const shield = isHostAdult(c.lorebookId) ? "" : "🛡️ ";
             return {
                 kind: "button",
-                text: `${shield}${c.displayName}${badge}`,
+                text: `${shield}${c.displayName}${c.isPlayer ? " (you)" : ""}${badge}`,
                 actionId: "select_character",
                 payload: { characterId: c.lorebookId },
                 style: UI_STYLES.pillBtn(isSel)
@@ -8632,7 +9957,14 @@ function buildStatusBanners(): ExternalUiNode[] {
                 border: "1px solid rgba(232,121,249,0.5)"
             },
             content: [
-                { kind: "text", text: `⏳ ${_busyMessage}`, style: { fontSize: "12px", color: "#f5d0fe", fontWeight: "600" } }
+                { kind: "text", text: `⏳ ${_busyMessage}`, style: { fontSize: "12px", color: "#f5d0fe", fontWeight: "600" } },
+                ...(_batchStop ? [{
+                    kind: "button",
+                    text: _batchStop === "stop" ? "Stopping after this character…" : "⏹ Stop",
+                    actionId: "stop_batch",
+                    disabled: _batchStop === "stop",
+                    style: { ...UI_STYLES.secondaryBtn, padding: "3px 8px", fontSize: "10px", marginTop: "5px" }
+                }] : [])
             ]
         });
     }
@@ -8651,6 +9983,11 @@ function buildStatusBanners(): ExternalUiNode[] {
             },
             content: [
                 { kind: "text", text: _statusToast, style: { fontSize: "11px", color: isWarn ? "#fde68a" : "#d1fae5", flex: "1" } },
+                // 1.15.0
+                ...Object.keys(_undoByChar).filter(cid => !!_toastUndoId && lastUndo(cid)?.id === _toastUndoId).map(cid => ({
+                    kind: "button" as const, text: "↶ Undo", actionId: "undo_outfit", payload: { characterId: cid },
+                    style: { ...UI_STYLES.secondaryBtn, padding: "3px 8px", fontSize: "10px" }
+                })),
                 { kind: "button", text: "✕", actionId: "clear_toast", style: { border: "none", background: "transparent", color: "#a7f3d0", fontSize: "11px", padding: "2px 4px" } }
             ]
         });
@@ -8938,6 +10275,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         payload: { characterId: _selectedCharacterId }
     });
 
+    const lastChange = lastUndo(_selectedCharacterId);
     summaryChildren.push({
         kind: "row",
         // 1.1.6: only the first button had flex 1, so it shrank to a thin column with its text
@@ -8981,9 +10319,21 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 payload: { characterId: _selectedCharacterId },
                 disabled: snap.mode === "default" || wearingExactBase,
                 style: { ...UI_STYLES.dangerBtn, ...CLOSET_BTN_CELL }
-            }
+            },
+            // 1.15.0
+            ...(lastChange ? [{
+                kind: "button" as const,
+                text: "↶ Undo",
+                actionId: "undo_outfit",
+                payload: { characterId: _selectedCharacterId },
+                disabled: !!_busyMessage,
+                style: { ...UI_STYLES.secondaryBtn, ...CLOSET_BTN_CELL }
+            }] : [])
         ]
     });
+    if (lastChange) {
+        summaryChildren.push({ kind: "text", text: `Last change${lastChange.auto ? " (automatic)" : ""}: ${lastChange.label}`, style: UI_STYLES.mutedText });
+    }
 
     // Latest Closet Try-On Photo Card
     const closetCard = w.lastTryOnPhotoId ? _bridgeCardMetaCache[w.lastTryOnPhotoId] : null;
@@ -9002,6 +10352,29 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
             { characterId: _selectedCharacterId }
         ));
     }
+
+    // 1.11.0: the dress rules kept in Dressr. Export and Live Sync write them
+    // to the character's Dressr Data section.
+    const ruleCount = (w.dressRules || []).length;
+    summaryChildren.push({
+        kind: "collapsibleSection",
+        title: ruleCount ? `📏 Dress Rules (${ruleCount})` : "📏 Dress Rules",
+        initialCollapsed: true,
+        style: { width: "100%" },
+        content: [
+            { kind: "text", text: "Rules for generated pieces, separated by spaces, such as: no_bra never_skirts pool.never_bikinis never_color=pink,yellow. The \"## dressr:\" lines in the character's lorebook entry apply too.", style: UI_STYLES.mutedText },
+            { kind: "textInput", fieldKey: `dress_rules_${_selectedCharacterId}`, keepTyped: true, initialValue: (w.dressRules || []).join(" "), placeholder: "no_bra never_skirts", style: { width: "100%" } },
+            {
+                kind: "row",
+                style: { gap: "6px", flexWrap: "wrap" },
+                content: [
+                    { kind: "button", text: "💾 Save Rules", actionId: "save_dress_rules", payload: { characterId: _selectedCharacterId }, style: UI_STYLES.secondaryBtn },
+                    // 1.12.0
+                    { kind: "button", text: "⚙️ All rule options", actionId: "open_rules_page", payload: { characterId: _selectedCharacterId }, style: UI_STYLES.secondaryBtn }
+                ]
+            }
+        ]
+    });
 
     summaryChildren.push({
         kind: "collapsibleSection",
@@ -9146,7 +10519,17 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
             ]
         });
     } else {
-        for (const item of ownedItems) {
+        // 1.14.0: search, slot filter, and 30 pieces at a time.
+        const slotsThere = SLOT_ORDER.filter(sl => ownedItems.some(it => it.slot === sl));
+        if (_closetSlotFilter !== "all" && !slotsThere.includes(_closetSlotFilter)) _closetSlotFilter = "all";
+        if (ownedItems.length > 8 || _closetQuery || _closetSlotFilter !== "all") nodes.push(...buildClosetFilterRows(ownedItems, slotsThere));
+        const q = _closetQuery.toLowerCase();
+        const found = ownedItems.filter(it => (_closetSlotFilter === "all" || it.slot === _closetSlotFilter) &&
+            (!q || `${it.name} ${it.v5Tags} ${it.description}`.toLowerCase().includes(q)));
+        if (found.length === 0) {
+            nodes.push({ kind: "text", text: "No pieces match.", style: { ...UI_STYLES.mutedText, textAlign: "center", padding: "6px 0" } });
+        }
+        for (const item of found.slice(0, _closetShown)) {
             const isEquipped = !!wornKeyOfItem(w.equippedBySlot, item.id);
             nodes.push({
                 kind: "row",
@@ -9193,11 +10576,45 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 ]
             });
         }
+        if (found.length > _closetShown) {
+            nodes.push({
+                kind: "button",
+                text: `Show more (${found.length - _closetShown} left)`,
+                actionId: "closet_show_more",
+                style: { ...UI_STYLES.secondaryBtn, width: "100%" }
+            });
+        }
     }
 
     return nodes;
 }
 
+// 1.14.0: the search row and the slot buttons above the OWNED WARDROBE list.
+function buildClosetFilterRows(ownedItems: DressrItem[], slotsThere: DressrSlot[]): ExternalUiNode[] {
+    const slotBtn = (slot: "all" | DressrSlot, text: string) => ({
+        kind: "button", text, actionId: "closet_set_slot_filter", payload: { slot },
+        style: { ...UI_STYLES.pillBtn(_closetSlotFilter === slot), padding: "3px 7px", fontSize: "10px" }
+    });
+    return [
+        {
+            kind: "row",
+            style: { gap: "4px", alignItems: "center", width: "100%" },
+            content: [
+                { kind: "textInput", fieldKey: "closet_search_input", keepTyped: true, initialValue: _closetQuery, placeholder: "Search this closet...", submitActionId: "closet_search_apply", style: { flex: "1", fontSize: "11px", padding: "4px 7px" } },
+                { kind: "button", text: "🔍", actionId: "closet_search_apply", style: { ...UI_STYLES.secondaryBtn, padding: "4px 8px", fontSize: "11px" } },
+                ...(_closetQuery ? [{ kind: "button", text: "✕", actionId: "closet_search_clear", style: { ...UI_STYLES.dangerBtn, padding: "4px 7px", fontSize: "11px" } }] : [])
+            ]
+        },
+        {
+            kind: "row",
+            style: { gap: "4px", flexWrap: "wrap", width: "100%" },
+            content: [
+                slotBtn("all", `All (${ownedItems.length})`),
+                ...slotsThere.map(sl => slotBtn(sl, `${SLOT_META[sl].emoji} ${SLOT_META[sl].label} (${ownedItems.filter(it => it.slot === sl).length})`))
+            ]
+        }
+    ];
+}
 
 // =============================================================================
 // Screen 4B: Saved Outfits Tab & Modals (Save, Load, Generate, Re-tag, Delete)
@@ -9448,7 +10865,7 @@ function buildOutfitsScreen(state: DressrState): ExternalUiNode[] {
                         },
                         {
                             kind: "button",
-                            text: "🏷️ Re-tag",
+                            text: "✏️ Edit",
                             actionId: "open_edit_outfit_modal",
                             payload: { characterId: _selectedCharacterId, outfitId: outfit.id },
                             disabled: !!_busyMessage,
@@ -9628,11 +11045,134 @@ async function openGenerateOutfitModal(state: DressrState): Promise<void> {
     });
 }
 
+// 1.15.0: the pieces of an outfit that the Edit window shows.
+function outfitPieceMap(outfit: SavedOutfit): WearMap {
+    const out: WearMap = {};
+    for (const k of WEAR_KEYS) if (k !== "room_prop" && outfit.slotItemIds[k]) out[k] = outfit.slotItemIds[k];
+    return out;
+}
+
+function draftPiecesChanged(outfit: SavedOutfit): boolean {
+    const now = _editOutfitDraft ? _editOutfitDraft.pieces : {};
+    const was = outfitPieceMap(outfit);
+    return WEAR_KEYS.some(k => now[k] !== was[k]);
+}
+
+// 1.15.0: a tap in the list of pieces. "" empties the slot. An accessory goes on
+// or off next to the others. Other pieces take the place of what they cannot be worn with.
+function pickDraftPiece(state: DressrState, itemId: string): void {
+    const d = _editOutfitDraft;
+    const slot = d && d.pickSlot;
+    if (!d || !slot) return;
+    const it = itemId ? state.itemsById[itemId] : null;
+    if (itemId && (!it || it.slot !== slot)) return;
+    if (it && !d.itemTags[it.id]) d.itemTags[it.id] = { v5Tags: it.v5Tags, suppressTags: it.suppressTags, proseSummary: it.proseSummary };
+    if (slot === "accessory") {
+        const have = accessoryIdsOf(d.pieces);
+        if (it && !have.includes(it.id) && have.length >= ACCESSORY_KEYS.length) {
+            warnToast(`${ACCESSORY_KEYS.length} accessories is the limit.`);
+            return;
+        }
+        const next = !it ? [] : have.includes(it.id) ? have.filter(id => id !== it.id) : [...have, it.id];
+        ACCESSORY_KEYS.forEach((k, i) => { if (next[i]) d.pieces[k] = next[i]; else delete d.pieces[k]; });
+        delete d.slotModes.accessory;
+        delete d.setPicks.accessory;
+        return;
+    }
+    delete d.slotModes[slot];
+    if (it) {
+        d.pieces[slot] = it.id;
+        for (const t of EQUIP_TAKES_OFF[slot] || []) delete d.pieces[t];
+    } else {
+        delete d.pieces[slot];
+    }
+    delete d.pickSlot;
+}
+
+// 1.15.0: the pieces of the draft go into the outfit, each with its copy.
+function applyDraftPieces(state: DressrState, outfit: SavedOutfit): void {
+    const copies: Record<string, DressrItem> = {};
+    for (const k of WEAR_KEYS) {
+        const sn = outfit.slotItemSnapshots[k];
+        if (sn) copies[outfit.slotItemIds[k] || sn.id] = sn;
+    }
+    const w = state.wardrobes[outfit.characterId];
+    const uniform = w && w.uniform && w.uniform.outfitId === outfit.id ? w.uniform : null;
+    const was = outfitPieceMap(outfit);
+    for (const k of WEAR_KEYS) {
+        if (k === "room_prop") continue;
+        const id = _editOutfitDraft!.pieces[k];
+        // A uniform that is worn now: its end puts back what this slot held before.
+        if (uniform && uniform.touchedSlots && id !== was[k] && !uniform.touchedSlots.includes(k)) {
+            uniform.touchedSlots.push(k);
+            if (w!.equippedBySlot[k]) uniform.previousEquipped[k] = w!.equippedBySlot[k];
+        }
+        delete outfit.slotItemSnapshots[k];
+        if (!id) { delete outfit.slotItemIds[k]; continue; }
+        outfit.slotItemIds[k] = id;
+        const copy = state.itemsById[id] || copies[id];
+        if (copy) outfit.slotItemSnapshots[k] = { ...copy };
+    }
+}
+
+// 1.15.0: the list of closet pieces for the slot that the player edits.
+function buildPiecePicker(state: DressrState, slot: DressrSlot): ExternalUiNode[] {
+    const d = _editOutfitDraft!;
+    const cid = d.characterId;
+    const chosen = slot === "accessory" ? accessoryIdsOf(d.pieces) : [d.pieces[slot]].filter((x): x is string => !!x);
+    const intimateOk = isIntimateAllowed(state, cid);
+    const items = ensureWardrobe(state, cid).ownedItemIds.map(id => state.itemsById[id])
+        .filter((it): it is DressrItem => !!it && it.slot === slot && !it.temporary && (intimateOk || !isIntimateItem(it)));
+    const takesOff = (EQUIP_TAKES_OFF[slot] || []).filter(t => !!d.pieces[t]).map(t => SLOT_META[t].label);
+    const btn = (itemId: string, text: string, on: boolean) => ({
+        kind: "button" as const, text: on ? `✓ ${text}` : text, actionId: "eo_pick_piece", payload: { itemId },
+        style: { ...UI_STYLES.pillBtn(on), padding: "5px 9px", fontSize: "11px" }
+    });
+    return [{
+        kind: "column",
+        style: { gap: "8px", width: "100%" },
+        content: [
+            { kind: "text", text: `${SLOT_META[slot].emoji} ${SLOT_META[slot].label}`, style: UI_STYLES.sectionLabel },
+            {
+                kind: "text",
+                text: slot === "accessory" ? `Tap a piece to add or remove it. ${chosen.length} of ${ACCESSORY_KEYS.length} chosen.`
+                    : takesOff.length ? `A piece here takes the place of: ${takesOff.join(", ")}.` : "Tap a piece from the closet.",
+                style: UI_STYLES.mutedText
+            },
+            {
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "5px" },
+                content: [btn("", d.wearMode === "patch" && !d.kind ? "Unchanged" : "Empty", chosen.length === 0), ...items.map(it => btn(it.id, it.name, chosen.includes(it.id)))]
+            },
+            ...(items.length ? [] : [{ kind: "text" as const, text: "The closet has no piece for this slot.", style: UI_STYLES.mutedText }]),
+            {
+                kind: "row",
+                style: { justifyContent: "flex-end" },
+                content: [{ kind: "button", text: slot === "accessory" ? "Done" : "◀ Back", actionId: "eo_open_pieces", payload: { slot: "" }, style: UI_STYLES.primaryBtn }]
+            }
+        ]
+    }];
+}
+
 async function openEditOutfitModal(state: DressrState): Promise<void> {
     if (!_editOutfitDraft) return;
     const list = getSavedOutfitsForCharacter(state, _editOutfitDraft.characterId);
     const outfit = list.find(o => o.id === _editOutfitDraft!.outfitId);
     if (!outfit) return;
+
+    // 1.15.0
+    if (_editOutfitDraft.pickSlot) {
+        _editTagIds = [];
+        await sendToHost({
+            type: "app:open-modal",
+            modalId: "edit_outfit",
+            title: `✏️ Edit outfit: ${outfit.name}`,
+            size: "medium",
+            replaceExisting: true,
+            content: buildPiecePicker(state, _editOutfitDraft.pickSlot)
+        });
+        return;
+    }
 
     const categories = getVisibleOutfitCategories(state);
     if (!categories.includes(_editOutfitDraft.category)) {
@@ -9663,6 +11203,23 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
         const sets = group === "accessory" ? accSets : intSets;
         return p && p !== RANDOM_SET_PICK && !sets.some(s => s.id === p) ? [pickPill(group, p, "(missing set)", true)] : [];
     };
+    // 1.15.0: the pieces come from the draft, and ✏️ opens the list of closet pieces.
+    const draftPieces = _editOutfitDraft.pieces;
+    const pieceOf = (id: string): DressrItem | undefined => state.itemsById[id] || Object.values(outfit.slotItemSnapshots).find(s => !!s && s.id === id);
+    const slotPieceNames = (slot: DressrSlot) => WEAR_KEYS.filter(k => wearKeySlot(k) === slot && !!draftPieces[k]).map(k => pieceOf(draftPieces[k]!)?.name).filter(Boolean) as string[];
+    const changePill = (slot: DressrSlot) => ({
+        kind: "button" as const, text: "✏️ Change", actionId: "eo_open_pieces", payload: { slot },
+        style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
+    });
+    const setRows: ExternalUiNode[] = (isSet ? setGroupSlots(OUTFIT_SET_GROUP[_editOutfitDraft.kind!]) : []).map(slot => ({
+        kind: "row" as const,
+        style: { alignItems: "center", gap: "4px", flexWrap: "wrap" },
+        content: [
+            { kind: "text" as const, text: `${SLOT_META[slot].emoji} ${SLOT_META[slot].label}`, style: { fontSize: "11px", fontWeight: "700", minWidth: "92px" } },
+            { kind: "text" as const, text: slotPieceNames(slot).join(", ") || "Empty", style: { fontSize: "11px" } },
+            changePill(slot)
+        ]
+    }));
     const modeRows: ExternalUiNode[] = [];
     let intimateRowDone = false;
     for (const slot of isSet ? [] : OUTFIT_MODE_SLOTS) {
@@ -9682,8 +11239,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
             });
         }
         if (slotSetGroup(slot) === "intimate" && draftPicks.intimate) continue;
-        const keys = WEAR_KEYS.filter(k => wearKeySlot(k) === slot && !!outfit.slotItemIds[k]);
-        const names = keys.map(k => (state.itemsById[outfit.slotItemIds[k]!] || outfit.slotItemSnapshots[k])?.name).filter(Boolean) as string[];
+        const names = slotPieceNames(slot);
         if (isIntimateSlot(slot) && !intimateOk && names.length === 0 && !draftModes[slot]) continue;
         const pieceText = names.length ? names.join(", ") : (_editOutfitDraft.wearMode === "patch" ? "Unchanged" : "Empty");
         const mode = draftModes[slot] || "";
@@ -9698,6 +11254,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
             content: [
                 { kind: "text", text: `${SLOT_META[slot].emoji} ${SLOT_META[slot].label}`, style: { fontSize: "11px", fontWeight: "700", minWidth: "92px" } },
                 pill(pieceText.length > 28 ? pieceText.slice(0, 27) + "…" : pieceText, "", "rgba(99,102,241,0.25)"),
+                changePill(slot),
                 pill("📌 Keep", "keep", "rgba(16,185,129,0.25)"),
                 pill("🎲 Random", "random", "rgba(245,158,11,0.25)"),
                 ...(slot === "accessory" ? [...setPills("accessory", accSets), ...missingPill("accessory")] : [])
@@ -9706,14 +11263,15 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
     }
 
     const slotEditors: ExternalUiNode[] = [];
+    _editTagIds = [];
     for (const sl of WEAR_KEYS) {
-        if (sl === "room_prop") continue;
-        const id = outfit.slotItemIds[sl];
+        const id = draftPieces[sl];
         if (!id) continue;
         if (!isSet && slotIgnoredBy(draftModes, draftPicks, wearKeySlot(sl))) continue;
-        const it = state.itemsById[id] || outfit.slotItemSnapshots[sl];
+        const it = pieceOf(id);
         if (!it) continue;
-        const draftSlot = _editOutfitDraft.slotTags[sl] || {
+        _editTagIds.push(id);
+        const draftSlot = _editOutfitDraft.itemTags[id] || {
             v5Tags: it.v5Tags,
             suppressTags: it.suppressTags,
             proseSummary: it.proseSummary
@@ -9725,14 +11283,14 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                 { kind: "text", text: `${SLOT_META[wearKeySlot(sl)].emoji} ${wearKeyLabel(sl)}: ${it.name}`, style: { fontSize: "11px", fontWeight: "700", color: "#f9a8d4" } },
                 {
                     kind: "textInput",
-                    fieldKey: `eo_v5_${sl}`,
+                    fieldKey: `eo_v5_${id}`,
                     initialValue: draftSlot.v5Tags,
                     placeholder: "V5 visual tags (comma-separated)...",
                     style: { width: "100%", fontSize: "11px" }
                 },
                 {
                     kind: "textInput",
-                    fieldKey: `eo_sup_${sl}`,
+                    fieldKey: `eo_sup_${id}`,
                     initialValue: draftSlot.suppressTags,
                     placeholder: "Suppress base tags (optional)...",
                     style: { width: "100%", fontSize: "11px" }
@@ -9790,7 +11348,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                         ? "💍 Accessory set: when put on, it replaces the worn accessories. Outfits can wear it from their SLOTS list."
                         : "👙 Intimate set: when put on, it replaces the worn intimate pieces. Outfits can wear it from their SLOTS list.",
                     style: UI_STYLES.mutedText
-                }] as ExternalUiNode[] : []),
+                }, ...setRows] as ExternalUiNode[] : []),
                 {
                     kind: "multilineTextInput",
                     fieldKey: "eo_desc",
@@ -9801,7 +11359,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
                 ...regularOnly([{ kind: "text", text: "SLOTS", style: UI_STYLES.sectionLabel },
                 {
                     kind: "text",
-                    text: "📌 Keep: what is worn in that slot stays on. 🎲 Random: a random piece from the closet for that slot, each time the outfit goes on. 💍 and 👙 wear a saved set, and 🎲 Random set picks one of them.",
+                    text: "✏️ Change: choose another piece from the closet. 📌 Keep: what is worn in that slot stays on. 🎲 Random: a random piece from the closet for that slot, each time the outfit goes on. 💍 and 👙 wear a saved set, and 🎲 Random set picks one of them.",
                     style: UI_STYLES.mutedText
                 },
                 { kind: "column", style: { gap: "4px", width: "100%" }, content: modeRows }]),
@@ -9835,7 +11393,7 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
     await sendToHost({
         type: "app:open-modal",
         modalId: "edit_outfit",
-        title: `🏷️ Re-tag & Edit: ${outfit.name}`,
+        title: `✏️ Edit outfit: ${outfit.name}`,
         size: "medium",
         replaceExisting: true,
         content
@@ -9846,9 +11404,222 @@ async function openEditOutfitModal(state: DressrState): Promise<void> {
 // Screen 5: Options & Overridable LLM Prompts
 // =============================================================================
 
+// 1.12.0: the Dress Rules page of Opts, for the selected character.
+function buildDressRulesScreen(state: DressrState): ExternalUiNode[] {
+    const nodes: ExternalUiNode[] = [
+        {
+            kind: "row",
+            style: { gap: "6px", alignItems: "center" },
+            content: [
+                { kind: "button", text: "← Opts", actionId: "close_rules_page", style: UI_STYLES.secondaryBtn },
+                { kind: "text", text: "📏 DRESS RULES", style: { ...UI_STYLES.sectionLabel, margin: "0" } }
+            ]
+        },
+        buildCharacterSelectorBar(state)
+    ];
+    const cid = _selectedCharacterId;
+    if (!cid) {
+        nodes.push({ kind: "text", text: "Pick a character to set their dress rules.", style: UI_STYLES.mutedText });
+        return nodes;
+    }
+    const w = state.wardrobes[cid];
+    const words = canonDressRuleWords(w?.dressRules);
+    const allowInt = isIntimateAllowed(state, cid);
+    const scope = _rulesScope;
+    const have = dressRulesInScope(words, scope);
+    const countIn = (sc: string) => Object.keys(dressRulesInScope(words, sc)).length;
+    const pill = (on: boolean, bg?: string) => ({ ...UI_STYLES.pillBtn(on, bg), padding: "3px 7px", fontSize: "10px" });
+
+    nodes.push({
+        kind: "column",
+        style: UI_STYLES.card,
+        content: [
+            { kind: "text", text: `Rules for the pieces that Dressr generates for ${getContactName(cid)}. Each tap saves. With Live Sync on, the rules go to the character's Dressr Data section.`, style: UI_STYLES.mutedText },
+            { kind: "text", text: "Applies to:", style: { fontSize: "11px", fontWeight: "700" } },
+            {
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "4px" },
+                content: [
+                    { kind: "button", text: `All outfits${countIn("") ? ` (${countIn("")})` : ""}`, actionId: "rules_set_scope", payload: { scope: "" }, style: pill(scope === "") },
+                    ...(Object.keys(OUTFIT_CATEGORY_META) as OutfitCategory[])
+                        .filter(c => allowInt || !OUTFIT_CATEGORY_META[c].adultOnly)
+                        .map(c => {
+                            const n = countIn(c);
+                            return { kind: "button" as const, text: `${OUTFIT_CATEGORY_META[c].emoji} ${OUTFIT_CATEGORY_META[c].label}${n ? ` (${n})` : ""}`, actionId: "rules_set_scope", payload: { scope: c }, style: pill(scope === c, OUTFIT_CATEGORY_META[c].bg) };
+                        })
+                ]
+            },
+            {
+                kind: "text",
+                text: scope
+                    ? `These rules apply only to ✨ Generate Outfit in ${OUTFIT_CATEGORY_META[scope].label}, on top of the rules for all outfits.`
+                    : "These rules apply to every piece that Dressr generates. Base from Lore and the per-slot ✨ Gen use only these.",
+                style: UI_STYLES.mutedText
+            },
+            ...((_entryDressRuleWords[cid] || []).length ? [{
+                kind: "text" as const,
+                text: `In the character's lorebook entry (edit them there): ${_entryDressRuleWords[cid].join(" ")}`,
+                style: { fontSize: "10px", color: "#fde68a" }
+            }] : [])
+        ]
+    });
+
+    for (const g of DRESS_RULE_GROUPS) {
+        if (g.adult && !allowInt) continue;
+        if (g.allOnly && scope) continue;
+        const content: ExternalUiNode[] = [{ kind: "text", text: g.title, style: { fontSize: "12px", fontWeight: "700" } }];
+        if (g.note) content.push({ kind: "text", text: g.note, style: UI_STYLES.mutedText });
+        for (const c of g.choices || []) {
+            const cur = c.options.find(o => o[0] && (o[0].indexOf("=") < 0 ? have[o[0]] !== undefined : have[dressRuleNameOf(o[0])] === o[0].slice(o[0].indexOf("=") + 1)));
+            const curVal = cur ? cur[0] : "";
+            content.push({
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "4px", alignItems: "center" },
+                content: [
+                    { kind: "text", text: c.label, style: { fontSize: "11px", minWidth: "96px" } },
+                    ...c.options.map(o => ({ kind: "button" as const, text: o[1], actionId: "rules_set_choice", payload: { choice: c.id, word: o[0] }, style: pill(curVal === o[0], "rgba(16,185,129,0.3)") }))
+                ]
+            });
+        }
+        if (g.toggles && g.toggles.length) {
+            content.push({
+                kind: "row",
+                style: { flexWrap: "wrap", gap: "4px" },
+                content: g.toggles.map(t => {
+                    const on = have[t[0]] !== undefined;
+                    return { kind: "button" as const, text: (on ? "☑ " : "☐ ") + t[1], actionId: "rules_toggle", payload: { name: t[0] }, style: pill(on, "rgba(239,68,68,0.3)") };
+                })
+            });
+        }
+        for (const x of g.texts || []) {
+            content.push({ kind: "text", text: x[1] + ":", style: { fontSize: "11px" } });
+            content.push({
+                kind: "textInput",
+                fieldKey: `rt_${cid}_${scope || "all"}_${x[0]}`,
+                keepTyped: true,
+                initialValue: String(have[x[0]] || "").split(",").map(v => v.replace(/_/g, " ")).filter(Boolean).join(", "),
+                placeholder: x[2],
+                style: { width: "100%" }
+            });
+        }
+        if ((g.texts || []).length) {
+            content.push({ kind: "button", text: "💾 Save", actionId: "rules_save_text", payload: { group: g.title }, style: UI_STYLES.secondaryBtn });
+        }
+        nodes.push({ kind: "column", style: UI_STYLES.card, content });
+    }
+
+    // Words that the page has no control for, such as "never_capes".
+    const known = knownDressRuleNames();
+    const other = words.filter(t => {
+        const p = splitDressRuleWord(t);
+        return p ? p.scope === scope && known.indexOf(p.name) < 0 : !scope;
+    }).map(t => {
+        const p = splitDressRuleWord(t);
+        return p ? joinDressRuleWord("", p.name, p.value) : t;
+    });
+    nodes.push({
+        kind: "column",
+        style: UI_STYLES.card,
+        content: [
+            { kind: "text", text: "📝 Other rules", style: { fontSize: "12px", fontWeight: "700" } },
+            { kind: "text", text: "Any other words, separated by spaces, such as never_capes. The model gets each one as a hard rule, with _ read as a space.", style: UI_STYLES.mutedText },
+            { kind: "textInput", fieldKey: `rt_${cid}_${scope || "all"}__other`, keepTyped: true, initialValue: other.join(" "), placeholder: "never_capes always_red_lipstick", style: { width: "100%" } },
+            { kind: "button", text: "💾 Save", actionId: "rules_save_other", style: UI_STYLES.secondaryBtn }
+        ]
+    });
+    const line = dressRuleLine(w?.dressRules);
+    nodes.push({ kind: "text", text: line ? `Dressr Data line: ${line}` : "No rules kept in Dressr yet.", style: { fontSize: "10px", color: "#94a3b8" } });
+    return nodes;
+}
+
+// 1.12.0: the actions of the Dress Rules page. True when the action was one of them.
+async function handleDressRulesAction(actionId: string, payload: any, drafts: any, state: DressrState): Promise<boolean> {
+    if (actionId === "open_rules_page") {
+        if (payload.characterId) _selectedCharacterId = String(payload.characterId);
+        _activeScreen = "options";
+        _optionsPage = "rules";
+        _statusToast = "";
+        if (_selectedCharacterId) await getDressRules(_selectedCharacterId);
+        await renderCurrentScreen();
+        return true;
+    }
+    if (actionId === "close_rules_page") {
+        _optionsPage = "main";
+        await renderCurrentScreen();
+        return true;
+    }
+    if (actionId === "rules_set_scope") {
+        const sc = String(payload.scope || "");
+        _rulesScope = sc && dressRuleScope(sc) ? dressRuleScope(sc)! : "";
+        await renderCurrentScreen();
+        return true;
+    }
+    const edits = ["rules_toggle", "rules_set_choice", "rules_save_text", "rules_save_other"];
+    if (edits.indexOf(actionId) < 0) return false;
+    const cid = _selectedCharacterId;
+    if (!cid) return true;
+    const w = ensureWardrobe(state, cid);
+    const scope = _rulesScope;
+    let words = canonDressRuleWords(w.dressRules);
+    const field = (key: string) => drafts[`rt_${cid}_${scope || "all"}_${key}`];
+    if (actionId === "rules_toggle") {
+        const name = String(payload.name || "");
+        if (knownDressRuleNames().indexOf(name) < 0) return true;
+        const on = dressRulesInScope(words, scope)[name] !== undefined;
+        words = replaceDressRuleWords(words, scope, [name], on ? [] : [name]);
+    } else if (actionId === "rules_set_choice") {
+        const c = findDressRuleChoice(String(payload.choice || ""));
+        if (!c) return true;
+        const word = String(payload.word || "");
+        if (word && !c.options.some(o => o[0] === word)) return true;
+        const names = c.options.filter(o => o[0]).map(o => dressRuleNameOf(o[0]));
+        words = replaceDressRuleWords(words, scope, names, word ? [word] : []);
+    } else if (actionId === "rules_save_text") {
+        for (const g of DRESS_RULE_GROUPS) {
+            if (g.title !== payload.group) continue;
+            for (const x of g.texts || []) {
+                const raw = field(x[0]);
+                if (typeof raw !== "string") continue;
+                const v = dressRuleValueOfText(raw);
+                words = replaceDressRuleWords(words, scope, [x[0]], v ? [`${x[0]}=${v}`] : []);
+            }
+        }
+    } else {
+        const raw = field("_other");
+        if (typeof raw !== "string") return true;
+        const known = knownDressRuleNames();
+        // The old other words of this scope go, then the typed words come in.
+        // A typed word that the page shows elsewhere (no_bra) is kept too.
+        const keep = words.filter(t => {
+            const p = splitDressRuleWord(t);
+            return p ? p.scope !== scope || known.indexOf(p.name) >= 0 : !!scope;
+        });
+        const typed = sanitizeDressRuleTokens(raw).map(t => (scope ? scope + "." : "") + t.replace(/^[a-z_]+\./, ""));
+        words = sanitizeDressRuleTokens([...keep, ...typed]);
+    }
+    words = canonDressRuleWords(words);
+    if (words.length) w.dressRules = words;
+    else delete w.dressRules;
+    w.updatedAt = nowMs();
+    delete _dressRulesCache[cid];
+    await saveState(state);
+    await renderCurrentScreen();
+    return true;
+}
+
 function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
     const s = state.settings;
     const nodes: ExternalUiNode[] = [
+        // 1.12.0
+        {
+            kind: "column",
+            style: UI_STYLES.card,
+            content: [
+                { kind: "text", text: "CHARACTER DRESS RULES", style: UI_STYLES.sectionLabel },
+                { kind: "text", text: "Every rule that Dressr knows, as switches for each character and each outfit category: underwear, garments, shoes, materials, colors, modesty, sleep and style.", style: UI_STYLES.mutedText },
+                { kind: "button", text: "📏 Open Dress Rules", actionId: "open_rules_page", style: UI_STYLES.primaryBtn }
+            ]
+        },
         {
             kind: "column",
             style: UI_STYLES.card,
@@ -9880,11 +11651,37 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                 },
                 {
                     kind: "checkboxInput",
+                    fieldKey: "opt_storyContextSceneOnly",
+                    label: "Only the characters in the scene: the persona, people named in the last part of the story, and people at your place (NAIPhone 9.1.11 or newer)",
+                    initialValue: s.storyContextSceneOnly,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "storyContextSceneOnly" }
+                },
+                {
+                    kind: "checkboxInput",
                     fieldKey: "opt_autoMatchLocationOutfits",
                     label: "Auto-equip a matching Saved Outfit on Mapr category change (rotates non-recent outfits; stays put if same category)",
                     initialValue: s.autoMatchLocationOutfits,
                     changeActionId: "toggle_setting",
                     payload: { key: "autoMatchLocationOutfits" }
+                },
+                // 1.15.0
+                {
+                    kind: "checkboxInput",
+                    fieldKey: "opt_followTimeAndWeather",
+                    label: "Follow the time and the weather: at night at home, a saved Sleepwear outfit goes on until the morning. Outdoors in rain, snow or cold, a coat or jacket from the closet goes on. Not for the character you play. No AI",
+                    initialValue: s.followTimeAndWeather,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "followTimeAndWeather" }
+                },
+                // 1.13.0
+                {
+                    kind: "checkboxInput",
+                    fieldKey: "opt_autoGenerateLocationOutfits",
+                    label: "Generate a missing outfit with AI: when a character goes to a place whose outfit type (such as Pool or Office) has no saved outfit, ✨ Generate Outfit makes one. With Auto-equip on, it also goes on. Each outfit uses one AI generation",
+                    initialValue: s.autoGenerateLocationOutfits,
+                    changeActionId: "toggle_setting",
+                    payload: { key: "autoGenerateLocationOutfits" }
                 },
                 // 1.1.4: follows NAIPhone's Adult Content setting; no switch here.
                 {
@@ -9916,6 +11713,8 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                     changeActionId: "toggle_setting",
                     payload: { key: "ignoreLoreDressrData" }
                 },
+                // 1.10.0
+                ...buildLiveSyncOptsRows(state),
                 // 1.5.0
                 {
                     kind: "checkboxInput",
@@ -9944,6 +11743,7 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                 {
                     kind: "multilineTextInput",
                     fieldKey: `prompt_override_${key}`,
+                    keepTyped: true,
                     initialValue: currentVal,
                     style: { width: "100%", minHeight: "96px", fontSize: "11px" }
                 },
@@ -10463,6 +12263,40 @@ async function openExportDressrDataModal(state: DressrState): Promise<void> {
         content
     });
 }
+// 1.14.0: a small window that asks before an action. Each button closes it.
+async function openConfirmModal(title: string, text: string, buttons: { text: string; actionId: string; payload?: any; danger?: boolean }[]): Promise<void> {
+    await sendToHost({
+        type: "app:open-modal",
+        modalId: "confirm_action",
+        title,
+        size: "small",
+        replaceExisting: true,
+        content: [{
+            kind: "column",
+            style: { gap: "8px", width: "100%" },
+            content: [
+                { kind: "text", text, style: { fontSize: "12px" } },
+                {
+                    kind: "row",
+                    style: { gap: "8px", justifyContent: "flex-end", flexWrap: "wrap", marginTop: "4px" },
+                    content: [
+                        { kind: "button", text: "Cancel", actionId: "noop", closeModalId: "confirm_action", style: UI_STYLES.secondaryBtn },
+                        ...buttons.map(b => ({
+                            kind: "button", text: b.text, actionId: b.actionId, payload: b.payload || {}, closeModalId: "confirm_action",
+                            style: b.danger ? UI_STYLES.dangerBtn : UI_STYLES.primaryBtn
+                        }))
+                    ]
+                }
+            ]
+        }]
+    });
+}
+
+// 1.14.0: a message over an open window, which covers Dressr's own messages.
+function warnToast(text: string): void {
+    try { api.v1.ui.toast(text, { type: "warning" }); } catch { }
+}
+
 async function openConfirmPurgeAllDataModal(state: DressrState): Promise<void> {
     const totalItems = Object.keys(state.itemsById || {}).length;
     const totalOutfits = Object.values(state.savedOutfits || {}).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
@@ -10479,7 +12313,7 @@ async function openConfirmPurgeAllDataModal(state: DressrState): Promise<void> {
                 },
                 {
                     kind: "text",
-                    text: `This will delete ${totalOutfits} saved outfit(s), ${totalItems} closet item(s), all character wardrobes, active Dressr outfit layers, and Dressr try-on photos. Settings and prompt overrides will remain intact. This cannot be undone.`,
+                    text: `This will delete ${totalOutfits} saved outfit(s), ${totalItems} closet item(s), all character wardrobes, active Dressr outfit layers, and Dressr try-on photos. Settings and prompt overrides will remain intact. This cannot be undone. Dressr Data in your Lorebook stays there. Dressr does not load it again by itself until you change it, or until you tap "Parse Dressr Data".`,
                     style: UI_STYLES.mutedText
                 },
                 {
@@ -10552,7 +12386,18 @@ async function purgeAllDressrData(state: DressrState): Promise<void> {
     state.itemsById = {};
     state.wardrobes = {};
     state.savedOutfits = {};
+    _undoByChar = {};
     state.lastDressrDataHash = "";
+    // 1.14.0: the Dressr Data that is in the Lorebook now counts as read, so the
+    // next open does not bring the purged outfits back. Parse Dressr Data still does.
+    try {
+        const raw = await callHostRpc("getLorebookEntries", { useCharacterSheets: false }, 15000);
+        state.lastDressrDataHash = collectDressrDataFromEntries(Array.isArray(raw?.entries) ? raw.entries : []).hash || "";
+    } catch { }
+    // 1.10.0: Live Sync goes off, and the Lorebook keeps its Dressr Data.
+    state.settings.liveSyncLoreDressrData = false;
+    delete state.liveSyncKnown;
+    _liveSyncInfo.heldBack = "";
 
     // 1.2.0: tell other apps that the coverage is gone, then forget it.
     for (const cid of wardrobeCharIds) {
@@ -10577,7 +12422,8 @@ async function purgeAllDressrData(state: DressrState): Promise<void> {
 // Master Screen Renderer
 // =============================================================================
 
-async function renderCurrentScreen(forceOpen = false): Promise<void> {
+// 1.14.0: quick skips the photo lookup, for the first draw after app:open.
+async function renderCurrentScreen(forceOpen = false, quick = false): Promise<void> {
     const state = await loadState();
 
     // Hydrate any image card metadata needed for the active screen
@@ -10586,14 +12432,14 @@ async function renderCurrentScreen(forceOpen = false): Promise<void> {
         const w = state.wardrobes[_selectedCharacterId];
         if (w?.lastTryOnPhotoId) neededImageIds.push(w.lastTryOnPhotoId);
     }
-    if (neededImageIds.length > 0) {
+    if (neededImageIds.length > 0 && !quick) {
         await hydrateBridgeCardMetaIfMissing(neededImageIds);
     }
 
     let bodyNodes: ExternalUiNode[] = [];
     if (_activeScreen === "closet") bodyNodes = buildClosetScreen(state);
     else if (_activeScreen === "outfits") bodyNodes = buildOutfitsScreen(state);
-    else bodyNodes = buildOptionsScreen(state);
+    else bodyNodes = _optionsPage === "rules" ? buildDressRulesScreen(state) : buildOptionsScreen(state);
 
     const root: ExternalUiNode = {
         kind: "column",
@@ -10637,6 +12483,8 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "noop") return;
 
     const state = await loadState();
+    // 1.15.0: the Undo button of a message belongs to the last action only.
+    _toastUndoId = "";
 
     // Navigation & Selection
     if (actionId === "clear_toast") {
@@ -10645,9 +12493,24 @@ async function handleUiEvent(data: any): Promise<void> {
         return;
     }
 
+    // 1.15.0
+    if (actionId === "undo_outfit") {
+        const cid = String(payload.characterId || _selectedCharacterId);
+        const u = _busyMessage ? null : undoLastChange(state, cid);
+        if (u) {
+            delete _slotValidationCache[cid];
+            await saveState(state);
+            await pushOutfitSnapshotForCharacter(state, cid);
+            _statusToast = `↶ Undone for ${getContactName(cid)}: ${u.label}.`;
+        }
+        await renderCurrentScreen();
+        return;
+    }
+
     if (actionId === "nav_screen") {
         const next = String(payload.screen || "closet") as DressrScreen;
         _activeScreen = next;
+        _optionsPage = "main";
         _statusToast = "";
         await renderCurrentScreen();
         return;
@@ -10656,6 +12519,11 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "select_character") {
         _selectedCharacterId = String(payload.characterId || "");
         _statusToast = "";
+        _closetQuery = "";
+        _closetSlotFilter = "all";
+        _closetShown = CLOSET_PAGE_SIZE;
+        // 1.12.0: the Dress Rules page shows the rules of the lorebook entry.
+        if (_optionsPage === "rules" && _selectedCharacterId) await getDressRules(_selectedCharacterId);
         await renderCurrentScreen();
         return;
     }
@@ -10672,6 +12540,17 @@ async function handleUiEvent(data: any): Promise<void> {
         _characterSearchQuery = "";
         _characterPage = 0;
         syncCharacterPageToSelected();
+        await renderCurrentScreen();
+        return;
+    }
+
+    // 1.14.0: the Closet's OWNED WARDROBE list.
+    if (actionId === "closet_search_apply" || actionId === "closet_search_clear" || actionId === "closet_set_slot_filter" || actionId === "closet_show_more") {
+        if (actionId === "closet_show_more") _closetShown += CLOSET_PAGE_SIZE;
+        else _closetShown = CLOSET_PAGE_SIZE;
+        if (actionId === "closet_search_apply") _closetQuery = (typeof value === "string" ? value : String(drafts.closet_search_input ?? "")).trim();
+        if (actionId === "closet_search_clear") _closetQuery = "";
+        if (actionId === "closet_set_slot_filter") _closetSlotFilter = payload.slot === "all" ? "all" : sanitizeSlot(payload.slot);
         await renderCurrentScreen();
         return;
     }
@@ -10752,6 +12631,18 @@ async function handleUiEvent(data: any): Promise<void> {
             return;
         }
 
+        // 1.13.3: a locked piece keeps its slot. Before, it stayed on in the old
+        // slot and went on in the new one too.
+        const lockedEdit = _customDraft.editItemId && isItemLocked(state, _customDraft.editItemId) ? state.itemsById[_customDraft.editItemId] : undefined;
+        const wantSlot = actionId === "cg_set_slot" ? sanitizeSlot(payload.slot) : _customDraft.slot;
+        if (lockedEdit && wantSlot !== lockedEdit.slot && (actionId === "cg_set_slot" || actionId === "cg_save_item")) {
+            _customDraft.slot = lockedEdit.slot;
+            // A toast of NovelAI, because the edit window covers Dressr's own messages.
+            warnToast("Unlock this piece before you change its slot.");
+            await openAddClothingModal(state, true);
+            return;
+        }
+
         if (actionId === "cg_set_slot") {
             _customDraft.slot = sanitizeSlot(payload.slot);
             if (isIntimateSlot(_customDraft.slot)) _customDraft.tier = "intimate";
@@ -10765,8 +12656,8 @@ async function handleUiEvent(data: any): Promise<void> {
         }
         if (actionId === "cg_autofill_tags") {
             if (!_customDraft.name.trim()) {
-                _statusToast = "Enter an item name first before auto-filling tags.";
-                await renderCurrentScreen();
+                // 1.14.0: over the window. Dressr's own message is behind it.
+                warnToast("Enter an item name first.");
                 return;
             }
             _busyMessage = "Generating V5 tags for the new piece…";
@@ -10781,7 +12672,12 @@ async function handleUiEvent(data: any): Promise<void> {
             return;
         }
         if (actionId === "cg_save_item") {
-            if (!_customDraft.name.trim() || !_selectedCharacterId) return;
+            if (!_selectedCharacterId) return;
+            // 1.14.0: before, the button did nothing and gave no reason.
+            if (!_customDraft.name.trim()) {
+                warnToast("Enter an item name first.");
+                return;
+            }
             const editId = _customDraft.editItemId;
             const editing = editId ? state.itemsById[editId] : undefined;
             if (editId && editing) {
@@ -10867,7 +12763,10 @@ async function handleUiEvent(data: any): Promise<void> {
         const item = state.itemsById[itemId];
         const w = ensureWardrobe(state, cid);
 
-        if (item && !item.isBaseItem && item.slot !== "room_prop" && state.settings.autoGenerateBaseOutfit && (!w.baseItemIds || w.baseItemIds.length === 0) && !_busyMessage) {
+        // 1.15.0: before the base outfit, because that puts missing base pieces on too.
+        const undo = beginUndo(state, cid);
+        // 1.15.0: not for the player's profile, which often has no lorebook entry.
+        if (item && !item.isBaseItem && item.slot !== "room_prop" && cid !== PLAYER_ID && state.settings.autoGenerateBaseOutfit && (!w.baseItemIds || w.baseItemIds.length === 0) && !_busyMessage) {
             _busyMessage = `Extracting base outfit from ${getContactName(cid)}'s lorebook…`;
             await renderCurrentScreen();
             try {
@@ -10884,6 +12783,7 @@ async function handleUiEvent(data: any): Promise<void> {
         const bumped = bumpId ? state.itemsById[bumpId] : undefined;
         const blocker = item ? lockBlockerFor(state, w, item) : null;
         if (item && blocker) {
+            commitUndo(state, undo, "Put on the base outfit", true);
             _statusToast = `Cannot put on "${item.name}": "${blocker.name}" is locked on.`;
             await renderCurrentScreen();
             return;
@@ -10891,6 +12791,7 @@ async function handleUiEvent(data: any): Promise<void> {
         if (equipItemInWardrobe(state, cid, itemId)) {
             delete _slotValidationCache[cid];
             await saveState(state);
+            commitUndo(state, undo, `Put on "${item.name}"`);
             await pushOutfitSnapshotForCharacter(state, cid);
             _statusToast = `Equipped "${state.itemsById[itemId]?.name}" on ${getContactName(cid)}.`
                 + (bumped ? ` ${ACCESSORY_KEYS.length} accessories is the limit, so "${bumped.name}" came off.` : "");
@@ -10902,9 +12803,11 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "unequip_slot") {
         const cid = String(payload.characterId || _selectedCharacterId);
         const slot = sanitizeWearKey(payload.slot);
+        const undo = beginUndo(state, cid);
         unequipSlotInWardrobe(state, cid, slot);
         delete _slotValidationCache[cid];
         await saveState(state);
+        commitUndo(state, undo, `Took off ${wearKeyLabel(slot)}`);
         await pushOutfitSnapshotForCharacter(state, cid);
         _statusToast = `Unequipped ${wearKeyLabel(slot)} slot.`;
         await renderCurrentScreen();
@@ -10916,9 +12819,11 @@ async function handleUiEvent(data: any): Promise<void> {
         const cid = String(payload.characterId || _selectedCharacterId);
         const it = state.itemsById[String(payload.itemId || "")];
         if (it) {
+            const undo = beginUndo(state, cid);
             unequipItemInWardrobe(state, cid, it.id);
             delete _slotValidationCache[cid];
             await saveState(state);
+            commitUndo(state, undo, `Took off "${it.name}"`);
             await pushOutfitSnapshotForCharacter(state, cid);
             _statusToast = `Unequipped "${it.name}".`;
         }
@@ -10950,11 +12855,37 @@ async function handleUiEvent(data: any): Promise<void> {
 
     if (actionId === "reset_outfit") {
         const cid = String(payload.characterId || _selectedCharacterId);
+        const undo = beginUndo(state, cid);
         resetWardrobeToDefault(state, cid);
         delete _slotValidationCache[cid];
         await saveState(state);
+        commitUndo(state, undo, "Reset");
         await pushOutfitSnapshotForCharacter(state, cid);
         _statusToast = `Reset ${getContactName(cid)} to base outfit.`;
+        await renderCurrentScreen();
+        return;
+    }
+
+    // 1.12.0
+    if (await handleDressRulesAction(actionId, payload, drafts, state)) return;
+
+    // 1.11.0
+    if (actionId === "save_dress_rules") {
+        const cid = String(payload.characterId || _selectedCharacterId);
+        const raw = drafts[`dress_rules_${cid}`];
+        if (cid && typeof raw === "string") {
+            const w = ensureWardrobe(state, cid);
+            const words = sanitizeDressRuleTokens(raw);
+            if (words.length) w.dressRules = words;
+            else delete w.dressRules;
+            w.updatedAt = nowMs();
+            delete _dressRulesCache[cid];
+            await saveState(state);
+            const typed = raw.trim() ? raw.trim().split(/\s+/).length : 0;
+            _statusToast = words.length < typed
+                ? `📏 Saved ${words.length} rule(s). Some words were not rules and were left out.`
+                : `📏 Saved ${words.length} rule(s) for ${getContactName(cid)}.`;
+        }
         await renderCurrentScreen();
         return;
     }
@@ -10997,7 +12928,9 @@ async function handleUiEvent(data: any): Promise<void> {
         _statusToast = "";
         await renderCurrentScreen();
         try {
+            const undo = beginUndo(state, cid);
             const res = await generateBaseOutfitItemsForCharacter(state, cid, { preserveNonBaseEquipped: false });
+            commitUndo(state, undo, "Put on the base outfit");
             if (res.allCovered) {
                 _statusToast = `Equipped ${res.existingCount} existing base item(s) for ${getContactName(cid)} — all base slots already covered.`;
             } else if (res.count > 0 && res.existingCount > 0) {
@@ -11020,8 +12953,23 @@ async function handleUiEvent(data: any): Promise<void> {
         return;
     }
 
+    if (actionId === "stop_batch") {
+        if (_batchStop) _batchStop = "stop";
+        await renderCurrentScreen();
+        return;
+    }
+
     if (actionId === "generate_all_base_outfits") {
         if (_busyMessage) return;
+        // 1.14.0: ask first. payload.wear: "keep" leaves the worn clothes on, "base" changes everyone.
+        if (payload.wear !== "keep" && payload.wear !== "base") {
+            await openConfirmModal("📖 Base outfits for all contacts?",
+                `Dressr reads the lorebook entry of each contact (${_contacts.filter(c => !c.isPlayer).length}) and makes the base pieces that are missing. This can use one AI generation or more for each contact. You can stop it.\n\n"Keep clothes" fills only empty slots. "Change everyone" takes off what they wear now and puts the base outfit on.`,
+                [{ text: "Change everyone", actionId: "generate_all_base_outfits", payload: { wear: "base" }, danger: true },
+                    { text: "Keep clothes", actionId: "generate_all_base_outfits", payload: { wear: "keep" } }]);
+            return;
+        }
+        const keepClothes = payload.wear === "keep";
         // 1.1.1: busy before the first await, so a double tap runs one scan.
         _busyMessage = "Syncing base outfits…";
         if (_contacts.length === 0) await refreshHostData();
@@ -11034,13 +12982,21 @@ async function handleUiEvent(data: any): Promise<void> {
         let okCount = 0;
         let totalItems = 0;
         let totalExisting = 0;
+        let done = 0;
+        // 1.15.0: without the player's profile, which has its own button in the Closet.
+        const batch = _contacts.filter(c => !c.isPlayer);
+        _batchStop = "on";
         try {
-            for (let i = 0; i < _contacts.length; i++) {
-                const c = _contacts[i];
-                _busyMessage = `Syncing base outfit (${i + 1}/${_contacts.length}): ${c.displayName}…`;
+            for (let i = 0; i < batch.length; i++) {
+                if (_batchStop as string === "stop") break;
+                const c = batch[i];
+                _busyMessage = `Syncing base outfit (${i + 1}/${batch.length}): ${c.displayName}…`;
                 await renderCurrentScreen();
                 try {
-                    const res = await generateBaseOutfitItemsForCharacter(state, c.lorebookId, { preserveNonBaseEquipped: false });
+                    const undo = beginUndo(state, c.lorebookId);
+                    const res = await generateBaseOutfitItemsForCharacter(state, c.lorebookId, { preserveNonBaseEquipped: keepClothes });
+                    commitUndo(state, undo, "Put on the base outfit", true);
+                    done++;
                     if (res.count > 0 || res.existingCount > 0) {
                         okCount++;
                         totalItems += res.count;
@@ -11048,8 +13004,9 @@ async function handleUiEvent(data: any): Promise<void> {
                     }
                 } catch { }
             }
-            _statusToast = `Synced ${okCount}/${_contacts.length} contact(s): equipped ${totalExisting} existing base item(s), generated ${totalItems} missing item(s).`;
+            _statusToast = `${_batchStop as string === "stop" ? `Stopped after ${done}. ` : ""}Synced ${okCount}/${batch.length} contact(s): equipped ${totalExisting} existing base item(s), generated ${totalItems} missing item(s).`;
         } finally {
+            _batchStop = "";
             _busyMessage = "";
             await renderCurrentScreen();
         }
@@ -11237,8 +13194,34 @@ async function handleUiEvent(data: any): Promise<void> {
         const cid = String(payload.characterId || _selectedCharacterId);
         const outfitId = String(payload.outfitId || "");
         if (!cid || !outfitId) return;
+        const doomed = getSavedOutfitsForCharacter(state, cid).find(o => o.id === outfitId);
+        if (!doomed) return;
+        // 1.14.0
+        if (payload.confirmed !== true) {
+            // 1.15.0: the pieces that nothing else uses can go too.
+            const spare = piecesOnlyInOutfit(state, cid, doomed);
+            const one = spare.length === 1;
+            const names = spare.slice(0, 6).map(it => `"${it.name}"`).join(", ") + (spare.length > 6 ? ` and ${spare.length - 6} more` : "");
+            await openConfirmModal("🗑 Delete this outfit?", `"${doomed.name}" leaves ${getContactName(cid)}'s saved outfits.` + (spare.length
+                ? `\n\nNo other outfit uses ${one ? "this piece" : `these ${spare.length} pieces`}: ${names}. You can delete ${one ? "it" : "them"} too.`
+                : " Its pieces stay in the closet."), [
+                { text: "🗑 Outfit only", actionId: "delete_saved_outfit", payload: { characterId: cid, outfitId, confirmed: true }, danger: true },
+                ...(spare.length ? [{ text: `🗑 Outfit and ${spare.length} piece${one ? "" : "s"}`, actionId: "delete_saved_outfit", payload: { characterId: cid, outfitId, confirmed: true, withPieces: true }, danger: true }] : [])
+            ]);
+            return;
+        }
+        const pieces = payload.withPieces === true ? piecesOnlyInOutfit(state, cid, doomed) : [];
+        const undo = beginUndo(state, cid);
+        for (const it of pieces) forgetItemEverywhere(state, cid, it.id);
         const ok = await deleteSavedOutfitForCharacter(state, cid, outfitId);
-        if (ok) _statusToast = "Deleted saved outfit.";
+        if (ok) {
+            commitUndo(state, undo, `Deleted the outfit "${doomed.name}"`);
+            _statusToast = `Deleted the saved outfit "${doomed.name}"${pieces.length ? ` and ${pieces.length} piece${pieces.length === 1 ? "" : "s"}` : ""}.`;
+            if (pieces.length) {
+                await pushWardrobeForCharacter(state, cid);
+                await syncDressrStoryContext(state);
+            }
+        }
         await renderCurrentScreen();
         return;
     }
@@ -11270,19 +13253,20 @@ async function handleUiEvent(data: any): Promise<void> {
         const list = getSavedOutfitsForCharacter(state, cid);
         const outfit = list.find(o => o.id === outfitId);
         if (!outfit) return;
-        const slotTags: Partial<Record<WearKey, { v5Tags: string; suppressTags: string; proseSummary: string }>> = {};
+        const itemTags: Record<string, { v5Tags: string; suppressTags: string; proseSummary: string }> = {};
+        const pieces = outfitPieceMap(outfit);
         for (const sl of WEAR_KEYS) {
-            if (sl === "room_prop") continue;
-            const id = outfit.slotItemIds[sl];
+            const id = pieces[sl];
             if (!id) continue;
             const it = state.itemsById[id] || outfit.slotItemSnapshots[sl];
             if (!it) continue;
-            slotTags[sl] = {
+            itemTags[id] = {
                 v5Tags: it.v5Tags,
                 suppressTags: it.suppressTags,
                 proseSummary: it.proseSummary
             };
         }
+        _editTagIds = [];
         _editOutfitDraft = {
             outfitId: outfit.id,
             characterId: cid,
@@ -11290,7 +13274,8 @@ async function handleUiEvent(data: any): Promise<void> {
             category: outfit.category,
             description: outfit.description,
             wearMode: outfit.wearMode === "patch" ? "patch" : "override",
-            slotTags,
+            itemTags,
+            pieces,
             slotModes: { ...(outfit.slotModes || {}) },
             ...(outfit.kind ? { kind: outfit.kind } : {}),
             setPicks: { ...(outfit.setPicks || {}) }
@@ -11299,16 +13284,28 @@ async function handleUiEvent(data: any): Promise<void> {
         return;
     }
 
-    if (actionId === "eo_set_category" || actionId === "eo_set_mode" || actionId === "eo_set_slot_mode" || actionId === "eo_set_set_pick" || actionId === "eo_ai_retag" || actionId === "eo_confirm_save") {
+    if (actionId === "eo_set_category" || actionId === "eo_set_mode" || actionId === "eo_set_slot_mode" || actionId === "eo_set_set_pick" || actionId === "eo_ai_retag" || actionId === "eo_confirm_save" || actionId === "eo_open_pieces" || actionId === "eo_pick_piece") {
         if (!_editOutfitDraft) return;
         if (typeof drafts.eo_name === "string") _editOutfitDraft.name = drafts.eo_name;
         if (typeof drafts.eo_desc === "string") _editOutfitDraft.description = drafts.eo_desc;
-        for (const sl of WEAR_KEYS) {
-            if (sl === "room_prop") continue;
-            const cur = _editOutfitDraft.slotTags[sl];
+        for (const id of _editTagIds) {
+            const cur = _editOutfitDraft.itemTags[id];
             if (!cur) continue;
-            if (typeof drafts[`eo_v5_${sl}`] === "string") cur.v5Tags = drafts[`eo_v5_${sl}`];
-            if (typeof drafts[`eo_sup_${sl}`] === "string") cur.suppressTags = drafts[`eo_sup_${sl}`];
+            if (typeof drafts[`eo_v5_${id}`] === "string") cur.v5Tags = drafts[`eo_v5_${id}`];
+            if (typeof drafts[`eo_sup_${id}`] === "string") cur.suppressTags = drafts[`eo_sup_${id}`];
+        }
+
+        // 1.15.0: the list of closet pieces for one slot. payload { slot }, "" closes it.
+        if (actionId === "eo_open_pieces") {
+            if (payload.slot) _editOutfitDraft.pickSlot = sanitizeSlot(payload.slot);
+            else delete _editOutfitDraft.pickSlot;
+            await openEditOutfitModal(state);
+            return;
+        }
+        if (actionId === "eo_pick_piece") {
+            pickDraftPiece(state, String(payload.itemId || ""));
+            await openEditOutfitModal(state);
+            return;
         }
 
         if (actionId === "eo_set_category") {
@@ -11359,6 +13356,12 @@ async function handleUiEvent(data: any): Promise<void> {
         }
         if (actionId === "eo_ai_retag") {
             if (_busyMessage) return;
+            // 1.15.0: the re-tag works on the saved outfit, so new pieces need a save first.
+            const savedOutfit = getSavedOutfitsForCharacter(state, _editOutfitDraft.characterId).find(o => o.id === _editOutfitDraft!.outfitId);
+            if (savedOutfit && draftPiecesChanged(savedOutfit)) {
+                warnToast("Save the new pieces first. Then use AI Re-tag.");
+                return;
+            }
             // 1.1.1: the draft this re-tag belongs to. If it is gone or replaced
             // when the AI answers, the answer only goes to the saved outfit.
             const retagDraft = _editOutfitDraft;
@@ -11375,7 +13378,7 @@ async function handleUiEvent(data: any): Promise<void> {
                         if (!id) continue;
                         const it = state.itemsById[id] || res.outfit.slotItemSnapshots[sl];
                         if (it) {
-                            retagDraft.slotTags[sl] = {
+                            retagDraft.itemTags[id] = {
                                 v5Tags: it.v5Tags,
                                 suppressTags: it.suppressTags,
                                 proseSummary: it.proseSummary
@@ -11404,7 +13407,15 @@ async function handleUiEvent(data: any): Promise<void> {
             const list = getSavedOutfitsForCharacter(state, cid);
             const outfit = list.find(o => o.id === _editOutfitDraft!.outfitId);
             if (outfit) {
-                const wasEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit);
+                const newPieces = draftPiecesChanged(outfit);
+                // 1.15.0: "Replace everything" with no pieces is a valid outfit (nothing worn).
+                if (newPieces && Object.keys(_editOutfitDraft.pieces).length === 0 && (outfit.kind || (_editOutfitDraft.wearMode === "patch" &&
+                    !Object.keys(_editOutfitDraft.slotModes).length && !Object.keys(_editOutfitDraft.setPicks).length))) {
+                    warnToast(outfit.kind ? "A set needs one piece or more." : "Choose one piece or more, or use Replace everything.");
+                    return;
+                }
+                const wasEquipped = isSavedOutfitCurrentlyEquipped(state, cid, outfit, newPieces);
+                if (newPieces) applyDraftPieces(state, outfit);
                 outfit.name = _editOutfitDraft.name.trim() || outfit.name;
                 outfit.category = _editOutfitDraft.category;
                 outfit.description = _editOutfitDraft.description.trim();
@@ -11415,15 +13426,17 @@ async function handleUiEvent(data: any): Promise<void> {
                 const picks = outfit.kind ? undefined : sanitizeSetPicks(_editOutfitDraft.setPicks).setPicks;
                 if (picks) outfit.setPicks = picks;
                 else delete outfit.setPicks;
+                const retagged = new Set<string>();
                 for (const sl of WEAR_KEYS) {
                     if (sl === "room_prop") continue;
-                    const edited = _editOutfitDraft.slotTags[sl];
                     const itemId = outfit.slotItemIds[sl];
+                    const edited = itemId ? _editOutfitDraft.itemTags[itemId] : undefined;
                     if (!edited || !itemId) continue;
                     const cleanV5 = cleanTagList(edited.v5Tags).join(", ");
                     const cleanSup = cleanTagList(edited.suppressTags).join(", ");
                     const liveIt = state.itemsById[itemId];
                     if (liveIt) {
+                        if (liveIt.v5Tags !== cleanV5 || liveIt.suppressTags !== cleanSup) retagged.add(itemId);
                         liveIt.v5Tags = cleanV5;
                         liveIt.suppressTags = cleanSup;
                     }
@@ -11435,8 +13448,14 @@ async function handleUiEvent(data: any): Promise<void> {
                 }
                 outfit.updatedAt = nowMs();
                 recomputeSavedOutfitSummary(state, outfit);
+                // 1.15.0: other outfits with a piece that got new tags.
+                for (const o of list) if (o !== outfit && WEAR_KEYS.some(k => retagged.has(o.slotItemIds[k] || ""))) recomputeSavedOutfitSummary(state, o);
                 await saveState(state);
-                if (wasEquipped) {
+                const w = state.wardrobes[cid];
+                if (wasEquipped && newPieces) {
+                    // They wear this outfit, so the new pieces go on now.
+                    await loadSavedOutfitForCharacter(state, cid, outfit.id);
+                } else if (wasEquipped || (w && WEAR_KEYS.some(k => retagged.has(w.equippedBySlot[k] || "")))) {
                     await pushOutfitSnapshotForCharacter(state, cid);
                 }
                 _statusToast = `💾 Updated outfit "${outfit.name}" (${OUTFIT_CATEGORY_META[outfit.category].label}).`;
@@ -11477,9 +13496,11 @@ async function handleUiEvent(data: any): Promise<void> {
     if (actionId === "end_worn_uniform") {
         const cid = String(payload.characterId || _selectedCharacterId);
         if (!cid || _busyMessage || !state.wardrobes[cid] || !state.wardrobes[cid].uniform) return;
+        const undo = beginUndo(state, cid);
         const restored = endUniformInWardrobe(state, cid);
         delete _slotValidationCache[cid];
         await saveState(state);
+        commitUndo(state, undo, "Ended the uniform");
         await pushOutfitSnapshotForCharacter(state, cid, "user_action");
         _statusToast = restored
             ? `Ended the uniform. ${getContactName(cid)} is back in their own clothes.`
@@ -11521,11 +13542,23 @@ async function handleUiEvent(data: any): Promise<void> {
             await renderCurrentScreen();
             return;
         }
+        // 1.14.0: ask first. The second tap comes with confirmed: true.
+        const gone = state.itemsById[itemId];
+        if (payload.confirmed !== true) {
+            const usedIn = getSavedOutfitsForCharacter(state, cid).filter(o => WEAR_KEYS.some(k => o.slotItemIds[k] === itemId)).map(o => `"${o.name}"`);
+            const more = usedIn.length > 4 ? ` and ${usedIn.length - 4} more` : "";
+            await openConfirmModal("🗑 Delete this piece?",
+                `"${gone ? gone.name : "This piece"}" leaves ${getContactName(cid)}'s closet.${usedIn.length ? ` These saved outfits lose it too: ${usedIn.slice(0, 4).join(", ")}${more}.` : ""}`,
+                [{ text: "🗑 Delete", actionId: "delete_owned_item", payload: { characterId: cid, itemId, confirmed: true }, danger: true }]);
+            return;
+        }
+        const undo = beginUndo(state, cid);
         forgetItemEverywhere(state, cid, itemId);
         delete _slotValidationCache[cid];
         await saveState(state);
+        commitUndo(state, undo, `Deleted "${gone ? gone.name : "a piece"}"`);
         await pushOutfitSnapshotForCharacter(state, cid);
-        _statusToast = "Removed item from wardrobe.";
+        _statusToast = gone ? `Deleted "${gone.name}".` : "Removed item from wardrobe.";
         await renderCurrentScreen();
         return;
     }
@@ -11611,9 +13644,25 @@ async function handleUiEvent(data: any): Promise<void> {
         if (key in state.settings && typeof state.settings[key] === "boolean") {
             (state.settings as any)[key] = !!value;
             await saveState(state);
-            if (key === "storyContextSyncEnabled") {
+            // 1.15.0: at once. Off puts the earlier clothes back.
+            if (key === "followTimeAndWeather") await queueAmbientCheck();
+            if (key === "storyContextSyncEnabled" || key === "storyContextSceneOnly") {
                 await syncDressrStoryContext(state);
             }
+            // 1.10.0: turning Live Sync on asks for the permission, then writes
+            // the closets that have no section yet.
+            if (key === "liveSyncLoreDressrData" && value) {
+                if (!(await liveSyncAllowed(true))) {
+                    state.settings.liveSyncLoreDressrData = false;
+                    await saveState(state, true);
+                    _statusToast = "❌ Dressr needs the permission to edit the Lorebook for Live Sync.";
+                } else {
+                    await ensureContactsLoaded();
+                    const res = await liveDressrSyncNow(state, {});
+                    _statusToast = res && res.ok ? `📝 Live Sync is on. ${liveSyncCountText(res)}` : "📝 Live Sync is on.";
+                }
+            }
+            if (key === "liveSyncLoreDressrData" && !value) _liveSyncInfo.heldBack = "";
         }
         await renderCurrentScreen();
         return;
@@ -11645,6 +13694,18 @@ async function handleUiEvent(data: any): Promise<void> {
     }
 
     if (actionId === "restore_all_prompts") {
+        // 1.14.0
+        if (payload.confirmed !== true) {
+            const n = Object.values(state.promptOverrides).filter(v => typeof v === "string" && v.trim()).length;
+            if (!n) {
+                _statusToast = "All prompts already have their default text.";
+                await renderCurrentScreen();
+                return;
+            }
+            await openConfirmModal("↺ Restore all prompts?", `Your own text in ${n} prompt${n === 1 ? "" : "s"} goes away, and the default text comes back.`,
+                [{ text: "↺ Restore all", actionId: "restore_all_prompts", payload: { confirmed: true }, danger: true }]);
+            return;
+        }
         state.promptOverrides = {};
         await saveState(state);
         _statusToast = "Restored all Dressr LLM prompts to defaults.";
@@ -11695,6 +13756,9 @@ async function handleUiEvent(data: any): Promise<void> {
         await openConfirmPurgeAllDataModal(state);
         return;
     }
+
+    // 1.10.0
+    if (await handleLiveSyncAction(actionId, state)) return;
 
     if (actionId === "confirm_purge_all_data") {
         if (_busyMessage) return;
@@ -11755,6 +13819,18 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         _hostScriptId = fromScriptId;
     }
 
+    // 1.13.1: the host says that the call waits in line ("queued") or runs
+    // ("started"). The timeout counts from "started", so time in line does not
+    // make the call fail while the host still runs it later.
+    if (msgType === "rpc:progress") {
+        const pending = _pendingRpcs.get(String(data.requestId || ""));
+        if (pending && pending.arm) {
+            if (data.stage === "queued") pending.arm(RPC_QUEUE_LIMIT_MS);
+            else if (data.stage === "started") pending.arm(pending.timeoutMs || 45000);
+        }
+        return;
+    }
+
     // RPC Response
     if (msgType === "rpc:response") {
         const reqId = String(data.requestId || "");
@@ -11776,8 +13852,15 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (data.extHooksVersion) _hostHooksVersion = String(data.extHooksVersion);
         syncAdultFlagFromPayload(data);
         await registerWithHost();
-        const state = await loadState();
-        await pushAllActiveOutfitSnapshots(state);
+        // 1.13.2: NAIPhone sends this after the player deletes a contact too. Read the
+        // contact list again, so the story text does not name a deleted character.
+        // 1.13.3: before the push, which needs the ages. Without them, Core got
+        // the locked plain pieces in place of the worn ones until Dressr was opened.
+        await refreshHostData();
+        // The push sends the story text too.
+        await pushAllActiveOutfitSnapshots(await loadState());
+        // 1.15.0: the time can be different from the last session.
+        await queueAmbientCheck();
         return;
     }
 
@@ -11925,25 +14008,50 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
             await syncDressrStoryContext(state);
         }
 
-        if (!suggestedRaw) return;
-        if (!state.settings.autoMatchLocationOutfits) return;
+        // 1.13.0: the place's outfit category, for an outfit that the AI makes later.
+        const cat = suggestedRaw ? mapSuggestedLocationCategory(suggestedRaw) : null;
+        if (cat) _lastLocationCategory[cid] = cat;
+        else delete _lastLocationCategory[cid];
+        // 1.15.0: before the place's own outfit. In sleepwear at home at night, the place changes nothing.
+        if (state.settings.followTimeAndWeather || state.wardrobes[cid]?.ambient) {
+            await queueAmbientCheck([cid]);
+            if (state.wardrobes[cid]?.ambient?.night) return;
+            // A newer message for this character took over during the check.
+            if (cat && _lastLocationCategory[cid] !== cat) return;
+        }
+        if (!cat) return;
+        const autoMatch = state.settings.autoMatchLocationOutfits;
+        const autoGen = state.settings.autoGenerateLocationOutfits;
+        if (!autoMatch && !autoGen) return;
         if (_externalOverrideByChar[cid]) return;
         // 1.1.0: in a uniform from wearOutfit; it comes off with releaseOutfit.
         if (state.wardrobes[cid] && state.wardrobes[cid].uniform) return;
-        const cat = mapSuggestedLocationCategory(suggestedRaw);
-        if (!cat) return;
+        // 1.13.3: the rest needs the contact and the age. After a reload this
+        // message can come first, and the place got no outfit.
+        if (!_contactsLoaded) {
+            await ensureContactsLoaded();
+            // A newer message for this character took over during the wait.
+            if (_lastLocationCategory[cid] !== cat) return;
+        }
         if (cat === "intimate" && !isIntimateAllowed(state, cid)) return;
 
         const saved = getSavedOutfitsForCharacter(state, cid);
         // 1.8.0: a place picks outfits, never a set.
         const matches = saved.filter(o => !isOutfitSet(o) && o.category === cat);
-        if (matches.length === 0) return;
+        if (matches.length === 0) {
+            // 1.13.0: no outfit of this category yet, so the AI makes one.
+            // 1.15.0: for the player's profile only when it has a closet.
+            const c = getContactById(cid);
+            if (autoGen && c && (!c.isPlayer || state.wardrobes[cid]?.ownedItemIds.length)) queueLocationOutfitGeneration(cid, cat);
+            return;
+        }
+        if (!autoMatch) return;
 
         const w = ensureWardrobe(state, cid);
         if (!Array.isArray(w.recentOutfitIds)) w.recentOutfitIds = [];
 
         // Do NOT auto-change if already wearing a saved outfit in this same category
-        const currentlyWornMatch = matches.find(o => isSavedOutfitCurrentlyEquipped(state, cid, o)) || null;
+        const currentlyWornMatch = matches.find(o => isSavedOutfitCurrentlyEquipped(state, cid, o, true)) || null;
         if (currentlyWornMatch) {
             if (!w.recentOutfitIds.includes(currentlyWornMatch.id)) {
                 w.recentOutfitIds.push(currentlyWornMatch.id);
@@ -11967,9 +14075,16 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
 
         // loadSavedOutfitForCharacter equips the outfit and adds pick.id to w.recentOutfitIds
         await loadSavedOutfitForCharacter(state, cid, pick.id, "location_match");
+        await ambientAfterPlaceOutfit(state, cid);
         if (_isOpen && _selectedCharacterId === cid) {
             await renderCurrentScreen(false);
         }
+        return;
+    }
+
+    // 1.15.0: Hook B, the clock and the weather
+    if (msgType === "naiphone:clock:tick") {
+        if (noteAmbientClock(data)) await queueAmbientCheck();
         return;
     }
 
@@ -11983,7 +14098,20 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     if (msgType === "app:open") {
         _isOpen = true;
         syncAdultFlagFromPayload(data);
+        if (data.reason === "settings") {
+            _activeScreen = "options";
+            _optionsPage = "main";
+        }
+        // 1.14.0: draw first, then ask NAIPhone for the rest. Before, nothing
+        // showed until every host call was done.
+        // The list can be loaded and still empty, when Dressr started before NAIPhone had contacts.
+        _loadingContacts = !_contactsLoaded || _contacts.length === 0;
+        await renderCurrentScreen(true, true);
         await refreshHostData();
+        if (_loadingContacts) {
+            _loadingContacts = false;
+            if (_isOpen) await renderCurrentScreen();
+        }
         const state = await loadState();
         if (state.settings.autoParseLoreDressrData !== false && state.settings.ignoreLoreDressrData !== true) {
             await syncDressrDataFromLorebook(state, { onlyIfChanged: true, forceUpdate: false, quiet: true });
@@ -11991,10 +14119,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         await pushAllActiveOutfitSnapshots(state, "sync");
         await hydrateExternalOverridesFromCore(state);
         await syncDressrStoryContext(state);
-        if (data.reason === "settings") {
-            _activeScreen = "options";
-        }
-        await renderCurrentScreen(true);
+        // 1.13.3: no forceOpen here. The player may be on another screen by now.
+        if (_isOpen) await renderCurrentScreen();
         return;
     }
 
@@ -12002,6 +14128,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         _isOpen = true;
         syncAdultFlagFromPayload(data);
         _activeScreen = "options";
+        // 1.13.3: not the Dress Rules page that was open last.
+        _optionsPage = "main";
         await renderCurrentScreen(true);
         refreshHostData().then(async () => {
             if (_isOpen && _activeScreen === "options") {

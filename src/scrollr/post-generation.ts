@@ -76,7 +76,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
             personaInstrTemplate,
             authorContact?.emojiType ?? null,
             authorContact?.emojiFrequency ?? -1,
-            authorContact?.replyVerbosity,
+            undefined,
             authorContact?.allowRoleplay
         );
         const imageGenInstr = forceImage
@@ -119,7 +119,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         }
 
         // ── 3. Group-chat co-members' lorebooks ──────────────────────────────
-        const authorGroups = chatState.contacts.filter(c =>
+        const authorGroups = (await withoutDeletedContacts(chatState)).contacts.filter(c =>
             c.isGroup && c.memberIds?.includes(postAuthorId)
         );
         for (const grp of authorGroups) {
@@ -159,8 +159,10 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
 
         // ── 5. System instruction block ───────────────────────────────────────
         const chatLanguage  = (authorContact?.replyLanguage || "").trim();
-        const languageInstr = chatLanguage
-            ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${chatLanguage}.`
+        const scrollrLanguage = (prefs.scrollrLanguage || "").trim();
+        const effectiveLang = chatLanguage || scrollrLanguage;
+        const languageInstr = effectiveLang
+            ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${effectiveLang}.`
             : "";
         const timeContext = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
         let scrollrLocationBlock = "";
@@ -171,12 +173,10 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
                 if (_sum) scrollrLocationBlock = `\n[ Current location of ${authorName}: ${_sum} ]`;
             }
         } catch {}
-        const scrollrLanguage = (prefs.scrollrLanguage || "").trim();
-        const scrollrLanguageBlock = scrollrLanguage ? `\n[ Use following language: ${scrollrLanguage} ]` : "";
         const reinforcement = forceImage
             ? `\n\n${await getLlmInstructionText("messenger_image_reinforcement")}`
             : "";
-        const systemInstr = `${personaInstr}${languageInstr}${forceImage && imageGenInstr ? "\n" + imageGenInstr : ""}${timeContext}${scrollrLocationBlock}${scrollrLanguageBlock}${reinforcement}`;
+        const systemInstr = `${personaInstr}${languageInstr}${forceImage && imageGenInstr ? "\n" + imageGenInstr : ""}${timeContext}${scrollrLocationBlock}${reinforcement}`;
 
         // ── 6. Story context (up to 35% of remaining budget, capped at extrLimit) ─
         const storyBudget = Math.min(extrLimit, Math.floor(tokenBudget * 0.35));
@@ -193,7 +193,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
 
         // Personal threads
         const personalContacts = chatState.contacts.filter(c =>
-            !c.isGroup && c.lorebookId !== postAuthorId && c.contextVisible !== false
+            !c.isGroup && c.lorebookId !== postAuthorId && c.contextVisible !== false && !isDeletedContact(chatState, c.lorebookId)
         );
         for (const other of personalContacts) {
             const tid = getThreadId(postAuthorId, other.lorebookId, false);
@@ -270,17 +270,16 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
 
         // ── 9. Assemble final prompt ──────────────────────────────────────────
         const _historyGlobalCtx = getStrengthenedGlobalContextBlock(prefs);
-        const parts = [
+        const sysParts = [
             loreBlocks.trim(),
             systemInstr,
             storyText ? `[ NARRATIVE CONTEXT ]\nThe following is the recent story text. The characters are aware of these events:\n---\n${storyText}\n---\n[ END CONTEXT ]\n\n${narrativeAwarenessInstr}` : "",
             scrollrContext,
             chatContext.trim(),
-            _historyGlobalCtx,
-            postInstruction,
-            "Post:"
+            _historyGlobalCtx
         ].filter(Boolean);
-        const prompt = parts.join("\n\n");
+        const sysPrompt = sysParts.join("\n\n");
+        const prompt = `${sysPrompt}\n\n${postInstruction}`;
         // Always show post generation context preview before requesting generation.
         if (enableDebug) {
             await openScrollrDebugContextModal("Scrollr Post Context", prompt);
@@ -289,7 +288,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         // ── 10. Generate ──────────────────────────────────────────────────────
         let replyText = "";
         for (let attempt = 1; attempt <= 2; attempt++) {
-            const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: maxOut });
+            const response = await routedGenerate([{ role: "system", content: sysPrompt }, { role: "user", content: postInstruction }], { ...genParams, max_tokens: maxOut });
             await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
             replyText = cleanScrollrText(response.choices[0].text, genParams.model, { names: scrollrKnownNames(chatState.contacts) });
             if (replyText) break;

@@ -17,7 +17,7 @@ async function exportImageReferencesSubset(ids: string[]): Promise<Record<string
     for (const id of ids) {
         if (!id || id === PROTAGONIST_ID || id === SYSTEM_ID) continue;
         const entry = store[id];
-        if (referenceEntryHasImage(entry)) out[id] = normalizeReferenceForExport(entry!);
+        if (referenceEntryHasPhoto(entry)) out[id] = normalizeReferenceForExport(entry!);
     }
     return out;
 }
@@ -39,7 +39,7 @@ async function mergeImageReferencesFromBackup(incoming: Record<string, ImageRefe
     const all = await getImageReferencesStore();
     let dirty = false;
     for (const [id, entry] of Object.entries(incoming)) {
-        const normalized = sanitizeReferenceImport(entry) || (referenceEntryHasImage(entry as ImageReferenceEntry) ? normalizeReferenceForExport(entry as ImageReferenceEntry) : null);
+        const normalized = sanitizeReferenceImport(entry) || (referenceEntryHasPhoto(entry as ImageReferenceEntry) ? normalizeReferenceForExport(entry as ImageReferenceEntry) : null);
         if (!normalized) continue;
         all[id] = normalized;
         dirty = true;
@@ -222,7 +222,7 @@ async function imageRequestMetaExtras(req: Record<string, any> | null | undefine
     const hasPr = !!(pr && typeof pr === "object" && Array.isArray(pr.images) && pr.images.length > 0);
 
     const resolved = await resolveImageModel(hasPr ? pr : null);
-    out.model = resolved.model;
+    out.model = imageRequestModel(r, resolved.model);
     if (resolved.preciseReference) out.preciseReference = resolved.preciseReference;
     // Says the omission was deliberate, so the bridge does not rebuild the
     // references from its own cache — the leak fixed in bridge 8.4.0.
@@ -234,6 +234,11 @@ function referenceEntryHasImage(ref: ImageReferenceEntry | null | undefined): bo
     return !!(ref && typeof ref.image === "string" && ref.image.trim());
 }
 
+// 9.1.11: an outfit photo without a character photo is an entry too.
+function referenceEntryHasPhoto(ref: ImageReferenceEntry | null | undefined): boolean {
+    return referenceEntryHasImage(ref) || referenceEntryHasOutfit(ref);
+}
+
 function normalizeReferenceForExport(ref: ImageReferenceEntry): ImageReferenceEntry {
     return {
         enabled: ref.enabled !== false,
@@ -242,14 +247,22 @@ function normalizeReferenceForExport(ref: ImageReferenceEntry): ImageReferenceEn
         strength: clampRefFloat(ref.strength, 1),
         fidelity: clampRefFloat(ref.fidelity, 1),
         styleOverride: ref.styleOverride === true,
-        image: ref.image || ""
+        image: ref.image || "",
+        // 9.1.11: the V5 strength and the outfit photo were lost in exports and backups.
+        ...(typeof ref.strengthV5 === "number" ? { strengthV5: clampRefStrengthV5(ref.strengthV5, 1) } : {}),
+        ...(referenceEntryHasOutfit(ref) ? {
+            outfitImage: ref.outfitImage,
+            outfitEnabled: ref.outfitEnabled === true,
+            ...(typeof ref.outfitStrength === "number" ? { outfitStrength: clampRefStrengthV5(ref.outfitStrength, 1) } : {})
+        } : {})
     };
 }
 
 function sanitizeReferenceImport(raw: any): ImageReferenceEntry | null {
     if (!raw || typeof raw !== "object") return null;
     const image = typeof raw.image === "string" ? raw.image.trim() : "";
-    if (!image) return null;
+    const outfitImage = typeof raw.outfitImage === "string" ? raw.outfitImage.trim() : "";
+    if (!image && !outfitImage) return null;
     return normalizeReferenceForExport({
         enabled: raw.enabled,
         character: raw.character,
@@ -257,6 +270,10 @@ function sanitizeReferenceImport(raw: any): ImageReferenceEntry | null {
         strength: raw.strength,
         fidelity: raw.fidelity,
         styleOverride: raw.styleOverride,
+        strengthV5: raw.strengthV5,
+        outfitImage,
+        outfitEnabled: raw.outfitEnabled,
+        outfitStrength: raw.outfitStrength,
         image
     });
 }
@@ -264,7 +281,7 @@ function sanitizeReferenceImport(raw: any): ImageReferenceEntry | null {
 function referencesMismatch(fileRef: any, localRef: ImageReferenceEntry | undefined): boolean {
     const imported = sanitizeReferenceImport(fileRef);
     if (!imported) return false;
-    if (!referenceEntryHasImage(localRef)) return false;
+    if (!referenceEntryHasPhoto(localRef)) return false;
     const a = JSON.stringify(normalizeReferenceForCompare(imported));
     const b = JSON.stringify(normalizeReferenceForCompare(localRef!));
     return a !== b;
@@ -276,7 +293,7 @@ function normalizeReferenceForCompare(ref: ImageReferenceEntry): ImageReferenceE
 
 
 function attachReferenceToExportContact(serialized: Record<string, any>, ref?: ImageReferenceEntry): Record<string, any> {
-    if (!ref || !referenceEntryHasImage(ref)) return serialized;
+    if (!ref || !referenceEntryHasPhoto(ref)) return serialized;
     return { ...serialized, reference: { ...ref } };
 }
 

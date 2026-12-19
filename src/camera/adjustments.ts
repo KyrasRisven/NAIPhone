@@ -75,6 +75,34 @@ function cameraPromptCharNames(prompt: string): string[] {
     return out;
 }
 
+// 9.1.11: the other way: takes out the tags that applyCameraAdjustToPrompt put in. Only
+// the last copy of each tag goes, so a tag that the prompt had before stays.
+function removeCameraAdjustFromPrompt(prompt: string, adjust?: CameraAdjust): string {
+    if (!prompt || !adjust || adjust.addTags.length === 0) return prompt;
+    const without = (inner: string, tag: string): string => {
+        const re = new RegExp("(^|,)\\s*" + escapeRegExp(tag) + "\\s*(?=,|$)", "g");
+        let at = -1, len = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(inner)) !== null) { at = m.index; len = m[0].length; }
+        return at < 0 ? inner : inner.slice(0, at) + inner.slice(at + len);
+    };
+    let out = prompt;
+    for (const t of adjust.addTags.slice().reverse()) {
+        const tag = formatWeightedTag(t);
+        if (!t.target) {
+            out = out.includes("\u2998")
+                ? out.replace(/\u2997([\s\S]*?)\u2998/, (_m, inner) => "\u2997" + without(inner, tag) + "\u2998")
+                : without(out, tag);
+            continue;
+        }
+        out = out.replace(/\u27ec([\s\S]*?)\u27ed/g, (whole, block) => {
+            const nm = block.match(/\u27e8([^\u27e9]*)\u27e9/);
+            return nm && nm[1].trim().toLowerCase() === t.target.toLowerCase() ? "\u27ec" + without(block, tag) + "\u27ed" : whole;
+        });
+    }
+    return out;
+}
+
 // Appends tags at the END of their block, which is what keeps them outside
 // ⦇…⦈ — the traits wrapper always closes before the current-state tags do.
 function applyCameraAdjustToPrompt(prompt: string, adjust?: CameraAdjust): string {

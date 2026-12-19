@@ -87,7 +87,7 @@ async function openScrollrCreatePostModal(
         });
     };
 
-    const submitPost = async () => {
+    const submitPost = noDoubleTap(async () => {
         const body = messageText.trim();
         const promptBody = (sharedImage ? (sharedImage.flexyPrompt || sharedImage.prompt) : imagePrompt).trim();
         if (!body && !promptBody) { api.v1.ui.toast("Post text is empty.", { type: "warning" }); return; }
@@ -139,7 +139,7 @@ async function openScrollrCreatePostModal(
         _scrollrComposerDraft = null;
         if (modalHandle) await modalHandle.close();
         await renderScrollrWindow();
-    };
+    });
 
     const composerEmojiCallback = (token: string) => async () => {
         await reopenComposer(appendEmojiWithLeadingSpace(messageText, token), imagePrompt, sharedImage, selectedVisibility);

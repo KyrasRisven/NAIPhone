@@ -1,21 +1,21 @@
 // ── Clickr: Party Starter, Give a Hand & Oopsie ─────────────────────────────
+// 9.1.11: one number for the button, its text and the purchase.
+const PARTY_STARTER_MIN_CONTACTS = 2;
+
 function getPartyStarterEligibleContacts(state: any): ChatContact[] {
     return (state.contacts || []).filter((c: ChatContact) =>
         !c.isGroup &&
         c.lorebookId !== state.currentPersonaId &&
-        c.lorebookId !== PROTAGONIST_ID
+        c.lorebookId !== PROTAGONIST_ID &&
+        c.inContacts !== false
     );
 }
 
 function parsePartyStarterResponse(raw: string): { name: string; members: string[]; context: string; logo: string } | null {
-    const cleaned = String(raw || "")
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
-        .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
-        .trim();
+    const cleaned = stripReasoningArtifacts(String(raw || ""));
     const getField = (label: string): string => {
-        const m = cleaned.match(new RegExp(`^\\s*${label}\\s*:\\s*(.+)$`, "im"));
-        return (m?.[1] || "").trim();
+        const m = cleaned.match(new RegExp(`^\\s*(?:[-*\\u2022]\\s*)?(?:\\*\\*)?${label}(?:\\*\\*)?\\s*:\\s*(.+)$`, "im"));
+        return (m?.[1] || "").replace(/^\*\*\s*/, "").trim();
     };
     const name = getField("NAME");
     const membersRaw = getField("MEMBERS");
@@ -78,6 +78,11 @@ async function runPartyStarterPurchase(): Promise<void> {
 
     const accepted = await openPartyStarterWarningModal();
     if (!accepted) return;
+    // 9.1.11: check again. A second warning window, or a reply, can be open by now.
+    if (anyGenerationInProgress()) {
+        api.v1.ui.toast("Wait until current generation is finished.", { type: "info" });
+        return;
+    }
 
     let pointsSpent = false;
     _isClickrShopBusy = true;
@@ -103,8 +108,8 @@ async function runPartyStarterPurchase(): Promise<void> {
 
         const state = await getChatState();
         const eligibleContacts = getPartyStarterEligibleContacts(state);
-        if (eligibleContacts.length < 3) {
-            throw new Error("Need at least 3 non-group contacts.");
+        if (eligibleContacts.length < PARTY_STARTER_MIN_CONTACTS) {
+            throw new Error(`Need at least ${PARTY_STARTER_MIN_CONTACTS} non-group contacts.`);
         }
 
         const allEntries = await api.v1.lorebook.entries();
@@ -118,22 +123,14 @@ async function runPartyStarterPurchase(): Promise<void> {
             throw new Error("No lorebook text found for eligible contacts.");
         }
 
-        const imageGenInstruction = (await getLlmInstructionText("image_gen_prompt")) || "";
         const genParams = await getEffectiveGenParams();
         const partyStarterBlock = await getLlmInstructionText("clickr_party_starter");
         const requestMessages: Message[] = [
-            {
-                role: 'user',
-                content: [
-                    "[ CONTACT LOREBOOKS ]",
-                    loreBlocks.join("\n\n"),
-                    imageGenInstruction,
-                    partyStarterBlock
-                ].filter(Boolean).join("\n\n")
-            }
+            { role: 'system', content: `[ CONTACT LOREBOOKS ]\n\n${loreBlocks.join("\n\n")}` },
+            { role: 'user', content: partyStarterBlock }
         ];
 
-        const response = await routedGenerate(requestMessages, { ...genParams, max_tokens: 400 });
+        const response = await routedGenerate(requestMessages, { ...genParams, max_tokens: 550 });
         await appendOutputTokenUsage((response?.choices?.[0]?.text || ""), genParams.model, "Clickr");
         const rawReply = (response?.choices?.[0]?.text || "").trim();
         const parsed = parsePartyStarterResponse(rawReply);
@@ -213,9 +210,10 @@ async function runPartyStarterPurchase(): Promise<void> {
             api.v1.ui.toast(`Party Starter: member not found: ${unresolvedMembers.join(", ")}`, { type: "warning" });
         }
 
+        let sentCount = 0;
         const simulateOnce = async (forcedSenderId: string, transientInstruction?: string) => {
             _forcedGenSenderId = forcedSenderId;
-            await generateChatReply(newGroupId, null, false, false, undefined, async () => {}, transientInstruction, true);
+            if (await generateChatReply(newGroupId, null, false, false, undefined, async () => {}, transientInstruction, true)) sentCount++;
         };
 
         const senderPool = [...initialMemberIds];
@@ -224,6 +222,16 @@ async function runPartyStarterPurchase(): Promise<void> {
             if (senderPool.length === 0) break;
             const senderId = senderPool[api.v1.random.int(0, senderPool.length - 1)];
             try { await simulateOnce(senderId); } catch {}
+            if (i === 1 && sentCount === 0) break;
+        }
+        // 9.1.11: two messages in a row failed and there is none yet (offline, or no writing
+        // allowance). Take the empty group away again and give the Credits back.
+        if (sentCount === 0) {
+            const undoState = await getChatState();
+            undoState.contacts = undoState.contacts.filter(c => c.lorebookId !== newGroupId);
+            delete undoState.threads[newGroupId];
+            await saveChatState(undoState);
+            throw new Error("No message came. You got your Credits back.");
         }
 
         const personaNameForInvite = await resolveDisplayName(state.currentPersonaId);
@@ -242,7 +250,7 @@ async function runPartyStarterPurchase(): Promise<void> {
         const finalGroup = finalState.contacts.find(c => c.lorebookId === newGroupId);
         if (finalGroup) {
             const memberSet = new Set<string>(finalGroup.memberIds || []);
-            memberSet.add(finalState.currentPersonaId);
+            memberSet.add(state.currentPersonaId); // 9.1.11: the persona who paid, also after a switch
             finalGroup.memberIds = Array.from(memberSet);
             syncGroupMemberOfflineStates(finalGroup);
             await saveChatState(finalState);
@@ -297,14 +305,11 @@ async function runGiveAHandPurchase(): Promise<void> {
         if (_currentScreen === "clickr") await renderPhoneClickr();
 
         const state = await getChatState();
-        const eligibleChats = state.contacts.filter(c =>
-            !c.isGroup &&
-            c.lorebookId !== state.currentPersonaId &&
-            c.lorebookId !== PROTAGONIST_ID &&
-            c.inContacts !== false
-        );
+        const eligibleChats = await clickrAdultTargets(state, false);
         if (eligibleChats.length === 0) {
-            throw new Error("No eligible chats found.");
+            await refundPoints();
+            api.v1.ui.toast(CLICKR_NO_ADULTS, { type: "warning" });
+            return;
         }
 
         const targetContact = eligibleChats[api.v1.random.int(0, eligibleChats.length - 1)];
@@ -321,7 +326,9 @@ async function runGiveAHandPurchase(): Promise<void> {
 
         const firstCount = api.v1.random.int(2, 3);
         for (let i = 0; i < firstCount; i++) {
-            await generateChatReply(charaId, null, false, false, undefined, async (cid) => { await setNewMessageNotice(cid, "New Message"); }, firstInstruction, true, true, false);
+            const sent = await generateChatReply(charaId, null, false, false, undefined, async (cid) => { await setNewMessageNotice(cid, "New Message"); }, firstInstruction, true, true, false);
+            // 9.1.11: the reply shows its own error and does not throw.
+            if (!sent && i === 0) throw new Error("No message came. You got your Credits back.");
         }
 
         await generateChatReply(charaId, null, false, false, undefined, async (cid) => { await setNewMessageNotice(cid, "New Message"); }, imageInstruction, true, false, true);
@@ -343,14 +350,10 @@ async function runGiveAHandPurchase(): Promise<void> {
 
 async function openOopsieTargetSelection(startedOnClickr: boolean): Promise<void> {
     const selectState = await getChatState();
-    const selectableContacts = selectState.contacts.filter(c =>
-        c.lorebookId !== selectState.currentPersonaId &&
-        c.lorebookId !== PROTAGONIST_ID &&
-        c.inContacts !== false
-    );
+    const selectableContacts = await clickrAdultTargets(selectState, true);
 
     if (selectableContacts.length === 0) {
-        api.v1.ui.toast("No eligible chats found.", { type: "warning" });
+        api.v1.ui.toast(CLICKR_NO_ADULTS, { type: "warning" });
         return;
     }
 

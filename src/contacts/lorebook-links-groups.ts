@@ -7,38 +7,62 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
     // 1. Migrate main chat state (contacts + threads)
     const state = await getChatState();
     if (state.currentPersonaId === oldId) state.currentPersonaId = newId;
-    // Thread key rename (group thread id === group lorebook id; DM keys are sorted participant pairs)
-    if (Object.prototype.hasOwnProperty.call(state.threads, oldId)) {
-        (state.threads as any)[newId] = (state.threads as any)[oldId];
-        delete (state.threads as any)[oldId];
-    }
-    const _threadKeys = Object.keys(state.threads || {});
-    for (const tid of _threadKeys) {
-        const remapped = remapThreadIdForParticipantRename(tid, oldId, newId, state);
-        if (remapped !== tid && !Object.prototype.hasOwnProperty.call(state.threads, remapped)) {
-            (state.threads as any)[remapped] = (state.threads as any)[tid];
-            delete (state.threads as any)[tid];
+    // Thread key rename (group thread id === group lorebook id; DM keys are sorted participant pairs).
+    // 9.1.11: the new keys come from the known pairs. The old way needed a message from each side,
+    // so a chat where only one side wrote stayed behind.
+    const _partners = new Set<string>([PROTAGONIST_ID]);
+    for (const c of (state.contacts || [])) if (!c.isGroup) _partners.add(c.lorebookId);
+    for (const msgs of Object.values(state.threads)) for (const m of (msgs || [])) if (m && m.senderId && m.senderId !== SYSTEM_ID) _partners.add(m.senderId);
+    _partners.delete(oldId);
+    _partners.delete(newId);
+    const _newTid: Record<string, string> = { [oldId]: newId };
+    for (const p of Array.from(_partners)) _newTid[getThreadId(p, oldId, false)] = getThreadId(p, newId, false);
+    const _rekeyChats = (obj: any): boolean => {
+        if (!obj || typeof obj !== "object") return false;
+        let changed = false;
+        for (const tid of Object.keys(obj)) {
+            const to = Object.prototype.hasOwnProperty.call(_newTid, tid) ? _newTid[tid] : "";
+            if (!to || to === tid) continue;
+            obj[to] = obj[tid];
+            delete obj[tid];
+            changed = true;
+        }
+        return changed;
+    };
+    for (const tid of Object.keys(state.threads)) {
+        const to = Object.prototype.hasOwnProperty.call(_newTid, tid) ? _newTid[tid] : "";
+        if (!to || to === tid) continue;
+        const oldMsgs = Array.isArray(state.threads[tid]) ? state.threads[tid] : [];
+        const existingMsgs = Array.isArray(state.threads[to]) ? state.threads[to] : [];
+        // 9.1.11: merge non-empty threads, and never let an empty old thread wipe an existing target thread.
+        if (existingMsgs.length && oldMsgs.length) {
+            state.threads[tid] = [...existingMsgs, ...oldMsgs].sort((a, b) => (a?.timestamp || 0) - (b?.timestamp || 0));
+        } else if (existingMsgs.length && !oldMsgs.length) {
+            delete state.threads[tid];
         }
     }
-    // Message senderIds inside all threads
+    _rekeyChats(state.threads);
+    _rekeyChats(state.threadThoughts);
+    _rekeyChats(state.threadRealism);
+    // Message senderIds and replyBy inside all threads
     for (const msgs of Object.values(state.threads as Record<string, any[]>)) {
         for (const msg of (msgs || [])) {
             if (msg.senderId === oldId) msg.senderId = newId;
+            if (msg.replyBy === oldId) msg.replyBy = newId;
         }
     }
     // Contact array fields (memberIds, lorebookAwareness, chatsAwareness)
     for (const c of (state.contacts || [])) {
         if (Array.isArray(c.memberIds))
             c.memberIds = c.memberIds.map((id: string) => id === oldId ? newId : id);
+        if (c.groupMemberOfflineStates && oldId in c.groupMemberOfflineStates) {
+            c.groupMemberOfflineStates[newId] = c.groupMemberOfflineStates[oldId];
+            delete c.groupMemberOfflineStates[oldId];
+        }
         if (Array.isArray(c.lorebookAwareness))
             c.lorebookAwareness = c.lorebookAwareness.map((id: string) => id === oldId ? newId : id);
         if (Array.isArray(c.chatsAwareness)) {
-            c.chatsAwareness = c.chatsAwareness.map((id: string) => remapThreadIdForParticipantRename(
-                id === oldId ? newId : id,
-                oldId,
-                newId,
-                state
-            ));
+            c.chatsAwareness = c.chatsAwareness.map((id: string) => _newTid[id] || id);
         }
     }
     // lastConversation
@@ -56,10 +80,13 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
             delete (obj as any)[oldId];
         }
     };
-    _rekey((cache as any).chat_sim_draft_msg);
-    _rekey((cache as any).chat_sim_force_image);
-    _rekey((cache as any).chat_sim_force_scroll_bottom);
-    _rekey((cache as any).onlineState);
+    // 9.1.11: every store of a contact and of a chat moves (hex, conditions, beats, scene card ...).
+    for (const k of CACHE_KEYS_BY_CONTACT) _rekey((cache as any)[k]);
+    for (const k of CACHE_KEYS_BY_CHAT) _rekeyChats((cache as any)[k]);
+    for (const e of Object.values((cache as any).onlineState || {}) as any[]) if (e && typeof e === "object") _rekey(e.members);
+    for (const hx of Object.values((cache as any).chat_sim_hex || {}) as any[]) if (hx) _rekey(hx.crushes);
+    if (Array.isArray(cache.recentChats)) cache.recentChats = cache.recentChats.map((id: string) => id === oldId ? newId : id);
+    if (Array.isArray(cache.npd_gone)) cache.npd_gone = cache.npd_gone.filter((id: string) => id !== newId);
     await saveAppCache(cache);
 
     // 2. Migrate relationships (from/to fields)
@@ -114,18 +141,43 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
     // Hex stats stopped applying. A sheet already on the new entry is kept.
     try {
         const sheets = await getCharacterSheets();
+        let sheetsChanged = false;
         if (sheets[oldId] && !sheets[newId]) {
             sheets[newId] = sheets[oldId];
             delete sheets[oldId];
-            await guardedStoryStorageSet(STORAGE_KEY_SHEETS, sheets);
+            sheetsChanged = true;
+        }
+        for (const sh of Object.values(sheets)) {
+            if (!sh || !sh.crushes || !(oldId in sh.crushes)) continue;
+            sh.crushes[newId] = sh.crushes[oldId];
+            delete sh.crushes[oldId];
+            sheetsChanged = true;
+        }
+        if (sheetsChanged) await guardedStoryStorageSet(STORAGE_KEY_SHEETS, sheets);
+    } catch {}
+    // 7. 9.1.11: the past scenes, the unread marks, the reference photos and the own Bloomr profile.
+    try { const a = await getSceneArchive(); if (_rekeyChats(a)) await saveSceneArchive(a); } catch {}
+    try { const u = await getUnreadSeen(); const c1 = _rekeyChats(u.threads); const c2 = _rekeyChats(u.at); if (c1 || c2) await saveUnreadSeen(u); } catch {}
+    try {
+        const refs = await getImageReferencesStore();
+        if (refs[oldId]) {
+            refs[newId] = refs[oldId];
+            delete refs[oldId];
+            await saveImageReferencesStore(refs);
+            pushImageReferenceBridgeUpsert(newId, refs[newId]);
         }
     } catch {}
+    try {
+        const mine = _tryParseObjectLikeStorageValue(await guardedStoryStorageGet(STORAGE_KEY_BLOOMR_MINE)) as any;
+        if (mine && mine[oldId]) { mine[newId] = mine[oldId]; delete mine[oldId]; await guardedStoryStorageSet(STORAGE_KEY_BLOOMR_MINE, mine); }
+    } catch {}
+    void broadcastNaiphoneHostReady(undefined, true);
 }
 
 // Opens a "Link Lorebook" picker modal (modelled on openAddContactsModal) that lets the user assign
 // an unimported lorebook entry as the context identity for a contact.
 // On selection, updates contact.lorebookId and runs migrateLorebookId for the old→new swap.
-async function openLinkLorebookModal(contact: ChatContact, onDone: () => Promise<void>): Promise<void> {
+async function openLinkLorebookModal(contact: ChatContact, onDone: (newId: string) => Promise<void>): Promise<void> {
     const entries = await api.v1.lorebook.entries();
     const state   = await getChatState();
 
@@ -162,13 +214,16 @@ async function openLinkLorebookModal(contact: ChatContact, onDone: () => Promise
                     const freshState = await getChatState();
                     const c = freshState.contacts.find(x => x.lorebookId === contact.lorebookId);
                     if (!c) return;
+                    // 9.1.11: a deleted contact can still hold this entry. With two records of one id,
+                    // the phone finds only the first.
+                    freshState.contacts = freshState.contacts.filter(x => x === c || x.lorebookId !== e.id);
                     c.lorebookId = e.id;
                     if (freshState.currentPersonaId === oldId) freshState.currentPersonaId = e.id;
                     await saveChatState(freshState);
                     await migrateLorebookId(oldId, e.id);
                     if (lbHandle) lbHandle.close();
                     api.v1.ui.toast(`Linked to "${e.displayName || e.id}".`, { type: "success" });
-                    await onDone();
+                    await onDone(e.id);
                 }
             });
         });
@@ -230,6 +285,7 @@ async function createGroupModal() {
     let groupName = "";
     let selectedIds: string[] = [];
     let modalHandle: any = null;
+    let _creating = false;
 
     const renderContent = () => {
         const checkboxes = availableContacts.map(c => 
@@ -267,10 +323,13 @@ async function createGroupModal() {
                         api.v1.ui.toast("Select at least 1 other member.");
                         return;
                     }
-                    
+                    // 9.1.11: a double tap made two groups.
+                    if (_creating) return;
+                    _creating = true;
+
                     const newGroup: ChatContact = {
                         lorebookId: api.v1.uuid(),
-                        displayName: groupName,
+                        displayName: groupName.trim(),
                         isGroup: true,
                         memberIds: [...selectedIds, state.currentPersonaId],
                         groupMemberOfflineStates: Object.fromEntries(selectedIds.map(id => [id, false])),
@@ -295,11 +354,13 @@ async function createGroupModal() {
 
 // Opens the Group Settings modal: rename group, manage members, upload/generate group avatar.
 // Inserts auto-generated system messages for added/removed members.
-async function editGroupModal(group: ChatContact) {
+async function editGroupModal(group: ChatContact, keepSelected?: string[]) {
     const state = await getChatState();
-    const availableContacts = state.contacts.filter(c => !c.isGroup && c.lorebookId !== state.currentPersonaId);
     const initialMemberIds = [...(group.memberIds || [])];  // snapshot at open time
-    let selectedIds = [...initialMemberIds];
+    // 9.1.11: a deleted contact shows only while it is a member, so the player can take it out.
+    const availableContacts = state.contacts.filter(c => !c.isGroup && c.lorebookId !== state.currentPersonaId
+        && (c.inContacts !== false || initialMemberIds.includes(c.lorebookId)));
+    let selectedIds = [...(keepSelected || initialMemberIds)];
     let newGroupName = group.displayName;
 
     const prefs = await getPrefs();
@@ -415,7 +476,7 @@ async function editGroupModal(group: ChatContact) {
                                     const c = s.contacts.find(x => x.lorebookId === group.lorebookId);
                                     if (c) { c.avatar = undefined; await saveChatState(s); }
                                     if (modalHandle) modalHandle.close();
-                                    await editGroupModal({ ...group, displayName: newGroupName });
+                                    await editGroupModal({ ...group, avatar: undefined, displayName: newGroupName }, [...selectedIds]);
                                 }
                             })
                         ]
@@ -437,13 +498,18 @@ async function editGroupModal(group: ChatContact) {
                     api.v1.ui.part.button({
                         text: "✔️ Save Changes",
                         style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
-                        callback: async () => {
+                        callback: noDoubleTap(async () => {
                             if (!newGroupName.trim()) {
                                 api.v1.ui.toast("Group name cannot be empty.", { type: "warning" });
                                 return;
                             }
 
                             const latestState = await getChatState();
+                            // 9.1.11: as in Create Group. Nobody answers in a group with no members.
+                            if (!selectedIds.some(id => id !== latestState.currentPersonaId && latestState.contacts.some(c => c.lorebookId === id) && !isDeletedContact(latestState, id))) {
+                                api.v1.ui.toast("Select at least 1 other member.", { type: "warning" });
+                                return;
+                            }
                             const targetGroup = latestState.contacts.find(c => c.lorebookId === group.lorebookId);
                             if (targetGroup) {
                                 const chatName = newGroupName.trim();
@@ -468,7 +534,7 @@ async function editGroupModal(group: ChatContact) {
                                 await renderChatWindow(group.lorebookId, false);
                                 if (modalHandle) modalHandle.close();
                             }
-                        }
+                        })
                     })
                 ]
             })

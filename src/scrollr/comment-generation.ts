@@ -22,8 +22,25 @@ const SCROLLR_AUTHOR_REPLY_CHANCE_MENTION = 80;
 // Gender: 50% man / 35% woman / 15% person.
 // Age: 60% adult / 20% elder / 20% child.
 // Skin tone: two distributions depending on usersInternational.
-function getRandomHeadEmoji(usersInternational: boolean): string {
-    return getRandomFanProfile(usersInternational).emoji;
+function getRandomHeadEmoji(usersInternational: boolean, adultsOnly: boolean = false): string {
+    return getRandomFanProfile(usersInternational, adultsOnly).emoji;
+}
+
+// 9.1.11: the topic of a stranger's comment on a post by this author. A sexual topic
+// needs adult content on and an author with a known age of 18 or more (a player with no
+// known age is allowed). Nobody is creepy to an author who is under 18.
+async function scrollrTopicForAuthor(prefs: any, authorId: string): Promise<string> {
+    const topic = rollScrollrFilterTopic(prefs);
+    if (!scrollrTopicNeedsAdults(topic)) return topic;
+    const ages = readContactAges(authorId, await loadAdultCheckSources());
+    if (ages.under18) return "normal";
+    if (topic === "creepy") return topic;
+    if ((await getConfigValue("enable_adult_content")) !== true) return "normal";
+    return ages.adultOverride || ages.age !== null || authorId === PROTAGONIST_ID ? topic : "normal";
+}
+// 9.1.11: a comment on one of these topics never comes from a child.
+function scrollrTopicNeedsAdults(topic: string): boolean {
+    return topic === "sexual" || topic === "perverted" || topic === "creepy";
 }
 
 function rollScrollrFilterTopic(prefs: any): string {
@@ -34,10 +51,11 @@ function rollScrollrFilterTopic(prefs: any): string {
         .concat(Array(prefs?.scrollrFilterHateful ?? 0).fill("hateful"))
         .concat(Array(prefs?.scrollrFilterCreepy ?? 2).fill("creepy"));
     while (pool.length < 50) pool.push("normal");
-    return pool[api.v1.random.int(0, 49)] || "normal";
+    return pool[api.v1.random.int(0, pool.length - 1)] || "normal";   // 9.1.11: the filters can add up to more than 50
 }
 
-function getRandomFanProfile(usersInternational: boolean): { emoji: string; data: string } {
+// adultsOnly: no child (9.1.11). Always for Lustron, and for the topics above.
+function getRandomFanProfile(usersInternational: boolean, adultsOnly: boolean = false): { emoji: string; data: string } {
     const genderRoll = api.v1.random.int(1, 100);
     let base: string;
     let gender: "male" | "female" | "person";
@@ -52,13 +70,13 @@ function getRandomFanProfile(usersInternational: boolean): { emoji: string; data
         if (base === "\u{1F468}")      base = "\u{1F474}"; // 👴
         else if (base === "\u{1F469}") base = "\u{1F475}"; // 👵
         else                           base = "\u{1F9D3}"; // 🧓
-    } else if (ageRoll > 60) {
+    } else if (ageRoll > 60 && !adultsOnly) {
         age = "child";
         if (base === "\u{1F469}")      base = "\u{1F467}"; // 👧
         else                           base = "\u{1F466}"; // 👦
     } else {
         // adult — 50% chance to become "young"
-        age = api.v1.random.int(1, 100) <= 50 ? "young" : "adult";
+        age = api.v1.random.int(1, 100) <= 50 ? (adultsOnly ? "young adult" : "young") : "adult";
     }
 
     const tones = ["\u{1F3FB}","\u{1F3FC}","\u{1F3FD}","\u{1F3FE}","\u{1F3FF}"];
@@ -82,16 +100,22 @@ function getRandomFanProfile(usersInternational: boolean): { emoji: string; data
     return { emoji, data };
 }
 
-function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = ""): { nickname: string; body: string } {
+// 9.1.11: known = names that a contact has. "@Anna" at the start is then a mention, and no nickname.
+function extractRandomFanNicknameAndBody(raw: string, fallbackNickname: string = "", known: string[] = []): { nickname: string; body: string } {
     let text = (raw || "").trim();
     if (!text) return { nickname: fallbackNickname, body: "" };
+    const _first = (text.match(/^@([^\s:,.;!?()\[\]{}"']{2,40})/) || [])[1];
+    if (_first && known.some(k => {
+        const l = String(k || "").trim().toLowerCase(), f = _first.toLowerCase();
+        return !!l && (l === f || l.replace(/\s+/g, "") === f || l.split(/\s+/)[0] === f);
+    })) return { nickname: fallbackNickname, body: text };
 
     const nickColon = text.match(/^\s*(@[^:\s]{2,40})\s*:\s*([\s\S]*)$/);
     if (nickColon) {
         return { nickname: nickColon[1].trim(), body: nickColon[2].trim() };
     }
 
-    const nickWord = text.match(/^\s*(@[^\s,.:;!?()\[\]{}"']{2,40})\b\s*([\s\S]*)$/);
+    const nickWord = text.match(/^\s*(@[^\s,.:;!?()\[\]{}"']{2,40})(?=[\s,.:;!?()\[\]{}"']|$)\s*([\s\S]*)$/);
     if (nickWord) {
         return { nickname: nickWord[1].trim(), body: nickWord[2].trim().replace(/^[:\-\s]+/, "") };
     }
@@ -103,13 +127,10 @@ function normalizeScrollrCommentBody(text: string): string {
     let out = (text || "").trim().replace(/^[-–—\s]+/, "");
     if (!out) return out;
 
-    const lastEnd = Math.max(out.lastIndexOf("."), out.lastIndexOf("!"), out.lastIndexOf("?"));
-    if (lastEnd >= 8 && lastEnd < out.length - 1) {
-        out = out.slice(0, lastEnd + 1).trim();
-    }
-
+    // 9.1.11: no cut at the last dot any more. It also cut complete comments ("v2.0 is out", a web
+    // address, a last emoji). The callers make a comment again that stops in the middle.
     out = out.replace(/[,:;\-–—\/\\]+$/g, "").trim();
-    if (out && !/[.!?]["')\]]*$/.test(out)) out += ".";
+    if (/[A-Za-z0-9\u00C0-\u052F]$/.test(out)) out += ".";
     return out;
 }
 
@@ -245,7 +266,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         const prefs      = await getPrefs();
         const personaInstrTemplate  = await getLlmInstructionText("online_persona_prompt") || "";
         const genParams     = await getEffectiveGenParams();
-        const maxOut        = Math.min((prefs as any).outputTokenLimit as number || 300, 100);
+        const maxOut        = Math.min((prefs as any).outputTokenLimit as number || 300, 240);
         const contextTokenLimit = (await getConfigValue("extraction_token_limit") as number) || 4096;
         const commentAuthorContact = chatState.contacts.find(c => c.lorebookId === finalAuthorId);
         const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
@@ -309,11 +330,13 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         const _commentHistoryGlobalCtx = getStrengthenedGlobalContextBlock(prefs);
         if (_commentHistoryGlobalCtx) prompt += `\n\n${_commentHistoryGlobalCtx}`;
 
+        let commentInstr = "";
         if (isRandomFan) {
             // ── Length variant ───────────────────────────────────────────────
             const _lenRoll = api.v1.random.int(1, 100);
             // ── Fan profile (emoji + demographic data for prompt) ─────────────
-            _fanProfile = getRandomFanProfile(_usersIntl);
+            const _topic = await scrollrTopicForAuthor(_scPrefs, post.authorId);
+            _fanProfile = getRandomFanProfile(_usersIntl, scrollrTopicNeedsAdults(_topic));
             let _lenInstr: string;
             if      (_lenRoll <= 10)  _lenInstr = "a single word";
             else if (_lenRoll <= 30)  _lenInstr = "a couple words";
@@ -321,7 +344,6 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             else if (_lenRoll <= 90)  _lenInstr = "1-2 sentences";
             else                      _lenInstr = "";
 
-            const _topic = rollScrollrFilterTopic(_scPrefs);
             let _toneInstr: string;
             if (_topic === "ads")       { _toneInstr = "Make it an advertisement."; }
             else if (_topic === "sexual")   { _toneInstr = "Make it sexually suggestive."; }
@@ -342,21 +364,21 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
 
             const _lenPart = applyInstructionPartFraming(_lenInstr ? `${_lenInstr}.` : "", ["", " "]);
             const _tonePart = applyInstructionPartFraming(_toneInstr, ["", " "]);
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_random_fan", undefined, {
+            commentInstr = await getLlmInstructionText("scrollr_comment_random_fan", undefined, {
                 FAN_PROFILE: _fanProfile.data,
                 LENGTH_PART: _lenPart,
                 TONE_PART: _tonePart
-            })}`;
+            });
         } else if (isAuthorReply) {
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_author_reply", undefined, { AUTHOR_NAME: authorName })}`;
+            commentInstr = await getLlmInstructionText("scrollr_comment_author_reply", undefined, { AUTHOR_NAME: authorName });
         } else if (mentionedContact) {
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_mention_reply", undefined, { AUTHOR_NAME: authorName })}`;
+            commentInstr = await getLlmInstructionText("scrollr_comment_mention_reply", undefined, { AUTHOR_NAME: authorName });
         } else {
-            prompt += `\n\n${await getLlmInstructionText("scrollr_comment_contact_reply", undefined, { AUTHOR_NAME: authorName })}`;
+            commentInstr = await getLlmInstructionText("scrollr_comment_contact_reply", undefined, { AUTHOR_NAME: authorName });
         }
-        prompt += `\nComment:`;
+        const sysPrompt = prompt.trim();
         if (!isRandomFan && enableDebug) {
-            await openScrollrDebugContextModal("Scrollr Comment Context", prompt);
+            await openScrollrDebugContextModal("Scrollr Comment Context", `${sysPrompt}\n\n${commentInstr}`);
         }
 
         const _normForDedup = (s: string): string =>
@@ -370,8 +392,8 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         let replyText = "";
         let _dupGuardInstruction = "";
         for (let attempt = 1; attempt <= 3; attempt++) {
-            const promptForAttempt = _dupGuardInstruction ? `${prompt}\n${_dupGuardInstruction}` : prompt;
-            const response = await routedGenerate([{ role: 'system', content: promptForAttempt }], { ...genParams, max_tokens: maxOut });
+            const userForAttempt = _dupGuardInstruction ? `${commentInstr}\n${_dupGuardInstruction}` : commentInstr;
+            const response = await routedGenerate([{ role: 'system', content: sysPrompt }, { role: 'user', content: userForAttempt }], { ...genParams, max_tokens: maxOut });
             replyText = cleanScrollrText(response.choices[0].text, genParams.model, {
                 names: scrollrKnownNames(chatState.contacts),
                 self: isRandomFan ? "" : authorName
@@ -379,7 +401,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             await appendOutputTokenUsage(replyText, genParams.model, "Scrollr");
             const _finishReason = String((response?.choices?.[0] as any)?.finish_reason || "").toLowerCase();
             const _candidateBody = isRandomFan
-                ? extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName).body
+                ? extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName, scrollrKnownNames(chatState.contacts)).body
                 : replyText;
             const _isCompletedSentence = /[.!?]["')\]]*\s*$/.test((_candidateBody || "").trim());
             if (_finishReason === "length" && !_isCompletedSentence) {
@@ -409,13 +431,15 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
 
         let extractedNickname: string | undefined;
         if (isRandomFan) {
-            const parsed = extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName);
+            const parsed = extractRandomFanNicknameAndBody(replyText, authorName === "%random" ? "" : authorName, scrollrKnownNames(chatState.contacts));
             if (parsed.nickname) {
                 extractedNickname = parsed.nickname;
                 replyText = parsed.body;
             }
         }
         replyText = normalizeScrollrCommentBody(replyText);
+        // 9.1.11: the model wrote only a nickname.
+        if (!replyText.trim()) { api.v1.ui.toast("Could not generate comment.", { type: "warning" }); return; }
 
         // Re-fetch current state to avoid overwriting changes made during generation
         // (e.g. manually deleted comments, or the post itself being deleted)

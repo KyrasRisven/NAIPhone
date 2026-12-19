@@ -59,10 +59,39 @@ async function openLustronCreatorsManageModal(): Promise<void> {
                     },
                     callback: async () => {
                         if (postCount === 0) return;
-                        await lustronClearCreatorPosts(cid);
-                        if (_currentScreen === "lustron") await renderLustronWindow();
-                        await refreshModal();
-                        api.v1.ui.toast(`Posts cleared for ${name}.`, { type: "success" });
+                        // 9.1.11: ask first, as "delete" does.
+                        let confirmModal: any = null;
+                        confirmModal = await navModalOpen({
+                            title: "Clear Posts",
+                            size: "small",
+                            content: [
+                                api.v1.ui.part.text({
+                                    text: `Delete all ${postCount} posts of ${name}?`,
+                                    style: { margin: "0 0 12px 0", textAlign: "center" }
+                                }),
+                                api.v1.ui.part.row({
+                                    style: { justifyContent: "center", gap: "8px", margin: "0" },
+                                    content: [
+                                        api.v1.ui.part.button({
+                                            text: "Cancel",
+                                            style: { padding: "6px 14px", margin: "0" },
+                                            callback: async () => { confirmModal?.close(); }
+                                        }),
+                                        api.v1.ui.part.button({
+                                            text: "Clear",
+                                            style: { padding: "6px 14px", margin: "0", background: "rgba(200,40,40,0.25)", border: "1px solid #c44" },
+                                            callback: async () => {
+                                                confirmModal?.close();
+                                                await lustronClearCreatorPosts(cid);
+                                                if (_currentScreen === "lustron") await renderLustronWindow();
+                                                await refreshModal();
+                                                api.v1.ui.toast(`Posts cleared for ${name}.`, { type: "success" });
+                                            }
+                                        })
+                                    ]
+                                })
+                            ]
+                        });
                     }
                 }),
                 api.v1.ui.part.button({

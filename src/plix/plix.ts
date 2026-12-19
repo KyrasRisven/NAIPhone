@@ -13,21 +13,28 @@
 // Unknown or malformed actions are ignored.
 
 interface PlixLogEntry { who: "me" | "plix"; text: string; at: number; }
-interface PlixSnapshot { story: any; chats: Record<string, any>; note: string; }
+interface PlixSnapshot { story: StoryArc | null; chats: Record<string, { arc: StoryArc | null; pacing: string; whisper: string }>; note: string; }
+// 9.1.11: what the controls were before and after Plix's changes, so an undo touches only those.
+interface PlixUndo { before: PlixSnapshot; after: PlixSnapshot; }
 const STORAGE_KEY_PLIX = "naiphone_plix";
 const PLIX_LOG_MAX = 40;
+let _isPlixBusy = false; // 9.1.11: Plix writes an answer; included in anyGenerationInProgress()
 
-async function getPlixState(): Promise<{ log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null }> {
+// used (9.1.11): the last note that went into the story text. See peekStoryPlixNote.
+type PlixState = { log: PlixLogEntry[]; note: string; undo: PlixUndo | null; used?: { id: string; text: string } };
+const STORAGE_KEY_PLIX_USED = "plix_note_used";
+async function getPlixState(): Promise<PlixState> {
     let raw: any = null;
     try { raw = await guardedStoryStorageGet(STORAGE_KEY_PLIX); } catch { }
     return {
         log: Array.isArray(raw?.log) ? raw.log.slice(-PLIX_LOG_MAX) : [],
         note: String(raw?.note || ""),
-        undo: raw?.undo && typeof raw.undo === "object" ? raw.undo : null
+        undo: raw?.undo?.before && raw.undo.after ? raw.undo : null,
+        ...(raw?.used && typeof raw.used.id === "string" && typeof raw.used.text === "string" ? { used: raw.used } : {})
     };
 }
 
-async function savePlixState(st: { log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null }): Promise<void> {
+async function savePlixState(st: PlixState): Promise<void> {
     st.log = st.log.slice(-PLIX_LOG_MAX);
     await guardedStoryStorageSet(STORAGE_KEY_PLIX, st);
 }
@@ -41,6 +48,29 @@ async function consumePlixNote(): Promise<string> {
     st.note = "";
     await savePlixState(st);
     return n;
+}
+
+// 9.1.11: the note for the story text. A finished text marks the note as used in the story
+// history, so an undo or a retry of that text takes the mark away and the note counts again.
+let _storyPlixNoteOut = "";
+async function peekStoryPlixNote(): Promise<string> {
+    const st = await getPlixState();
+    let n = st.note.trim();
+    if (!n && st.used) {
+        let mark: any = null;
+        try { mark = await guardedHistoryStorageGet(STORAGE_KEY_PLIX_USED); } catch { }
+        if (mark !== st.used.id) n = st.used.text;
+    }
+    _storyPlixNoteOut = n;
+    return n;
+}
+async function markStoryPlixNoteUsed(): Promise<void> {
+    const n = _storyPlixNoteOut;
+    _storyPlixNoteOut = "";
+    if (!n) return;
+    const st = await getPlixState();
+    if (st.note.trim() === n) { st.note = ""; st.used = { id: api.v1.uuid(), text: n }; await savePlixState(st); }
+    if (st.used && st.used.text === n) await guardedHistoryStorageSet(STORAGE_KEY_PLIX_USED, st.used.id);
 }
 
 async function peekPlixNote(): Promise<string> {
@@ -118,35 +148,36 @@ DO: ... (zero or more lines)`;
 function findChatByName(s: ChatStorage, name: string): ChatContact | null {
     const n = name.trim().toLowerCase();
     if (!n) return null;
-    const cs = s.contacts.filter(c => c.lorebookId !== s.currentPersonaId);
+    const cs = s.contacts.filter(c => c.lorebookId !== s.currentPersonaId && !isDeletedContact(s, c.lorebookId));
     return cs.find(c => c.displayName.toLowerCase() === n) || cs.find(c => c.displayName.toLowerCase().startsWith(n)) || cs.find(c => n.startsWith(c.displayName.toLowerCase())) || null;
 }
 
 async function takePlixSnapshot(chatIds: string[]): Promise<PlixSnapshot> {
-    const chats: Record<string, any> = {};
+    const chats: PlixSnapshot["chats"] = {};
     for (const id of chatIds) {
         const d: any = await getDirectorData(id);
-        chats[id] = { arc: d.arc || null, pacing: d.pacing || "", whisper: d.whisper || "" };
+        chats[id] = { arc: normalizeStoryArc(d.arc), pacing: d.pacing || "", whisper: d.whisper || "" };
     }
-    let story: any = null;
-    try { story = await guardedStoryStorageGet(STORAGE_KEY_STORY_ARC); } catch { }
-    return { story: story || null, chats, note: (await getPlixState()).note };
+    // A copy: the next getArc can give the same stored object.
+    return JSON.parse(JSON.stringify({ story: await getArc("story"), chats, note: (await getPlixState()).note }));
 }
 
 // Applies Plix's actions. Returns a readable line per change.
 async function applyPlixActions(lines: string[]): Promise<string[]> {
     const s = await getChatState();
     const done: string[] = [];
+    let storyBeatInsertOffset = 0;
+    const chatBeatInsertOffsets = new Map<string, number>();
     const storyArc = (): Promise<StoryArc> => getArc("story").then(a => a || emptyStoryArc());
     for (const line of lines) {
-        const p = line.split("|").map(x => x.trim());
+        const p = line.split("|").map(x => x.trim().replace(/^<(.+)>$/, "$1").trim());
         const cmd = (p[0] || "").toLowerCase().replace(/\s+/g, " ");
         try {
             if (cmd === "beat add" && p[1]) {
                 const a = await storyArc();
                 const at = a.beats.findIndex(b => !b.done);
                 const nb = { id: arcBeatId(), text: p[1] };
-                if (at < 0) a.beats.push(nb); else a.beats.splice(at + 1, 0, nb);
+                if (at < 0) a.beats.push(nb); else { a.beats.splice(at + 1 + storyBeatInsertOffset, 0, nb); storyBeatInsertOffset++; }
                 a.enabled = true;
                 await saveArc("story", a); done.push(`➕ Story beat: ${p[1]}`);
             } else if (cmd === "beat replace" && p[1]) {
@@ -172,8 +203,9 @@ async function applyPlixActions(lines: string[]): Promise<string[]> {
                 const c = findChatByName(s, p[1]); if (!c) continue;
                 const a = (await getArc(c.lorebookId)) || emptyStoryArc();
                 const at = a.beats.findIndex(b => !b.done);
+                const off = chatBeatInsertOffsets.get(c.lorebookId) || 0;
                 const nb = { id: arcBeatId(), text: p[2] };
-                if (at < 0) a.beats.push(nb); else a.beats.splice(at + 1, 0, nb);
+                if (at < 0) a.beats.push(nb); else { a.beats.splice(at + 1 + off, 0, nb); chatBeatInsertOffsets.set(c.lorebookId, off + 1); }
                 a.enabled = true;
                 await saveArc(c.lorebookId, a); done.push(`➕ Beat for ${c.displayName}: ${p[2]}`);
             } else if (cmd === "pacing" && p[1] && p[2]) {
@@ -197,28 +229,34 @@ async function applyPlixActions(lines: string[]): Promise<string[]> {
 
 async function askPlix(message: string, focusId: string | null): Promise<{ say: string; changes: string[] }> {
     const st = await getPlixState();
-    const history = st.log.slice(-8).map(e => `${e.who === "me" ? "Player" : "Plix"}: ${e.text}`).join("\n");
-    const prompt = [
+    const history = st.log.slice(-8).map(e => `${e.who === "me" ? "Player" : "Plix"}: ${e.text.split("\n\n")[0].trim()}`).join("\n");
+    const sys = [
         PLIX_RULES,
-        `--- What you can see ---\n${await buildPlixContext(focusId)}`,
-        history ? `--- Your conversation with the player so far ---\n${history}` : "",
-        `--- The player says ---\n${message}`
+        `--- What you can see ---\n${await buildPlixContext(focusId)}`
+    ].filter(Boolean).join("\n\n");
+    const user = [
+        history ? `--- Earlier conversation ---\n${history}` : "",
+        `--- The player says ---\n${message}`,
+        "Answer in this format and nothing else (no markdown bolding or bullets on SAY/DO):\nSAY: <one to three short, friendly sentences, with at most one emoji>\nDO: ... (zero or more lines)"
     ].filter(Boolean).join("\n\n");
     const genParams = await getEffectiveGenParams();
-    const response = await routedGenerate([{ role: "system", content: prompt }], { ...genParams, max_tokens: 260 });
+    const response = await routedGenerate([{ role: "system", content: sys }, { role: "user", content: user }], { ...genParams, max_tokens: 520 });
     let raw = String(response?.choices?.[0]?.text || "");
     await appendOutputTokenUsage(raw, genParams.model, "Plix");
-    raw = stripThinkBlocks(raw).trim();
-    const sayM = raw.match(/SAY\s*:\s*([\s\S]*?)(?=\n\s*DO\s*:|$)/i);
-    const say = (sayM ? sayM[1] : raw.split("\n").filter(l => !/^\s*DO\s*:/i.test(l)).join(" ")).replace(/\s+/g, " ").trim().slice(0, 600) || "Hmm, I got a bit wobbly there. Try again? 🫧";
-    const actions = Array.from(raw.matchAll(/^\s*DO\s*:\s*(.+)$/gim)).map(m => m[1].trim()).slice(0, 6);
+    raw = stripReasoningArtifacts(raw).trim();
+    const sayM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?SAY(?:\*\*)?\s*:\s*(?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:|$)/im);
+    const doRx = /^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+)$/gim;
+    const say = (sayM ? sayM[1] : raw.split("\n").filter(l => !/^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:/i.test(l)).join(" ")).replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 600) || "Hmm, I got a bit wobbly there. Try again? 🫧";
+    const actions = Array.from(raw.matchAll(doRx)).map(m => m[1].replace(/^\*\*\s*/, "").trim()).slice(0, 6);
     let changes: string[] = [];
     if (actions.length) {
         const ids = s_allChatIds(await getChatState());
-        const snap = await takePlixSnapshot(ids);
+        const before = await takePlixSnapshot(ids);
         changes = await applyPlixActions(actions);
+        const after = await takePlixSnapshot(ids);
+        for (const id of ids) if (JSON.stringify(before.chats[id]) === JSON.stringify(after.chats[id])) { delete before.chats[id]; delete after.chats[id]; }
         const st2 = await getPlixState();
-        st2.undo = changes.length ? snap : st2.undo;
+        st2.undo = changes.length ? { before, after } : st2.undo;
         await savePlixState(st2);
     }
     return { say, changes };
@@ -228,22 +266,46 @@ function s_allChatIds(s: ChatStorage): string[] {
     return s.contacts.filter(c => c.lorebookId !== s.currentPersonaId).map(c => c.lorebookId);
 }
 
+// 9.1.11: takes Plix's own changes out of an arc. What the player (or the story) changed after
+// them stays: a value goes back only while it is still the one that Plix set.
+function plixArcUndone(before: StoryArc | null, after: StoryArc | null, now: StoryArc | null): StoryArc | null {
+    if (!after || !now || JSON.stringify(before) === JSON.stringify(after)) return now;
+    const b: any = before || emptyStoryArc(), a: any = after, out: any = now;
+    for (const k of ["enabled", "ending", "pace"]) if (b[k] !== a[k] && out[k] === a[k]) out[k] = b[k];
+    out.sinceBeat = Math.max(0, out.sinceBeat + b.sinceBeat - a.sinceBeat);
+    const byId = (arc: StoryArc, id: string) => arc.beats.find(x => x.id === id);
+    out.beats = now.beats.filter(x => !!byId(b, x.id) || byId(a, x.id)?.text !== x.text);
+    for (const x of out.beats as ArcBeat[]) {
+        const o = byId(b, x.id), p = byId(a, x.id);
+        if (!o || !p) continue;
+        if (o.text !== p.text && x.text === p.text) x.text = o.text;
+        if (!o.done && p.done) delete x.done;
+    }
+    if (b.pendingBeatId && !a.pendingBeatId && !out.pendingBeatId) out.pendingBeatId = b.pendingBeatId;
+    return !before && !out.beats.length && !String(out.ending).trim() ? null : out;
+}
+
 async function undoPlixChanges(): Promise<boolean> {
     const st = await getPlixState();
     const u = st.undo;
     if (!u) return false;
-    await guardedStoryStorageSet(STORAGE_KEY_STORY_ARC, u.story || null);
-    for (const [id, v] of Object.entries(u.chats || {})) {
-        await setDirectorData(id, { arc: v.arc || undefined, pacing: v.pacing || "", whisper: v.whisper || "" } as any);
+    await saveArc("story", plixArcUndone(u.before.story, u.after.story, await getArc("story")));
+    for (const [id, a] of Object.entries(u.after.chats || {})) {
+        const b = u.before.chats[id], d: any = await getDirectorData(id);
+        if (!b) continue;
+        const patch: any = { arc: plixArcUndone(b.arc, a.arc, normalizeStoryArc(d.arc)) || undefined };
+        if (b.pacing !== a.pacing && (d.pacing || "") === a.pacing) patch.pacing = b.pacing;
+        if (b.whisper !== a.whisper && d.whisper === a.whisper) patch.whisper = b.whisper;   // a used whisper stays used
+        await setDirectorData(id, patch);
     }
-    st.note = u.note || "";
+    if (u.before.note !== u.after.note && st.note === u.after.note) st.note = u.before.note;
     st.undo = null;
     await savePlixState(st);
     return true;
 }
 
 // focusId: the chat Plix was opened from (out of character), or null from the home screen.
-async function openPlix(focusId: string | null = null, mood = "happy"): Promise<void> {
+async function openPlix(focusId: string | null = null, mood = "happy"): Promise<any> {
     const st = await getPlixState();
     const s = await getChatState();
     const focusName = focusId ? ((s.contacts.find(c => c.lorebookId === focusId) || {} as any).displayName || "") : "";
@@ -263,18 +325,29 @@ async function openPlix(focusId: string | null = null, mood = "happy"): Promise<
     const send = async (text: string) => {
         if (!text.trim()) return;
         if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }
-        const st1 = await getPlixState();
-        st1.log.push({ who: "me", text: text.trim(), at: Date.now() });
-        await savePlixState(st1);
-        await close();
-        await openPlix(focusId, "think");
-        let reply: { say: string; changes: string[] };
-        try { reply = await askPlix(text.trim(), focusId); }
-        catch (e) { api.v1.error("[Plix]", e); reply = { say: "Oops, I couldn't think just now. Try again in a moment? 🫧", changes: [] }; }
-        const st2 = await getPlixState();
-        st2.log.push({ who: "plix", text: reply.say + (reply.changes.length ? `\n\n${reply.changes.join("\n")}` : ""), at: Date.now() });
-        await savePlixState(st2);
-        await close();
+        _isPlixBusy = true;
+        let reply: { say: string; changes: string[] } = { say: "", changes: [] };
+        // 9.1.11: the "thinking" window is closed by its own handle, and Plix stays closed when the
+        // player closed it during the wait.
+        let think: any = null;
+        let closedByPlayer = false;
+        try {
+            const st1 = await getPlixState();
+            st1.log.push({ who: "me", text: text.trim(), at: Date.now() });
+            await savePlixState(st1);
+            await close();
+            think = await openPlix(focusId, "think");
+            try { think?.closed?.then?.(() => { closedByPlayer = true; }); } catch { }
+            try { reply = await askPlix(text.trim(), focusId); }
+            catch (e) { api.v1.error("[Plix]", e); reply = { say: "Oops, I couldn't think just now. Try again in a moment? 🫧", changes: [] }; }
+            const st2 = await getPlixState();
+            st2.log.push({ who: "plix", text: reply.say + (reply.changes.length ? `\n\n${reply.changes.join("\n")}` : ""), at: Date.now() });
+            await savePlixState(st2);
+        } finally { _isPlixBusy = false; }
+        // A chat that was drawn meanwhile has its buttons off.
+        await refreshUiAfterGenerationEnded();
+        if (closedByPlayer) { api.v1.ui.toast("Plix has an answer for you. Open Plix to read it.", { type: "info" }); return; }
+        try { await think?.close(); } catch { }
         await openPlix(focusId, reply.say.startsWith("Oops") ? "oops" : "happy");
     };
 
@@ -331,4 +404,5 @@ async function openPlix(focusId: string | null = null, mood = "happy"): Promise<
         content.push(api.v1.ui.part.row({ style: { gap: "4px", margin: "6px 0 0" }, content: extra }));
     }
     handle = await navModalOpen({ title: "🫧 Plix", size: "small", content });
+    return handle;
 }

@@ -127,13 +127,17 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     const comments = post.comments || [];
 
     const chatState = await getChatState();
+    const adultSources = await loadAdultCheckSources();
+    // 9.1.11: Lustron requires a known age of 18+ for creators and commenters.
+    if (!isContactKnownAdultSync(creatorId, adultSources)) return false;
     const prefs = await getPrefs();
     const personaId = chatState.currentPersonaId;
     const { usersPct, intl: usersIntl, filters: fanFilters } = lustronReadCommentPrefs(prefs);
     const creatorContact = chatState.contacts.find(c => c.lorebookId === creatorId && !c.isGroup) || null;
     const otherContacts = chatState.contacts.filter(c =>
         !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== personaId &&
-        c.lorebookId !== creatorId && c.inContacts !== false && isLustronBackgroundActivityEligible(c)
+        c.lorebookId !== creatorId && c.inContacts !== false && isLustronBackgroundActivityEligible(c) &&
+        isContactKnownAdultSync(c.lorebookId, adultSources)
     );
 
     // ── Who comments ─────────────────────────────────────────────────────────
@@ -144,6 +148,10 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
         ? chatState.contacts.find(c => c.lorebookId === forcedAuthorId && !c.isGroup)
         : null;
     if (forcedContact) {
+        if (!isContactKnownAdultSync(forcedContact.lorebookId, adultSources)) {
+            await adultBlockedToast("Lustron", forcedContact.lorebookId, forcedContact.displayName, adultSources);
+            return false;
+        }
         role = forcedContact.lorebookId === creatorId ? "creator" : "contact";
         finalAuthorId = forcedContact.lorebookId;
     } else if (forcedAuthorId === COMMENT_FORCE_RANDOM) {
@@ -168,7 +176,7 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
 
     // ── Context ──────────────────────────────────────────────────────────────
     const genParams = await getEffectiveGenParams();
-    const maxOut = Math.min(Number((prefs as any).outputTokenLimit) || 300, 100);
+    const maxOut = Math.min(Number((prefs as any).outputTokenLimit) || 300, 240);
     const timeCtx = buildPhoneEnvironmentContext(chatState.virtualClock, prefs);
     const language = ((prefs as any).lustronLanguage || "").trim();
     const languageBlock = language ? `\n[ Use following language: ${language} ]` : "";
@@ -204,20 +212,21 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     if (globalCtx) prompt += `\n\n${globalCtx}`;
 
     let fanProfile: { emoji: string; data: string } | null = null;
+    let commentInstr = "";
     if (role === "fan") {
         const style = lustronPickFanStyle(fanFilters);
-        fanProfile = getRandomFanProfile(usersIntl);
-        prompt += `\n\n${await getLlmInstructionText("lustron_comment_random_fan", undefined, {
+        fanProfile = getRandomFanProfile(usersIntl, true);   // 9.1.11: adults only
+        commentInstr = await getLlmInstructionText("lustron_comment_random_fan", undefined, {
             FAN_PROFILE: fanProfile.data,
             LENGTH_PART: applyInstructionPartFraming(style.lenInstr ? `${style.lenInstr}.` : "", ["", " "]),
             TONE_PART: applyInstructionPartFraming(style.toneInstr, ["", " "])
-        })}`;
+        });
     } else if (role === "creator") {
-        prompt += `\n\n${await getLlmInstructionText("lustron_comment_creator_reply", undefined, { AUTHOR_NAME: authorName })}`;
+        commentInstr = await getLlmInstructionText("lustron_comment_creator_reply", undefined, { AUTHOR_NAME: authorName });
     } else {
-        prompt += `\n\n${await getLlmInstructionText("lustron_comment_contact_reply", undefined, { AUTHOR_NAME: authorName })}`;
+        commentInstr = await getLlmInstructionText("lustron_comment_contact_reply", undefined, { AUTHOR_NAME: authorName });
     }
-    prompt += `\nComment:`;
+    const sysPrompt = prompt.trim();
 
     // ── Generate (retry on cut-off sentence / verbatim repeat) ───────────────
     const norm = (s: string) => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -225,11 +234,12 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     let replyText = "";
     let guard = "";
     for (let attempt = 1; attempt <= 3; attempt++) {
-        const response = await routedGenerate([{ role: "system", content: guard ? `${prompt}\n${guard}` : prompt }], { ...genParams, max_tokens: maxOut });
+        const userForAttempt = guard ? `${commentInstr}\n${guard}` : commentInstr;
+        const response = await routedGenerate([{ role: "system", content: sysPrompt }, { role: "user", content: userForAttempt }], { ...genParams, max_tokens: maxOut });
         replyText = cleanScrollrText(response?.choices?.[0]?.text || "", genParams.model);
         await appendOutputTokenUsage(replyText, genParams.model, "Lustron");
         const finishReason = String((response?.choices?.[0] as any)?.finish_reason || "").toLowerCase();
-        const candidate = isFan ? extractRandomFanNicknameAndBody(replyText, "").body : replyText;
+        const candidate = isFan ? extractRandomFanNicknameAndBody(replyText, "", scrollrKnownNames(chatState.contacts)).body : replyText;
         const complete = /[.!?]["')\]]*\s*$/.test((candidate || "").trim());
         if (finishReason === "length" && !complete) {
             guard = await getLlmInstructionText("scrollr_comment_finish_sentence");
@@ -247,7 +257,7 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
 
     let nickname: string | undefined;
     if (isFan) {
-        const parsed = extractRandomFanNicknameAndBody(replyText, "");
+        const parsed = extractRandomFanNicknameAndBody(replyText, "", scrollrKnownNames(chatState.contacts));
         if (parsed.nickname) { nickname = parsed.nickname; replyText = parsed.body; }
     }
     replyText = normalizeScrollrCommentBody(replyText);
@@ -541,6 +551,7 @@ async function buildLustronCommentSection(post: LustronPost, creatorId: string, 
                         authorTag: "Creator",
                         allowRandom: true,
                         usersActivity: lustronReadCommentPrefs(await getPrefs()).usersPct,
+                        adultsOnly: true,
                         onPick: async (forced) => { await lustronRunCommentGeneration(creatorId, post.id, forced); }
                     });
                 }

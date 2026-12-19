@@ -19,6 +19,7 @@ The `<<<DRESSR_DATA>>>` system lets you store canonical **base outfits** and **s
 | **App Open (Auto-Parse)** | When **Auto-parse `<<<DRESSR_DATA>>>` on open** is enabled (default `On`), Dressr hashes all `<<<DRESSR_DATA>>>` blocks in the Lorebook. If the hash has changed since the last sync, it imports new items automatically with 0 AI calls. |
 | **📦 Parse Dressr Data (No AI)** | Available in **👔 Outfits** and **⚙️ Opts**. Forces a full re-parse and updates existing matching base items and saved outfits. |
 | **📤 Export Data** | Available in **👔 Outfits** and **⚙️ Opts**. Serializes either **All Characters** or the **Selected Character Only** into a ready-to-paste `<<<DRESSR_DATA>>>` block. |
+| **Live Sync** | Toggle in **⚙️ Opts** (default `Off`, Dressr 1.10.0). Dressr writes each change of a base outfit or saved outfit to the character's section in the Lorebook, and only the sections that changed. A character with no section gets one in your Dressr Data entry, or a new disabled entry `Dressr Data: <name>` when the Lorebook has several Dressr Data entries or none. Live Sync leaves out `equipped: true` lines. When a character's closet is gone, **⚙️ Opts** asks before the section goes. **📝 Write all closets** rewrites every section in Dressr's form. |
 | **📖 Base from Lore / Sync Base** | Checks `<<<DRESSR_DATA>>>` for the character's base items first (0 AI). Falls back to traditional AI extraction if none are found. |
 | **Ignore `<<<DRESSR_DATA>>>`** | Toggle in **⚙️ Opts** (default `Off`). When enabled, suppresses auto-parse and forces **Base from Lore** to use traditional AI extraction. |
 | **⚠️ Danger Zone — Purge All Dressr Data** | Collapsed at the bottom of **⚙️ Opts** (requires a second confirmation modal). Clears all outfits, closet items, wardrobes, and the stored `<<<DRESSR_DATA>>>` hash so you can cleanly re-parse from the Lorebook on demand. |
@@ -130,6 +131,8 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 ## 6. Mapr Auto-Match Tips
 
 When **Auto-equip matching Saved Outfit on Mapr location arrival** is enabled in Dressr **⚙️ Opts**, Dressr listens for Mapr's Hook D `suggestedOutfitCategory` whenever a character arrives at a location and automatically equips their first saved `[OUTFIT]` whose `category` matches (as long as no higher-priority Mapr location uniform is active).
+
+With **Generate a missing outfit with AI** on (Dressr 1.13.0, default `Off`), a character who arrives at a place whose category has no saved outfit gets one from ✨ Generate Outfit. The place name goes to the model as a note. One generation runs at a time. With Auto-equip on, the new outfit goes on if the character is still at a place of that category. Each new outfit uses one AI generation, and a failed one waits 30 minutes before the same character and category try again. A character in a uniform, or in an outfit from another app, gets no new outfit.
 
 ### Category Mapping Reference
 
@@ -341,6 +344,22 @@ Do not use a rule for an item that a character always has, such as glasses, a ch
 * Appearance tags stay when an outfit changes, so the item never comes off by mistake.
 
 `always_hijab` and `always_headscarf` are the exception, because they change how the rest of the outfit looks and Dressr checks them in code. A character who keeps a head covering on in every scene can also have it in the appearance tags.
+
+### Rules in Dressr Data and in the Closet
+
+Dressr 1.11.0 also keeps rules of its own for each character. They apply on top of the rules in the character's own lorebook entry.
+
+* In a `<<<DRESSR_DATA>>>` block, put the `## dressr:` lines in the character's part, after `[CHARACTER: Name]`. The import reads every such line of that character.
+* In the Closet, open **📏 Dress Rules**, type the rules without the `dressr:` prefix (`no_bra never_skirts pool.never_bikinis`) and tap **💾 Save Rules**.
+* Export and Live Sync write these rules as one `## dressr:` line under `[CHARACTER: Name]`.
+* A character's part with no `## dressr:` lines keeps the rules that Dressr has. To remove every rule, clear the field in the Closet.
+* **⚙️ Opts › 📏 Open Dress Rules** (Dressr 1.12.0) shows every rule of this page as a switch, a choice or a field, for the selected character. Pick **All outfits** or one outfit category at the top: a category's rules get that category's prefix, such as `pool.never_heels`. Words that the page has no control for go in **Other rules**. The page also lists the rules of the character's own lorebook entry, which you edit in that entry. The page writes aliases in their main form: `braless` becomes `no_bra`, and `no_underwear` becomes `no_bra` and `no_panties`.
+
+```text
+[CHARACTER: Ann]
+lorebook_entry: ann
+## dressr:no_bra dressr:pool.never_bikinis dressr:never_color=pink,yellow
+```
 
 ### Other apps
 

@@ -4,6 +4,12 @@ const STORAGE_KEY_BLOOMR = "bloomr_data";
 const STORAGE_KEY_BLOOMR_LEGACY = "chat_sim_bloomr_data_v1";
 
 async function getBloomrData(): Promise<Record<string, any>> {
+    const data = await readBloomrData();
+    _storeBases.set(data, cloneChatStateTree(data));
+    return data;
+}
+
+async function readBloomrData(): Promise<Record<string, any>> {
     let raw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
     if (raw == null) {
         const legacyRaw = await guardedHistoryStorageGet(STORAGE_KEY_BLOOMR_LEGACY);
@@ -40,7 +46,17 @@ async function getBloomrData(): Promise<Record<string, any>> {
 }
 
 async function saveBloomrData(data: Record<string, any>): Promise<void> {
-    const safeData = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+    const mine = data && typeof data === "object" && !Array.isArray(data) ? cloneChatStateTree(data) : {};
+    // 9.1.11: only the profiles and fields that this caller changed. A like or a
+    // delete on another profile during a long generation stays.
+    await runInStoreQueue("bloomr", async () => {
+        const base = _storeBases.get(data);
+        await writeBloomrData(base ? csMergeRecords(base, mine, await readBloomrData(), true) : mine);
+        if (base) _storeBases.set(data, mine);
+    });
+}
+
+async function writeBloomrData(safeData: Record<string, any>): Promise<void> {
     // 9.1.6: profiles store no age (getContactKnownAge reads it). This drops an old one.
     const profiles = Object.entries(safeData).map(([id, profile]) => {
         const rec: any = { id, ...(profile && typeof profile === "object" && !Array.isArray(profile) ? profile : {}) };

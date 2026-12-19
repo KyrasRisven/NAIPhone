@@ -202,7 +202,7 @@ async function imageReferencesBridgeHiddenPart(onlyLorebookIds?: Set<string>): P
 
 // 8.37.0: tells the bridge which version this script needs; an older bridge
 // says so on screen instead of quietly missing features.
-const REQUIRED_BRIDGE_VERSION = "8.4.17";
+const REQUIRED_BRIDGE_VERSION = "8.4.34";
 
 // 9.1.6: tells the bridge (8.4.21+) to keep new photos as PNG ("Keep photos as PNG"
 // under Settings › Pictures). The bridge remembers the last value it saw.
@@ -211,6 +211,18 @@ async function bridgeKeepPngPart(): Promise<UIPart> {
     return api.v1.ui.part.text({
         id: "nai-bridge-keep-png",
         text: on ? "png:on" : "png:off",
+        style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
+    });
+}
+
+// 9.1.11: tells the bridge (8.4.33+) to fit the phone window around the on-screen keyboard
+// (Settings › Look). The script cannot see the keyboard or the window's size.
+const FIT_WINDOW_PART_ID = "nai-bridge-fit-window";
+function fitWindowPartText(on: boolean): string { return on ? "fit:on" : "fit:off"; }
+async function bridgeFitWindowPart(): Promise<UIPart> {
+    return api.v1.ui.part.text({
+        id: FIT_WINDOW_PART_ID,
+        text: fitWindowPartText((await getPrefs()).fitWindowToKeyboard === true),
         style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
     });
 }

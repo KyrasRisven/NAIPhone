@@ -44,7 +44,8 @@ function applyCameraEyes(prompt: string, eyes: string): string {
         const nm = (nameM ? nameM[1] : String(inner).split(",")[0] || "").trim().toLowerCase();
         if (!nm) return whole;
         // Their block goes; everyone else's stays.
-        if (nm === lc || nm.indexOf(lc) === 0 || lc.indexOf(nm) === 0) return "";
+        // 9.1.11: whole words ("Ann" is not "Anna").
+        if (nm === lc || nm.indexOf(lc + " ") === 0 || lc.indexOf(nm + " ") === 0) return "";
         return whole;
     });
 

@@ -70,6 +70,7 @@ function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
         priority,
         reason,
         ...(typeof raw.dayKey === "string" && raw.dayKey ? { dayKey: raw.dayKey } : {}),
+        ...(raw.under && typeof raw.under === "object" && !raw.under.under ? { under: _normalizeOutfitSnapshot(raw.under) || undefined } : {}),
         ...(typeof raw.note === "string" && raw.note ? { note: raw.note.slice(0, 200) } : {})
     };
 }
@@ -113,6 +114,64 @@ async function _persistOutfitSnapshotCache(): Promise<void> {
         }
         await tryTempStorageSet(STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP, record);
     } catch { }
+    await recordNarrativeOutfitHistory();
+}
+
+// 9.1.11: NAIPhone's own outfit layers follow undo, redo and retry, like the clock does (see
+// recordClockHistory). The layers are in temp storage, which does not. So each change also goes to
+// history storage, and after an undo the layers of that history node come back.
+const STORAGE_KEY_NARRATIVE_OUTFIT_HISTORY = "naiphone_narrative_outfits";
+let _narrativeOutfitHistoryKey = "";
+let _historyMoves = 0;   // counts undo, redo and retry, so an outfit read from before it is not used
+
+function _narrativeLayers(): Record<string, ExtOutfitSnapshot> {
+    const out: Record<string, ExtOutfitSnapshot> = {};
+    for (const [cid, m] of _outfitSnapshotCache.entries()) {
+        const l = m && m.get(NARRATIVE_SYNC_PROVIDER_ID);
+        if (l) out[cid] = l;
+    }
+    return out;
+}
+
+async function recordNarrativeOutfitHistory(): Promise<void> {
+    const layers = _narrativeLayers();
+    const key = JSON.stringify(layers);
+    if (key === _narrativeOutfitHistoryKey) return;
+    try {
+        await guardedHistoryStorageSet(STORAGE_KEY_NARRATIVE_OUTFIT_HISTORY, { layers });
+        _narrativeOutfitHistoryKey = key;
+    } catch { }
+}
+
+// Before a story generation: the layers at that point, for the undo of this generation.
+async function ensureNarrativeOutfitHistory(): Promise<void> {
+    await _hydrateOutfitSnapshotCache();
+    let v: any = null;
+    try { v = await guardedHistoryStorageGet(STORAGE_KEY_NARRATIVE_OUTFIT_HISTORY); } catch { return; }
+    if (v && typeof v === "object" && v.layers) return;
+    _narrativeOutfitHistoryKey = "";
+    await recordNarrativeOutfitHistory();
+}
+
+async function restoreNarrativeOutfitsFromHistory(): Promise<void> {
+    let v: any = null;
+    _narrativeOutfitHistoryKey = "";
+    try { v = await guardedHistoryStorageGet(STORAGE_KEY_NARRATIVE_OUTFIT_HISTORY); } catch { return; }
+    if (!v || typeof v !== "object" || !v.layers || typeof v.layers !== "object") return;   // from before 9.1.11
+    await _hydrateOutfitSnapshotCache();
+    const now = _narrativeLayers();
+    const changed: string[] = [];
+    for (const cid of Array.from(new Set([...Object.keys(now), ...Object.keys(v.layers)]))) {
+        if (JSON.stringify(now[cid] || null) === JSON.stringify(v.layers[cid] || null)) continue;
+        const snap = v.layers[cid] ? _normalizeOutfitSnapshot(v.layers[cid]) : null;
+        if (snap) _setCachedOutfitSnapshot({ ...snap, slotCoverage: validateOutfitSlotCoverage(snap.v5Tags || snap.proseSummary) });
+        else _deleteCachedOutfitSnapshot(cid, NARRATIVE_SYNC_PROVIDER_ID);
+        changed.push(cid);
+    }
+    _narrativeOutfitHistoryKey = JSON.stringify(_narrativeLayers());
+    if (!changed.length) return;
+    await _persistOutfitSnapshotCache();
+    for (const cid of changed) await _broadcastOutfitInvalidated(cid, NARRATIVE_SYNC_PROVIDER_ID, "undo", Date.now());
 }
 
 async function _isContactAdultEligibleForIntimate(characterId: string): Promise<boolean> {
@@ -207,6 +266,24 @@ async function registerOutfitProvider(fromScriptId: string, payload: any): Promi
         api.v1.error(`[ExtHooks] registerOutfitProvider failed: ${formatExtHostError(e)}`);
         return null;
     }
+}
+
+// 9.1.11: an app that leaves stops being an outfit provider, and its outfits go with it.
+async function removeOutfitProvidersOfApp(appId: string, scriptId: string): Promise<void> {
+    await _hydrateOutfitSnapshotCache();
+    const ids = Array.from(outfitProviders.values())
+        .filter(p => p.providerId === appId || (!!scriptId && p.scriptId === scriptId))
+        .map(p => p.providerId);
+    const changed: { characterId: string; providerId: string }[] = [];
+    for (const providerId of ids) {
+        outfitProviders.delete(providerId);
+        for (const characterId of Array.from(_outfitSnapshotCache.keys())) {
+            if (_deleteCachedOutfitSnapshot(characterId, providerId)) changed.push({ characterId, providerId });
+        }
+    }
+    if (!changed.length) return;
+    await _persistOutfitSnapshotCache();
+    for (const c of changed) await _broadcastOutfitInvalidated(c.characterId, c.providerId, "unregister", Date.now());
 }
 
 async function _broadcastOutfitInvalidated(

@@ -131,11 +131,16 @@ async function openUpdateNoteModal(): Promise<void> {
 let _npdAutoChecked = false;
 let _npdAuto = true; // mirror of AppCache.npd_auto for the settings checkbox
 async function renderPhoneHome(): Promise<void> {
-    await notifyActiveExternalAppOnLeave(_currentScreen);
+    await notifyActiveExternalAppOnLeave("home");
     // 9.1.5: once per session, load <<<NAIPHONE_DATA>>> blocks that changed.
     if (!_npdAutoChecked) {
         _npdAutoChecked = true;
-        try { _npdAuto = (await getAppCache()).npd_auto !== false; if (_npdAuto) await importNaiphoneLoreData(true); }
+        try {
+            // 9.1.11: with lorebook data in memory, read the blocks now, changed or not.
+            if (await npdMemIsOn()) await npdMemSnap();
+            _npdAuto = (await getAppCache()).npd_auto !== false;
+            if (_npdAuto) await importNaiphoneLoreData(true);
+        }
         catch (e) { api.v1.error("[NAIPhone] lorebook data auto-load failed", e); }
     }
     const clockState = await getChatState();

@@ -136,6 +136,7 @@ async function getContactListView(): Promise<UIPart[]> {
     // the chat's only way in (the group is hidden from the list), so it shows the place and who is there.
     let _locBtnText = "\u{1F4CD} Location Chat";
     let _locCtxVisible = true;
+    let _locUnread = 0;   // 9.1.11: the number on the Messenger icon counts this chat too
     const _locShown = (await locationChatAvailable()) && (await getPrefs()).hideLocationChat !== true;
     if (_locShown) {
         await syncLocationChat();
@@ -146,6 +147,11 @@ async function getContactListView(): Promise<UIPart[]> {
                 .map(id => _ls.contacts.find(c => c.lorebookId === id)?.displayName || "").filter(Boolean);
             _locBtnText = `${_lg.displayName || _locBtnText} \u00b7 ${_who.length ? _who.join(", ") : "nobody here"}`;
             _locCtxVisible = _lg.contextVisible !== false;
+            try {
+                const _locTid = getThreadId(_ls.currentPersonaId, LOCATION_CHAT_ID, true);
+                const _locSeen = await getUnreadSeen();
+                _locUnread = countUnreadInThread(_ls.threads[_locTid], _locSeen.threads[_locTid], _ls.currentPersonaId, _locSeen.at[_locTid]);
+            } catch { }
         }
     }
     const locationChatRow: UIPart | null = _locShown ? api.v1.ui.part.row({
@@ -156,6 +162,7 @@ async function getContactListView(): Promise<UIPart[]> {
                 style: { ..._contactsCtrlBtn, flexGrow: 1, padding: "0 8px" },
                 callback: () => openLocationChat()
             }),
+            ...(_locUnread > 0 ? [api.v1.ui.part.text({ text: unreadBadgeText(_locUnread), style: { fontSize: "0.65em", fontWeight: "bold", lineHeight: "14px", minWidth: "14px", height: "14px", padding: "0 4px", borderRadius: "7px", background: "#ef4444", color: "#ffffff", textAlign: "center", alignSelf: "center", flexShrink: 0, margin: "0" } })] : []),
             // The same buttons as a contact row: context, scene, save, and hide in place of delete
             // (the chat is permanent).
             api.v1.ui.part.button({
@@ -223,7 +230,7 @@ async function getContactListView(): Promise<UIPart[]> {
     // is rebuilt and sent to the page on each redraw. With a long contact list
     // that was most of the wait. The header count still shows the full total.
     // 9.1.1: unread counts.
-    let _unreadSeen: UnreadSeen = { init: true, threads: {}, scrollrAt: 0 };
+    let _unreadSeen: UnreadSeen = { init: true, threads: {}, scrollrAt: 0, at: {} };
     let _unreadOk = false;
     try {
         _unreadSeen = await getUnreadSeen();
@@ -238,7 +245,7 @@ async function getContactListView(): Promise<UIPart[]> {
         // Count messages that have an image request entry
         const imgCount = threadMsgs.filter(m => !!_allImgRequests[m.id]).length;
         const _msgBadgeColor = getMessageCountBadgeColor(msgCount);
-        const _unread = !_unreadOk ? 0 : countUnreadInThread(threadMsgs, _unreadSeen.threads[threadId], state.currentPersonaId);
+        const _unread = !_unreadOk ? 0 : countUnreadInThread(threadMsgs, _unreadSeen.threads[threadId], state.currentPersonaId, _unreadSeen.at[threadId]);
 
         // buildAvatarImg: original v5.3.32 approach — api.v1.ui.part.image with SVG src.
         const buildAvatarImg = (src: string, last: boolean, borderColor?: string): UIPart =>
@@ -252,7 +259,7 @@ async function getContactListView(): Promise<UIPart[]> {
         let avatarImgs: UIPart[];
         let avatarControl: UIPart;
         if (contact.isGroup && contact.memberIds && contact.memberIds.length > 0) {
-            const shownIds = contact.memberIds.filter(id => id !== state.currentPersonaId);
+            const shownIds = contact.memberIds.filter(id => id !== state.currentPersonaId && !isDeletedContact(state, id));
             avatarImgs = await Promise.all(shownIds.map(async (memberId, i) => {
                 const member = state.contacts.find(c => c.lorebookId === memberId);
                 const color = member ? await resolveAvatarColor(member) : undefined;

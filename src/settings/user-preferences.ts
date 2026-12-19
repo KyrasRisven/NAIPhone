@@ -28,6 +28,8 @@ type UserPrefs = {
     autoDownloadImage:  boolean; // Auto-download after image is viewed
     autoViewImage?:     boolean; // Auto-open image generation/view pipeline
     keepPngImages?:     boolean; // 9.1.6: the bridge keeps photos as PNG instead of JPEG (bridge 8.4.21+)
+    fitWindowToKeyboard?: boolean; // 9.1.11: the bridge (8.4.33+) puts the phone window back to its size after the on-screen keyboard closes
+    updateRepos?:       string[]; // 9.1.11: primary, secondary, tertiary address for Latest release (settings/updates.ts); missing = defaults
     ttsBrowser?:        boolean; // 9.1.6: voice messages use the browser's voice through the bridge (8.4.22+), not NovelAI's
     ttsBrowserVoice?:   string;  // 9.1.6: part of a browser voice name or a language code ("fr-FR"); empty = browser default
     ttsRate?:           number;  // 9.1.8 (Cable): browser voice speed, 0.5 to 2
@@ -85,6 +87,7 @@ type UserPrefs = {
     chatFontSize?:           number;  // Messenger message font size (8–20)
     modelWarningViewed?:     boolean; // Whether the model warning banner has been dismissed
     autoStoryInjection?:     boolean; // Whether chat context is automatically injected into main story
+    storyContextTime?:       boolean; // 9.1.11: add the phone-clock time (and date) to the story context
     modelTemperatureOverride?: boolean; // When true, use modelTemperature instead of story temperature
     modelName?:              string;  // Script model name (e.g. "GLM 4.6"); does not change story model
     modelTemperature?:       number;  // Temperature used when modelTemperatureOverride is true (0.1–2.5)
@@ -336,6 +339,7 @@ const DEFAULT_PREFS: UserPrefs = {
     chatFontSize:              14,
     modelWarningViewed:        false,
     autoStoryInjection:        true,
+    storyContextTime:          false,
     modelTemperatureOverride:  true,
     modelName:                 "GLM 4.6",
     modelTemperature:          1.0,

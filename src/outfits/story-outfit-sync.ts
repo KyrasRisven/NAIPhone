@@ -154,18 +154,21 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
         "CHANGE | char: <name from Known characters> | op: <remove|remove_all|patch|override|acquire|lose> | slots: <pieces taken off or lost> | tags: <clothing tags now put on or gained> | suppress: <clothing tags that must not show> | worn: <yes|no>",
         "- remove: some pieces came off (list them in slots). remove_all: fully naked. patch: put on or swapped some pieces (tags = only the new pieces). override: changed into a whole new outfit (tags = the whole outfit). patch and override are for clothes they already had or only borrow for now.",
         "- acquire: they got a new piece to keep (bought, a gift, handed down); tags = the new pieces, worn: yes if they put it on now. lose: a piece is gone for good (ruined, torn apart, lost, thrown out, given away); slots = those pieces.",
-        "- Lower-case danbooru-style clothing tags with colours, comma separated. Only what the passage states. No other text."
+        "- Write \"none\" for any unused field. Lower-case danbooru-style clothing tags with colours, comma separated. Only what the passage states. No other text."
     ].filter(Boolean).join("\n");
 
     const gp = await getEffectiveGenParams();
-    const res = await runSideGeneration(() => routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 200 }));
+    const moves = _historyMoves;
+    const res = await runSideGeneration(() => routedGenerate([{ role: "user", content: prompt }], { ...gp, temperature: 0.15, max_tokens: 400 }));
     const raw = String(res?.choices?.[0]?.text || "");
     try { await appendOutputTokenUsage(raw, String(gp.model || ""), source === "texting" ? "Narrative outfit sync (texting)" : "Narrative outfit sync"); } catch { }
     const clean = stripReasoningArtifacts(raw);
     if (!clean || /^\s*NONE\b/i.test(clean)) return;
+    // 9.1.11: an undo or a retry while the outfit read ran. This text is gone.
+    if (moves !== _historyMoves) return;
 
     for (const line of clean.split("\n")) {
-        if (!/^\s*CHANGE\s*\|/i.test(line)) continue;
+        if (!/^\s*(?:[-*]\s*)?(?:\*\*)?CHANGE(?:\*\*)?\s*\|/i.test(line)) continue;
         const f: Record<string, string> = {};
         for (const part of line.split("|").slice(1)) {
             const m = part.match(/^\s*([a-z_]+)\s*:\s*([\s\S]*)$/i);
@@ -199,8 +202,9 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
                 await requestOutfitItemRemoval({ characterId: cid, removeAll: true, reason: "narrative" }, "");
                 await pushNarrativeUndressed(cid);
             } else if (op === "remove") {
-                if (!slots.length) continue;
-                const r = await requestOutfitItemRemoval({ characterId: cid, slots, itemName: slots[0], reason: "narrative" }, "");
+                const _rmSlots = slots.length ? slots : suppress;
+                if (!_rmSlots.length) continue;
+                const r = await requestOutfitItemRemoval({ characterId: cid, slots: _rmSlots, itemName: _rmSlots[0], reason: "narrative" }, "");
                 if (r.ok && suppress.length) {
                     const layer = await _getNarrativeLayer(cid);
                     if (layer) await pushNarrativeOutfit(cid, { ...layer, suppressTags: [layer.suppressTags, ...suppress].filter(Boolean).join(", ") });
@@ -226,20 +230,38 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
                     continue;
                 }
                 const layer = await _getNarrativeLayer(cid);
+                // 9.1.11: pieces that came off before stay off, unless one goes on again now.
+                const off = op === "patch" && layer ? _joinTagLists(suppressWithout(layer.suppressTags, tags), suppress.join(", ")) : suppress.join(", ");
                 if (op === "patch" && layer && layer.v5Tags && layer.tier !== "intimate") {
                     // Keep earlier story changes and swap only the slots this one touches.
-                    const merged = mergeOutfitTagsBySlot(layer.v5Tags.split(",").map(t => t.trim()).filter(Boolean), tags);
-                    await pushNarrativeOutfit(cid, { mode: layer.mode, v5Tags: merged.merged.join(", "), suppressTags: suppress.join(", "), tier: layer.tier });
+                    await pushNarrativePatchOnLayer(cid, layer, tags, off);
                 } else {
                     // Dressing again after an undressed layer: what they put on is all they wear.
                     const mode: ExtOutfitMode = op === "patch" && layer && layer.tier === "intimate" ? "override" : (op as ExtOutfitMode);
-                    await pushNarrativeOutfit(cid, { mode, v5Tags: tags.join(", "), suppressTags: suppress.join(", ") });
+                    await pushNarrativeOutfit(cid, { mode, v5Tags: tags.join(", "), suppressTags: off });
                 }
             }
         } finally {
             _narrativeChangeNote = "";
         }
     }
+}
+
+function suppressWithout(suppressTags: string, nowOn: string[]): string {
+    return _tagList(suppressTags).filter(s => !nowOn.some(t => garmentTagMatchesPiece(t, s))).join(", ");
+}
+
+// New pieces on a layer that has clothes already. The pieces from the story also go on the story
+// layer below a text layer, so they stay after 4 am.
+async function pushNarrativePatchOnLayer(cid: string, layer: ExtOutfitSnapshot, tags: string[], off: string): Promise<void> {
+    const put = (l: ExtOutfitSnapshot) => mergeOutfitTagsBySlot(_tagList(l.v5Tags), tags).merged.join(", ");
+    const day = !_narrativeScanDayKey && layer.dayKey ? layer.dayKey : "";
+    const base: any = layer.under || { providerId: NARRATIVE_SYNC_PROVIDER_ID, characterId: cid, mode: "patch", v5Tags: "", suppressTags: "", tier: "everyday" };
+    const baseTags = day ? put(base) : "";
+    await pushNarrativeOutfit(cid, {
+        mode: layer.mode, v5Tags: put(layer), suppressTags: off, tier: layer.tier,
+        ...(day ? { dayKey: day, under: _normalizeOutfitSnapshot({ ...base, v5Tags: baseTags, proseSummary: baseTags, suppressTags: suppressWithout(base.suppressTags, tags) }) || undefined } : {})
+    });
 }
 
 // Main story: a cursor in historyStorage marks how far the story was scanned,
@@ -386,7 +408,7 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
             // time filter alone kept them in PRIOR CONTEXT, and the extractor, told not
             // to report changes from it, answered NONE. Leave them out by text as well.
             const inBatch = new Set(b.texts.map(x => x.text.trim().toLowerCase()));
-            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt && !inBatch.has(String(m.text || "").trim().toLowerCase())).slice(-8).map(m => label(String(m.senderId || ""), String(m.text || ""))).join("\n");
+            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt && !inBatch.has(String(getActiveMsgText(m) || "").trim().toLowerCase())).slice(-8).map(m => label(String(m.senderId || ""), String(getActiveMsgText(m) || ""))).join("\n");
         }
     } catch {
         passage = b.texts.map(x => x.text).join("\n");
@@ -405,7 +427,9 @@ async function applySceneWearingToNarrative(contactId: string, wearing: string):
     if (!w || !contactId || !(await isNarrativeOutfitSyncEnabled())) return;
     _narrativeSceneSyncedAt.set(contactId, Date.now());
     const note = `Roleplay scene card: wearing ${w}`;
-    const undressed = OUTFIT_UNDRESSED_FULL_RE.test(w) || /^(?:nothing|none)\b/i.test(w);
+    // 9.1.11: "nude heels" is a color, and "nothing special" is no outfit at all.
+    const undressed = OUTFIT_UNDRESSED_FULL_RE.test(_cleanTagForSlotScan(w)) || /^(?:nothing|none)(?:\s+(?:on|at\s+all))?\s*[.!]*$/i.test(w);
+    if (!undressed && /^(?:nothing|none|no\s+change|unchanged|same)\b/i.test(w)) return;
     if (await _wardrobeOwnsOutfit(contactId)) {
         // Only "nothing on" can be told to the wardrobe app; other outfits stay its call.
         if (undressed) await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");

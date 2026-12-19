@@ -158,7 +158,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                             const skipped = visible.length - eligible.length;
                             selectedIds = eligible.map(e => e.id);
                             if (skipped > 0) {
-                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
+                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry. For adult characters with an unknown, ageless, or non-standard age, tick "Treat as adult" on their character sheet.`, { type: "warning" });
                             }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
@@ -174,7 +174,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                             const skipped = missing.length - eligible.length;
                             selectedIds = eligible.map(e => e.id);
                             if (skipped > 0) {
-                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry.`, { type: "warning" });
+                                api.v1.ui.toast(`Skipped ${skipped} ${skipped === 1 ? "character" : "characters"} under 18 or with no clear age. Enter the age in their character sheet, or write "Age: N" on its own line in their lorebook entry. For adult characters with an unknown, ageless, or non-standard age, tick "Treat as adult" on their character sheet.`, { type: "warning" });
                             }
                             if (modalHandle) modalHandle.close();
                             modalHandle = await navModalOpen({ title: "Update Database", size: "small", content: renderContent() });
@@ -226,6 +226,11 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     _bloomrProfileReadyIds = new Set<string>();
                     _bloomrImageByLorebook = {};
                     _bloomrImageReqById = {};
+                    // 9.1.11: an error in here used to leave the screen on "Generating profiles" until a reload.
+                    const selectedNameById: Record<string, string> = {};
+                    for (const e of allEntries) selectedNameById[e.id] = String(e.displayName || "");
+                    await asOtherGeneration(async () => {
+                    try {
                     await renderPhoneBloomr();
 
                     const genParams = await getEffectiveGenParams();
@@ -234,14 +239,16 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     const nsfwPrefix: Record<number, string> = { 1: "", 2: "0.1::NSFW::, ", 3: "0.2::NSFW::, ", 4: "0.5::NSFW::, ", 5: "NSFW, " };
 
                     const bloomrData = await getBloomrData();
-                    let aborted = false;
+                    const _bloomrGoneNames: string[] = [];
                     const _bloomrFailedNames: string[] = [];
 
                     for (const eid of selectedIds) {
                         const entry = allEnts.find(e => e.id === eid);
                         if (!entry) {
-                            aborted = true;
-                            break;
+                            // 9.1.11: it was deleted after the tap. The others go on.
+                            _bloomrGoneNames.push(String(bloomrData[eid]?.name || selectedNameById[eid] || "Unknown"));
+                            _bloomrGeneratingCurrent++;
+                            continue;
                         }
 
                         const effectiveSpiciness = await bloomrAllowedSpiciness(randomSpiciness
@@ -257,7 +264,8 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
 
                         const charName = entry.displayName || "Unknown";
 
-                        const systemPrompt = await _buildBloomrProfileSystemPrompt(charName, entry.text || "", relatedLore, effectiveSpiciness, bloomrLanguage);
+                        const promptParts = await _buildBloomrProfileSystemPrompt(charName, entry.text || "", relatedLore, effectiveSpiciness, bloomrLanguage);
+                        const systemPrompt = `${promptParts.system}\n\n${promptParts.user}`;
 
                         let parsed: any = null;
                         let _lastBloomrRaw = "";
@@ -266,7 +274,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                                 // 8.38.0: more room on each retry; a thinking model could
                                 // spend all 600 tokens thinking and return nothing.
                                 const response = await routedGenerate(
-                                    [{ role: "user", content: systemPrompt }],
+                                    [{ role: "system", content: promptParts.system }, { role: "user", content: promptParts.user }],
                                     { ...genParams, max_tokens: [700, 1000, 1300][attempt - 1] }
                                 );
                                 const text = (response?.choices?.[0]?.text || "").trim();
@@ -291,7 +299,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         }
 
                         let imageVal = parsed.imageRaw;
-                        if (imageVal && nsfwPrefix[effectiveSpiciness]) {
+                        if (imageVal && nsfwPrefix[effectiveSpiciness] && !/^⦗\s*(?:[\d.]+::)?(?:nsfw|rating:)/i.test(imageVal)) {
                             imageVal = imageVal.replace(/^⦗/, `⦗${nsfwPrefix[effectiveSpiciness]}`);
                         }
 
@@ -306,6 +314,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         const imgReq = await upsertImgRequest(imageId, imageVal, 'S', true, false, senderForBloomr, { sourceApp: "bloomr", fallbackCharName: charName, preciseReferenceContactIds: [eid] });
 
                         bloomrData[eid] = {
+                            ...existingRecord,   // 9.1.11: the like and the matches stay
                             name: parsed.nameVal || charName,
                             sex: parsed.sexVal,
                             location: parsed.locationVal,
@@ -324,22 +333,19 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         _bloomrImageReqById[imageId] = { ...imgReq, ...await imageRequestMetaExtras(imgReq) };
                         _bloomrProfileReadyIds.add(eid);
                         _bloomrGeneratingCurrent++;
-                        await renderPhoneBloomr();
+                        if (_currentScreen === "bloomr") await renderPhoneBloomr();
                     }
 
                     _bloomrGenerating = false;
-                    if (aborted) {
-                        _bloomrAwaitFinish = false;
-                        await renderPhoneBloomr();
-                        api.v1.ui.toast("Bloomr generation aborted: failed to parse model output after 3 attempts.", { type: "error" });
-                        return;
-                    }
-
+                    const _bloomrDone = _bloomrGeneratingCurrent - _bloomrFailedNames.length - _bloomrGoneNames.length;
                     await saveBloomrData(bloomrData);
                     const persistedBloomrData = await getBloomrData();
                     const persistedCount = selectedIds.filter((id: string) => !!persistedBloomrData[id]).length;
-                    if (persistedCount < _bloomrGeneratingCurrent - _bloomrFailedNames.length) {
-                        api.v1.ui.toast(`Bloomr save warning: persisted ${persistedCount}/${_bloomrGeneratingCurrent - _bloomrFailedNames.length}.`, { type: "warning" });
+                    if (persistedCount < _bloomrDone) {
+                        api.v1.ui.toast(`Bloomr save warning: persisted ${persistedCount}/${_bloomrDone}.`, { type: "warning" });
+                    }
+                    if (_bloomrGoneNames.length) {
+                        api.v1.ui.toast(`Skipped, because the lorebook entry is gone: ${_bloomrGoneNames.join(", ")}.`, { type: "warning" });
                     }
                     if (_bloomrFailedNames.length) {
                         api.v1.ui.toast(`Bloomr could not write a profile for ${_bloomrFailedNames.join(", ")}. The others are done; try those again on their own. Details are in the console.`, { type: "warning" });
@@ -347,8 +353,19 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
 
                     _bloomrAwaitFinish = true;
                     _bloomrGenerating = false;
-                    await renderPhoneBloomr();
-                    api.v1.ui.toast(`Profiles updated: ${_bloomrGeneratingCurrent}/${_bloomrGeneratingTotal}.`, { type: "success" });
+                    if (_currentScreen === "bloomr") await renderPhoneBloomr();
+                    api.v1.ui.toast(`Profiles updated: ${_bloomrDone}/${_bloomrGeneratingTotal}.`, { type: "success" });
+                    } catch (e) {
+                        api.v1.error("[Bloomr] profile update failed:", e);
+                        api.v1.ui.toast("The profile update stopped because of an error. The profiles that were done are saved.", { type: "error" });
+                        _bloomrAwaitFinish = _bloomrProfileReadyIds.size > 0;
+                    } finally {
+                        if (_bloomrGenerating) {
+                            _bloomrGenerating = false;
+                            if (_currentScreen === "bloomr") await renderPhoneBloomr();
+                        }
+                    }
+                    });
                 }
             })
         ];

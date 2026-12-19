@@ -21,7 +21,7 @@ async function lastSectionId(): Promise<number | null> {
 }
 
 async function getCameraShotMode(): Promise<CameraShotMode> {
-    const m = (await getAppCache()).camera_mode;
+    const m = _cameraShotSettings.mode || (await getAppCache()).camera_mode;
     return (m === "cursor" || m === "pinned") ? m : "latest";
 }
 
@@ -72,7 +72,7 @@ async function resolveCameraTarget(): Promise<CameraTarget | null> {
 async function _cameraContacts(): Promise<ChatContact[]> {
     const state = await getChatState();
     const contacts = Array.isArray(state.contacts) ? state.contacts : [];
-    return contacts.filter(c => c.lorebookId && c.lorebookId !== SYSTEM_ID && !c.isGroup);
+    return contacts.filter(c => c.lorebookId && c.lorebookId !== SYSTEM_ID && !c.isGroup && !isDeletedContact(state, c.lorebookId));
 }
 
 // displayName, NOT fullName.
@@ -89,16 +89,26 @@ async function _cameraContacts(): Promise<ChatContact[]> {
 // lorebook id and lorebook keys. A real name is also simply a better prompt
 // token than a tag list.
 async function getCameraRoster(): Promise<string[]> {
+    // 9.1.11: each name once. The Focus and Through buttons find their place by name, and with
+    // a double name they never got past it.
+    const seen = new Set<string>();
     return (await _cameraContacts())
         .map(c => (c.displayName || c.fullName || "").trim())
-        .filter(Boolean);
+        .filter(nm => { const k = nm.toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; });
 }
 
 async function getCameraNameAliases(): Promise<string[]> {
     const out: string[] = [];
     for (const c of await _cameraContacts()) {
         for (const nm of [c.fullName, c.displayName]) {
-            const t = (typeof nm === "string" ? nm : "").trim();
+            let t = (typeof nm === "string" ? nm : "").trim();
+            // 9.1.11: Activation Tags ("1girl, red hair") are no name, or an unnamed "1girl, waitress"
+            // gets them. Only a first part that starts like the real name counts ("Elena Marsh, tall").
+            if (nm === c.fullName && t.indexOf(",") >= 0) {
+                t = t.split(",")[0].trim();
+                const _first = String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0];
+                if (!_first || t.toLowerCase().split(/\s+/)[0] !== _first) continue;
+            }
             if (t && !out.some(x => x.toLowerCase() === t.toLowerCase())) out.push(t);
         }
     }
@@ -277,7 +287,8 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
     const _priority = await getCameraRefPriority();
     const _refNames = await getCameraReferencedNames();
     const _withRefs = roster.filter(nm => _refNames.has(nm.toLowerCase()));
-    const _refLine = cameraRefPriorityInstruction(_priority, _withRefs);
+    const _refsWillBeSent = await cameraReferencesWillBeSent();
+    const _refLine = _refsWillBeSent ? cameraRefPriorityInstruction(_priority, _withRefs) : "";
     // A set is an explicit instruction; continuity is a hint. Sending both would
     // ask the model to reconcile two descriptions of where it is, so the set
     // wins outright and continuity only speaks when there is no set.
@@ -321,10 +332,17 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
                 ? await lastShotSceneBlock(reshootOf.id, reshootOf.createdAt)
                 : await lastShotSceneBlock()) : ""));
 
-    const _multiLine = cameraFocusInstruction(await getCameraFocus(), _withRefs)
-        + await cameraDirectionInstruction()
-        + cameraEyesInstruction(await getCameraEyes())
-        + cameraNoReferenceInstruction(await cameraReferencesWillBeSent(), _withRefs)
+    const _camFocus = await getCameraFocus();
+    const _camEyes = await getCameraEyes();
+    const _focusMatchesEyes = _camFocus && _camEyes && _camFocus.trim().toLowerCase() === _camEyes.trim().toLowerCase();
+    const _dirLine = await cameraDirectionInstruction();
+    const _baseInstruction = _dirLine && /\bportrait\b/i.test(_dirLine)
+        ? instruction.replace(/Never use the word ["']portrait["'] as a framing tag\.?/i, "")
+        : instruction;
+    const _multiLine = (_focusMatchesEyes ? "" : cameraFocusInstruction(_camFocus, _withRefs))
+        + _dirLine
+        + cameraEyesInstruction(_camEyes)
+        + cameraNoReferenceInstruction(_refsWillBeSent, _withRefs)
         + _sceneLine;
 
     // "Latest" means the end of the story, so it passes NO position and lets
@@ -334,7 +352,7 @@ async function buildCameraPrompt(target: CameraTarget, userNote: string, reshoot
     if (target.mode !== "latest") _ctxOpts.position = { sectionId, offset: target.offset };
 
     const res = await routedGenerateWithStory(
-        [{ role: "user", content: `${instruction}${rosterLine}${_refLine}${_multiLine}${passageLine}${noteLine}` }],
+        [{ role: "user", content: `${_baseInstruction}${rosterLine}${_refLine}${_multiLine}${passageLine}${noteLine}` }],
         { model: "glm-4-6", max_tokens: CAMERA_PROMPT_MAX_TOKENS, temperature: await getCameraPromptTemp() },
         _ctxOpts,
         undefined,

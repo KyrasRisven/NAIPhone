@@ -1,13 +1,25 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.26
+// @version      8.4.36
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
 // @license      MIT
 // @require      https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js
+// @updateURL    https://mpotts93.github.io/NAIPhone/latest/NAIPhone-bridge.user.js
+// @downloadURL  https://mpotts93.github.io/NAIPhone/latest/NAIPhone-bridge.user.js
 // ==/UserScript==
+
+// 8.4.29: Tampermonkey updates the bridge from @updateURL / @downloadURL, once a
+// day by default, when the @version there is higher. The link points at GitHub
+// Pages: the workflow .github/workflows/pages.yml copies the bridge out of each
+// new release zip to that place. So the release zip must hold this file under
+// the exact name "NAIPhone-bridge.user.js". The workflow
+// writes the address of its own Pages site into the two links of its copy, so a
+// bridge that you install from a repo gets its updates from that repo. Tampermonkey
+// takes only one address. The repo list of the phone (8.4.30, Settings > Updates)
+// does not change it, so bridgeUpdateCheck below looks in the repos of that list.
 
 /* global JSZip */
 
@@ -1103,7 +1115,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.26';
+    const BRIDGE_VERSION = '8.4.36';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -6464,6 +6476,142 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         setFullPage(false);
     }, true);
 
+    // ── Fit the phone window around the keyboard (8.4.33) ─────────────────
+    // On a touch screen, the keyboard makes the page shorter (Android: NovelAI's viewport
+    // tag has interactive-widget=resizes-content). NovelAI then makes its windows smaller
+    // and moves them up, but never puts them back. With the phone setting on, the bridge
+    // remembers the size and place from before the keyboard, and puts them back when the
+    // keyboard closes. On iOS the keyboard lies over the page and NovelAI changes nothing,
+    // so there the bridge also makes the window fit above the keyboard.
+    // The setting comes in the hidden part "nai-bridge-fit-window" ("fit:on" / "fit:off").
+    // This browser remembers the last value, like "Keep photos as PNG".
+    const FIT_WINDOW_KEY = 'naiphone_fit_window_v1';
+    const FIT_KEYBOARD_MIN = 120;   // px: less than this is an address bar, not a keyboard
+    let _fitWindow = (() => { try { return localStorage.getItem(FIT_WINDOW_KEY) === '1'; } catch (_) { return false; } })();
+    // The page without a keyboard, and the window before the keyboard came ({x,y,w,h}).
+    let _fitPage = null, _fitBefore = null, _fitTimer = 0, _fitBusy = false;
+
+    function readFitSetting() {
+        const el = document.querySelector('[data-partid="nai-bridge-fit-window"]');
+        const v = el ? String(el.textContent || '').trim() : '';
+        if (v !== 'fit:on' && v !== 'fit:off') return;
+        const on = v === 'fit:on';
+        if (on === _fitWindow) return;
+        _fitWindow = on;
+        _fitPage = _fitBefore = null;
+        try { localStorage.setItem(FIT_WINDOW_KEY, on ? '1' : '0'); } catch (_) {}
+        if (on) _fitPage = fitPageNow();
+        dbg('fit window around the keyboard: ' + on);
+    }
+    // The window frame: the box around the phone screens that has NovelAI's resize handles.
+    // "nai-required-bridge" is on every phone screen, so it finds the phone and no other window.
+    function fitFrame() {
+        let n = document.querySelector('[data-partid="nai-required-bridge"]');
+        for (let i = 0; n && n !== document.body && i < 24; n = n.parentElement, i++) {
+            if (n.querySelector(':scope > div[direction="s"]')) return n;
+        }
+        return null;
+    }
+    function fitGeometry(frame) {
+        const r = frame.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+    function fitPageNow() {
+        const vv = window.visualViewport;
+        return { w: window.innerWidth, h: Math.round(vv ? vv.height : window.innerHeight), top: vv ? vv.offsetTop : 0 };
+    }
+    const fitWait = (ms) => new Promise(r => setTimeout(r, ms));
+    // NovelAI keeps the size and place in React and sets the style from there, so a style
+    // set here would jump back at the next drag. This does what a player does: it drags the
+    // title bar or a resize handle. NovelAI adds its move listeners after a render, so the
+    // steps need a short wait between them.
+    async function fitDrag(el, dx, dy) {
+        if (!el || (Math.abs(dx) < 1 && Math.abs(dy) < 1)) return;
+        const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const fire = (target, type, cx, cy) => target.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: type === 'mouseup' ? 0 : 1
+        }));
+        fire(el, 'mousedown', x, y);
+        try {
+            await fitWait(40);
+            fire(document, 'mousemove', x + dx, y + dy);
+            await fitWait(40);
+        } finally { fire(document, 'mouseup', x + dx, y + dy); }
+        await fitWait(40);
+    }
+    async function fitSet(frame, want) {
+        const bar = frame.firstElementChild && frame.firstElementChild.firstElementChild;
+        const size = async () => {
+            const g = fitGeometry(frame);
+            await fitDrag(frame.querySelector(':scope > div[direction="se"]'), want.w - g.w, want.h - g.h);
+        };
+        const place = async () => {
+            const g = fitGeometry(frame);
+            await fitDrag(bar, want.x - g.x, want.y - g.y);
+        };
+        // NovelAI keeps a window inside the page, so the smaller step goes first.
+        if (want.h < fitGeometry(frame).h) { await size(); await place(); }
+        else { await place(); await size(); }
+    }
+    async function fitApply() {
+        if (!_fitWindow || _fitBusy || !_fitPage) return;
+        const frame = fitFrame();
+        const page = fitPageNow();
+        // Turned the phone: the old size means nothing now.
+        if (page.w !== _fitPage.w) { _fitPage = page; _fitBefore = null; return; }
+        const open = _fitPage.h - page.h >= FIT_KEYBOARD_MIN;
+        if (!frame || frame.hasAttribute('data-nai-fullpage')) { if (!open) { _fitPage = page; _fitBefore = null; } return; }
+        _fitBusy = true;
+        try {
+            if (!open) {
+                const b = _fitBefore;
+                _fitPage = page;
+                // The address bar can be back, so the page can be a little shorter than before.
+                if (b) await fitSet(frame, { x: b.x, y: Math.max(0, Math.min(b.y, page.h - b.h)), w: b.w, h: Math.min(b.h, page.h) });
+                // Keep it when the keyboard opened again during the drag.
+                if (page.h - fitPageNow().h < FIT_KEYBOARD_MIN) _fitBefore = null;
+            } else if (window.innerHeight - page.h >= FIT_KEYBOARD_MIN && _fitBefore) {
+                // iOS: the keyboard covers the page. Fill the part that the player sees.
+                const h = Math.min(_fitBefore.h, page.h - 8);
+                const g = fitGeometry(frame), y = page.top + 4;
+                if (Math.abs(g.y - y) > 4 || Math.abs(g.h - h) > 4) await fitSet(frame, { x: _fitBefore.x, y, w: _fitBefore.w, h });
+            }
+        } catch (e) { dbg('fit window failed: ' + e); }
+        finally { _fitBusy = false; }
+        // The page changed again during the drag.
+        const after = fitPageNow();
+        if (after.w !== page.w || Math.abs(after.h - page.h) > 4 || Math.abs(after.top - page.top) > 4) fitSoon();
+    }
+    function fitSoon() {
+        clearTimeout(_fitTimer);
+        _fitTimer = setTimeout(fitApply, 180);   // the keyboard moves in steps
+    }
+    // Keeps the window's size from just before the keyboard. NovelAI changes the window a
+    // moment after the page, so in the first resize event the style still has the old size.
+    function fitRemember() {
+        if (!_fitWindow || _fitBusy || _fitBefore) return;
+        if (!_fitPage) _fitPage = fitPageNow();
+        const frame = fitFrame();
+        if (frame && !frame.hasAttribute('data-nai-fullpage')) _fitBefore = fitGeometry(frame);
+    }
+    function fitOnPageChange() {
+        if (!_fitWindow) return;
+        const vv = window.visualViewport;
+        if (vv && Math.abs(vv.scale - 1) > 0.05) return;   // pinch zoom, not a keyboard
+        const page = fitPageNow();
+        if (_fitPage && page.w === _fitPage.w && page.h < _fitPage.h) fitRemember();
+        fitSoon();
+    }
+    if (navigator.maxTouchPoints > 0) {
+        setInterval(() => { try { readFitSetting(); } catch (_) {} }, 1000);
+        if (_fitWindow) _fitPage = fitPageNow();
+        window.addEventListener('resize', fitOnPageChange);
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', fitOnPageChange);
+            window.visualViewport.addEventListener('scroll', fitOnPageChange);
+        }
+    }
+
     function hideDisableThisScriptButton() {
         document.querySelectorAll('button').forEach(btn => {
             const txt = (btn.textContent || '').trim();
@@ -8148,6 +8296,822 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         } catch (_) {}
     }, 2000);
 
+    // 8.4.27: contact pictures as WebP. NovelAI's api.v1.file.prompt makes a hidden
+    // <input type=file>, copies the script's "accept" value onto it, and reads
+    // input.files in its own "change" listener on the input. With the phone
+    // setting "Convert uploaded contact pictures to WebP" on, the script adds
+    // ".naiphone-webp" to "accept" for contact picture uploads. This listener on
+    // window, capture phase, runs before NovelAI's listener: it stops the first
+    // "change", puts a WebP copy of the file on the input, then fires "change"
+    // again for NovelAI. The file stays as it is when the browser cannot make
+    // WebP (Safari returns a PNG instead), when the WebP copy is not smaller, for
+    // GIF (WebP from a canvas loses the animation) and for SVG.
+    const WEBP_ACCEPT_MARK = '.naiphone-webp';
+    const WEBP_QUALITY = 0.85;
+    function fileToWebp(file) {
+        return new Promise((resolve) => {
+            const type = String(file.type || '').toLowerCase();
+            if (!type.startsWith('image/') || type === 'image/webp' || type === 'image/gif' || type === 'image/svg+xml') { resolve(file); return; }
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+                try {
+                    const c = document.createElement('canvas');
+                    c.width = img.naturalWidth; c.height = img.naturalHeight;
+                    c.getContext('2d').drawImage(img, 0, 0);
+                    URL.revokeObjectURL(url);
+                    c.toBlob((blob) => {
+                        if (!blob || blob.type !== 'image/webp') { toast('This browser cannot make WebP, so the picture stays as it is', '#78350f'); resolve(file); return; }
+                        if (blob.size >= file.size) { toast('WebP was not smaller, so the picture stays as it is', '#1a1a2e'); resolve(file); return; }
+                        const name = String(file.name || 'picture').replace(/\.[^.]*$/, '') + '.webp';
+                        toast('Picture as WebP: ' + Math.round(file.size / 1024) + ' KB to ' + Math.round(blob.size / 1024) + ' KB', '#166534');
+                        resolve(new File([blob], name, { type: 'image/webp', lastModified: file.lastModified }));
+                    }, 'image/webp', WEBP_QUALITY);
+                } catch (e) { URL.revokeObjectURL(url); console.warn('[NAI Bridge] WebP conversion failed:', e); resolve(file); }
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
+            img.src = url;
+        });
+    }
+    window.addEventListener('change', (e) => {
+        const input = e.target;
+        if (!(input instanceof HTMLInputElement) || input.type !== 'file') return;
+        if (!String(input.accept || '').split(',').some(a => a.trim() === WEBP_ACCEPT_MARK)) return;
+        // The second "change" (fired below) goes through to NovelAI.
+        if (input.dataset.naiWebp === 'done') return;
+        const files = input.files;
+        if (!files || files.length === 0) return;
+        e.stopImmediatePropagation();
+        input.dataset.naiWebp = 'done';
+        (async () => {
+            try {
+                const dt = new DataTransfer();
+                for (const f of Array.from(files)) dt.items.add(await fileToWebp(f));
+                input.files = dt.files;
+            } catch (err) { console.warn('[NAI Bridge] WebP upload swap failed:', err); }
+            input.dispatchEvent(new Event('change'));
+        })();
+    }, true);
+
+    // 8.4.28: import several scripts at once. NovelAI's Import button in the User
+    // Scripts window lets you pick several files, but inside a story NovelAI keeps
+    // only the last file while it asks "Where do you want to add this script?".
+    // So when you pick 2 or more files there, the bridge stops NovelAI's "change"
+    // and gives NovelAI one file at a time. For each file it waits until NovelAI's
+    // prompts close. The first "To My Account" / "To This Story" prompt waits for
+    // your click, and the bridge clicks the same button for every later file.
+    // "Script Already Exists" with Upgrade or Replace: the bridge clicks it.
+    // Downgrade, and any other prompt, waits for your click. A prompt counts as
+    // the choice prompt by its English question, or else by its shape (exactly 2
+    // buttons, each with an icon, a title and a description). NovelAI renders
+    // "To My Account" as the first button and "To This Story" as the second, so
+    // the bridge stores the button index, not the text.
+    (function scriptBatchImport() {
+        let _feeding = false;   // true while the bridge itself fires "change"
+        let _running = false;
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const isScriptInput = (el) => el instanceof HTMLInputElement && el.type === 'file'
+            && /naiscript/.test(el.accept || '') && !!el.closest('[role="dialog"]');
+        const findScriptInput = () => Array.from(document.querySelectorAll('input[type="file"]')).find(isScriptInput) || null;
+        // Open NovelAI prompts: every visible dialog except the User Scripts window.
+        const openPrompts = (host) => Array.from(document.querySelectorAll('[role="dialog"]'))
+            .filter(d => d !== host && !d.querySelector('input[type="file"]') && String(d.innerText || '').trim());
+        const isChoicePrompt = (d) => {
+            const btns = d.querySelectorAll('button');
+            if (btns.length !== 2) return false;
+            return /where do you want to add this script/i.test(d.innerText || '')
+                || Array.from(btns).every(b => b.children.length >= 3);
+        };
+        const isAutoConfirm = (d) => {
+            const btns = d.querySelectorAll('button');
+            const last = btns[btns.length - 1];
+            return btns.length === 2 && /script already exists/i.test(d.innerText || '')
+                && /^(upgrade|replace)$/i.test(String(last && last.textContent || '').trim());
+        };
+        // Resolves with the index of the button that you click in the prompt, or
+        // -1 when the prompt closes without a click on one of its buttons.
+        const waitUserChoice = (p) => new Promise((resolve) => {
+            const btns = Array.from(p.querySelectorAll('button'));
+            const onClick = (e) => {
+                const i = btns.findIndex(b => b.contains(e.target));
+                if (i >= 0) { cleanup(); resolve(i); }
+            };
+            const timer = setInterval(() => { if (!p.isConnected) { cleanup(); resolve(-1); } }, 200);
+            function cleanup() { document.removeEventListener('click', onClick, true); clearInterval(timer); }
+            document.addEventListener('click', onClick, true);
+        });
+
+        // 8.4.35: places (for the App Store) has one entry for each file: 0 = account,
+        // 1 = story, or undefined = you choose. Returns true when every file went in.
+        async function runBatch(host, files, places) {
+            _running = true;
+            let choice = -1;
+            try {
+                if (!places) toast(files.length === 1 ? 'Choose where the script goes' : 'Import of ' + files.length + ' scripts: choose where the first one goes', '#1e3a5f');
+                else if (places.some(x => x === undefined)) toast('Choose where the app goes', '#1e3a5f');
+                for (let n = 0; n < files.length; n++) {
+                    const input = findScriptInput();
+                    if (!host.isConnected || !input) { toast('Script import stopped: the User Scripts window closed', '#7f1d1d'); return false; }
+                    const dt = new DataTransfer();
+                    dt.items.add(files[n]);
+                    _feeding = true;
+                    try { input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); }
+                    finally { _feeding = false; }
+                    // Wait until this file's prompts close. A file with no prompt
+                    // (outside a story, or a file that NovelAI rejects) waits 1.5 s.
+                    let quiet = 0, seen = false;
+                    for (;;) {
+                        await sleep(150);
+                        if (!host.isConnected) break;
+                        const prompts = openPrompts(host);
+                        if (prompts.length === 0) {
+                            quiet += 150;
+                            if (quiet >= (seen ? 600 : 1500)) break;
+                            continue;
+                        }
+                        quiet = 0; seen = true;
+                        const p = prompts[prompts.length - 1];
+                        if (p.dataset.naiBatch === 'clicked') continue;
+                        if (isChoicePrompt(p)) {
+                            const place = places ? places[n] : undefined;
+                            if (place !== undefined) {
+                                p.dataset.naiBatch = 'clicked';
+                                const btn = p.querySelectorAll('button')[place];
+                                if (btn) btn.click();
+                            } else if (choice < 0) {
+                                p.dataset.naiBatch = 'clicked';
+                                choice = await waitUserChoice(p);
+                                if (choice < 0) { toast('Script import stopped: no place chosen', '#7f1d1d'); return false; }
+                            } else {
+                                p.dataset.naiBatch = 'clicked';
+                                const btn = p.querySelectorAll('button')[choice];
+                                if (btn) btn.click();
+                            }
+                        } else if (isAutoConfirm(p)) {
+                            p.dataset.naiBatch = 'clicked';
+                            const btns = p.querySelectorAll('button');
+                            btns[btns.length - 1].click();
+                        }
+                    }
+                }
+                return true;
+            } catch (e) {
+                console.warn('[NAI Bridge] script import failed:', e);
+                toast('Script import stopped: ' + String(e).slice(0, 80), '#7f1d1d');
+                return false;
+            } finally {
+                _running = false;
+            }
+        }
+
+        window.addEventListener('change', (e) => {
+            if (_feeding) return;
+            const input = e.target;
+            if (!isScriptInput(input)) return;
+            if (_running) {
+                e.stopImmediatePropagation();
+                toast('Wait until the script import ends', '#78350f');
+                return;
+            }
+            const host = input.closest('[role="dialog"]');
+            const files = Array.from(input.files || []);
+            if (files.some(isZip)) {
+                e.stopImmediatePropagation();
+                // Without this, the same zip a second time gives no "change".
+                input.value = '';
+                importZip(host, files);
+                return;
+            }
+            if (files.length < 2) return;
+            e.stopImmediatePropagation();
+            runBatch(host, files).then((ok) => {
+                if (ok) toast('Script import done: ' + files.length + ' files. A new script is off at first: tap the dot next to its name.', '#166534', 9000);
+            });
+        }, true);
+
+        // 8.4.36: NovelAI's Import button also takes a .zip, for example the zip of a
+        // full release. NovelAI itself cannot read a zip, and its file box does not
+        // offer one. So the bridge adds ".zip" to "accept" just before the file box
+        // opens (NovelAI clicks the hidden input), and the "change" listener above
+        // keeps the zip away from NovelAI. The scripts in the zip go into the same
+        // list as "Latest release" (showReleasePicker). Scripts that you pick beside
+        // the zip go into that list too.
+        const isZip = (f) => /\.zip$/i.test(f.name) || /^application\/(x-)?zip/i.test(f.type || '');
+        window.addEventListener('click', (e) => {
+            const el = e.target;
+            if (isScriptInput(el) && !/\.zip/i.test(el.accept)) el.accept += ',.zip';
+        }, true);
+        async function readZipScripts(files) {
+            const found = [];
+            let bridgeVersion = '', skipped = 0;
+            const add = (path, text) => {
+                const h = headerOf(text);
+                if (h && h.id && h.name) found.push({ id: h.id, name: h.name, version: h.version, data: new File([text], path.split('/').pop(), { type: '' }) });
+                else skipped++;
+            };
+            for (const f of files) {
+                if (!isZip(f)) {
+                    if (/\.naiscript$/i.test(f.name)) add(f.name, await f.text());
+                    else skipped++;
+                    continue;
+                }
+                if (typeof JSZip === 'undefined') throw new Error('the zip library did not load. Reload the page');
+                let zip;
+                try { zip = await JSZip.loadAsync(f); } catch (_) { throw new Error(f.name + ' is not a zip that the bridge can read'); }
+                for (const z of Object.values(zip.files)) {
+                    // macOS adds a "._" copy of each file, in the folder __MACOSX.
+                    if (z.dir || /(^|\/)(__MACOSX\/|\._)/.test(z.name)) continue;
+                    if (/\.naiscript$/i.test(z.name)) add(z.name, await z.async('string'));
+                    else if (/bridge[^\/]*\.user\.js$/i.test(z.name)) {
+                        const m = /@version\s+(\S+)/.exec((await z.async('string')).slice(0, 2000));
+                        if (m) bridgeVersion = m[1];
+                    }
+                }
+            }
+            // Two versions of one script: only the newest one is in the list.
+            const scripts = found.filter((s, i) => !found.some((o, j) => {
+                if (j === i || o.id !== s.id || o.name !== s.name) return false;
+                const d = cmpVer(o.version, s.version);
+                return d > 0 || (d === 0 && j < i);
+            }));
+            sortScripts(scripts);
+            return { scripts, bridgeVersion, skipped };
+        }
+        async function importZip(host, files) {
+            if (_releaseBusy || _installBusy || document.querySelector('[data-nai-release-picker]')) { toast('Wait until the script import ends', '#78350f'); return; }
+            _releaseBusy = true;
+            try {
+                const rel = await readZipScripts(files);
+                if (!rel.scripts.length) throw new Error('there is no NovelAI script (.naiscript) in it');
+                if (!host.isConnected) { toast('The User Scripts window is closed, so nothing was imported', '#78350f'); return; }
+                showReleasePicker(host, { ...rel, zip: files.map(f => f.name).join(', ') });
+            } catch (e) {
+                console.warn('[NAI Bridge] zip import failed:', e);
+                toast('Zip not imported: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d', 9000);
+            } finally { _releaseBusy = false; }
+        }
+
+        // 8.4.29: "Latest release" button under Import / New in the User Scripts
+        // window. It reads the newest scripts from GitHub Pages (the workflow
+        // .github/workflows/pages.yml puts them there, because the release files on
+        // github.com send no CORS header). It imports the ticked ones through
+        // runBatch above, so the first place prompt still waits for your click.
+        // 8.4.31: latest.json has the list "scripts" ({ app, id, name, version,
+        // file, release, needsNaiphone }), with the newest version of each script
+        // from the full releases and the app releases (tools/pages-site.mjs). Only
+        // the ticked files are downloaded, after the tap on Import.
+        // A tick is on at first for a script that is in this window with a lower
+        // version. If the window has no NAIPhone at all, the full NAIPhone is
+        // ticked. Files with the same script ID (NAIPhone and NAIPhone Lite)
+        // exclude each other, because the second one would replace the first.
+        // 8.4.30: the phone page Settings > Updates holds up to three repos. The
+        // script sends them in the hidden part "nai-bridge-update-repos" as
+        // "repos:<address> <address> ...". The bridge tries them in this order and
+        // uses the first one that answers. It remembers the last list in this
+        // browser, because the phone can be closed while the window is open.
+        const RELEASE_REPOS_KEY = 'naiphone_update_repos_v1';
+        const RELEASE_REPO_DEFAULTS = ['https://mpotts93.github.io/NAIPhone', 'https://kyrasrisven.github.io/NAIPhone'];
+        const parseRepoPart = (v) => {
+            const m = /^repos:(.*)$/.exec(String(v || '').trim());
+            if (!m) return null;
+            const list = m[1].split(' ').map(u => u.replace(/\/+$/, '')).filter(u => /^https:\/\/[^\s\/]+/i.test(u));
+            return Array.from(new Set(list)).slice(0, 3);
+        };
+        let _lastRepoPart = '';
+        const readRepoPart = () => {
+            const el = document.querySelector('[data-partid="nai-bridge-update-repos"]');
+            const v = el ? String(el.textContent || '').trim() : '';
+            if (!v || v === _lastRepoPart) return;
+            const list = parseRepoPart(v);
+            if (!list) return;
+            _lastRepoPart = v;
+            try { localStorage.setItem(RELEASE_REPOS_KEY, JSON.stringify(list)); } catch (_) {}
+        };
+        const releaseRepos = () => {
+            const now = parseRepoPart(_lastRepoPart);
+            if (now) return now;
+            try {
+                const a = JSON.parse(localStorage.getItem(RELEASE_REPOS_KEY) || 'null');
+                if (Array.isArray(a)) return a.filter(u => typeof u === 'string' && /^https:\/\//i.test(u));
+            } catch (_) {}
+            return RELEASE_REPO_DEFAULTS;
+        };
+        const repoLabel = (u) => u.replace(/^https:\/\//i, '');
+        const MAIN_SCRIPT_ID = 'chat-simulator-v3';
+        const headerOf = (text) => {
+            const m = /^\s*\/\*---\r?\n([\s\S]*?)---\*\//.exec(text);
+            if (!m) return null;
+            const g = (k) => {
+                const r = new RegExp('^' + k + ':[ \\t]*(.*?)[ \\t]*\\r?$', 'm').exec(m[1]);
+                return r ? r[1].replace(/^["']|["']$/g, '') : '';
+            };
+            return { id: g('id'), name: g('name'), version: g('version') };
+        };
+        const cmpVer = (a, b) => {
+            const pa = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+            const pb = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+                const d = (pa[i] || 0) - (pb[i] || 0);
+                if (d) return d > 0 ? 1 : -1;
+            }
+            return 0;
+        };
+        const sortScripts = (list) => list.sort((a, b) => (a.id === MAIN_SCRIPT_ID ? 0 : 1) - (b.id === MAIN_SCRIPT_ID ? 0 : 1) || a.name.localeCompare(b.name));
+        // Name -> version of the scripts that the window lists, from the rows
+        // "Name" + "v1.2.3 • Author".
+        const installedScripts = (host) => {
+            const out = new Map();
+            host.querySelectorAll('div').forEach((el) => {
+                if (el.children.length) return;
+                const m = /^v(\S+) • /.exec(String(el.textContent || ''));
+                const nameEl = m && el.previousElementSibling;
+                if (nameEl) out.set(String(nameEl.textContent || '').trim(), m[1]);
+            });
+            return out;
+        };
+        async function loadRelease() {
+            readRepoPart();
+            const repos = releaseRepos();
+            if (!repos.length) throw new Error('no repo is set in the phone, Settings > Updates');
+            const failed = [];
+            for (const repo of repos) {
+                try {
+                    return Object.assign(await loadReleaseFrom(repo + '/latest/'), { repo, failed });
+                } catch (e) {
+                    console.warn('[NAI Bridge] no release from ' + repo + ':', e);
+                    failed.push(repo);
+                }
+            }
+            throw new Error('no answer from ' + failed.map(repoLabel).join(', '));
+        }
+        async function loadReleaseInfo(base) {
+            // A server that does not answer must not block the next repo.
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 15000);
+            try {
+                const infoRes = await fetch(base + 'latest.json', { cache: 'no-store', signal: ctl.signal });
+                if (!infoRes.ok) throw new Error('latest.json: HTTP ' + infoRes.status);
+                return await infoRes.json();
+            } finally { clearTimeout(timer); }
+        }
+        async function loadReleaseFrom(base) {
+            const info = await loadReleaseInfo(base);
+            const scripts = (Array.isArray(info.scripts) ? info.scripts : []).filter(x => x && x.id && x.name
+                && /^\d+(\.\d+)*$/.test(String(x.version)) && /^[\w.-]+\.naiscript$/i.test(String(x.file)));
+            if (!scripts.length) throw new Error('latest.json: no scripts');
+            sortScripts(scripts);
+            return { base, info, scripts, bridgeVersion: String(info.bridgeVersion || '') };
+        }
+        async function downloadScript(base, s) {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 60000);
+            try {
+                const res = await fetch(base + s.file + '?v=' + s.version, { cache: 'no-store', signal: ctl.signal });
+                if (!res.ok) throw new Error(s.file + ': HTTP ' + res.status);
+                const text = await res.text();
+                // Just after a release, the server can still send the older file.
+                const h = headerOf(text);
+                if (!h || h.id !== s.id || h.version !== s.version) throw new Error(s.file + ' is not version ' + s.version + ' yet. Try again in a few minutes');
+                return new File([text], s.file, { type: '' });
+            } finally { clearTimeout(timer); }
+        }
+        // rel: the newest versions from a repo (loadRelease), or the scripts of a zip
+        // (importZip: rel.zip is the file name, and each script holds its file in "data").
+        function showReleasePicker(host, rel) {
+            const have = installedScripts(host);
+            const ov = document.createElement('div');
+            ov.setAttribute('data-nai-release-picker', '1');
+            ov.style.cssText = 'position:fixed;inset:0;z-index:1000000;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;';
+            const box = document.createElement('div');
+            box.style.cssText = 'background:#1a1a2e;color:#fff;border-radius:10px;padding:16px;max-width:520px;width:92vw;max-height:85vh;overflow:auto;font-size:14px;box-shadow:0 4px 24px rgba(0,0,0,0.7);';
+            const title = document.createElement('div');
+            title.textContent = rel.zip ? 'Scripts in the zip: choose the ones to import' : 'Newest versions: choose the scripts';
+            title.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:6px;';
+            box.appendChild(title);
+            const src = document.createElement('div');
+            src.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:6px;line-height:1.4;';
+            src.textContent = rel.zip
+                ? 'From ' + rel.zip + '.' + (rel.skipped ? ' Not in this list: ' + rel.skipped + (rel.skipped === 1 ? ' file that is' : ' files that are') + ' not a NovelAI script.' : '')
+                : 'From ' + repoLabel(rel.repo) + '. Last full release: ' + (rel.info.name || rel.info.tag || 'unknown') + '.'
+                + (rel.failed.length ? ' No answer from ' + rel.failed.map(repoLabel).join(', ') + '.' : '');
+            box.appendChild(src);
+            if (rel.bridgeVersion) {
+                const b = document.createElement('div');
+                b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
+                const newer = cmpVer(rel.bridgeVersion, BRIDGE_VERSION) > 0;
+                b.textContent = (rel.zip ? 'Bridge in the zip: ' : 'Newest bridge: ') + rel.bridgeVersion + ', yours: ' + BRIDGE_VERSION + '. '
+                    + (!newer ? '' : rel.zip ? 'This import cannot update the bridge. Add the bridge file from the zip to Tampermonkey.' : 'To update: ');
+                if (newer && !rel.zip) {
+                    const a = document.createElement('a');
+                    a.href = rel.base + 'NAIPhone-bridge.user.js';
+                    a.target = '_blank';
+                    a.rel = 'noopener';
+                    a.textContent = 'install the new bridge';
+                    a.style.color = '#93c5fd';
+                    b.appendChild(a);
+                }
+                box.appendChild(b);
+            }
+            const rows = [];
+            const anyMain = rel.scripts.some(s => s.id === MAIN_SCRIPT_ID && have.has(s.name));
+            for (const s of rel.scripts) {
+                const inst = have.get(s.name);
+                const row = document.createElement('label');
+                row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid rgba(255,255,255,0.08);cursor:pointer;';
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                // NovelAI's page style makes an input fill its row, so the size is set here.
+                cb.style.cssText = 'width:16px;height:16px;min-width:16px;flex:0 0 16px;margin:0;';
+                cb.checked = inst ? cmpVer(s.version, inst) > 0
+                    : (!anyMain && s.id === MAIN_SCRIPT_ID && !/lite/i.test(s.name));
+                const txt = document.createElement('span');
+                txt.style.cssText = 'flex:1 1 auto;min-width:0;line-height:1.3;';
+                txt.textContent = s.name + ' ' + s.version;
+                const need = document.createElement('div');
+                need.style.cssText = 'font-size:12px;color:#fbbf24;';
+                txt.appendChild(need);
+                const st = document.createElement('span');
+                st.style.cssText = 'font-size:12px;opacity:0.7;white-space:nowrap;';
+                st.textContent = !inst ? 'new' : cmpVer(s.version, inst) > 0 ? 'you have ' + inst : cmpVer(s.version, inst) < 0 ? 'you have ' + inst + ' (newer)' : 'up to date';
+                row.append(cb, txt, st);
+                box.appendChild(row);
+                rows.push({ s, cb, need });
+            }
+            // 8.4.31: an app can need a newer NAIPhone (needsNaiphone in
+            // apps/apps.json). The NAIPhone that counts is the one that you have
+            // after the import: the ticked one, or else the one in this window.
+            const mainVersion = () => {
+                const ticked = rows.find(r => r.cb.checked && r.s.id === MAIN_SCRIPT_ID);
+                if (ticked) return ticked.s.version;
+                return rel.scripts.filter(s => s.id === MAIN_SCRIPT_ID && have.has(s.name)).map(s => have.get(s.name)).sort(cmpVer).pop() || '';
+            };
+            const unmet = (s) => !!s.needsNaiphone && cmpVer(mainVersion(), s.needsNaiphone) < 0;
+            rows.forEach((r) => { if (unmet(r.s)) r.cb.checked = false; });
+            // 8.4.36: a zip with apps only, and nothing to update: you picked it for its new scripts.
+            if (rel.zip && !rows.some(r => r.cb.checked) && !rel.scripts.some(s => s.id === MAIN_SCRIPT_ID)) {
+                rows.forEach((r, i) => { r.cb.checked = !have.has(r.s.name) && !rows.slice(0, i).some(o => o.s.id === r.s.id && o.cb.checked); });
+            }
+            const btnRow = document.createElement('div');
+            btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
+            const mk = (label, bg) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = label;
+                b.style.cssText = 'padding:6px 14px;border-radius:6px;border:1px solid rgba(255,255,255,0.3);background:' + bg + ';color:#fff;cursor:pointer;font-size:14px;';
+                return b;
+            };
+            const cancel = mk('Cancel', 'transparent');
+            const go = mk('', '#166534');
+            let loading = false;
+            const refresh = () => {
+                const n = rows.filter(r => r.cb.checked).length;
+                go.textContent = loading ? 'Loading…' : 'Import ' + n;
+                go.disabled = loading || n === 0;
+                go.style.opacity = go.disabled ? '0.5' : '1';
+                rows.forEach((r) => {
+                    r.cb.disabled = loading;
+                    r.need.textContent = unmet(r.s) ? 'Needs NAIPhone ' + r.s.needsNaiphone + ' or newer' : '';
+                });
+            };
+            rows.forEach((r) => r.cb.addEventListener('change', () => {
+                if (r.cb.checked) rows.forEach(o => { if (o !== r && o.s.id === r.s.id) o.cb.checked = false; });
+                refresh();
+            }));
+            refresh();
+            const close = () => ov.remove();
+            cancel.addEventListener('click', close);
+            ov.addEventListener('click', (e) => { if (e.target === ov) close(); });
+            go.addEventListener('click', async () => {
+                if (loading) return;
+                if (_running) { toast('Wait until the script import ends', '#78350f'); return; }
+                const picked = rows.filter(r => r.cb.checked).map(r => r.s);
+                if (!picked.length) return;
+                loading = true;
+                refresh();
+                let files;
+                try {
+                    files = rel.zip ? picked.map(s => s.data) : await Promise.all(picked.map(s => downloadScript(rel.base, s)));
+                } catch (e) {
+                    // Nothing is imported, so a failed download leaves no mixed versions.
+                    console.warn('[NAI Bridge] script download failed:', e);
+                    toast('Download failed: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d');
+                    loading = false;
+                    refresh();
+                    return;
+                }
+                // Cancel during the download, or a closed User Scripts window.
+                if (!ov.isConnected) return;
+                close();
+                if (!host.isConnected) { toast('The User Scripts window is closed, so nothing was imported', '#78350f'); return; }
+                if (_running) { toast('Wait until the script import ends', '#78350f'); return; }
+                const before = scriptRows(host);
+                if (await runBatch(host, files)) await switchOnNew(host, picked, before);
+            });
+            btnRow.append(cancel, go);
+            box.appendChild(btnRow);
+            ov.appendChild(box);
+            document.body.appendChild(ov);
+        }
+        // 8.4.30: once a day, look for a newer bridge in the repos of the list. The
+        // first repo that names a bridge version decides, as for the scripts. The
+        // install link opens Tampermonkey's install page, so you confirm there.
+        // With no answer from any repo, the next try is one hour later.
+        const BRIDGE_CHECK_KEY = 'naiphone_bridge_check_v1';
+        const BRIDGE_CHECK_MS = 24 * 60 * 60 * 1000;
+        function showBridgeNotice(version, base, repo) {
+            const old = document.querySelector('[data-nai-bridge-notice]');
+            if (old) old.remove();
+            const box = document.createElement('div');
+            box.setAttribute('data-nai-bridge-notice', '1');
+            box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:999998;max-width:320px;background:#1a1a2e;color:#fff;border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.4;box-shadow:0 2px 12px rgba(0,0,0,0.6);';
+            const txt = document.createElement('div');
+            txt.textContent = 'NAIPhone bridge ' + version + ' is out. You have ' + BRIDGE_VERSION + '. Source: ' + repoLabel(repo) + '. Reload NovelAI after the install.';
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;gap:14px;justify-content:flex-end;align-items:center;margin-top:8px;';
+            const later = document.createElement('button');
+            later.type = 'button';
+            later.textContent = 'Later';
+            later.style.cssText = 'background:transparent;border:0;color:#fff;opacity:0.75;cursor:pointer;font-size:13px;';
+            later.addEventListener('click', () => box.remove());
+            const a = document.createElement('a');
+            a.href = base + 'NAIPhone-bridge.user.js';
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.textContent = 'Install';
+            a.style.cssText = 'color:#93c5fd;font-weight:700;';
+            a.addEventListener('click', () => box.remove());
+            row.append(later, a);
+            box.append(txt, row);
+            document.body.appendChild(box);
+        }
+        async function bridgeUpdateCheck() {
+            let last = 0;
+            try { last = Number(localStorage.getItem(BRIDGE_CHECK_KEY)) || 0; } catch (_) {}
+            const age = Date.now() - last;
+            if (age >= 0 && age < BRIDGE_CHECK_MS) return;
+            readRepoPart();
+            for (const repo of releaseRepos()) {
+                try {
+                    const base = repo + '/latest/';
+                    const version = String((await loadReleaseInfo(base)).bridgeVersion || '');
+                    if (!/^\d+(\.\d+)+$/.test(version)) continue;
+                    try { localStorage.setItem(BRIDGE_CHECK_KEY, String(Date.now())); } catch (_) {}
+                    if (cmpVer(version, BRIDGE_VERSION) > 0) showBridgeNotice(version, base, repo);
+                    return;
+                } catch (_) {}
+            }
+        }
+        setTimeout(bridgeUpdateCheck, 20000);
+        setInterval(bridgeUpdateCheck, 60 * 60 * 1000);
+
+        // 8.4.31: the App Store of the phone has the app versions of the NAIPhone
+        // build. An app release can be newer, so the bridge types the list from
+        // GitHub Pages into the hidden input "nai-app-versions" of the App Store:
+        // {"base":"https://.../latest/","apps":{"mapr":{"v":"1.0.57","f":"<file>","n":"9.1.12"}}}
+        // ("n" = needsNaiphone, or ""). Each input gets the same list only once.
+        // 8.4.35: also "main" (the newest NAIPhone version) and "install" (1 = this
+        // bridge can install apps here, see installFromStore below).
+        const STORE_KEEP_MS = 10 * 60 * 1000, STORE_RETRY_MS = 60 * 1000;
+        const _storeSent = new WeakMap();
+        let _storeData = null, _storeNext = 0, _storeBusy = false;
+        const findStoreInput = () => {
+            const part = document.querySelector('[data-partid="nai-app-versions"]');
+            return part && (part.matches('input,textarea') ? part : part.querySelector('input,textarea'));
+        };
+        const typeIntoStore = (input, text) => {
+            // Through the setter of the prototype, so that NovelAI's page sees the change.
+            const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, text);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        setInterval(async () => {
+            if (_storeBusy) return;
+            const input = findStoreInput();
+            if (!input) return;
+            _storeBusy = true;
+            try {
+                if (Date.now() >= _storeNext) {
+                    _storeNext = Date.now() + STORE_RETRY_MS;
+                    const rel = await loadRelease();
+                    const apps = {};
+                    for (const x of rel.scripts) if (x.app) apps[x.app] = { v: x.version, f: x.file, n: String(x.needsNaiphone || '') };
+                    const main = rel.scripts.filter(x => x.id === MAIN_SCRIPT_ID).map(x => x.version).sort(cmpVer).pop() || '';
+                    _storeData = { base: rel.base, apps, main };
+                    _storeNext = Date.now() + STORE_KEEP_MS;
+                }
+                if (!_storeData || !input.isConnected) return;
+                const text = JSON.stringify({ ..._storeData, install: findEditScriptsButton() ? 1 : 0 });
+                if (_storeSent.get(input) === text) return;
+                _storeSent.set(input, text);
+                typeIntoStore(input, text);
+            } catch (_) {} finally { _storeBusy = false; }
+        }, 1000);
+
+        // 8.4.35: the Install and Update buttons of the phone's App Store. A NovelAI
+        // script cannot add another script, so the bridge opens the User Scripts window
+        // (its button is in the page also while the sidebar is closed), gives the file
+        // to NovelAI through runBatch above, and closes the window again.
+        // The part id of the button names the target: "nai-app-install-<app id>",
+        // "nai-app-install-main" (NAIPhone itself) or "nai-app-install-all" (every
+        // NAIPhone script with a newer version). An update goes to the place of the old
+        // copy. For a new app, you answer NovelAI's question. NovelAI adds a new script
+        // switched off, so the bridge switches it on. When it cannot install,
+        // it types {"fail":"<app id>"} into the hidden input, and the App Store shows
+        // the steps by hand.
+        const INSTALL_PART = 'nai-app-install-';
+        function findEditScriptsButton() {
+            return Array.from(document.querySelectorAll('button')).find(b => String(b.textContent || '').trim() === 'Edit User Scripts') || null;
+        }
+        // Every row of the User Scripts window: { name, version, on, place, btn }.
+        // btn is the switch of the row.
+        // place: 0 = account, 1 = story, undefined = not known.
+        function scriptRows(host) {
+            const leaves = Array.from(host.querySelectorAll('div')).filter(el => !el.children.length);
+            const head = (t) => leaves.find(el => String(el.textContent || '').trim() === t);
+            const acc = head('Account Scripts'), story = head('Story Scripts');
+            const after = (a, b) => !!(a && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+            const rows = [];
+            for (const el of leaves) {
+                const m = /^v(\S+) • /.exec(String(el.textContent || ''));
+                const nameEl = m && el.previousElementSibling;
+                if (!nameEl) continue;
+                let box = el.parentElement;
+                while (box && box !== host && !box.querySelector('button')) box = box.parentElement;
+                const btn = box && box !== host ? box.querySelector('button') : null;
+                rows.push({
+                    name: String(nameEl.textContent || '').trim(), version: m[1],
+                    on: !(btn && /^enable/i.test(btn.title || '')), btn,
+                    place: after(story, el) ? 1 : after(acc, el) ? 0 : undefined
+                });
+            }
+            return rows;
+        }
+        // 8.4.36: after an import from the list, looks if each script is in the window with
+        // its new version. NovelAI adds a new script switched off, so the bridge switches
+        // on the scripts that were not in the window before.
+        async function switchOnNew(host, picked, before) {
+            // NovelAI reads a version like 1.10 as a number and shows 1.1.
+            const same = (s, r) => r.name === s.name && (r.version === s.version || (/^\d+\.\d+$/.test(s.version) && String(Number(s.version)) === r.version));
+            const isNew = (s) => !before.some(r => r.name === s.name);
+            const tapped = new Set();
+            let left = picked;
+            for (let i = 0; i < 30 && host.isConnected; i++) {
+                const rows = scriptRows(host);
+                left = picked.filter(s => !rows.some(r => same(s, r) && (r.on || !isNew(s))));
+                if (!left.length) break;
+                // One at a time, because NovelAI draws the list again.
+                for (const s of left) {
+                    const r = isNew(s) && !tapped.has(s) && rows.find(x => same(s, x) && x.btn);
+                    if (r) { tapped.add(s); r.btn.click(); break; }
+                }
+                await sleep(100);
+            }
+            if (left.length) toast('Look at the list in the User Scripts window. Not imported or still off: ' + left.map(s => s.name).join(', ') + '.', '#78350f', 10000);
+            else toast('Script import done: ' + picked.map(s => s.name + ' ' + s.version).join(', ') + '.', '#166534', 9000);
+        }
+        async function openScriptsWindow() {
+            const hostNow = () => { const i = findScriptInput(); return i && i.closest('[role="dialog"]'); };
+            let host = hostNow();
+            if (host) return { host, opened: false };
+            const btn = findEditScriptsButton();
+            if (!btn) return null;
+            btn.click();
+            for (let i = 0; i < 60 && !host; i++) { await sleep(100); host = hostNow(); }
+            // The list can come a moment after the window.
+            for (let i = 0; host && i < 20 && !scriptRows(host).length; i++) await sleep(100);
+            return host ? { host, opened: true } : null;
+        }
+        // The work for one tap: { s, place, isNew, turnOn, noFile }. NAIPhone comes last.
+        // noFile: the newest version is there already, and only switched off.
+        function installJobs(target, scripts, rows) {
+            const isMain = (s) => s.id === MAIN_SCRIPT_ID;
+            const of = (s) => rows.filter(r => r.name === s.name);
+            const old = (s) => of(s).filter(r => r.on && cmpVer(s.version, r.version) > 0).map(r => ({ s, place: r.place, isNew: false }));
+            const mainJobs = scripts.filter(isMain).flatMap(old);
+            if (target === 'main') return { jobs: mainJobs };
+            const mainHave = rows.filter(r => r.on && scripts.some(s => isMain(s) && s.name === r.name)).map(r => r.version).sort(cmpVer).pop() || '';
+            const fits = (s, main) => !s.needsNaiphone || cmpVer(main, s.needsNaiphone) >= 0;
+            if (target === 'all') {
+                const mainThen = mainJobs.map(j => j.s.version).concat(mainHave).sort(cmpVer).pop();
+                return { jobs: scripts.filter(s => !isMain(s) && fits(s, mainThen)).flatMap(old).concat(mainJobs) };
+            }
+            const s = scripts.find(x => x.app === target);
+            if (!s) return { jobs: [], why: 'the app is not in the list of the update site' };
+            if (!fits(s, mainHave)) return { jobs: [], why: s.name + ' needs NAIPhone ' + s.needsNaiphone + ' or newer' };
+            if (!of(s).length) return { jobs: [{ s, place: undefined, isNew: true, turnOn: true }] };
+            if (!of(s).some(r => r.on)) {
+                // Switched off. In the account, the switch counts for other stories too, so that one is yours.
+                const r = of(s).find(x => x.place === 1);
+                if (!r) return { jobs: [], off: s };
+                return { jobs: [{ s, place: 1, isNew: true, turnOn: true, noFile: cmpVer(s.version, r.version) <= 0 }] };
+            }
+            return { jobs: old(s) };
+        }
+        let _installBusy = false;
+        async function installFromStore(target) {
+            if (_installBusy || _running || _releaseBusy) { toast('Wait until the script import ends', '#78350f'); return; }
+            _installBusy = true;
+            let win = null, keepOpen = false;
+            try {
+                toast('Looking for the newest version…', '#1e3a5f', 3000);
+                const rel = await loadRelease();
+                win = await openScriptsWindow();
+                if (!win) throw new Error('the User Scripts window did not open');
+                const plan = installJobs(target, rel.scripts, scriptRows(win.host));
+                if (plan.off) {
+                    keepOpen = true;
+                    toast(plan.off.name + ' is in this list already, but it is switched off. Switch it on here.', '#78350f', 10000);
+                    return;
+                }
+                if (plan.why) throw new Error(plan.why);
+                const jobs = plan.jobs;
+                if (!jobs.length) { toast('You have the newest version already. Reload the story if the App Store shows something else.', '#1e3a5f', 8000); return; }
+                // Another script in the story can write the repo list, so an address that
+                // is not one of NAIPhone's own needs your OK.
+                const names = jobs.map(j => j.s.name + ' ' + j.s.version);
+                if (!RELEASE_REPO_DEFAULTS.includes(rel.repo)
+                    && !window.confirm('Import from ' + repoLabel(rel.repo) + '?\n\n' + names.join('\n'))) return;
+                const withFile = jobs.filter(j => !j.noFile);
+                const files = await Promise.all(withFile.map(j => downloadScript(rel.base, j.s)));
+                if (!win.host.isConnected) throw new Error('the User Scripts window closed');
+                // false: runBatch said why.
+                if (files.length && !await runBatch(win.host, files, withFile.map(j => j.place))) return;
+                const rowOf = (j) => scriptRows(win.host).find(r => r.name === j.s.name && (j.noFile || r.version === j.s.version) && (j.place === undefined || r.place === j.place));
+                const landed = (j) => {
+                    const r = rowOf(j);
+                    if (!r || !j.turnOn || r.on) return !!r;
+                    if (r.btn && !j.tapped) { j.tapped = true; r.btn.click(); }
+                    return false;
+                };
+                let missing = jobs;
+                for (let i = 0; i < 30; i++) {
+                    missing = jobs.filter(j => !landed(j));
+                    if (!missing.length || !win.host.isConnected) break;
+                    await sleep(100);
+                }
+                if (missing.length) { keepOpen = true; throw new Error(missing.some(rowOf) ? 'switch on ' + missing.map(j => j.s.name).join(', ') + ' in this list' : 'NovelAI did not take ' + missing.map(j => j.s.name).join(', ')); }
+                // NovelAI starts every script again after an import, so the phone closes.
+                toast((jobs[0].isNew ? 'Installed: ' : 'Updated: ') + names.join(', ') + '. Open the phone again.', '#166534', 10000);
+            } catch (e) {
+                console.warn('[NAI Bridge] App Store install failed:', e);
+                toast('Not installed: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d', 10000);
+                const input = findStoreInput();
+                if (input) typeIntoStore(input, JSON.stringify({ fail: target, at: Date.now() }));
+            } finally {
+                if (win && win.opened && !keepOpen && win.host.isConnected) {
+                    const x = win.host.querySelector('button.modal-close');
+                    if (x) x.click();
+                }
+                _installBusy = false;
+            }
+        }
+        // Only a real tap starts an install, not a click from a script.
+        window.addEventListener('click', (e) => {
+            if (!e.isTrusted || !(e.target instanceof Element)) return;
+            const btn = e.target.closest('[data-partid^="' + INSTALL_PART + '"]');
+            if (btn) installFromStore(btn.getAttribute('data-partid').slice(INSTALL_PART.length));
+        }, true);
+
+        let _releaseBusy = false;
+        setInterval(() => {
+            try {
+                readRepoPart();
+                const input = findScriptInput();
+                const host = input && input.closest('[role="dialog"]');
+                if (!host || host.querySelector('[data-nai-release-btn]')) return;
+                const imp = host.querySelector('button[title="Import Script"]')
+                    || Array.from(host.querySelectorAll('button')).find(b => String(b.textContent || '').trim() === 'Import');
+                if (!imp || !imp.parentElement) return;
+                const wrap = document.createElement('div');
+                wrap.style.cssText = 'display:flex;margin:6px 0;';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.setAttribute('data-nai-release-btn', '1');
+                btn.className = imp.className;
+                btn.title = 'Import the newest NAIPhone and apps';
+                btn.textContent = '⬇ Latest release';
+                btn.style.cssText = 'flex:1 1 0%;width:100%;justify-content:center;font-size:0.875rem;';
+                btn.addEventListener('click', async () => {
+                    if (_releaseBusy || _running) return;
+                    _releaseBusy = true;
+                    btn.textContent = 'Loading…';
+                    try {
+                        showReleasePicker(host, await loadRelease());
+                    } catch (e) {
+                        console.warn('[NAI Bridge] latest release failed:', e);
+                        toast('Could not load the latest release: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d');
+                    } finally {
+                        _releaseBusy = false;
+                        btn.textContent = '⬇ Latest release';
+                    }
+                });
+                wrap.appendChild(btn);
+                imp.parentElement.insertAdjacentElement('afterend', wrap);
+            } catch (_) {}
+        }, 1000);
+    })();
+
     // 8.4.22: voice messages with the browser's voice. With the phone setting
     // "Read voice messages with the browser's voice" on, the script writes
     // "nai-tts:<uuid>|<voice>|<text>" into the hidden part "nai-tts-cue" when you
@@ -8998,6 +9962,24 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if (attempts > 0) setTimeout(() => scrollToBubble(msgId, attempts - 1), 150);
     }
 
+    // ── Streamr chat (8.4.32) ─────────────────────────────────────────────────
+    // Keeps the newest message of the Streamr chat in view: the chat under the
+    // image, and the chat box on the image in Cinema mode. Streamr always puts
+    // the newest message first in the DOM. With the newest message at the bottom,
+    // the list is a reversed column. So scrollTop = 0 shows the newest message in
+    // both orders. Only a change of the newest rows scrolls, so a redraw with no
+    // new message leaves a player who reads older messages in place.
+    const _streamrChatSig = new WeakMap();
+    function followStreamrChat() {
+        for (const area of document.querySelectorAll('[data-partid="streamr-live-chat-feed"], [data-partid="streamr-chat-overlay"]')) {
+            let sig = String(area.childElementCount);
+            for (let el = area.firstElementChild, i = 0; el && i < 3; el = el.nextElementSibling, i++) sig += '\n' + el.textContent;
+            if (_streamrChatSig.get(area) === sig) continue;
+            _streamrChatSig.set(area, sig);
+            area.scrollTop = 0;
+        }
+    }
+
     // ── Scan & process ────────────────────────────────────────────────────────
     // Called after DOM mutations (debounced at 90ms). For each image meta node found:
     //   - retryPending: clear old preview and regenerate with a new seed
@@ -9646,6 +10628,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         fillDebugInfoBridgeLine();
         invalidateMetaCache();
         _bubbleCache.clear();
+        followStreamrChat();
         scheduleScan();
         // Also check if a gallery host just appeared
         tryBuildGallery();
@@ -10335,7 +11318,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     // Stamped into the boot log and __naiCamDiag(). Tampermonkey does not
     // auto-update a pasted script, so "is the new one actually running" is a
     // question worth being able to answer in one line.
-    const CAM_VERSION    = '1.6.1';
+    const CAM_VERSION    = '1.6.2';
     const CAM_SENTINEL   = 'nai-cam:';       // MUST match the naiscript constant
     const CAM_TIMEOUT_MS = 180000;           // matches CAMERA_PENDING_TIMEOUT_MS script-side
     const DEBUG          = false;
@@ -10657,6 +11640,16 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         try { el.click(); return true; } catch (e) { return false; }
     }
 
+    // 8.4.34: a photo that landed while the Camera was closed had no door to report
+    // to, and the script deleted it later. So each scan also asks the other way
+    // around: is the picture of this open "done" door already here?
+    function reportLanded() {
+        document.querySelectorAll('[data-partid^="nai-cam-done-"]').forEach(el => {
+            const id = el.getAttribute('data-partid').slice('nai-cam-done-'.length);
+            idbGet(id).then(rec => { if (rec && rec.data) signal(id, 'done'); }).catch(() => { });
+        });
+    }
+
     // ── Scan ────────────────────────────────────────────────────────────────
     function paintOne(node) {
         const raw = (node.nodeValue || '').trim();
@@ -10703,6 +11696,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     function scan() {
         const nodes = findSentinels();
         for (let i = 0; i < nodes.length; i++) paintOne(nodes[i]);
+        reportLanded();
     }
 
     // Debounced: NAI mounts widgets asynchronously and re-mounts them on every

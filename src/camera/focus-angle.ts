@@ -59,7 +59,7 @@ async function getCameraAngle(): Promise<CameraAngle> {
 // "" = auto (first character named in the prompt). CAMERA_FOCUS_BLEND = send
 // them all. Anything else is a canonical character name.
 async function getCameraFocus(): Promise<string> {
-    const f = (await getAppCache()).camera_focus;
+    const f = _cameraShotSettings.focus !== undefined ? _cameraShotSettings.focus : (await getAppCache()).camera_focus;
     return typeof f === "string" ? f : "";
 }
 

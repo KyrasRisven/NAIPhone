@@ -10,6 +10,7 @@ async function openSettingsModal(
     // 9.0 draft: opened from a row of the settings page, it shows that part as
     // if you were on the matching screen; opened otherwise, as before.
     const _currentScreen = _settingsScreenFor();
+    const _viewAtOpen = _settingsView; // 9.1.11: "back" opens the same page again
     const cur = await getPrefs();
     const tempHomeWallpaper = _currentScreen === "home"
         ? (((await guardedStorageGet("home_wallpaper")) as string) || "")
@@ -91,9 +92,13 @@ async function openSettingsModal(
     const _findActivePresetOnce = (presets: Record<string, string>, value: string): string => {
         return Object.entries(presets).find(([, v]) => v === value)?.[0] || "";
     };
-    let tempActiveStylePreset: string = _forcedKind === "style"
+    // 9.1.11: the slot that was used last, when it still holds the shown text. Two slots can hold the same text.
+    const _lastStyleSlot = String((cur as any).imageStyleSlot || "");
+    let tempActiveStylePreset: string = _forcedKind === "style" && _forcedKey
         ? _forcedKey
-        : _findActivePresetOnce(tempStylePresets, tempStyle);
+        : _lastStyleSlot && tempStylePresets[_lastStyleSlot] === tempStyle
+            ? _lastStyleSlot
+            : _findActivePresetOnce(tempStylePresets, tempStyle);
     let tempActiveQualityPreset: string = _forcedKind === "quality"
         ? _forcedKey
         : _findActivePresetOnce(tempQualityPresets, tempQuality);
@@ -188,21 +193,9 @@ async function openSettingsModal(
                         tempActiveNegativePreset = key;
                         tempNegative = presetMap[key] || "";
                     }
-                    // Persist & reopen so the textInput reflects the loaded value
-                    // Persist ALL current field values before reopening so nothing is lost
-                    await savePrefs({
-                        ...await getPrefs(),
-                        protagonistName:   tempName.trim() || "Player",
-                        imageStyleTags:    tempStyle,
-                        imageQualityTags:  tempQuality,
-                        imageNegativeTags: tempNegative,
-                        autoDownloadImage: tempAutoDownload,
-                        useMultilineInput: tempMultiline,
-                        colorTheme:        tempTheme,
-                        imageStylePresets: { ...tempStylePresets },
-                        imageQualityPresets: { ...tempQualityPresets },
-                        imageNegativePresets: { ...tempNegativePresets },
-                    } as any);
+                    // Persist & reopen so the textInput reflects the loaded value.
+                    // 9.1.11: everything that is typed or ticked, also the boxes.
+                    await _persistDraft();
                     if (modalHandle) modalHandle.close();
                     await openSettingsModal(refreshCallback, `${presetKind}:${key}`, undefined, undefined, undefined, tempShowQualityNegativeBlock);
                 }
@@ -222,21 +215,9 @@ async function openSettingsModal(
             },
             callback: async () => {
                 tempStyle = tempStyle.trim() ? `fur dataset, ${tempStyle}` : "fur dataset";
-                await savePrefs({
-                    ...await getPrefs(),
-                    protagonistName:   tempName.trim() || "Player",
-                    imageStyleTags:    tempStyle,
-                    imageQualityTags:  tempQuality,
-                    imageNegativeTags: tempNegative,
-                    autoDownloadImage: tempAutoDownload,
-                    useMultilineInput: tempMultiline,
-                    colorTheme:        tempTheme,
-                    imageStylePresets: { ...tempStylePresets },
-                    imageQualityPresets: { ...tempQualityPresets },
-                    imageNegativePresets: { ...tempNegativePresets },
-                } as any);
+                await _persistDraft();
                 if (modalHandle) modalHandle.close();
-                await openSettingsModal(refreshCallback, "style", undefined, undefined, undefined, tempShowQualityNegativeBlock);
+                await openSettingsModal(refreshCallback, `style:${tempActiveStylePreset}`, undefined, undefined, undefined, tempShowQualityNegativeBlock);
             }
         })] : [];
 
@@ -276,7 +257,7 @@ async function openSettingsModal(
         ? collapsibleSection("settings-home-screen-preferences-section", "Home Screen Preferences", (() => {
             const _hsSave = async (patch: Partial<UserPrefs>) => {
                 await savePrefs(normalizeHomeAppPrefs({ ...(await getPrefs()), ...patch }));
-                if (_currentScreen === "home") await renderPhoneHome();
+                await redrawHomeIfOpen();
             };
             const _reopenHomeSettings = async () => {
                 if (modalHandle) modalHandle.close();
@@ -401,7 +382,7 @@ async function openSettingsModal(
                         if (!fd) return;
                         if (fd.length * 0.75 > 1024 * 1024) { api.v1.ui.toast("Max 1 MB.", { type: "error" }); return; }
                         await guardedStorageSet("home_wallpaper", fd);
-                        if (_currentScreen === "home") await renderPhoneHome();
+                        await redrawHomeIfOpen();
                         api.v1.ui.toast("Wallpaper set!", { type: "success" });
                     }
                 }),
@@ -436,7 +417,7 @@ async function openSettingsModal(
                     }
                 }),
                 api.v1.ui.part.button({ text: "♻️ Reset", style: { flexGrow: 1, marginTop: "0", marginBottom: "0", padding: "8px", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
-                    callback: async () => { await guardedStorageSet("home_wallpaper", null); if (_currentScreen === "home") await renderPhoneHome(); api.v1.ui.toast("Wallpaper removed.", { type: "success" }); }
+                    callback: async () => { await guardedStorageSet("home_wallpaper", null); await redrawHomeIfOpen(); api.v1.ui.toast("Wallpaper removed.", { type: "success" }); }
                 })
             ]})
         ]
@@ -553,6 +534,13 @@ async function openSettingsModal(
                 if (modalHandle) modalHandle.close();
                 await _persistDraft(); await openSettingsModal(refreshCallback);
             }),
+            // 9.1.11: the phone-clock time (and date) in the story context.
+            rowBtn("Phone time in the story", (cur as any).storyContextTime === true ? "on" : "off", async () => {
+                const p = await getPrefs();
+                await savePrefs({ ...p, storyContextTime: !(p.storyContextTime === true) });
+                if (modalHandle) modalHandle.close();
+                await _persistDraft(); await openSettingsModal(refreshCallback);
+            }),
             rowBtn("Memory balance", (MEMORY_BALANCE_CHOICES[mbIdx] || MEMORY_BALANCE_CHOICES[0]).label, async () => {
                 const p = await getPrefs();
                 await savePrefs({ ...p, memoryBalance: (mbIdx + 1) % MEMORY_BALANCE_CHOICES.length } as any);
@@ -607,7 +595,12 @@ async function openSettingsModal(
     // ── Context-aware Settings sections ─────────────────────────────────────
     const _imgGenSection = // ── Image Generation ─────────────────────────────────────────────
         collapsibleSection("settings-image-generation-section", "Image Generation", [
-                    ...tagField("Style Prompt", tempStyle, "anime style, cinematic lighting...", async (v) => { tempStyle = v; await savePrefs({ ...await getPrefs(), imageStyleTags: v } as any); }, "style"),
+                    ...tagField("Style Prompt", tempStyle, "anime style, cinematic lighting...", async (v) => {
+                        tempStyle = v;
+                        // 9.1.11: the slot gets the text at once, so it is not lost when the window closes without Save.
+                        if (tempActiveStylePreset) tempStylePresets[tempActiveStylePreset] = v;
+                        await savePrefs({ ...await getPrefs(), imageStyleTags: v, imageStylePresets: { ...tempStylePresets }, imageStyleSlot: tempActiveStylePreset } as any);
+                    }, "style"),
                     api.v1.ui.part.button({ text: "\u{1F9F0} Props: fixed tags for objects (a guitar, a car, a weapon...)", style: { width: "100%", margin: "4px 0 8px", fontSize: "0.84em" }, callback: async () => { await openPropsModal(); } }),
                     ...(tempShowQualityNegativeBlock
                         ? [
@@ -637,6 +630,7 @@ async function openSettingsModal(
                                 },
                                 callback: async () => {
                                     tempShowQualityNegativeBlock = true;
+                                    await _persistDraft();
                                     if (modalHandle) modalHandle.close();
                                     await openSettingsModal(refreshCallback, _forcedActivePreset, undefined, undefined, undefined, true);
                                 }
@@ -1155,8 +1149,9 @@ async function openSettingsModal(
                                                 tempCustomBg = _encodeSvgDataUriIfNeeded((bgDraft || "").trim());
                                                 tempCustomBgVerified = false;
                                                 tempCustomBgError = "";
+                                                await _persistDraft();
                                                 await savePrefs({ ...await getPrefs(), customBackground: tempCustomBg, customBackgroundVerified: false } as any);
-                                                await renderChatWindow(null, false);
+                                                await rerenderCurrentPhoneScreen();
                                                 if (editorHandle) editorHandle.close();
                                                 if (modalHandle) modalHandle.close();
                                                 await openSettingsModal(refreshCallback, _forcedActivePreset, undefined, tempCustomBg, tempCustomBgVerified, tempShowQualityNegativeBlock);
@@ -1293,6 +1288,7 @@ async function openSettingsModal(
                                             const _storageValue = _encodeSvgDataUriIfNeeded(tempCustomBg.trim());
                                             const _parsed = parseBackgroundInput(_storageValue, curTheme.background, curTheme.border);
                                             const _err = _parsed.error || "";
+                                            await _persistDraft();
                                             await savePrefs({ ...await getPrefs(), customBackground: _storageValue, customBackgroundVerified: !_err } as any);
                                             tempCustomBg = _makeSvgDataUriReadable(_storageValue);
                                             tempCustomBgVerified = !_err;
@@ -1309,6 +1305,7 @@ async function openSettingsModal(
                                             tempCustomBg = "";
                                             tempCustomBgVerified = false;
                                             tempCustomBgError = "";
+                                            await _persistDraft();
                                             await savePrefs({ ...await getPrefs(), customBackground: "", customBackgroundVerified: false } as any);
                                             if (modalHandle) modalHandle.close();
                                             await openSettingsModal(refreshCallback, _forcedActivePreset, undefined, undefined, undefined, tempShowQualityNegativeBlock);
@@ -1398,24 +1395,11 @@ async function openSettingsModal(
                                 marginTop: "0", marginBottom: "0"
                             },
                             callback: async () => {
-                                await savePrefs({
-                                    ...cur,
-                                    protagonistName:   tempName.trim() || "Player",
-                                    imageQualityTags:  tempQuality,
-                                    imageStyleTags:    tempStyle,
-                                    imageNegativeTags: tempNegative,
-                                    autoDownloadImage: tempAutoDownload,
-                                    autoViewImage:     tempAutoView,
-                                    keepPngImages:     tempKeepPng,
-                                    ttsBrowser:        tempTtsBrowser,
-                                    ttsBrowserVoice: tempTtsVoice.trim(),
-                            ttsRate: tempTtsRate,
-                            ttsPitch: tempTtsPitch,
-                            useMultilineInput: tempMultiline,
-                                    colorTheme:        theme,
-                                    customBackground:  "",
-                                    customBackgroundVerified: false,
-                                } as any);
+                                // 9.1.11: onto the settings of now, with the boxes that the player ticked.
+                                tempTheme = theme;
+                                tempCustomBg = "";
+                                tempCustomBgVerified = false;
+                                await _persistDraft();
                                 if (modalHandle) modalHandle.close();
                                 refreshCallback();
                             }
@@ -2157,6 +2141,7 @@ async function openSettingsModal(
                             await _lSave({ [key]: val } as any);
                             if (modalHandle)
                                 modalHandle.close();
+                            await _persistDraft();
                             await openSettingsModal(refreshCallback);
                         }
                     });
@@ -2189,6 +2174,7 @@ async function openSettingsModal(
                         await _lSave({ lustronUsersActivity: v });
                         if (modalHandle)
                             modalHandle.close();
+                        await _persistDraft();
                         await openSettingsModal(refreshCallback);
                     }
                 }))
@@ -2287,6 +2273,9 @@ async function openSettingsModal(
             ];
         })());
 
+    let _avatarWebp = (await getAppCache()).avatar_webp === true;
+    let _npdMem = await npdMemIsOn();
+    let _npdAutoSave = await npdAutoSaveMinutes();
     const _buildDataManagementSection = (): UIPart | null => {
         const _isHome = _currentScreen === "home";
         const _isScrollr = _currentScreen === "scrollr";
@@ -2349,7 +2338,7 @@ async function openSettingsModal(
                 const entry = byId[lbId];
                 if (entry) cc.lorebook = _serializeLorebookForBackup(entry, lbId);
                 const refEntry = refs[lbId];
-                if (referenceEntryHasImage(refEntry)) {
+                if (referenceEntryHasPhoto(refEntry)) {
                     cc.reference = normalizeReferenceForExport(refEntry!);
                 }
                 return orderContactRecordForStorage(cc as ChatContact);
@@ -2412,6 +2401,9 @@ async function openSettingsModal(
             // 8.67.0: ended scenes are part of the chat.
             const _sa = await getSceneArchive();
             if (Object.keys(_sa).length) payload.scene_archive = _sa;
+            // 9.1.11: the character sheets too.
+            const _sheetsAll = await getCharacterSheets();
+            if (Object.keys(_sheetsAll).length) payload.sheets = _sheetsAll;
 
             const messageIds = collectMessengerMessageIdsFromStorage(messenger_data);
             if (messageIds.size > 0) {
@@ -2451,6 +2443,8 @@ async function openSettingsModal(
             const payload: Record<string, any> = { contacts_data: contacts_data_export, relationships };
             const _hexAll2 = ((await getAppCache()) as any).chat_sim_hex;
             if (_hexAll2 && typeof _hexAll2 === "object" && Object.keys(_hexAll2).length) payload.hex = _hexAll2;
+            const _sheetsAll2 = await getCharacterSheets();
+            if (Object.keys(_sheetsAll2).length) payload.sheets = _sheetsAll2;
             const refs = await getImageReferencesStore();
             if (Object.keys(refs).length > 0) {
                 payload.image_references = { references: refs };
@@ -2461,14 +2455,14 @@ async function openSettingsModal(
         const _doPurge = async () => {
             if (_isScrollr) {
                 await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, { posts: [] });
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Scrollr posts purged.", { type: "success" });
                 refreshCallback();
                 return;
             }
             if (_isBloomr) {
                 await saveBloomrData({});
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Bloomr profiles purged.", { type: "success" });
                 refreshCallback();
                 return;
@@ -2480,12 +2474,8 @@ async function openSettingsModal(
                 st.threadRealism = {};
                 await saveChatState(st);
                 try { await saveSceneArchive({}); } catch {}
-                try { const _pc = await getAppCache() as any; _pc.snapshot_memo = {}; _pc.scene_cards = {}; await saveAppCache(_pc); } catch {}
-                const _ac = await getAppCache();
-                _ac.chat_sim_thought_frozen = {};
-                _ac.chat_sim_thoughts_read = {};
-                await saveAppCache(_ac);
-                await pruneOrphanImageRequests();
+                try { const _pc = await getAppCache() as any; for (const k of CACHE_KEYS_BY_CHAT) _pc[k] = {}; await saveAppCache(_pc); } catch {}
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Chat logs purged.", { type: "success" });
                 refreshCallback();
             }
@@ -2544,11 +2534,13 @@ async function openSettingsModal(
                                 callback: async () => {
                                     if (_confirmHandle) _confirmHandle.close();
                                     const st = await getChatState();
-                                    const keptContacts = (st.contacts || []).filter(c => c.lorebookId === PROTAGONIST_ID || c.lorebookId === SYSTEM_ID);
+                                    // 9.1.11: the player's own profile has the id of a lorebook entry when it is linked to one.
+                                    const _me = findPlayerSettingsContact(st, (await getPrefs()).protagonistName);
+                                    const keptContacts = (st.contacts || []).filter(c => c.lorebookId === PROTAGONIST_ID || c.lorebookId === SYSTEM_ID || c === _me);
                                     const contactsPayload: ContactsStorage = {
                                         contacts: keptContacts,
                                         virtualClock: st.virtualClock,
-                                        currentPersonaId: PROTAGONIST_ID,
+                                        currentPersonaId: _me ? _me.lorebookId : PROTAGONIST_ID,
                                         threadThoughts: {}
                                     };
                                     invalidateChatStateSnap(); await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, contactsPayload); invalidateChatStateSnap();
@@ -2561,13 +2553,15 @@ async function openSettingsModal(
                                     try { await tryTempStorageSet(STORAGE_KEY_DATA_TEMP_LAST_GOOD, ""); } catch {}
                                     try {
                                         const _pc = await getAppCache() as any;
-                                        _pc.chat_sim_hex = {}; _pc.snapshot_pov = {}; _pc.snapshot_memo = {}; _pc.scene_cards = {}; _pc.rp_conditions = {};
+                                        for (const k of CACHE_KEYS_BY_CHAT) _pc[k] = {};
+                                        _pc.chat_sim_hex = {}; _pc.snapshot_pov = {}; _pc.rp_conditions = {}; _pc.chat_sim_director = {}; _pc.daily_outfits = {};
                                         await saveAppCache(_pc);
                                         const _sheets = await getCharacterSheets();
                                         for (const k of Object.keys(_sheets)) { if (_sheets[k] && _sheets[k].auto === true) delete _sheets[k]; }
                                         await guardedStoryStorageSet(STORAGE_KEY_SHEETS, _sheets);
                                     } catch {}
-                                    await pruneOrphanImageRequests();
+                                    try { await clearNarrativeOutfit("__all__"); } catch {}
+                                    await pruneOrphanImageRequests(true);
                                     api.v1.ui.toast("Contacts and chat logs purged.", { type: "success" });
                                     refreshCallback();
                                 }
@@ -2586,12 +2580,15 @@ async function openSettingsModal(
         const _backup = async () => {
             if (_isScrollr) {
                 const raw = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR);
-                await _saveJson("scrollr-backup", raw || { posts: [] });
+                // 9.1.11: the photo records go with the posts, as in the Lustron backup.
+                const _posts = _tryParseObjectLikeStorageValue(raw) || { posts: [] };
+                await _saveJson("scrollr-backup", { ..._posts, image_requests: { scrollr: (await getImageRequestsByCategory()).scrollr || {} } });
                 return;
             }
             if (_isBloomr) {
                 const raw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
-                await _saveJson("bloomr-backup", raw || { profiles: [] });
+                const _profiles = _tryParseObjectLikeStorageValue(raw) || { profiles: [] };
+                await _saveJson("bloomr-backup", { ..._profiles, image_requests: { bloomr: (await getImageRequestsByCategory()).bloomr || {} } });
                 return;
             }
             if (_isChatLike) {
@@ -2611,23 +2608,45 @@ async function openSettingsModal(
             const parsed = await _readJsonFromFile();
             if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
 
+            // 9.1.11: only entries that are real records with an id. A damaged file made a screen unusable.
+            let _left = 0;
+            const _goodItems = (list: any, idKey: string): any[] => (Array.isArray(list) ? list : []).filter(x => {
+                const ok = !!x && typeof x === "object" && !Array.isArray(x) && typeof x[idKey] === "string" && !!x[idKey];
+                if (!ok) _left++;
+                return ok;
+            });
+            const _done = (what: string) => api.v1.ui.toast(_left
+                ? `${what} Damaged entries in the file that were left out: ${_left}.` : what, { type: _left ? "warning" : "success" });
+            const _restoreImageRecords = async () => {
+                const incoming = normalizeImageRequestsStorage((parsed as any).image_requests).storage;
+                if (hasAnyImageRequests(incoming)) await saveImageRequestsByCategory(mergeImageRequestsStorage(await getImageRequestsByCategory(), incoming));
+            };
+
             if (_isScrollr) {
-                if (!("posts" in parsed)) {
-                    api.v1.ui.toast("Restore failed: JSON must contain key \"posts\".", { type: "error" });
+                if (!Array.isArray((parsed as any).posts)) {
+                    api.v1.ui.toast("Restore failed: JSON must contain a list \"posts\".", { type: "error" });
                     return;
                 }
-                await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, parsed);
-                api.v1.ui.toast("Scrollr data restored.", { type: "success" });
+                const { image_requests: _sImg, ..._sRest } = parsed as any;
+                _sRest.posts = _goodItems(_sRest.posts, "id").map(p => ({ ...p, text: String(p.text ?? ""), comments: _goodItems(p.comments, "id") }));
+                await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, _sRest);
+                if (_sImg) await _restoreImageRecords();
+                _done("Scrollr data restored.");
                 refreshCallback();
                 return;
             }
             if (_isBloomr) {
-                if (!("profiles" in parsed)) {
+                if (!(parsed as any).profiles || typeof (parsed as any).profiles !== "object") {
                     api.v1.ui.toast("Restore failed: JSON must contain key \"profiles\".", { type: "error" });
                     return;
                 }
-                await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, parsed);
-                api.v1.ui.toast("Bloomr data restored.", { type: "success" });
+                const { image_requests: _bImg, ..._bRest } = parsed as any;
+                // An older file can hold the profiles by id instead of a list.
+                if (Array.isArray(_bRest.profiles)) _bRest.profiles = _goodItems(_bRest.profiles, "id");
+                else _bRest.profiles = _goodItems(Object.entries(_bRest.profiles).map(([id, p]) => p && typeof p === "object" ? { id, ...(p as any) } : null), "id");
+                await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, _bRest);
+                if (_bImg) await _restoreImageRecords();
+                _done("Bloomr data restored.");
                 refreshCallback();
                 return;
             }
@@ -2643,8 +2662,18 @@ async function openSettingsModal(
                 if (!(_contacts as any).currentPersonaId && _existingContacts?.currentPersonaId) {
                     (_contacts as any).currentPersonaId = _existingContacts.currentPersonaId;
                 }
+                // 9.1.11: the clock and the thoughts are not in a backup either, so they stay as they are.
+                for (const k of ["virtualClock", "threadThoughts"] as const) {
+                    if (!(_contacts as any)[k] && _existingContacts?.[k]) (_contacts as any)[k] = _existingContacts[k];
+                }
 
-                const _contactList = Array.isArray((_contacts as any).contacts) ? (_contacts as any).contacts : [];
+                const _contactList = _goodItems((_contacts as any).contacts, "lorebookId");
+                for (const _cc of _contactList) if (typeof _cc.displayName !== "string" || !_cc.displayName.trim()) _cc.displayName = String(_cc.lorebook?.displayName || _cc.fullName || "Unnamed");
+                _relationships.relationships = _relationships.relationships.filter((r: any) => {
+                    const ok = !!r && typeof r === "object" && typeof r.from === "string" && typeof r.to === "string";
+                    if (!ok) _left++;
+                    return ok;
+                });
                 await _restoreMissingLorebooksForContacts(_contactList);
                 await restoreImageReferencesFromContacts(_contactList);
                 if (Object.prototype.hasOwnProperty.call(parsed as any, "image_references")) {
@@ -2660,25 +2689,28 @@ async function openSettingsModal(
                     await saveAppCache(_hc);
                 }
 
+                const _sheetsIn = (parsed as any).sheets;
+                if (_sheetsIn && typeof _sheetsIn === "object" && !Array.isArray(_sheetsIn)) {
+                    const _sheetsNow = { ...(await getCharacterSheets()) };
+                    for (const [id, sh] of Object.entries(_sheetsIn)) { if (sh && typeof sh === "object" && !Array.isArray(sh)) _sheetsNow[id] = sh as CharacterSheet; else _left++; }
+                    await guardedStoryStorageSet(STORAGE_KEY_SHEETS, _sheetsNow);
+                }
+
                 if ((parsed as any).scene_archive && typeof (parsed as any).scene_archive === "object" && !Array.isArray((parsed as any).scene_archive)) {
                     await saveSceneArchive({ ...(await getSceneArchive()), ...(parsed as any).scene_archive });
                 }
                 if (Object.prototype.hasOwnProperty.call(parsed as any, "messenger_data")) {
                     const _messenger = tryParseMessengerStorage((parsed as any).messenger_data);
                     if (_messenger) {
+                        for (const [tid, list] of Object.entries(_messenger.threads)) _messenger.threads[tid] = _goodItems(list, "id").map(m => ({ ...m, text: String(m.text ?? "") }));
                         invalidateChatStateSnap(); await guardedHistoryStorageSet(STORAGE_KEY_DATA, _messenger); invalidateChatStateSnap();
-                    }
+                        await markImportedThreadsSeen(_messenger.threads);
+                    } else _left++;
                 }
 
-                if (Object.prototype.hasOwnProperty.call(parsed as any, "image_requests")) {
-                    const incoming = normalizeImageRequestsStorage((parsed as any).image_requests).storage;
-                    if (hasAnyImageRequests(incoming)) {
-                        const current = await getImageRequestsByCategory();
-                        await saveImageRequestsByCategory(mergeImageRequestsStorage(current, incoming));
-                    }
-                }
+                if (Object.prototype.hasOwnProperty.call(parsed as any, "image_requests")) await _restoreImageRecords();
 
-                api.v1.ui.toast("Backup restored.", { type: "success" });
+                _done("Backup restored.");
                 refreshCallback();
             }
         };
@@ -2723,7 +2755,11 @@ async function openSettingsModal(
             }
             api.v1.ui.toast("Home screen restored.", { type: "success" });
             refreshCallback();
-            if (_currentScreen === "home") await renderPhoneHome();
+            await redrawHomeIfOpen();
+            // 9.1.11: this window still holds the layout from before, and Save would put it back.
+            await _persistDraft();
+            if (modalHandle) modalHandle.close();
+            await openSettingsModal(refreshCallback);
         };
 
 
@@ -2763,7 +2799,7 @@ async function openSettingsModal(
                 const data = await getLustronData();
                 for (const creator of Object.values(data.creators)) creator.posts = [];
                 await saveLustronData(data);
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Lustron posts purged.", { type: "success" });
                 refreshCallback();
             });
@@ -2773,7 +2809,7 @@ async function openSettingsModal(
             const _desc = "This action will clear the following Lustron data:\n  \u30fbLustron Creators\n  \u30fbLustron Posts\n\nOther applications data will not be affected.";
             await _confirmDataDeletion(_desc, async () => {
                 await saveLustronData({ creators: {} });
-                await pruneOrphanImageRequests();
+                await pruneOrphanImageRequests(true);
                 api.v1.ui.toast("Lustron creators purged.", { type: "success" });
                 refreshCallback();
             });
@@ -3133,7 +3169,7 @@ async function openSettingsModal(
                                 size: "small",
                                 content: [
                                     api.v1.ui.part.text({
-                                        text: "Could not define gender of the following characters:",
+                                        text: "The lorebook does not say the gender of these characters. Their setting stays as it was:",
                                         style: { margin: "0 0 8px", fontSize: "0.9em", color: "#ffffff" }
                                     }),
                                     ...failed.map(name => api.v1.ui.part.text({
@@ -3167,7 +3203,45 @@ async function openSettingsModal(
                 label: "Load changed lorebook data when the phone opens",
                 initialValue: _npdAuto,
                 onChange: async (v: boolean) => { _npdAuto = v; const ac = await getAppCache(); ac.npd_auto = v; await saveAppCache(ac); }
-            })
+            }),
+            // 9.1.11: see "lorebook data in memory" in storage/lorebook-data.ts.
+            api.v1.ui.part.checkboxInput({
+                label: "Keep lorebook data out of the story file",
+                initialValue: _npdMem,
+                onChange: async (v: boolean) => {
+                    _npdMem = v;
+                    try { await npdMemRebase(v); }
+                    catch (e) { api.v1.error("[NAIPhone] lorebook data switch failed", e); api.v1.ui.toast("Could not rewrite the phone data. Details are in the console.", { type: "error" }); return; }
+                    if (!v) api.v1.ui.toast("The phone data is back in the story file.", { type: "success" });
+                    else if (!(await npdReadLorebook()).recs.length) api.v1.ui.toast("There is no lorebook data yet. Press Save to Lorebook, and that data leaves the story file.", { type: "warning" });
+                    else api.v1.ui.toast("Data that matches the lorebook entry now stays out of the story file.", { type: "success" });
+                }
+            }),
+            api.v1.ui.part.text({ text: "Each session, the phone reads contacts, character sheets, Bloomr and Lustron profiles and profile pictures from the lorebook data, and the story file keeps only what differs. A change that you make in the phone stays in the story file until you press Save to Lorebook. Do not delete the \"NAIPhone Data\" entries while this is on.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } }),
+            // 9.1.11: timed Save to Lorebook (npdAutoSaveTick in storage/lorebook-data.ts).
+            api.v1.ui.part.sliderInput({
+                label: "Auto-save to Lorebook (minutes)",
+                initialValue: _npdAutoSave,
+                min: 0, max: NPD_AUTOSAVE_MAX, step: NPD_AUTOSAVE_STEP,
+                style: { width: "100%", margin: "6px 0 0" },
+                onChange: async (v: number) => {
+                    _npdAutoSave = npdAutoSaveClean(v);
+                    void api.v1.ui.updateParts([{ id: "npd-autosave-readout", text: npdAutoSaveLabel(_npdAutoSave) } as any]);
+                    await npdSetAutoSaveMinutes(_npdAutoSave);
+                }
+            }),
+            api.v1.ui.part.text({ id: "npd-autosave-readout", text: npdAutoSaveLabel(_npdAutoSave), style: { fontSize: "0.75em", opacity: "0.75", margin: "0 0 2px" } }),
+            api.v1.ui.part.text({ text: "Saves to the lorebook by itself after this many real minutes, only when the phone data changed. It waits while a generation runs. It needs the lorebook permission from one Save by hand. If the lorebook data changed outside the phone, it waits until you Load or Save by hand.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } })
+        ];
+
+        // 9.1.11: the bridge turns uploaded contact pictures into WebP (see avatarUploadAccept).
+        const _avatarWebpRows: UIPart[] = [
+            api.v1.ui.part.checkboxInput({
+                label: "Convert uploaded contact pictures to WebP",
+                initialValue: _avatarWebp,
+                onChange: async (v: boolean) => { _avatarWebp = v; const ac = await getAppCache(); ac.avatar_webp = v; await saveAppCache(ac); }
+            }),
+            api.v1.ui.part.text({ text: "WebP files are smaller, so more pictures fit under the 300 KB limit. Needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } })
         ];
 
         return collapsibleSection(
@@ -3183,6 +3257,7 @@ async function openSettingsModal(
                     ...(_isChatLike ? [_contactsRow] : []),
                     ...(_currentScreen === "contacts" ? [_resetContextDepsRow, _manageLocalContextRow, _manageLanguagePrefsRow, _redefineGendersRow] : [])
                 ]),
+                ..._avatarWebpRows,
                 ..._loreDataRows
             ],
             true
@@ -3210,7 +3285,7 @@ async function openSettingsModal(
                             text: "📤 Upload",
                             style: { fontSize: "0.78em", padding: "8px", height: "24px", whiteSpace: "nowrap", margin: "0" },
                             callback: async () => {
-                                const fileData = await api.v1.file.prompt({ accept: "image/*", readAs: "dataURL" });
+                                const fileData = await api.v1.file.prompt({ accept: await avatarUploadAccept(), readAs: "dataURL" });
                                 if (!fileData) return;
                                 if (fileData.length * 0.75 > 300 * 1024) {
                                     api.v1.ui.toast("Image too large! Maximum size is 300KB.", { type: "error" }); return;
@@ -3276,6 +3351,7 @@ async function openSettingsModal(
             useMultilineInput: tempMultiline,
             colorTheme: tempTheme,
                             imageStylePresets:  tempStylePresets,
+                            imageStyleSlot:     tempActiveStylePreset,
                             imageQualityPresets: tempQualityPresets,
                             imageNegativePresets: tempNegativePresets,
                             enableEdit:         tempAllowEdit,
@@ -3296,7 +3372,8 @@ async function openSettingsModal(
                         // Save avatarDecryption to PROTAGONIST contact record
                         const _saveState = await getChatState();
                         const _proto = ensurePlayerProfileContact(_saveState, tempName.trim() || cur.protagonistName);
-                        _proto.avatarDecryption = tempAvatarDecryption.trim() || undefined;
+                        // 9.1.11: only after a change here. A restore can bring another text while this window is open.
+                        if (tempAvatarDecryption !== (_protoContact?.avatarDecryption || "")) _proto.avatarDecryption = tempAvatarDecryption.trim() || undefined;
                         await saveChatState(_saveState);
     };
     let content: UIPart[];
@@ -3321,7 +3398,7 @@ async function openSettingsModal(
         } else if (_v === "pictures") {
             content = [_imgGenSection];
         } else if (_v === "look") {
-            content = [..._orNone(_homeScreenPrefsSection), _homeWallpaperSection,
+            content = [..._orNone(_homeScreenPrefsSection), await _settingsPhoneWindowPart(), _homeWallpaperSection,
                 api.v1.ui.part.text({ text: "The chat background is under Chats.", style: { fontSize: "0.72em", opacity: "0.6", margin: "6px 0 0" } })];
         } else if (_v === "alerts") {
             content = [_backgroundActivitySection,
@@ -3377,6 +3454,7 @@ async function openSettingsModal(
         content = [
             _imgGenSection,
             ...(_homeScreenPrefsSection ? [_homeScreenPrefsSection] : []),
+            await _settingsPhoneWindowPart(),
             _homeWallpaperSection,
             _backgroundActivitySection,
             ...(_dataManagementSection ? [_dataManagementSection] : [])
@@ -3397,7 +3475,7 @@ async function openSettingsModal(
             content: [
                 api.v1.ui.part.button({
                     text: "❌ Close",
-                    callback: () => { if (modalHandle) modalHandle.close(); }
+                    callback: () => { if (modalHandle) modalHandle.finish(); }
                 }),
                 api.v1.ui.part.button({
                     text: "✔️ Save Changes",
@@ -3411,7 +3489,7 @@ async function openSettingsModal(
                                 app_hide: [...tempAppHide].filter(n => n !== "Messenger")
                             } as any);
                         }
-                        if (modalHandle) modalHandle.close();
+                        if (modalHandle) modalHandle.finish();
                         refreshCallback();
                         api.v1.ui.toast("Settings saved.", { type: "success" });
                     }
@@ -3420,7 +3498,8 @@ async function openSettingsModal(
         }));
 
 
-    modalHandle = await navModalOpen({ title: _settingsView ? `\u2699\uFE0F ${SETTINGS_VIEW_TITLE[_settingsView]}` : "⚙️ Settings", size: "small", content });
+    modalHandle = await navModalOpen({ title: _settingsView ? `\u2699\uFE0F ${SETTINGS_VIEW_TITLE[_settingsView]}` : "⚙️ Settings", size: "small", content },
+        async () => { _settingsView = _viewAtOpen; await openSettingsModal(refreshCallback); });
 }
 
 

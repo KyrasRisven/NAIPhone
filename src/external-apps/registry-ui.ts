@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.8";  // 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.12";  // 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;
@@ -84,6 +84,8 @@ type ExternalUiDescriptor = {
     submitActionId?: string;
     changeActionId?: string;
     fieldKey?: string;
+    /** 9.1.11 (API 1.12): typed text stays across redraws until the app sends another initialValue */
+    keepTyped?: boolean;
     immediate?: boolean;
     closeModalId?: string;
     payload?: any;
@@ -116,13 +118,22 @@ const _externalRenderCache = new Map<string, ExternalAppRenderCache>();
 
 const _externalDrafts = new Map<string, Record<string, any>>();
 
+// 9.1.11: the last initialValue of each keepTyped field, by app. Without it, each redraw of an app
+// put initialValue back in place of text that the player did not save yet.
+const _externalFieldInits = new Map<string, Record<string, string>>();
+
 const _externalModals = new Map<string, any>();
 
+// 9.1.11 (API 1.9): sections, when set, are the parts of the block about one
+// character each. The story context gets a section only while that character
+// is in the scene (see sceneCharacterIdsFor). body then goes in with them as
+// shared text. A block without sections goes in whole, as before.
 const _externalContextBlocks = new Map<string, {
     header: string;
     body: string;
     enabled: boolean;
     priority: number;
+    sections?: { characterId: string; body: string }[];
 }>();
 
 let _extMessagingInitialized = false;
@@ -237,14 +248,79 @@ function buildExternalHomeAppDefs(adultContentEnabled: boolean): Record<string, 
     return out;
 }
 
-function getActiveExternalContextBlocks(): string[] {
+async function getActiveExternalContextBlocks(): Promise<string[]> {
     const list = Array.from(_externalContextBlocks.entries())
-        .filter(([appId, entry]) => entry.enabled && !!entry.body.trim() && _externalApps.has(appId))
+        .filter(([appId, entry]) => entry.enabled && (!!entry.body.trim() || !!entry.sections) && _externalApps.has(appId))
         .sort((a, b) => a[1].priority - b[1].priority);
-    return list.map(([, entry]) => {
+    const scene = list.some(([, e]) => !!e.sections) ? await sceneCharacterIds() : null;
+    const out: string[] = [];
+    for (const [appId, entry] of list) {
+        let body = entry.body.trim();
+        if (entry.sections && scene) {
+            const kept = await sceneCharacterIdsFor(appId, scene);
+            body = [body, ...entry.sections.filter(s => kept.has(s.characterId)).map(s => s.body)].filter(Boolean).join("\n");
+        }
+        if (!body) continue;
         const hdr = entry.header.trim() || "[ External Phone App Context ]";
-        return `${hdr}\n${entry.body.trim()}\n[ End of external app block ]`;
-    });
+        out.push(`${hdr}\n${body}\n[ End of external app block ]`);
+    }
+    return out;
+}
+
+// 9.1.11: how much of the story end the name scan reads. NovelAI reads about
+// 1000 characters for a lorebook key by default. 3000 also keeps a character
+// who spoke a few paragraphs back.
+const SCENE_SCAN_CHARS = 3000;
+
+// 9.1.11: who is in the scene for the app context sections, once for each
+// context build:
+// - named: the persona, and each character whose lorebook keys (or name, when
+//   the entry has no keys) appear in the end of the story.
+// - placed: the characters at the persona's place, from the location app.
+//   sceneCharacterIdsFor adds them only for an app with Hook D on.
+async function sceneCharacterIds(): Promise<{ named: Set<string>; placed: Set<string> }> {
+    const named = new Set<string>();
+    const placed = new Set<string>();
+    const st = await getChatState();
+    const me = st.currentPersonaId;
+    if (me) named.add(me);
+    const ids = new Set<string>();
+    for (const e of _externalContextBlocks.values()) for (const s of e.sections || []) ids.add(s.characterId);
+    ids.delete(me);
+    // 9.1.11: no section of a deleted contact, also when the app has an old contact list.
+    for (const id of Array.from(ids)) if (isDeletedContact(st, id)) ids.delete(id);
+    if (!ids.size) return { named, placed };
+    const tail = await getStoryTailText(SCENE_SCAN_CHARS);
+    let entries: any[] = [];
+    try { entries = (await api.v1.lorebook.entries()) || []; } catch { }
+    for (const id of ids) {
+        const e = entries.find(x => x && x.id === id);
+        let keys = normalizeLorebookActivationKeys(e?.keys);
+        let wholeWord = false;
+        if (!keys.length) {
+            // No keys: the first name of the contact, as a whole word.
+            const name = String(st.contacts.find(c => c.lorebookId === id)?.displayName || e?.displayName || "").trim().toLowerCase();
+            keys = name ? [name.split(/\s+/)[0]] : [];
+            wholeWord = true;
+        }
+        if (keys.length && lorebookEntryKeysMentionedInText(tail, keys, wholeWord)) named.add(id);
+    }
+    if (hasLocationProvider()) {
+        const place = await locationChatPlace();
+        if (place.id) {
+            for (const id of ids) {
+                if (named.has(id) || !(await hasOwnLocationSnapshot(id))) continue;
+                const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+                if (areLocationsCoLocated(place.loc, loc)) placed.add(id);
+            }
+        }
+    }
+    return { named, placed };
+}
+
+async function sceneCharacterIdsFor(appId: string, scene: { named: Set<string>; placed: Set<string> }): Promise<Set<string>> {
+    if (!scene.placed.size || await isHookDLocationDisabledForApp(appId)) return scene.named;
+    return new Set([...scene.named, ...scene.placed]);
 }
 
 function getBackgroundEligibleExternalApps(adultContentEnabled: boolean): {
@@ -266,10 +342,11 @@ function getBackgroundEligibleExternalApps(adultContentEnabled: boolean): {
     return out;
 }
 
-async function sendToExternalScript(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+// 9.1.11: the answer says if the message left.
+async function sendToExternalScript(targetScriptId: string, payload: Record<string, any>): Promise<boolean> {
     const msgApi = (api.v1 as any).messaging;
     if (!msgApi)
-        return;
+        return false;
     const envelope = {
         ...payload,
         protocol: NAIPHONE_EXT_PROTOCOL,
@@ -280,7 +357,7 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
     try {
         if (typeof msgApi.broadcast === "function") {
             await msgApi.broadcast(envelope);
-            return;
+            return true;
         }
     }
     catch (e) {
@@ -289,11 +366,13 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
     try {
         if (targetScriptId && typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, envelope);
+            return true;
         }
     }
     catch (e) {
         api.v1.error(`[ExtHost] Failed sending external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
     }
+    return false;
 }
 
 async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolean = false): Promise<void> {
@@ -381,6 +460,11 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
         currentScreen: _currentScreen,
         adultContentEnabled: adult,
         storyInjectionAuto: prefs.autoStoryInjection !== false,
+        // 9.1.11 (API 1.11): Settings › Data › "Keep lorebook data out of the story file". True: the story
+        // storage holds only the phone data that differs from the <<<NAIPHONE_DATA>>> blocks.
+        lorebookDataInMemory: await npdMemIsOn(),
+        // 9.1.11 (API 1.11): minutes between timed Saves to the lorebook (real time), 0 = off.
+        lorebookDataAutoSaveMinutes: await npdAutoSaveMinutes(),
         // 9.1.9: the Settings edit mode, so apps such as OurSpace can allow hand edits of any profile.
         socialEditMode: (prefs as any).socialEditMode === true,
         persona: {
@@ -402,12 +486,18 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
     };
 }
 
-async function notifyActiveExternalAppOnLeave(nextScreen?: string): Promise<void> {
-    if (!_currentScreen || !_currentScreen.startsWith("ext:"))
+// 9.1.11: the app on the screen now, or "". Set when the app's window opens. Before,
+// each caller gave _currentScreen as the next screen, so app:leave almost never went out.
+let _openExternalAppId = "";
+
+// Sends app:leave once when another screen comes next ("" = the phone closed).
+// registerPhoneWindowHandle calls this for every screen. A screen with a slow start
+// (home, a chat) also calls it first, so that the app stops its redraws early.
+async function notifyActiveExternalAppOnLeave(nextScreen: string): Promise<void> {
+    const prevAppId = _openExternalAppId;
+    if (!prevAppId || nextScreen === `ext:${prevAppId}`)
         return;
-    if (nextScreen && _currentScreen === nextScreen)
-        return;
-    const prevAppId = _currentScreen.slice(4);
+    _openExternalAppId = "";
     const m = _externalApps.get(prevAppId);
     if (!m)
         return;
@@ -416,7 +506,7 @@ async function notifyActiveExternalAppOnLeave(nextScreen?: string): Promise<void
         await sendToExternalScript(m.ownerScriptId, {
             type: "app:leave",
             appId: prevAppId,
-            nextScreen: nextScreen || "",
+            nextScreen,
             context: snapshot
         });
     }
@@ -523,8 +613,16 @@ function hydrateExternalUiNode(appId: string, node: ExternalUiDescriptor | null 
     }
     if (kind === "textInput" || kind === "multilineTextInput") {
         const fk = typeof node.fieldKey === "string" && node.fieldKey ? node.fieldKey : "";
-        const initVal = node.initialValue !== undefined ? String(node.initialValue) : (fk && drafts[fk] !== undefined ? String(drafts[fk]) : "");
-        if (fk && (node.initialValue !== undefined || drafts[fk] === undefined))
+        let initVal = node.initialValue !== undefined ? String(node.initialValue) : (fk && drafts[fk] !== undefined ? String(drafts[fk]) : "");
+        let typedKept = false;
+        if (fk && node.keepTyped === true && node.initialValue !== undefined) {
+            const inits = _externalFieldInits.get(appId) || {};
+            typedKept = inits[fk] === initVal && typeof drafts[fk] === "string";
+            inits[fk] = initVal;
+            _externalFieldInits.set(appId, inits);
+            if (typedKept) initVal = drafts[fk];
+        }
+        if (fk && !typedKept && (node.initialValue !== undefined || drafts[fk] === undefined))
             drafts[fk] = initVal;
         const opts: any = {
             ...(id ? { id } : {}),
@@ -596,11 +694,14 @@ function hydrateExternalUiNode(appId: string, node: ExternalUiDescriptor | null 
     return api.v1.ui.part.text({ text: String(node.text || "") });
 }
 
+// 9.1.11: the app that was opened and has not drawn yet. It can open the phone window.
+let _extLaunchWaiting = "";
 async function renderCachedExternalAppScreen(appId: string): Promise<void> {
     const m = _externalApps.get(appId);
     const cached = _externalRenderCache.get(appId);
     if (!m || !cached)
         return;
+    const _redraw = _currentScreen === `ext:${appId}`;
     const sbCfg = cached.statusBar || {};
     const extraLeftParts: UIPart[] = [];
     if (Array.isArray(sbCfg.extraLeft)) {
@@ -680,7 +781,12 @@ async function renderCachedExternalAppScreen(appId: string): Promise<void> {
             })
         ]
     }));
+    // 9.1.11: the player went to another screen while this one was built.
+    if (_redraw && _currentScreen !== `ext:${appId}`)
+        return;
     _currentScreen = `ext:${appId}`;
+    if (_extLaunchWaiting === appId)
+        _extLaunchWaiting = "";
     await openMainPhoneWindow({
         id: "chat-sim-main-window",
         title: cached.windowTitle || `${m.emoji || "📱"} ${m.label}`,
@@ -701,6 +807,8 @@ async function launchExternalPhoneApp(appId: string, reason: "launch" | "rerende
     }
     await notifyActiveExternalAppOnLeave(`ext:${appId}`);
     _currentScreen = `ext:${appId}`;
+    _openExternalAppId = appId;
+    _extLaunchWaiting = appId;
     if (_externalRenderCache.has(appId) && reason === "launch" && !m.skipCachedLaunchRender && !openParams) {
         await renderCachedExternalAppScreen(appId);
     }

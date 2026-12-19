@@ -74,7 +74,7 @@ function ttsCuePart(): UIPart {
 function prepareTtsText(raw: string): string {
     return String(raw || "")
         .replace(/\*[^*]*\*/g, " ")
-        .replace(/[:;=]-?[)(\]\[3DPpOo](?![A-Za-z])/g, " ")
+        .replace(/(?<![0-9])[:;=]-?[)(\]\[3DPpOo](?![A-Za-z0-9])/g, " ")
         .replace(/[☀-➿⬀-⯿‍️\uD800-\uDFFF]/g, " ")
         .replace(/[*_~#`<>\[\]{}|\\^]/g, " ")
         .replace(/ +([.,!?;:])/g, "$1")

@@ -185,7 +185,18 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                     const _buildChatAwarenessCandidates = async (_state: ChatStorage): Promise<Array<{ id: string; label: string }>> => {
                         return buildThreadAwarenessCandidates(_state, threadId);
                     };
-                    const _cmSavePc = async () => {
+                    // 9.1.11: one save at a time, and keys pressed meanwhile share the next one.
+                    // So the last letters are never lost.
+                    let _cmSaveRun: Promise<void> = Promise.resolve();
+                    let _cmSaveWaits = false;
+                    const _cmSavePc = (): Promise<void> => {
+                        if (!_cmSaveWaits) {
+                            _cmSaveWaits = true;
+                            _cmSaveRun = _cmSaveRun.catch(() => {}).then(() => { _cmSaveWaits = false; return _cmSavePcNow(); });
+                        }
+                        return _cmSaveRun;
+                    };
+                    const _cmSavePcNow = async () => {
                         const s2 = await getChatState();
                         const c = s2.contacts.find(x => x.lorebookId === contact.lorebookId);
                         if (c) {
@@ -317,7 +328,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                api.v1.ui.toast(`Scene shot error: ${(e as Error).message || e}`, { type: "error" });
                         } finally {
                             isGeneratingSceneShot = false;
-                            await renderChatWindow(contactId, false);
+                            await redrawChatIfOpen(contactId);
                         }
                     };
                     const _thisChatViewAtOpen = _chatMenuView;
@@ -600,10 +611,10 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             }
                                             let sumTranscript = "";
                                             for (const m of sumHistory) {
-                                                if (m.senderId === SYSTEM_ID) { sumTranscript += m.text + "\n"; continue; }
+                                                if (m.senderId === SYSTEM_ID) { sumTranscript += getActiveMsgText(m) + "\n"; continue; }
                                                 const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
                                                 const t = (sumState.virtualClock.enabled && m.displayTime) ? " (" + m.displayTime + ")" : "";
-                                                sumTranscript += spk + t + ": " + m.text + "\n";
+                                                sumTranscript += spk + t + ": " + getActiveMsgText(m) + "\n";
                                             }
                                             let threadHeader = "[ Private SMS Thread: " + sumProtagName + " & " + sumContactName + " ]";
                                             if (sumContact.isGroup) {
@@ -616,24 +627,22 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             const summarizationRules = await getLlmInstructionText("messenger_chat_summarization", undefined, {
                                                 SUMMARY_WORD_LIMIT: String(summarization_words_limit)
                                             });
-                                            const systemPrompt = loreBlock + "[ SYSTEM INSTRUCTION ]\n" + summarizationRules + "\n\n" + threadHeader + "\n\n" + sumTranscript;
+                                            const sysPrompt = `${loreBlock}[ SYSTEM INSTRUCTION ]\n${summarizationRules}`.trim();
+                                            const userPrompt = `${threadHeader}\n\n${sumTranscript}`.trim();
                                             api.v1.ui.toast("Generating summary...", { type: "info" });
                                             isSummarizingChat = true;
                                             await renderChatWindow(contactId, false);
                                             try {
                                                 const genP = await getEffectiveGenParams();
-                                                const sumParams: GenerationParams = { ...genP, max_tokens: summarization_words_limit * 2 };
-                                                const sumResponse = await routedGenerate([{ role: "system", content: systemPrompt }], sumParams);
+                                                const sumParams: GenerationParams = { ...genP, max_tokens: Math.max(260, summarization_words_limit * 2) };
+                                                const sumResponse = await routedGenerate([{ role: "system", content: sysPrompt }, { role: "user", content: userPrompt }], sumParams);
                                                 await appendOutputTokenUsage((sumResponse?.choices?.[0]?.text || ""), sumParams.model, "Chat");
                                                 let summaryRaw = formatRawModelReply(
                                                     ((sumResponse && sumResponse.choices && sumResponse.choices[0] && sumResponse.choices[0].text) || "").trim(),
                                                     resolveModelCodeForFormatting(String(sumParams?.model || ""))
                                                 );
-                                                // Strip <think>...</think> blocks (reasoning models)
-                                                summaryRaw = summaryRaw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-                                                // Strip orphan </think> and open <think> (truncated reasoning block)
-                                                summaryRaw = summaryRaw.replace(/<\/think>/gi, "").trim();
-                                                summaryRaw = summaryRaw.replace(/<think>[\s\S]*/gi, "").trim();
+                                                // Strip reasoning artifacts (closed, truncated, unopened </think>, etc.)
+                                                summaryRaw = stripReasoningArtifacts(summaryRaw);
                                                 // Strip trailing *** chapter markers (model chapter-end convention)
                                                 summaryRaw = summaryRaw.replace(/\*{3,}\s*$/g, "").trim();
                                                 // Remove any trailing system instruction echo (starts with [SYSTEM INSTRUCTION] or ----)
@@ -647,7 +656,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             } catch(e) { api.v1.ui.toast("Error generating summary.", { type: "error" }); }
                                             finally {
                                                 isSummarizingChat = false;
-                                                await renderChatWindow(contactId, false);
+                                                await redrawChatIfOpen(contactId);
                                             }
                                         }
                                     })

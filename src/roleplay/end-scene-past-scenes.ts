@@ -11,6 +11,11 @@ async function getSceneArchive(): Promise<Record<string, ArchivedScene[]>> {
 async function saveSceneArchive(all: Record<string, ArchivedScene[]>): Promise<void> {
     await guardedHistoryStorageSet(STORAGE_KEY_SCENE_ARCHIVE, all);
 }
+// 9.1.11: what the app cache keeps for one chat (by thread id) and for one contact (by contact id).
+// Wipe, Delete and Link Lorebook all use these lists, so add a new store here.
+const CACHE_KEYS_BY_CHAT = ["snapshot_memo", "scene_cards", "chat_sim_left", "chat_sim_skip", "chat_sim_thought_frozen", "chat_sim_thoughts_read", "chat_sim_thought_peek"];
+const CACHE_KEYS_BY_CONTACT = ["chat_sim_hex", "snapshot_pov", "rp_conditions", "chat_sim_director", "daily_outfits",
+    "chat_sim_draft_msg", "chat_sim_attachment_media_body", "chat_sim_force_image", "chat_sim_force_scroll_bottom", "live_avatar_sd", "onlineState"];
 // A wiped or deleted chat also forgets its scene card and where its snapshots
 // were taken (8.71.0: those leaked into the next chat's photos).
 async function dropSceneArchive(tid: string): Promise<void> {
@@ -18,7 +23,7 @@ async function dropSceneArchive(tid: string): Promise<void> {
     try {
         const c = await getAppCache() as any;
         let dirty = false;
-        for (const k of ["snapshot_memo", "scene_cards"]) if (c[k] && typeof c[k] === "object" && tid in c[k]) { delete c[k][tid]; dirty = true; }
+        for (const k of CACHE_KEYS_BY_CHAT) if (c[k] && typeof c[k] === "object" && tid in c[k]) { delete c[k][tid]; dirty = true; }
         if (dirty) await saveAppCache(c);
     } catch {}
 }
@@ -32,7 +37,7 @@ async function archivedSceneImageIds(): Promise<Set<string>> {
     return out;
 }
 function sceneLineForSummary(m: ChatMessage, nameOf: (id: string) => string): string {
-    let t = String(m.text || "").replace(/\[?\s*⦗[\s\S]*?(?:⟭|⦘)\s*\]?/g, "[photo]").replace(/\s+/g, " ").trim();
+    let t = String(getActiveMsgText(m) || "").replace(/\[?\s*⦗[\s\S]*?(?:⟭|⦘)\s*\]?/g, "[photo]").replace(/\s+/g, " ").trim();
     if (!t) return "";
     if (t.length > 500) t = t.slice(0, 500) + "…";
     return m.senderId === SYSTEM_ID ? `(${t})` : `${nameOf(m.senderId)}: ${t}`;
@@ -49,18 +54,22 @@ async function endScene(contactId: string, count: number): Promise<boolean> {
     const nameOf = (id: string) => state.contacts.find(c => c.lorebookId === id)?.displayName || "Someone";
     let tx = sceneMsgs.map(m => sceneLineForSummary(m, nameOf)).filter(Boolean).join("\n");
     if (tx.length > 14000) tx = "(the start of the scene is left out)\n" + tx.slice(-14000);
-    const ctx = await buildSceneShotGenerationContext(contactId);
-    if (!ctx) return false;
-    const base = (ctx.messages.length && ctx.messages[ctx.messages.length - 1].role === "assistant" ? ctx.messages.slice(0, -1) : ctx.messages.slice());
-    base.push({ role: "user", content: `[ THE SCENE ]\n${tx}\n\n[ TASK. This scene is over. Write it up so the story can carry on without the full text. Answer in exactly this form and nothing else:\nTITLE: a title of at most five words\nSUMMARY: three to five sentences, past tense, third person, using the characters' names: where it was, what happened in order, how it ended, and anything that matters afterwards (promises, decisions, changed feelings, secrets learned, where people are now). Only what the scene shows. ]` } as Message);
-    const params = { ...ctx.params, max_tokens: 1100, temperature: Math.min(Number((ctx.params as any).temperature ?? 1), 0.5) } as GenerationParams;
-    const res = await routedGenerate(base, params);
+    const _allEnts = await api.v1.lorebook.entries();
+    const _ce = (_allEnts || []).find((e: any) => e && e.id === contactId);
+    const _sys = [
+        "You summarize completed roleplay scenes factually. Do NOT write in character, do NOT include thoughts or narration markers.",
+        _ce && String(_ce.text || "").trim() ? `--- Character: ${_ce.displayName || contact.displayName} ---\n${String(_ce.text).slice(0, 3000)}` : ""
+    ].filter(Boolean).join("\n\n");
+    const _user = `[ THE SCENE ]\n${tx}\n\n[ TASK. This scene is over. Write it up so the story can carry on without the full text. Answer in exactly this form and nothing else (no markdown bolding or bullets):\nTITLE: a title of at most five words\nSUMMARY: three to five sentences, past tense, third person, using the characters' names: where it was, what happened in order, how it ended, and anything that matters afterwards (promises, decisions, changed feelings, secrets learned, where people are now). Only what the scene shows. ]`;
+    const _gp = await getEffectiveGenParams();
+    const params = { ..._gp, max_tokens: 1100, temperature: Math.min(Number((_gp as any).temperature ?? 1), 0.5) } as GenerationParams;
+    const res = await routedGenerate([{ role: "system", content: _sys }, { role: "user", content: _user }], params);
     try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(params.model || ""), "End scene"); } catch {}   // 8.71.0
-    const raw = formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))).replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<\/?think>/gi, "").trim();
-    const tm = raw.match(/TITLE\s*\**\s*[:\-]\s*([^\n]*)/i);
-    const sm = raw.match(/SUMMARY\s*\**\s*[:\-]\s*([\s\S]*)$/i);
+    const raw = stripReasoningArtifacts(formatRawModelReply(String(res?.choices?.[0]?.text || "").trim(), resolveModelCodeForFormatting(String(params.model || ""))));
+    const tm = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?TITLE(?:\*\*)?\s*[:\-]\s*([^\n]*)/im);
+    const sm = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?SUMMARY(?:\*\*)?\s*[:\-]\s*([\s\S]*)$/im);
     const title = (tm ? tm[1] : "").replace(/["*]/g, "").trim().slice(0, 60) || "Scene";
-    const summary = (sm ? sm[1] : raw.replace(/TITLE[^\n]*\n?/i, "")).replace(/\s+/g, " ").trim().slice(0, 1400);
+    const summary = (sm ? sm[1] : raw.replace(/^\s*TITLE[^\n]*\n?/im, "")).replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 1400);
     if (summary.length < 30) { api.v1.error(`[Scene] the summary came back empty. The model returned:\n${raw.slice(0, 600)}`); return false; }
     // Re-read: the chat may have moved while the summary was written.
     const st2 = await getChatState();
@@ -132,12 +141,12 @@ async function openPastScenesModal(contactId: string, tid: string): Promise<void
                 api.v1.ui.part.text({ text: sc.summary, style: { fontSize: "0.82em", fontStyle: "italic", opacity: "0.85", margin: "0 0 8px", lineHeight: "1.45" } }),
                 api.v1.ui.part.text({ text: body, style: { fontSize: "0.8em", whiteSpace: "pre-wrap", lineHeight: "1.45", maxHeight: "50vh", overflowY: "auto" } }),
                 api.v1.ui.part.row({ style: { gap: "8px", margin: "10px 0 0" }, content: [
-                    api.v1.ui.part.button({ text: "Put back in the chat", style: { flex: "2", padding: "6px" }, callback: async () => {
+                    api.v1.ui.part.button({ text: "Put back in the chat", style: { flex: "2", padding: "6px" }, callback: noDoubleTap(async () => {
                         const ok = await restoreScene(contactId, tid, sceneId);
                         try { await handle?.close(); } catch {}
                         api.v1.ui.toast(ok ? "Scene put back in the chat." : "Could not find that scene.", { type: ok ? "success" : "warning" });
                         await renderChatWindow(contactId, false);
-                    } }),
+                    }) }),
                 ] }),
             ]
         });
@@ -159,7 +168,7 @@ async function openEndSceneModal(contactId: string, tid: string): Promise<void> 
             const ok = await endScene(contactId, count);
             api.v1.ui.toast(ok ? "Scene ended. Its summary is in the chat; the full scene is under Past scenes." : "Could not end the scene. See the console.", { type: ok ? "success" : "warning" });
         } catch (e) { api.v1.error("[Scene] could not end the scene", e); api.v1.ui.toast("Could not end the scene. See the console.", { type: "error" }); }
-        await renderChatWindow(contactId, false);
+        await redrawChatIfOpen(contactId);
     };
     const opts: UIPart[] = [];
     if (since >= 2) opts.push(api.v1.ui.part.button({ text: lastBreak >= 0 ? `Everything since the last scene (${since} messages)` : `The whole chat so far (${since} messages)`, style: { width: "100%", padding: "8px", margin: "3px 0" }, callback: async () => { await run(since); } }));

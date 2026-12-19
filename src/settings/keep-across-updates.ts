@@ -11,9 +11,16 @@
 // overridePanel (the panel value at the moment the previous choice was kept;
 // set only while that override is active).
 //
+// 9.1.11: std is a short hash of the standard value (the default in the header) of that
+// version. A value that equals it is not a choice of the player, so when a new version has
+// another standard value, the setting follows it. tools/join.js puts the standard values of
+// core/header.ts where the marker below is.
+//
 // The memory is saved in script storage and copied into the story, so it also
 // survives the script being deleted and added again.
-type ConfigMemoryEntry = { value: any; panel: any; version: string; overridePanel?: any };
+type ConfigMemoryEntry = { value: any; panel: any; version: string; overridePanel?: any; std?: string };
+const CONFIG_STANDARDS: Record<string, any> = /*@config-standards*/{};
+function _configHash(v: any): string { return npdHash(String(v).replace(/\s+/g, " ").trim()); }
 type ConfigMemory = { keys: Record<string, ConfigMemoryEntry> };
 const STORAGE_KEY_CONFIG_MEMORY = "config_memory";
 let _configMemory: ConfigMemory | null = null;
@@ -66,8 +73,9 @@ async function getConfigValue(key: string): Promise<any> {
     let mem: ConfigMemory;
     try { mem = await _loadConfigMemory(); } catch { return panel; }
     const e = mem.keys[key];
+    const std = key in CONFIG_STANDARDS ? _configHash(CONFIG_STANDARDS[key]) : undefined;
     if (!e) {
-        mem.keys[key] = { value: panel, panel, version: SCRIPT_VERSION };
+        mem.keys[key] = { value: panel, panel, version: SCRIPT_VERSION, ...(std ? { std } : {}) };
         _scheduleConfigMemorySave();
         return panel;
     }
@@ -76,7 +84,8 @@ async function getConfigValue(key: string): Promise<any> {
     if (e.overridePanel !== undefined && _sameConfigValue(panel, e.overridePanel)) {
         // Still keeping the previous choice; the panel has not been touched.
         value = e.value;
-    } else if (e.version !== SCRIPT_VERSION && !_sameConfigValue(panel, e.panel) && !_sameConfigValue(panel, e.value)) {
+    } else if (e.version !== SCRIPT_VERSION && !_sameConfigValue(panel, e.panel) && !_sameConfigValue(panel, e.value)
+        && !(e.std && e.std !== std && _configHash(e.value) === e.std)) {
         // New version, and the panel no longer shows what it showed before: reset.
         e.overridePanel = panel;
         value = e.value;
@@ -89,7 +98,8 @@ async function getConfigValue(key: string): Promise<any> {
         e.value = panel;
         delete e.overridePanel;
     }
-    if (!_sameConfigValue(e.panel, panel) || e.version !== SCRIPT_VERSION) changed = true;
+    if (!_sameConfigValue(e.panel, panel) || e.version !== SCRIPT_VERSION || e.std !== std) changed = true;
+    if (std) e.std = std; else delete e.std;
     e.panel = panel;
     e.version = SCRIPT_VERSION;
     if (changed) _scheduleConfigMemorySave();

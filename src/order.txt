@@ -26,6 +26,7 @@ sound-voices.ts
 core/state-management.ts
 generation/progress-check-redraw.ts
 messenger/threads-awareness-names.ts
+contacts/deleted-contacts.ts
 images/prompt-notes-context-text.ts
 storage/chat-state-checks-player-contact.ts
 images/prompt-toolbar-avatar-prompts.ts
@@ -33,6 +34,7 @@ storage/chat-state-split-temp-backups.ts
 storage/chat-state-snapshot.ts
 storage/contacts-backup-recovery.ts
 storage/lorebook-data.ts
+storage/chat-state-merge.ts
 storage/chat-state-load-save.ts
 storage/legacy-data-migration.ts
 core/utilities-modals.ts
@@ -76,6 +78,7 @@ weather/phone-background-images.ts
 weather/tempest-app.ts
 ui/background-parsing.ts
 settings/page-sections.ts
+settings/updates.ts
 settings/modal.ts
 settings/outfit-location-providers.ts
 contacts/colors-fields-adding.ts

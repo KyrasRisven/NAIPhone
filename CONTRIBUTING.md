@@ -31,7 +31,26 @@ The main script is split into parts: `src/<theme>/<subtheme>.ts`, or `src/<theme
 
 ## Releasing
 
-Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. The header is in `src/core/header.ts`. `SCRIPT_VERSION` and `updateNote` are in `src/core/constants-storage-keys-update-note.ts`. Then `npm run check`, and attach `dist/NAIPhone.naiscript` (renamed `NAIPhone-vX.Y.Z.naiscript`) to a GitHub release. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
+Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. The header is in `src/core/header.ts`. `SCRIPT_VERSION` and `updateNote` are in `src/core/constants-storage-keys-update-note.ts`. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
+
+There are two types of release:
+
+| Type | Tag | File | Release text |
+|---|---|---|---|
+| Full release | `v9.1.11` | `NAIPhone-9.1.11.zip`: both NAIPhone scripts, the bridge and the apps | `RELEASE_NOTES.md` |
+| App release | `mapr-v1.0.57` | the `.naiscript` file of that app | `apps/mapr/RELEASE_NOTES.md` |
+
+For an app release, bump the app's header `version:`, the version that it reports to the phone, and its version in `apps/apps.json`. Add its notes to `CHANGELOG.md` under a heading of its own, such as `## Mapr 1.0.57`. Do not bump NAIPhone. If the app does not work with older NAIPhone versions, set `needsNaiphone` in its `apps/apps.json` entry, for example `"needsNaiphone": "9.1.12"`. The bridge and the App Store then warn players who have an older NAIPhone.
+
+Then make the release:
+
+1. Write the release text for the new version in the file from the table. It replaces the text of the last release, and it is the whole text of the GitHub release. The first line must name the version.
+2. Run `npm run check`. Commit, and merge into `main`.
+3. In the Actions tab, run **Draft release** on `main`, and choose "full release" or the app. It runs the checks again, and creates a draft release with the text and the file.
+4. Read the draft on the Releases page. To change it, commit the change and run **Draft release** again.
+5. Click **Publish release**. The workflow `pages.yml` then builds the GitHub Pages site again from all releases, with the newest version of each script, and writes the address of that Pages site into the copied bridge. Tampermonkey updates the bridge from there (`@updateURL`, since bridge 8.4.29), and the bridge's "Latest release" button reads the scripts from there. The bridge itself comes only from a full release. `pages.yml` also gives the "Latest" mark on GitHub back to the newest full release.
+
+The one-time setup of GitHub Pages is in [docs/release-setup.md](docs/release-setup.md), for the main repo and for a backup repo. The backup repo holds a copy of the Pages site, and the bridge reads it when the main site does not answer.
 
 ## Things that have bitten us
 

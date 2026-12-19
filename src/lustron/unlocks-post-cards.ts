@@ -11,29 +11,40 @@ async function lustronHasFreeAccess(creator: LustronCreator | null | undefined):
     return creator.freeAccess === true || await lustronFreeForAll();
 }
 
+// 9.1.11: reads the saved post first and takes the Credits last. Before, a second
+// tap paid again, and a post that was gone cost Credits too.
+const _lustronUnlocking = new Set<string>();
 async function lustronUnlockPost(creatorId: string, post: LustronPost): Promise<boolean> {
     if (post.unlocked || post.type === "poll") return true;
+    if (_lustronUnlocking.has(post.id)) return false;
+    _lustronUnlocking.add(post.id);
+    try { return await lustronUnlockPostNow(creatorId, post); } finally { _lustronUnlocking.delete(post.id); }
+}
+async function lustronUnlockPostNow(creatorId: string, post: LustronPost): Promise<boolean> {
+    const data = await getLustronData();
+    const creator = data.creators[creatorId];
+    const stored = (creator?.posts || []).find(p => p.id === post.id);
+    if (!creator || !stored) {
+        api.v1.ui.toast("This post is gone. Nothing was charged.", { type: "warning" });
+        return false;
+    }
+    if (stored.unlocked) return true;
     if (post.type === "image" && !String(post.content || "").trim()) {
         api.v1.ui.toast("This post has no picture to unlock (the model did not write one). Nothing was charged.", { type: "warning" });
         return false;
     }
-    const _free = await lustronHasFreeAccess((await getLustronData()).creators[creatorId]);
+    const _free = await lustronHasFreeAccess(creator);
     const clickrData = await getClickrData();
     const price = _free ? 0 : Math.max(0, Math.trunc(post.price || 0));
     if (clickrData.clickrScore < price) {
         api.v1.ui.toast("Not enough Credits.", { type: "warning" });
         return false;
     }
-    clickrData.clickrScore -= price;
-    await saveClickrData(clickrData);
-    const data = await getLustronData();
-    const creator = data.creators[creatorId];
-    if (!creator) return false;
-    const stored = (creator.posts || []).find(p => p.id === post.id);
-    if (!stored) return false;
     stored.unlocked = true;
     creator.income = (creator.income || 0) + price;
     await saveLustronData(data);
+    clickrData.clickrScore -= price;
+    await saveClickrData(clickrData);
     if (stored.type === "image" && stored.content) {
         const chatState = await getChatState();
         const sender = chatState.contacts.find(c => c.lorebookId === creatorId) || null;

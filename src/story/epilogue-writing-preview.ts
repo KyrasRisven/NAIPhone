@@ -1,5 +1,5 @@
 // ── Story: epilogue writing & preview ───────────────────────────────────────
-const EPILOGUE_MIN_PART_TOKENS = 350;
+const EPILOGUE_MIN_PART_TOKENS = 280;
 var _epiPlan: { total: number; done: number } = { total: 1, done: 0 };
 var _epiBudgetLeft: number | null = null;   // set when a part was refused for lack of allowance
 
@@ -59,7 +59,13 @@ async function generateEpiloguePart(soFar: string, part: number, total: number, 
         tone === "as the story has been"
             ? "- Keep the mood the story already has."
             : `- The mood is ${tone}. Commit to it.`,
-        ...kind.rules,
+        ...(total > 1
+            ? kind.rules.filter(r => {
+                if (part > 0 && /\bopen at the new moment\b/i.test(r)) return false;
+                if (part < total - 1 && /\bend on an image or an action\b/i.test(r)) return false;
+                return true;
+            })
+            : kind.rules),
         `- ${len.rule}`,
         "- Output only the prose.",
         brief ? `\n${brief}` : "",
@@ -167,15 +173,21 @@ async function openEpiloguePreview(prose: string, when: string): Promise<void> {
                         callback: async () => {
                             handle?.close();
                             api.v1.ui.toast("Writing another\u2026", { type: "info" });
-                            const next = await generateEpilogue();
-                            if (!next) { api.v1.ui.toast("Nothing usable came back.", { type: "error" }); return; }
-                            await openEpiloguePreview(next, when);
+                            // 9.1.11: when the new one fails, the old one comes back.
+                            const planBefore = { ..._epiPlan };
+                            let next = "";
+                            try { next = await generateEpilogue(); } catch (e) { api.v1.error("[Epilogue] again failed", e); }
+                            if (!next) {
+                                _epiPlan = planBefore;
+                                api.v1.ui.toast("Nothing usable came back. Your epilogue is unchanged.", { type: "warning" });
+                            }
+                            await openEpiloguePreview(next || prose, when);
                         }
                     }),
                     api.v1.ui.part.button({
                         text: "Write it in",
                         style: { flex: "1", padding: "8px", fontSize: "0.82em", fontWeight: "bold" },
-                        callback: async () => {
+                        callback: noDoubleTap(async () => {
                             const ok = await api.v1.permissions.request("documentEdit", "Required to write the epilogue into the story.");
                             if (!ok) { api.v1.ui.toast("Permission denied.", { type: "error" }); return; }
                             handle?.close();
@@ -183,7 +195,7 @@ async function openEpiloguePreview(prose: string, when: string): Promise<void> {
                             await api.v1.document.append("\n\n" + head + prose);
                             api.v1.ui.toast("Written into the story.", { type: "success" });
                             if (st.snapshot) await takeEpilogueSnapshot(st.snapshot, when);
-                        }
+                        })
                     })
                 ]
             })
@@ -317,6 +329,9 @@ async function openEpilogueModal(): Promise<void> {
                             style: { flex: "2", padding: "9px", fontWeight: "bold" },
                             callback: async () => {
                                 handle?.close();
+                                // 9.1.11: what is typed now, not what was set when the window opened.
+                                const _stNow = await epilogueSettings();
+                                const whenNow = (_stNow.custom.trim() || _stNow.skip).trim();
                                 api.v1.ui.toast("Skipping ahead\u2026", { type: "info" });
                                 let prose = "";
                                 try {
@@ -332,7 +347,7 @@ async function openEpilogueModal(): Promise<void> {
                                         : "Nothing usable came back. Try again.", { type: _epiBudgetLeft !== null ? "warning" : "error" });
                                     return;
                                 }
-                                await openEpiloguePreview(prose, when);
+                                await openEpiloguePreview(prose, whenNow);
                             }
                         })
                     ]

@@ -149,7 +149,15 @@ const CAMERA_PROMPT_FALLBACK = [
 ].join("\n");
 
 // The button. Everything above exists so this can be short.
+// 9.1.11: the photo is stored only after its prompt is written, so "pending" is
+// empty for some seconds. This flag stops a second photo in that time.
+let _cameraShotBusy = false;
 async function captureStorySnapshot(aspect: 'V' | 'S' | 'H', userNote: string): Promise<void> {
+    if (_cameraShotBusy) { api.v1.ui.toast("A snapshot is still developing.", { type: "info" }); return; }
+    _cameraShotBusy = true;
+    try { await captureStorySnapshotNow(aspect, userNote); } finally { _cameraShotBusy = false; }
+}
+async function captureStorySnapshotNow(aspect: 'V' | 'S' | 'H', userNote: string): Promise<void> {
     const target = await resolveCameraTarget();
     if (!target) {
         api.v1.ui.toast("Nothing to photograph — the story is empty.", { type: "error" });
@@ -157,7 +165,6 @@ async function captureStorySnapshot(aspect: 'V' | 'S' | 'H', userNote: string): 
     }
     const sectionId = target.sectionId;
 
-    const _shotModel = await resolveImageModel(null, await getCameraModel(), true);
     const id = `cam_${api.v1.uuid().replace(/-/g, "").slice(0, 8)}`;
     phoneCue("shutter");
     api.v1.ui.toast("Composing the shot\u2026", { type: "info" });
@@ -193,6 +200,8 @@ async function captureStorySnapshot(aspect: 'V' | 'S' | 'H', userNote: string): 
         ...(target.mode !== "latest" || !_locOut.loc ? { skipLocation: true } : { resolvedLocation: _locOut.loc })
     });
 
+    // 9.1.11: after the prompt, so a cancelled or failed shot does not count in the budget.
+    const _shotModel = await resolveImageModel(null, await getCameraModel(), true);
     const anchor: CameraAnchor = {
         id, sectionId, status: "pending", aspect, prompt,
         mode: target.mode, offset: target.offset, passage: target.passage,

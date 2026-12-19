@@ -137,13 +137,31 @@ function ensurePlayerProfileContact(state: ChatStorage, protagonistName?: string
     return created;
 }
 
+/** True when nothing was ever set on the player record and nobody has a chat with it. */
+function isEmptyProtagonistShell(state: ChatStorage, shell: ChatContact): boolean {
+    if (state.currentPersonaId === PROTAGONIST_ID) return false;
+    const plain = new Set(["lorebookId", "displayName", "charId", "isGroup", "inContacts"]);
+    for (const [k, v] of Object.entries(shell as any)) {
+        if (plain.has(k) || v === undefined || v === null || v === "" || v === false) continue;
+        if (Array.isArray(v) && v.length === 0) continue;
+        return false;
+    }
+    if (Object.keys(state.threads || {}).some(tid => tid.includes(PROTAGONIST_ID) && (state.threads[tid] || []).length > 0)) return false;
+    return !(state.contacts || []).some(c => Array.isArray(c.memberIds) && c.memberIds.includes(PROTAGONIST_ID));
+}
+
 function removeDuplicateProtagonistShells(state: ChatStorage): boolean {
     let dirty = false;
     for (const shell of (state.contacts || []).filter(c => c.lorebookId === PROTAGONIST_ID)) {
         const shellName = (shell.displayName || "").trim().toLowerCase();
         if (!shellName) continue;
+        // 9.1.11: only an unused, empty shell beside the linked player profile. A
+        // contact that has the player's name removed the player profile, with its
+        // picture, looks and chats.
+        if (!isEmptyProtagonistShell(state, shell)) continue;
         const twin = (state.contacts || []).find(c =>
-            c.lorebookId !== PROTAGONIST_ID && !c.isGroup &&
+            c.lorebookId !== PROTAGONIST_ID && !c.isGroup && c.inContacts !== false &&
+            c.lorebookId === state.currentPersonaId &&
             (c.displayName || "").trim().toLowerCase() === shellName
         );
         if (twin) {

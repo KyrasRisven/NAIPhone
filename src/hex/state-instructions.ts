@@ -101,7 +101,7 @@ function hexViceLine(v: HexVice, level: number): string {
     const n = v.name;
     if (v.mode === "crave") return `- ${n}: a ${HEX_STRENGTH[level]} stronger pull toward ${n} than they are written with${level >= 8 ? "; it is close to a compulsion and hard to think past" : ""}.`;
     if (v.mode === "cant") return `- ${n}: they still want it as much as they ever did, but something stops them: ${level >= 8 ? "they physically cannot bring themselves to, however hard they try" : level >= 5 ? "every time they reach for it, they find they cannot go through with it" : "they keep talking themselves out of it"}. Let the conflict between wanting and not being able to show.`;
-    return `- ${n}: the desire is ${level >= 8 ? "completely" : level >= 5 ? "largely" : "noticeably less"} gone. They have little or no interest in it now, which may puzzle them and the people who know them.`;
+    return `- ${n}: the desire is ${level >= 8 ? "completely" : level >= 5 ? "largely" : "partly"} gone. They have ${level >= 5 ? "little or no" : "less"} interest in it now, which may puzzle them and the people who know them.`;
 }
 
 // Creeping: the hex arrives in five steps, one every N of their replies.
@@ -243,6 +243,12 @@ function hexRuleLines(h: HexState): string[] { return hexLines(h.rules).filter(h
 function hexBlockedCount(h: HexState): number {
     return hexLines(h.facts).length + hexLines(h.rules).length - hexFactLines(h).length - hexRuleLines(h).length;
 }
+// 9.1.11: getHex leaves out a looks line or a break condition that is not adult-safe. The
+// Hex screen asks here whether that happened, so it can say so.
+async function hexIgnoredFields(contactId: string): Promise<{ looks: boolean; breakWhen: boolean }> {
+    const m = ((await getAppCache() as any).chat_sim_hex || {})[contactId] || {};
+    return { looks: !hexLineIsAdultSafe(m.looks), breakWhen: !hexLineIsAdultSafe(m.breakWhen) };
+}
 function hexIsActive(h: HexState): boolean {
     return Object.keys(h.dials).length > 0 || hexFactLines(h).length > 0 || hexRuleLines(h).length > 0 || (h.vices || []).length > 0 || !!(h.looks || "").trim()
         || Object.keys(h.crushes || {}).length > 0;
@@ -323,15 +329,21 @@ function hexTriggeredRules(rules: string[], playerText: string): string[] {
 
 // The block for one character. consume=true counts this reply against the
 // "wears off" timer and the creep. threadContactId finds the player's latest
-// message, for triggers.
-async function hexInstructionFor(contactId: string, name: string, consume: boolean, threadContactId?: string): Promise<string> {
+// message, for triggers. 9.1.11: with commits, the counting waits until the reply
+// is saved. It is skipped when the hex changed meanwhile (the player edited it).
+async function hexInstructionFor(contactId: string, name: string, consume: boolean, threadContactId?: string, commits?: ReplyCommits): Promise<string> {
     let h = await getHex(contactId);
+    const _before = JSON.stringify(h);
+    const _count = async (patch: Partial<HexState>) => {
+        if (!commits) { await setHex(contactId, patch); return; }
+        commits.push(async () => { if (JSON.stringify(await getHex(contactId)) === _before) await setHex(contactId, patch); });
+    };
     if (!hexIsActive(h)) {
         // 9.1.10: aftermath. For a few replies after a hex ends they are back to
         // themselves but remember how they were, and that shows.
         if (h.aftermath) {
             const a = h.aftermath;
-            if (consume) await setHex(contactId, { aftermath: a.left > 1 ? { ...a, left: a.left - 1 } : null, wornOff: false });
+            if (consume) await _count({ aftermath: a.left > 1 ? { ...a, left: a.left - 1 } : null, wornOff: false });
             if (a.left === a.total) {
                 return `[ AFTERMATH. The hex on ${name} has just ended (${a.how}). They are back to their usual self, and they remember everything they said and did under it${a.what ? ` (${a.what})` : ""}. `
                     + (h.awareness === "unaware"
@@ -342,7 +354,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             return `[ ${name} came out from under a hex only recently and is still dealing with how they acted under it, a little less with each message. Show it, don't explain it. ]`;
         }
         if (h.wornOff && consume) {
-            await setHex(contactId, { wornOff: false });
+            await _count({ wornOff: false });
             return `[ ${name} is back to exactly how they were before. ]`;
         }
         return "";
@@ -361,10 +373,11 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     try { _hexSheet = await getCharacterSheet(contactId); } catch {}
     // 9.1.10: a gradual change takes its step before this reply, so the reply
     // already shows the new value and hears what moved.
+    let _stepPatch: Partial<HexState> = {};
     if (consume && h.pending) {
         const step = await hexPendingStep(h, _hexSheet);
-        await setHex(contactId, { ...step.patch, changed: [...h.changed, ...step.lines].slice(-12) });
-        h = await getHex(contactId);
+        _stepPatch = { ...step.patch, changed: hexAddChanges(h.changed, step.lines) };
+        h = { ...h, ..._stepPatch };
     }
     for (const d of HEX_DIALS) {
         const target = h.dials[d.id];
@@ -406,7 +419,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
         // Their traits right now (the sheet's, moved by this hex), which shape
         // how each crush shows (src/hex/blends.ts).
         const styled = (lv: number) => { const s = crushBlendWords(lv, _traitsNow).join(" "); return s ? " " + s : ""; };
-        const known = new Set(state.contacts.map(c => c.lorebookId));
+        const known = new Set(state.contacts.map(c => c.lorebookId).filter(id => !isDeletedContact(state, id)));
         for (const id of Array.from(new Set([...Object.keys(usual), ...Object.keys(set)]))) {
             if (!known.has(id)) continue;   // someone no longer in the story
             const who = id === casterId ? me : await resolveDisplayName(id);
@@ -473,7 +486,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
 
     let justCrept = false;
     if (consume) {
-        const patch: Partial<HexState> = {};
+        const patch: Partial<HexState> = { ..._stepPatch };
         if (_changedNow.length) patch.changed = [];
         if (h.creepIdx && h.creepStep < HEX_CREEP_STEPS) {
             const every = HEX_CREEP[h.creepIdx].every;
@@ -486,7 +499,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             if (left <= 0) Object.assign(patch, await hexEndPatch(contactId, h, "it wore off"));
             else patch.left = left;
         }
-        if (Object.keys(patch).length) await setHex(contactId, patch);
+        if (Object.keys(patch).length) await _count(patch);
     }
 
     const cause = await hexCausePhrase(h.cause, me);

@@ -238,7 +238,7 @@ async function renderPhoneClickr(): Promise<void> {
     
     // Check if there are characters with 0 messages
     const hasCharactersWithoutMessages = state.contacts.some(c => 
-        !c.isGroup && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID &&
+        !c.isGroup && c.inContacts !== false && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID &&
         (() => {
             const threadId = getThreadId(state.currentPersonaId, c.lorebookId, false);
             const messages = state.threads[threadId] || [];
@@ -247,32 +247,23 @@ async function renderPhoneClickr(): Promise<void> {
     );
     const partyStarterEligibleCount = getPartyStarterEligibleContacts(state).length;
     const hasAnyPersonalPingTargets = state.contacts.some(c =>
-        !c.isGroup && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
+        !c.isGroup && c.inContacts !== false && c.lorebookId !== state.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
     );
     const canBuyRandomPing = clickrData.clickrScore >= RANDOM_PING_COST && hasAnyPersonalPingTargets && !_generationBusy;
     const canBuyGiveAHand = adultContentEnabled && clickrData.clickrScore >= GIVE_A_HAND_COST && hasCharactersWithoutMessages && !_generationBusy;
-    const canBuyPartyStarter = clickrData.clickrScore >= PARTY_STARTER_COST && partyStarterEligibleCount >= 2 && !_generationBusy;
+    const canBuyPartyStarter = clickrData.clickrScore >= PARTY_STARTER_COST && partyStarterEligibleCount >= PARTY_STARTER_MIN_CONTACTS && !_generationBusy;
     const canBuyOopsie = adultContentEnabled && clickrData.clickrScore >= 300 && !_generationBusy;
     const canBuyOopsieChoice = adultContentEnabled && clickrData.clickrScore >= GET_THE_OOPSIE_COST && !_generationBusy;
     const bloomrDataForPeek = await getBloomrData();
-    const peekEligibleCount = Object.keys(bloomrDataForPeek).filter(id => {
-        if (!id) return false;
-        if (id === state.currentPersonaId || id === PROTAGONIST_ID) return false;
-        const p = bloomrDataForPeek[id];
-        if (!p || typeof p !== "object") return false;
-        return _normalizeBloomrMatches((p as any).matches).length === 0;
-    }).length;
+    // 9.1.11: the same list as the pickers (openPeekAMatchTargetSelection).
+    const _shopProfiles = await _listClickrBloomrProfileTargets();
+    const peekEligibleCount = _shopProfiles.filter(t => _normalizeBloomrMatches((bloomrDataForPeek[t.lorebookId] as any)?.matches).length === 0).length;
     const canBuyPeekAMatch = clickrData.clickrScore >= PEEK_A_MATCH_COST && peekEligibleCount > 0 && !_generationBusy;
-    const bloomrProfileCount = Object.keys(bloomrDataForPeek).filter(id => {
-        if (!id) return false;
-        if (id === state.currentPersonaId || id === PROTAGONIST_ID) return false;
-        const p = bloomrDataForPeek[id];
-        return p && typeof p === "object";
-    }).length;
+    const bloomrProfileCount = _shopProfiles.length;
     const canBuyMatchMaker = clickrData.clickrScore >= MATCH_MAKER_COST && bloomrProfileCount >= 2 && !_generationBusy;
 
-    const meetsPartyStarterReq = partyStarterEligibleCount >= 2;
-    const meetsPeekAMatchReq = Object.keys(bloomrDataForPeek).length >= 1;
+    const meetsPartyStarterReq = partyStarterEligibleCount >= PARTY_STARTER_MIN_CONTACTS;
+    const meetsPeekAMatchReq = peekEligibleCount > 0;
     const meetsMatchMakerReq = bloomrProfileCount >= 2;
 
     statsContent.push(
@@ -304,7 +295,7 @@ async function renderPhoneClickr(): Promise<void> {
                                 const data = await getClickrData();
                                 if (data.clickrScore < hardcoreGemPrice) return;
                                 data.clickrScore -= hardcoreGemPrice;
-                                await saveClickrData(data);
+                                await saveClickrData(data, true);
                                 data.hardcoreGems = (data.hardcoreGems || 0) + 1;
                                 await saveClickrData(data);
                             } finally {
@@ -336,21 +327,21 @@ async function renderPhoneClickr(): Promise<void> {
                                 if (_currentScreen === "clickr") await renderPhoneClickr();
                                 const s = await getChatState();
                                 const allPersonal = s.contacts.filter(c =>
-                                    !c.isGroup && c.lorebookId !== s.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
+                                    !c.isGroup && c.inContacts !== false && c.lorebookId !== s.currentPersonaId && c.lorebookId !== PROTAGONIST_ID
                                 );
                                 const emptyThreadChars = allPersonal.filter(c => {
                                     const threadId = getThreadId(s.currentPersonaId, c.lorebookId, false);
                                     return (s.threads[threadId] || []).length === 0;
                                 });
                                 const pickPool = emptyThreadChars.length > 0 ? emptyThreadChars : allPersonal;
-                                if (pickPool.length === 0) return;
+                                if (pickPool.length === 0) throw new Error("No contacts."); // 9.1.11: gives the Credits back
                                 const selectedChar = pickPool[api.v1.random.int(0, pickPool.length - 1)];
                                 const threadId = getThreadId(s.currentPersonaId, selectedChar.lorebookId, false);
                                 s.threads[threadId] = s.threads[threadId] || [];
                                 const _rpPrefs = await getPrefs();
                                 applyClickrAutoRealismForThread(s, threadId, "rp", _rpPrefs);
                                 await saveChatState(s);
-                                await generateChatReply(
+                                const sent = await generateChatReply(
                                     selectedChar.lorebookId,
                                     null,
                                     false,
@@ -358,6 +349,8 @@ async function renderPhoneClickr(): Promise<void> {
                                     undefined,
                                     async (cid) => { await setNewMessageNotice(cid); }
                                 );
+                                // 9.1.11: the reply shows its own error and does not throw.
+                                if (!sent) throw new Error("No message came. You got your Credits back.");
                             } catch (e) {
                                 if (pointsSpent) {
                                     const refundData = await getClickrData();
@@ -368,7 +361,7 @@ async function renderPhoneClickr(): Promise<void> {
                                 api.v1.ui.toast(`Random Ping failed: ${String(e).slice(0, 140)}`, { type: "error" });
                             } finally {
                                 _isClickrShopBusy = false;
-                                await renderPhoneClickr();
+                                if (_currentScreen === "clickr") await renderPhoneClickr();
                             }
                         }
                     }),
@@ -387,7 +380,7 @@ async function renderPhoneClickr(): Promise<void> {
                         }
                     }),
                     "Something interesting is happening right now, but don't worry, you will be invited.",
-                    { met: meetsPartyStarterReq, requirementLabel: "Requires at least 2 contacts." }
+                    { met: meetsPartyStarterReq, requirementLabel: `Requires at least ${PARTY_STARTER_MIN_CONTACTS} contacts.` }
                 ),
                 buildClickrShopRow(
                     api.v1.ui.part.button({
@@ -454,7 +447,7 @@ async function renderPhoneClickr(): Promise<void> {
                         }
                     }),
                     "Reveals character's activity on Bloomr.",
-                    { met: meetsPeekAMatchReq, requirementLabel: "Requires at least one Bloomr profile." }
+                    { met: meetsPeekAMatchReq, requirementLabel: "Requires a Bloomr profile with no matches yet." }
                 ),
                 buildClickrShopRow(
                     api.v1.ui.part.button({

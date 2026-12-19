@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797527836877
-version: 1.41.0
+updatedAt: 1797950000000
+version: 1.44.1
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -148,7 +148,7 @@ class NAIPhoneExternalAppClient {
   private lastHostConnectedAt = 0;
   private pendingRpcs = new Map<
     string,
-    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any }
+    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any; arm?: (ms: number) => any; timeoutMs?: number }
   >();
   private openHandler: ((reason: string, hostCtx: any, params?: Record<string, any>) => Promise<void>) | null = null;
   private leaveHandler: ((nextScreen: string, hostCtx: any) => Promise<void>) | null = null;
@@ -384,13 +384,24 @@ class NAIPhoneExternalAppClient {
   async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
     const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
-      const timer = api.v1.timers.setTimeout(() => {
-        if (this.pendingRpcs.has(requestId)) {
-          this.pendingRpcs.delete(requestId);
-          reject(new Error(`NAIPhone RPC "${method}" timed out`));
-        }
-      }, timeoutMs);
-      this.pendingRpcs.set(requestId, { resolve, reject, timer });
+      // 1.43.1: the host sends rpc:progress (host 9.1.11+) while an AI call waits
+      // in its line ("queued") and when it starts ("started"). The timeout counts
+      // from "started", so time in line does not end a call that the host still
+      // runs later.
+      // arm() starts the timeout again. An older timer does nothing.
+      let token = 0;
+      const arm = (wait: number): any => {
+        const mine = ++token;
+        return api.v1.timers.setTimeout(() => {
+          if (mine !== token) return;
+          if (this.pendingRpcs.has(requestId)) {
+            this.pendingRpcs.delete(requestId);
+            reject(new Error(`NAIPhone RPC "${method}" timed out`));
+          }
+        }, wait);
+      };
+      const timer = arm(timeoutMs);
+      this.pendingRpcs.set(requestId, { resolve, reject, timer, arm, timeoutMs });
       this.sendToHost({
         type: "rpc:request",
         requestId,
@@ -461,6 +472,15 @@ class NAIPhoneExternalAppClient {
       }
       return;
     }
+    // 1.43.1: see rpc().
+    if (t === "rpc:progress") {
+      const pending = this.pendingRpcs.get(String(data.requestId || ""));
+      if (pending && pending.arm) {
+        if (data.stage === "queued") pending.timer = pending.arm(15 * 60 * 1000);
+        else if (data.stage === "started") pending.timer = pending.arm(pending.timeoutMs || 15000);
+      }
+      return;
+    }
     if (t === "rpc:response") {
       const reqId = String(data.requestId || "");
       const pending = this.pendingRpcs.get(reqId);
@@ -523,7 +543,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.41.0",
+  version: "1.44.1",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -2453,6 +2473,27 @@ type StreamChatLine = {
 
 // 1.13.0: One Location Chat line that reached the stream (see handleInRoomEvents).
 type StreamPlayerFrame = "off_camera" | "on_camera";
+// 1.44.1: Tips by name, and the contacts who chatted, over a whole hosted stream.
+type HostStreamTally = { tips: Record<string, number>; contactIds: string[] };
+
+function normalizeHostTally(raw: any): HostStreamTally {
+  const out: HostStreamTally = { tips: {}, contactIds: [] };
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries((raw.tips || {}) as Record<string, any>).slice(0, 200)) if (Number(v) > 0) out.tips[k] = Math.trunc(Number(v));
+  if (Array.isArray(raw.contactIds)) out.contactIds = raw.contactIds.map((x: any) => String(x || "")).filter(Boolean).slice(0, 60);
+  return out;
+}
+
+// Adds the chat lines to the tally. A stream from an older version starts its tally with the lines that it still has.
+function tallyHostChat(s: ActiveStreamSession, skipIds: Set<string>): void {
+  const t = s.hostTally || (s.hostTally = { tips: {}, contactIds: [] });
+  for (const c of s.chatLog) {
+    if (skipIds.has(c.id)) continue;
+    if (c.kind === "superchat" && c.amount) t.tips[c.authorName] = (t.tips[c.authorName] || 0) + c.amount;
+    if (c.kind === "contact" && c.contactId && !t.contactIds.includes(c.contactId)) t.contactIds.push(c.contactId);
+  }
+}
+
 type StreamRoomEvent = {
   id: string;
   senderName: string;
@@ -2465,6 +2506,8 @@ type StreamRoomEvent = {
   consumedAtBeat: number | null;
   // True after an auto reaction of the live chat.
   reacted?: boolean;
+  // 1.44.1: The streamer's action or speech before this line of the streamer. A deleted line brings it back.
+  prevText?: string;
 };
 
 type StreamGoalState = {
@@ -2474,6 +2517,8 @@ type StreamGoalState = {
   completedNotified: boolean;
   // 1.18.0: The goal ladder tier that this goal is (see "Tip menu & goal ladder"). Left out for a plain goal.
   ladderStepId?: string;
+  // 1.44.1: The streamer already celebrated the full goal on a beat.
+  celebrated?: boolean;
 };
 
 type StreamPollOption = {
@@ -2597,6 +2642,10 @@ type BeatUndoSnapshot = {
   cohostId?: string;
   cohostName?: string;
   cohostGender?: string;
+  // 1.44.1: The place of a hosted stream. A rewind after a move keeps the camera and the background of the new place.
+  streamLocationId?: string;
+  // 1.44.1: See ActiveStreamSession.
+  hostTally?: HostStreamTally;
   // 1.14.0: A hosted stream's tips, peak and guest lines before the beat.
   sessionTipsEarned?: number;
   peakViewers?: number;
@@ -2650,6 +2699,9 @@ type StreamerChannelProfile = {
   // 1.8.7: true when the roster came from the built-in fallback list because the generation failed.
   // ensureStreamerChannelProfile tries again later instead of keeping the fallback list forever.
   isFallback?: boolean;
+  // 1.43.0: true when the roster came from a <<<STREAMR_DATA>>> block. Such a roster counts with fewer than 30
+  // viewers, so Streamr does not make a new one over it.
+  fromLore?: boolean;
 };
 
 type ChannelMemoryRecord = {
@@ -2804,6 +2856,8 @@ type ActiveStreamSession = {
   awayCamByHand?: boolean;
   // True after the player picked "Leave Desk Cam (BRB)": the banner hides, but the player is still away.
   awayBannerSeen?: boolean;
+  // 1.44.1: Who tipped and which contacts chatted, for the recap. The chat log keeps only the last 36 lines.
+  hostTally?: HostStreamTally;
   sessionTipsEarned?: number;
   peakViewers?: number;
   hostGuestLines?: HostGuestLine[];
@@ -2883,6 +2937,9 @@ type StreamrSettings = {
   // 1.26.0: How often an encounter is a nearby event. "mixed" by default.
   irlEncounterEvents: IrlEncounterEvents;
   chatBoxHeight: StreamChatBoxHeight;
+  // 1.44.0: The newest message is at the top of the chat and of the chat box on the image. False by default: the
+  // newest message is at the bottom.
+  chatNewestAtTop: boolean;
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
   chatOverlayCorner: ChatOverlayCorner;
@@ -2906,6 +2963,12 @@ type StreamrSettings = {
   useLorebookTags: boolean;
   // 1.11.4: The most lorebook text (in estimated tokens) that one Streamr AI call sends. 0 means no limit.
   loreTokenCap: number;
+  // 1.43.0: Read the <<<STREAMR_DATA>>> blocks when Streamr opens and they changed. True by default.
+  readStreamrData: boolean;
+  // 1.43.0: Write the Tags menu changes to the ## streamr: tags in the Lorebook. False by default.
+  syncTagEdits: boolean;
+  // 1.43.0: Live Sync: write each roster and channel lore change to the <<<STREAMR_DATA>>> blocks. False by default.
+  liveSyncStreamrData: boolean;
   promptOverrides: Record<string, string>;
 };
 
@@ -2989,9 +3052,65 @@ function streamrTagsFor(tags: StreamrTags | null | undefined, scope?: string): S
   if (!extra) return tags;
   return {
     keys: new Set<string>([...tags.keys, ...extra.keys]),
-    values: { ...tags.values, ...extra.values },
+    values: winStreamrTagValues(extra, tags),
     scoped: tags.scoped
   };
+}
+
+// 1.44.1: The values of two tag sets, where every tag of "win" wins. A flag tag such as "never_lewd" has no value, so
+// the other set's value ("never_lewd=false") must go. Before 1.44.1, that value stayed and turned the flag off.
+function winStreamrTagValues(win: StreamrTags, base: StreamrTags): Record<string, string[]> {
+  const out: Record<string, string[]> = { ...base.values };
+  for (const k of win.keys) delete out[k];
+  return { ...out, ...win.values };
+}
+
+// 1.42.0: Joins the tags of a linked entry ("for=Name") into a character's tags. The character's own entry wins
+// for a tag that both set. Neither input changes.
+function mergeStreamrTagSets(own: StreamrTags, extra: StreamrTags): StreamrTags {
+  const scoped: Record<string, StreamrTags> = { ...extra.scoped };
+  for (const [sc, sub] of Object.entries(own.scoped)) scoped[sc] = extra.scoped[sc] ? mergeStreamrTagSets(sub, extra.scoped[sc]) : sub;
+  return {
+    keys: new Set<string>([...extra.keys, ...own.keys]),
+    values: winStreamrTagValues(own, extra),
+    scoped
+  };
+}
+
+// 1.42.0: The entry ID that one "for=" value names: an entry ID, a full entry name, or a first name that only one
+// entry has. Linked entries never count as a target. "" when no entry or more than one entry matches.
+function findTagOwnerId(value: string, names: Record<string, string>, skip: Set<string>): string {
+  const raw = String(value || "").trim();
+  if (names[raw] !== undefined && !skip.has(raw)) return raw;
+  const want = raw.toLowerCase();
+  if (!want) return "";
+  const ids = Object.keys(names).filter((id) => !skip.has(id));
+  const full = ids.filter((id) => names[id].trim().toLowerCase() === want);
+  if (full.length) return full.length === 1 ? full[0] : "";
+  const first = ids.filter((id) => names[id].trim().toLowerCase().split(/\s+/)[0] === want);
+  return first.length === 1 ? first[0] : "";
+}
+
+// 1.42.0: The character IDs that a linked entry names in its "for=" tag. Unknown names are left out.
+function linkedTagTargets(tags: StreamrTags, names: Record<string, string>, skip: Set<string>): string[] {
+  const out: string[] = [];
+  for (const v of tags.values["for"] || []) {
+    const id = findTagOwnerId(v, names, skip);
+    if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+// 1.43.0: The channel of a [CHANNEL: Name] section. The player's main persona has no entry, so its channel goes by
+// its ID (__PROTAGONIST__).
+// 1.44.1: Each other channel with no entry (for example after the player deletes the character's entry) goes by its ID
+// too. Before 1.44.1, no section matched such a channel, so each write added one more section for it.
+let _channelIdsCache = new Set<string>();
+
+function streamrDataSectionId(name: string, names: Record<string, string>, skip: Set<string>): string {
+  const raw = String(name || "").trim();
+  if (raw === PROTAGONIST_ID || (names[raw] === undefined && _channelIdsCache.has(raw))) return raw;
+  return findTagOwnerId(name, names, skip);
 }
 
 function hasStreamrTags(tags: StreamrTags | null | undefined): boolean {
@@ -3013,6 +3132,9 @@ function describeStreamrTags(tags: StreamrTags, prefix = ""): string {
 }
 
 // The tags in each character's own lorebook entry (entry ID = contact ID), read once a minute at most.
+// 1.42.0: A separate entry can also hold a character's tags. Its tags then include "for=Name" (or a comma list of
+// names). Streamr joins its other tags into each named character's tags, and the character's own entry wins for a
+// tag that both set. A linked entry is never a character of its own.
 // 1.11.4: The read also fills _loreNameById, even with the tags turned off in Settings.
 const STREAMR_TAG_CACHE_MS = 60000;
 let _streamrTagCache: { at: number; byId: Record<string, StreamrTags> } | null = null;
@@ -3020,16 +3142,51 @@ let _streamrTagCache: { at: number; byId: Record<string, StreamrTags> } | null =
 // "--- Character: Name ---" blocks of the streamer and guests, because those blocks carry the entry name.
 let _loreNameById: Record<string, string> = {};
 
+// 1.43.0: Where each character's tags come from, from the last good read. The 🏷️ Tags menu shows it, and the tag
+// sync uses it to decide where a change goes. own: the character's own entry (outside any data block). data: the
+// "## streamr:" lines in the character's [CHANNEL] sections of <<<STREAMR_DATA>>> blocks. linked: entries with
+// "for=" that name the character (solo: the entry names this character only).
+type StreamrTagLayers = {
+  own: StreamrTags | null;
+  data: StreamrTags[];
+  linked: { entryId: string; entryName: string; solo: boolean; tags: StreamrTags }[];
+};
+let _tagLayers: Record<string, StreamrTagLayers> = {};
+// 1.43.0: The Tags menu changes that the Lorebook does not hold yet (see StreamrStorageData.tagEdits). Each load
+// of the state fills it.
+let _tagEditsCache: Record<string, Record<string, string | null>> = {};
+let _tagsOffNow = false;
+
+function tagLayersFor(id: string): StreamrTagLayers {
+  return _tagLayers[id] || (_tagLayers[id] = { own: null, data: [], linked: [] });
+}
+
+// 1.43.0: The tags from the Lorebook, with the Tags menu changes on top. A change wins over every lorebook source.
 async function loadAllStreamrTags(force = false): Promise<Record<string, StreamrTags>> {
+  const lore = await readLoreStreamrTags(force);
+  if (_tagsOffNow) return lore;
+  const ids = Object.keys(_tagEditsCache).filter((id) => Object.keys(_tagEditsCache[id] || {}).length);
+  if (!ids.length) return lore;
+  const out: Record<string, StreamrTags> = { ...lore };
+  for (const id of ids) out[id] = applyStreamrTagEdits(lore[id] || newStreamrTags(), _tagEditsCache[id]);
+  return out;
+}
+
+async function readLoreStreamrTags(force = false): Promise<Record<string, StreamrTags>> {
   // 1.10.0: The Settings toggle turns every tag off. The cache stays, so the tags come back at once when the toggle
   // is on again.
   let tagsOff = false;
   try {
     tagsOff = (await loadStreamrState()).settings.useLorebookTags === false;
   } catch {}
+  _tagsOffNow = tagsOff;
   if (tagsOff && Object.keys(_loreNameById).length) return {};
   if (!force && _streamrTagCache && Date.now() - _streamrTagCache.at < STREAMR_TAG_CACHE_MS) return _streamrTagCache.byId;
   const byId: Record<string, StreamrTags> = {};
+  const linked: { id: string; tags: StreamrTags }[] = [];
+  const dataSecs: { name: string; tags: StreamrTags }[] = [];
+  const layers: Record<string, StreamrTagLayers> = {};
+  const layer = (id: string) => layers[id] || (layers[id] = { own: null, data: [], linked: [] });
   try {
     const res = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: false }, 12000);
     const entries = Array.isArray(res?.entries) ? res.entries : [];
@@ -3041,11 +3198,47 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
       // 1.11.2: A disabled entry still counts, the same as in Dressr and Mapr: a character can keep their entry off
       // for the story AI and still have phone rules.
       if (!id || !/streamr\s*:/i.test(text)) continue;
-      const tags = parseStreamrTags(text);
-      if (hasStreamrTags(tags)) byId[id] = tags;
+      // 1.43.0: The tags inside a data block belong to the section's channel, not to the entry.
+      for (const blk of readStreamrDataBlocks(text)) {
+        for (const sec of blk.sections) {
+          const t = parseStreamrTags(sec.lines.slice(1).join("\n"));
+          if (hasStreamrTags(t)) dataSecs.push({ name: sec.name, tags: t });
+        }
+      }
+      const tags = parseStreamrTags(stripStreamrDataBlocks(text));
+      if (!hasStreamrTags(tags)) continue;
+      if (tags.keys.has("for")) linked.push({ id, tags });
+      else byId[id] = tags;
+    }
+    for (const [id, t] of Object.entries(byId)) layer(id).own = t;
+    const linkedIds = new Set<string>(linked.map((l) => l.id));
+    // 1.43.0: The order of the sources: own entry, then the data sections, then the linked entries. An earlier
+    // source wins for a tag that more than one sets.
+    for (const d of dataSecs) {
+      const tid = streamrDataSectionId(d.name, names, linkedIds);
+      if (!tid) {
+        if (enableDebug) api.v1.log(`[Streamr] a [CHANNEL: ${d.name}] section with tags matches no single character entry`);
+        continue;
+      }
+      layer(tid).data.push(d.tags);
+      byId[tid] = byId[tid] ? mergeStreamrTagSets(byId[tid], d.tags) : d.tags;
+    }
+    for (const l of linked) {
+      const rest: StreamrTags = { keys: new Set<string>(l.tags.keys), values: { ...l.tags.values }, scoped: l.tags.scoped };
+      rest.keys.delete("for");
+      delete rest.values["for"];
+      const targets = linkedTagTargets(l.tags, names, linkedIds);
+      if (enableDebug && targets.length < (l.tags.values["for"] || []).length) {
+        api.v1.log(`[Streamr] tags in entry ${names[l.id] || l.id}: a "for=" name matches no single character entry (${(l.tags.values["for"] || []).join(", ")})`);
+      }
+      for (const tid of targets) {
+        layer(tid).linked.push({ entryId: l.id, entryName: names[l.id] || l.id, solo: targets.length === 1, tags: rest });
+        byId[tid] = byId[tid] ? mergeStreamrTagSets(byId[tid], rest) : rest;
+      }
     }
     _streamrTagCache = { at: Date.now(), byId };
     _loreNameById = names;
+    _tagLayers = layers;
     if (tagsOff) return {};
     if (enableDebug) {
       for (const [id, t] of Object.entries(byId)) {
@@ -3067,6 +3260,686 @@ async function loadAllStreamrTags(force = false): Promise<Record<string, Streamr
 async function getStreamrTags(characterId: string): Promise<StreamrTags> {
   const all = await loadAllStreamrTags();
   return all[characterId] || newStreamrTags();
+}
+
+// 1.43.0: A copy that a change can edit without a change to the cached tags.
+function cloneStreamrTags(t: StreamrTags): StreamrTags {
+  const scoped: Record<string, StreamrTags> = {};
+  for (const [k, v] of Object.entries(t.scoped)) scoped[k] = cloneStreamrTags(v);
+  return { keys: new Set<string>(t.keys), values: { ...t.values }, scoped };
+}
+
+// 1.43.0: True when the tags set this key. A key with a scope ("lewd.max_spiciness") looks in that scope only.
+function hasScopedTag(t: StreamrTags | null | undefined, key: string): boolean {
+  if (!t) return false;
+  const dot = key.indexOf(".");
+  if (dot < 0) return t.keys.has(key);
+  const sub = t.scoped[key.slice(0, dot)];
+  return !!sub && sub.keys.has(key.slice(dot + 1));
+}
+
+function deleteScopedTag(t: StreamrTags, key: string): void {
+  const dot = key.indexOf(".");
+  const target = dot < 0 ? t : t.scoped[key.slice(0, dot)];
+  const name = dot < 0 ? key : key.slice(dot + 1);
+  if (!target) return;
+  target.keys.delete(name);
+  delete target.values[name];
+}
+
+// 1.43.0: The Tags menu changes on top of the tags. A change holds one tag in the form of a "## streamr:" word
+// ("lewd.max_spiciness=3"), or null for "not set".
+function applyStreamrTagEdits(base: StreamrTags, edits: Record<string, string | null>): StreamrTags {
+  let t = cloneStreamrTags(base);
+  for (const [key, token] of Object.entries(edits || {})) {
+    deleteScopedTag(t, key);
+    if (token !== null) t = mergeStreamrTagSets(parseStreamrTags(`## streamr: ${token}`), t);
+  }
+  return t;
+}
+
+// ── Streamr Data in the Lorebook (1.43.0) ───────────────────────────────────
+// A <<<STREAMR_DATA>>> block holds one [CHANNEL: Name] section for each channel: "## streamr:" tag lines, the
+// symbols and viewers of the 30-viewer roster, and the channel lore gags. apps/streamr/streamr_lorebook_data_format.md
+// describes the form. Streamr reads the blocks when it opens and the blocks changed. Two Settings options write back:
+// "syncTagEdits" sends the Tags menu changes to the tags, and "liveSyncStreamrData" writes each roster and lore change
+// to the sections. Streamr never removes a section by itself.
+const STREAMR_DATA_START = "<<<STREAMR_DATA>>>";
+const STREAMR_DATA_END = "<<<END_STREAMR_DATA>>>";
+const STREAMR_DATA_ENTRY_PREFIX = "Streamr Data: ";
+const STREAMR_DATA_HEADER_RE = /^\s*\[\s*(CHANNEL|CHARACTER|STREAMER)\s*:\s*([^\]]+)\]\s*$/i;
+const STREAMR_DATA_LINE_RE = /^\s*(symbols|viewer|gag)\s*:\s*(.*)$/i;
+const STREAMR_LORE_SYNC_DELAY_MS = 3000;
+
+function streamrDataBlockRegex(): RegExp {
+  return /<<<STREAMR_DATA>>>([\s\S]*?)(?:<<<END_STREAMR_DATA>>>|$)/gi;
+}
+
+function hasStreamrDataBlock(text: string): boolean {
+  return /<<<STREAMR_DATA>>>/i.test(String(text || ""));
+}
+
+function stripStreamrDataBlocks(text: string): string {
+  return String(text || "").replace(streamrDataBlockRegex(), "");
+}
+
+// One section: lines[0] is the header line.
+type StreamrDataSection = { name: string; lines: string[] };
+// pre: the lines before the first section. Streamr keeps them as they are.
+type StreamrDataBlock = { pre: string[]; sections: StreamrDataSection[] };
+
+function splitStreamrDataBody(body: string): StreamrDataBlock {
+  const blk: StreamrDataBlock = { pre: [], sections: [] };
+  let cur: StreamrDataSection | null = null;
+  for (const raw of String(body || "").split(/\r?\n/)) {
+    const m = raw.match(STREAMR_DATA_HEADER_RE);
+    if (m) {
+      cur = { name: m[2].trim(), lines: [raw.trim()] };
+      blk.sections.push(cur);
+    } else if (cur) {
+      cur.lines.push(raw);
+    } else {
+      blk.pre.push(raw);
+    }
+  }
+  return blk;
+}
+
+function joinStreamrDataBody(blk: StreamrDataBlock): string {
+  const out: string[] = [...blk.pre];
+  for (const s of blk.sections) {
+    const lines = s.lines.slice();
+    while (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop();
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    if (out.length) out.push("");
+    out.push(...lines);
+  }
+  while (out.length && !out[0].trim()) out.shift();
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return out.join("\n");
+}
+
+function readStreamrDataBlocks(text: string): StreamrDataBlock[] {
+  const out: StreamrDataBlock[] = [];
+  const rx = streamrDataBlockRegex();
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(String(text || ""))) !== null) out.push(splitStreamrDataBody(String(m[1] || "")));
+  return out;
+}
+
+type StreamrDataGag = { label: string; hint: string; origin: string; pinned: boolean };
+type ParsedStreamrSection = {
+  symbols: string[];
+  viewers: StreamViewerProfileEntry[];
+  gags: StreamrDataGag[];
+  hasViewers: boolean;
+  hasGags: boolean;
+};
+
+// The roster and lore lines of one section. A viewer's symbol comes from the symbols line, in any order.
+function parseStreamrDataSection(sec: StreamrDataSection): ParsedStreamrSection {
+  const out: ParsedStreamrSection = { symbols: [], viewers: [], gags: [], hasViewers: false, hasGags: false };
+  for (const line of sec.lines.slice(1)) {
+    const m = line.match(STREAMR_DATA_LINE_RE);
+    if (!m) continue;
+    const kind = m[1].toLowerCase();
+    const cells = m[2].split("|").map((c) => c.trim());
+    if (kind === "symbols") {
+      out.symbols = cells.filter(Boolean).slice(0, 3);
+    } else if (kind === "viewer") {
+      const hRaw = (cells[0] || "").replace(/\s+/g, "_").slice(0, 32);
+      if (!hRaw) continue;
+      // The same "@" form as loadStreamrState, so the next Live Sync pass sees no change.
+      const handle = hRaw.startsWith("@") ? hRaw : `@${hRaw}`;
+      const tier: "power" | "regular" = /^p/i.test(cells[1] || "") ? "power" : "regular";
+      const b = (cells[2] || "").toLowerCase();
+      const badge: StreamViewerProfileEntry["badge"] = b === "mod" || b === "vip" || b === "sub" || b === "none" ? b : tier === "power" ? "vip" : "none";
+      const n = Number(cells[3]);
+      const slot: -1 | 0 | 1 | 2 = n === 1 ? 0 : n === 2 ? 1 : n === 3 ? 2 : -1;
+      out.viewers.push({
+        handle, tier, badge, symbol: "", symbolSlot: slot, color: colorForSymbolSlot(slot),
+        personaDescription: (cells[4] || "").slice(0, 400),
+        typingStyle: (cells[5] || "").slice(0, 200)
+      });
+      out.hasViewers = true;
+    } else {
+      const label = (cells[0] || "").replace(/\s+/g, " ").slice(0, 90);
+      if (!label) continue;
+      out.gags.push({ label, hint: cells[1] || "", origin: cells[2] || "", pinned: /^pinned$/i.test(cells[3] || "") });
+      out.hasGags = true;
+    }
+  }
+  return out;
+}
+
+function cleanStreamrDataCell(v: string): string {
+  return String(v || "").replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// The roster and lore lines that Streamr writes for one channel. A fallback roster (the generation failed) is
+// left out, because it is not the channel's real roster.
+function streamrDataLinesFor(state: StreamrStorageData, id: string): string[] {
+  const out: string[] = [];
+  const prof = state.streamProfiles[id];
+  if (prof && !prof.isFallback && prof.viewers.length) {
+    out.push(`symbols: ${prof.symbolEmojis.join(" | ")}`);
+    for (const v of prof.viewers) {
+      out.push(`viewer: ${cleanStreamrDataCell(v.handle)} | ${v.tier} | ${v.badge} | ${v.symbolSlot >= 0 ? v.symbolSlot + 1 : "-"} | ${cleanStreamrDataCell(v.personaDescription)} | ${cleanStreamrDataCell(v.typingStyle)}`);
+    }
+  }
+  for (const g of state.channelLore[id] || []) {
+    out.push(`gag: ${cleanStreamrDataCell(g.label)} | ${cleanStreamrDataCell(g.triggerHint)} | ${cleanStreamrDataCell(g.originDate)}${g.pinned ? " | pinned" : ""}`);
+  }
+  return out;
+}
+
+function streamrTextHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16);
+}
+
+// The names for "[CHANNEL: Name]" and the entries that never count as a channel (entries with "for=").
+function streamrDataNameMap(entries: any[]): { names: Record<string, string>; skip: Set<string> } {
+  const names: Record<string, string> = {};
+  const skip = new Set<string>();
+  for (const e of entries) {
+    const id = String(e?.id || "");
+    if (!id) continue;
+    if (e.displayName) names[id] = String(e.displayName);
+    const text = String(e.text || "");
+    if (/streamr\s*:/i.test(text) && parseStreamrTags(stripStreamrDataBlocks(text)).keys.has("for")) skip.add(id);
+  }
+  return { names, skip };
+}
+
+// Every data block in the Lorebook, with the channel of each section, and one hash of all the blocks.
+function collectStreamrData(entries: any[]): { hash: string; found: { id: string; name: string; sec: StreamrDataSection }[] } {
+  const { names, skip } = streamrDataNameMap(entries);
+  const bodies: string[] = [];
+  const found: { id: string; name: string; sec: StreamrDataSection }[] = [];
+  for (const e of entries) {
+    const text = String(e?.text || "");
+    if (!hasStreamrDataBlock(text)) continue;
+    const rx = streamrDataBlockRegex();
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(text)) !== null) {
+      bodies.push(String(m[1] || ""));
+      for (const sec of splitStreamrDataBody(String(m[1] || "")).sections) {
+        const id = streamrDataSectionId(sec.name, names, skip);
+        if (id) found.push({ id, name: sec.name, sec });
+        else if (enableDebug) api.v1.log(`[Streamr] Streamr Data: [CHANNEL: ${sec.name}] matches no single character entry`);
+      }
+    }
+  }
+  return { hash: bodies.length ? streamrTextHash(bodies.join("\n\u0000\n")) : "", found };
+}
+
+// Puts the roster and lore of the sections into the state. Returns the IDs of the channels that changed.
+function applyStreamrDataToState(st: StreamrStorageData, found: { id: string; name: string; sec: StreamrDataSection }[]): string[] {
+  const changed: string[] = [];
+  const now = Date.now();
+  for (const f of found) {
+    const p = parseStreamrDataSection(f.sec);
+    if (p.hasViewers) {
+      const old = st.streamProfiles[f.id];
+      const fb = pickFallbackEmojiTrio(old?.streamerName || f.name);
+      const symbols: [string, string, string] = p.symbols.length >= 3
+        ? [p.symbols[0], p.symbols[1], p.symbols[2]]
+        : (old ? old.symbolEmojis : fb);
+      const viewers = p.viewers.slice(0, 30).map((v) => ({ ...v, symbol: v.symbolSlot >= 0 ? symbols[v.symbolSlot as 0 | 1 | 2] : "" }));
+      st.streamProfiles[f.id] = {
+        streamerId: f.id,
+        streamerName: old?.streamerName || f.name,
+        symbolEmojis: symbols,
+        viewers,
+        createdAt: old?.createdAt || now,
+        updatedAt: now,
+        isFallback: false,
+        fromLore: true
+      };
+      if (!changed.includes(f.id)) changed.push(f.id);
+    }
+    if (p.hasGags) {
+      const old = st.channelLore[f.id] || [];
+      st.channelLore[f.id] = p.gags.slice(0, LORE_MAX).map((g) => {
+        const o = old.find((x) => x.label.toLowerCase() === g.label.toLowerCase());
+        return o ? { ...o, label: g.label, triggerHint: g.hint.slice(0, 80), originDate: g.origin.slice(0, 40), pinned: g.pinned } : newChannelMeme(g.label, g.hint, g.origin, g.pinned);
+      });
+      if (!changed.includes(f.id)) changed.push(f.id);
+    }
+  }
+  return changed;
+}
+
+// Reads the blocks into the state when they changed since the last read (or always with force). Returns the
+// number of channels that changed, or -1 when Streamr could not read now (a beat holds the state).
+async function importStreamrData(force = false): Promise<number> {
+  const st0 = await loadStreamrState();
+  if (!force && st0.settings.readStreamrData === false) return 0;
+  let entries: any[] = [];
+  try {
+    entries = (((await (api.v1 as any).lorebook.entries()) || []) as any[]).filter((e: any) => e && e.id);
+  } catch (e) {
+    api.v1.error(`[Streamr] reading Streamr Data failed: ${formatExtClientError(e)}`);
+    return 0;
+  }
+  const { hash, found } = collectStreamrData(entries);
+  if (!force && hash === (st0.lastStreamrDataHash || "")) return 0;
+  let count = 0;
+  const ran = await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const changed = applyStreamrDataToState(st, found);
+    st.lastStreamrDataHash = hash;
+    const known = st.liveSyncKnown || (st.liveSyncKnown = {});
+    for (const id of changed) known[id] = streamrTextHash(streamrDataLinesFor(st, id).join("\n"));
+    await saveStreamrState(st, true);
+    count = changed.length;
+  }, force ? 30 : 0);
+  if (!ran) return -1;
+  if (count > 0) _lobbyDataCache = null;
+  return count;
+}
+
+// ── Writes to the Lorebook ──
+let _loreSyncTimer: any = null;
+let _loreSyncRunning = false;
+let _loreSyncAgain = false;
+// The result of the last pass, for ⚙️ Settings.
+const _loreSyncInfo = { note: "" };
+
+// Takes the tag words of these keys out of "##" lines. Other words on the lines stay.
+function removeStreamrTagWords(lines: string[], keys: Set<string>): string[] {
+  if (!keys.size) return lines;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (!/^\s*##/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    const lineForm = line.match(STREAMR_TAG_LINE_RE);
+    if (lineForm) {
+      const rest = lineForm[1].replace(/(^|[\s,;])streamr:/gi, "$1");
+      const kept: string[] = [];
+      let removed = false;
+      STREAMR_TAG_TOKEN_RE.lastIndex = 0;
+      let t: RegExpExecArray | null;
+      while ((t = STREAMR_TAG_TOKEN_RE.exec(rest)) !== null) {
+        if (keys.has(t[1].toLowerCase())) removed = true;
+        else kept.push(t[0]);
+      }
+      if (!removed) out.push(line);
+      else if (kept.length) out.push(`## streamr: ${kept.join(" ")}`);
+      continue;
+    }
+    let removed = false;
+    const cleaned = line.replace(STREAMR_TAG_INLINE_RE, (m: string, name: string) => {
+      if (!keys.has(String(name).toLowerCase())) return m;
+      removed = true;
+      return /^[\s,;]/.test(m) ? m[0] : "";
+    });
+    if (!removed) out.push(line);
+    else if (cleaned.replace(/^\s*##\s*/, "").trim()) out.push(cleaned);
+  }
+  return out;
+}
+
+// Adds tag words to the first "## streamr:" line, or as a new line at insertAt (-1: after the last line with text).
+function addStreamrTagWords(lines: string[], words: string[], insertAt: number): string[] {
+  if (!words.length) return lines;
+  const out = lines.slice();
+  const i = out.findIndex((l) => STREAMR_TAG_LINE_RE.test(l));
+  if (i >= 0) {
+    out[i] = `${out[i].replace(/\s+$/, "")} ${words.join(" ")}`;
+    return out;
+  }
+  let at = insertAt;
+  if (at < 0) {
+    at = out.length;
+    while (at > 0 && !out[at - 1].trim()) at--;
+  }
+  out.splice(Math.min(at, out.length), 0, `## streamr: ${words.join(" ")}`);
+  return out;
+}
+
+// Changes one entry's text outside its data blocks. The blocks stay as they are.
+function editOutsideStreamrDataBlocks(text: string, edit: (outside: string) => string): string {
+  const blocks: string[] = [];
+  const masked = String(text || "").replace(streamrDataBlockRegex(), (m: string) => {
+    blocks.push(m);
+    return `\u0001${blocks.length - 1}\u0001`;
+  });
+  return edit(masked).replace(/\u0001(\d+)\u0001/g, (_m: string, i: string) => blocks[Number(i)]);
+}
+
+function editStreamrTagsOutsideBlocks(text: string, remove: Set<string>, add: string[]): string {
+  return editOutsideStreamrDataBlocks(text, (t) => addStreamrTagWords(removeStreamrTagWords(t.split("\n"), remove), add, -1).join("\n"));
+}
+
+type StreamrTagOps = { remove: Set<string>; add: string[] };
+type StreamrLoreSyncResult = { ok: boolean; wrote: number; made: number; failed: number; note: string };
+
+function streamrLoreSyncCountText(res: StreamrLoreSyncResult): string {
+  const bits: string[] = [];
+  if (res.wrote > 0) bits.push(`changed ${res.wrote} ${res.wrote === 1 ? "entry" : "entries"}`);
+  if (res.made > 0) bits.push(`made ${res.made} ${res.made === 1 ? "entry" : "entries"}`);
+  return bits.length ? `Lorebook: ${bits.join(", ")}.` : "The Lorebook needed no change.";
+}
+
+async function streamrLorePermission(ask: boolean): Promise<boolean> {
+  try {
+    const p = (api.v1 as any).permissions;
+    if (!p || typeof p.has !== "function") return true;
+    if (await p.has("lorebookEdit")) return true;
+    if (!ask || typeof p.request !== "function") return false;
+    return !!(await p.request("lorebookEdit", "Streamr writes your Tags menu changes and the channel rosters and lore to the Lorebook."));
+  } catch {
+    return false;
+  }
+}
+
+// One pass. opts.full writes the roster and lore of every channel (also with Live Sync off), and opts.ask may ask
+// for the permission (only from an action of the player).
+async function runStreamrLoreSync(opts: { full?: boolean; ask?: boolean } = {}): Promise<StreamrLoreSyncResult> {
+  const res: StreamrLoreSyncResult = { ok: false, wrote: 0, made: 0, failed: 0, note: "" };
+  const state = await loadStreamrState();
+  const tagSync = state.settings.syncTagEdits === true;
+  const live = state.settings.liveSyncStreamrData === true || opts.full === true;
+  const edits: Record<string, Record<string, string | null>> = {};
+  if (tagSync) {
+    for (const [c, m] of Object.entries(state.tagEdits || {})) if (Object.keys(m || {}).length) edits[c] = { ...m };
+  }
+  const known = state.liveSyncKnown || {};
+  const cur: Record<string, { hash: string; lines: string[] }> = {};
+  if (live) {
+    // 1.44.1: A channel in "known" with no lines now lost its last gag, so its old lines must go too. Before 1.44.1,
+    // the deleted gag stayed in the Lorebook.
+    for (const id of new Set<string>([...Object.keys(state.streamProfiles), ...Object.keys(state.channelLore), ...Object.keys(known)])) {
+      const lines = streamrDataLinesFor(state, id);
+      if (lines.length || known[id] !== undefined) cur[id] = { hash: streamrTextHash(lines.join("\n")), lines };
+    }
+  }
+  const liveIds = Object.keys(cur).filter((id) => opts.full || known[id] !== cur[id].hash);
+  if (!Object.keys(edits).length && !liveIds.length) {
+    res.ok = true;
+    return res;
+  }
+  const lb: any = (api.v1 as any).lorebook;
+  if (!lb || typeof lb.entries !== "function" || !(await streamrLorePermission(opts.ask === true))) {
+    _loreSyncInfo.note = "Streamr has no permission to edit the Lorebook. Save ⚙️ Settings with a write option on to give it.";
+    res.note = "permission";
+    return res;
+  }
+  const entries: any[] = (((await lb.entries()) || []) as any[]).filter((e: any) => e && e.id);
+  const inStep = collectStreamrData(entries).hash === (state.lastStreamrDataHash || "");
+  const { names, skip } = streamrDataNameMap(entries);
+
+  // 1. A model of each entry: the tags outside the blocks, and the blocks with the channel of each section.
+  type SecRef = { entry: number; block: number; sec: number; id: string };
+  const models = entries.map((e) => {
+    const text = String(e.text || "");
+    return {
+      e,
+      text,
+      outside: parseStreamrTags(stripStreamrDataBlocks(text)),
+      blocks: readStreamrDataBlocks(text),
+      outsideOps: null as StreamrTagOps | null,
+      // The channels whose changes this entry holds. A failed write keeps their changes for the next pass.
+      ids: new Set<string>()
+    };
+  });
+  const secRefs: SecRef[] = [];
+  models.forEach((m, ei) => m.blocks.forEach((b, bi) => b.sections.forEach((s, si) => {
+    const id = streamrDataSectionId(s.name, names, skip);
+    if (id) secRefs.push({ entry: ei, block: bi, sec: si, id });
+  })));
+  const secOps = new Map<string, StreamrTagOps>();
+  const secKey = (r: SecRef) => `${r.entry}:${r.block}:${r.sec}`;
+  const opsOf = (map: Map<string, StreamrTagOps>, k: string) => {
+    let o = map.get(k);
+    if (!o) {
+      o = { remove: new Set<string>(), add: [] };
+      map.set(k, o);
+    }
+    return o;
+  };
+  const outsideOpsOf = (ei: number, c: string) => {
+    models[ei].ids.add(c);
+    return models[ei].outsideOps || (models[ei].outsideOps = { remove: new Set<string>(), add: [] });
+  };
+  const secOpsOf = (r: SecRef, c: string) => {
+    models[r.entry].ids.add(c);
+    return opsOf(secOps, secKey(r));
+  };
+  // New sections, by channel: tag words and the roster and lore lines.
+  const fresh: Record<string, { words: string[]; lines: string[] }> = {};
+  const freshOf = (id: string) => fresh[id] || (fresh[id] = { words: [], lines: [] });
+
+  // 2. The tag changes. A tag goes where it is now (own entry, then a linked entry for this character only, then the
+  // data section), or into the channel's data section. A linked entry that names more characters never changes.
+  const resolved: Record<string, Record<string, string | null>> = {};
+  for (const [c, m] of Object.entries(edits)) {
+    const ownIdx = models.findIndex((x) => String(x.e.id) === c && !skip.has(c));
+    const soloIdx = models
+      .map((x, i) => ({ x, i }))
+      .filter(({ x }) => skip.has(String(x.e.id)) && (() => { const t = linkedTagTargets(x.outside, names, skip); return t.length === 1 && t[0] === c; })())
+      .map(({ i }) => i);
+    const secs = secRefs.filter((r) => r.id === c);
+    for (const [key, token] of Object.entries(m)) {
+      const k = key.toLowerCase();
+      const secHas = (r: SecRef) => hasScopedTag(parseStreamrTags(models[r.entry].blocks[r.block].sections[r.sec].lines.slice(1).join("\n")), k);
+      const ownHas = ownIdx >= 0 && hasScopedTag(models[ownIdx].outside, k);
+      const soloWith = soloIdx.filter((i) => hasScopedTag(models[i].outside, k));
+      const secWith = secs.filter(secHas);
+      if (ownHas) outsideOpsOf(ownIdx, c).remove.add(k);
+      for (const i of soloWith) outsideOpsOf(i, c).remove.add(k);
+      for (const r of secWith) secOpsOf(r, c).remove.add(k);
+      if (token !== null) {
+        if (ownHas) outsideOpsOf(ownIdx, c).add.push(token);
+        else if (soloWith.length) outsideOpsOf(soloWith[0], c).add.push(token);
+        else if (secs.length) secOpsOf(secWith[0] || secs[0], c).add.push(token);
+        else freshOf(c).words.push(token);
+      }
+      // 1.44.1: "Not set" on a tag that a shared linked entry holds stays in Streamr, because that entry never changes.
+      // Before 1.44.1, Streamr dropped the change here, so the tag came back a few seconds later.
+      if (token === null && models.some((x) => {
+        if (!skip.has(String(x.e.id)) || !hasScopedTag(x.outside, k)) return false;
+        const t = linkedTagTargets(x.outside, names, skip);
+        return t.length > 1 && t.includes(c);
+      })) continue;
+      (resolved[c] || (resolved[c] = {}))[key] = token;
+    }
+  }
+
+  // 3. Live Sync: the roster and lore lines of each channel that changed.
+  const newKnown: Record<string, string> = {};
+  const liveSec = new Map<string, string[]>();
+  const dropData = new Set<string>();
+  const keepRoster = new Set<string>();
+  for (const id of liveIds) {
+    const secs = secRefs.filter((r) => r.id === id);
+    if (!secs.length) {
+      if (cur[id].lines.length) freshOf(id).lines = cur[id].lines;
+    } else {
+      liveSec.set(secKey(secs[0]), cur[id].lines);
+      models[secs[0].entry].ids.add(id);
+      // 1.44.1: With no real roster in Streamr (none, or a fallback roster), the section keeps its roster lines.
+      // Before 1.44.1, a new gag removed them.
+      const noRoster = !cur[id].lines.some((l) => /^viewer:/.test(l));
+      if (noRoster) keepRoster.add(secKey(secs[0]));
+      // A second section of the same channel keeps its tags and comments, and loses its roster and lore lines.
+      for (const r of secs.slice(1)) {
+        dropData.add(secKey(r));
+        if (noRoster) keepRoster.add(secKey(r));
+        models[r.entry].ids.add(id);
+      }
+    }
+    newKnown[id] = cur[id].hash;
+  }
+
+  // 4. New sections: into the one entry with data blocks, or a new disabled entry for each channel.
+  const dataEntryIdx = models.map((m, i) => (m.blocks.length ? i : -1)).filter((i) => i >= 0);
+  const sectionText = (id: string): string[] => {
+    const f = fresh[id];
+    // 1.44.1: The check reads the name as the header shows it, because a name with brackets loses them there.
+    let header = String(names[id] || state.streamProfiles[id]?.streamerName || state.playerProfiles[id]?.displayName || id).replace(/[\[\]\r\n]+/g, " ").trim();
+    if (streamrDataSectionId(header, names, skip) !== id) header = id;
+    return [`[CHANNEL: ${header}]`, ...(f.words.length ? [`## streamr: ${f.words.join(" ")}`] : []), ...f.lines];
+  };
+  const newEntries: { displayName: string; text: string; ids: string[] }[] = [];
+  const appendIds: string[] = [];
+  for (const id of Object.keys(fresh)) {
+    if (dataEntryIdx.length === 1) {
+      appendIds.push(id);
+      models[dataEntryIdx[0]].ids.add(id);
+    } else {
+      const nm = (names[id] || state.streamProfiles[id]?.streamerName || state.playerProfiles[id]?.displayName || "Channel").replace(/[\r\n]+/g, " ").trim();
+      newEntries.push({
+        displayName: STREAMR_DATA_ENTRY_PREFIX + nm,
+        text: `## APP IGNORE\n${STREAMR_DATA_START}\n# Keep this entry disabled, with no keys. Streamr keeps it in step with the app.\n\n${sectionText(id).join("\n")}\n${STREAMR_DATA_END}`,
+        ids: [id]
+      });
+    }
+  }
+
+  // 5. Build the new text of each entry that changes, then write.
+  const after: any[] = [];
+  const failed = new Set<string>();
+  for (let ei = 0; ei < models.length; ei++) {
+    const m = models[ei];
+    let text = m.text;
+    if (m.blocks.length) {
+      let bi = 0;
+      text = text.replace(streamrDataBlockRegex(), (whole: string) => {
+        const idx = bi++;
+        const blk = m.blocks[idx];
+        if (!blk) return whole;
+        let touched = false;
+        blk.sections.forEach((s, si) => {
+          const k = `${ei}:${idx}:${si}`;
+          const ops = secOps.get(k);
+          const liveLines = liveSec.get(k);
+          if (!ops && !liveLines && !dropData.has(k)) return;
+          let body = s.lines.slice(1);
+          if (ops) body = addStreamrTagWords(removeStreamrTagWords(body, ops.remove), ops.add, 0);
+          if (liveLines || dropData.has(k)) {
+            body = body.filter((l) => !STREAMR_DATA_LINE_RE.test(l) || (keepRoster.has(k) && !/^\s*gag\s*:/i.test(l)));
+            while (body.length && !body[body.length - 1].trim()) body.pop();
+            if (liveLines) body.push(...liveLines);
+          }
+          const next = [s.lines[0], ...body];
+          if (next.join("\n") !== s.lines.join("\n")) {
+            s.lines = next;
+            touched = true;
+          }
+        });
+        if (idx === m.blocks.length - 1 && dataEntryIdx.length === 1 && dataEntryIdx[0] === ei && appendIds.length) {
+          for (const id of appendIds) blk.sections.push({ name: id, lines: sectionText(id) });
+          touched = true;
+        }
+        return touched ? `${STREAMR_DATA_START}\n${joinStreamrDataBody(blk)}\n${STREAMR_DATA_END}` : whole;
+      });
+    }
+    if (m.outsideOps) text = editStreamrTagsOutsideBlocks(text, m.outsideOps.remove, m.outsideOps.add);
+    if (text === m.text) {
+      after.push(m.e);
+      continue;
+    }
+    try {
+      await lb.updateEntry(String(m.e.id), { text });
+      res.wrote++;
+      after.push({ ...m.e, text });
+    } catch (err) {
+      api.v1.error(`[Streamr] writing the entry ${String(m.e.displayName || m.e.id)} failed: ${formatExtClientError(err)}`);
+      res.failed++;
+      after.push(m.e);
+      // The tag changes and roster lines of this entry stay for the next pass.
+      for (const id of m.ids) failed.add(id);
+    }
+  }
+  let bestCat = "";
+  for (const i of dataEntryIdx) {
+    const c = String(models[i].e.category || "");
+    if (c) bestCat = c;
+  }
+  for (const ne of newEntries) {
+    const rec: any = { id: api.v1.uuid(), displayName: ne.displayName, text: ne.text, keys: [], enabled: false, forceActivation: false };
+    if (bestCat) rec.category = bestCat;
+    try {
+      await lb.createEntry(rec);
+      res.made++;
+      after.push(rec);
+    } catch (err) {
+      api.v1.error(`[Streamr] making the entry ${ne.displayName} failed: ${formatExtClientError(err)}`);
+      res.failed++;
+      for (const id of ne.ids) failed.add(id);
+    }
+  }
+
+  // 6. Keep what went through. A failed write keeps its tag changes and roster hashes for the next pass.
+  const newHash = inStep && res.wrote + res.made > 0 ? collectStreamrData(after).hash : "";
+  await runWhenStreamrIdle(async () => {
+    const st = await loadStreamrState();
+    const ed = st.tagEdits || (st.tagEdits = {});
+    for (const [c, m] of Object.entries(resolved)) {
+      if (failed.has(c) || !ed[c]) continue;
+      for (const [k, tok] of Object.entries(m)) if (ed[c][k] === tok) delete ed[c][k];
+      if (!Object.keys(ed[c]).length) delete ed[c];
+    }
+    const kn = st.liveSyncKnown || (st.liveSyncKnown = {});
+    for (const [id, h] of Object.entries(newKnown)) if (!failed.has(id)) kn[id] = h;
+    for (const id of Object.keys(kn)) if (!st.streamProfiles[id] && !st.channelLore[id]) delete kn[id];
+    if (newHash) st.lastStreamrDataHash = newHash;
+    await saveStreamrState(st, true);
+  });
+  _streamrTagCache = null;
+  _lobbyDataCache = null;
+  if (res.failed > 0) _loreSyncInfo.note = `Streamr could not write ${res.failed} ${res.failed === 1 ? "entry" : "entries"}. See the script log.`;
+  else if (res.wrote + res.made > 0) _loreSyncInfo.note = "Last write: " + streamrLoreSyncCountText(res).replace(/^Lorebook: /, "");
+  res.ok = res.failed === 0;
+  return res;
+}
+
+// Runs one pass, never two at the same time. null: another pass was at work.
+async function streamrLoreSyncNow(opts: { full?: boolean; ask?: boolean } = {}): Promise<StreamrLoreSyncResult | null> {
+  if (_loreSyncRunning) {
+    _loreSyncAgain = true;
+    return null;
+  }
+  _loreSyncRunning = true;
+  try {
+    return await runStreamrLoreSync(opts);
+  } catch (e) {
+    api.v1.error(`[Streamr] writing to the Lorebook failed: ${formatExtClientError(e)}`);
+    _loreSyncInfo.note = "The last write to the Lorebook failed. See the script log.";
+    return null;
+  } finally {
+    _loreSyncRunning = false;
+    if (_loreSyncAgain) {
+      _loreSyncAgain = false;
+      scheduleStreamrLoreSync();
+    }
+  }
+}
+
+// Each save of the state calls this. The pass runs once, a short time after the last save.
+function scheduleStreamrLoreSync(state?: StreamrStorageData): void {
+  if (state && state.settings.syncTagEdits !== true && state.settings.liveSyncStreamrData !== true) return;
+  if (_loreSyncRunning) {
+    _loreSyncAgain = true;
+    return;
+  }
+  try {
+    // 1.44.1: setTimeout returns a Promise of the id, so clearRpcTimer waits for the id first.
+    if (_loreSyncTimer != null) clearRpcTimer(_loreSyncTimer);
+  } catch {}
+  _loreSyncTimer = api.v1.timers.setTimeout(() => {
+    _loreSyncTimer = null;
+    streamrLoreSyncNow({}).catch((e) => api.v1.error(`[Streamr] the Lorebook write timer failed: ${formatExtClientError(e)}`));
+  }, STREAMR_LORE_SYNC_DELAY_MS);
 }
 
 // ── Tag meanings (1.9.8) ────────────────────────────────────────────────────
@@ -3378,7 +4251,8 @@ const _loreCapWarned = new Set<string>();
 // 1.11.4: The bundle's lore within the player's lore limit. "warnKey" (such as the stream start time) shows the
 // message once per stream. Without a key, only the debug log says what was left out.
 async function cappedBundleLore(bundle: any, first: { id: string; name: string }[], warnKey = ""): Promise<string> {
-  const raw = String(bundle?.loreContext || "").trim();
+  // 1.43.0: A <<<STREAMR_DATA>>> block in an enabled entry is app data, not lore for the AI.
+  const raw = stripStreamrDataBlocks(String(bundle?.loreContext || "")).trim();
   if (!raw) return "";
   const cap = (await loadStreamrState()).settings.loreTokenCap;
   if (cap <= 0) return raw;
@@ -3597,6 +4471,14 @@ type StreamrStorageData = {
   channelLore: Record<string, ChannelMeme[]>;
   settings: StreamrSettings;
   missedRecap?: MissedStreamRecap | null;
+  // 1.43.0: The Tags menu changes by character ID, then by tag key (with its scope, such as "lewd.max_spiciness").
+  // A value is one "## streamr:" word, or null for "not set". A change wins over the Lorebook until the tag sync
+  // writes it there (see runStreamrLoreSync).
+  tagEdits?: Record<string, Record<string, string | null>>;
+  // 1.43.0: The hash of all <<<STREAMR_DATA>>> blocks at the last read or write (see importStreamrData).
+  lastStreamrDataHash?: string;
+  // 1.43.0: The hash of the roster and lore lines that Live Sync last wrote or read, by channel ID.
+  liveSyncKnown?: Record<string, string>;
 };
 
 // Ephemeral RAM state: holds ONLY the single current active frame metadata
@@ -3653,6 +4535,9 @@ function normalizeClosetItems(raw: any): StreamClosetItem[] {
     .map((x: any) => ({ slot: String(x.slot || "").slice(0, 40), itemId: String(x.itemId || "").slice(0, 80), name: String(x.name || "").slice(0, 80) }));
 }
 
+// 1.44.1: The recap whose text the AI writes now.
+let _recapJobId = "";
+
 async function loadStreamrState(): Promise<StreamrStorageData> {
   let raw = tryParseStorageObj(await api.v1.storyStorage.get(STORAGE_KEY_STREAMR));
   if (!raw) {
@@ -3688,6 +4573,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     irlEncounterGroups: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterGroups) ? rawSettings.irlEncounterGroups : "mixed",
     irlEncounterEvents: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterEvents) ? rawSettings.irlEncounterEvents : "mixed",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
+    chatNewestAtTop: rawSettings.chatNewestAtTop === true,
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
     streamerTextSize: normalizeStreamerTextPx(rawSettings.streamerTextSize),
@@ -3703,6 +4589,9 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     loreTokenCap: STREAMR_LORE_CAP_CHOICES.some((c) => c.tokens === rawSettings.loreTokenCap)
       ? rawSettings.loreTokenCap
       : STREAMR_LORE_CAP_DEFAULT,
+    readStreamrData: rawSettings.readStreamrData !== false,
+    syncTagEdits: rawSettings.syncTagEdits === true,
+    liveSyncStreamrData: rawSettings.liveSyncStreamrData === true,
     promptOverrides
   };
   // 1.32.0: buildCameraViewTags reads this switch, and it has no state of its own.
@@ -3718,7 +4607,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
         targetCredits: Math.max(50, Math.trunc(Number(s.goal.targetCredits) || 500)),
         currentCredits: Math.max(0, Math.trunc(Number(s.goal.currentCredits) || 0)),
         completedNotified: s.goal.completedNotified === true,
-        ...(s.goal.ladderStepId ? { ladderStepId: String(s.goal.ladderStepId).slice(0, 40) } : {})
+        ...(s.goal.ladderStepId ? { ladderStepId: String(s.goal.ladderStepId).slice(0, 40) } : {}),
+        ...(s.goal.celebrated === true ? { celebrated: true } : {})
       };
     }
     let poll: StreamPollState | null = null;
@@ -3965,7 +4855,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
           viewers: finalizedViewers,
           createdAt: Number(p.createdAt) || Date.now(),
           updatedAt: Number(p.updatedAt) || Date.now(),
-          isFallback: p.isFallback === true
+          isFallback: p.isFallback === true,
+          ...(p.fromLore === true ? { fromLore: true } : {})
         };
       }
     }
@@ -3991,7 +4882,8 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       summary: String(mr.summary || "").slice(0, 900),
       highlights: Array.isArray(mr.highlights) ? mr.highlights.map((h: any) => String(h).slice(0, 200)).slice(0, 4) : [],
       ending: String(mr.ending || "").slice(0, 300),
-      pending: mr.pending === true,
+      // 1.44.1: After a page reload, no AI call writes the text any more. The app's own text then counts.
+      pending: mr.pending === true && _recapJobId === String(mr.id || "recap"),
       viewed: mr.viewed === true
     };
   }
@@ -4009,14 +4901,37 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       if (n.length) channelLore[oid] = n;
     }
   }
-  return { activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, channelLore, settings, missedRecap };
+  const tagEdits: Record<string, Record<string, string | null>> = {};
+  if (raw && raw.tagEdits && typeof raw.tagEdits === "object") {
+    for (const [cid, m] of Object.entries(raw.tagEdits as Record<string, any>)) {
+      if (!m || typeof m !== "object") continue;
+      const out: Record<string, string | null> = {};
+      for (const [k, v] of Object.entries(m as Record<string, any>)) {
+        if (v === null || typeof v === "string") out[String(k).toLowerCase()] = v === null ? null : String(v);
+      }
+      if (Object.keys(out).length) tagEdits[cid] = out;
+    }
+  }
+  _tagEditsCache = tagEdits;
+  _channelIdsCache = new Set<string>([streamProfiles, channelLore, playerProfiles, tagEdits].flatMap((m) => Object.keys(m)));
+  const liveSyncKnown: Record<string, string> = {};
+  if (raw && raw.liveSyncKnown && typeof raw.liveSyncKnown === "object") {
+    for (const [k, v] of Object.entries(raw.liveSyncKnown as Record<string, any>)) if (typeof v === "string") liveSyncKnown[k] = v;
+  }
+  return {
+    activeStream, pendingPurgeIds, channelHistory, streamProfiles, playerProfiles, channelLore, settings, missedRecap,
+    tagEdits, lastStreamrDataHash: typeof raw?.lastStreamrDataHash === "string" ? raw.lastStreamrDataHash : "", liveSyncKnown
+  };
 }
 
-async function saveStreamrState(state: StreamrStorageData): Promise<void> {
+// 1.43.0: skipLoreSync: the save of a Lorebook pass, which needs no new pass.
+async function saveStreamrState(state: StreamrStorageData, skipLoreSync = false): Promise<void> {
   if (state.activeStream && state.activeStream.chatLog.length > 36) {
     state.activeStream.chatLog = state.activeStream.chatLog.slice(-36);
   }
   await api.v1.storyStorage.set(STORAGE_KEY_STREAMR, JSON.stringify(state));
+  _tagEditsCache = state.tagEdits || {};
+  if (!skipLoreSync) scheduleStreamrLoreSync(state);
 }
 
 // ============================================================================
@@ -4234,6 +5149,8 @@ async function runWhenStreamrIdle(fn: () => Promise<void>, maxWaitSec = 180): Pr
   } finally {
     _streamrBusy = false;
   }
+  // 1.44.1: A Hex hit that waited for this work fires now.
+  flushPendingHexHit();
   return true;
 }
 
@@ -4395,6 +5312,34 @@ async function replaceStreamFrameImage(opts: {
   return combined;
 }
 
+// 1.44.1: The people and the outfit of the stream image, for an image action outside a beat (reroll, image shape,
+// edited prompt, lost frame). It follows the rules of the two beats. Before 1.44.1, these actions used a full VTuber
+// host's real look, and they left out the guests of a hosted stream and the player in view of the camera.
+async function streamFrameCast(state: StreamrStorageData, stream: ActiveStreamSession): Promise<{
+  guestIds: string[];
+  avatarOnly: boolean;
+  currentOutfit: string;
+  enforceOutfit: boolean;
+}> {
+  const enforceOutfit = state.settings.enforceStreamOutfit !== false;
+  if (stream.isPlayerHost) {
+    const avatarOnly = !!stream.vtuberName && state.playerProfiles[stream.streamerId]?.vtuberMode === "full";
+    return {
+      guestIds: avatarOnly ? [] : (stream.onCameraGuestIds || []).slice(),
+      avatarOnly,
+      currentOutfit: avatarOnly ? "" : stream.currentOutfit,
+      enforceOutfit: enforceOutfit && !avatarOnly
+    };
+  }
+  const guestIds = getStreamGuests(stream).map((g) => g.id);
+  if (stream.playerInRoom === true && stream.playerInFrame === "on_camera" &&
+    tagEnum(await getStreamrTags(stream.streamerId), "vtuber") !== "full" && !(await getStreamModelOverlay(stream.streamerId))) {
+    const roster = await fetchHostRoster();
+    if (!roster.failed) guestIds.push(roster.currentPersonaId);
+  }
+  return { guestIds, avatarOnly: false, currentOutfit: stream.currentOutfit, enforceOutfit };
+}
+
 async function ensureActiveFrameMetaLoaded(stream: ActiveStreamSession): Promise<Record<string, any> | null> {
   if (!stream.frameId) return null;
   if (_activeFrameMeta && _activeFrameMeta.msgId === stream.frameId && _activeFrameMeta.seed) {
@@ -4410,7 +5355,8 @@ async function ensureActiveFrameMetaLoaded(stream: ActiveStreamSession): Promise
     const hit = res?.requests?.[stream.frameId];
     if (hit) {
       let loaded: Record<string, any> = { msgId: stream.frameId, ...hit };
-      if (state.settings.enforceStreamOutfit !== false && stream.currentOutfit && !(await vtuberHidesRealOutfit(stream.streamerId))) {
+      const hostAvatar = stream.isPlayerHost === true && !!stream.vtuberName && state.playerProfiles[stream.streamerId]?.vtuberMode === "full";
+      if (state.settings.enforceStreamOutfit !== false && stream.currentOutfit && !hostAvatar && !(await vtuberHidesRealOutfit(stream.streamerId))) {
         loaded = applyStreamOutfitOverrideToFrameMeta(
           loaded,
           stream.currentOutfit,
@@ -4430,11 +5376,9 @@ async function ensureActiveFrameMetaLoaded(stream: ActiveStreamSession): Promise
         aspect: stream.aspect,
         streamerId: stream.streamerId,
         streamerName: stream.streamerName,
-        guestIds: getStreamGuests(stream).map((g) => g.id),
+        ...(await streamFrameCast(state, stream)),
         forceNewSeed: false,
-        currentOutfit: stream.currentOutfit,
-        wardrobeHistory: stream.wardrobeHistory,
-        enforceOutfit: state.settings.enforceStreamOutfit !== false
+        wardrobeHistory: stream.wardrobeHistory
       });
     } catch {}
   }
@@ -4445,7 +5389,8 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
   // 1.13.0: NAIPhone's Location Chat learns about the stream on each change too.
   try { await pushStreamStateToHost(state); } catch {}
   const s = state.activeStream;
-  if (!s || !state.settings.injectStoryContext) {
+  // 1.44.1: A stream that the streamer ended is over, also while its screen still shows.
+  if (!s || s.endedByStreamer || !state.settings.injectStoryContext) {
     await extClient.setStoryContext({ body: "", enabled: false });
     return;
   }
@@ -4524,7 +5469,8 @@ function normalizeRoomFeed(raw: any): StreamRoomEvent[] {
       text: String(e.text).slice(0, 600),
       at: Number(e.at) || 0,
       consumedAtBeat: e.consumedAtBeat !== null && Number.isFinite(Number(e.consumedAtBeat)) ? Number(e.consumedAtBeat) : null,
-      ...(e.reacted === true ? { reacted: true } : {})
+      ...(e.reacted === true ? { reacted: true } : {}),
+      ...(typeof e.prevText === "string" ? { prevText: e.prevText.slice(0, 1200) } : {})
     });
   }
   return out;
@@ -4779,6 +5725,9 @@ function handleStreamrHook(type: string, data: any): Promise<void> {
     onNeedrBusMessage(type, data);
     return Promise.resolve();
   }
+  // 1.44.1: The echo of Streamr's own closet change stops here, on arrival. The hook can wait for a beat longer than the
+  // 6 seconds that onStreamerOutfitChanged checks.
+  if (type === "naiphone:outfit:invalidated" && Date.now() - _lastClosetSyncAt < 6000) return Promise.resolve();
   _streamrHookChain = _streamrHookChain.then(() => runStreamrHook(type, data, 0)).catch((err) => {
     api.v1.error(`[Streamr] hook ${type} failed: ${formatExtClientError(err)}`);
   });
@@ -4863,6 +5812,7 @@ async function onInRoomEvents(st: StreamrStorageData, s: ActiveStreamSession, ev
     feed.push(e);
     added++;
     if (e.isStreamer) {
+      e.prevText = e.kind === "blurb" ? s.streamerAction : s.streamerSpeech;
       if (e.kind === "blurb") {
         s.streamerAction = text;
         if (s.cameraRig === "phone") {
@@ -4916,10 +5866,22 @@ async function onInRoomRevert(st: StreamrStorageData, s: ActiveStreamSession, id
   const gone = new Set(ids);
   const feedBefore = (s.inRoomFeed || []).length;
   const chatBefore = s.chatLog.length;
+  // 1.44.1: A deleted line of the streamer is no longer the last thing they said or did. Before 1.44.1, a retry of the
+  // reply in the Location Chat still read the deleted line as the streamer's last words.
+  const feed = s.inRoomFeed || [];
+  for (let i = feed.length - 1; i >= 0; i--) {
+    const e = feed[i];
+    if (!gone.has(e.id) || !e.isStreamer || typeof e.prevText !== "string") continue;
+    const later = feed.slice(i + 1).find((x) => !gone.has(x.id) && x.isStreamer && x.kind === e.kind && x.prevText === e.text);
+    if (later) later.prevText = e.prevText;
+    else if (e.kind === "blurb" && s.streamerAction === e.text) s.streamerAction = e.prevText;
+    else if (e.kind === "speech" && s.streamerSpeech === e.text) s.streamerSpeech = e.prevText;
+  }
   s.inRoomFeed = (s.inRoomFeed || []).filter((e) => !gone.has(e.id));
   s.chatLog = s.chatLog.filter((c) => !(c.kind === "room" && gone.has(c.id.slice(5))));
   if (s.inRoomFeed.length === feedBefore && s.chatLog.length === chatBefore) return;
   await saveStreamrState(st);
+  await pushStreamStateToHost(st);
   await rerenderWatchIfOpen();
 }
 
@@ -4927,10 +5889,18 @@ async function onInRoomEdit(st: StreamrStorageData, s: ActiveStreamSession, id: 
   const t = text.replace(/\s+/g, " ").trim().slice(0, 600);
   const e = (s.inRoomFeed || []).find((x) => x.id === id);
   if (!e || !t || e.text === t) return;
+  // 1.44.1: The edited line replaces the streamer's last words too.
+  if (e.isStreamer) {
+    const old = e.text;
+    for (const x of s.inRoomFeed || []) if (x.isStreamer && x.kind === e.kind && x.prevText === old) x.prevText = t;
+    if (e.kind === "blurb" && s.streamerAction === old) s.streamerAction = t;
+    else if (e.kind === "speech" && s.streamerSpeech === old) s.streamerSpeech = t;
+  }
   e.text = t;
   const line = s.chatLog.find((c) => c.id === `room_${id}`);
   if (line) line.text = e.kind === "blurb" ? `*${t.slice(0, 300)}*` : `"${t.slice(0, 300)}"`;
   await saveStreamrState(st);
+  await pushStreamStateToHost(st);
   await rerenderWatchIfOpen();
 }
 
@@ -5595,7 +6565,9 @@ async function ensureStreamerChannelProfile(
 ): Promise<StreamerChannelProfile> {
   const state = await loadStreamrState();
   const existing = state.streamProfiles[streamerId];
-  const existingUsable = !!existing && Array.isArray(existing.viewers) && existing.viewers.length >= 30;
+  // 1.43.0: A roster from the Lorebook counts with any number of viewers.
+  const existingUsable = !!existing && Array.isArray(existing.viewers) &&
+    (existing.viewers.length >= 30 || (existing.fromLore === true && existing.viewers.length > 0));
   if (existingUsable && !force) {
     if (!existing.isFallback) return existing;
     if (Date.now() - (existing.updatedAt || 0) < FALLBACK_ROSTER_RETRY_MS) return existing;
@@ -5681,7 +6653,8 @@ async function ensureStreamerChannelProfile(
   const latest = await loadStreamrState();
   const current = latest.streamProfiles[streamerId];
   // 1.8.7: A failed try never replaces a usable roster (for example on Regenerate). It only moves the retry time.
-  if (isFallback && current && Array.isArray(current.viewers) && current.viewers.length >= 30) {
+  // 1.44.1: A roster from the Lorebook is usable with fewer viewers too.
+  if (isFallback && current && Array.isArray(current.viewers) && (current.viewers.length >= 30 || (current.fromLore === true && current.viewers.length > 0))) {
     current.updatedAt = Date.now();
     await saveStreamrState(latest);
     if (!silent && _isStreamrOpen) {
@@ -6091,6 +7064,8 @@ function captureUndoSnapshot(s: ActiveStreamSession): BeatUndoSnapshot {
     goal: s.goal ? { ...s.goal } : null,
     poll: s.poll ? { ...s.poll, options: s.poll.options.map((o) => ({ ...o })) } : null,
     ...(s.isPlayerHost ? {
+      streamLocationId: s.streamLocationId || "",
+      ...(s.hostTally ? { hostTally: { tips: { ...s.hostTally.tips }, contactIds: [...s.hostTally.contactIds] } } : {}),
       sessionTipsEarned: s.sessionTipsEarned || 0,
       peakViewers: s.peakViewers || 0,
       hostGuestLines: (s.hostGuestLines || []).map((g) => ({ ...g }))
@@ -6122,6 +7097,8 @@ async function executeStreamBeat(opts: {
   // 1.8.6: Credits that the caller already took from Clickr for this beat (0 in free Superchat mode).
   creditsCharged?: number;
   hexHitDirective?: string;
+  // 1.44.1: The name of a guest that the hex hits. Empty: the streamer.
+  hexTargetName?: string;
   pollSummaryDirective?: string;
   // 1.8.7: The chat line that announces the poll winner. The beat closes the poll and adds this line only after
   // the generation succeeds.
@@ -6478,11 +7455,14 @@ async function executeStreamBeat(opts: {
     if (tierRewardsNow.length) eventParts.push(tierRewardDirective(tierRewardsNow, stream.streamerName, tagFlag(sTags, "never_undresses")));
     const menuLine = tipMenuPromptLine(stream, tipMenuSpice(stream, rosterInfo.adultContentEnabled));
     if (menuLine) eventParts.push(menuLine);
+    // 1.44.1: The full goal that this beat celebrates. Before 1.44.1, each later beat celebrated the same goal again.
+    let goalCelebrated = "";
     if (stream.goal) {
       const rem = Math.max(0, stream.goal.targetCredits - stream.goal.currentCredits);
+      if (rem === 0 && !stream.goal.celebrated && opts.mode !== "reframe") goalCelebrated = stream.goal.label;
       eventParts.push(
         `Active Stream Tip Goal: "${goalDisplayLabel(stream)}" (${stream.goal.currentCredits}/${stream.goal.targetCredits} Cr` +
-        (rem === 0 ? " — GOAL JUST REACHED! Celebrate and fulfill the goal reward on stream!)" : `, ${rem} Cr remaining).`)
+        (rem === 0 ? (stream.goal.celebrated ? "). This goal is reached and its reward is done. Do not celebrate it or do the reward again." : " — GOAL JUST REACHED! Celebrate and fulfill the goal reward on stream!)") : `, ${rem} Cr remaining).`)
       );
     }
     if (stream.poll && stream.poll.isOpen && opts.mode !== "poll_result") {
@@ -6980,6 +7960,7 @@ async function executeStreamBeat(opts: {
       opts.mode === "menu" && opts.menuItem ? opts.menuItem.cost : 0,
       !curOneOnOne && cur.goal && parsed.communityTip > 0 ? parsed.communityTip : 0
     ]);
+    if (goalCelebrated && cur.goal && cur.goal.label === goalCelebrated && cur.goal.currentCredits >= cur.goal.targetCredits) cur.goal.celebrated = true;
     // 1.18.0: A ladder tier that filled passes its extra credits to the next tier. Its reward comes on the next beat.
     const tiersNow = noteTiersReached(cur, advanceGoalLadder(cur), cur.beatCount + 1);
     if (cur.goal && !cur.goal.ladderStepId && !cur.goal.completedNotified && cur.goal.currentCredits >= cur.goal.targetCredits) {
@@ -7086,7 +8067,7 @@ async function executeStreamBeat(opts: {
         id: `sys_${api.v1.uuid().slice(0, 8)}`,
         kind: "system",
         authorName: "Streamr",
-        text: `🔮 A sudden supernatural shift washes over ${cur.vtuberName || cur.streamerName} live on stream!`
+        text: `🔮 A sudden supernatural shift washes over ${opts.hexTargetName || cur.vtuberName || cur.streamerName} live on stream!`
       });
     }
     if (curOneOnOne && parsed.speech) {
@@ -7129,10 +8110,9 @@ async function executeStreamBeat(opts: {
           if (curGuests.length === 1) leaving.add(curGuests[0].id);
           continue;
         }
-        const hit = curGuests.find((g) => {
-          const full = g.name.toLowerCase();
-          return full === lc || full.split(/\s+/)[0] === lc.split(/\s+/)[0];
-        });
+        // 1.44.1: The full name first. A first word counts only when one guest has it ("Dr. Lee" and "Dr. Kim").
+        const byFirst = curGuests.filter((g) => g.name.toLowerCase().split(/\s+/)[0] === lc.split(/\s+/)[0]);
+        const hit = curGuests.find((g) => g.name.toLowerCase() === lc) || (byFirst.length === 1 ? byFirst[0] : undefined);
         if (hit) leaving.add(hit.id);
       }
       const checks = cur.guestChecks || (cur.guestChecks = {});
@@ -8297,6 +9277,11 @@ async function openLivePollModal(): Promise<void> {
   const state = await loadStreamrState();
   const stream = state.activeStream;
   if (!stream) return;
+  // 1.44.1: A 1-on-1 stream has no crowd that can vote.
+  if (isOneOnOneCategory(stream.category)) {
+    api.v1.ui.toast("A 1-on-1 stream has no crowd for a poll.", { type: "info" });
+    return;
+  }
   // 1.9.8: "polls=never".
   const pollTags = await getScopedStreamrTags(stream.streamerId, {
     category: stream.category, baseStyle: stream.locationPlan?.baseStyle || null, clock: await readStreamClockInfo()
@@ -8455,6 +9440,9 @@ async function openLivePollModal(): Promise<void> {
                   isOpen: true,
                   openedAtBeat: st.activeStream.beatCount
                 };
+                // 1.44.1: A rewind keeps a poll that the player opened after the beat, as it keeps a hand-set mood.
+                const snap = st.activeStream.lastUndo;
+                if (snap) snap.poll = { ...st.activeStream.poll, options: st.activeStream.poll.options.map((o) => ({ ...o })), openedAtBeat: snap.beatCount };
                 st.activeStream.chatLog.push({
                   id: `poll_${api.v1.uuid().slice(0, 8)}`,
                   kind: "system",
@@ -8486,6 +9474,7 @@ async function openChannelProfileModal(streamerId: string, streamerName: string,
   } finally {
     _streamrBusy = false;
   }
+  flushPendingHexHit();
   const powers = profile.viewers.filter((v) => v.tier === "power");
   const regulars = profile.viewers.filter((v) => v.tier === "regular");
   let modalHandle: any = null;
@@ -8605,7 +9594,7 @@ type StreamDirectorDrafts = {
   goalLabel: string; goalTarget: string; pinnedIds: string[]; customDesc: string; standInPublic: boolean; toy: boolean;
   seed: string;
   // 1.34.0: The values when the Director first opened, and the beat count then (see applyDirectorDrafts).
-  base?: StreamDirectorDrafts; baseBeat?: number;
+  base?: StreamDirectorDrafts;
 };
 
 async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<void> {
@@ -8687,7 +9676,6 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     };
   };
   const baseDrafts: StreamDirectorDrafts = drafts?.base || draftsFrom(stream);
-  const baseBeat = typeof drafts?.baseBeat === "number" ? drafts.baseBeat : stream.beatCount;
   let generatingGoal = false;
   let modalHandle: any = null;
   const currentDrafts = (): StreamDirectorDrafts => ({
@@ -8695,7 +9683,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     note: noteDraft, category: categoryDraft, aspect: aspectDraft, spice: spiceDraft, guestIds: [...guestIdsDraft],
     avatarOutfit: avatarOutfitDraft, goalLabel: goalLabelDraft, goalTarget: goalTargetDraft, pinnedIds: [...pinnedIds],
     customDesc: customDescDraft, standInPublic: standInPublicDraft, toy: toyDraft, seed: seedDraft,
-    base: baseDrafts, baseBeat
+    base: baseDrafts
   });
   // 1.22.0: Opens a tool from the Director. The host puts "‹ Stream Director" on the tool, and that button calls
   // the reopen action below, so the Director comes back with its unsaved edits.
@@ -8758,7 +9746,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     // 1.34.0: A beat that ran while the Director was open (a Hex hit, a background beat) changed the stream. Then
     // only the fields that the player changed here count, and the other fields keep the beat's values. Before
     // 1.34.0, Save put back the outfit, the background and the goal from when the Director opened.
-    if (cur.beatCount !== baseBeat) {
+    // 1.44.1: Always, because the first tip menu, a chat reaction and the wardrobe app change the stream with no beat.
+    {
       const now = draftsFrom(cur);
       const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
       const b = baseDrafts;
@@ -8782,6 +9771,11 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
       if (same(goalTargetDraft, b.goalTarget)) goalTargetDraft = now.goalTarget;
       if (same(pinnedIds, b.pinnedIds)) pinnedIds = now.pinnedIds;
     }
+    const was = {
+      title: cur.title, cameraRig: cur.cameraRig, phoneCarryMode: cur.phoneCarryMode, cameraViewTags: cur.cameraViewTags,
+      backgroundTags: cur.backgroundTags, currentOutfit: cur.currentOutfit, viewers: cur.viewers,
+      guests: JSON.stringify(getStreamGuests(cur)), hadPoll: !!cur.poll
+    };
     cur.title = titleDraft.trim() || cur.title;
     cur.category = categoryDraft;
     // 1.23.0: An empty box keeps the old description. A custom stream with no text at all uses the default hint.
@@ -8844,27 +9838,38 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     cur.pinnedWatcherIds = isOneOnOneCategory(categoryDraft) ? [] : pinnedIds.slice(0, 3);
     // 1.9.8: "goals=never" keeps the stream without a tip goal.
     const gLbl = tagEnum(dirScoped(categoryDraft), "goals") === "never" ? "" : goalLabelDraft.trim();
-    const gAmt = Math.max(50, parseInt(goalTargetDraft.replace(/[^\d]/g, ""), 10) || 500);
-    if (gLbl) {
-      // 1.40.0: A new goal (a new label) starts at 0 Cr. Before 1.40.0, it took the credits of the old goal.
-      const prevCur = cur.goal && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.currentCredits || 0 : 0;
-      // 1.18.0: The same label keeps the ladder tier, and a new target goes to that tier too.
-      const tierId = cur.goal?.ladderStepId && cur.goal.label === gLbl.slice(0, 64) ? cur.goal.ladderStepId : "";
-      const tier = tierId ? (cur.goalLadder || []).find((x) => x.id === tierId) : null;
-      if (tier) tier.targetCredits = gAmt;
-      cur.goal = {
-        label: gLbl.slice(0, 64),
-        targetCredits: gAmt,
-        currentCredits: prevCur,
-        completedNotified: !tier && prevCur >= gAmt,
-        ...(tier ? { ladderStepId: tierId } : {})
-      };
-      if (tier) {
-        const reached = advanceGoalLadder(cur);
-        if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+    setGoalByHand(cur, gLbl, Math.max(50, parseInt(goalTargetDraft.replace(/[^\d]/g, ""), 10) || 500));
+    // 1.44.1: The phone rig moves the player's own stream to the player, as "Switch to Phone" does.
+    if (cur.isPlayerHost && cur.awayFromDesk && rigDraft === "phone") {
+      cur.awayFromDesk = false;
+      cur.awayBannerSeen = false;
+      delete cur.awayCamByHand;
+      cur.camPaused = false;
+      if (cur.hereLocationId) cur.streamLocationId = cur.hereLocationId;
+      if (cur.herePlaceTags && cur.backgroundTags === was.backgroundTags) cur.backgroundTags = cur.herePlaceTags;
+    }
+    // 1.44.1: A rewind keeps what the player changed here, as it keeps a hand-set mood. Before 1.44.1, it brought back
+    // half of the old values: for example a 1-on-1 stream with the old crowd and its poll.
+    const snap = cur.lastUndo;
+    if (snap) {
+      if (cur.title !== was.title) snap.title = cur.title;
+      if (cur.cameraRig !== was.cameraRig) snap.cameraRig = cur.cameraRig;
+      if (cur.phoneCarryMode !== was.phoneCarryMode) snap.phoneCarryMode = cur.phoneCarryMode;
+      if (cur.cameraViewTags !== was.cameraViewTags) snap.cameraViewTags = cur.cameraViewTags;
+      if (cur.backgroundTags !== was.backgroundTags) snap.backgroundTags = cur.backgroundTags;
+      if (cur.currentOutfit !== was.currentOutfit) {
+        snap.currentOutfit = cur.currentOutfit;
+        snap.wardrobeHistory = [...cur.wardrobeHistory];
       }
-    } else {
-      cur.goal = null;
+      if (cur.viewers !== was.viewers) snap.viewers = cur.viewers;
+      if (was.hadPoll && !cur.poll) snap.poll = null;
+      if (!toyDraft) snap.activeToy = { ...TOY_OFF };
+      if (JSON.stringify(getStreamGuests(cur)) !== was.guests) {
+        snap.guests = getStreamGuests(cur).map((g) => ({ ...g }));
+        snap.cohostId = cur.cohostId || "";
+        snap.cohostName = cur.cohostName || "";
+        snap.cohostGender = cur.cohostGender || "";
+      }
     }
   };
 
@@ -9509,6 +10514,7 @@ type StreamrSettingsDrafts = {
   encGroups: IrlEncounterGroups;
   encEvents: IrlEncounterEvents;
   chatHeight: StreamChatBoxHeight;
+  newestTop: boolean;
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
   textSize: string;
@@ -9522,6 +10528,9 @@ type StreamrSettingsDrafts = {
   playerEnds: boolean;
   useTags: boolean;
   loreCap: number;
+  readData: boolean;
+  tagSync: boolean;
+  liveSync: boolean;
 };
 
 // 1.22.0: The open group of the Settings modal (one at a time). A fresh Settings modal opens Display & Chat.
@@ -9551,6 +10560,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let encGroups: IrlEncounterGroups = drafts ? drafts.encGroups : state.settings.irlEncounterGroups;
   let encEvents: IrlEncounterEvents = drafts ? drafts.encEvents : state.settings.irlEncounterEvents;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
+  let newestTop = drafts ? drafts.newestTop : state.settings.chatNewestAtTop;
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
   let textSize = drafts ? drafts.textSize : String(state.settings.streamerTextSize);
@@ -9564,6 +10574,9 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let playerEnds = drafts ? drafts.playerEnds : state.settings.playerEndsStream;
   let useTags = drafts ? drafts.useTags : state.settings.useLorebookTags;
   let loreCap = drafts ? drafts.loreCap : state.settings.loreTokenCap;
+  let readData = drafts ? drafts.readData : state.settings.readStreamrData;
+  let tagSync = drafts ? drafts.tagSync : state.settings.syncTagEdits;
+  let liveSync = drafts ? drafts.liveSync : state.settings.liveSyncStreamrData;
   let modalHandle: any = null;
   // 1.22.0: A group of settings that folds. Streamr keeps the open group itself, because each tap on a choice
   // redraws the modal, and a redraw resets a host collapsible section to its first state.
@@ -9583,7 +10596,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, newestTop, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap, readData, tagSync, liveSync
   });
 
   modalHandle = await extNavModalOpen({
@@ -9655,6 +10668,23 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                       }
                     });
                   })
+                ]
+              }),
+              // 1.44.0: The order of the chat under the image and of the chat box on the image.
+              vui.part.row({
+                style: { alignItems: "center", gap: "6px", marginBottom: "8px", flexWrap: "wrap" },
+                content: [
+                  vui.part.text({ text: "Newest chat message:", style: { fontSize: "0.8em", opacity: "0.8", margin: "0", flexGrow: "1" } }),
+                  ...([[false, "↓ At the bottom"], [true, "↑ At the top"]] as [boolean, string][]).map(([top, lbl]) => vui.part.button({
+                    text: lbl,
+                    style: {
+                      padding: "3px 8px", height: "24px", margin: "0", fontSize: "0.75em",
+                      background: newestTop === top ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+                      border: newestTop === top ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+                      borderRadius: "6px", color: "#fff"
+                    },
+                    callback: async () => { newestTop = top; if (modalHandle) await modalHandle.refresh(); }
+                  }))
                 ]
               }),
               // 1.22.2: The size of the streamer's action and words (under the image, and the Cinema caption).
@@ -9976,6 +11006,53 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                 onChange: (v) => { autoReact = v; }
               })
       ]),
+      // 1.43.0: The <<<STREAMR_DATA>>> blocks and the writes to the Lorebook.
+      ...cfgGroup("lorebook", "\u{1F4DA} Lorebook Data", [
+              vui.part.checkboxInput({
+                label: "Read <<<STREAMR_DATA>>> blocks (rosters, channel lore and tags) when Streamr opens",
+                initialValue: readData,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { readData = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Write Tags menu changes to the ## streamr: tags in the Lorebook",
+                initialValue: tagSync,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { tagSync = v; }
+              }),
+              vui.part.checkboxInput({
+                label: "Live Sync: write each roster and channel lore change to the <<<STREAMR_DATA>>> blocks",
+                initialValue: liveSync,
+                style: { margin: "0 0 4px", background: "transparent", border: "none" },
+                onChange: (v) => { liveSync = v; }
+              }),
+              vui.part.text({
+                text: "A tag change goes to the entry that holds the tag now, or to the channel's section in a <<<STREAMR_DATA>>> block. A channel with no section gets one in your Streamr Data entry, or a new disabled entry. NovelAI asks you once for the permission to edit the Lorebook." +
+                  (_loreSyncInfo.note ? " " + _loreSyncInfo.note : ""),
+                style: { fontSize: "0.68em", opacity: "0.6", color: "#fff", margin: "2px 0 6px", whiteSpace: "normal" }
+              }),
+              vui.part.row({
+                style: { gap: "6px", flexWrap: "wrap", margin: "0 0 6px" },
+                content: [
+                  vui.part.button({
+                    text: "\u{1F4E5} Read the Lorebook now",
+                    style: { height: "26px", padding: "0 9px", margin: "0", fontSize: "0.74em", borderRadius: "6px", color: "#fff", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)" },
+                    callback: async () => {
+                      const n = await importStreamrData(true);
+                      api.v1.ui.toast(n < 0 ? "A stream moment is at work. Try again in a moment." : `Streamr read ${n} ${n === 1 ? "channel" : "channels"} from the Lorebook.`, { type: "info" });
+                    }
+                  }),
+                  vui.part.button({
+                    text: "\u{1F4DD} Write all channels now",
+                    style: { height: "26px", padding: "0 9px", margin: "0", fontSize: "0.74em", borderRadius: "6px", color: "#fff", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.16)" },
+                    callback: async () => {
+                      const r = await streamrLoreSyncNow({ full: true, ask: true });
+                      api.v1.ui.toast(!r ? "Streamr is already writing to the Lorebook. Try again in a moment." : r.note === "permission" ? "Streamr needs the permission to edit the Lorebook." : r.ok ? streamrLoreSyncCountText(r) : _loreSyncInfo.note, { type: r && r.ok ? "success" : "info" });
+                    }
+                  })
+                ]
+              })
+      ]),
       vui.part.button({
         text: `📝 LLM Prompts (${Object.keys(state.settings.promptOverrides || {}).length}/${STREAMR_PROMPT_UI_META.length} custom)`,
         style: {
@@ -10035,6 +11112,15 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
             style: { padding: "6px 14px", margin: "0", fontWeight: "bold", background: "#14532d", border: "1px solid #22c55e", color: "#fff" },
             callback: async () => {
               if (blockedByActiveBeat()) return;
+              // 1.43.0: A write option that turns on asks for the permission now, from this tap.
+              // 1.44.1: The question comes before the state load. A beat can run while the player reads the question, and
+              // this save then put the older stream back.
+              const was = (await loadStreamrState()).settings;
+              const writeOn = (tagSync && !was.syncTagEdits) || (liveSync && !was.liveSyncStreamrData);
+              if (writeOn && !(await streamrLorePermission(true))) {
+                api.v1.ui.toast("Without the permission to edit the Lorebook, Streamr cannot write there.", { type: "warning" });
+              }
+              if (blockedByActiveBeat()) return;
               const st = await loadStreamrState();
               st.settings.playerHandle = handleDraft.trim().slice(0, 32);
               st.settings.contactCameoRate = cameoRate;
@@ -10054,6 +11140,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.irlEncounterGroups = encGroups;
               st.settings.irlEncounterEvents = encEvents;
               st.settings.chatBoxHeight = chatHeight;
+              st.settings.chatNewestAtTop = newestTop;
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
               st.settings.streamerTextSize = normalizeStreamerTextPx(textSize);
@@ -10062,13 +11149,18 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.chatOverlayLong = ovLong;
               st.settings.chatTextSize = normalizeChatTextPx(chatSize);
               st.settings.defaultAspect = defAspect;
-              st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
+              // 1.44.1: With no answer from the host, the saved spiciness stays.
+              if (!rosterInfo.failed) st.settings.defaultSpiciness = rosterInfo.adultContentEnabled ? defSpice : 1;
               st.settings.rigPlayerPollVote = rigPoll;
               st.settings.playerEndsStream = playerEnds;
               st.settings.useLorebookTags = useTags;
               st.settings.loreTokenCap = loreCap;
-              _lobbyAspect = defAspect;
-              _lobbySpiciness = st.settings.defaultSpiciness;
+              st.settings.readStreamrData = readData;
+              st.settings.syncTagEdits = tagSync;
+              st.settings.liveSyncStreamrData = liveSync;
+              // 1.44.1: The Lobby takes a default only when it changed here. Before 1.44.1, each Save reset the Lobby's picks.
+              if (st.settings.defaultAspect !== was.defaultAspect) _lobbyAspect = defAspect;
+              if (st.settings.defaultSpiciness !== was.defaultSpiciness) _lobbySpiciness = st.settings.defaultSpiciness;
               await saveStreamrState(st);
               await syncStreamrStoryContext(st);
               if (modalHandle) await modalHandle.close();
@@ -10516,6 +11608,7 @@ async function openStreamImagePromptModal(): Promise<void> {
                   const newId = `streamr_frm_${api.v1.uuid().replace(/-/g, "").slice(0, 12)}`;
                   cur.framePrompt = edited;
                   cur.frameId = newId;
+                  const cast = await streamFrameCast(st, cur);
                   try {
                     await replaceStreamFrameImage({
                       state: st,
@@ -10524,7 +11617,8 @@ async function openStreamImagePromptModal(): Promise<void> {
                       aspect: cur.aspect,
                       streamerId: cur.streamerId,
                       streamerName: cur.streamerName,
-                      guestIds: getStreamGuests(cur).map((g) => g.id),
+                      guestIds: cast.guestIds,
+                      avatarOnly: cast.avatarOnly,
                       forceNewSeed: true,
                       // 1.32.0: the same seed, so an edit changes only what the player edited.
                       ...(st.settings.steadySeed !== false ? { seed: streamSeedFor(cur) } : {}),
@@ -11884,9 +12978,13 @@ async function requestEncounterChange(): Promise<void> {
     api.v1.ui.toast(`${s.activeEncounter.name} leaves on the next moment.`, { type: "info" });
   } else {
     s.encounterRequested = true;
+    // 1.44.1: The save comes before the place query. The query takes up to 10 seconds, and a beat in that time lost
+    // the request, or the late save put an older stream back.
+    await saveStreamrState(st);
     // 1.27.0: At a private place, only someone at the door comes.
     const place = await resolveStreamPlace(s);
     api.v1.ui.toast(place.isPublic ? "A stranger walks up, or something happens nearby, on the next moment." : "Someone comes to the door on the next moment.", { type: "info" });
+    return;
   }
   await saveStreamrState(st);
 }
@@ -12139,15 +13237,17 @@ async function openToyPanel(): Promise<void> {
           }
           const x = await loadStreamrState();
           const cur = x.activeStream;
-          if (!cur || cur.startedAt !== s.startedAt || normalizeToy(cur.activeToy).controller !== "tips") {
+          if (!cur || cur.startedAt !== s.startedAt || cur.endedByStreamer || normalizeToy(cur.activeToy).controller !== "tips") {
             if (!freeMode) await adjustClickrCredits(TOY_CONTROL_COST);
-            api.v1.ui.toast(cur && cur.startedAt === s.startedAt ? "Someone else holds the remote now." : "The stream ended.", { type: "info" });
+            api.v1.ui.toast(cur && cur.startedAt === s.startedAt && !cur.endedByStreamer ? "Someone else holds the remote now." : "The stream ended.", { type: "info" });
             return;
           }
           const me = x.settings.playerHandle || roster.currentPersonaName || "Player";
           cur.activeToy = { active: true, level: 2, pattern: "steady", beatsRemaining: TOY_CONTROL_BEATS, controller: "player", controllerName: me };
           cur.totalTips += TOY_CONTROL_COST;
           cur.playerTips = (cur.playerTips || 0) + TOY_CONTROL_COST;
+          // 1.44.1: A rewind takes the remote back, so it gives these credits back too.
+          if (!freeMode && cur.lastUndo) cur.lastUndo.creditsSpent = (cur.lastUndo.creditsSpent || 0) + TOY_CONTROL_COST;
           // 1.41.0: The payment counts toward the tip goal, as a Superchat does. A full tier gives its reward on the
           // next beat. Before 1.41.0, the goal did not move.
           if (cur.goal) {
@@ -12593,7 +13693,11 @@ async function setCameraAngle(id: string | null | undefined, lock?: boolean): Pr
   const st = await loadStreamrState();
   const cur = st.activeStream;
   if (!cur) return;
-  if (id !== undefined) cur.cameraAngleOverride = cameraAnglePreset(id) ? id : null;
+  if (id !== undefined) {
+    cur.cameraAngleOverride = cameraAnglePreset(id) ? id : null;
+    // 1.44.1: A rewind keeps an angle that the player picked after the beat.
+    if (cur.lastUndo) cur.lastUndo.cameraAngleOverride = cur.cameraAngleOverride;
+  }
   if (lock !== undefined) cur.cameraAngleLock = lock;
   // Auto also ends the lock, so the next pick is for one beat again (the default).
   else if (id !== undefined && !cur.cameraAngleOverride) cur.cameraAngleLock = false;
@@ -12797,6 +13901,47 @@ function noteTiersReached(s: ActiveStreamSession, reached: GoalLadderStep[], bea
   return labels;
 }
 
+// 1.44.1: The goal that the player sets by hand, in the Director and in the goal screen of their own stream. An empty
+// label removes the goal. Before 1.44.1, the goal screen cut the goal off from its ladder.
+function setGoalByHand(cur: ActiveStreamSession, label: string, target: number): void {
+  const lbl = String(label || "").trim().slice(0, 64);
+  const old = cur.goal;
+  const snap = cur.lastUndo;
+  if (!lbl) {
+    cur.goal = null;
+    if (snap && old) snap.goal = null;
+    return;
+  }
+  // 1.40.0: A new goal (a new label) starts at 0 Cr. Before 1.40.0, it took the credits of the old goal.
+  const same = !!old && old.label === lbl;
+  if (same && old!.targetCredits === target) return;
+  const credits = same ? old!.currentCredits || 0 : 0;
+  // 1.18.0: The same label keeps the ladder tier, and a new target goes to that tier too.
+  const tier = same && old!.ladderStepId ? (cur.goalLadder || []).find((x) => x.id === old!.ladderStepId) || null : null;
+  if (tier) {
+    tier.targetCredits = target;
+    // 1.44.1: A higher target opens a tier that was done.
+    if (credits < target) tier.completed = false;
+  }
+  cur.goal = {
+    label: lbl,
+    targetCredits: target,
+    currentCredits: credits,
+    completedNotified: tier ? tier.completed : credits >= target,
+    ...(tier ? { ladderStepId: tier.id } : {})
+  };
+  if (tier) {
+    const reached = advanceGoalLadder(cur);
+    if (reached.length) noteTiersReached(cur, reached, cur.beatCount);
+  }
+  // A rewind keeps the new goal, with the credits from before the beat.
+  if (!snap) return;
+  const snapTier = tier ? (snap.goalLadder || []).find((x) => x.id === tier.id) : null;
+  if (snapTier) snapTier.targetCredits = target;
+  if (snap.goal && snap.goal.label === lbl) snap.goal.targetCredits = target;
+  else if (!tier) snap.goal = { label: lbl, targetCredits: target, currentCredits: 0, completedNotified: false };
+}
+
 // "Tier 2/4 · " before the goal label in the goal bar.
 function ladderTierPrefix(s: ActiveStreamSession): string {
   const lad = s.goalLadder || [];
@@ -12992,6 +14137,12 @@ async function autoTipMenuAtStart(): Promise<void> {
     if (!(cur.goalLadder || []).length && gen.ladder.length) {
       cur.goalLadder = gen.ladder;
       linkGoalToLadder(cur);
+      // 1.44.1: A rewind keeps the ladder, as it keeps the menu. Before 1.44.1, a rewind of a beat that ran during the
+      // generation removed the ladder and its goal.
+      if (cur.lastUndo) {
+        cur.lastUndo.goalLadder = gen.ladder.map((t) => ({ ...t }));
+        cur.lastUndo.goal = cur.goal ? { ...cur.goal } : null;
+      }
     }
     cur.chatLog.push({ id: `menu_${api.v1.uuid().slice(0, 8)}`, kind: "system", authorName: "Streamr", text: `\u{1F4CB} The tip menu is up (${cur.tipMenu.length} items${cur.goalLadder?.length ? `, ${cur.goalLadder.length} goal tiers` : ""}).` });
     await saveStreamrState(st);
@@ -13028,13 +14179,18 @@ async function openTipMenuDrawer(): Promise<void> {
           disabled: !spiceOk || !afford || _streamrBusy,
           style: { width: "100%", height: "30px", margin: "0 0 4px", fontSize: "0.76em", textAlign: "left", justifyContent: "flex-start", opacity: spiceOk && afford ? "1" : "0.45", background: "rgba(245,158,11,0.16)", border: "1px solid rgba(245,158,11,0.5)" },
           callback: async () => {
-            if (blockedByActiveBeat()) return;
-            if (!freeMode) {
-              const pay = await adjustClickrCredits(-it.cost);
-              if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+            // 1.44.1: The busy flag goes on before the charge, as for a Superchat, so a second tap charges nothing.
+            if (!claimStreamrBusy("beat")) return;
+            try {
+              if (!freeMode) {
+                const pay = await adjustClickrCredits(-it.cost);
+                if (!pay.ok) { api.v1.ui.toast("Not enough Clickr Credits!", { type: "warning" }); return; }
+              }
+              if (handle) await handle.close();
+              try { await extClient.rpc("playCue", { cue: "notify" }, 3000); } catch {}
+            } finally {
+              _streamrBusy = false;
             }
-            if (handle) await handle.close();
-            try { await extClient.rpc("playCue", { cue: "notify" }, 3000); } catch {}
             const ok = await executeStreamBeat({ mode: "menu", menuItem: it, creditsCharged: freeMode ? 0 : it.cost, forceNewImage: true });
             if (!ok && !freeMode) {
               await adjustClickrCredits(it.cost);
@@ -14479,10 +15635,11 @@ async function checkBackgroundAutoEnd(): Promise<boolean> {
       finalViewers,
       peakViewers: peak,
       tips,
-      headline: `${s.streamerName} streamed${place ? ` from ${place}` : ""}`,
+      // 1.44.1: The same rule for the headline, the ending and the AI text.
+      headline: `${s.vtuberName || s.streamerName} streamed${place && !s.vtuberName ? ` from ${place}` : ""}`,
       summary: s.locationPlan?.activity || "",
       highlights: [],
-      ending: s.autoEnd.nextPlan ? `${s.streamerName} signed off: ${s.autoEnd.nextPlan}.` : `${s.streamerName} signed off.`,
+      ending: s.autoEnd.nextPlan ? `${s.vtuberName || s.streamerName} signed off: ${s.autoEnd.nextPlan}.` : `${s.vtuberName || s.streamerName} signed off.`,
       pending: true,
       viewed: false
     };
@@ -14497,6 +15654,7 @@ async function checkBackgroundAutoEnd(): Promise<boolean> {
     await noticeStreamEndInRoom(s);
     state.activeStream = null;
     state.missedRecap = recap;
+    _recapJobId = recapId;
     await purgeOldStreamImages(oldIds, state);
     await saveStreamrState(state);
     await syncStreamrStoryContext(state);
@@ -14508,8 +15666,9 @@ async function checkBackgroundAutoEnd(): Promise<boolean> {
   if (!ended) return false;
 
   if (_isStreamrOpen) {
-    _streamrViewMode = "lobby";
-    await renderStreamr();
+    // 1.44.1: The edit screen and Go Live stay open, because they can hold unsaved text.
+    if (_streamrViewMode === "watch") _streamrViewMode = "lobby";
+    if (_streamrViewMode === "lobby") await renderStreamr();
   } else {
     try {
       await extClient.rpc("notifyBanner", {
@@ -14548,7 +15707,7 @@ async function fillMissedRecapText(s: ActiveStreamSession, recapId: string): Pro
       .map((c) => `${c.authorName}: ${c.text}`)
       .join("\n");
     const userPrompt = await getStreamrInstruction("streamr_missed_recap", {
-      CHAR_NAME: s.streamerName,
+      CHAR_NAME: s.vtuberName || s.streamerName,
       STREAM_TITLE: s.title,
       PLACE: recap.placeLabel || "their usual spot",
       ACTIVITY: s.locationPlan?.activity || getStreamCategoryDef(s).sceneHint,
@@ -14594,10 +15753,18 @@ async function fillMissedRecapText(s: ActiveStreamSession, recapId: string): Pro
     api.v1.error(`[Streamr] missed-stream recap failed: ${formatExtClientError(e)}`);
   }
   // Save into fresh state: a newer missed stream may have replaced this recap during the AI call.
-  const latest = await loadStreamrState();
-  if (!latest.missedRecap || latest.missedRecap.id !== recapId) return;
-  Object.assign(latest.missedRecap, fields, { pending: false });
-  await saveStreamrState(latest);
+  // 1.44.1: The save waits for a running beat and holds the busy flag. Before 1.44.1, a beat that ran at the same time
+  // saved its older copy later, and the recap stayed on "Writing the recap...".
+  let saved = false;
+  await runWhenStreamrIdle(async () => {
+    const latest = await loadStreamrState();
+    if (!latest.missedRecap || latest.missedRecap.id !== recapId) return;
+    Object.assign(latest.missedRecap, fields, { pending: false });
+    await saveStreamrState(latest);
+    saved = true;
+  });
+  if (_recapJobId === recapId) _recapJobId = "";
+  if (!saved) return;
   if (_isStreamrOpen && !_streamrBusy && _streamrViewMode === "lobby") await renderStreamr();
 }
 
@@ -14796,10 +15963,14 @@ async function rewindLastBeat(): Promise<void> {
     }
     const snap = cur.lastUndo;
     cur.title = snap.title;
-    cur.cameraRig = snap.cameraRig || "webcam";
-    cur.phoneCarryMode = snap.phoneCarryMode || "carrying";
-    cur.cameraViewTags = snap.cameraViewTags || "";
-    cur.backgroundTags = snap.backgroundTags || "";
+    // 1.44.1: After a move of the player's own stream, the camera and the background of the new place stay.
+    const moved = cur.isPlayerHost === true && snap.streamLocationId !== undefined && snap.streamLocationId !== (cur.streamLocationId || "");
+    if (!moved) {
+      cur.cameraRig = snap.cameraRig || "webcam";
+      cur.phoneCarryMode = snap.phoneCarryMode || "carrying";
+      cur.cameraViewTags = snap.cameraViewTags || "";
+      cur.backgroundTags = snap.backgroundTags || "";
+    }
     const outfitBefore = cur.currentOutfit;
     cur.currentOutfit = snap.currentOutfit;
     // 1.12.11: a rewind undoes the closet change of the undone beat too.
@@ -14877,6 +16048,8 @@ async function rewindLastBeat(): Promise<void> {
     if (cur.isPlayerHost) {
       cur.sessionTipsEarned = snap.sessionTipsEarned || 0;
       cur.peakViewers = snap.peakViewers || cur.viewers;
+      if (snap.hostTally) cur.hostTally = normalizeHostTally(snap.hostTally);
+      else delete cur.hostTally;
       cur.hostGuestLines = (snap.hostGuestLines || []).map((g) => ({ ...g }));
     }
     // 1.16.0: The stranger as before the beat. The undone beat's Location Chat lines are gone (unmirror above).
@@ -14906,6 +16079,7 @@ async function rewindLastBeat(): Promise<void> {
   } finally {
     _streamrBusy = false;
   }
+  flushPendingHexHit();
   if (!rewound) return;
   api.v1.ui.toast("Rewound last stream beat.", { type: "info" });
   await renderStreamr();
@@ -14971,13 +16145,11 @@ async function regenerateStreamFrameAt(nextAspect: StreamAspect): Promise<void> 
         aspect: nextAspect,
         streamerId: stream.streamerId,
         streamerName: stream.streamerName,
-        guestIds: getStreamGuests(stream).map((g) => g.id),
+        ...(await streamFrameCast(state, stream)),
         forceNewSeed: true,
         ...(state.settings.steadySeed !== false ? { seed: streamSeedFor(stream) } : {}),
         oldFrameIds: oldId ? [oldId] : [],
-        currentOutfit: stream.currentOutfit,
-        wardrobeHistory: stream.wardrobeHistory,
-        enforceOutfit: state.settings.enforceStreamOutfit !== false
+        wardrobeHistory: stream.wardrobeHistory
       });
     } catch (e: any) {
       // 1.8.7: Keep the old frame and aspect. Before 1.8.7, the app saved the new frame ID anyway, and the
@@ -15022,15 +16194,13 @@ async function rerollCurrentStreamFrameNow(sameFrameIdForBridge: boolean): Promi
       aspect: stream.aspect,
       streamerId: stream.streamerId,
       streamerName: stream.streamerName,
-      guestIds: getStreamGuests(stream).map((g) => g.id),
+      ...(await streamFrameCast(state, stream)),
       forceNewSeed: true,
       oldFrameIds: (!sameFrameIdForBridge && oldId) ? [oldId] : [],
       // 1.32.0: always a new seed. The host keeps the "seed:" line of a request, so a reroll on the same frame id
       // would get the old seed back. The new seed becomes the seed of the setup (see "Steady camera").
       seed: streamSeedFor(stream, true),
-      currentOutfit: stream.currentOutfit,
-      wardrobeHistory: stream.wardrobeHistory,
-      enforceOutfit: state.settings.enforceStreamOutfit !== false
+      wardrobeHistory: stream.wardrobeHistory
     });
   } catch (e: any) {
     // 1.8.7: Keep the old frame (see regenerateStreamFrameAt).
@@ -15482,17 +16652,70 @@ function rewriteVtuberTags(text: string, newLine: string): string {
   return out.join("\n");
 }
 
-async function readCharacterEntryText(charId: string): Promise<{ found: boolean; text: string }> {
+// 1.42.0: The entry that holds a character's VTuber tags. That is the entry with the VTuber tags now: the
+// character's own entry first, then a linked entry ("for=") that names this character only. With no VTuber tags
+// yet, a linked entry that names this character only gets them, so all tags stay in one place. Else the own entry.
+// A linked entry that names more characters never gets them, because the tags would then apply to all.
+function findVtuberTagEntry(entries: any[], charId: string): any | null {
+  const own = entries.find((x: any) => x && x.id === charId) || null;
+  const hasVt = (e: any) => [...parseStreamrTags(stripStreamrDataBlocks(String(e?.text || ""))).keys].some((k) => VTUBER_TAG_KEYS.includes(k));
+  if (own && hasVt(own)) return own;
+  const names: Record<string, string> = {};
+  for (const e of entries) if (e && e.id && e.displayName) names[String(e.id)] = String(e.displayName);
+  const linked = entries
+    .filter((e: any) => e && e.id && /streamr\s*:/i.test(String(e.text || "")))
+    .map((e: any) => ({ e, tags: parseStreamrTags(stripStreamrDataBlocks(String(e.text || ""))) }))
+    .filter((x) => x.tags.keys.has("for"));
+  const skip = new Set<string>(linked.map((x) => String(x.e.id)));
+  const solo = linked.filter((x) => {
+    const t = linkedTagTargets(x.tags, names, skip);
+    return t.length === 1 && t[0] === charId;
+  });
+  const soloVt = solo.find((x) => [...x.tags.keys].some((k) => VTUBER_TAG_KEYS.includes(k)));
+  if (soloVt) return soloVt.e;
+  return solo.length ? solo[0].e : own;
+}
+
+// 1.44.1: The tags that the edit screen shows: the tags of that entry, then the character's Streamr Data sections, then
+// the Tags menu changes on top. Before 1.44.1, the screen read only the entry. VTuber tags from a section or from the
+// Tags menu showed as "Off", and a save with "Off" could not remove them from the section.
+async function readVtuberEntryTags(charId: string): Promise<{ found: boolean; tags: StreamrTags }> {
   try {
-    const entries: any[] = (await (api.v1 as any).lorebook.entries()) || [];
-    const e = entries.find((x: any) => x && x.id === charId);
-    return e ? { found: true, text: String(e.text || "") } : { found: false, text: "" };
+    await loadStreamrState();
+    const entries: any[] = (((await (api.v1 as any).lorebook.entries()) || []) as any[]).filter((x: any) => x && x.id);
+    const e = findVtuberTagEntry(entries, charId);
+    let tags = e ? parseStreamrTags(stripStreamrDataBlocks(String(e.text || ""))) : newStreamrTags();
+    for (const f of collectStreamrData(entries).found) {
+      if (f.id === charId) tags = mergeStreamrTagSets(tags, parseStreamrTags(f.sec.lines.slice(1).join("\n")));
+    }
+    const edits: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(_tagEditsCache[charId] || {})) if (VTUBER_TAG_KEYS.includes(k)) edits[k] = v;
+    return { found: !!e, tags: applyStreamrTagEdits(tags, edits) };
   } catch {
-    return { found: false, text: "" };
+    return { found: false, tags: newStreamrTags() };
   }
 }
 
+// 1.44.1: Takes the VTuber tags out of one character's Streamr Data sections in an entry's text.
+function dropVtuberTagsFromSections(text: string, charId: string, names: Record<string, string>, skip: Set<string>): string {
+  const keys = new Set<string>(VTUBER_TAG_KEYS);
+  return String(text || "").replace(streamrDataBlockRegex(), (whole: string, body: string) => {
+    const blk = splitStreamrDataBody(String(body || ""));
+    let touched = false;
+    for (const sec of blk.sections) {
+      if (streamrDataSectionId(sec.name, names, skip) !== charId) continue;
+      const next = [sec.lines[0], ...removeStreamrTagWords(sec.lines.slice(1), keys)];
+      if (next.join("\n") === sec.lines.join("\n")) continue;
+      sec.lines = next;
+      touched = true;
+    }
+    return touched ? `${STREAMR_DATA_START}\n${joinStreamrDataBody(blk)}\n${STREAMR_DATA_END}` : whole;
+  });
+}
+
 async function saveVtuberDraftToLorebook(charId: string, d: VtuberDraft): Promise<boolean> {
+  // 1.44.1: A beat saves its own copy of the state at its end, so this save waits for the beat.
+  if (blockedByActiveBeat()) return false;
   const lb: any = (api.v1 as any).lorebook;
   try {
     const allowed = (await (api.v1 as any).permissions.has("lorebookEdit")) ||
@@ -15501,15 +16724,35 @@ async function saveVtuberDraftToLorebook(charId: string, d: VtuberDraft): Promis
       api.v1.ui.toast("Streamr needs the lorebook permission to save there.", { type: "error" });
       return false;
     }
-    const entries: any[] = (await lb.entries()) || [];
-    const e = entries.find((x: any) => x && x.id === charId);
+    const entries: any[] = (((await lb.entries()) || []) as any[]).filter((x: any) => x && x.id);
+    const e = findVtuberTagEntry(entries, charId);
     if (!e) {
       api.v1.ui.toast("This character has no lorebook entry of their own, so Streamr cannot save the VTuber settings.", { type: "error" });
       return false;
     }
-    const oldText = String(e.text || "");
-    const text = rewriteVtuberTags(oldText, buildVtuberTagLine(d));
-    if (text !== oldText) await lb.updateEntry(charId, { text });
+    const oldHash = collectStreamrData(entries).hash;
+    const { names, skip } = streamrDataNameMap(entries);
+    for (const x of entries) {
+      const oldText = String(x.text || "");
+      let text = hasStreamrDataBlock(oldText) ? dropVtuberTagsFromSections(oldText, charId, names, skip) : oldText;
+      if (x === e) text = editOutsideStreamrDataBlocks(text, (t) => rewriteVtuberTags(t, buildVtuberTagLine(d)));
+      if (text === oldText) continue;
+      await lb.updateEntry(String(x.id), { text });
+      x.text = text;
+    }
+    // 1.43.0: The saved VTuber tags replace the Tags menu changes to the same tags.
+    const st = await loadStreamrState();
+    const ed = (st.tagEdits || {})[charId];
+    const hadEdits = !!ed && VTUBER_TAG_KEYS.some((k) => k in ed);
+    if (ed && hadEdits) {
+      for (const k of VTUBER_TAG_KEYS) delete ed[k];
+      if (!Object.keys(ed).length) delete st.tagEdits![charId];
+    }
+    // 1.44.1: This write is no outside change of the blocks, so the next open does not read them again.
+    const newHash = collectStreamrData(entries).hash;
+    const inStep = newHash !== oldHash && oldHash === (st.lastStreamrDataHash || "");
+    if (inStep) st.lastStreamrDataHash = newHash;
+    if (hadEdits || inStep) await saveStreamrState(st);
     await loadAllStreamrTags(true);
     _lobbyDataCache = null;
     api.v1.ui.toast("Saved the VTuber settings in the lorebook entry.", { type: "success" });
@@ -15519,6 +16762,206 @@ async function saveVtuberDraftToLorebook(charId: string, d: VtuberDraft): Promis
     api.v1.ui.toast(`Streamr could not save the lorebook entry: ${formatExtClientError(err)}`, { type: "error" });
     return false;
   }
+}
+
+// ── Tags menu (1.43.0) ──────────────────────────────────────────────────────
+// Every streamr: tag of one character as a switch, a choice or a field, for all streams or for one scope. Each change
+// saves in Streamr (StreamrStorageData.tagEdits) and wins over the Lorebook at once. With "syncTagEdits" on in
+// Settings, the next Lorebook pass writes the change and drops it from tagEdits (see runStreamrLoreSync).
+const STREAMR_TAG_GROUPS: { id: string; title: string; keys: string[] }[] = [
+  { id: "when", title: "\u{1F552} When and how long", keys: ["never_streams", "never_background", "bg_chance", "schedule", "days", "duration", "overstays", "early_end", "ends_on_harassment"] },
+  { id: "content", title: "\u{1F3AC} Stream types and content", keys: ["styles", "never_styles", "favorite_style", "games", "topics", "avoid_topics", "max_spiciness", "min_spiciness", "never_lewd", "lewd_private_only", "never_undresses", "never_shows_face", "hard_limits"] },
+  { id: "persona", title: "\u{1F3AD} On stream", keys: ["stage_persona", "title_style", "greeting", "signoff", "catchphrase", "language", "handle", "noise", "hex_reaction"] },
+  { id: "guests", title: "\u{1F91D} Guests", keys: ["declines", "declines_when", "streams_from", "never_streams_from", "joins_streams", "guest_stays", "invites_guests", "wants_from_guests", "affection_focus", "max_guests", "streams_with", "never_streams_with"] },
+  { id: "chat", title: "\u{1F4AC} Audience and chat", keys: ["audience", "fanbase", "chat_mood", "mods", "crowd_tips", "sub_emojis", "polls", "goals", "goal_ideas"] },
+  { id: "camera", title: "\u{1F4F7} Camera and room", keys: ["camera", "phone_hold", "aspect", "setup", "room"] },
+  { id: "vtuber", title: "\u{1F399}️ VTuber", keys: ["vtuber", "vtuber_name", "avatar", "avatar_style", "avatar_outfits", "avatar_lore", "face_reveal", "hand_cam"] }
+];
+let _tagsOpenGroup = "when";
+let _tagsScope = "";
+
+// The tag word for a value. A text value goes in quotes. A list keeps its commas, and spaces become underscores.
+function streamrTagWord(key: string, spec: string, vals: string[]): string | null {
+  if (spec === "flag") return vals[0] === "false" ? `${key}=false` : key;
+  if (spec === "text") {
+    const v = vals.join(", ").replace(/\s+/g, " ").trim();
+    return v ? `${key}=${quoteTagValue(v)}` : null;
+  }
+  const items = vals.map((v) => v.trim().replace(/[#;"'=]/g, "").replace(/\s+/g, "_")).filter(Boolean);
+  return items.length ? `${key}=${items.join(",")}` : null;
+}
+
+// Where the value of a key comes from, for the label next to it.
+function streamrTagSourceLabel(charId: string, key: string): string {
+  const ed = _tagEditsCache[charId] || {};
+  if (key in ed) return "✎ changed here";
+  const L = _tagLayers[charId];
+  if (!L) return "";
+  if (hasScopedTag(L.own, key)) return "own entry";
+  if (L.data.some((t) => hasScopedTag(t, key))) return "Streamr Data";
+  const l = L.linked.find((x) => hasScopedTag(x.tags, key));
+  return l ? `${l.entryName}${l.solo ? "" : " (shared)"}` : "";
+}
+
+async function openStreamrTagsModal(charId: string, charName: string): Promise<void> {
+  const load = async () => {
+    await loadStreamrState();
+    const all = await loadAllStreamrTags();
+    return all[charId] || newStreamrTags();
+  };
+  let eff = await load();
+  let state = await loadStreamrState();
+  const textDrafts: Record<string, string> = {};
+  let modalHandle: any = null;
+  const redo = async () => {
+    state = await loadStreamrState();
+    eff = await load();
+    if (modalHandle) await modalHandle.refresh();
+  };
+  const setTag = async (key: string, word: string | null | undefined) => {
+    if (blockedByActiveBeat()) return;
+    const st = await loadStreamrState();
+    const ed = st.tagEdits || (st.tagEdits = {});
+    const m = ed[charId] || (ed[charId] = {});
+    if (word === undefined) delete m[key];
+    else m[key] = word;
+    if (!Object.keys(m).length) delete ed[charId];
+    await saveStreamrState(st);
+    _lobbyDataCache = null;
+    // 1.44.1: The field shows the tag's value again, also after ↺.
+    delete textDrafts[key];
+    await redo();
+  };
+  const chip = (text: string, active: boolean, onTap: () => any) => vui.part.button({
+    text,
+    style: {
+      padding: "2px 8px", height: "24px", margin: "0", fontSize: "0.72em",
+      background: active ? "rgba(145,70,255,0.42)" : "rgba(255,255,255,0.06)",
+      border: active ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.16)",
+      borderRadius: "6px", color: "#fff"
+    },
+    callback: async () => { await onTap(); }
+  });
+  const chipRow = (items: ExtUiNode[]) => vui.part.row({ style: { gap: "4px", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-start", margin: "2px 0 0" }, content: items });
+
+  const tagRow = (k: string): ExtUiNode => {
+    const spec = STREAMR_TAG_SPECS[k];
+    const key = _tagsScope ? `${_tagsScope}.${k}` : k;
+    const lvl: StreamrTags | undefined = _tagsScope ? eff.scoped[_tagsScope] : eff;
+    const has = !!lvl && lvl.keys.has(k);
+    const vals = lvl ? (lvl.values[k] || []) : [];
+    const src = streamrTagSourceLabel(charId, key);
+    const edited = key in (_tagEditsCache[charId] || {});
+    const head = vui.part.row({
+      style: { gap: "6px", alignItems: "center", justifyContent: "flex-start", margin: "8px 0 0" },
+      content: [
+        vui.part.text({ text: k.replace(/_/g, " "), style: { fontSize: "0.76em", fontWeight: "bold", color: "#fff", margin: "0" } }),
+        ...(src ? [vui.part.text({ text: src, style: { fontSize: "0.62em", color: edited ? "#fde68a" : "#c4b5fd", margin: "0" } })] : []),
+        ...(edited ? [chip("↺", false, async () => { await setTag(key, undefined); })] : [])
+      ]
+    });
+    let control: ExtUiNode;
+    if (spec === "flag") {
+      const on = has && tagFlag(lvl!, k);
+      control = chipRow([
+        chip("Not set", !has, async () => { await setTag(key, null); }),
+        chip("On", has && on, async () => { await setTag(key, key); }),
+        chip("Off", has && !on, async () => { await setTag(key, `${key}=false`); })
+      ]);
+    } else if (spec.startsWith("enum:") || spec.startsWith("num:") || spec === "chance" || spec === "audience") {
+      let options: string[];
+      if (spec.startsWith("enum:")) options = spec.slice(5).split("|");
+      else if (spec.startsWith("num:")) {
+        const [lo, hi] = spec.slice(4).split("-").map(Number);
+        options = [];
+        for (let n = lo; n <= hi; n++) options.push(String(n));
+      } else if (spec === "chance") options = ["never", "low", "normal", "high"];
+      else options = Object.keys(STREAMR_AUDIENCE_SIZES);
+      const curVal = tagNorm(vals[0] || "");
+      const known = !has || options.includes(curVal);
+      control = chipRow([
+        chip("Not set", !has, async () => { await setTag(key, null); }),
+        ...options.map((o) => chip(o.replace(/_/g, " "), has && curVal === o, async () => { await setTag(key, `${key}=${o}`); })),
+        ...(!known ? [vui.part.text({ text: `now: ${vals.join(", ")}`, style: { fontSize: "0.66em", color: "#fde68a", margin: "0" } })] : [])
+      ]);
+    } else if (spec.startsWith("enumlist:")) {
+      const options = spec.slice(9).split("|");
+      const curList = vals.map(tagNorm);
+      control = chipRow([
+        chip("Not set", !has, async () => { await setTag(key, null); }),
+        ...options.map((o) => chip(o.replace(/_/g, " "), curList.includes(o), async () => {
+          const next = curList.includes(o) ? curList.filter((x) => x !== o) : [...curList, o];
+          await setTag(key, next.length ? `${key}=${next.join(",")}` : null);
+        }))
+      ]);
+    } else {
+      const shown = spec === "text" ? vals.join(", ") : vals.join(", ");
+      if (!(key in textDrafts)) textDrafts[key] = shown;
+      const apply = async () => {
+        const v = String(textDrafts[key] || "").trim();
+        const parts = spec === "text" ? [v] : v.split(",");
+        await setTag(key, v ? streamrTagWord(key, spec, parts) : null);
+      };
+      control = vui.part.row({
+        style: { gap: "4px", alignItems: "center", justifyContent: "flex-start", margin: "2px 0 0", width: "100%" },
+        content: [
+          vui.part.textInput({
+            fieldKey: `streamr_tag_${key}`,
+            initialValue: textDrafts[key],
+            placeholder: spec === "range" ? "minutes, such as 60 or 45-120" : spec === "list" ? "a comma list" : "",
+            style: { flexGrow: "1", padding: "4px 7px", fontSize: "0.76em" },
+            onChange: (v) => { textDrafts[key] = v; },
+            onSubmit: async (v) => { textDrafts[key] = v; await apply(); }
+          }),
+          chip("✓ Set", false, apply)
+        ]
+      });
+    }
+    return vui.part.column({ style: { gap: "0", margin: "0", alignItems: "stretch", width: "100%" }, content: [head, control] });
+  };
+
+  const build = (): ExtUiNode[] => {
+    const tagSync = state.settings.syncTagEdits === true;
+    const pending = Object.keys(_tagEditsCache[charId] || {}).length;
+    const groups = STREAMR_TAG_GROUPS.slice();
+    const listed = new Set<string>(groups.flatMap((g) => g.keys));
+    const other = Object.keys(STREAMR_TAG_SPECS).filter((k) => !listed.has(k));
+    if (other.length) groups.push({ id: "other", title: "➕ Other", keys: other });
+    const nodes: ExtUiNode[] = [
+      vui.part.text({
+        text: tagSync
+          ? "Each change goes to the Lorebook a few seconds later: to the entry that holds the tag now, or to this channel's <<<STREAMR_DATA>>> section."
+          : `Changes stay in Streamr and win over the Lorebook. To write them to the ## streamr: tags, turn on "Write Tags menu changes" in ⚙️ Settings › \u{1F4DA} Lorebook Data.${pending ? ` ${pending} ${pending === 1 ? "change waits" : "changes wait"}.` : ""}`,
+        style: { fontSize: "0.68em", opacity: "0.7", color: "#fff", margin: "0 0 6px", whiteSpace: "normal" }
+      }),
+      ...(state.settings.useLorebookTags === false ? [vui.part.text({
+        text: "Lorebook tags are off in ⚙️ Settings, so streams ignore these tags until you turn them on.",
+        style: { fontSize: "0.68em", color: "#fbbf24", margin: "0 0 6px", whiteSpace: "normal" }
+      })] : []),
+      vui.part.text({ text: "For which streams", style: { fontSize: "0.7em", opacity: "0.7", color: "#fff", margin: "0" } }),
+      chipRow([
+        chip("All streams", !_tagsScope, async () => { _tagsScope = ""; await redo(); }),
+        ...STREAMR_TAG_SCOPES.map((sc) => chip(sc, _tagsScope === sc, async () => { _tagsScope = sc; await redo(); }))
+      ])
+    ];
+    for (const g of groups) {
+      nodes.push(vui.part.button({
+        text: `${_tagsOpenGroup === g.id ? "▾" : "▸"} ${g.title}`,
+        style: {
+          width: "100%", height: "28px", padding: "0 8px", margin: "8px 0 0", textAlign: "left", fontSize: "0.78em", fontWeight: "bold",
+          borderRadius: "7px", color: "#fff", background: _tagsOpenGroup === g.id ? "rgba(145,70,255,0.22)" : "rgba(255,255,255,0.05)",
+          border: _tagsOpenGroup === g.id ? "1px solid rgba(168,85,247,0.55)" : "1px solid rgba(255,255,255,0.12)"
+        },
+        callback: async () => {
+          _tagsOpenGroup = _tagsOpenGroup === g.id ? "" : g.id;
+          if (modalHandle) await modalHandle.refresh();
+        }
+      }));
+      if (_tagsOpenGroup === g.id) nodes.push(...g.keys.filter((k) => STREAMR_TAG_SPECS[k]).map(tagRow));
+    }
+    return nodes;
+  };
+  modalHandle = await extNavModalOpen({ title: `\u{1F3F7}️ ${charName}'s Tags`, size: "medium", build });
 }
 
 function aspectDimensions(aspect: StreamAspect): { width: number; height: number; ratio: string; label: string } {
@@ -16059,6 +17502,14 @@ function smallHash(s: string): number {
   return h;
 }
 
+// 1.44.0: The order of a chat list. The first child is always the newest message. The default is a reversed column,
+// which puts that child at the bottom. The scroll position of a reversed column starts at the bottom, so the newest
+// message shows with no bridge too. In both orders, scrollTop = 0 shows the newest message, and the bridge
+// (followStreamrChat) uses this.
+function chatOrderStyle(newestAtTop: boolean): Record<string, string> {
+  return { flexDirection: newestAtTop ? "column" : "column-reverse", justifyContent: "flex-start" };
+}
+
 // The chat on the image. Nothing shows on a 1-on-1 stream (no crowd) or on the BRB screen.
 function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings, modelOn: boolean, captionOn: boolean): ExtUiNode[] {
   const mode = settings.chatOverlayMode;
@@ -16071,21 +17522,25 @@ function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings
     const boxH = normalizePercent(settings.chatOverlayHeight, 10, 90, CHAT_BOX_HEIGHT_DEFAULT);
     const oneLine = settings.chatOverlayLong === "ellipsis";
     const chatSize = normalizeChatTextPx(settings.chatTextSize);
-    const lines = overlayChatLines(stream, Math.max(3, Math.round(boxH / 8)));
+    // 1.44.0: In Cinema the box takes the place of the chat feed, so it holds more lines and the player can scroll it.
+    const lines = overlayChatLines(stream, captionOn ? 40 : Math.max(3, Math.round(boxH / 8))).reverse();
     if (!lines.length) return [];
     // A VTuber model sits at the bottom right, so the box moves to the bottom left.
     const at = corner === "bottom_right" && modelOn ? "bottom_left" : corner;
     // 1.22.2: The Cinema caption grows upward, so a bottom box moves to the top of the same side.
-    const pos: Record<string, string> = at === "top_left"
-      ? { top: "32px", left: "8px" }
-      : captionOn ? (at === "bottom_right" ? { top: "32px", right: "8px" } : { top: "32px", left: "8px" })
-      : at === "bottom_right" ? { bottom: "10px", right: "8px" } : { bottom: "10px", left: "8px" };
+    // 1.44.0: In Cinema the box is an item of the column that also holds the caption (see buildCinemaLayer). A long
+    // caption makes the box shorter, but not shorter than about 3 lines.
+    const pos: Record<string, string> = captionOn
+      ? { position: "relative", alignSelf: at === "bottom_right" ? "flex-end" : "flex-start", flexGrow: "0", flexShrink: "100", minHeight: lines.length >= 3 ? `${Math.round(chatSize * 4)}px` : "0" }
+      : at === "top_left" ? { position: "absolute", top: "32px", left: "8px" }
+      : at === "bottom_right" ? { position: "absolute", bottom: "10px", right: "8px" } : { position: "absolute", bottom: "10px", left: "8px" };
     return [vui.part.column({
+      id: "streamr-chat-overlay",
       style: {
-        position: "absolute", ...pos, width: `calc(${boxW}% - 16px)`, maxHeight: `${boxH}%`, zIndex: "4", pointerEvents: "none",
-        // flex-end: when the lines do not fit, the box cuts the oldest line at the top, never the newest one.
-        background: "rgba(8,8,14,0.56)", borderRadius: "8px", padding: "5px 6px", overflow: "hidden", gap: "1px", margin: "0",
-        justifyContent: "flex-end"
+        ...pos, width: `calc(${boxW}% - 16px)`, maxHeight: `${boxH}%`, zIndex: "4", pointerEvents: captionOn ? "auto" : "none",
+        background: "rgba(8,8,14,0.56)", borderRadius: "8px", padding: "5px 6px", overflowX: "hidden", overflowY: captionOn ? "auto" : "hidden", gap: "1px", margin: "0",
+        // When the lines do not fit, the box cuts the oldest line, never the newest one.
+        ...chatOrderStyle(settings.chatNewestAtTop)
       },
       content: lines.map((l) => vui.part.text({
         text: overlayLineText(l, oneLine ? 300 : 240),
@@ -16130,7 +17585,9 @@ function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings
 // Cinema mode: the streamer's action and words as a caption at the bottom of the image.
 // 1.22.2: The caption wraps and grows upward to fit the text (it was one cut-off line). Past 70% of the image,
 // it cuts the top, so the newest words at the bottom stay in view. The text size follows the setting.
-function buildCinemaCaption(stream: ActiveStreamSession, px: number): ExtUiNode[] {
+// 1.44.0: "inLayer" is true beside the chat box (see buildCinemaLayer). There the caption can get less room, so the
+// player can scroll it, and it starts at its newest words.
+function buildCinemaCaption(stream: ActiveStreamSession, px: number, inLayer = false): ExtUiNode[] {
   const speech = stream.streamerSpeech && !(isOneOnOneCategory(stream.category) && !stream.isPlayerHost) ? stream.streamerSpeech : "";
   const action = stream.streamerAction || "";
   // On the player's own stream, the newest guest line fills in when the player said and did nothing.
@@ -16146,12 +17603,26 @@ function buildCinemaCaption(stream: ActiveStreamSession, px: number): ExtUiNode[
   if (!lines.length) return [];
   return [vui.part.column({
     style: {
-      position: "absolute", bottom: "4px", left: "6px", right: "6px", maxHeight: "70%", zIndex: "5", pointerEvents: "none", margin: "0",
-      padding: "4px 8px", gap: "2px", borderRadius: "6px", background: "rgba(0,0,0,0.6)", overflow: "hidden", justifyContent: "flex-end",
+      ...(inLayer
+        ? { position: "relative", width: "100%", margin: "auto 0 0", flexGrow: "0", flexShrink: "1", minHeight: "0", pointerEvents: "auto", overflowX: "hidden", overflowY: "auto", flexDirection: "column-reverse", justifyContent: "flex-start" }
+        : { position: "absolute", bottom: "4px", left: "6px", right: "6px", margin: "0", pointerEvents: "none", overflow: "hidden", justifyContent: "flex-end" }),
+      maxHeight: "70%", zIndex: "5", padding: "4px 8px", gap: "2px", borderRadius: "6px", background: "rgba(0,0,0,0.6)",
       textShadow: "0 1px 2px rgba(0,0,0,0.9)"
     },
-    content: lines
+    content: inLayer ? lines.reverse() : lines
   })];
+}
+
+// 1.44.0: Cinema with the chat box: the box at the top and the caption at the bottom of one column. Before 1.44.0 both
+// had a place of their own, and a long caption covered the bottom of the box, where the newest messages are now.
+function buildCinemaLayer(box: ExtUiNode[], caption: ExtUiNode[]): ExtUiNode {
+  return vui.part.column({
+    style: {
+      position: "absolute", top: "32px", bottom: "4px", left: "6px", right: "6px", zIndex: "4", pointerEvents: "none",
+      gap: "4px", margin: "0", padding: "0", background: "transparent", justifyContent: "flex-start", alignItems: "stretch"
+    },
+    content: [...box, ...caption]
+  });
 }
 
 // 1.22.2: The size of the streamer's words in px (the line under the image and the Cinema caption). The action
@@ -16346,7 +17817,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   ]);
 
   // 1.14.0: The player switched persona, so the player's own stream ends.
-  if (stream.isPlayerHost && rosterInfo.currentPersonaId !== stream.streamerId) {
+  // 1.44.1: A failed contacts call gives the main persona's ID, so it says nothing about a switch.
+  if (stream.isPlayerHost && !rosterInfo.failed && rosterInfo.currentPersonaId !== stream.streamerId) {
     await endPlayerHostedStream("persona");
     return;
   }
@@ -16355,8 +17827,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
 
   const streamerEntry = rosterInfo.candidates.find((c) => c.lorebookId === stream.streamerId);
   // 1.11.3: A full VTuber shows a picture made from the avatar name, not the real contact picture.
-  const fullVtuber = !!stream.vtuberName && (stream.isPlayerHost
-    ? state.playerProfiles[stream.streamerId]?.vtuberMode === "full"
+  // 1.44.1: A contact's avatar name is optional, so only the tag counts for them.
+  const fullVtuber = (stream.isPlayerHost
+    ? !!stream.vtuberName && state.playerProfiles[stream.streamerId]?.vtuberMode === "full"
     : tagEnum(await getStreamrTags(stream.streamerId), "vtuber") === "full");
   const avatarSrc = fullVtuber
     ? makeFallbackAvatarSvg(stream.vtuberName || stream.streamerName, 36)
@@ -16485,8 +17958,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   const overlayNodes = layout === "chat" ? [] : buildChatOverlay(stream, state.settings, !!modelOverlay, captionOn);
   const stageExtras = [
     ...buildStageHud(stream, { hexActive: hexSnap.active, hexLeft: hexSnap.left }),
-    ...overlayNodes,
-    ...(captionOn ? buildCinemaCaption(stream, textSizePx) : [])
+    ...(captionOn && overlayNodes.length && state.settings.chatOverlayMode === "box"
+      ? [buildCinemaLayer(overlayNodes, buildCinemaCaption(stream, textSizePx, true))]
+      : [...overlayNodes, ...(captionOn ? buildCinemaCaption(stream, textSizePx) : [])])
   ];
   // 1.14.0: The player's paused camera shows the BRB screen.
   const videoStage = brb ? buildBrbStage(stageExtras, stageLayoutStyle(layout)) : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay, stageExtras, stageLayoutStyle(layout));
@@ -16629,13 +18103,14 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ];
   })() : [];
 
-  // Reverse chat order (newest messages pinned at top of chat feed) so the latest reactions are
-  // always immediately visible without manual scrolling!
-  // 1.22.0: A run of system or room lines (an encounter, a tier reached, a poll result) is one event, so the run
-  // keeps its own order and reads top to bottom. Only the blocks go newest first.
+  // The rows go newest first (see chatOrderStyle). By default the newest row is at the bottom.
+  // 1.22.0: With the newest message at the top, a run of system or room lines (an encounter, a tier reached, a poll
+  // result) is one event, so the run keeps its own order and reads top to bottom. Only the blocks go newest first.
+  // 1.44.0: With the newest message at the bottom, the whole chat reads top to bottom, so no block is necessary.
+  const newestAtTop = state.settings.chatNewestAtTop;
   const chatBlocks: StreamChatLine[][] = [];
   for (const line of stream.chatLog) {
-    const grouped = line.kind === "system" || line.kind === "room";
+    const grouped = newestAtTop && (line.kind === "system" || line.kind === "room");
     const last = chatBlocks[chatBlocks.length - 1];
     if (grouped && last && (last[0].kind === "system" || last[0].kind === "room")) last.push(line);
     else chatBlocks.push([line]);
@@ -16681,7 +18156,8 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       padding: "5px 7px",
       background: "#0b0b11",
       gap: "2px",
-      width: "100%"
+      width: "100%",
+      ...chatOrderStyle(newestAtTop)
     },
     content: chatRows.length > 0
       ? chatRows
@@ -16884,7 +18360,10 @@ async function getLobbyData(): Promise<NonNullable<typeof _lobbyDataCache>> {
     readStreamClockInfo(),
     readLocationAppStatus()
   ]);
-  _lobbyDataCache = { at: Date.now(), rosterInfo, credits, phoneMinutes, clock, locStatus };
+  const data = { at: Date.now(), rosterInfo, credits, phoneMinutes, clock, locStatus };
+  // 1.44.1: A failed contacts call gives an empty list. The cache keeps the last good data in that case.
+  if (rosterInfo.failed) return _lobbyDataCache || data;
+  _lobbyDataCache = data;
   return _lobbyDataCache;
 }
 
@@ -16941,7 +18420,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
       },
       content: [
         vui.part.text({
-          text: `📍 ${bgStream.vtuberName || bgStream.streamerName} went live${bgStream.locationPlan ? ` from ${bgStream.locationPlan.placeLabel}` : ""} while you were away.`,
+          text: `📍 ${bgStream.vtuberName || bgStream.streamerName} went live${bgStream.locationPlan && !bgStream.vtuberName ? ` from ${bgStream.locationPlan.placeLabel}` : ""} while you were away.`,
           style: { fontSize: "0.82em", fontWeight: "bold", color: "#fff", margin: "0" }
         }),
         vui.part.text({
@@ -17477,6 +18956,8 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
 let _editCharId = "";
 let _editDraft: VtuberDraft | null = null;
 let _editPromptDraft: string | null = null;
+// 1.44.1: The last prompt that the settings filled in.
+let _editPromptAuto = "";
 let _editEntryFound = true;
 
 function openCharacterEditScreen(charId: string): void {
@@ -17499,21 +18980,36 @@ async function renderStreamrEditView(): Promise<void> {
   const lobbyData = await getLobbyData();
   const c = lobbyData.rosterInfo.candidates.find((x) => x.lorebookId === _editCharId);
   if (!c) {
+    // 1.44.1: The host did not answer, so the screen and its unsaved settings stay.
+    if (lobbyData.rosterInfo.failed) {
+      api.v1.ui.toast(STREAMR_NO_ANSWER, { type: "warning" });
+      return;
+    }
     closeCharacterEditScreen();
     await renderStreamr();
     return;
   }
   if (!_editDraft) {
-    const entry = await readCharacterEntryText(c.lorebookId);
+    const entry = await readVtuberEntryTags(c.lorebookId);
     _editEntryFound = entry.found;
-    _editDraft = vtuberDraftFromTags(parseStreamrTags(entry.text));
+    _editDraft = vtuberDraftFromTags(entry.tags);
   }
   const d = _editDraft;
   const state = await loadStreamrState();
   const allModels = await loadVtuberModels();
   const model = allModels[c.lorebookId] || newVtuberModel();
   const avatarName = d.name.trim() || c.displayName;
-  if (_editPromptDraft === null) _editPromptDraft = model.prompt || buildVtuberModelPrompt(avatarName, d.look, d.style, c.gender);
+  // 1.44.1: A prompt that the player did not change follows the settings above it. Before 1.44.1, it kept the settings
+  // from the moment the screen opened, so the first avatar of a new VTuber ignored the look.
+  const refillPrompt = (): boolean => {
+    const auto = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
+    if (_editPromptDraft === null) _editPromptDraft = model.prompt || auto;
+    else if (_editPromptDraft === _editPromptAuto && _editPromptDraft !== auto) _editPromptDraft = auto;
+    else return false;
+    if (_editPromptDraft === auto) _editPromptAuto = auto;
+    return true;
+  };
+  if (refillPrompt()) markDraftsForReset();
 
   _vuiScreenTrackers.clear();
   _activeTrackerTarget = _vuiScreenTrackers;
@@ -17535,6 +19031,7 @@ async function renderStreamrEditView(): Promise<void> {
   const busy = !!_vtGenBusy;
   const genLabel = (which: string, has: boolean) => _vtGenBusy === which ? "⏳" : has ? "🔄 Redo" : "🎨 Generate";
   const savePromptThenGenerate = async (which: string) => {
+    if (refillPrompt()) markDraftsForReset();
     const p = String(_editPromptDraft || "");
     await updateVtuberModel(c.lorebookId, (m) => { m.prompt = p.slice(0, 2000); });
     await generateVtuberModelImage(c.lorebookId, avatarName, which);
@@ -17634,7 +19131,7 @@ async function renderStreamrEditView(): Promise<void> {
       style: { gap: "6px", margin: "5px 0 8px", flexWrap: "wrap" },
       content: [
         chip("↺ Fill from the settings", false, async () => {
-          _editPromptDraft = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
+          _editPromptDraft = _editPromptAuto = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
           markDraftsForReset();
           await rerender();
         }, busy),
@@ -17754,7 +19251,7 @@ async function renderStreamrEditView(): Promise<void> {
           await saveVtuberModels(all);
           const ids = [gone.base?.id || "", ...Object.values(gone.emotions).map((x) => x.id)].filter(Boolean);
           if (ids.length) await purgeOldStreamImages(ids);
-          _editPromptDraft = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
+          _editPromptDraft = _editPromptAuto = buildVtuberModelPrompt(d.name.trim() || c.displayName, d.look, d.style, c.gender);
           markDraftsForReset();
           api.v1.ui.toast("VTuber model deleted.", { type: "info" });
           await rerender();
@@ -17800,7 +19297,9 @@ async function renderStreamrEditView(): Promise<void> {
         content: [
           vui.part.text({ text: "Channel Community", style: { fontSize: "0.72em", opacity: "0.7", margin: "0", color: "#fff" } }),
           chip("\u{1F465} 30-Viewer Roster", false, async () => { await openChannelProfileModal(c.lorebookId, c.displayName); }),
-          chip("\u{1F4DC} Channel Lore", false, async () => { await openChannelLoreModal(c.lorebookId, d.name.trim() || c.displayName, false); })
+          chip("\u{1F4DC} Channel Lore", false, async () => { await openChannelLoreModal(c.lorebookId, d.name.trim() || c.displayName, false); }),
+          // 1.43.0
+          chip("\u{1F3F7}\uFE0F Tags", false, async () => { await openStreamrTagsModal(c.lorebookId, c.displayName); })
         ]
       }),
       ...(!_editEntryFound ? [vui.part.text({
@@ -17941,6 +19440,7 @@ function normalizeHostStreamFields(s: any): Partial<ActiveStreamSession> {
     awayFromDesk: s.awayFromDesk === true,
     awayBannerSeen: s.awayBannerSeen === true,
     ...(s.awayCamByHand === true ? { awayCamByHand: true } : {}),
+    ...(s.hostTally ? { hostTally: normalizeHostTally(s.hostTally) } : {}),
     sessionTipsEarned: Math.max(0, Math.trunc(Number(s.sessionTipsEarned) || 0)),
     peakViewers: Math.max(0, Math.trunc(Number(s.peakViewers) || 0)),
     hostGuestLines: (Array.isArray(s.hostGuestLines) ? s.hostGuestLines : []).filter((g: any) => g && g.text).slice(0, 8)
@@ -18206,6 +19706,7 @@ async function suggestHostTitle(personaName: string): Promise<void> {
   } finally {
     _streamrBusy = false;
   }
+  flushPendingHexHit();
   await renderStreamr();
 }
 
@@ -18238,8 +19739,9 @@ function glInput(fieldKey: string, value: string, placeholder: string, onChange:
 
 async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   const roster = await fetchHostRoster();
-  const pid = roster.currentPersonaId;
-  const pname = roster.currentPersonaName || "Player";
+  // 1.44.1: A failed contacts call gives the main persona's ID, so the form keeps the persona that it has.
+  const pid = roster.failed && _glLoadedFor ? _glLoadedFor : roster.currentPersonaId;
+  const pname = (roster.failed && state.playerProfiles[pid]?.displayName) || roster.currentPersonaName || "Player";
   const prof = state.playerProfiles[pid] || newPlayerProfile(pid, pname);
   if (_glLoadedFor !== pid) {
     _glLoadedFor = pid;
@@ -19112,6 +20614,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const latest = await loadStreamrState();
     const cur = latest.activeStream;
     if (!cur || cur.startedAt !== stream.startedAt) return false;
+    // 1.44.1: The chat lines that the tally already has.
+    const tallied = new Set<string>(cur.chatLog.map((c) => c.id));
     const discardedUndoFrameId = String(cur.lastUndo?.frameId || "").trim();
     cur.lastUndo = cur.beatCount > 0 ? captureUndoSnapshot(cur) : null;
 
@@ -19233,6 +20737,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         if (e.consumedAtBeat === null && fresh.some((f) => f.id === e.id)) e.consumedAtBeat = cur.beatCount;
       }
     }
+    tallyHostChat(cur, cur.hostTally ? tallied : new Set<string>());
     cur.chatLog = cur.chatLog.slice(-36);
 
     // The image: none while the camera is paused.
@@ -19394,19 +20899,15 @@ async function finishPlayerHostedStream(): Promise<{ s: ActiveStreamSession; rec
   const tips = Math.max(0, s.sessionTipsEarned || 0);
   const newFollowers = oneOnOne ? 0 : Math.max(0, Math.round(peak * (0.02 + api.v1.random.int(0, 40) / 1000) + s.beatCount * 0.6 + tips / 120));
   const newSubs = oneOnOne ? 0 : Math.max(0, Math.round(newFollowers * 0.08 + tips / 400));
-  const byTipper = new Map<string, number>();
-  for (const c of s.chatLog) {
-    if (c.kind === "superchat" && c.amount) byTipper.set(c.authorName, (byTipper.get(c.authorName) || 0) + c.amount);
-  }
-  const top = Array.from(byTipper.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+  if (!s.hostTally) tallyHostChat(s, new Set<string>());
+  const tally = s.hostTally!;
+  const top = Object.entries(tally.tips).sort((a, b) => b[1] - a[1])[0] || null;
   prof.followers += newFollowers;
   prof.subscribers += newSubs;
   prof.streamCount += 1;
   prof.lifetimeCreditsEarned += tips;
   // A contact who chatted on the stream now follows the channel.
-  for (const c of s.chatLog) {
-    if (c.kind === "contact" && c.contactId && !prof.followerContactIds.includes(c.contactId)) prof.followerContactIds.push(c.contactId);
-  }
+  for (const id of tally.contactIds) if (!prof.followerContactIds.includes(id)) prof.followerContactIds.push(id);
   prof.followerContactIds = prof.followerContactIds.slice(-40);
   prof.lastRecap = `"${s.title}" (${mins} min, peak ${peak.toLocaleString()} viewers, ${tips.toLocaleString()} Cr)`.slice(0, 400);
   prof.updatedAt = Date.now();
@@ -19414,6 +20915,8 @@ async function finishPlayerHostedStream(): Promise<{ s: ActiveStreamSession; rec
   // 1.15.0: the gag search runs after the end, with the stream count of this stream.
   queueChannelGagExtraction(state, s);
   const paid = tips > 0 ? await adjustClickrCredits(tips) : { ok: true, balance: 0 };
+  // 1.44.1: The closet goes back to how it was before the stream, as at the end of a contact's stream.
+  await redressStreamerInCloset(s);
   await noticeStreamEndInRoom(s);
   const oldIds = [...getStreamFrameIds(s), ...(state.pendingPurgeIds || [])];
   state.activeStream = null;
@@ -19498,6 +21001,7 @@ async function openHostRoomDrawer(): Promise<void> {
   const redraw = async (): Promise<void> => { if (handle) await handle.refresh(roomTitle()); };
   // 1.29.0: Puts a contact in the room by hand, or takes them out.
   const toggleRoom = async (c: HostContactEntry): Promise<void> => {
+    if (blockedByActiveBeat()) return;
     const x = await loadStreamrState();
     const cur = x.activeStream;
     if (!cur || !cur.isPlayerHost) return;
@@ -19525,6 +21029,7 @@ async function openHostRoomDrawer(): Promise<void> {
     await rerenderWatchIfOpen();
   };
   const toggleCam = async (id: string): Promise<void> => {
+    if (blockedByActiveBeat()) return;
     const x = await loadStreamrState();
     const cur = x.activeStream;
     if (!cur || !cur.isPlayerHost) return;
@@ -19542,6 +21047,7 @@ async function openHostRoomDrawer(): Promise<void> {
     await rerenderWatchIfOpen();
   };
   const toggleRemote = async (c: HostContactEntry): Promise<void> => {
+    if (blockedByActiveBeat()) return;
     const x = await loadStreamrState();
     const cur = x.activeStream;
     if (!cur || !cur.isPlayerHost) return;
@@ -19624,8 +21130,9 @@ async function openHostGoalModal(): Promise<void> {
           vui.part.button({
             text: "Clear", style: { height: "28px", margin: "0", fontSize: "0.76em" },
             callback: async () => {
+              if (blockedByActiveBeat()) return;
               const x = await loadStreamrState();
-              if (x.activeStream && x.activeStream.isPlayerHost) { x.activeStream.goal = null; await saveStreamrState(x); await pushStreamStateToHost(x); }
+              if (x.activeStream && x.activeStream.isPlayerHost) { setGoalByHand(x.activeStream, "", 0); await saveStreamrState(x); await pushStreamStateToHost(x); }
               if (handle) await handle.close();
               await renderStreamr();
             }
@@ -19635,14 +21142,13 @@ async function openHostGoalModal(): Promise<void> {
             callback: async () => {
               const n = parseInt(String(amt).replace(/[^\d]/g, ""), 10);
               if (!label.trim() || !Number.isFinite(n) || n <= 0) { api.v1.ui.toast("Enter a goal and an amount.", { type: "info" }); return; }
+              if (blockedByActiveBeat()) return;
               const x = await loadStreamrState();
               const cur = x.activeStream;
               if (cur && cur.isPlayerHost) {
-                const was = cur.goal && cur.goal.label === label.trim() ? cur.goal.currentCredits : 0;
-                // 1.39.0: Compare with the target after the limits (50 to 20000), not the typed amount.
-                const target = Math.max(50, Math.min(20000, n));
-                cur.goal = { label: label.trim().slice(0, 64), targetCredits: target, currentCredits: was, completedNotified: was >= target };
-                hostSystemLine(cur, `\u{1F3AF} New tip goal: "${cur.goal.label}" (${cur.goal.targetCredits.toLocaleString()} Cr)`);
+                const was = cur.goal ? cur.goal.label : "";
+                setGoalByHand(cur, label, Math.max(50, Math.min(20000, n)));
+                if (cur.goal && cur.goal.label !== was) hostSystemLine(cur, `\u{1F3AF} New tip goal: "${cur.goal.label}" (${cur.goal.targetCredits.toLocaleString()} Cr)`);
                 await saveStreamrState(x);
                 await pushStreamStateToHost(x);
               }
@@ -19801,6 +21307,13 @@ extClient.onOpen(async (reason, _hostCtx, openParams) => {
   await syncStreamrManifestConfig();
   // 1.9.2: A background stream whose time ran out while the app was closed ends now, before the first render.
   await checkBackgroundAutoEnd();
+  // 1.43.0: Read the <<<STREAMR_DATA>>> blocks when they changed. A running beat skips the read until the next open.
+  try {
+    const n = await importStreamrData(false);
+    if (n > 0) api.v1.ui.toast(`Streamr read ${n} ${n === 1 ? "channel" : "channels"} from the Lorebook.`, { type: "info" });
+  } catch (e) {
+    api.v1.error(`[Streamr] reading Streamr Data failed: ${formatExtClientError(e)}`);
+  }
   const st = await loadStreamrState();
   if (reason === "launch") {
     _lobbyAspect = st.settings.defaultAspect;
@@ -19825,7 +21338,8 @@ extClient.onOpen(async (reason, _hostCtx, openParams) => {
   if (reason === "launch" && st.activeStream) {
     // 1.9.1: A background stream that the player has not seen yet opens in the Lobby with its notice.
     _streamrViewMode = st.activeStream.unseenBackgroundStart ? "lobby" : "watch";
-  } else if (!st.activeStream) {
+  } else if (!st.activeStream && (reason === "launch" || _streamrViewMode === "watch")) {
+    // 1.44.1: The host also opens the app again to redraw it (reason "rerender"). Go Live and the edit screen then stay.
     _streamrViewMode = "lobby";
   }
   await renderStreamr();
@@ -19869,12 +21383,19 @@ async function runHexHitNow(params: any): Promise<void> {
     const cid = String(params?.contactId || "").trim();
     const how = String(params?.how || "").trim();
     const st = await loadStreamrState();
-    if (st.activeStream && (!cid || st.activeStream.streamerId === cid || getStreamGuests(st.activeStream).some((g) => g.id === cid))) {
+    const live = st.activeStream;
+    // 1.44.1: The people of the player's own stream are in its room and on its call, not in the guest list.
+    const here: { id: string; name: string }[] = !live ? [] : live.isPlayerHost
+      ? [...(live.roomMembers || []), ...(live.remoteGuestIds || []).map((id, i) => ({ id, name: (live.remoteGuestNames || [])[i] || id }))]
+      : getStreamGuests(live);
+    const guest = cid && live && live.streamerId !== cid ? here.find((g) => g.id === cid) : undefined;
+    if (st.activeStream && (!cid || st.activeStream.streamerId === cid || guest)) {
       _isStreamrOpen = true;
       _streamrViewMode = "watch";
       await executeStreamBeat({
         mode: "hex_hit",
-        hexHitDirective: how || `${st.activeStream.streamerName} suddenly feels the hex take hold live on camera!`,
+        ...(guest ? { hexTargetName: guest.name } : {}),
+        hexHitDirective: how || `${guest ? guest.name : st.activeStream.streamerName} suddenly feels the hex take hold live on camera!`,
         forceNewImage: true
       });
     } else if (cid && st.activeStream) {
@@ -20063,7 +21584,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.41.0 (missing features) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.44.1 (bug fixes) booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

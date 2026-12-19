@@ -33,8 +33,10 @@ async function insertScrollrPost(postId: string): Promise<void> {
         const hasPerms = await api.v1.permissions.request("documentEdit", "Required to insert post into the story.");
         if (!hasPerms) { api.v1.ui.toast("Permission denied.", { type: "error" }); return; }
         await api.v1.document.append(out);
-        post.isArchived = true;
-        await saveScrollrState(sState);
+        // 9.1.11: read again. A comment can arrive while the permission window is open.
+        const fresh = await getScrollrState();
+        const freshPost = fresh.posts.find(p => p.id === postId);
+        if (freshPost) { freshPost.isArchived = true; await saveScrollrState(fresh); }
         api.v1.ui.toast("Post inserted into story!", { type: "success" });
     } catch (err) {
         api.v1.error("Scrollr insertScrollrPost error:", err);

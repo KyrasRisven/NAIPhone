@@ -23,6 +23,8 @@ Add `lorebook_entry` inside any `[LOCATION]` or `[CHARACTER]` block to link it t
 * **Pull Single Location (`📥 From Lore`):** Entries linked to a `<<<MAPR_DATA>>>` block show a **`⚡ Map Data`** badge and import directly with **0 AI calls**. Since Mapr 1.0.39 (NAIPhone 9.1.9), the list also shows every entry of a lorebook category with `type:place` (or `type:location`, `[location]`) in its name or its entry header, such as a category named `Places [type:place]`. A `type:` line in the entry itself still wins.
 * **Sync All (`📖 Sync All`) & Gen All Schedules:** Imports all `<<<MAPR_DATA>>>` blocks first and skips any locations or characters already covered before calling the LLM.
 * **Parse & Export:** Use **📦 Parse Map Data (No AI)** in **Places** or **Opts** to sync on demand (or keep **Auto-parse on open** enabled in **Opts**), and use **📤 Export Map Data** to generate a ready-to-paste `<<<MAPR_DATA>>>` block from your current Mapr world.
+* **Read on open (v1.0.58+):** When Mapr opens, it reads only the sections that changed in the Lorebook since the last read. All other places and schedules keep the edits that you made in Mapr. A changed comment does not count. **📦 Parse Map Data** still reads every section.
+* **Both sides changed (v1.0.58+):** When a section changed in the Lorebook and the same thing changed in Mapr, Mapr changes neither side. **Settings › Lorebook Map Data** then lists these sections, and you pick **Use the map** or **Use the Lorebook**. After an update from an older version, Mapr does not know which things you edited in Mapr. So it asks once for each section that you change.
 * **Generate Layout (v1.0.37+):** Tap **✨ Layout** on the **Map** (or **🗺️ Gen Layout** in **Places**) and describe a town. The AI writes `[WORLD]`, `[DISTRICT]`, `[LOCATION]` and `[SUBZONE]` sections in this format, and Mapr shows a preview map. Then pick **Append**, **Overwrite** or **Reject**. The new places count as your own places, like places you make with **+ Add**. To keep a generated map in the Lorebook, use **📤 Export Map Data**.
 
 ---
@@ -90,7 +92,7 @@ Each sub-zone move takes the place's `size` minutes. Moves you make yourself (th
 
 ### `[UNIFORM_OVERRIDE: <location_id> / <character>]`
 *(Omit `<location_id> /` immediately below a `[LOCATION]` to attach automatically.)*
-* `<character>` — Contact display name, first name, lorebook ID, or `protagonist`.
+* `<character>` — Contact display name, first name, lorebook ID, or `protagonist`. A name matches by whole words (v1.0.58+): `Sam` fits `Sam Reed`, and `Samantha` does not. A first name that two contacts share matches nobody, so write the full name.
 * `mode` — `none` (exempt), `custom`, `staff`, `students`, `all`, or `default` (clears override).
 * When `mode: custom`, also accepts `name`, `layer_mode` (`override` | `patch`), `tier`, `v5_tags`, `prose`, `suppress`, and the per-slot piece lines above.
 
@@ -104,6 +106,7 @@ Each sub-zone move takes the place's `size` minutes. Moves you make yourself (th
 * **Age (v1.0.32+):** Mapr reads no age. NAIPhone's `isAdult` answer (from the character sheet or lorebook entry) decides. The old keys `age`, `age_group`, `life_stage`, `stage`, `age_locked` and `has_job` (`part_time_job`, `has_work`) are skipped.
   * An **adult** follows the school and work rules below.
   * A **non-adult** (under 18, or no known age) goes to `school` and `work` only when they are assigned and locked. Without them, the character stays home on weekday mornings, middays and afternoons. A non-adult is home from `21:00` to `07:59` and never goes to private or adult-only places. A character under the Local Drinking Age, or with no known age, never goes to a place that serves alcohol.
+  * **Stored slots stay (v1.0.58+).** A slot at a place that the Local Drinking Age or the adult content setting blocks stays in the schedule. The character spends that time at home, and the slot counts again when the setting allows the place.
 * `home` / `work` / `school` — Location ID or exact location name *(use `none` or `auto` to clear)*.
 * `home_locked` / `work_locked` / `school_locked` — `true` / `false` (default `true` when assigned).
 * **Dual School & Work Flags (v1.0.12+)**
@@ -189,10 +192,12 @@ evening: home | Having dinner
 * **30-Minute Clock Interval:** `processClockTick` evaluates schedules, probabilities, and detours **once every 30 in-game minutes**, and (v1.0.26+) as soon as any slot starts or ends (in-flight travel ETAs still update on every tick).
 * **Tier A — Whole-Day Overrides:** Rolled once per in-game calendar day on weekdays (configurable via **Weekday Sick-Day Chance** in **⚙️ Opts**, default `3%`). Characters who roll a **Sick Day (`🤒 Sick`)** stay home resting across daytime commitment blocks and skip ambient wandering; full-time adult workers also have a small chance of a **Personal Day Off (`🌴 Off`)**.
 * **Tier B — Per-Block Detours:** Rolled once per `(day, timeBlock)` against `probability` and locked for that block so characters never flip-flop mid-block. Active detours show a `🔀 Detour` badge on Radar cards and can also be edited per slot in **Radar › Daily Schedule › Edit**.
+* **AI Roll for Empty Slots (v1.0.54+, off by default):** Turn on **AI roll for empty schedule slots** in **⚙️ Settings**. When no plan, override, timed slot or block covers the time, Mapr asks the AI once for this character, day and block. The AI picks a place from a list (home, the current place, open places that the tags allow, and only the own work or school place), a room and an activity, and the character goes there. A weekend block with no entry still borrows the weekday block, so it gets no roll. A character with no schedule and a character on a sick day get no roll. The roll never goes into the map data. Edit the prompt in **Overridable LLM Prompts** › **Empty Schedule Slot (AI Roll)**.
+* **Max Rolls per Time Slot (v1.0.55+, default 3):** When more characters reach an empty time slot, Mapr picks this many at random for a roll. The others stay where they are. Each roll of this day and block counts, also a roll that failed. `0` means no limit.
 
 ### Profile Schedule Tags (`## mapr:`, v1.0.31+)
 
-Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write each tag on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the tags do not change the story. Dressr reads `## dressr:` lines in the same way, and each app reads only its own prefix.
+Mapr reads schedule tags from a character's **own lorebook entry**, from a map data block, or from any other entry that names the character (see "Where a tag line can sit"). Write each tag on a NovelAI comment line, which starts with `##`. The story AI never reads a comment line, so the tags do not change the story. Dressr reads `## dressr:` lines in the same way, and each app reads only its own prefix.
 
 ```text
 ## mapr:likes=corner_cafe,central_park mapr:avoids_category=nightlife
@@ -203,6 +208,37 @@ Mapr 1.0.31 reads schedule tags from a character's **own lorebook entry**. Write
 * Words are not case-sensitive. A value list uses commas, and `_` stands for a space.
 * A place is a location ID or the exact location name: `likes=corner_cafe` and `likes=Corner_Cafe` both work.
 * A person is a contact name, a first name or a lorebook ID.
+
+#### Where a tag line can sit (v1.0.53+)
+
+Mapr finds the character of a tag line with these rules, in this order:
+
+1. **`mapr:for=Name` on the line.** The tags of the line are for this character, in any entry. A comma list names more characters: `mapr:for=Maya,Harper`. Use `_` for a space in a name: `mapr:for=Maya_Castellano`.
+2. **Inside a `[CHARACTER]` section of a map data block.** The tags are for the character of this section. The section starts at the `[CHARACTER: name]` line and ends at the next `[CHARACTER]`, `[LOCATION]`, `[DISTRICT]` or `[WORLD]` line.
+3. **Below a `mapr:for=` line.** A tag line with no `for=` takes the names of the last `mapr:for=` line above it in the same entry.
+4. **An entry with one `[CHARACTER]` section.** A tag line anywhere in this entry is for this character, also above the section or below the block.
+5. **The character's own entry.** A tag line there is for this character, as before.
+
+```text
+## APP IGNORE
+<<<MAPR_DATA>>>
+[CHARACTER: Maya]
+## mapr:likes=corner_cafe mapr:weekend.wanderer
+[WEEKDAY]
+morning: town_university | Morning classes
+
+[CHARACTER: Harper]
+## mapr:homebody mapr:avoids_category=nightlife
+<<<END_MAPR_DATA>>>
+## mapr:for=Lily mapr:early_bird
+## mapr:for=Maya,Harper mapr:never=bars
+```
+
+* In a block with several characters, put the tag line **below** the `[CHARACTER: name]` line. A line above this line is a part of the section before it.
+* When two places set the same tag for a character, the character's own entry wins. Place lists and people lists add up.
+* A `mapr:for=` name that matches nobody gives no tags. Mapr writes this name to the script log.
+* The entry can stay disabled. A disabled entry still counts.
+* **Live Sync** keeps a `## mapr:` line when it writes a section again. The line then sits below the first line of the section.
 * Each tag changes the random choices of Tier A and Tier B. The tags also go to the schedule LLM as hard rules, so a new ✨ schedule follows them too.
 * Mapr rereads the tags at most once a minute. A block that already started keeps its choice, so a new tag shows from the next block.
 
@@ -480,3 +516,21 @@ night: rabbit_house / upstairs_rooms | Reviewing lecture notes | 0.9
 late_night: rabbit_house / upstairs_rooms | Sleeping | 0.95
 <<<END_MAPR_DATA>>>
 ```
+
+---
+
+## 6. Live Sync (v1.0.51+)
+
+Turn on **Settings › Lorebook Map Data › Live Sync**, and Mapr writes each map change to the map data blocks of the Lorebook. NovelAI asks once for the permission **Modify Lorebook Entries**.
+
+* **One section for each thing.** A thing is the `[WORLD]` name, a `[DISTRICT]`, a `[LOCATION]` with its rooms and uniforms, or a `[CHARACTER]` with its schedule. A thing stays in the entry that holds its section.
+* **Only the changed section.** Mapr writes the section of a thing again when the thing changes in Mapr. All other sections, the comments above the first section, and the text outside the block stay as they are.
+* **The form that Mapr writes.** A written section has the line order of **📤 Export Map Data**. Default values go (`size: medium`, a probability of `0.9`), and `hours: 24h` becomes `hours: 0-24`. `## mapr:` tag lines (v1.0.53+) stay.
+* **Lines that stay (v1.0.58+).** A written section keeps the lines that the map cannot hold: comments, lines with a key that Mapr does not know, schedule lines, `home`, `work` and `school` with a place that is not on the map, a `[UNIFORM]` with `enabled: false`, and a `[UNIFORM_OVERRIDE]` for a name that is no contact.
+* **New things.** With one map data entry, a new thing gets a section in this entry. With several map data entries, a new place or character gets a disabled entry of its own, `Mapr Data: <name>`, in the category that most map data entries use. With no map data entry, Mapr makes one entry for the whole map.
+* **Removed things.** When you delete a place or a district in Mapr, its section leaves the Lorebook. An entry that held nothing else goes too. More than 3 removed places at once, and each removed character schedule, wait for your answer in **Settings** (**Remove from Lorebook** or **Keep in Lorebook**).
+* **First pass.** When you turn Live Sync on, Mapr only records what the map holds, and it adds the things that the Lorebook does not have. After that, Mapr writes a section when its thing changes. **📝 Write the whole map to the Lorebook now** writes every section at once.
+* **What Mapr leaves alone.** A section of a thing that is not on the map stays as it is (for example an adult place while adult content is off). So does a sub-section that names its own place or character, such as `[SUBZONE: place / room]` or `[WEEKDAY: name]`.
+* **People.** A name in `residents`, `workers` or `students` that is no contact of the phone stays in the line.
+* **Your own edits (v1.0.58+).** Mapr never writes over a section that you changed by hand and that Mapr did not read yet. It reads the section the next time you open Mapr. When you changed the same thing in Mapr too, you choose the right side in **Settings**. Only **📝 Write the whole map to the Lorebook now** replaces such a section.
+* **🗑️ Clear All Map Data** turns Live Sync off, so the Lorebook keeps its map data.

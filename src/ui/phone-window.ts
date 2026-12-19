@@ -330,11 +330,16 @@ function registerPhoneWindowHandle(handle: any, id: string): void {
     const version = ++_phoneWindowHandleVersion;
     _phoneWindowHandle = handle;
     currentWindowId = id || "chat-sim-main-window";
+    // 9.1.11: every screen comes through here, so an app always learns that the player left it.
+    void notifyActiveExternalAppOnLeave(_currentScreen);
+    if (_currentScreen.startsWith("ext:")) _openExternalAppId = _currentScreen.slice(4);
     try {
         handle.closed.then(() => {
             if (_phoneWindowHandle === handle && _phoneWindowHandleVersion === version) {
                 _phoneWindowHandle = null;
                 currentWindowId = null;
+                _extLaunchWaiting = "";
+                void notifyActiveExternalAppOnLeave("");
             }
         }).catch(() => {});
     } catch {}
@@ -351,6 +356,8 @@ async function openMainPhoneWindow(options: WindowOptions): Promise<PhoneWindowH
             _add.push(...phoneCuePart());
             if (!_has("nai-required-bridge")) _add.push(requiredBridgePart());
             if (!_has("nai-bridge-keep-png")) _add.push(await bridgeKeepPngPart());
+            if (!_has(FIT_WINDOW_PART_ID)) _add.push(await bridgeFitWindowPart());
+            if (!_has(UPDATE_REPOS_PART_ID)) _add.push(await bridgeUpdateReposPart());
             if (!_has(TTS_CUE_PART_ID)) _add.push(ttsCuePart());
             if (!_has("nai-purge-image-ids")) {
                 const _purgeNode = takePendingBridgeImagePurgePart(true);

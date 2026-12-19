@@ -15,6 +15,10 @@ const SETTINGS_VIEW_TITLE: Record<SettingsView, string> = {
     app_scrollr: "Scrollr", app_bloomr: "Bloomr", app_lustron: "Lustron", app_tempest: "Tempest", app_clickr: "Clickr",
     data_contacts: "Data \u00b7 Contacts and chats", data_home: "Data \u00b7 Home screen", data_scrollr: "Data \u00b7 Scrollr", data_bloomr: "Data \u00b7 Bloomr", data_lustron: "Data \u00b7 Lustron"
 };
+// 9.1.11: the settings pages use the name _currentScreen for their own page, so this reads the phone's real screen.
+async function redrawHomeIfOpen(): Promise<void> {
+    if (_currentScreen === "home" && currentWindowId === "chat-sim-main-window") await renderPhoneHome();
+}
 function _settingsScreenFor(): string { return _settingsView ? SETTINGS_VIEW_SCREEN[_settingsView] : _currentScreen; }
 async function openSettingsSection(view: SettingsView, refresh: () => void): Promise<void> {
     _settingsView = view;
@@ -35,6 +39,25 @@ async function _settingsChatScreenPart(): Promise<UIPart> {
             tick("Compact view (smaller bubbles and photos)", p.compactMode === true, v => ({ compactMode: v })),
             ...(NAIPHONE_LITE ? [] : [tick("Characters see Scrollr posts in chats", p.scrollrVisibility !== false, v => ({ scrollrVisibility: v }))]),
             api.v1.ui.part.text({ text: "Images on or off for the whole story is \"Allow contacts to send images\" below. To ask for a photo with the next reply, use the Director.", style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" } })
+        ]
+    });
+}
+// 9.1.11: for NovelAI on a phone. Saves as soon as it is ticked.
+async function _settingsPhoneWindowPart(): Promise<UIPart> {
+    return api.v1.ui.part.collapsibleSection({
+        id: "settings-phone-window-section", title: "Phone window", initialCollapsed: false, style: { padding: "0" },
+        content: [
+            api.v1.ui.part.checkboxInput({
+                label: "Fit the window around the on-screen keyboard",
+                initialValue: (await getPrefs()).fitWindowToKeyboard === true,
+                style: { background: "transparent", border: "none" },
+                onChange: async (v) => {
+                    await savePrefs({ ...(await getPrefs()), fitWindowToKeyboard: !!v });
+                    // The hidden part sits in the phone window behind this page.
+                    try { await api.v1.ui.updateParts([{ id: FIT_WINDOW_PART_ID, text: fitWindowPartText(!!v) } as any]); } catch { }
+                }
+            }),
+            api.v1.ui.part.text({ text: "For phones and tablets. The window gets smaller while you type. When the keyboard closes, the window goes back to its old size and place. Needs the bridge 8.4.33 or newer.", style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" } })
         ]
     });
 }
@@ -132,6 +155,7 @@ async function openSettingsHome(refresh: () => void = () => {}): Promise<void> {
         _settingsRowButton("\u{1F4F1}", "Apps", join([NAIPHONE_LITE ? "App Store, Tempest, add-ons" : "Scrollr, Bloomr, Lustron, Card games, Tempest, Clickr", p.socialEditMode === true ? "Edit mode on" : ""]), () => go(() => openSettingsApps(refresh))),
         _settingsRowButton("\u{1F514}", "Sounds and alerts", "background activity per app", () => go(() => openSettingsSection("alerts", refresh))),
         _settingsRowButton("\u{1F4BE}", "Data", "backups, restore, clean up, delete", () => go(() => openSettingsData(refresh))),
+        _settingsRowButton("\u{1F504}", "Updates", "where the bridge gets the newest scripts", () => go(() => openSettingsUpdates(refresh))),
         _settingsRowButton("\u{1F41E}", "Debug info", "versions, contacts and hooks to copy into a bug report", () => go(() => openDebugInfoPage(refresh))),
     );
     handle = await navModalOpen({ title: "\u2699\uFE0F Settings", size: "small", content: rows }, () => openSettingsHome(refresh));

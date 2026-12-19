@@ -13,6 +13,13 @@ async function getGlobalImageModel(): Promise<CameraModel> {
     return v === "v45" ? "v45" : "v5";
 }
 
+// 9.1.11: the model that a request was counted with. The screens use this one. The budget
+// can be at its limit since then, and the last paid V5 image went out as 4.5.
+function imageRequestModel(req: any, fallback: string): string {
+    const m = req && req.imageModel;
+    return m === CAMERA_MODEL_API.v5 || m === CAMERA_MODEL_API.v45 ? m : fallback;
+}
+
 // Everything a generation needs to know about the model, resolved once.
 // Passing preciseReference through here is what guarantees no path can send a
 // reference to V5 by forgetting to strip it.

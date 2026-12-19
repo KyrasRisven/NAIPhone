@@ -2,7 +2,172 @@
 
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
-## 9.1.10
+## 9.1.11
+- New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.
+- New: Settings › Data Management › Keep lorebook data out of the story file (off at first). Each session, the phone reads your contacts, character sheets, Bloomr and Lustron profiles and profile pictures from the "NAIPhone Data" lorebook entry, and the story file keeps only the data that differs. So a story with many profile pictures takes less space. A change that you make in the phone stays in the story file until you press Save to Lorebook.
+- New: Settings › Data Management › Auto-save to Lorebook (off at first). Pick 5 to 60 real minutes, and the phone saves to the lorebook by itself when its data changed. It waits while a generation runs. It needs one Save by hand first, for the lorebook permission. If the lorebook data changed outside the phone, the auto-save waits until you Load or Save by hand, so your edits there stay.
+- Mapr › Planr plans: Mapr now reads the plans that you make in Planr. Once an hour, and when a plan changes, Mapr asks Planr for the plans of the next 24 hours. A character with a plan leaves in time, stays at the place of the plan, and returns to the usual schedule when the plan is over. The plan needs a place name that Mapr knows. Calls and all-day plans do not move a character. Turn it off in Mapr › Settings › Schedules & Movement (Mapr 1.0.47).
+- Mapr › Planr: Mapr now tells Planr the schedule of a character. So a contact with a work shift or a class at the time of a community event can say no. It needs Planr 1.3.0 or newer (Mapr 1.0.48).
+- Mapr › Planr: Mapr now gives Planr its list of places and rooms. The plan editor of Planr offers them, and a plan with a picked place always finds that place in Mapr. It needs Planr 1.4.0 or newer (Mapr 1.0.49).
+- Mapr › Planr: a host of a plan now goes to the plan also on a sick day. Before, a sick day sent every character home. Other attendees still stay home when they are sick. It needs Planr 1.5.0 or newer (Mapr 1.0.50).
+- New: Mapr › Settings › Lorebook Map Data › Live Sync. With it on, Mapr writes each map change to the map data blocks of the Lorebook. A place, district or character stays in the Lorebook entry that holds its section, and Mapr writes only the section that changed. A new place gets a section in your map data entry, or an entry of its own when the Lorebook has several. A removed place leaves the Lorebook too, and a removed character schedule waits for your answer in Settings. NovelAI asks you once for the permission to edit the Lorebook (Mapr 1.0.51).
+- New: Mapr › the story now hears only the schedules of the characters in the scene: the people at your place, and the people that the last part of the story names. Before, the schedules of up to 8 characters went into each generation. Turn it off in Mapr › Settings › Story & Other Apps with "Schedules in the story context: only the characters in the scene" (Mapr 1.0.52).
+- New: Mapr › the `## mapr:` schedule tags of a character can now sit in more places. Put the line inside the `[CHARACTER]` section of a map data block, or put it in any other Lorebook entry and add `mapr:for=Name`. The character's own entry still works, and it wins when two places set the same tag. Live Sync keeps these lines when it writes a section (Mapr 1.0.53).
+- New: Mapr › Settings › "AI roll for empty schedule slots" (off by default). When the schedule of a character has nothing for a time block, the AI picks a place and an activity for this block, and the character goes there. A plan, an override or a timed slot still wins. Each character gets one AI call for each time block (Mapr 1.0.54).
+- New: Mapr › Settings › "Max rolls per time slot" (default 3, 0 = no limit). When more characters reach an empty time slot, Mapr picks this many at random for an AI roll. The others stay where they are (Mapr 1.0.55).
+- New: Character sheet › Texts out of the blue. Untick "may text you first" and this character no longer starts a chat by themselves. "How often" makes them text you first more or less often than your other contacts, from very rarely to very often.
+- Messenger › the chats that the story sees now take less room. A system block goes in as its text alone, with no extra label line above it.
+- New: Dressr › the story now hears only about the clothes of the characters in the scene: you, the people that the last part of the story names, and the people at your place in Mapr. Before, every closet went into each generation. Turn it off in Dressr's Options with "Only the characters in the scene" (Dressr 1.9.0).
+- New: Dressr › Opts › Live Sync. With it on, Dressr writes each change of a base outfit or a saved outfit to the <<<DRESSR_DATA>>> blocks of the Lorebook. Each character's closet stays in the entry that holds it, and Dressr writes only the closets that changed. A character with no closet in the Lorebook yet gets one. When a closet is gone from Dressr, Opts asks before Dressr removes it from the Lorebook. NovelAI asks you once for the permission to edit the Lorebook (Dressr 1.10.0).
+- New: Dressr › dress rules in Dressr Data. A "## dressr:" line in a character's part of a <<<DRESSR_DATA>>> block now sets that character's dress rules, on top of the rules in their own lorebook entry. Export and Live Sync write the rules back. You can also edit them in the Closet under 📏 Dress Rules (Dressr 1.11.0).
+- New: Dressr › Opts › 📏 Open Dress Rules: every dress rule as a switch, a choice or a field, for each character. Pick All outfits or one outfit category, such as Pool, and set the underwear, garment, shoe, material, color, modesty, sleep and style rules there. Each tap saves, and Live Sync writes the rules to the Lorebook. The Closet's 📏 Dress Rules has a link to the page (Dressr 1.12.0).
+- New: Dressr › Opts › Generate a missing outfit with AI (off by default). When a character goes to a place whose outfit type, such as Pool or Office, has no saved outfit yet, Dressr makes one with ✨ Generate Outfit. With Auto-equip on, the character also puts it on. Each new outfit uses one AI generation, and Dressr makes one at a time (Dressr 1.13.0).
+- Fixed: an app's AI request that waited behind other generations could give up while NAIPhone still made the reply later, so that generation went to waste. NAIPhone now tells the app when its request starts, and every app waits for that start (Dressr 1.13.1, Discard 1.1.2, Mapr 1.0.56, Needr 1.3.1, OurSpace 1.12.1, Planr 1.5.1, Streamr 1.43.1).
+- Fixed: a deleted contact could still show up in the story, in chats and in the apps, such as in the member list of a group chat, a crush, a relationship or an old post. A deleted contact is now left out everywhere, and comes back with its settings when you add it again. It also no longer texts you through Party Starter or a random ping, and an automatic load from the lorebook no longer brings it back (Dressr 1.13.2).
+- Fixed: Phone › two quick actions at the same time no longer erase each other. Before, a tap in a list, a background text or a new group could take back a message or a setting that came a moment earlier.
+- Fixed: Phone › Switch Persona no longer puts older messages and settings back.
+- Fixed: Phone › Purge Chats Only, deleting your last contact, and a link to a lorebook entry now work also when the phone has many chats.
+- Fixed: Phone › a contact with the same name as you no longer deletes your own profile.
+- Fixed: Phone › an undo to before the first use of the phone no longer brings the chats back with a warning about damaged data.
+- Fixed: Messenger › Redo keeps the old reply until the new one is there. When the new reply fails, the old one stays.
+- Fixed: Messenger › a swipe for a new version keeps the right speaker in a group, keeps what they said when the reply has narration, and keeps everything that you did in the chat meanwhile. It also no longer moves the clock or gives Credits.
+- Fixed: Messenger › short numbers in brackets and words such as "xo" stay in a text when a contact never uses emojis.
+- Fixed: Messenger › a private chat with a member of a very long group starts to type much faster.
+- Fixed: Pictures › Adjust Photo and Reshoot on a texted photo keep the people in the photo and their looks. A tag that you remove is gone, and the style tags no longer repeat. In a group, they use the sender of the photo.
+- Fixed: Camera › a photo that arrives after you leave the Camera no longer disappears from the story later. It needs the bridge 8.4.34 or newer.
+- Fixed: Scrollr › a post or comment that comes in the background no longer erases what you did in Scrollr meanwhile.
+- Fixed: Scrollr and Lustron › stricter age rules for comments from strangers. With adult content off, strangers also leave out mature topics.
+- Fixed: Clickr › Lucky Mistake, Handpicked Slip and Give A Hand now use the same age check as Bloomr and Lustron: only characters with a known age of 18 or more. When nobody fits, you keep your Credits.
+- Fixed: Phone › a fast double tap no longer does the same thing twice. Before, it could take two photos, pay for a Lustron post two times, post a comment twice, delete two comments, write the same text into the story twice, or save two "NAIPhone Data" entries.
+- Fixed: Phone › the phone stays where you are. A reply, an app or a setting that finishes late no longer pulls you back to its screen, and no longer opens a phone that you closed.
+- Fixed: Phone › the back button no longer opens an old window whose buttons do nothing, or a window that you closed with Save or Close.
+- Fixed: Phone › two things that finish at the same moment, such as two photos, two likes or two changes to your Credits, no longer erase each other.
+- Fixed: Settings › ticked boxes and typed text stay when you pick a chat color, a style slot or another button that draws the window again. A style slot now keeps its text without Save, and a restored home screen stays after Save Changes.
+- Fixed: Settings › You › Upload and Reset of your picture keep the name and text that you typed.
+- Fixed: Director, Story arc, Character sheet, Scene card and Edit Contact › the other buttons no longer throw away typed text. Save Changes in Edit Contact now also saves a custom relationship.
+- Fixed: Director › a whisper or a beat waits for the next reply that you ask for. A text out of the blue or a failed reply no longer uses it, and Redo plays the same beat again. A hex also counts only replies that arrive.
+- Fixed: Messenger › Redo now works on a reply that has narration, and it replaces the narration too.
+- Fixed: Story › when "Again" fails for an epilogue or a story passage, the old text stays.
+- Fixed: Contacts › Delete on your own "Player" contact keeps your profile. Switch Persona still shows it and brings it back. Purge Contacts also keeps your profile when it is linked to a lorebook entry.
+- Fixed: Apps › an app now knows when you leave it or close the phone. So characters can start a stream in Streamr in the background again after you opened Streamr once.
+- Fixed: Messenger › a reply under the wrong name, a plan that leaked into the text, and two members of a group with the same first name are now handled better. A line with a colon, a time or a bracket is no longer cut.
+- Fixed: Messenger › when no reply comes, the phone now tells you. A second try that worked is no longer thrown away.
+- Fixed: Messenger › names with accents or other alphabets, and names such as "Dr. Smith", now stay whole. Voice bubbles show times, numbers and other alphabets correctly.
+- Fixed: Messenger › long group chats keep their title and member list when they are part of another chat, and a chat file with a damaged message no longer breaks the contact list.
+- Fixed: Scrollr and Lustron › comments no longer stop in the middle, and a stranger no longer takes the name of one of your contacts.
+- Fixed: Contacts › a deleted contact no longer posts, comments or texts. A wiped chat no longer says that someone left it.
+- Fixed: Contacts › Link Lorebook and Unlink now keep everything of the character, such as the hidden agenda, beats, hex, conditions, past scenes and reference photos.
+- Fixed: Phone › deleting one message no longer throws the clock back to a time from days ago. Moving the clock past midnight, New Year and the date setting no longer confuse the apps.
+- Fixed: Phone › a time skip of days, a week or a month now moves the clock and the date. The skip stays when you text the same character as another persona.
+- Fixed: Phone › an undo in the story now also updates the open chat, and a restored backup keeps your clock.
+- Fixed: Outfits › clothes follow the story better. A jacket no longer replaces the shirt, new shoes replace the old ones, "nude heels" are no longer nudity, and one piece that comes off no longer takes everything off.
+- Fixed: Outfits › a hat or scarf goes on top of the outfit of the day, pieces that came off stay off, and an undo brings the old clothes back. After a change from a text ends at 4 am, the outfit from the story is back.
+- Fixed: Clickr › Random Ping, Party Starter and Give A Hand return your Credits when no message comes. Party Starter now works with 2 contacts, and a very high number of Credits no longer becomes 0.
+- Fixed: Messenger › an exported chat now keeps all settings of the character and the photos of every swipe. The import works when you use another persona, finds an edited line in the middle of a chat, and refuses a file that is not a chat.
+- Fixed: Messenger › Auto-chat stops when no message comes. A chat that does not exist anymore brings you back to the list, and the typing dots no longer stay after a reload.
+- Fixed: Messenger › an attachment brings you back to a chat that you left, and waits when someone else is typing. The amount of a money transfer no longer comes back as the text of the next picture.
+- Fixed: Messenger › writing your last message again works only when nobody answered it yet. Before, the answers stayed without your message.
+- Fixed: Messenger › "[smiles] hi [waves]" is now a normal message, and an edit can no longer leave an empty bubble. Summaries and the story use the swipe that you see.
+- Fixed: Messenger › the unread numbers are right after you delete a message, undo in the story, import a chat or restore a backup. The Location Chat button shows its number too.
+- Fixed: Messenger › a time skip can no longer run twice, and its first message no longer goes to another persona.
+- Fixed: Messenger › a background message no longer says that you ignored someone when you wrote last. When the phone is closed, the person from the last open chat can text you too.
+- Fixed: Settings › backups now include character sheets and the photos of Scrollr and Bloomr. A restore leaves damaged entries out and tells you how many.
+- Fixed: Contacts › backups and chat files now keep the outfit reference photo and its strength.
+- Fixed: Contacts › deleting a contact also deletes the clothes that the story gave them, and keeps the Camera look of another contact with the same name. The warning now says which chats stay.
+- Fixed: Contacts › Edit Contact shows both directions of a relationship when they are not the same, keeps your capital letters, and tells you when the name is empty.
+- Fixed: Contacts › a group needs at least one other member. Reset of the group picture keeps the members that you selected.
+- Fixed: Contacts › the character sheet no longer writes "blonde hair hair". You can clear a crush with 0, a wrong number gives a message, and Fill from lorebook keeps what you cleared. The label "Append Lorebook Traits" is readable in a narrow window.
+- Fixed: Contacts › a gender that you set by hand stays when the Lorebook does not say it.
+- Fixed: Camera › the Focus and Through buttons work with two contacts of the same name, and Ann is no longer taken for Anna. Each person in a photo gets their own name and tags.
+- Fixed: Camera › a prop is no longer skipped because a longer word contains it.
+- Fixed: Scrollr › comments and direct messages no longer come from your own persona. Background posts also come at a low activity rate, and a comment is never empty.
+- Fixed: Story › a low Injection Limit no longer removes every chat from the story. A very long paragraph no longer hides the story from your contacts.
+- Fixed: Story › the epilogue uses the time that you just typed. After a stamp, the next stamp no longer writes about nothing.
+- Fixed: Tempest › characters know the weather and your global context also when the phone clock is off.
+- Fixed: Plix › a note for what comes next is used only when the story text arrives, and an undo or a retry uses it again. Plix stays closed when you close the window during an answer.
+- Fixed: Camera › Adjust no longer repeats tags, and a tag that you remove is gone from the next photo.
+- Fixed: Camera › a retake of an older photo shows the moment of that photo. Before, it showed the newest part of the story, and it failed when the paragraph was gone.
+- Fixed: Camera › photos no longer leave the story after 40 new ones, and a photo comes back when you undo and redo its paragraph.
+- Fixed: Camera › settings that you change during Coverage or the epilogue snapshot stay.
+- Fixed: Pictures › the last picture of the V5 budget is really made with V5. Retakes and pictures of add-on apps now count in the budget, and a cancelled shot does not.
+- Fixed: Pictures › Adjust Photo uses your negative tags and the reference strength for texted photos too. The shape button also works for a photo that asks for its own shape.
+- Fixed: Pictures › a rating tag such as "rating:everyone" is no longer read as adult content.
+- Fixed: Pictures › when you delete messages and then undo in the story, their photos come back too (for a day).
+- Fixed: Contacts › the avatar color follows the clothes and the hair in the Lorebook better.
+- Fixed: Contacts › conditions with a time limit count each reply once, in every chat. Before, they ended too early when you used more than one chat.
+- Fixed: Messenger › chats that you add with Add Chat can no longer make the message to the AI too large. The newest messages stay.
+- Fixed: Messenger › in a hardcore chat, a new version of a message uses a retry, and your own messages have no edit pen.
+- Fixed: Messenger › the Scene window keeps what a reply changed while it was open, and stays closed when you close it. No scene line stays in the chat.
+- Fixed: Hex › a preset is no longer moved by an older slow change, and a number that you type is one change. A hex that you clear by hand starts slowly again.
+- Fixed: Hex › the window now tells you when it ignores a text. The sign on the avatar appears and leaves when you close the window.
+- Fixed: Director › the page shows how many beats wait. Story arc checks, hidden agendas and time skips work with AI models that think first.
+- Fixed: AI answers › the instructions for the AI are clearer in Messenger, Camera, Scrollr, Lustron, Bloomr, Clickr, Director, Plix and the story tools. Their examples are now neutral, so the AI copies less from them.
+- Fixed: AI answers › the phone now reads an answer with bold text, bullets or leaked thoughts. Answers also have more room, so fewer of them stop in the middle.
+- Fixed: Scrollr › direct messages follow the emoji and message length settings of the character.
+- Fixed: Outfits › the AI now knows the gender of the character when it picks the outfit of the day, and a missing top or bottom is no longer filled with a dress.
+- Fixed: Plix › several beats that Plix adds at once stay in the right order.
+- Fixed: Plix › "Undo my last changes" takes back only what Plix changed. Your own later changes stay.
+- Fixed: Scrollr › your comment gets its answer and its inbox message one after the other. You can remove the picture of a post, and Low filters no longer stop normal comments.
+- Fixed: Bloomr › an update keeps your like and the matches, goes on when a Lorebook entry is gone, and a heart brings back a deleted contact.
+- Fixed: Lustron › Clear asks first, and a post that fails tells you why.
+- Fixed: Clickr › Peek A Match lists only the people you can choose, and a match stays until its post is saved.
+- Fixed: Clickr › an undo in the story returns the Credits that you spent since then, and a redo spends them again. Credits that you earned stay. Upgrades, Hardcore Gems and purchases in add-on apps stay too, so their price does not come back.
+- Fixed: Settings › "Keep lorebook data out of the story file" no longer loses some contact fields when the data entry was missing once.
+- Fixed: Settings › a setting that you never changed follows the new standard value of an update.
+- Fixed: Outfits › the window of current outfits no longer offers "Only this chat" when no chat is open.
+- Fixed: Apps › an app that you remove no longer gives clothes or live streams. A live stream comes back after a reload.
+- Fixed: Lustron › age checks now run on creators, comments, the comment picker, peer lists, collaboration polls, collaboration image posts, and background activity. Only contacts with a known age of 18 or more can join or appear.
+- Fixed: Clickr › Oopsie image prompts now work properly when the chat is in person.
+- Fixed: Snapshots › a snapshot on an older message no longer pulls in the latest chat messages, no longer repeats the transcript, and no longer adds image-bracket instructions that conflict with the snapshot format.
+- Fixed: Plix and Director › bold labels such as "**DO:**", "**SAY:**", "**WANTS:**", "**RECAP:**", "**GAP:**", and "**ENDING:**" are now parsed correctly instead of dropping Plix actions or keeping stray asterisks.
+- Fixed: Messenger › swiped, retried, or rejected replies no longer change the scene card, the narrative outfit, or cast a hex on you. Only the accepted final reply applies them.
+- Fixed: Contacts › Link Lorebook no longer wipes an existing non-empty chat when the old entry has an empty chat, and now keeps unread marks and reply attributions.
+- Fixed: Outfits and Camera Cast › putting on a jacket or coat no longer removes the shirt or dress, and new shoes replace old shoes. A manual Camera Cast outfit now takes priority over provider and story outfits, patch outfits keep the outfit of the day, and removed garments leave the positive image prompt.
+- Fixed: Story › after you stamp a chat, Write as prose still opens so you can change Range, and Hand off to the story uses the recent messages instead of getting stuck.
+- Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
+- Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).
+- Fixed: Mapr › an AI schedule that fails or comes back empty no longer erases the old schedule (Mapr 1.0.58).
+- Fixed: Mapr › a new drinking age, or adult content off, no longer deletes schedule slots. Characters stay home at that time, and the slot comes back when the setting allows the place again (Mapr 1.0.58).
+- Fixed: Mapr › a deleted or hidden contact keeps the schedule. Before, Mapr could treat this contact as a minor and change it (Mapr 1.0.58).
+- Fixed: Mapr › a name in the map data no longer lands on the wrong contact, such as "Samantha" on "Sam". When two contacts have the same first name, write the full name (Mapr 1.0.58).
+- Fixed: Dressr › a character with a locked piece no longer changes into another outfit again and again at the same place when Auto-equip is on. An outfit also shows as worn when a locked piece is on next to it (Dressr 1.13.3).
+- Fixed: Dressr › a base piece that you delete stays deleted. Before, Sync Base brought it back (Dressr 1.13.3).
+- Fixed: Dressr › after a reload, characters keep every piece that they wear. Before, some pieces changed to plain ones until you opened Dressr (Dressr 1.13.3).
+- Fixed: Dressr › a closet can no longer be erased after NovelAI fails to load it once. Reset to Base no longer puts on a dress together with a top and a bottom. A locked piece can no longer be in two slots: unlock it before you change its slot (Dressr 1.13.3).
+- Fixed: Dressr › Dressr no longer opens itself again when you leave it while it loads, and its settings always open on the main page. A missing outfit for a place is now also made right after a reload (Dressr 1.13.3).
+- Dressr › Dressr opens at once and loads the rest in the background. Before, it showed nothing until all contacts were read (Dressr 1.14.0).
+- New: Dressr › search and slot buttons above the Owned Wardrobe list, for a closet with more than 8 pieces. A long list shows 30 pieces at a time (Dressr 1.14.0).
+- Dressr › Dressr asks before it deletes a piece or an outfit, and before it restores all prompts. For a piece, it names the saved outfits that use it. Base Outfits (All Contacts) also asks first, can leave everyone's clothes on, and has a ⏹ Stop button (Dressr 1.14.0).
+- Fixed: Dressr › text that you typed and did not save yet stays when the screen changes, such as a color on the Dress Rules page or a prompt (Dressr 1.14.0).
+- Fixed: Dressr › after Purge All Dressr Data, the Dressr Data in the Lorebook no longer brings everything back on the next open. Tap Parse Dressr Data to load it again (Dressr 1.14.0).
+- Dressr › the 🏷️ Re-tag button of a saved outfit is now ✏️ Edit. ➕ Add Clothing tells you when the name is missing (Dressr 1.14.0).
+- New: Dressr › ↶ Undo. Take back the last change of clothes, or a deleted piece or outfit. The button is in the green message and on the Closet page, and it goes back up to 10 steps for each character until you reload (Dressr 1.15.0).
+- New: Dressr › change the pieces of a saved outfit. Tap ✏️ Edit, then ✏️ Change next to a slot, and choose another piece from the closet. Accessories can have several. When the outfit is worn, the new piece goes on at once (Dressr 1.15.0).
+- New: Dressr › Opts › Follow the time and the weather (off by default, no AI). At night at home, a saved Sleepwear outfit goes on, and the earlier clothes come back in the morning. Outdoors in rain, snow or cold, a coat or jacket from the closet goes on. Clothes that you change by hand stay (Dressr 1.15.0).
+- New: Dressr › a closet for you. Your own profile is now last in the character list (Dressr 1.15.0).
+- New: Dressr › when you delete a saved outfit, you can also delete the pieces that nothing else uses (Dressr 1.15.0).
+- Fixed: Messenger › the chats that the story sees now show the time from the phone clock, the same time as each chat bubble. Before, they showed the real time when each message was sent.
+- New: Settings › Updates. Choose a primary, a secondary and a tertiary repo for ⬇ Latest release in NovelAI's User Scripts window. The bridge tries them in this order. The first two are filled in, and the third is free for a repo of your choice. It needs the bridge 8.4.30 or newer.
+- New: Settings › Look › Fit the window around the on-screen keyboard (off at first). For NovelAI on a phone or tablet: when the keyboard closes, the phone window goes back to its old size and place by itself. It needs the bridge 8.4.33 or newer.
+- New: Settings › Memory and model › Phone time in the story. Turn it on, and the story knows the time on the phone clock, plus the date when the date is on. It needs the phone clock. It is off at first.
+- New: Streamr › the streamr: tags of a character can now sit in a separate Lorebook entry. Add for=Name to the tags of that entry. One entry can name several characters, and the character's own entry wins when both set the same tag (Streamr 1.42.0).
+- New: Streamr › 🏷️ Tags, on the edit page of each channel: every streamr: tag as a switch, a choice or a field. Pick All streams or one stream type, such as gaming. Each tap saves, and ↺ undoes a change.
+- New: Streamr › <<<STREAMR_DATA>>> blocks in the Lorebook. A [CHANNEL: Name] section holds the channel's streamr: tags, its symbols, its viewers and its running gags. Streamr reads these blocks when it opens, so a channel gets its viewers with no AI generation. See streamr_lorebook_data_format.md.
+- New: Streamr › Settings › 📚 Lorebook Data. "Write Tags menu changes" writes each change in 🏷️ Tags to the Lorebook. The change goes to the entry that holds the tag now, or else to the channel's section in a <<<STREAMR_DATA>>> block. "Live Sync" writes each change of the viewers and the running gags to the blocks. Both are off at first, and NovelAI asks you once for the permission to edit the Lorebook (Streamr 1.43.0).
+- Changed: Streamr › the newest chat message is now at the bottom of the chat, like on other streaming sites. To put it at the top again, choose "At the top" for "Newest chat message" in Streamr › Settings › Display & Chat. The choice also sets the order of the chat box on the image (Streamr 1.44.0).
+- New: Streamr › in Cinema mode, you can scroll the chat box on the image to read up to 40 messages. The streamer's words no longer cover the box (Streamr 1.44.0).
+- Fixed: Streamr › your own stream no longer ends, and no longer shows "persona switch", when the phone is slow to answer. (Streamr 1.44.1).
+- Fixed: Streamr › when you rewind, the changes that you made in 🎬 Director, your tip goal, a poll that you opened and the camera angle that you picked now stay. A rewind also returns the credits for the toy remote. (Streamr 1.44.1).
+- Fixed: Streamr › a tip goal is celebrated once. Before, the streamer could celebrate a full goal again on each next moment. A tip goal that you edit on your own stream also keeps its place in the goal ladder. (Streamr 1.44.1).
+- Fixed: Streamr › the recap of your own stream now counts every tip for the top tipper, and every contact who chatted as a follower. Before, it counted only the last chat lines. Your closet also goes back to how it was before the stream. (Streamr 1.44.1).
+- Fixed: Streamr › a missed-stream recap no longer stays on "loading" after a reload. (Streamr 1.44.1).
+- Fixed: Streamr › the ✏️ screen of a VTuber now shows the settings from your Streamr Data sections and the 🏷️ Tags menu, and the model prompt follows your changes to the look and the type. The images keep the right people and clothes when you make an image again or change its shape. (Streamr 1.44.1).
+- Fixed: Streamr › Live Sync no longer adds a second section for the same channel, no longer loses your viewer list when it writes a gag, and also removes the last gag when you delete it. (Streamr 1.44.1).
+- Fixed: Streamr › when you delete or edit a line in Location Chat, the stream no longer uses the old words of the streamer. (Streamr 1.44.1).
+- Fixed: Streamr › a hex on a guest now names the guest, also on your own stream. A hex that arrives while Streamr is busy now always happens. When one of two guests with the same first name leaves, the right one leaves. (Streamr 1.44.1).
+- Fixed: Streamr › a double tap on a tip menu item no longer charges you twice, and Settings › Save no longer resets the stream setup that you picked in the Lobby. (Streamr 1.44.1).
+- New: The App Store shows app updates that came out after your NAIPhone version. It also says when an app needs a newer NAIPhone. It needs the bridge 8.4.31 or newer.
+- New: App Store › Install and Update buttons. Tap one, and the bridge puts the newest version of the app into your story for you. For a new app, you choose the account or the story. Update all does every update in one tap, also for NAIPhone itself. The phone closes during the import, so open it again after it. It needs the bridge 8.4.35 or newer. Without it, the App Store shows the steps by hand, as before.
 - New: 🔮 on a hexed character's picture at the top of a chat. Tap it for quick controls: − / + on each changed trait and crush, how changes arrive, more time, lift it, or the full Hex screen.
 - New: What breaks it. Give a hex a break condition (a kiss, an apology, sunrise) and say whether they know it. When it happens in the chat, the hex ends.
 - New: Aftermath. When a hex ends (wears off, is lifted or broken), they're back to themselves but remember how they acted, and for a few replies that shows: embarrassed, angry, relieved, or quietly missing it.
@@ -12,10 +177,46 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Changed: Hex at 10 (or 1) is much stronger, and hexed characters stay changed when thoughts (⚡) are on.
 - New: Ending a conversation. Chat menu › 🚪 End the conversation, or a character can end it themselves (Settings › Roleplay, on by default). A "left the chat" line goes in. If they left, they won't answer until later; if you left, typing brings you back. The bar above the input picks it up later: choose how much time passes, then they text first or you do. Undo puts it back.
 - New: 💭 on a character's picture at the top of a chat. Tap it to show their last thought just under the header, and tap again (or ×) to hide it. The lock there keeps them on that thought, the same as in the chat menu. It shows while thoughts (⚡) are on, or when there is a thought to see.
-- New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
-- New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
 - New: Hex goes to 11. Type 11 in a Hex trait (or 0 at the low end) for "beyond reason": confidence 11 thinks they are a god, temper 11 is pure rage, a crush at 11 is a deranged obsession. It overrides their judgement, and they may break the law over it. The character sheet still goes from 1 to 10.
 - New: Settings › Roleplay › "Characters can take a chat in person or back to texting". With it on, a character can turn up where you are and start an in-person scene, or leave and go back to texting, when it fits who they are and what's happening. It's off by default.
+- New: Mapr › when a character takes a chat in person, they come to your place on the map and stay up to 2 hours. When they go back to texting, they return to their schedule, or go home. The scene card shows the right place and keeps following Mapr. To turn it off, untick "Move characters when the story or a chat says they moved" in Mapr's settings. It needs Mapr 1.0.57.
+
+## Bridge 8.4.36
+- New: Import a .zip with scripts. In NovelAI's User Scripts window, tap Import and pick the zip, such as the zip of a full release. You do not need to unpack it. A list shows each script in the zip with your version, and the ones with an update are already ticked. The bridge itself still updates through Tampermonkey.
+- Changed: After an import from a zip or from ⬇ Latest release, new scripts are switched on for you.
+
+## Bridge 8.4.34
+- Fixed: Camera › a photo that arrives after you leave the Camera stays in the story. Before, NAIPhone removed it the next time you opened the Camera.
+
+## Bridge 8.4.33
+- New: The phone window can fit around the on-screen keyboard. It gets smaller while you type, and goes back to its old size and place when the keyboard closes. Turn it on in Settings › Look.
+
+## Bridge 8.4.32
+- New: Streamr › when a new message comes, the chat and the Cinema chat box scroll back to the newest message. It also works after you scrolled away to read older messages.
+
+## Bridge 8.4.31
+- New: ⬇ Latest release now lists the newest version of each app, also when an app gets an update of its own between two NAIPhone releases. So you can update one app and leave the rest as it is.
+- New: The list says when an app needs a newer NAIPhone than you have. That app is then not ticked.
+- Changed: The bridge downloads only the scripts that you tick, after you tap Import.
+
+## Bridge 8.4.30
+- New: ⬇ Latest release now looks in up to three repos, in order, and uses the first one that answers. The list comes from the phone, Settings › Updates. The window says which repo the scripts come from.
+- New: Once a day, the bridge looks in the same repos for a newer bridge. When it finds one, it shows a small notice with an Install link. Tampermonkey then asks you to confirm.
+- Changed: When you install the bridge with this link, Tampermonkey gets the next bridge updates from that repo.
+
+## Bridge 8.4.29
+- New: Tampermonkey now updates the bridge by itself when a new NAIPhone release comes out, by default once a day. Install this version once by hand, and the next versions come on their own. To check at once, use "Check for userscript updates" in the Tampermonkey menu.
+- New: ⬇ Latest release in NovelAI's User Scripts window. It lists the scripts in the newest NAIPhone release, with the version that you have. Scripts with a newer version are ticked. Tick what you want and tap Import. NAIPhone and NAIPhone Lite cannot both be ticked. The import then works like a batch import: you choose To My Account or To This Story once.
+
+## Bridge 8.4.28
+- New: Import several scripts at once. In NovelAI's User Scripts window, tap Import and select all the files, such as NAIPhone and its add-on apps. Choose To My Account or To This Story for the first file, and the bridge uses that choice for the rest. It also confirms Upgrade and Replace when a script already exists. A downgrade still waits for your click.
+
+## Bridge 8.4.27
+- New: The bridge turns uploaded contact pictures into WebP when the phone setting above is on.
+
+## 9.1.10
+- New: Dominance, from 1 submissive to 10 dominant, on the character sheet and in Hex.
+- New: Crushes. On a character's sheet, add who they have a crush on, from 1 (butterflies) to 10 (absolute obsession); they bring it into their replies. In Hex you can raise or lower a crush, give them a new one, or set 0 to take one away.
 - Changed: Hex shows the same 1 to 10 values as the character sheet. A character with warmth 4 on their sheet shows 4 in Hex; type 8 and they are at 8. 10 and 1 are as far as Hex goes. Clear a box to put it back. Arousal and Drunk still go from 0 to 10. Your presets and current hexes keep working.
 - New: 🛍️ App Store. A home-screen app (also in Settings › Apps) that lists the add-on apps, such as Dressr, Mapr and Streamr. It shows which ones are in this story, which have a newer version, and where to get the rest. Tap Get or Update for the steps and the download link. NovelAI doesn't let a script add another script, so you still import the file yourself.
 - New: NAIPhone Lite, a second download: the same phone without Lustron, Scrollr, Clickr and Bloomr. Use one or the other, not both. Lite keeps those apps' saved posts, profiles and credits, so moving back to the full NAIPhone brings them back as they were. Your home-screen layout is kept too.

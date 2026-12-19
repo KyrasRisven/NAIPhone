@@ -9,6 +9,7 @@ Each folder is an app that runs as its own NovelAI script and plugs into NAIPhon
 | `ourspace/` | Social Media: An all-ages social media platform with profiles, pictures, and comment systems. |
 | `dressr/` | Closet and Outfit Manager: what each character owns and wears, saved outfits for different occasions, and try-on photos.
 | `mapr/` | Locations: Characters can exist in locations, have schedules, move around, and reject your invites because they're busy (hopefully they won't).
+| `planr/` | Calendar: plans, birthdays and deadlines on the phone's clock, with reminders. Reads birthdays from the lorebook, and tells the story about the plans that come soon. |
 Bloomr is built into the main script. Kyras's separate Bloomr app is a test build; do not add it alongside the built-in one.
 
 ## The App Store list

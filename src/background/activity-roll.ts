@@ -9,7 +9,9 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
 
     // 9.1.6: not the location chat. Its members are only the people at the player's place, and a
     // background message there could come from nobody (only the player is in it).
-    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false && c.lorebookId !== LOCATION_CHAT_ID);
+    const groupPool = state.contacts.filter(c => c.isGroup && c.inContacts !== false && c.lorebookId !== LOCATION_CHAT_ID
+        // 9.1.11: somebody must be there to write: not only deleted contacts.
+        && !isEndedListenIn(state, c) && (c.memberIds || []).some(id => id !== personaId && !isDeletedContact(state, id)));
     const isEligiblePersonal = (c: ChatContact) =>
         !c.isGroup &&
         c.lorebookId !== PROTAGONIST_ID &&
@@ -30,36 +32,48 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
         }
     }
 
-    const weighted: string[] = [];
-    const pushTwice = (id: string) => { weighted.push(id, id); };
+    // 9.1.11: tickets per contact (2 each, 2 more for a relationship, an empty thread or a
+    // recent chat), then times the contact's rate from the character sheet (25..400 %).
+    // Before, this was a list with one entry per ticket and a uniform pick.
+    const tickets = new Map<string, number>();
+    const addTickets = (id: string) => { tickets.set(id, (tickets.get(id) || 0) + 2); };
 
-    for (const c of personalContacts) pushTwice(c.lorebookId);
+    for (const c of personalContacts) addTickets(c.lorebookId);
     for (const c of personalContacts) {
-        if (relationshipIds.has(c.lorebookId)) pushTwice(c.lorebookId);
+        if (relationshipIds.has(c.lorebookId)) addTickets(c.lorebookId);
     }
     for (const c of personalContacts) {
-        if (emptyThreadIds.has(c.lorebookId)) pushTwice(c.lorebookId);
+        if (emptyThreadIds.has(c.lorebookId)) addTickets(c.lorebookId);
     }
     for (const id of recentChats) {
-        if (personalContacts.some(c => c.lorebookId === id)) pushTwice(id);
+        if (personalContacts.some(c => c.lorebookId === id)) addTickets(id);
     }
 
-    let contactWeighted = weighted;
-    if (activeScreenId) {
-        const activeIsGroup = groupPool.some(g => g.lorebookId === activeScreenId);
-        if (!activeIsGroup) {
-            contactWeighted = weighted.filter(id => id !== activeScreenId);
-        }
-    }
+    // The tickets hold only personal contacts, so an open group chat removes nobody here.
+    // 9.1.11: in a closed phone no chat is open.
+    if (activeScreenId && !isPhoneWindowClosed()) tickets.delete(activeScreenId);
 
     if (groupPool.length > 0 && api.v1.random.int(1, 100) <= 25) {
         const g = groupPool[api.v1.random.int(0, groupPool.length - 1)];
         return { contactId: g.lorebookId, isGroup: true };
     }
 
-    if (!contactWeighted.length) return null;
-    const pickId = contactWeighted[api.v1.random.int(0, contactWeighted.length - 1)];
-    return { contactId: pickId, isGroup: false };
+    const pool: { id: string; w: number }[] = [];
+    let total = 0;
+    for (const c of personalContacts) {
+        const n = tickets.get(c.lorebookId) || 0;
+        if (!n) continue;
+        const w = n * messengerInboxRateOf(c);
+        pool.push({ id: c.lorebookId, w });
+        total += w;
+    }
+    if (!total) return null;
+    let roll = api.v1.random.int(1, total);
+    for (const p of pool) {
+        roll -= p.w;
+        if (roll <= 0) return { contactId: p.id, isGroup: false };
+    }
+    return { contactId: pool[pool.length - 1].id, isGroup: false };
 }
 
 async function triggerBackgroundMessengerActivity(probabilityFactor: number): Promise<void> {
@@ -196,20 +210,20 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
 
     const adjustedFactor = probabilityFactor * (scrollrRate / 100);
 
-    const roll = api.v1.random.int(1, 100);
+    // 9.1.11: with decimals, or a chance below 1 % never comes.
+    const roll = api.v1.random.int(1, 10000) / 100;
     const chanceA = Math.min(100, (1 * adjustedFactor));
 
     if (roll <= chanceA) {
-        await _triggerBackgroundPost();
+        await asOtherGeneration(_triggerBackgroundPost);
     } else if (roll <= chanceA + Math.min(100, (4 * adjustedFactor))) {
-        await _triggerBackgroundComment();
+        await asOtherGeneration(_triggerBackgroundComment);
     }
 }
 
 async function _triggerBackgroundPost(): Promise<void> {
     try {
         const chatState = await getChatState();
-        const scrollrState = await getScrollrState();
         const allContacts = chatState.contacts;
         
         // Determine post author
@@ -283,15 +297,13 @@ async function _triggerBackgroundPost(): Promise<void> {
                 { role: 'system', content: `${loreText}\n${await getLlmInstructionText("scrollr_bg_post_image_system", undefined, { AUTHOR_NAME: authorName })}` },
                 { role: 'user', content: await getLlmInstructionText("scrollr_bg_post_image_user", undefined, { POST_TEXT: postText }) }
             ];
-            const imgResponse = await routedGenerate(imageMessages, { ...genParams, max_tokens: 100 });
+            const imgResponse = await routedGenerate(imageMessages, { ...genParams, max_tokens: 240 });
             await appendOutputTokenUsage((imgResponse?.choices?.[0]?.text || ""), genParams.model, "Scrollr");
             imagePrompt = (imgResponse.choices[0].text || "").trim();
         }
 
         // Normalize generated image prompt into an inline block that Scrollr renderer/Bridge can consume.
-        const _normalizedImgPrompt = imagePrompt
-            .replace(/<think>[\s\S]*?<\/think>/gi, "")
-            .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
+        const _normalizedImgPrompt = stripReasoningArtifacts(imagePrompt)
             .replace(/^"|"$/g, "")
             .trim();
         const _imgBlock = _normalizedImgPrompt
@@ -313,6 +325,9 @@ async function _triggerBackgroundPost(): Promise<void> {
             comments: []
         };
         
+        // 9.1.11: read now, not before the generation. The old copy erased what the
+        // player did in Scrollr while the post was written.
+        const scrollrState = await getScrollrState();
         scrollrState.posts.unshift(newPost);
         await saveScrollrState(scrollrState);
     } catch (e) {
@@ -405,8 +420,10 @@ async function _triggerBackgroundComment(): Promise<void> {
             COMMENTER_NAME: commenterName,
             TIME_CTX: timeCtx
         })}`;
+        let _fanAdultsOnly = false;
         if (isRandomFan) {
-            const topic = rollScrollrFilterTopic(prefs);
+            const topic = await scrollrTopicForAuthor(prefs, targetPost.authorId);
+            _fanAdultsOnly = scrollrTopicNeedsAdults(topic);
             let tone = "normal internet reaction";
             if (topic === "ads") tone = "advertisement-like";
             else if (topic === "sexual") tone = "sexually suggestive";
@@ -442,24 +459,29 @@ async function _triggerBackgroundComment(): Promise<void> {
         const timeInfo = chatState.virtualClock.enabled ? formatClockTime(chatState.virtualClock) : undefined;
         let extractedNickname: string | undefined = undefined;
         if (isRandomFan) {
-            const parsed = extractRandomFanNicknameAndBody(commentText, commenterName === "%random" ? "" : commenterName);
+            const parsed = extractRandomFanNicknameAndBody(commentText, commenterName === "%random" ? "" : commenterName, scrollrKnownNames(chatState.contacts));
             if (parsed.nickname) {
                 extractedNickname = parsed.nickname;
                 commentText = parsed.body;
             }
         }
         commentText = normalizeScrollrCommentBody(commentText);
-        targetPost.comments.push({
+        if (!commentText.trim()) return;   // 9.1.11: only a nickname
+        // 9.1.11: read again, as in _triggerBackgroundPost. The post can be gone by now.
+        const freshScrollr = await getScrollrState();
+        const freshPost = freshScrollr.posts.find(p => p.id === targetPost!.id);
+        if (!freshPost) return;
+        freshPost.comments.push({
             id: api.v1.uuid(),
             authorId: finalAuthorId,
             authorName: extractedNickname,
-            userImage: isRandomFan ? getRandomHeadEmoji(usersIntl) : undefined,
+            userImage: isRandomFan ? getRandomHeadEmoji(usersIntl, _fanAdultsOnly) : undefined,
             text: commentText,
             timestamp: Date.now(),
             displayTime: timeInfo
         });
         
-        await saveScrollrState(scrollrState);
+        await saveScrollrState(freshScrollr);
     } catch (e) {
         // Silently fail - no UI feedback
     }

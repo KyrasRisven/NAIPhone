@@ -20,7 +20,7 @@ async function confirmDeleteContact(contactId: string) {
         api.v1.ui.part.text({ 
             text: _isGroup
                 ? "ℹ️ **Note**: The members, their individual chats and settings will not be affected."
-                : "⚠️ **Warning**: The character will be removed from contacts list and your chat history will be erased permanently. However, individual settings (name, profile picture, tags, habits) will persist and automatically restored if you add this contact again.",
+                : "⚠️ **Warning**: The character will be removed from contacts list and your chat with them as the persona you use now will be erased permanently. Chats that they have with your other personas stay. However, individual settings (name, profile picture, tags, habits) will persist and automatically restored if you add this contact again.",
             markdown: true,
             style: { color: _isGroup ? "#3794ff" : "#ff6b6b", marginBottom: "6px" } 
         }),
@@ -65,13 +65,16 @@ async function confirmDeleteContact(contactId: string) {
                     callback: async () => {
                         const latestState = await getChatState();
                         const targetContact = latestState.contacts.find(c => c.lorebookId === contactId);
+                        const threadId = getThreadId(latestState.currentPersonaId, contactId, !!contact.isGroup);
                         if (targetContact) {
                             if (targetContact.isGroup) {
                                 // Groups: fully remove (no lorebook entry to preserve)
                                 latestState.contacts = latestState.contacts.filter(c => c.lorebookId !== contactId);
                             } else if (targetContact.lorebookId === PROTAGONIST_ID) {
-                                // Protagonist slot: remove record; POV falls back to another contact if needed
-                                latestState.contacts = latestState.contacts.filter(c => c.lorebookId !== PROTAGONIST_ID);
+                                // 9.1.11: the player keeps the record (name, picture, looks). It leaves the
+                                // contact list, and Switch Persona still offers it and puts it back.
+                                // Before, the record was removed, and nobody could log in as the player.
+                                targetContact.inContacts = false;
                                 if (latestState.currentPersonaId === PROTAGONIST_ID) {
                                     latestState.currentPersonaId = pickDefaultPersonaId(latestState.contacts);
                                 }
@@ -83,7 +86,6 @@ async function confirmDeleteContact(contactId: string) {
                             }
                         }
                         // Always clear the thread log and thought cache
-                        const threadId = getThreadId(latestState.currentPersonaId, contactId, !!contact.isGroup);
                         if (latestState.threads[threadId]) delete latestState.threads[threadId];
                         resetThreadRealismDefaults(latestState, threadId);
                         if (latestState.threadThoughts && latestState.threadThoughts[threadId]) {
@@ -93,6 +95,8 @@ async function confirmDeleteContact(contactId: string) {
                         await dropSceneArchive(threadId);
                         await pruneStaleMessengerImageRequests(latestState);
                         await renderChatWindow(null, false);
+                        // 9.1.11: each app reads its contact list again after host:ready.
+                        void broadcastNaiphoneHostReady(undefined, true);
                         api.v1.ui.toast(_isGroup ? "Group disbanded." : "Contact deleted.", { type: "info" });
                         modalHandle?.close();
                     }
@@ -129,15 +133,11 @@ async function confirmDeleteContact(contactId: string) {
                         if (latestState.currentPersonaId === contactId) latestState.currentPersonaId = pickDefaultPersonaId(latestState.contacts);
                         await saveChatState(latestState);
                         for (const tid of _gone) await dropSceneArchive(tid);
-                        try {
-                            const _ac = await getAppCache() as any;
-                            for (const k of ["snapshot_memo", "scene_cards"]) if (_ac[k] && typeof _ac[k] === "object") for (const tid of _gone) delete _ac[k][tid];
-                            await saveAppCache(_ac);
-                        } catch {}
                         await forgetContactData(contactId, _name);
                         await pruneStaleMessengerImageRequests(latestState);
                         try { await maybeBackupContacts(splitChatState(latestState).contactsData, true); } catch {}
                         await renderChatWindow(null, false);
+                        void broadcastNaiphoneHostReady(undefined, true);
                         api.v1.ui.toast("Contact and everything kept about them deleted. Their lorebook entry is untouched.", { type: "info" });
                         modalHandle?.close();
                     }
@@ -157,15 +157,21 @@ async function confirmDeleteContact(contactId: string) {
 async function forgetContactData(contactId: string, displayName = ""): Promise<void> {
     try {
         const c = await getAppCache() as any;
-        for (const k of ["chat_sim_hex", "snapshot_pov", "rp_conditions", "chat_sim_director", "daily_outfits", "chat_sim_draft_msg"]) {
+        for (const k of CACHE_KEYS_BY_CONTACT) {
             if (c[k] && typeof c[k] === "object" && contactId in c[k]) delete c[k][contactId];
         }
         // 9.1.10: and any hex crush on them.
         for (const hx of Object.values(c.chat_sim_hex || {}) as any[]) if (hx && hx.crushes && contactId in hx.crushes) delete hx.crushes[contactId];
         const nameLc = String(displayName || "").trim().toLowerCase();
-        if (nameLc && c.camera_cast && typeof c.camera_cast === "object") delete c.camera_cast[nameLc];
+        // 9.1.11: the Cast is kept by name. Another contact with this name keeps it.
+        const _twin = nameLc && (await getChatState()).contacts.some(x => x.lorebookId !== contactId && String(x.displayName || "").trim().toLowerCase() === nameLc);
+        if (nameLc && !_twin && c.camera_cast && typeof c.camera_cast === "object") delete c.camera_cast[nameLc];
+        // 9.1.11: the <<<NAIPHONE_DATA>>> blocks can still hold them. An automatic Load skips these ids.
+        c.npd_gone = Array.from(new Set([...(Array.isArray(c.npd_gone) ? c.npd_gone : []), contactId]));
         await saveAppCache(c);
     } catch {}
+    // 9.1.11: and the clothes that the story gave them.
+    try { await clearNarrativeOutfit(contactId); } catch {}
     // 8.71.0: their reference photos, Bloomr profile and Lustron account too.
     try {
         const refs = await getImageReferencesStore();

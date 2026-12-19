@@ -147,6 +147,19 @@ function validateOutfitSlotCoverage(rawOutfit: string | string[]): OutfitSlotCov
     };
 }
 
+// 9.1.11: worn over a shirt or a dress, so it does not take the place of one.
+const OUTFIT_OUTERWEAR_RE = /\b(?:(?:track|suit|denim|leather|bomber|varsity|uniform|puffer|trench)\s+)?(?:jackets?|coats?|blazers?|cardigans?|parkas?|windbreakers?|anoraks?|overcoats?|trenchcoats?|raincoats?|peacoats?|boleros?|capelets?|haori)\b/gi;
+
+function isOuterwearTag(tag: string): boolean {
+    const clean = _cleanTagForSlotScan(tag);
+    const rest = clean.replace(OUTFIT_OUTERWEAR_RE, " ");
+    return rest !== clean && !OUTFIT_COMPOUND_TOP_RE.test(rest) && !OUTFIT_SINGLE_TOP_RE.test(rest);
+}
+
+function _isShoeTag(tag: string): boolean {
+    return /\b(?:shoes?|sneakers?|boots?|heels?|sandals?|loafers?|flats|slippers?|pumps?|oxfords?|clogs?|flip[\s-]?flops?|footwear)\b/i.test(tag) && !/\b(?:socks?|dress)\b(?!\s+(?:shoe|boot))/i.test(tag);
+}
+
 /**
  * Merges incoming outfit tags onto base outfit tags by slot so a top-only or
  * bottom-only patch replaces only conflicting slots while preserving the
@@ -159,7 +172,10 @@ function mergeOutfitTagsBySlot(
 ): { merged: string[]; suppressedBase: string[] } {
     if (!incomingTags.length) return { merged: baseTags.slice(), suppressedBase: [] };
     const incCov = validateOutfitSlotCoverage(incomingTags);
-    const replaceTop = incCov.isUndressed || incCov.hasFullBody || incCov.hasTop;
+    // 9.1.11: a jacket alone replaces only another jacket. New shoes replace the old shoes.
+    const replaceTop = incCov.isUndressed || incCov.hasFullBody || incCov.matchedTop.some(t => !isOuterwearTag(t));
+    const replaceOuter = replaceTop || incCov.matchedTop.length > 0;
+    const replaceShoes = incCov.isUndressed || incomingTags.some(_isShoeTag);
     const replaceBottom = incCov.isUndressed || incCov.hasFullBody || incCov.hasBottom;
     const incomingLower = new Set(incomingTags.map(t => t.trim().toLowerCase()));
 
@@ -171,7 +187,8 @@ function mergeOutfitTagsBySlot(
         const slot = classifyOutfitTagSlot(tag);
         const drop =
             (slot === "full_body" && (replaceTop || replaceBottom)) ||
-            (slot === "top" && replaceTop) ||
+            (slot === "top" && (isOuterwearTag(tag) ? replaceOuter : replaceTop)) ||
+            (replaceShoes && slot !== "full_body" && slot !== "top" && slot !== "bottom" && _isShoeTag(tag)) ||
             (slot === "bottom" && replaceBottom);
         if (drop) {
             const cleanSup = tag.replace(/^[+-]?\d+(?:\.\d+)?::|::$/g, "").trim();
@@ -256,9 +273,9 @@ async function fillMissingOutfitSlots(
     if (missingTop && missingBottom) {
         slotTask = `Generate a complete, cohesive everyday outfit for ${charName}: either an upper-body garment PLUS a lower-body garment, OR a full-body garment (such as a dress, jumpsuit, uniform, or suit), plus optional footwear. Output 3 to 5 concise, comma-separated Danbooru-style clothing tags with colours.`;
     } else if (missingTop) {
-        slotTask = `${charName}'s current outfit tags are missing an UPPER-BODY garment (top). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style upper-body clothing tags with colours (e.g. "white blouse" or "grey hoodie") that naturally match the existing bottom. Do NOT repeat existing tags.`;
+        slotTask = `${charName}'s current outfit tags are missing an UPPER-BODY garment (top). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style upper-body clothing tags with colours (e.g. "white blouse" or "grey hoodie") that naturally match the existing bottom. Do NOT output a dress, jumpsuit, or other full-body garment, and do NOT repeat existing tags.`;
     } else {
-        slotTask = `${charName}'s current outfit tags are missing a LOWER-BODY garment (bottom). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style lower-body clothing tags with colours (e.g. "dark blue jeans" or "black pleated skirt") that naturally match the existing top. Do NOT repeat existing tags.`;
+        slotTask = `${charName}'s current outfit tags are missing a LOWER-BODY garment (bottom). Existing tags: ${existingJoined}. Output ONLY 1 to 2 comma-separated Danbooru-style lower-body clothing tags with colours (e.g. "dark blue jeans" or "black pleated skirt") that naturally match the existing top. Do NOT output a dress, jumpsuit, or other full-body garment, and do NOT repeat existing tags.`;
     }
 
     const prompt = [
@@ -271,17 +288,12 @@ async function fillMissingOutfitSlots(
 
     try {
         const gp = await getEffectiveGenParams();
-        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 100, temperature: 0.55 });
+        const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 240, temperature: 0.55 });
         const rawOut = String(res?.choices?.[0]?.text || "");
         try { await appendOutputTokenUsage(rawOut, String(gp.model || ""), opts?.logSource || "Outfit slot fill"); } catch { }
 
-        let line = rawOut
-            .replace(/<think>[\s\S]*?<\/think>/gi, "")
-            .replace(/<\/?think>/gi, "")
-            .trim()
-            .split("\n")
-            .map(x => x.trim())
-            .filter(Boolean)[0] || "";
+        const _cleanLines = stripReasoningArtifacts(rawOut).split("\n").map(x => x.trim()).filter(Boolean);
+        let line = _cleanLines.find(x => !/:\s*$/.test(x)) || _cleanLines[0] || "";
         line = line
             .replace(/^\s*(?:outfit|clothing|clothes|tags?|top|bottom|missing\s+slots?)\s*:\s*/i, "")
             .replace(/^["'\-*\u2022\s]+|["'\s.]+$/g, "");
@@ -298,9 +310,9 @@ async function fillMissingOutfitSlots(
             const slot = classifyOutfitTagSlot(tag);
             if (missingTop && missingBottom) {
                 if (slot !== "other") addedTags.push(tag);
-            } else if (missingTop && (slot === "top" || slot === "full_body")) {
+            } else if (missingTop && slot === "top") {
                 addedTags.push(tag);
-            } else if (missingBottom && (slot === "bottom" || slot === "full_body")) {
+            } else if (missingBottom && slot === "bottom") {
                 addedTags.push(tag);
             }
         }

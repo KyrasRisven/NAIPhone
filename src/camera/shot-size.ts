@@ -48,7 +48,7 @@ const CAMERA_SHOT_RULE: Record<CameraShot, string> = {
 };
 
 async function getCameraShot(): Promise<CameraShot> {
-    const v = (await getAppCache()).camera_shot;
+    const v = _cameraShotSettings.shot || (await getAppCache()).camera_shot;
     return CAMERA_SHOT_ORDER.includes(v as CameraShot) ? (v as CameraShot) : "auto";
 }
 

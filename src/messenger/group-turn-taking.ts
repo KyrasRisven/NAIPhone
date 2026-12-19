@@ -7,35 +7,39 @@
 //   - whoever that message names, if it names someone
 //   - otherwise someone who has been quiet, weighted over recent speakers
 // After the player speaks the model still chooses, unless a member is named.
+// 9.1.11: the members that can speak now: online, with a contact, and not the player.
+async function groupMembersWhoCanReply(state: ChatStorage, group: ChatContact): Promise<string[]> {
+    const online = await getEffectiveOnlineState(group);
+    if (online.contactOffline) return [];
+    return (group.memberIds || []).filter(id => id !== state.currentPersonaId && online.memberOffline[id] !== true
+        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
+}
+
 async function pickGroupSpeakerId(contactId: string, userMessage: string | null): Promise<string | null> {
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact || !contact.isGroup) return null;
     const me = state.currentPersonaId;
-    const online = await getEffectiveOnlineState(contact);
-    if (online.contactOffline) return null;
-    const members = (contact.memberIds || []).filter(id => id !== me && online.memberOffline[id] !== true
-        && state.contacts.some(c => c.lorebookId === id));
+    const members = await groupMembersWhoCanReply(state, contact);
     if (members.length < 2) return null;
 
     const log = (state.threads[getThreadId(me, contactId, true)] || [])
         .filter(m => m.senderId !== SYSTEM_ID && m.senderId !== "system");
     const last = log.length ? log[log.length - 1] : null;
     const lastIsMember = !userMessage && !!last && members.indexOf(last.senderId) !== -1;
-    const lastText = userMessage || (last ? String(last.text || "") : "");
+    const lastText = userMessage || (last ? String(getActiveMsgText(last) || "") : "");
 
     const candidates = lastIsMember ? members.filter(id => id !== (last as ChatMessage).senderId) : members;
     if (!candidates.length) return null;
 
     // Named in the last message?
-    const plain = stripImagePromptsForNoImages(lastText).toLowerCase();
+    // 9.1.11: the cleaned name too, so that "The" names nobody and "🌸 Lily" is found.
+    const plain = stripImagePromptsForNoImages(lastText);
     let named: string | null = null, namedAt = Infinity;
     for (const id of candidates) {
         const c = state.contacts.find(x => x.lorebookId === id);
-        const first = String((c && c.displayName) || "").trim().split(/\s+/)[0].toLowerCase();
-        if (first.length < 3) continue;
-        const m = plain.match(new RegExp("(^|[^a-z0-9])" + escapeRegExp(first) + "([^a-z0-9]|$)"));
-        if (m && (m.index as number) < namedAt) { named = id; namedAt = m.index as number; }
+        const at = nameIndexIn(plain, String((c && c.displayName) || ""));
+        if (at !== -1 && at < namedAt) { named = id; namedAt = at; }
     }
     if (named) return named;
     if (!lastIsMember) return null;             // player spoke: let the model read the room
@@ -48,6 +52,26 @@ async function pickGroupSpeakerId(contactId: string, userMessage: string | null)
         for (let i = 0; i < w; i++) weighted.push(id);
     }
     return weighted[api.v1.random.int(0, weighted.length - 1)];
+}
+
+// 9.1.11: where a text names this character, or -1. A letter next to the name, in any alphabet,
+// means that the name is only a part of another word. A name of two letters needs its capital.
+function nameIndexIn(text: string, displayName: string): number {
+    const clean = cleanNameForContext(displayName) || "";
+    const words = clean.split(/\s+/);
+    const names = [displayName.trim(), clean, ...(words.length > 1 && NAME_LEAD_RE.test(words[0].replace(/\.$/, "")) ? [words[1]] : [])];
+    const isLetter = (ch: string) => !!ch && (/[0-9\u0590-\u0E7F]/.test(ch) || ch.toLowerCase() !== ch.toUpperCase());
+    let best = -1;
+    for (const n of names) {
+        if (n.length < 2) continue;
+        const hay = n.length < 3 ? text : text.toLowerCase(), needle = n.length < 3 ? n : n.toLowerCase();
+        for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + 1)) {
+            if (isLetter(hay[i - 1] || "") || isLetter(hay[i + needle.length] || "")) continue;
+            if (best === -1 || i < best) best = i;
+            break;
+        }
+    }
+    return best;
 }
 
 // 8.49.0: a member picked to answer the next message you send (per group).
@@ -64,7 +88,7 @@ async function openGroupNextSpeakerModal(contactId: string): Promise<void> {
     // name in the strip to bring them back first.
     const members = (contact.memberIds || []).filter(id => id !== state.currentPersonaId
         && online.memberOffline[id] !== true
-        && state.contacts.some(c => c.lorebookId === id));
+        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
     let handle: any = null;
     const speak = (id: string | null) => async () => {
         if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }

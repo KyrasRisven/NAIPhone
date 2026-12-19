@@ -68,6 +68,8 @@ const enableDebug = false;
     api.v1.hooks.register('onGenerationEnd', onGenerationEndBackgroundHook);
     // 9.1.6: undo, redo and retry move the phone clock with the story.
     api.v1.hooks.register('onHistoryNavigated' as any, onHistoryNavigatedHook);
+    // 9.1.11: timed Save to Lorebook (storage/lorebook-data.ts).
+    startNpdAutoSaveTimer();
     // ⚠️ Toolbar callback changed: now opens the Home screen (renderPhoneHome)
     // instead of jumping directly to the contact list, matching the v4.4.1 navigation model.
     await api.v1.ui.register([{ type: "toolbarButton", id: "chat-sim-open-btn", text: "Phone", iconId: "smartphone", callback: () => renderPhoneHome() }]);

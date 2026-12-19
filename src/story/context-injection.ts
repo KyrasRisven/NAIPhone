@@ -9,27 +9,21 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const _storyPrefs = await getPrefs();
     if (_storyPrefs.autoStoryInjection === false) return;
     // 9.1.0: external apps can add their own context blocks.
-    const _extCtxBlocks = getActiveExternalContextBlocks();
+    const _extCtxBlocks = await getActiveExternalContextBlocks();
     const _extOnly = () => _extCtxBlocks.length === 0 ? undefined : {
         temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: _extCtxBlocks.join("\n\n"), appearWithPermanent: true, active: true }]
     };
-    const state = await getChatState();
+    // 9.1.11: a copy without deleted contacts (group member names). Do not save it.
+    const state = await withoutDeletedContacts(await getChatState());
     if (Object.keys(state.threads).length === 0) return _extOnly();
 
     let limit = await getConfigValue("injection_token_limit") as number;
     if (typeof limit !== 'number' || limit <= 0 || isNaN(limit)) limit = 4096;
-    const formatTimestamp = (timestamp?: number): string => {
-        const date = new Date(typeof timestamp === 'number' ? timestamp : Date.now());
-        const hh = String(date.getHours()).padStart(2, '0');
-        const mm = String(date.getMinutes()).padStart(2, '0');
-        return `${hh}:${mm}`;
-    };
 
     const formatMessageEntry = async (msg: ChatMessage): Promise<string> => {
-        if (msg.senderId === SYSTEM_ID) {
-            const systemText = getActiveMsgText(msg).trim();
-            return systemText ? `[ system block ]\n${systemText}` : `[ system block ]`;
-        }
+        // 9.1.11: a system block goes in as its text alone. The old
+        // "[ system block ]" header line only cost tokens.
+        if (msg.senderId === SYSTEM_ID) return getActiveMsgText(msg).trim();
 
         const speakerName = msg.senderNameFallback
             ? cleanNameForContext(msg.senderNameFallback) || msg.senderNameFallback
@@ -38,11 +32,15 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
         const annotated = annotateImagePrompts(rawText, speakerName)
             .replace(/(\S)(\uFEFF\[)/g, '$1\n$2')
             .trim();
-        const timestampText = formatTimestamp(msg.timestamp);
+        // 9.1.11: use the phone-clock time that the chat bubble shows. Before,
+        // this printed the real-world time when the message was saved, which
+        // did not match the story time in any Messenger chat.
+        // A message with no phone-clock time gets no time.
+        const timestampText = String(msg.displayTime || "").trim();
         const imageOrDocPrefix = isAttachmentPrefixedLine(annotated, speakerName);
 
         if (imageOrDocPrefix) return annotated;
-        return `${speakerName} (${timestampText}): ${annotated}`;
+        return timestampText ? `${speakerName} (${timestampText}): ${annotated}` : `${speakerName}: ${annotated}`;
     };
 
     const selectMessagesForThread = async (messages: ChatMessage[], maxTokens: number): Promise<string[]> => {
@@ -80,7 +78,8 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
         .filter(item => item.messages.length > 0)
         .sort((a, b) => a.lastTimestamp - b.lastTimestamp);
 
-    while (candidateThreads.length > 0 && Math.floor(limit / candidateThreads.length) < 512) {
+    // 9.1.11: the newest chat always stays, also with a limit below 512.
+    while (candidateThreads.length > 1 && Math.floor(limit / candidateThreads.length) < 512) {
         candidateThreads.shift();
     }
 
@@ -131,20 +130,35 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     };
 };
 
+// 9.1.11: Settings › Memory and model › Phone time in the story. The story gets
+// the phone-clock time, and the date when the date is on. It needs the phone
+// clock: with the clock off, the phone shows the real time, which is not story time.
+// It goes in also with the phone history off (Story Context Injection: MANUAL).
+async function storyTimeLorebookEntry(): Promise<any> {
+    const prefs = await getPrefs();
+    if (prefs.storyContextTime !== true) return null;
+    const vc = (await getChatState()).virtualClock;
+    if (!vc || !vc.enabled) return null;
+    const date = prefs.enableDate === true ? `, ${getMonthName(prefs.currentMonth ?? 5)} ${prefs.currentDay ?? 9}` : "";
+    return { name: "🕒 Phone Time", content: `[ Current time: ${formatClockTime(vc)}${date} ]`, appearWithPermanent: true, active: true };
+}
 
 // Phone history, plus the story arc (and a waiting note from Plix) when the
 // story arc steers the story text. The arc goes in even with phone history off.
 const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     const base: any = await _phoneHistoryContextBuild(params);
+    let timeEntry: any = null;
+    try { timeEntry = await storyTimeLorebookEntry(); } catch (e) { timeEntry = null; }
     let arcEntry: any = null;
     try {
         arcEntry = await storyArcLorebookEntry();
         if (arcEntry) {
-            const pn = await consumePlixNote();
+            // 9.1.11: used up when the story text arrives (off-screen-activity.ts), not here.
+            const pn = await peekStoryPlixNote();
             if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`;
         }
     } catch (e) { arcEntry = null; }
-    if (!arcEntry) return base;
-    const entries = [...((base && base.temporaryLorebookEntries) || []), arcEntry];
+    if (!arcEntry && !timeEntry) return base;
+    const entries = [...((base && base.temporaryLorebookEntries) || []), ...(timeEntry ? [timeEntry] : []), ...(arcEntry ? [arcEntry] : [])];
     return { ...(base || {}), temporaryLorebookEntries: entries };
 };

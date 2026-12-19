@@ -1,0 +1,89 @@
+// ── Settings: updates ───────────────────────────────────────────────────────
+// 9.1.11: Settings › Updates. Three places where the bridge (8.4.30+) looks for
+// the newest release, in this order. The bridge uses the first one that answers.
+// The script cannot download or import a script, so it only sends the addresses.
+const UPDATE_REPO_LABELS = ["Primary", "Secondary", "Tertiary"];
+const UPDATE_REPO_DEFAULTS = ["https://mpotts93.github.io/NAIPhone", "https://kyrasrisven.github.io/NAIPhone", ""];
+const UPDATE_REPOS_PART_ID = "nai-bridge-update-repos";
+
+// Takes "owner/repo", a github.com link or a web address. Returns the GitHub Pages
+// address with no slash at the end, "" for an empty field, or null when it is no
+// valid address. Pages needs https, and a space would split the list for the bridge.
+function normalizeUpdateRepo(raw: unknown): string | null {
+    let s = String(raw || "").trim();
+    if (!s) return "";
+    const gh = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([a-z0-9][a-z0-9-]*)\/([a-z0-9._-]+)(?:\/.*)?$/i.exec(s);
+    if (gh) {
+        const owner = gh[1].toLowerCase();
+        const repo = gh[2].replace(/\.git$/i, "");
+        // The repo "<owner>.github.io" is the root of the owner's Pages site.
+        return repo.toLowerCase() === `${owner}.github.io` ? `https://${owner}.github.io` : `https://${owner}.github.io/${repo}`;
+    }
+    s = /^[a-z]+:\/\//i.test(s) ? s.replace(/^http:/i, "https:") : `https://${s}`;
+    // A github.com link with no repo name. The page of an owner has no release files.
+    if (/^https:\/\/(?:www\.)?github\.com(?:\/|$)/i.test(s)) return null;
+    s = s.replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\/latest(?:\/[^/]+\.[a-z.]+)?$/i, "");
+    return /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/[^\s"'<>\\]*)?$/i.test(s) ? s : null;
+}
+
+// A missing entry means the default. A stored "" means that the player cleared the field.
+function updateReposOf(prefs: any): string[] {
+    const stored = Array.isArray(prefs?.updateRepos) ? prefs.updateRepos : [];
+    return UPDATE_REPO_DEFAULTS.map((d, i) => typeof stored[i] === "string" ? stored[i] : d);
+}
+
+// "repos:" plus the addresses with a space between them. The bridge remembers the
+// last value it saw, because the User Scripts window also opens with no phone open.
+function updateReposPartText(repos: string[]): string {
+    return `repos:${repos.filter(Boolean).join(" ")}`;
+}
+
+async function bridgeUpdateReposPart(): Promise<UIPart> {
+    return api.v1.ui.part.text({
+        id: UPDATE_REPOS_PART_ID,
+        text: updateReposPartText(updateReposOf(await getPrefs())),
+        style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
+    });
+}
+
+async function openSettingsUpdates(refresh: () => void): Promise<void> {
+    const draft = updateReposOf(await getPrefs());
+    let handle: any = null;
+    const note = (text: string): UIPart => api.v1.ui.part.text({ text, style: { fontSize: "0.75em", opacity: "0.7", margin: "0 0 8px", lineHeight: "1.4" } });
+    const save = async (repos: string[] | undefined, message: string) => {
+        await savePrefs({ ...(await getPrefs()), updateRepos: repos });
+        // The hidden part sits in the phone window behind this page.
+        try { await api.v1.ui.updateParts([{ id: UPDATE_REPOS_PART_ID, text: updateReposPartText(updateReposOf({ updateRepos: repos })) } as any]); } catch { }
+        api.v1.ui.toast(message, { type: "success" });
+        try { await handle?.close(); } catch { }
+        await openSettingsUpdates(refresh);
+    };
+    handle = await navModalOpen({ title: "\u{1F504} Updates", size: "small", content: [
+        note("The bridge looks here for the newest NAIPhone and apps when you tap Install or Update in the App Store, or \u2B07 Latest release in NovelAI's User Scripts window. It tries the repos in this order, and uses the first one that answers."),
+        ...UPDATE_REPO_LABELS.flatMap((label, i): UIPart[] => [
+            api.v1.ui.part.text({ text: `${label} repo`, style: { fontSize: "0.85em", fontWeight: "bold", margin: "4px 0 2px" } }),
+            api.v1.ui.part.textInput({
+                id: `settings-update-repo-${i}`,
+                initialValue: draft[i],
+                placeholder: "owner/repo or https://\u2026",
+                style: { width: "100%", margin: "0 0 4px" },
+                onChange: (v: string) => { draft[i] = String(v || ""); }
+            })
+        ]),
+        note("Write owner/repo, a GitHub link or a GitHub Pages address. Leave a field empty to skip it. The repo must publish its releases on GitHub Pages the same way as NAIPhone. Only add a repo that you trust, because its scripts run in your stories."),
+        api.v1.ui.part.row({ style: { gap: "8px", justifyContent: "flex-end" }, content: [
+            api.v1.ui.part.button({ text: "\u21BA Defaults", callback: async () => { await save(undefined, "Default repos are back."); } }),
+            api.v1.ui.part.button({
+                text: "\u2714\uFE0F Save",
+                style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
+                callback: async () => {
+                    const repos = draft.map(normalizeUpdateRepo);
+                    const bad = repos.indexOf(null);
+                    if (bad >= 0) { api.v1.ui.toast(`The ${UPDATE_REPO_LABELS[bad].toLowerCase()} repo is not a valid address.`, { type: "error" }); return; }
+                    await save(repos as string[], "Repos saved.");
+                }
+            })
+        ] }),
+        note("Needs the bridge 8.4.30 or newer. Once a day, the bridge also looks here for a newer bridge and shows an install link. Tampermonkey updates the bridge by itself only from the repo that you installed it from.")
+    ] }, () => openSettingsUpdates(refresh));
+}

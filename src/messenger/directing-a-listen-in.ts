@@ -47,11 +47,12 @@ async function eavesdropCarryOver(contactId: string): Promise<string> {
     const _dirAll = ((await getAppCache()) as any).chat_sim_director || {};
     for (const t of state.contacts) {
         if (!isEavesdropThread(t) || (t.memberIds || []).indexOf(contactId) === -1) continue;
+        if (isEndedListenIn(state, t)) continue;   // 9.1.11: the other one is a deleted contact
         if ((_dirAll[t.lorebookId] || {}).noCarry) continue;   // "stays between them"
         const log = (state.threads[t.lorebookId] || []).slice(-6);
         for (const m of log) {
             const who = (state.contacts.find(c => c.lorebookId === m.senderId) || {} as any).displayName || m.senderNameFallback || "";
-            const txt = stripImagePromptsForNoImages(String(m.text || "")).replace(/\s+/g, " ").trim().slice(0, 160);
+            const txt = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim().slice(0, 160);
             if (who && txt) lines.push(`${who}: ${txt}`);
         }
     }

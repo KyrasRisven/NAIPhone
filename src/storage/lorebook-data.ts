@@ -20,7 +20,7 @@ function npdSpec(def: string): NpdField[] {
     }
     return out;
 }
-const NPD_CONTACT = npdSpec("s:name=displayName,activation_tags=fullName,gender,avatarPrompt,avatarColor,avatarDecryption,imageNegativeTags,styleOverride,forceTags,banTags,banWords,replyLanguage,localContext,emojiType,ttsVoice;n:emojiFrequency,replyVerbosity,textingStyle,ttsRate,ttsPitch;b:inContacts,contactVisible,contextVisible,isOffline,allowRoleplay,narrateActions,enableVoice,soloPhotos,appendLoreTraits,strengthenLocalContext,scrollrActivity,lustronActivity,messengerInboxActivity;l:lorebookAwareness,chatsAwareness;j:textRules");
+const NPD_CONTACT = npdSpec("s:name=displayName,activation_tags=fullName,gender,avatarPrompt,avatarColor,avatarDecryption,imageNegativeTags,styleOverride,forceTags,banTags,banWords,replyLanguage,localContext,emojiType,ttsVoice;n:emojiFrequency,replyVerbosity,textingStyle,ttsRate,ttsPitch,messengerInboxRate;b:inContacts,contactVisible,contextVisible,isOffline,allowRoleplay,narrateActions,enableVoice,soloPhotos,appendLoreTraits,strengthenLocalContext,scrollrActivity,lustronActivity,messengerInboxActivity;l:lorebookAwareness,chatsAwareness;j:textRules");
 const NPD_BLOOMR = npdSpec("s:name,sex,location,bio,image;n:popularity,spiciness;l:interests");
 const NPD_LUSTRON = npdSpec("s:name,description,direction;n:spiciness,income;b:active,freeAccess;l:fetishes,fetish,peers,tiers,collab,trivia");
 const NPD_BLOCK_RX = /<<<NAIPHONE_DATA>>>([\s\S]*?)(?:<<<END_NAIPHONE_DATA>>>|$)/gi;
@@ -45,6 +45,9 @@ function npdPut(L: string[], key: string, v: any, t: string): void {
 }
 function npdGet(raw: string, t: string): any {
     const s = String(raw ?? "").trim();
+    // 9.1.11: one item per line starts with a line break. The trim removed it, so a list with
+    // one item that has a comma became several items.
+    if (t === "l" && /^\s*\n/.test(String(raw ?? ""))) return s ? s.split("\n").map(x => x.trim()).filter(Boolean) : [];
     if (t === "b") return /^(true|yes|y|on|1)$/i.test(s) ? true : (/^(false|no|n|off|0)$/i.test(s) ? false : undefined);
     if (t === "n") { const n = Number(s); return s && isFinite(n) ? n : undefined; }
     if (t === "l") return s ? s.split(s.indexOf("\n") >= 0 ? "\n" : ",").map(x => x.trim()).filter(Boolean) : [];
@@ -201,6 +204,7 @@ async function buildNaiphoneLoreData(): Promise<{ text: string; pics: string | n
         if (sh && sh.auto !== true && sheetHasContent(sh)) {
             if (sh.replace) L.push("sheet.replace: true");
             if (sh.dailyOutfit) L.push("sheet.daily_outfit: true");
+            if (sh.adultOverride) L.push("sheet.adult_override: true");
             for (const k in sh.fields || {}) npdPut(L, "sheet." + k, sh.fields[k], "s");
             for (const k in sh.stats || {}) npdPut(L, "stat." + k, (sh.stats as any)[k], "n");
             // 9.1.10: one JSON line, since keys here lose their case and dashes and lorebook ids would not survive.
@@ -234,11 +238,19 @@ async function npdWriteEntry(ents: any[], name: string, text: string | null): Pr
     await lb.createEntry({ id: old?.id || api.v1.uuid(), displayName: name, text, keys: [], enabled: false, forceActivation: false });
 }
 
-async function exportNaiphoneLoreData(): Promise<void> {
+// 9.1.11: auto is the timed save (npdAutoSaveTick): no toast, and no write when
+// the entries already hold the same text.
+async function exportNaiphoneLoreData(auto = false): Promise<void> {
+    if (_npdBusy) { if (!auto) api.v1.ui.toast("A save or load of the lorebook data is still running.", { type: "info" }); return; }
+    _npdBusy = true;
     try {
         if (!(await npdLorebookEdit())) { api.v1.ui.toast("NAIPhone needs the lorebook permission to save there.", { type: "error" }); return; }
         const { text, pics, counts } = await buildNaiphoneLoreData();
         const ents = (await api.v1.lorebook.entries()) || [];
+        if (auto) {
+            const now = (name: string) => { const e = ents.find((x: any) => x && x.displayName === name); return e ? String(e.text || "") : null; };
+            if (now(NPD_ENTRY) === text && now(NPD_PICS) === pics) return;
+        }
         await npdWriteEntry(ents, NPD_ENTRY, text);
         // No pictures now: drop the old entry, or Load would bring them back.
         await npdWriteEntry(ents, NPD_PICS, pics);
@@ -247,10 +259,17 @@ async function exportNaiphoneLoreData(): Promise<void> {
         const ac = await getAppCache();
         ac.npd_hash = (await npdReadLorebook()).hash;
         await saveAppCache(ac);
-        api.v1.ui.toast(`Saved to the "${NPD_ENTRY}" lorebook entry: ${counts[0]} contacts, ${counts[1]} Bloomr profiles, ${counts[2]} Lustron creators, ${counts[3]} profile pictures.`, { type: "success" });
+        // 9.1.11: the entry now holds the phone's data, so that data can leave the story storage.
+        if (await npdMemIsOn()) await npdMemRebase(true);
+        const msg = `Saved to the "${NPD_ENTRY}" lorebook entry: ${counts[0]} contacts, ${counts[1]} Bloomr profiles, ${counts[2]} Lustron creators, ${counts[3]} profile pictures.`;
+        if (auto) api.v1.log("[NAIPhone] auto-save: " + msg); else api.v1.ui.toast(msg, { type: "success" });
     } catch (e) {
         api.v1.error("[NAIPhone] lorebook data save failed", e);
-        api.v1.ui.toast("Could not write the lorebook entry. Details are in the console.", { type: "error" });
+        // The timed save shows one note per session at most.
+        if (!auto || !_npdAutoSaveFailNoted) api.v1.ui.toast(auto ? "Auto-save to the lorebook failed. Details are in the console." : "Could not write the lorebook entry. Details are in the console.", { type: "error" });
+        if (auto) _npdAutoSaveFailNoted = true;
+    } finally {
+        _npdBusy = false;
     }
 }
 
@@ -258,6 +277,11 @@ async function exportNaiphoneLoreData(): Promise<void> {
 // lorebook_id, else by name. Fields the block leaves out are kept.
 // auto: from the phone opening; runs only when the blocks changed.
 async function importNaiphoneLoreData(auto = false): Promise<void> {
+    if (_npdBusy) { if (!auto) api.v1.ui.toast("A save or load of the lorebook data is still running.", { type: "info" }); return; }
+    _npdBusy = true;
+    try { await npdImport(auto); } finally { _npdBusy = false; }
+}
+async function npdImport(auto: boolean): Promise<void> {
     const { ents, recs, hash } = await npdReadLorebook();
     const ac = await getAppCache();
     if (!recs.length) { if (!auto) api.v1.ui.toast("No <<<NAIPHONE_DATA>>> block found in the lorebook.", { type: "warning" }); return; }
@@ -274,6 +298,7 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
     const cnt = [new Set<string>(), new Set<string>(), new Set<string>()]; // ids, so two blocks for one character count once
     const skipped: string[] = [];
     let sheetsDirty = false;
+    const gone = new Set<string>(Array.isArray(ac.npd_gone) ? ac.npd_gone : []);
     const resolve = (r: NpdRec): { id: string; name: string } => {
         const id = npdGet(r.f.lorebookid ?? r.f.id, "s");
         const name = npdGet(r.f.name ?? r.head, "s");
@@ -295,6 +320,10 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
             continue;
         }
         let { id, name } = resolve(r);
+        // 9.1.11: an automatic Load does not bring back a contact that the player
+        // removed with "Delete everything". The Load button in Settings still does.
+        const recId = id || npdGet(r.f.lorebookid ?? r.f.id, "s");
+        if (auto && gone.has(recId) && !s.contacts.some(c => c.lorebookId === recId)) continue;
         if (r.kind === "contact") {
             if (!id) {
                 // Not in this story: make the entry from lore and keys, like the JSON restore.
@@ -309,7 +338,10 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
             }
             let c = s.contacts.find(x => x.lorebookId === id);
             if (!c) { c = buildNewContactFromLorebookEntry(byId[id] || { id, displayName: name }); s.contacts.push(c); }
+            // 9.1.11: the block can be older than a Delete. An automatic Load keeps the contact deleted.
+            const stayDeleted = auto && c.inContacts === false;
             npdApply(c, r.f, NPD_CONTACT);
+            if (stayDeleted) c.inContacts = false;
             if (pic) c.avatar = pic;
             if (c.emojiType && ["eastern", "unicode", "western", "simple"].indexOf(c.emojiType) < 0) delete c.emojiType;
             if (c.gender) c.gender = parseGenderToken(c.gender);
@@ -328,6 +360,7 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
                         if (st && n >= 1 && n <= 10) sh.stats[st] = n;
                     } else if (sub === "replace") sh.replace = npdGet(v, "b") === true;
                     else if (sub === "dailyoutfit") sh.dailyOutfit = npdGet(v, "b") === true;
+                    else if (sub === "adultoverride") sh.adultOverride = npdGet(v, "b") === true;
                     else if (sheetKey[sub]) sh.fields[sheetKey[sub]] = v;
                 }
                 sheets[id] = sh;
@@ -369,6 +402,269 @@ async function importNaiphoneLoreData(auto = false): Promise<void> {
     ac.npd_hash = hash;
     await saveAppCache(ac);
     api.v1.ui.toast(`Loaded from the lorebook: ${cnt[0].size} contacts, ${cnt[1].size} Bloomr profiles, ${cnt[2].size} Lustron creators.` + (skipped.length ? ` Skipped (no lorebook entry or under 18): ${skipped.join(", ")}.` : ""), { type: skipped.length ? "warning" : "success" });
+    // 9.1.11: the blocks changed, so read them again and write the data against them.
+    if (await npdMemIsOn()) await npdMemRebase(true);
+}
+
+// ── 9.1.11: lorebook data in memory (AppCache.npd_mem) ──
+// With the option on, a value that equals the value in the <<<NAIPHONE_DATA>>>
+// blocks is not written to the story storage. The record keeps the key in
+// "npdLb", and each read fills the key again from the blocks. NAIPhone reads
+// the blocks once per session into memory (_npdSnapP). A value that the player
+// changed in the phone differs from the block, so the story storage keeps it:
+// nothing is lost, and Save to Lorebook makes the value leave the storage.
+// The code runs inside guardedStoryStorageGet/Set (storage/guarded-wrappers.ts),
+// so every read and write of the four keys below goes through it. A read fills
+// "npdLb" keys even with the option off, so stored data never needs the option.
+// A key that the blocks no longer hold stays in "npdLb", and a later read fills
+// it when the block comes back.
+type NpdSnap = { contacts: Record<string, any>; sheets: Record<string, any>; bloomr: Record<string, any>; lustron: Record<string, any> };
+let _npdMemOn: boolean | null = null; // null: not read from the app cache yet
+let _npdSnapP: Promise<NpdSnap | null> | null = null;
+let _npdMissWarned = false;
+// Only text, lists, JSON and pictures: the names stay, since the storage checks
+// and the contact repair need them. Bloomr "image" stays, since Load compares it
+// with the old prompt to take a new photo.
+const NPD_MEM_FIELDS: Record<string, string[]> = {
+    contacts: NPD_CONTACT.filter(x => "slj".indexOf(x.t) >= 0 && x.k !== "displayName").map(x => x.k).concat("avatar"),
+    sheets: ["fields", "crushes"],
+    bloomr: NPD_BLOOMR.filter(x => "sl".indexOf(x.t) >= 0 && x.k !== "name" && x.k !== "image").map(x => x.k),
+    lustron: NPD_LUSTRON.filter(x => "sl".indexOf(x.t) >= 0 && x.k !== "name").map(x => x.k)
+};
+
+async function npdMemIsOn(): Promise<boolean> {
+    if (_npdMemOn === null) {
+        try { _npdMemOn = (await getAppCache()).npd_mem === true; } catch { return false; }
+    }
+    return _npdMemOn === true;
+}
+
+// The values that Load would give each record, by lorebook id. Only records
+// with a lorebook_id count (Save writes one for each record).
+async function npdBuildSnap(): Promise<NpdSnap> {
+    const snap: NpdSnap = { contacts: {}, sheets: {}, bloomr: {}, lustron: {} };
+    const sheetKey: Record<string, string> = {};
+    for (const sec of SHEET_SECTIONS) for (const x of sec.fields) sheetKey[npdNorm(x.key)] = x.key;
+    for (const r of (await npdReadLorebook()).recs) {
+        const id = npdGet(r.f.lorebookid ?? r.f.id, "s");
+        if (!id) continue;
+        if (r.kind === "contact") {
+            const c = snap.contacts[id] || (snap.contacts[id] = {});
+            if (id === PROTAGONIST_ID) {
+                if (r.f.avatardecryption !== undefined) c.avatarDecryption = npdGet(r.f.avatardecryption, "s");
+            } else npdApply(c, r.f, NPD_CONTACT);
+            const pic = r.f.avatar !== undefined ? npdGet(r.f.avatar, "p") : "";
+            if (pic) c.avatar = pic;
+            if (c.gender) c.gender = parseGenderToken(c.gender);
+            for (const k of Object.keys(r.f)) {
+                if (!/^sheet\./.test(k)) continue;
+                const sh = snap.sheets[id] || (snap.sheets[id] = { fields: {} });
+                const sub = k.slice(6);
+                if (sub === "crushes") sh.crushes = cleanCrushes(npdGet(r.f[k], "j"));
+                else if (sheetKey[sub]) sh.fields[sheetKey[sub]] = npdGet(r.f[k], "s");
+            }
+        } else if (r.kind === "bloomr") {
+            npdApply(snap.bloomr[id] || (snap.bloomr[id] = {}), r.f, NPD_BLOOMR);
+        } else if (r.kind === "lustron") {
+            const cr: any = {};
+            npdApply(cr, r.f, NPD_LUSTRON);
+            // Load stores the creator normalized: keep the normalized form of the keys the block has.
+            const norm: any = lustronNormalizeCreator({ ...cr });
+            const out = snap.lustron[id] || (snap.lustron[id] = {});
+            for (const k of Object.keys(cr)) out[k] = norm[k];
+        }
+    }
+    return snap;
+}
+function npdMemSnap(): Promise<NpdSnap | null> {
+    if (!_npdSnapP) {
+        _npdSnapP = npdBuildSnap().catch(e => {
+            api.v1.error("[NAIPhone] lorebook data read failed", e);
+            _npdSnapP = null; // try again on the next read
+            return null;
+        });
+    }
+    return _npdSnapP;
+}
+
+// Same value? Key order and empty text inside objects do not count.
+function npdMemJson(v: any): string {
+    return JSON.stringify(v, (_k, x) => {
+        if (!x || typeof x !== "object" || Array.isArray(x)) return x;
+        const o: any = {};
+        for (const k of Object.keys(x).sort()) if (x[k] !== "" && x[k] !== undefined) o[k] = x[k];
+        return o;
+    });
+}
+// For a write: a copy without the values that equal the block.
+function npdMemStrip(rec: any, snap: any, keys: string[]): any {
+    const old: string[] = Array.isArray(rec.npdLb) ? rec.npdLb : [];
+    const marks = old.filter(k => rec[k] === undefined); // still waiting for the block
+    let out: any = null;
+    if (snap) for (const k of keys) {
+        if (rec[k] === undefined || snap[k] === undefined || npdMemJson(rec[k]) !== npdMemJson(snap[k])) continue;
+        if (!out) out = { ...rec };
+        delete out[k];
+        if (marks.indexOf(k) < 0) marks.push(k);
+    }
+    if (!out && marks.length === old.length) return rec;
+    out = out || { ...rec };
+    if (marks.length) out.npdLb = marks; else delete out.npdLb;
+    return out;
+}
+// For a read: a copy with the "npdLb" values from the block.
+function npdMemFill(rec: any, snap: any): any {
+    if (!Array.isArray(rec.npdLb)) return rec;
+    const out: any = { ...rec }, left: string[] = [];
+    for (const k of rec.npdLb) {
+        if (out[k] !== undefined) continue;
+        if (snap && snap[k] !== undefined) out[k] = typeof snap[k] === "object" ? JSON.parse(JSON.stringify(snap[k])) : snap[k];
+        else left.push(k);
+    }
+    if (left.length) out.npdLb = left; else delete out.npdLb;
+    return out;
+}
+
+function npdMemKind(key: string): string {
+    if (key === STORAGE_KEY_CONTACTS || key === STORAGE_KEY_CONTACTS_BACKUP) return "contacts";
+    if (key === STORAGE_KEY_SHEETS) return "sheets";
+    if (key === STORAGE_KEY_BLOOMR) return "bloomr";
+    if (key === STORAGE_KEY_LUSTRON) return "lustron";
+    return "";
+}
+// Runs fn on each record of a stored value. Returns the value itself when no
+// record changed, else a copy: the value can be the host's own object.
+function npdMemMap(kind: string, v: any, snap: NpdSnap | null, fn: (rec: any, snap: any, keys: string[]) => any): any {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+    const part: Record<string, any> | null = snap ? (snap as any)[kind] : null, keys = NPD_MEM_FIELDS[kind];
+    const each = (list: any, idKey: string): any => {
+        if (!list || typeof list !== "object") return list;
+        let changed = false;
+        const out: any = Array.isArray(list) ? [] : {};
+        for (const k of Object.keys(list)) {
+            const r = list[k];
+            const id = idKey ? String((r && r[idKey]) || "") : k;
+            const n = r && typeof r === "object" && !Array.isArray(r) ? fn(r, part ? part[id] : null, keys) : r;
+            if (n !== r) changed = true;
+            out[k] = n;
+        }
+        return changed ? out : list;
+    };
+    const inner = (prop: string, idKey: string) => {
+        const n = each(v[prop], idKey);
+        return n === v[prop] ? v : { ...v, [prop]: n };
+    };
+    if (kind === "contacts") return inner("contacts", "lorebookId");
+    if (kind === "bloomr") return inner("profiles", "id");
+    if (kind === "lustron") return inner("creators", "");
+    return each(v, "");
+}
+
+async function npdMemDecode(key: string, v: any): Promise<any> {
+    const kind = npdMemKind(key);
+    if (!kind || !v || typeof v !== "object") return v;
+    let marked = false;
+    npdMemMap(kind, v, null, r => { if (Array.isArray(r.npdLb)) marked = true; return r; });
+    if (!marked) return v;
+    const snap = await npdMemSnap();
+    let missing = 0;
+    const out = npdMemMap(kind, v, snap, (r, s) => { const n = npdMemFill(r, s); if (n.npdLb) missing++; return n; });
+    if (missing && snap && !_npdMissWarned) {
+        _npdMissWarned = true;
+        api.v1.ui.toast("Some phone data was not found in the lorebook. Restore the \"NAIPhone Data\" entry to get it back.", { type: "warning" });
+    }
+    return out;
+}
+async function npdMemEncode(key: string, v: any): Promise<any> {
+    // A write can start while the script still loads, before the keys below
+    // exist. The script finishes loading before any await resumes.
+    await null;
+    const kind = npdMemKind(key);
+    if (!kind || !v || typeof v !== "object") return v;
+    const snap = (await npdMemIsOn()) ? await npdMemSnap() : null;
+    return npdMemMap(kind, v, snap, npdMemStrip);
+}
+
+// Reads all four stores with the old blocks, then writes them with the new
+// blocks (on) or in full (off). For the switch, and after Save and Load.
+async function npdMemRebase(on: boolean): Promise<void> {
+    const s = await getChatState();
+    const sheets = await getCharacterSheets();
+    const bl = await getBloomrData();
+    const lu = await getLustronData();
+    const ac = await getAppCache();
+    ac.npd_mem = on;
+    await saveAppCache(ac);
+    _npdMemOn = on;
+    _npdSnapP = null;
+    _npdMissWarned = false;
+    await saveChatState(s);
+    await maybeBackupContacts(splitChatState(s).contactsData, true);
+    await guardedStoryStorageSet(STORAGE_KEY_SHEETS, sheets);
+    await saveBloomrData(bl);
+    await saveLustronData(lu);
+}
+
+// ── 9.1.11: auto-save to the lorebook (AppCache.npd_autosave) ──
+// Every few real minutes, Save to Lorebook runs by itself. It works with "Keep
+// lorebook data out of the story file" on or off. A tick each real minute
+// checks the time, so a new interval needs no new timer.
+// Real minutes, 0 = off. The slider holds the minutes themselves, because NovelAI
+// shows the raw slider value beside the label.
+const NPD_AUTOSAVE_STEP = 5, NPD_AUTOSAVE_MAX = 60;
+let _npdBusy = false; // a Save or Load runs
+let _npdAutoSaveMin: number | null = null; // null: not read from the app cache yet
+let _npdAutoSaveAt = Date.now();
+let _npdAutoSaveFailNoted = false;
+let _npdAutoSaveSkipLogged = false;
+
+// The nearest allowed number of minutes. The number box also takes typed values.
+function npdAutoSaveClean(v: any): number {
+    const n = Number(v) || 0;
+    if (n <= 0) return 0;
+    return Math.max(NPD_AUTOSAVE_STEP, Math.min(NPD_AUTOSAVE_MAX, Math.round(n / NPD_AUTOSAVE_STEP) * NPD_AUTOSAVE_STEP));
+}
+async function npdAutoSaveMinutes(): Promise<number> {
+    if (_npdAutoSaveMin === null) {
+        try {
+            _npdAutoSaveMin = npdAutoSaveClean((await getAppCache()).npd_autosave);
+        } catch { return 0; }
+    }
+    return _npdAutoSaveMin;
+}
+async function npdSetAutoSaveMinutes(m: number): Promise<void> {
+    const ac = await getAppCache();
+    ac.npd_autosave = m;
+    await saveAppCache(ac);
+    _npdAutoSaveMin = m;
+    _npdAutoSaveAt = Date.now(); // the first save comes one interval from now
+}
+function npdAutoSaveLabel(m: number): string {
+    return m ? `Every ${m} minutes (real time)` : "Off";
+}
+async function npdAutoSaveTick(): Promise<void> {
+    const m = await npdAutoSaveMinutes();
+    if (!m || Date.now() - _npdAutoSaveAt < m * 60000) return;
+    // Busy: try again at the next tick.
+    if (_npdBusy || anyGenerationInProgress()) return;
+    _npdAutoSaveAt = Date.now();
+    // No permission request from a timer: the player grants it with a manual Save.
+    if (!(await api.v1.permissions.has("lorebookEdit" as any))) return;
+    // The blocks changed outside the phone (a hand edit, or another AI) since the
+    // last Save or Load. A save now would overwrite that text, so wait for a Load.
+    if ((await npdReadLorebook()).hash !== ((await getAppCache()).npd_hash || "")) {
+        if (!_npdAutoSaveSkipLogged) api.v1.log("[NAIPhone] auto-save skipped: the lorebook data changed outside the phone. Load it, or Save by hand.");
+        _npdAutoSaveSkipLogged = true;
+        return;
+    }
+    _npdAutoSaveSkipLogged = false;
+    await exportNaiphoneLoreData(true);
+}
+function startNpdAutoSaveTimer(): void {
+    api.v1.timers.setTimeout(async () => {
+        try { await npdAutoSaveTick(); } catch (e) { api.v1.error("[NAIPhone] auto-save tick failed", e); }
+        startNpdAutoSaveTimer();
+    }, 60000);
 }
 
 /** Bump feed views on fresh storage so concurrent unlocks are not overwritten. */

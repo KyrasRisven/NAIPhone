@@ -33,11 +33,8 @@ async function buildGroupPrivateThreadsBlock(
     const threadEntries: ThreadEntry[] = eligibleMembers
         .map((memberId: string) => {
             const pThreadId  = getThreadId(pid, memberId, false);
-            const fallbackId = pid !== PROTAGONIST_ID ? getThreadId(PROTAGONIST_ID, memberId, false) : "";
-            const rawMsgs    = state.threads[pThreadId]
-                            || (fallbackId ? state.threads[fallbackId] : null)
-                            || [];
-            return { memberId, rawMsgs: rawMsgs || [] };
+            // 9.1.11: only the chats of this persona. It took the main character's chat when there was none.
+            return { memberId, rawMsgs: state.threads[pThreadId] || [] };
         })
         .filter(e => e.rawMsgs.length > 0);
 
@@ -61,11 +58,11 @@ async function buildGroupPrivateThreadsBlock(
             const m = rawMsgs[i];
             let line: string;
             if (m.senderId === SYSTEM_ID) {
-                line = m.text;
+                line = getActiveMsgText(m);
             } else {
                 const mname = m.senderNameFallback ? cleanNameForContext(m.senderNameFallback) || m.senderNameFallback : await resolveContextName(m.senderId);
                 const timeInfo = (showTimeInContext && state.virtualClock.enabled && m.displayTime) ? ` (${m.displayTime})` : "";
-                line = `${mname}${timeInfo}: ${m.text}`;
+                line = `${mname}${timeInfo}: ${getActiveMsgText(m)}`;
             }
             const t = await countTokens(line + "\n", model);
             if (usedTokens + t > perThreadContentBudget && selectedLines.length > 0) break;
@@ -151,7 +148,7 @@ async function buildScrollrContextBlockForChat(
 
     const sState = await getScrollrState();
     const imageReqs = await getImageRequests() as Record<string, any> || {};
-    const allPosts = [...(sState.posts || [])]
+    const allPosts = (await scrollrPostsWithoutDeleted(sState.posts || []))
         .filter(p => !excludedPostId || p.id !== excludedPostId)
         .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
     if (allPosts.length === 0) return "";
@@ -219,7 +216,7 @@ async function buildScrollrKeywordScanText(
     if (prefs.scrollrVisibility === false) return "";
 
     const sState = await getScrollrState();
-    const allPosts = [...(sState.posts || [])]
+    const allPosts = (await scrollrPostsWithoutDeleted(sState.posts || []))
         .filter(p => !excludedPostId || p.id !== excludedPostId)
         .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
     if (allPosts.length === 0) return "";

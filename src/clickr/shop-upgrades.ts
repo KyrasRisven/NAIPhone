@@ -243,7 +243,7 @@ function buildClickrUpgradeSlot(
                     if (price === null || (data.clickrScore || 0) < price) return;
                     data.clickrScore -= price;
                     (data as any)[levelKey] = cur + 1;
-                    await saveClickrData(data);
+                    await saveClickrData(data, true);
                     await renderPhoneClickr();
                 }
             }),

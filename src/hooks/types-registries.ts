@@ -65,6 +65,8 @@ type ExtOutfitSnapshot = {
     slotCoverage?: OutfitSlotCoverageResult;
     /** 9.1.5: narrative_sync layers from texting chats only hold for this phoneDayKey() (rolls over at 4 am) */
     dayKey?: string;
+    /** 9.1.11: narrative_sync layers with a dayKey only: the story's layer, which is in effect again after that day */
+    under?: ExtOutfitSnapshot;
     /** 9.1.5: narrative_sync only: what NAIPhone saw that made this change, for the outfit pop-up */
     note?: string;
 };

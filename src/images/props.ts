@@ -88,7 +88,12 @@ function applyPropsToCaption(text: string, rules: PropRule[], whoText: string, f
         const tags = String(r.tags).trim().replace(/[\s,]+$/, "");
         const firstTag = tags.split(",")[0].trim().toLowerCase();
         // Already applied: its Never tags still go into the negative (8.71.0).
-        if (firstTag && out.toLowerCase().includes(firstTag)) { fired.push(r); continue; }
+        // 9.1.11: the whole tag, not a part of a word ("cup" in "cupcake"). When the first tag is the
+        // prop word itself ("guitar, red body"), only the full list shows that it was applied.
+        const _have = out.toLowerCase().split(/[,\n\u2997\u2998\u27ec\u27ed\u27e9]/).map(t => t.trim()).filter(Boolean);
+        const _tagList = tags.toLowerCase().split(",").map(t => t.trim()).filter(Boolean);
+        const _firstIsWord = propWordList(r).some(w => w.toLowerCase() === firstTag);
+        if (firstTag && (_firstIsWord ? _tagList : [firstTag]).every(t => _have.indexOf(t) >= 0) && !(_firstIsWord && _tagList.length < 2)) { fired.push(r); continue; }
         const re = propRegex(r);
         let hit = false;
         out = out.replace(re, (m: string, pre: string, _w: string, off: number, whole: string) => {

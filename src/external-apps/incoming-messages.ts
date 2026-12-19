@@ -137,7 +137,9 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             registeredAt: Date.now()
         };
         const isNew = !_externalApps.has(appId);
+        const _oldVersion = _externalApps.get(appId)?.version;
         _externalApps.set(appId, entry);
+        if (isNew || _oldVersion !== entry.version) _appStoreRefresh?.();
         const ackKey = `${appId}:${fromId}`;
         const now = Date.now();
         const isDuplicateAck = !isNew && (now - (_lastExtAppAckAt.get(ackKey) || 0) < 600);
@@ -160,6 +162,10 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const appId = sanitizeExtAppId(data.appId);
         if (!appId)
             return;
+        // 9.1.11: only the script that registered the app can remove it.
+        const _known = _externalApps.get(appId);
+        if (_known && _known.ownerScriptId !== fromId)
+            return;
         _externalApps.delete(appId);
         _externalRenderCache.delete(appId);
         _externalContextBlocks.delete(appId);
@@ -172,6 +178,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
                 await clearLocationSnapshot(fromId, { characterId: "__all__", providerId: p.providerId });
             }
         }
+        // 9.1.11: the same for its clothes.
+        await removeOutfitProvidersOfApp(appId, fromId);
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {
             await renderPhoneHome();
         }
@@ -188,6 +196,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             }
         }
         if (data.resetDrafts === true) {
+            _externalFieldInits.delete(appId);
             _externalDrafts.set(appId, (data.initialDrafts && typeof data.initialDrafts === "object") ? { ...data.initialDrafts } : {});
         }
         _externalRenderCache.set(appId, {
@@ -200,7 +209,9 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             root: data.root,
             roots: Array.isArray(data.roots) ? data.roots : undefined
         });
-        if (_currentScreen === `ext:${appId}` || data.forceOpen === true) {
+        // 9.1.11: an app that draws again does not open a phone that the player closed.
+        if (data.forceOpen === true || (_currentScreen === `ext:${appId}`
+            && (currentWindowId === "chat-sim-main-window" || _extLaunchWaiting === appId))) {
             await renderCachedExternalAppScreen(appId);
         }
         return;
@@ -368,8 +379,15 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const appId = sanitizeExtAppId(data.appId);
         if (!appId)
             return;
-        const body = String(data.body || "").trim();
-        const enabled = data.enabled !== false && !!body;
+        // 9.1.11 (API 1.9): with sections, body is the fallback for an older
+        // host, and sharedBody is the text that always goes in.
+        const sections = Array.isArray(data.sections)
+            ? (data.sections as any[]).slice(0, 200)
+                .map(s => ({ characterId: String(s?.characterId || "").trim(), body: String(s?.body || "").trim() }))
+                .filter(s => s.characterId && s.body)
+            : null;
+        const body = String((sections ? data.sharedBody : data.body) || "").trim();
+        const enabled = data.enabled !== false && (!!body || !!sections?.length);
         if (!enabled) {
             _externalContextBlocks.delete(appId);
             return;
@@ -378,7 +396,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             header: String(data.header || `[ 📱 ${_externalApps.get(appId)?.label || appId} ]`),
             body,
             enabled: true,
-            priority: typeof data.priority === "number" ? data.priority : 50
+            priority: typeof data.priority === "number" ? data.priority : 50,
+            ...(sections ? { sections } : {})
         });
         return;
     }

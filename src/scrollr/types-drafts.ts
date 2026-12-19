@@ -119,7 +119,8 @@ function inferAspectFromDimensions(width: number, height: number): 'V'|'S'|'H' {
 }
 
 function stripScrollrMentionPrefix(text: string): string {
-    return text.replace(/^(@.*:\s*)/s, '').trimStart();
+    // 9.1.11: only "@name:" at the start. Before, it took all text up to the last colon.
+    return text.replace(/^@[^\s:]{1,40}:\s*/, '').trimStart();
 }
 
 async function formatScrollrPostForContext(post: ScrollrPost, authorName: string): Promise<string> {

@@ -1,7 +1,7 @@
 // ── Clock: Hook B tick bus ──────────────────────────────────────────────────
 
 function computeWorldTimestampMinutes(
-    clock: { hour: number; minute: number; dayIndex?: number } | null | undefined,
+    clock: { hour: number; minute: number; dayIndex?: number; year?: number } | null | undefined,
     prefs: UserPrefs | null | undefined
 ): number {
     const h = clock && typeof clock.hour === "number" && isFinite(clock.hour) ? Math.max(0, Math.min(23, Math.trunc(clock.hour))) : 9;
@@ -21,6 +21,8 @@ function computeWorldTimestampMinutes(
     if (!prefs || prefs.enableDate !== true) {
         const di = clock && typeof clock.dayIndex === "number" && isFinite(clock.dayIndex) ? Math.trunc(clock.dayIndex) : 0;
         dayOfYear += di;
+    } else if (clock && typeof clock.year === "number" && isFinite(clock.year)) {
+        dayOfYear += Math.trunc(clock.year) * 365;   // 9.1.11: January 1 is after December 31
     }
     return dayOfYear * 1440 + h * 60 + m;
 }

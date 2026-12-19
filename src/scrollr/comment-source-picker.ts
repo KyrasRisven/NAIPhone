@@ -13,6 +13,7 @@ type CommentSourcePickerOptions = {
     authorTag: string;                // "Author" | "Creator"
     allowRandom: boolean;             // false where anonymous users can't comment (private Scrollr posts)
     usersActivity: number;            // current Users Activity %, shown on the "follow settings" button
+    adultsOnly?: boolean;             // 9.1.11: Lustron lists only contacts with a known age of 18+
     onPick: (forcedAuthorId: string | null) => Promise<void>;
 };
 
@@ -23,8 +24,10 @@ async function openCommentSourcePicker(opts: CommentSourcePickerOptions): Promis
         return;
     }
     const chatState = await getChatState();
+    const adultSources = opts.adultsOnly ? await loadAdultCheckSources() : null;
     const contacts = chatState.contacts.filter(c =>
-        !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.inContacts !== false
+        !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.inContacts !== false &&
+        (!adultSources || isContactKnownAdultSync(c.lorebookId, adultSources))
     );
     const named = await Promise.all(contacts.map(async c => ({ c, name: await resolveDisplayName(c.lorebookId) })));
     named.sort((a, b) => {

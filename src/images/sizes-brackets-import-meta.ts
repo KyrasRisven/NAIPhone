@@ -362,7 +362,12 @@ function extractFullPromptBlock(src: string): { full: string; inner: string; sta
         ? charStart
         : (charStart === -1 ? baseStart : Math.min(baseStart, charStart));
 
-    const rawTail = src.slice(blockStart).replace(/\s+$/u, "");
+    const rest = src.slice(blockStart);
+    // Stop at the last closing ⦘ (U+2998) or ⟭ (U+27ED) so trailing prose/hashtags are not swallowed.
+    const lastBaseClose = rest.lastIndexOf(IMG_BASE_CLOSE);
+    const lastCharClose = rest.lastIndexOf(IMG_CHAR_CLOSE);
+    const lastClose = Math.max(lastBaseClose, lastCharClose);
+    const rawTail = (lastClose !== -1 ? rest.slice(0, lastClose + 1) : rest).replace(/\s+$/, "");
     if (!rawTail) return null;
 
     const full = repairImagePromptBrackets(rawTail.trim());
@@ -544,18 +549,31 @@ function parseImagePromptTagList(raw: string): string[] {
 }
 
 function imagePromptTagIsBanned(tag: string, banSet: Set<string>): boolean {
-    const t = tag.trim().toLowerCase();
+    const t = tag.trim().replace(/^⦇+|⦈+$/g, "").trim().toLowerCase();
     if (!t || banSet.size === 0) return false;
     if (banSet.has(t)) return true;
-    const weighted = t.match(/^[\d.]+::(.+)::$/);
+    const weighted = t.match(/^-?[\d.]+::(.+)::$/);
     if (weighted && banSet.has(weighted[1].trim().toLowerCase())) return true;
     return false;
 }
 
 function filterImagePromptBlockBody(body: string, banSet: Set<string>): string {
-    return parseImagePromptTagList(body)
-        .filter(tag => !imagePromptTagIsBanned(tag, banSet))
-        .join(", ");
+    const parts = parseImagePromptTagList(body);
+    const kept: string[] = [];
+    let pendingOpen = false;
+    for (const raw of parts) {
+        const hasOpen = raw.indexOf("\u2987") !== -1;
+        const hasClose = raw.indexOf("\u2988") !== -1;
+        if (imagePromptTagIsBanned(raw, banSet)) {
+            if (hasOpen && !hasClose) pendingOpen = true;
+            else if (hasClose && !hasOpen && kept.length) kept[kept.length - 1] += "\u2988";
+            continue;
+        }
+        let item = raw;
+        if (pendingOpen && !hasOpen) { item = "\u2987" + item; pendingOpen = false; }
+        kept.push(item);
+    }
+    return kept.join(", ");
 }
 
 /** Remove banned tags from ⦗⦘ and every ⟬⟭ block in model reply / stored prompt text. */

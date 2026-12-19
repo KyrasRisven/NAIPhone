@@ -6,8 +6,8 @@
 //
 // The Camera is pointed for this one shot: at the end of the story (where the
 // epilogue now is) and with Focus on the character, so their reference photo
-// is the one sent. Both settings are put back once the photo has developed;
-// putting them back sooner would change which reference it develops with.
+// is the one sent. Both settings (for this shot only) end once the photo has developed;
+// ending them sooner would change which reference it develops with.
 var _epiSnapRunning = false;
 async function takeEpilogueSnapshot(lorebookId: string, when: string): Promise<void> {
     if (_epiSnapRunning) return;
@@ -15,21 +15,14 @@ async function takeEpilogueSnapshot(lorebookId: string, when: string): Promise<v
     const who = state.contacts.find(c => c.lorebookId === lorebookId);
     if (!who) { api.v1.ui.toast("The snapshot's character is no longer in your contacts.", { type: "warning" }); return; }
     _epiSnapRunning = true;
-    const before = await getAppCache();
-    const prevMode = (before as any).camera_mode;
-    const prevFocus = (before as any).camera_focus;
     const restore = async () => {
-        const c = await getAppCache();
-        if (prevMode === undefined) delete (c as any).camera_mode; else (c as any).camera_mode = prevMode;
-        if (prevFocus === undefined) delete (c as any).camera_focus; else (c as any).camera_focus = prevFocus;
-        await saveAppCache(c);
+        delete _cameraShotSettings.mode;
+        delete _cameraShotSettings.focus;
         _epiSnapRunning = false;
     };
     try {
-        const c = await getAppCache();
-        (c as any).camera_mode = "latest";
-        (c as any).camera_focus = who.displayName;
-        await saveAppCache(c);
+        _cameraShotSettings.mode = "latest";
+        _cameraShotSettings.focus = who.displayName;
         // Let the story register the text just appended before reading it.
         await new Promise<void>(r => api.v1.timers.setTimeout(() => r(), 600));
         api.v1.ui.toast(`Taking the epilogue snapshot of ${who.displayName}\u2026`, { type: "info" });

@@ -223,13 +223,14 @@ async function lustronApplyPollWinner(
         if (!creator.trivia.includes(label)) creator.trivia.push(label);
     } else if (kind === "collab") {
         creator.collab = creator.collab || [];
+        const adultSources = await loadAdultCheckSources();
         const allEntries = await api.v1.lorebook.entries();
         const loreKeysById = buildLoreKeysByIdFromEntries(allEntries);
         let peerId = lustronResolveCollabPeerId(label, data, chatState, loreKeysById);
         if (!peerId) {
             // 8.65.0: a contact who is not on Lustron is still that person. They
             // used to fall through to "unnamed male/female", losing who they were.
-            const _cs = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== authorId);
+            const _cs = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== authorId && !isDeletedContact(chatState, c.lorebookId));
             const { bracketName, labelWithoutBrackets } = lustronExtractBracketName(label);
             const _plain = labelWithoutBrackets || label;
             const _cands = [bracketName, _plain, _plain.split(/\s+/)[0]].filter(Boolean);
@@ -237,6 +238,10 @@ async function lustronApplyPollWinner(
                 const hit = lustronResolveContactByName(cand, _cs, loreKeysById);
                 if (hit?.lorebookId) { peerId = hit.lorebookId; break; }
             }
+        }
+        // 9.1.11: collab partners on Lustron must have a known age of 18+.
+        if (peerId && !isContactKnownAdultSync(peerId, adultSources)) {
+            peerId = "";
         }
         if (!peerId) {
             const gender = await getContactNormalizedGender(authorId);

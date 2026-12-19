@@ -23,7 +23,7 @@ async function completeCameraAnchor(id: string): Promise<void> {
 async function removeCameraPhoto(id: string): Promise<void> {
     const a = await getCameraAnchor(id);
     if (!a) return;
-    await dropCameraAnchor(id, true);
+    await dropCameraAnchor(id);
     api.v1.ui.toast("Photo removed from the story.", { type: "info" });
     if (_currentScreen === "camera") await renderPhoneCamera();
 }
@@ -68,7 +68,7 @@ async function restoreCameraPhoto(id: string): Promise<void> {
 async function failCameraAnchor(id: string): Promise<void> {
     const a = await getCameraAnchor(id);
     if (!a) return;
-    await dropCameraAnchor(id, true);
+    await dropCameraAnchor(id);
     api.v1.ui.toast("Snapshot failed — widget removed.", { type: "error" });
     if (_currentScreen === "camera") await renderPhoneCamera();
 }
@@ -106,7 +106,7 @@ async function buildCameraBridgeParts(anchors: CameraAnchor[]): Promise<UIPart[]
     // messenger, Scrollr. Camera was the one that did not.
     const _prIds = new Set<string>();
     for (const a of anchors) {
-        if (a.status !== "pending") continue;
+        if (a.status !== "pending" || cameraAnchorIsStale(a)) continue;
         const req = requests[a.id];
         if (!req) continue;
         for (const id of collectLorebookIdsFromPreciseReference(req.preciseReference)) {
@@ -120,7 +120,13 @@ async function buildCameraBridgeParts(anchors: CameraAnchor[]): Promise<UIPart[]
         // A finished photo still needs its retake door: the painter's ⟳ corner
         // button clicks it. No meta node for these — a done anchor advertising
         // a live seed is exactly what would get it generated a second time.
-        if (a.status !== "pending") {
+        // 9.1.11: the same for an old pending one, plus the "done" door, for a photo
+        // that landed while the Camera was closed (see reapStaleCameraAnchors).
+        if (a.status !== "pending" || cameraAnchorIsStale(a)) {
+            if (a.status === "pending") out.push(api.v1.ui.part.button({
+                id: `nai-cam-done-${a.id}`, text: "", style: _camHidden,
+                callback: async () => { await completeCameraAnchor(a.id); }
+            }));
             out.push(api.v1.ui.part.button({
                 id: `nai-cam-retake-${a.id}`, text: "", style: _camHidden,
                 callback: async () => { await retakeSnapshot(a.id, a.prompt); }
@@ -210,12 +216,8 @@ async function buildCameraBridgeParts(anchors: CameraAnchor[]): Promise<UIPart[]
         }
         // No spend here: this runs on every redraw. The model was decided when
         // the shutter was pressed; this only re-applies its consequences.
-        const _camMdl = await resolveImageModel(
-            _focused,
-            a.model === CAMERA_MODEL_API.v5 ? "v5" : "v45",
-            false
-        );
-        const _pr = _camMdl.preciseReference;
+        // 9.1.11: and it is final. A new look at the budget here sent the last paid V5 photo to 4.5.
+        const _pr = _focused;
         const metaJson = JSON.stringify({
             msgId: a.id,
             prompt: req.prompt || a.prompt,
@@ -231,7 +233,7 @@ async function buildCameraBridgeParts(anchors: CameraAnchor[]): Promise<UIPart[]
             // Absence is not enough: the bridge rebuilds references from its own
             // cache when the meta has none. This says the omission was deliberate.
             noReferences: !_pr,
-            model: _camMdl.model
+            model: a.model === CAMERA_MODEL_API.v5 ? CAMERA_MODEL_API.v5 : CAMERA_MODEL_API.v45
         });
 
         out.push(api.v1.ui.part.box({

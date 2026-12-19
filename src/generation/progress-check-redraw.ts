@@ -10,34 +10,49 @@ function runSideGeneration<T>(fn: () => Promise<T>): Promise<T> {
     return p;
 }
 
+// 9.1.11: generations with no flag of their own: the Bloomr profiles, the Scrollr inbox
+// message, the Scrollr background posts. A screen that asked during one of them can show
+// its buttons as off, so the end draws it again.
+let _otherGenerations = 0;
+let _otherGenerationsAsked = false;
+async function asOtherGeneration<T>(job: () => Promise<T>): Promise<T> {
+    _otherGenerations++;
+    try { return await job(); }
+    finally {
+        _otherGenerations--;
+        if (_otherGenerations === 0 && _otherGenerationsAsked) {
+            _otherGenerationsAsked = false;
+            try { await refreshUiAfterGenerationEnded(); } catch (e) { api.v1.error("[Phone] redraw after a generation failed:", e); }
+        }
+    }
+}
+
 function anyGenerationInProgress(): boolean {
+    if (_otherGenerations > 0) { _otherGenerationsAsked = true; return true; }
     return (
         isGeneratingChat ||
         isSummarizingChat ||
         isGeneratingSceneShot ||
+        _isSkippingTime ||
         _isGeneratingScrollrPost ||
         _isGeneratingScrollrComment ||
         _isClickrShopBusy ||
+        _isPlixBusy ||
         _isLustronBusy
     );
 }
 
-async function rerenderOpenChatIfAny(): Promise<void> {
-    const screenId = _currentScreen;
-    if (!screenId) return;
-    const state = await getChatState();
-    if (state.contacts.some(c => c.lorebookId === screenId)) {
-        await renderChatWindow(screenId, false);
-    }
+// 9.1.11: the end of a long job (a reply, a swipe, a summary, a time skip). Draws the
+// chat only when the player still looks at it, so the phone does not jump back to the
+// chat and does not open again after the player closed it.
+async function redrawChatIfOpen(contactId: string): Promise<void> {
+    if (_currentScreen === contactId && currentWindowId === "chat-sim-main-window") await renderChatWindow(contactId, false);
 }
 
 // Refreshes the visible phone UI after generation ends (re-enables chat footer buttons, etc.).
+// 9.1.11: a closed phone stays closed.
 async function refreshUiAfterGenerationEnded(): Promise<void> {
-    if (currentWindowId === "chat-sim-main-window") {
-        await rerenderCurrentPhoneScreen();
-        return;
-    }
-    await rerenderOpenChatIfAny();
+    await rerenderCurrentPhoneScreen();
 }
 
 async function rerenderCurrentPhoneScreen(): Promise<void> {

@@ -145,7 +145,8 @@ function _normalizeStreamMood(m: any): ActiveStreamState["mood"] {
 async function getActiveStreamState(): Promise<ActiveStreamState | null> {
     if (!_activeStreamHydrated) {
         _activeStreamHydrated = true;
-        const saved = await tryTempStorageGet(ACTIVE_STREAM_TEMP_KEY);
+        // 9.1.11: temp storage keeps text (tryTempStorageSet), so a reload lost the live stream.
+        const saved = _tryParseObjectLikeStorageValue(await tryTempStorageGet(ACTIVE_STREAM_TEMP_KEY));
         if (saved && typeof saved === "object" && saved.streamerId && !_activeStreamState) {
             _activeStreamState = _normalizeActiveStreamState(String(saved.scriptId || ""), saved);
         }

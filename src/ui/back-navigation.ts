@@ -52,6 +52,9 @@ async function navModalOpen(opts: any, reopen?: () => Promise<void>): Promise<an
     wrapped = {};
     for (const k in h) { try { wrapped[k] = (h as any)[k]; } catch {} }
     wrapped.close = async (...a: any[]) => { markClosed(false); return (h as any).close(...a); };
+    // 9.1.11: closed for good (Save, Close). The next window is not a page of this one,
+    // also when it opens right after.
+    wrapped.finish = async () => { markClosed(true); return (h as any).close(); };
     wrapped.update = async (o: any) => {
         if (o && Array.isArray(o.content)) entry.opts = { ...entry.opts, ...o };
         return (h as any).update(o && Array.isArray(o.content) ? withBack(o) : o);

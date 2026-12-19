@@ -233,8 +233,15 @@ async function resolveEffectiveOutfit(
         const eligible: ExtOutfitSnapshot[] = [];
         let todayKey: string | null = null;
 
-        for (const snap of sortedLayers) {
-            if (!snap || snap.mode === "default") continue;
+        for (const layer of sortedLayers) {
+            if (!layer) continue;
+            let snap: ExtOutfitSnapshot = layer;
+            // 9.1.11: a text change on top of a story outfit ends at 4 am, and the story outfit stays.
+            if (snap.dayKey && snap.under) {
+                if (todayKey === null) todayKey = await phoneDayKey();
+                if (snap.dayKey !== todayKey) snap = snap.under;
+            }
+            if (snap.mode === "default") continue;
             if (!snap.v5Tags && !snap.proseSummary) continue;
             // 9.1.5: what a character said in a text ("changed into my pjs") lasts
             // until the phone's day turns over at 4 am.
@@ -495,12 +502,22 @@ async function ensureDailyOutfit(lorebookId: string, name: string, reroll = fals
         const palette = DAILY_PALETTES[api.v1.random.int(0, DAILY_PALETTES.length - 1)];
         const mood = DAILY_MOODS[api.v1.random.int(0, DAILY_MOODS.length - 1)];
         const recent = (rec?.recent || []).slice(-6);
-        const prompt = `Pick today's outfit for ${name}.\n\nTHEIR STYLE (the outfit MUST fit this; never dress them out of character):\n${fashion}\n\nFor variety, lean toward: colours "${palette}", mood "${mood}". Use these only if they suit their style; otherwise choose the nearest thing that does.\n${recent.length ? `Do not repeat any of these recent outfits:\n${recent.map(r => "- " + r).join("\n")}\n` : ""}\nAnswer with ONE line of 4 to 8 comma-separated image tags describing only the clothes, shoes and accessories, each with its colour, e.g. "charcoal blazer, white silk blouse, black pencil skirt, black heels, silver watch". No hair, body or pose. Nothing else.`;
+        let genderHint = "";
+        try {
+            const _sh = await getCharacterSheet(lorebookId);
+            genderHint = String(_sh?.fields?.gender || "").trim();
+            if (!genderHint) {
+                const _c = (await getChatState()).contacts.find(x => x.lorebookId === lorebookId);
+                genderHint = String(_c?.gender || "").trim();
+            }
+        } catch {}
+        const prompt = `Pick today's outfit for ${name}${genderHint ? ` (${genderHint})` : ""}.\n\nTHEIR STYLE (the outfit MUST fit this; never dress them out of character):\n${fashion}\n\nFor variety, lean toward: colours "${palette}", mood "${mood}". Use these only if they suit their style; otherwise choose the nearest thing that does.\n${recent.length ? `Do not repeat any of these recent outfits:\n${recent.map(r => "- " + r).join("\n")}\n` : ""}\nInclude a complete outfit covering BOTH top and bottom (or a full-body garment) plus shoes and optional accessories.\nAnswer with ONE line of 4 to 8 comma-separated image tags describing only the clothes, shoes and accessories, each with its colour, e.g. "dark jacket, white tee, tailored trousers, leather sneakers, silver watch". No hair, body or pose. Nothing else.`;
         try {
             const gp = await getEffectiveGenParams();
-            const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 120, temperature: 1 });
+            const res = await routedGenerate([{ role: "user", content: prompt }], { ...gp, max_tokens: 280, temperature: 1 });
             try { await appendOutputTokenUsage(String(res?.choices?.[0]?.text || ""), String(gp.model || ""), "Daily outfit"); } catch {}   // 8.71.0
-            let line = String(res?.choices?.[0]?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim().split("\n").map(x => x.trim()).filter(Boolean)[0] || "";
+            const _cleanLines = stripReasoningArtifacts(String(res?.choices?.[0]?.text || "")).split("\n").map(x => x.trim()).filter(Boolean);
+            let line = _cleanLines.find(x => x.includes(",") && !/:\s*$/.test(x)) || _cleanLines[0] || "";
             line = line.replace(/^\s*(today'?s\s+)?outfit\s*:\s*/i, "").replace(/^["'\-\s]+|["'\s.]+$/g, "");
             let tags = line.split(",").map(x => x.trim()).filter(x => x && x.length < 60).slice(0, 8).join(", ");
             if (!tags) return rec?.tags || "";
@@ -547,15 +564,29 @@ async function outfitFor(lorebookId: string | undefined, name: string, castE: Ca
             // 9.1.5: a layer that only takes pieces off ("not wearing jacket", tags in
             // suppressTags) has prose but no clothes; that prose is not an outfit.
             const fromProvider = (resolved.v5Tags || (resolved.suppressTags ? "" : resolved.proseSummary) || "").trim();
-            if (fromProvider) return fromProvider;
             suppress = resolved.suppressTags || "";
+            // 9.1.11: a layer that only adds pieces ("put on a hat") goes on top of today's outfit.
+            if (fromProvider && resolved.mode === "patch" && resolved.v5Tags) {
+                const daily = await dailyOutfitWithout(lorebookId, name, suppress);
+                return daily ? mergeOutfitTagsBySlot(_tagList(daily), _tagList(resolved.v5Tags)).merged.join(", ") : fromProvider;
+            }
+            if (fromProvider) return fromProvider;
         }
     } catch {}
+    return await dailyOutfitWithout(lorebookId, name, suppress);
+}
+
+// Today's outfit of a character who has "New outfit every day", or "".
+// 9.1.5: pieces taken off since (story, chat) come off today's outfit too.
+async function dailyOutfitWithout(lorebookId: string, name: string, suppress: string): Promise<string> {
     try {
         const sh = await getCharacterSheet(lorebookId);
-        // 9.1.5: pieces taken off since (story, chat) come off today's outfit too.
         if (sh && sh.dailyOutfit) return removeSuppressedOutfitTags(await ensureDailyOutfit(lorebookId, name), suppress);
     } catch {}
     return "";
+}
+
+function _tagList(tags: string): string[] {
+    return String(tags || "").split(",").map(t => t.trim()).filter(Boolean);
 }
 
