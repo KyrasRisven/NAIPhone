@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1798000000000
-version: 1.5.1
+updatedAt: 1798100000000
+version: 1.5.2
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -40,6 +40,12 @@ memoryLimit: 8
 // a host always counts as an attendee, never gets the attendance question, and
 // the story context, the question and the plans bus all name the hosts.
 //
+// 1.5.2: fixes. The editor stays open when the host draws the app again (after
+// each generation). The agenda shows every future plan and 30 days of past
+// plans. A name in the text of a plan needs its capital letter to add a
+// contact. A lorebook date of an entry that is no contact names no attendee.
+// The editor shows only the answers of the plan's current date.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -55,7 +61,7 @@ memoryLimit: 8
 //   time Planr saw, so a plan fires again after an undo or a clock set-back.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.5.1";
+const APP_VERSION = "1.5.2";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -101,9 +107,10 @@ const MONTH_LONG = ["January", "February", "March", "April", "May", "June", "Jul
 const AGENDA_DAYS = 7;
 const LATER_DAYS = 60;
 const MAX_LATER_ROWS = 8;
-const PAST_DAYS = 7;
+// 1.5.2: the same length as PRUNE_MINUTES, so that every stored plan has a row.
+const PAST_DAYS = 30;
 // A one-time plan this far in the past leaves the list.
-const PRUNE_MINUTES = 30 * DAY_MINUTES;
+const PRUNE_MINUTES = PAST_DAYS * DAY_MINUTES;
 const MAX_EVENTS = 300;
 // Spec section 3: a large clock jump reacts to the 2 newest plans only.
 const MAX_NOTICES_PER_TICK = 2;
@@ -581,6 +588,19 @@ function rsvpIds(occ, answer) {
     return Object.keys(answers).filter(function (cid) { return answers[cid].a === answer; });
 }
 
+// 1.5.2: the day of a plan that the answers of a community event belong to
+// now: the plan's own time, or for a weekly plan the next day that is not over.
+function currentOccurrence(ev) {
+    if (ev.repeat === "yearly") return null;
+    if (ev.repeat !== "weekly") return { ev: ev, ts: ev.atTs, dayNum: dayNumOf(ev.atTs), allDay: false };
+    const today = todayNum();
+    for (let d = today - 1; d <= today + 7; d++) {
+        const occ = occurrenceOn(ev, d);
+        if (occ && occurrenceStatus(occ) !== "done") return occ;
+    }
+    return null;
+}
+
 // The characters of this day of the plan: the picked contacts, then the
 // contacts who said yes to a community event. Never the player.
 function occAttendeeIds(occ) {
@@ -837,7 +857,11 @@ function loreEvent(entryId, kind, md, name, note) {
         day: md.day,
         durationMin: 0,
         repeat: "yearly",
-        attendeeIds: [entryId],
+        // 1.5.2: only a contact is an attendee. An entry that is no contact showed
+        // its raw id as a name, and the banner went to a contact that does not exist.
+        attendeeIds: getContact(entryId) ? [entryId] : [],
+        // The entry of this date, for "is this the player's own birthday".
+        entryId: entryId,
         placeText: "",
         source: "lorebook",
         status: "confirmed",
@@ -914,19 +938,23 @@ function isWordChar(ch) {
     return !!ch && /[a-z0-9\u00c0-\uffff]/i.test(ch);
 }
 
-function hasWholeWord(textLower, wordLower) {
+// 1.5.2: the word must start with a capital letter in the text. Without this
+// rule, "I will mark the exam" added the contacts Will and Mark.
+function hasWholeWord(text, wordLower) {
     if (!wordLower) return false;
+    const textLower = text.toLowerCase();
     let from = 0;
     while (true) {
         const i = textLower.indexOf(wordLower, from);
         if (i === -1) return false;
-        if (!isWordChar(textLower.charAt(i - 1)) && !isWordChar(textLower.charAt(i + wordLower.length))) return true;
+        const first = text.charAt(i);
+        if (!isWordChar(textLower.charAt(i - 1)) && !isWordChar(textLower.charAt(i + wordLower.length)) && first !== first.toLowerCase()) return true;
         from = i + 1;
     }
 }
 
 function findMentionedContacts(text) {
-    const t = String(text || "").toLowerCase();
+    const t = String(text || "");
     if (!t.trim()) return [];
     const contacts = getPickContacts();
     const firstCount = {};
@@ -1132,7 +1160,7 @@ function describeOccurrence(occ, isNow) {
     const dayText = rel.charAt(0).toUpperCase() + rel.slice(1);
     if (occ.allDay) {
         // "Your birthday" is for the screen. The story AI needs the name.
-        const own = ev.source === "lorebook" && ev.kind === "birthday" && ev.attendeeIds[0] === _persona.personaId;
+        const own = ev.source === "lorebook" && ev.kind === "birthday" && ev.entryId === _persona.personaId;
         let line = dayText + ": " + (own ? ((_persona.displayName || "The player") + "'s birthday") : ev.title);
         if (ev.note) line += " (" + ev.note + ")";
         return line + ".";
@@ -1664,20 +1692,33 @@ function buildAgendaScreen(state) {
         if (!list.length) items.push(helpText("Nothing planned."));
         list.forEach(function (o) { items.push(occurrenceRow(o)); });
     }
-    const later = listOccurrences(state, today + AGENDA_DAYS + 1, today + LATER_DAYS).filter(function (o) {
-        return o.ev.status !== "cancelled";
+    // 1.5.2: every plan after the agenda days has a row here, so that the player can
+    // always open a plan: also a cancelled plan, and a plan after LATER_DAYS (with the
+    // clock date off, no other screen shows such a plan).
+    const later = [];
+    const seen = {};
+    listOccurrences(state, today + AGENDA_DAYS + 1, today + LATER_DAYS).forEach(function (o) {
+        // A weekly plan shows once here, with its next day.
+        if (seen[o.ev.id]) return;
+        seen[o.ev.id] = true;
+        later.push(o);
+    });
+    state.events.filter(function (ev) {
+        return ev.repeat === "none" && dayNumOf(ev.atTs) > today + LATER_DAYS;
+    }).sort(function (a, b) { return a.atTs - b.atTs; }).forEach(function (ev) {
+        later.push({ ev: ev, ts: ev.atTs, dayNum: dayNumOf(ev.atTs), allDay: false });
     });
     if (later.length) {
         items.push(sectionTitle("Later"));
-        // A weekly plan shows once here, with its next day.
-        const seen = {};
-        let rows = 0;
-        for (let i = 0; i < later.length && rows < MAX_LATER_ROWS; i++) {
-            if (seen[later[i].ev.id]) continue;
-            seen[later[i].ev.id] = true;
-            items.push(uiText(dayLabel(later[i].dayNum), { fontSize: "0.66em", color: COLOR_MUTED, margin: "2px 0" }));
-            items.push(occurrenceRow(later[i]));
-            rows++;
+        const laterRow = function (o) {
+            return uiCol([uiText(dayLabel(o.dayNum), { fontSize: "0.66em", color: COLOR_MUTED, margin: "2px 0" }), occurrenceRow(o)], { width: "100%" });
+        };
+        later.slice(0, MAX_LATER_ROWS).forEach(function (o) { items.push(laterRow(o)); });
+        if (later.length > MAX_LATER_ROWS) {
+            items.push({
+                kind: "collapsibleSection", title: "More later plans (" + (later.length - MAX_LATER_ROWS) + ")", initialCollapsed: true, style: { width: "100%", margin: "4px 0 0" },
+                content: later.slice(MAX_LATER_ROWS).map(laterRow)
+            });
         }
     }
     const past = listOccurrences(state, today - PAST_DAYS, today - 1).filter(function (o) { return !o.allDay; }).reverse();
@@ -1909,7 +1950,9 @@ function buildEditScreen(state) {
         items.push(helpText("As the plan comes near, Planr asks the AI once for each contact whether that contact plans to attend. Each question is one small generation."));
         const saved = e.id ? findEvent(state, e.id) : null;
         if (e.community && saved && saved.community) {
-            const answers = saved.rsvp ? saved.rsvp.answers : {};
+            // 1.5.2: only the answers of the plan's current date (see currentOccurrence).
+            const cur = currentOccurrence(saved);
+            const answers = cur ? rsvpAnswers(cur) : {};
             const marks = { yes: "✅", no: "❌", maybe: "❔" };
             Object.keys(answers).forEach(function (cid) {
                 items.push(uiText(marks[answers[cid].a] + " " + displayName(cid) + (answers[cid].why ? (": " + answers[cid].why) : ""), { fontSize: "0.72em", color: COLOR_TEXT, margin: "0 0 2px" }));
@@ -1989,7 +2032,7 @@ function commitEdit(state) {
         remindMin: yearly ? 0 : e.remindMin,
         createdTs: old ? old.createdTs : now,
         community: !yearly && e.community === true,
-        // The answers stay. runRsvpRound drops them when the plan moves to another time.
+        // The answers stay, unless the plan moves to another time (below).
         rsvp: old && old.rsvp ? old.rsvp : null
     };
     // The player typed another place after the pick: the link to the known place goes.
@@ -2020,6 +2063,8 @@ function commitEdit(state) {
         }
         ev.atTs = dn * DAY_MINUTES + e.hour * 60 + e.minute;
         if (ev.status === "missed" && ev.atTs > now) ev.status = "confirmed";
+        // 1.5.2: the plan moved to another time, so the old answers no longer apply.
+        if (old && old.atTs !== ev.atTs) ev.rsvp = null;
     }
     // 1.1.0: a contact named in the title or the note joins the plan. Only names
     // that are new in the text count, so the player can remove such a contact
@@ -2392,16 +2437,21 @@ async function handleIncomingMessage(arg0, arg1) {
     if (t === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
         _hostConnected = true;
-        if (_screen === "edit") leaveEdit();
-        if (data.params && typeof data.params.tab === "string") {
+        // 1.5.2: the host sends reason "rerender" after each generation and each
+        // clock change. That must not close the editor (an unsaved plan was lost),
+        // and it needs no fresh lorebook. With the editor open, the tick below
+        // draws nothing, so the fields keep what the player typed.
+        const redraw = data.reason === "rerender";
+        if (_screen === "edit" && !redraw) leaveEdit();
+        if (data.params && typeof data.params.tab === "string" && _screen !== "edit") {
             _screen = ["month", "settings"].indexOf(data.params.tab) !== -1 ? data.params.tab : "agenda";
         }
-        await refreshContacts(true);
-        await refreshLore(true);
+        await refreshContacts(!redraw);
+        await refreshLore(!redraw);
         const res = await fetchClockState();
         // The tick handler saves, sends the context and draws the screen.
         if (res) await enqueueTick(res);
-        else await renderApp();
+        else if (_screen !== "edit") await renderApp();
         return;
     }
 

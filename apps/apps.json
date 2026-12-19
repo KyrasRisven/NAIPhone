@@ -53,7 +53,7 @@
       "id": "planr",
       "name": "Planr",
       "emoji": "📅",
-      "version": "1.5.1",
+      "version": "1.5.2",
       "file": "apps/planr/NAIPhone-ExtApp-Planr.naiscript",
       "about": "Calendar: plans, birthdays and deadlines on the phone's clock, with reminders. The story knows the plans that come soon."
     },
