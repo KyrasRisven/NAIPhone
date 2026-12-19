@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1798400000000
-version: 1.7.0
+updatedAt: 1798500000000
+version: 1.7.1
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -78,6 +78,8 @@ memoryLimit: 8
 // - <<<PLANR_DATA>>> lorebook block (apps/planr/Planr-Lorebook-Data-Format.md).
 // - A setting for the order of a date in numbers.
 //
+// 1.7.1: the editor shows in NovelAI (see numField in buildEditScreen).
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -95,7 +97,7 @@ memoryLimit: 8
 //   does not fire a notice again. A set-back of more than a day starts anew.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.7.1";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -2768,7 +2770,10 @@ function buildEditScreen(state) {
     const numField = function (label, key, value, min, max) {
         return uiCol([
             uiText(label, { fontSize: "0.66em", color: COLOR_MUTED, margin: "0 0 2px" }),
-            field("numberInput", key, value, { min: min, max: max, step: 1, style: { width: "100%" } })
+            // 1.7.1: no min, max or step here. NovelAI refuses a number field with
+            // these values, and then the whole editor screen does not show ("New
+            // plan" did nothing). mergeEditDrafts keeps each number in its range.
+            field("numberInput", key, value, { style: { width: "100%" } })
         ], { flex: "1", minWidth: "0", margin: "0" });
     };
     const items = [];
