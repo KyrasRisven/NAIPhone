@@ -49,14 +49,14 @@ Each entry of `plans` is one plan on one day.
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Id of the plan. A weekly plan keeps one id for all its days. |
+| `id` | Id of the plan. A repeated plan keeps one id for all its days. |
 | `occurrenceId` | `id` + `@` + day number. It names this plan on this day. |
 | `kind` | `meetup`, `date`, `call`, `deadline`, `reminder`, `birthday` or `anniversary`. |
 | `title`, `note` | Text from the player. |
 | `atTs` | Start time. For an all-day plan, the start of the day. |
 | `durationMin` | Length in minutes. 0 is a point in time. 1440 for an all-day plan. |
 | `allDay` | True for a birthday or an anniversary. |
-| `repeat` | `none`, `weekly` or `yearly`. |
+| `repeat` | `none`, `daily`, `weekly`, `biweekly`, `monthly` or `yearly` (`daily`, `biweekly` and `monthly` since Planr 1.7.0). |
 | `attendeeIds`, `attendeeNames` | The characters in the plan, without the player. For a community event, this list also holds each contact who said yes. Each host that is a character is in this list too. |
 | `hostIds`, `hostNames` | The hosts of the plan (since Planr 1.5.0). A host runs the event and is there for certain. This list can hold `personaId`, when the player hosts. Empty for a plan with no host. |
 | `placeText` | The place as words, or an empty string. |
