@@ -244,10 +244,10 @@ async function askPlix(message: string, focusId: string | null): Promise<{ say: 
     let raw = String(response?.choices?.[0]?.text || "");
     await appendOutputTokenUsage(raw, genParams.model, "Plix");
     raw = stripReasoningArtifacts(raw).trim();
-    const sayM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?SAY(?:\*\*)?\s*:\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:|$)/im);
-    const doRx = /^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:\s*(.+)$/gim;
-    const say = (sayM ? sayM[1] : raw.split("\n").filter(l => !/^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:/i.test(l)).join(" ")).replace(/\s+/g, " ").trim().slice(0, 600) || "Hmm, I got a bit wobbly there. Try again? 🫧";
-    const actions = Array.from(raw.matchAll(doRx)).map(m => m[1].trim()).slice(0, 6);
+    const sayM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?SAY(?:\*\*)?\s*:\s*(?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:|$)/im);
+    const doRx = /^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+)$/gim;
+    const say = (sayM ? sayM[1] : raw.split("\n").filter(l => !/^\s*(?:[-*]\s*)?(?:\*\*)?DO(?:\*\*)?\s*:/i.test(l)).join(" ")).replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 600) || "Hmm, I got a bit wobbly there. Try again? 🫧";
+    const actions = Array.from(raw.matchAll(doRx)).map(m => m[1].replace(/^\*\*\s*/, "").trim()).slice(0, 6);
     let changes: string[] = [];
     if (actions.length) {
         const ids = s_allChatIds(await getChatState());

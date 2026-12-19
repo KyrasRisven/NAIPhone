@@ -248,21 +248,33 @@ async function upsertImgRequest(
                 const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
                 const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
                 const _outfitAppId = effectiveAppId;
-                const _resolvedOutfit = _charIdForOutfit
+                const _manualCastOutfit = (_castE && (_castE.outfit || "").trim()) || "";
+                const _resolvedOutfit = _charIdForOutfit && !_manualCastOutfit
                     ? await resolveEffectiveOutfit(_charIdForOutfit, {
                         appId: _outfitAppId,
                         allowIntimate: _allowIntimateOutfit,
                         allowLiveQuery: false
                     })
                     : null;
-                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.v5Tags) {
+                if (_manualCastOutfit) {
+                    // 9.1.11: manual Camera Cast outfit always takes priority over provider/narrative outfits.
+                    const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _manualCastOutfit);
+                    charPromptFinal = _o.prompt;
+                    _charNeg = _o.negative;
+                } else if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.v5Tags) {
                     if (_resolvedOutfit.mode === "override") {
                         const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags, true);
                         charPromptFinal = _o.prompt;
                         _charNeg = _o.negative;
                     } else if (_resolvedOutfit.mode === "patch") {
-                        // Slot-aware merge: replaces only conflicting top/bottom/full-body slots while preserving complementary garments.
-                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _resolvedOutfit.v5Tags, false);
+                        // 9.1.11: preserve dailyOutfit under patch layers, then merge slot-aware onto the caption.
+                        const _dailyBase = _charIdForOutfit
+                            ? await dailyOutfitWithout(_charIdForOutfit, _charLabelForOutfit, _resolvedOutfit.suppressTags || "")
+                            : "";
+                        const _patchTags = _dailyBase
+                            ? mergeOutfitTagsBySlot(_tagList(_dailyBase), _tagList(_resolvedOutfit.v5Tags)).merged.join(", ")
+                            : _resolvedOutfit.v5Tags;
+                        const _o = applyCastOutfit(charPromptFinal, _charNeg || "", _patchTags, false);
                         charPromptFinal = _o.prompt;
                         _charNeg = _o.negative;
                     }
@@ -275,8 +287,18 @@ async function upsertImgRequest(
                 }
                 // 9.1.5: suppressTags apply even when the top layer only took pieces
                 // off and carries no v5Tags (e.g. a narrative "not wearing jacket" patch).
-                if (_resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.suppressTags) {
+                if (!_manualCastOutfit && _resolvedOutfit && _resolvedOutfit.source === "provider" && _resolvedOutfit.suppressTags) {
                     const _supParts = _resolvedOutfit.suppressTags.split(",").map(t => t.trim()).filter(Boolean);
+                    const _bareSupTerms = _supParts.map(t => t.replace(/^[+-]?\d+(?:\.\d+)?::|::$/g, "").trim()).filter(Boolean);
+                    if (_bareSupTerms.length) {
+                        // 9.1.11: strip suppressed garments from the positive prompt as well as adding negatives.
+                        const _posTokens = charPromptFinal.split(",").map(t => t.trim()).filter(Boolean);
+                        charPromptFinal = _posTokens.filter((tok, idx) => {
+                            if (idx === 0) return true;
+                            const tokLc = tok.toLowerCase();
+                            return !_bareSupTerms.some(sup => tokLc === sup.toLowerCase() || garmentTagMatchesPiece(tok, sup));
+                        }).join(", ");
+                    }
                     const _negCur = (_charNeg || "").split(",").map(x => x.trim()).filter(Boolean);
                     const _posSup: string[] = [];
                     for (const _st of _supParts) {

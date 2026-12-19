@@ -27,11 +27,14 @@ async function triggerBackgroundLustronActivity(probabilityFactor: number): Prom
     const creatorIds = Object.keys(data.creators || {});
     if (!creatorIds.length) return false;
     const chatState = await getChatState();
+    const adultSources = await loadAdultCheckSources();
     const personaId = chatState.currentPersonaId;
     const eligible = creatorIds.filter(id => {
         const c = chatState.contacts.find(ct => ct.lorebookId === id);
         const creator = data.creators[id];
         if (!c || !creator || !isLustronBackgroundActivityEligible(c)) return false;
+        // 9.1.11: re-check adult status on existing creators.
+        if (!isContactKnownAdultSync(id, adultSources)) return false;
         return lustronCreatorEligibleForBackground(id, creator, personaId);
     });
     // Recent posts that still have room for comments, from creators open to background activity.
@@ -39,7 +42,7 @@ async function triggerBackgroundLustronActivity(probabilityFactor: number): Prom
     for (const id of creatorIds) {
         const cc = chatState.contacts.find(ct => ct.lorebookId === id);
         const creatorRec = data.creators[id];
-    if (id === personaId || !cc || !creatorRec || !isLustronBackgroundActivityEligible(cc) || !lustronCreatorIsActive(creatorRec)) continue;
+        if (id === personaId || !cc || !creatorRec || !isLustronBackgroundActivityEligible(cc) || !lustronCreatorIsActive(creatorRec) || !isContactKnownAdultSync(id, adultSources)) continue;
         for (const p of (creatorRec.posts || []).slice(-6)) {
             if ((p.comments || []).length < LUSTRON_BG_COMMENT_MAX) commentTargets.push({ creatorId: id, postId: p.id });
         }

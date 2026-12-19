@@ -187,10 +187,10 @@ async function generateContactSecret(contact: ChatContact): Promise<string> {
     ].join("\n\n");
     const genParams = await getEffectiveGenParams();
     const raw = await generateShortAnswer([{ role: "system", content: sys }, { role: "user", content: user }], genParams, 300, "Director");
-    const wants = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?WANTS(?:\*\*)?\s*:\s*(.+)/im);
-    const hiding = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?HIDING(?:\*\*)?\s*:\s*(.+)/im);
+    const wants = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?WANTS(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+)/im);
+    const hiding = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?HIDING(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+)/im);
     if (wants || hiding) {
-        return [wants ? `Wants: ${wants[1].trim()}` : "", hiding ? `Hiding: ${hiding[1].trim()}` : ""].filter(Boolean).join("\n").slice(0, 500);
+        return [wants ? `Wants: ${wants[1].replace(/^\*\*\s*/, "").trim()}` : "", hiding ? `Hiding: ${hiding[1].replace(/^\*\*\s*/, "").trim()}` : ""].filter(Boolean).join("\n").slice(0, 500);
     }
     return raw.split("\n").map(x => x.trim()).filter(Boolean).slice(0, 2).join("\n").slice(0, 500);
 }

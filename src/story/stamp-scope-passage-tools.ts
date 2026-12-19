@@ -40,7 +40,7 @@ type StampScope = {
     otherName: string;
 };
 
-async function buildStampScope(contactId: string): Promise<StampScope | null> {
+async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fallbackTake?: number }): Promise<StampScope | null> {
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
@@ -52,10 +52,20 @@ async function buildStampScope(contactId: string): Promise<StampScope | null> {
     const marks = await getStampWatermarks();
     const _rng = STAMP_RANGES[(await stampSettings()).range % STAMP_RANGES.length];
     let fresh: ChatMessage[];
+    let _usedFallback = false;
     if (_rng.take === 0) fresh = messagesSinceStamp(history, marks[threadId], history.length);
     else if (_rng.take > 0) fresh = history.slice(-_rng.take);
     else fresh = history.slice();
-    if (fresh.length === 0) { api.v1.ui.toast("Nothing new since the last stamp. Change Range to write earlier messages.", { type: "info" }); return null; }
+    if (fresh.length === 0) {
+        // 9.1.11: Hand-off falls back to recent messages so stamping never deadlocks it.
+        if (opts?.fallbackTake && opts.fallbackTake > 0) {
+            fresh = history.slice(-opts.fallbackTake);
+            _usedFallback = true;
+        } else {
+            if (!opts?.quiet) api.v1.ui.toast("Nothing new since the last stamp. Change Range to write earlier messages.", { type: "info" });
+            return null;
+        }
+    }
     // Size budget, newest kept.
     let _chars = 0, _cut = fresh.length;
     for (let i = fresh.length - 1; i >= 0; i--) {
@@ -65,7 +75,9 @@ async function buildStampScope(contactId: string): Promise<StampScope | null> {
     }
     const _trimmed = _cut > 0;
     if (_trimmed) fresh = fresh.slice(_cut);
-    const _since = _rng.take === 0 ? (marks[threadId] ? "since the last stamp" : "(never stamped: the whole chat)") : _rng.label.toLowerCase();
+    const _since = _usedFallback
+        ? `from the last ${opts!.fallbackTake} messages`
+        : (_rng.take === 0 ? (marks[threadId] ? "since the last stamp" : "(never stamped: the whole chat)") : _rng.label.toLowerCase());
     const rangeNote = `${fresh.length} message${fresh.length === 1 ? "" : "s"} ${_since}` + (_trimmed ? `, trimmed to the most recent that fit` : "");
 
     return {
@@ -159,6 +171,7 @@ async function openStoryPassageConfigModal(opts: {
     title: string;
     subtitle: (scope: StampScope) => string;
     showRange: boolean;
+    fallbackTake?: number;
     submitLabel: string;
     workingToast: string;
     errLogTag: string;
@@ -167,8 +180,14 @@ async function openStoryPassageConfigModal(opts: {
     openPreview: (contactId: string, scope: StampScope, prose: string) => Promise<void>;
     reopenSelf: (contactId: string) => Promise<void>;
 }): Promise<void> {
-    const scope = await buildStampScope(opts.contactId);
-    if (!scope) return;
+    const _stCheck = await getChatState();
+    const _cCheck = _stCheck.contacts.find(c => c.lorebookId === opts.contactId);
+    if (!_cCheck) return;
+    const _tidCheck = getThreadId(_stCheck.currentPersonaId, opts.contactId, !!_cCheck.isGroup);
+    if (!(_stCheck.threads[_tidCheck] || []).length) { api.v1.ui.toast("Nothing in this thread yet.", { type: "error" }); return; }
+    // 9.1.11: keep the modal open when showRange is true so Range remains reachable after stamping.
+    const scope = await buildStampScope(opts.contactId, { quiet: opts.showRange, fallbackTake: opts.fallbackTake });
+    if (!scope && !opts.showRange) return;
     let handle: any = null;
     const row = (label: string, value: string, cb: () => Promise<void>) => api.v1.ui.part.button({
         text: `${label}  \u00b7  ${value}`,
@@ -182,7 +201,7 @@ async function openStoryPassageConfigModal(opts: {
         handle = await navModalOpen({
             title: opts.title, size: "small",
             content: [
-                api.v1.ui.part.text({ text: opts.subtitle(scope), style: { fontSize: "0.78em", opacity: "0.7", margin: "0 0 10px", lineHeight: "1.45" } }),
+                api.v1.ui.part.text({ text: scope ? opts.subtitle(scope) : "Nothing new since the last stamp. Tap Range below to write earlier messages.", style: { fontSize: "0.78em", opacity: "0.7", margin: "0 0 10px", lineHeight: "1.45" } }),
                 ...(opts.showRange ? [row("\u21E4 Range", STAMP_RANGES[st.range % STAMP_RANGES.length].label, async () => {
                     const c = await getAppCache();
                     c.stamp_range = (st.range + 1) % STAMP_RANGES.length;
@@ -207,8 +226,11 @@ async function openStoryPassageConfigModal(opts: {
                     content: [
                         api.v1.ui.part.button({ text: "Cancel", style: { flex: "1", padding: "9px" }, callback: async () => { handle?.close(); } }),
                         api.v1.ui.part.button({
-                            text: opts.submitLabel, style: { flex: "2", padding: "9px", fontWeight: "bold" },
+                            text: opts.submitLabel,
+                            disabled: !scope,
+                            style: { flex: "2", padding: "9px", fontWeight: "bold", ...(!scope ? { opacity: "0.45" } : {}) },
                             callback: async () => {
+                                if (!scope) return;
                                 handle?.close();
                                 api.v1.ui.toast(opts.workingToast, { type: "info" });
                                 let prose = "";

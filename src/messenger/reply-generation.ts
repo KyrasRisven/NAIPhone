@@ -573,23 +573,23 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // blurb marker first; they become a blurb further on.
             // 8.66.0: a SCENE line updates the scene card and never reaches the chat.
             // 9.1.11: what it set, for a MODE line in the same reply (setChatSceneMode).
+            // Scene card, narrative wearing and hex writes wait until final commit so swipes/retries/rejected replies never mutate state.
             var _sceneGiven = { placeGiven: false, presentGiven: false };
+            var _pendingScenePatch: Partial<SceneCard> | null = null;
+            var _pendingSceneWearing = "";
             try {
                 const _sm = extractSceneMarker(replyText);
                 if (_sm.text !== replyText) {
                     replyText = _sm.text;
                     if (_sm.patch && !contact.isGroup && roleplayOn(contact)) {
-                        const _stid = getThreadId(currentPersonaId, contactId, false);
-                        const _card = await getSceneCard(_stid);
+                        const _card = await getSceneCard(threadId);
                         if (_card.auto) {
-                            await saveSceneCard(_stid, { ..._card, ..._sm.patch });
+                            _pendingScenePatch = _sm.patch;
                             _sceneGiven = { placeGiven: !!_sm.patch.place, presentGiven: !!_sm.patch.present };
-                            api.v1.log(`[Scene] updated: ${Object.keys(_sm.patch).map(k => k + " \u2192 " + (_sm.patch as any)[k]).join("; ")}`);
                         }
                         // 9.1.5: zero-token outfit sync; this turn then skips the extractor.
                         if (_sm.patch.wearing) {
-                            const _wearNow = _sm.patch.wearing;
-                            void applySceneWearingToNarrative(contactId, _wearNow).catch(() => {});
+                            _pendingSceneWearing = _sm.patch.wearing;
                         }
                     }
                 }
@@ -633,6 +633,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             } catch (e) { /* never block a reply */ }
             // 9.0.1: a hex they cast on you.
             var _hexCastVar: { text: string; source: string } | null = null;
+            var _pendingHexPatch: any = null;
+            var _pendingHexLog = "";
             try {
                 const _hx = extractHexMarker(replyText);
                 if (_hx.text !== replyText) {
@@ -640,17 +642,17 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     if (_hx.cast && !contact.isGroup && roleplayOn(contact) && !replyAsPersona
                         && await getRpSwitch("rp_npc_hex") && !hexIsActive(await getHex(currentPersonaId))) {
                         const _durIdx = _hx.cast.lasts === null ? 0 : _hx.cast.lasts === 5 ? 1 : 2;
-                        await setHex(currentPersonaId, {
+                        _pendingHexPatch = {
                             facts: _hx.cast.change, looks: _hx.cast.looks, casterId: contactId, cause: `c:${contactId}`,
                             awareness: "aware", othersNotice: true, durIdx: _durIdx, left: _hx.cast.lasts, wornOff: false,
                             creepIdx: 0, creepStep: 0, creepCount: 0
-                        });
+                        };
                         const _meName = await resolveDisplayName(currentPersonaId);
                         _hexCastVar = {
                             text: `${contact.displayName} has hexed ${_meName}: ${_hx.cast.change}${_hx.cast.lasts ? ` (wears off after ${_hx.cast.lasts} of their replies)` : ""}.`,
                             source: contact.displayName
                         };
-                        api.v1.log(`[Hex] ${contact.displayName} cast a hex on ${_meName}: ${_hx.cast.change}`);
+                        _pendingHexLog = `[Hex] ${contact.displayName} cast a hex on ${_meName}: ${_hx.cast.change}`;
                     }
                 }
             } catch (e) { /* never let a hex break a reply */ }
@@ -889,8 +891,26 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : extractedThought ? "Character thought, but did not reply." : "No reply came. Try again.", { type: "warning" });
         }
 
-        // 9.1.11: what LEAVE, MODE and HEX BROKEN do. A reply that is only an action runs it too.
+        // 9.1.11: what SCENE, HEX, LEAVE, MODE and HEX BROKEN do. Runs only on final accepted replies.
         const _applyReplyMarkers = async () => {
+            if (_pendingScenePatch) {
+                try {
+                    const _card = await getSceneCard(threadId);
+                    if (_card.auto) {
+                        await saveSceneCard(threadId, { ..._card, ..._pendingScenePatch });
+                        api.v1.log(`[Scene] updated: ${Object.keys(_pendingScenePatch).map(k => k + " \u2192 " + (_pendingScenePatch as any)[k]).join("; ")}`);
+                    }
+                } catch (e) { /* never let the card break a reply */ }
+            }
+            if (_pendingSceneWearing) {
+                void applySceneWearingToNarrative(contactId, _pendingSceneWearing).catch(() => {});
+            }
+            if (_pendingHexPatch) {
+                try {
+                    await setHex(currentPersonaId, _pendingHexPatch);
+                    if (_pendingHexLog) api.v1.log(_pendingHexLog);
+                } catch (e) { /* never let a hex break a reply */ }
+            }
             for (const _bid of _hexBrokenIds) {
                 try {
                     const _hx = await getHex(_bid);

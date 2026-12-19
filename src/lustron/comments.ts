@@ -127,13 +127,17 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
     const comments = post.comments || [];
 
     const chatState = await getChatState();
+    const adultSources = await loadAdultCheckSources();
+    // 9.1.11: Lustron requires a known age of 18+ for creators and commenters.
+    if (!isContactKnownAdultSync(creatorId, adultSources)) return false;
     const prefs = await getPrefs();
     const personaId = chatState.currentPersonaId;
     const { usersPct, intl: usersIntl, filters: fanFilters } = lustronReadCommentPrefs(prefs);
     const creatorContact = chatState.contacts.find(c => c.lorebookId === creatorId && !c.isGroup) || null;
     const otherContacts = chatState.contacts.filter(c =>
         !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== personaId &&
-        c.lorebookId !== creatorId && c.inContacts !== false && isLustronBackgroundActivityEligible(c)
+        c.lorebookId !== creatorId && c.inContacts !== false && isLustronBackgroundActivityEligible(c) &&
+        isContactKnownAdultSync(c.lorebookId, adultSources)
     );
 
     // ── Who comments ─────────────────────────────────────────────────────────
@@ -144,6 +148,10 @@ async function generateLustronComment(creatorId: string, postId: string, forcedA
         ? chatState.contacts.find(c => c.lorebookId === forcedAuthorId && !c.isGroup)
         : null;
     if (forcedContact) {
+        if (!isContactKnownAdultSync(forcedContact.lorebookId, adultSources)) {
+            await adultBlockedToast("Lustron", forcedContact.lorebookId, forcedContact.displayName, adultSources);
+            return false;
+        }
         role = forcedContact.lorebookId === creatorId ? "creator" : "contact";
         finalAuthorId = forcedContact.lorebookId;
     } else if (forcedAuthorId === COMMENT_FORCE_RANDOM) {
@@ -543,6 +551,7 @@ async function buildLustronCommentSection(post: LustronPost, creatorId: string, 
                         authorTag: "Creator",
                         allowRandom: true,
                         usersActivity: lustronReadCommentPrefs(await getPrefs()).usersPct,
+                        adultsOnly: true,
                         onPick: async (forced) => { await lustronRunCommentGeneration(creatorId, post.id, forced); }
                     });
                 }

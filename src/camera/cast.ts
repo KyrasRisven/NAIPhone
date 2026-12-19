@@ -24,13 +24,17 @@ function applyCastOutfit(prompt: string, negative: string, outfit: string, force
     const lower = prompt.toLowerCase();
     if (UNDRESSED_WORDS.some(w => new RegExp(`\\b${w}\\b`).test(lower))) return { prompt, negative };
     const wantCov = validateOutfitSlotCoverage(want);
-    const replaceAllClothing = forceReplaceAll || wantCov.isUndressed || wantCov.hasFullBody || (wantCov.hasTop && wantCov.hasBottom);
-    const replaceTop = replaceAllClothing || wantCov.hasTop;
+    // 9.1.11: match mergeOutfitTagsBySlot so outerwear does not replace tops/dresses and shoes replace old shoes.
+    const hasInnerTop = wantCov.matchedTop.some(t => !isOuterwearTag(t));
+    const replaceAllClothing = forceReplaceAll || wantCov.isUndressed || wantCov.hasFullBody || (hasInnerTop && wantCov.hasBottom);
+    const replaceTop = replaceAllClothing || hasInnerTop;
+    const replaceOuter = replaceAllClothing || wantCov.matchedTop.length > 0;
+    const replaceShoes = replaceAllClothing || want.some(_isShoeTag);
     const replaceBottom = replaceAllClothing || wantCov.hasBottom;
     const wantSet = new Set(want.map(t => t.toLowerCase()));
     const kept: string[] = [], dropped: string[] = [];
     parts.forEach((p, i) => {
-        if (i > 0 && !wantSet.has(p.toLowerCase()) && isClothingTag(p)) {
+        if (i > 0 && !wantSet.has(p.toLowerCase()) && (isClothingTag(p) || (replaceShoes && _isShoeTag(p)))) {
             if (replaceAllClothing) {
                 dropped.push(p);
                 return;
@@ -38,7 +42,8 @@ function applyCastOutfit(prompt: string, negative: string, outfit: string, force
             const pSlot = classifyOutfitTagSlot(p);
             const conflict =
                 (pSlot === "full_body" && (replaceTop || replaceBottom)) ||
-                (pSlot === "top" && replaceTop) ||
+                (pSlot === "top" && (isOuterwearTag(p) ? replaceOuter : replaceTop)) ||
+                (replaceShoes && pSlot !== "full_body" && pSlot !== "top" && pSlot !== "bottom" && _isShoeTag(p)) ||
                 (pSlot === "bottom" && replaceBottom);
             if (conflict) {
                 dropped.push(p);

@@ -116,6 +116,14 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Settings › a setting that you never changed follows the new standard value of an update.
 - Fixed: Outfits › the window of current outfits no longer offers "Only this chat" when no chat is open.
 - Fixed: Apps › an app that you remove no longer gives clothes or live streams. A live stream comes back after a reload.
+- Fixed: Lustron › age checks now run on creators, comments, the comment picker, peer lists, collaboration polls, collaboration image posts, and background activity. Only contacts with a known age of 18 or more can join or appear.
+- Fixed: Clickr › Oopsie image prompts now work properly when the chat is in person.
+- Fixed: Snapshots › a snapshot on an older message no longer pulls in the latest chat messages, no longer repeats the transcript, and no longer adds image-bracket instructions that conflict with the snapshot format.
+- Fixed: Plix and Director › bold labels such as "**DO:**", "**SAY:**", "**WANTS:**", "**RECAP:**", "**GAP:**", and "**ENDING:**" are now parsed correctly instead of dropping Plix actions or keeping stray asterisks.
+- Fixed: Messenger › swiped, retried, or rejected replies no longer change the scene card, the narrative outfit, or cast a hex on you. Only the accepted final reply applies them.
+- Fixed: Contacts › Link Lorebook no longer wipes an existing non-empty chat when the old entry has an empty chat, and now keeps unread marks and reply attributions.
+- Fixed: Outfits and Camera Cast › putting on a jacket or coat no longer removes the shirt or dress, and new shoes replace old shoes. A manual Camera Cast outfit now takes priority over provider and story outfits, patch outfits keep the outfit of the day, and removed garments leave the positive image prompt.
+- Fixed: Story › after you stamp a chat, Write as prose still opens so you can change Range, and Hand off to the story uses the recent messages instead of getting stuck.
 - Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
 - Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).
 - Fixed: Mapr › an AI schedule that fails or comes back empty no longer erases the old schedule (Mapr 1.0.58).

@@ -59,8 +59,9 @@ async function snapshotMomentBlock(contactId: string, atMsgId: string): Promise<
     return lines.join("\n");
 }
 
-async function buildSceneShotGenerationContext(contactId: string): Promise<{ messages: Message[]; params: GenerationParams } | null> {
-    const baseCtx = await buildChatGenerationContext(contactId, true, false, true);
+// 9.1.11: includeImageProtocol=false omits [ IMAGE SENDING PROTOCOL ] for text snapshots; stripTranscript=true removes chat transcript for pinned moments.
+async function buildSceneShotGenerationContext(contactId: string, includeImageProtocol: boolean = true, stripTranscript: boolean = false): Promise<{ messages: Message[]; params: GenerationParams } | null> {
+    const baseCtx = await buildChatGenerationContext(contactId, true, !includeImageProtocol, includeImageProtocol);
     if (!baseCtx) return null;
 
     const cleanedMessages = baseCtx.messages
@@ -72,17 +73,19 @@ async function buildSceneShotGenerationContext(contactId: string): Promise<{ mes
         })
         .filter((m) => (m.content || "").trim().length > 0) as Message[];
 
-    const _imgProto = (await getLlmInstructionText("image_gen_prompt")) || "";
-    if (_imgProto && !cleanedMessages.some(m => (m.content || "").includes("[ IMAGE SENDING PROTOCOL ]"))) {
-        const sysIdx = cleanedMessages.findIndex(m => m.role === "system");
-        if (sysIdx >= 0) cleanedMessages[sysIdx] = { ...cleanedMessages[sysIdx], content: `${cleanedMessages[sysIdx].content}\n\n${_imgProto}` };
-        else cleanedMessages.unshift({ role: "system", content: _imgProto });
+    if (includeImageProtocol) {
+        const _imgProto = (await getLlmInstructionText("image_gen_prompt")) || "";
+        if (_imgProto && !cleanedMessages.some(m => (m.content || "").includes("[ IMAGE SENDING PROTOCOL ]"))) {
+            const sysIdx = cleanedMessages.findIndex(m => m.role === "system");
+            if (sysIdx >= 0) cleanedMessages[sysIdx] = { ...cleanedMessages[sysIdx], content: `${cleanedMessages[sysIdx].content}\n\n${_imgProto}` };
+            else cleanedMessages.unshift({ role: "system", content: _imgProto });
+        }
     }
 
     for (let i = cleanedMessages.length - 1; i >= 0; i--) {
         if (cleanedMessages[i].role === 'user') {
             cleanedMessages.splice(i, 1);
-            break;
+            if (!stripTranscript) break;
         }
     }
 
@@ -142,9 +145,9 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
     isGeneratingSceneShot = true;
     await renderChatWindow(contactId, false);
     try {
-        const ctx = await buildSceneShotGenerationContext(contactId);
-        if (!ctx) { api.v1.ui.toast("Could not read the scene.", { type: "error" }); return; }
         const _moment = atMsgId ? await snapshotMomentBlock(contactId, atMsgId) : "";
+        const ctx = await buildSceneShotGenerationContext(contactId, false, !!_moment);
+        if (!ctx) { api.v1.ui.toast("Could not read the scene.", { type: "error" }); return; }
         // ── 8.63.0: known facts, so the model describes the moment instead of
         // inventing it. Clothes come from the script, not from the model, unless
         // the story says they changed.
@@ -227,11 +230,13 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
             + (_facts ? `\n[ KNOWN FACTS ]\n${_facts}` : "")
             + (_moment ? `\n[ THE MOMENT ]\n${_moment}` : "");
         const _base = ctx.messages.slice(0, -1);
-        const _full = await buildChatGenerationContext(contactId);
-        const _tx = _full ? _full.messages.find(m => m.role === "user" && /Recent Messages Transcript|\n[^\n]+: /.test(String(m.content || ""))) : null;
         // With a marked moment, the moment block is the transcript that matters;
         // the full latest transcript only pulls the photo toward the present.
-        if (!_moment && _tx && !_base.some(m => m.content === _tx.content)) _base.push({ role: "user", content: cleanSceneShotContextText(String(_tx.content || "")) } as Message);
+        if (!_moment && !_base.some(m => m.role === "user")) {
+            const _full = await buildChatGenerationContext(contactId, true, true, false);
+            const _tx = _full ? _full.messages.find(m => m.role === "user" && /Recent Messages Transcript|\n[^\n]+: /.test(String(m.content || ""))) : null;
+            if (_tx) _base.push({ role: "user", content: cleanSceneShotContextText(String(_tx.content || "")) } as Message);
+        }
         _base.push({ role: "user", content: povRule } as Message);
         // A description, not a story: keep it steady.
         const _params = { ...ctx.params, max_tokens: 1400, temperature: Math.min(Number((ctx.params as any).temperature ?? 1), 0.5) } as GenerationParams;

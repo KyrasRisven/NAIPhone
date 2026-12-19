@@ -442,6 +442,12 @@ async function isContactKnownAdult(contactId: string, sources?: AdultCheckSource
     return !r.under18 && r.age !== null;
 }
 
+// 9.1.11: sync adult check when AdultCheckSources are already loaded.
+function isContactKnownAdultSync(contactId: string, sources: AdultCheckSources): boolean {
+    const r = readContactAges(contactId, sources);
+    return r.adultOverride || (!r.under18 && r.age !== null);
+}
+
 // The toast when the age check refuses a contact, with the reason and the fix.
 async function adultBlockedToast(app: string, contactId: string, name: string, sources?: AdultCheckSources): Promise<void> {
     const r = readContactAges(contactId, sources || await loadAdultCheckSources());

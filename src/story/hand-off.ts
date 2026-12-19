@@ -56,6 +56,7 @@ async function handoffToStory(contactId: string): Promise<void> {
         title: "Hand off to the story",
         subtitle: (scope) => `The story picks up the moment this conversation with ${scope.otherName} leaves off. Nothing is summarised and nothing jumps ahead.`,
         showRange: false,
+        fallbackTake: 24,
         submitLabel: "Hand off",
         workingToast: "Picking the story up\u2026",
         errLogTag: "[Hand-off] generation failed",

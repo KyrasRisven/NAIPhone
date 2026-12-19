@@ -95,7 +95,8 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
     try {
         // ── Stage 1: image sent to wrong contact ──────────────────────────────
         if (targetContact.isGroup) _forcedGenSenderId = charaId;
-        const ctx1 = await buildChatGenerationContext(targetContact.lorebookId, true);
+        // 9.1.11: force image sending protocol even for in-person chats.
+        const ctx1 = await buildChatGenerationContext(targetContact.lorebookId, true, false, true);
         _forcedGenSenderId = null;
         if (!ctx1) return;
 

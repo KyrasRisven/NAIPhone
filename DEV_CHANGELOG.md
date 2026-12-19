@@ -4,6 +4,16 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Bug check, sixth pass
+- Lustron adult checks (`B21`): added sync helper `isContactKnownAdultSync(contactId, sources)` in `src/contacts/character-sheet.ts` and `adultsOnly?: boolean` on `openCommentSourcePicker`. Enforced adult status in `generateLustronComment` (creator, random contacts, forced contact), `triggerBackgroundLustronActivity` (eligible creators and comment targets), `lustronApplyPollWinner` (collab poll winner fallback to unnamed), `lustronResolvePeerCharIds`, `lustronPeerCharIdDisplayNames`, `lustronCollabPollNamePool`, `lustronBuildCollabPollOptionsBlock`, `lustronBuildCreatorsProfilesBlock`, `lustronGenerateCreatorProfile` (creator and peer hints), and `lustronGeneratePost` (creator check and `validCollabIds`).
+- Clickr Oopsie (`B04`): `runOopsie` Stage 1 now calls `buildChatGenerationContext(targetContact.lorebookId, true, false, true)` so in-person chats keep `[ IMAGE SENDING PROTOCOL ]` and the extra image token budget.
+- Snapshots (`B08`): `buildSceneShotGenerationContext` now accepts `includeImageProtocol` (default `true`) and `stripTranscript` (default `false`). `takeSnapshot` calls it with `(contactId, false, !!_moment)` and fetches a fallback user transcript only when `!_moment && !_base.some(m => m.role === "user")`.
+- Bold label parsers (`B09`): `askPlix`, `generateContactSecret`, `writeChatTimeSkip`, and `generateStoryArc` accept optional bold markers on both sides of `:` (`(?:\*\*)?\s*:\s*(?:\*\*)?\s*`) and strip stray leading `**`.
+- Deferred reply mutations (`B13`): `generateChatReply` now stores `_pendingScenePatch`, `_pendingSceneWearing`, `_pendingHexPatch`, and `_pendingHexLog` during the retry loop and applies them inside `_applyReplyMarkers` on final accepted non-`_alt` commits only.
+- Lorebook migration (`B18`): `migrateLorebookId` skips empty-over-non-empty thread overwrites, updates `msg.replyBy`, and rekeys `unread_seen.at`.
+- Outfits and Camera Cast (`B29`, `B30`): `applyCastOutfit` mirrors `mergeOutfitTagsBySlot`'s `isOuterwearTag` and `_isShoeTag` rules. `upsertImgRequest` prioritizes manual Camera Cast outfits over provider/narrative outfits, merges `dailyOutfitWithout` under provider `patch` layers, and strips bare `suppressTags` garments from positive `charPromptFinal` using `garmentTagMatchesPiece`.
+- Stamp and Hand-off (`B32`): `buildStampScope` accepts `{ quiet?, fallbackTake? }`. `openStoryPassageConfigModal` checks thread non-emptiness first, stays open with a disabled submit button when `showRange` is true and scope is null, and accepts `fallbackTake`. `handoffToStory` passes `fallbackTake: 24`.
+
 ### Zip import (bridge 8.4.36)
 - The bridge adds `.zip` to `accept` of the file input in the User Scripts window, just before the file box opens. Its `change` listener keeps a zip away from NovelAI, and `readZipScripts` reads the `.naiscript` files with JSZip.
 - The scripts go into `showReleasePicker`, the list of Latest release. `rel.zip` is the file name, and each script holds its file in `data`.

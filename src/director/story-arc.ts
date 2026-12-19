@@ -298,11 +298,11 @@ async function draftArcWithModel(scope: ArcScope, idea: string): Promise<StoryAr
     const genParams = await getEffectiveGenParams();
     const raw = await generateShortAnswer(sys ? [{ role: "system", content: sys }, { role: "user", content: user }] : [{ role: "user", content: user }], genParams, 650, "Story arc");
     const beats = Array.from(raw.matchAll(/^\s*(?:[-*\u2022]|\d+[.)])?\s*(?:\*\*)?BEAT(?:\s*\d+)?(?:\*\*)?\s*:\s*(.+)$/gim)).map(m => m[1].replace(/^\*\*\s*/, "").trim()).filter(Boolean).slice(0, 10);
-    const endM = raw.match(/^\s*(?:[-*\u2022]\s*)?(?:\*\*)?ENDING(?:\*\*)?\s*:\s*([\s\S]+)$/im);
+    const endM = raw.match(/^\s*(?:[-*\u2022]\s*)?(?:\*\*)?ENDING(?:\*\*)?\s*:\s*(?:\*\*)?\s*([\s\S]+)$/im);
     if (!beats.length && !endM) return null;
     const arc = (await getArc(scope)) || emptyStoryArc();
     if (beats.length) arc.beats = beats.map(t => ({ id: arcBeatId(), text: t }));
-    if (endM) arc.ending = endM[1].replace(/\s+/g, " ").trim().slice(0, 500);
+    if (endM) arc.ending = endM[1].replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 500);
     arc.enabled = true;
     delete arc.pendingBeatId;
     arc.sinceCheck = 0;

@@ -118,20 +118,21 @@ function lustronPickUnnamedCollab(gender: "male" | "female" | ""): string {
     return roll <= 50 ? "unnamed male" : "unnamed female";
 }
 
-function lustronPeerCharIdDisplayNames(peerCharIds: string[], chatState: ChatStorage): string[] {
+function lustronPeerCharIdDisplayNames(peerCharIds: string[], chatState: ChatStorage, adultSources?: AdultCheckSources): string[] {
     const names: string[] = [];
     const seen = new Set<string>();
     for (const peerCharId of peerCharIds) {
         const norm = (peerCharId || "").trim().toLowerCase();
         if (!norm) continue;
         const contact = chatState.contacts.find(c =>
-            !c.isGroup && (
+            !c.isGroup && !isDeletedContact(chatState, c.lorebookId) && (
                 (c.charId || "").trim().toLowerCase() === norm ||
                 cleanNameForContext(c.displayName || "").trim().toLowerCase() === norm ||
                 (c.lorebookId || "").trim().toLowerCase() === norm
             )
         );
-        const dn = (contact?.displayName || "").trim();
+        if (!contact || (adultSources && !isContactKnownAdultSync(contact.lorebookId, adultSources))) continue;
+        const dn = (contact.displayName || "").trim();
         if (!dn || seen.has(dn.toLowerCase())) continue;
         seen.add(dn.toLowerCase());
         names.push(dn);
@@ -143,14 +144,16 @@ function lustronCollabPollNamePool(
     creatorId: string,
     creator: LustronCreator,
     data: LustronData,
-    chatState: ChatStorage
+    chatState: ChatStorage,
+    adultSources?: AdultCheckSources
 ): string[] {
     const pool = new Set<string>();
-    for (const dn of lustronPeerCharIdDisplayNames(creator.peers || [], chatState)) {
+    for (const dn of lustronPeerCharIdDisplayNames(creator.peers || [], chatState, adultSources)) {
         pool.add(dn);
     }
     for (const [id] of Object.entries(data.creators || {})) {
-        if (id === creatorId) continue;
+        if (id === creatorId || isDeletedContact(chatState, id)) continue;
+        if (adultSources && !isContactKnownAdultSync(id, adultSources)) continue;
         const contact = chatState.contacts.find(c => c.lorebookId === id);
         const realName = (contact?.displayName || "").trim();
         if (realName) pool.add(realName);
@@ -177,13 +180,14 @@ function lustronBuildCollabPollOptionsBlock(
     creatorId: string,
     creator: LustronCreator,
     data: LustronData,
-    chatState: ChatStorage
+    chatState: ChatStorage,
+    adultSources?: AdultCheckSources
 ): string {
     const otherPseudonyms = Object.entries(data.creators || {})
-        .filter(([id]) => id !== creatorId)
+        .filter(([id]) => id !== creatorId && !isDeletedContact(chatState, id) && (!adultSources || isContactKnownAdultSync(id, adultSources)))
         .map(([, c]) => (c.name || "").trim())
         .filter(Boolean);
-    const acquainted = lustronPeerCharIdDisplayNames(creator.peers || [], chatState);
+    const acquainted = lustronPeerCharIdDisplayNames(creator.peers || [], chatState, adultSources);
     const lines: string[] = [
         "names, choose from options listed below."
     ];
@@ -245,9 +249,10 @@ async function lustronResolvePeerCharIds(
     authorContact: ChatContact | null,
     chatState: ChatStorage
 ): Promise<string[]> {
+    const adultSources = await loadAdultCheckSources();
     const allEntries = await api.v1.lorebook.entries();
     const loreKeysById = buildLoreKeysByIdFromEntries(allEntries);
-    const contacts = chatState.contacts.filter(c => !c.isGroup && !isDeletedContact(chatState, c.lorebookId));
+    const contacts = chatState.contacts.filter(c => !c.isGroup && !isDeletedContact(chatState, c.lorebookId) && isContactKnownAdultSync(c.lorebookId, adultSources));
     const authorCharId = (authorContact?.charId || "").trim().toLowerCase();
     const authorLb = (authorContact?.lorebookId || "").trim().toLowerCase();
     const out: string[] = [];
@@ -313,10 +318,11 @@ async function lustronBuildChatTranscripts(authorId: string, chatState: ChatStor
     return out.trim();
 }
 
-function lustronBuildCreatorsProfilesBlock(data: LustronData, chatState: ChatStorage): string {
+function lustronBuildCreatorsProfilesBlock(data: LustronData, chatState: ChatStorage, adultSources?: AdultCheckSources): string {
     const lines = ["[ 'LUSTRON' ADULT PAID SUBSCRIPTION SERVICE — ALL MEMBERS PROFILES ]"];
     for (const [cid, creator] of Object.entries(data.creators)) {
         if (isDeletedContact(chatState, cid)) continue;
+        if (adultSources && !isContactKnownAdultSync(cid, adultSources)) continue;
         const postCount = Array.isArray(creator.posts) ? creator.posts.length : 0;
         const fetList = (creator.fetishes || []).join(", ");
         // 9.1.6: no empty "Featured fetishes:" line when the creator has none.
@@ -444,10 +450,16 @@ function lustronParsePollPost(text: string, pollKind: LustronPollKind): { text: 
 
 async function lustronGenerateCreatorProfile(contact: ChatContact): Promise<void> {
     const chatState = await getChatState();
+    const adultSources = await loadAdultCheckSources();
+    const displayName = contact.displayName || contact.lorebookId;
+    // 9.1.11: Lustron profiles and peer lists require a known age of 18+.
+    if (!isContactKnownAdultSync(contact.lorebookId, adultSources)) {
+        await adultBlockedToast("Lustron", contact.lorebookId, displayName, adultSources);
+        return;
+    }
     const loreSection = await lustronCollectLoreSection(contact.lorebookId);
     const bloomrBlock = await buildBloomrProfileContextBlock(contact);
-    const displayName = contact.displayName || contact.lorebookId;
-    const _allContacts = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== contact.lorebookId && !isDeletedContact(chatState, c.lorebookId));
+    const _allContacts = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== contact.lorebookId && !isDeletedContact(chatState, c.lorebookId) && isContactKnownAdultSync(c.lorebookId, adultSources));
     const _relIds = [contact.lorebookId, ..._allContacts.map(c => c.lorebookId)];
     const _relLines = await buildRelationshipContextLines(_relIds, await getRelationships());
     const _peersHint = _allContacts.length
@@ -537,6 +549,17 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     }
 
     const chatState = await getChatState();
+    const adultSources = await loadAdultCheckSources();
+    const authorContact = chatState.contacts.find(c => c.lorebookId === creatorId) || null;
+    const realName = (authorContact?.displayName || "").trim() || await resolveDisplayName(creatorId);
+    // 9.1.11: Lustron posts and collab partners require a known age of 18+.
+    if (!isContactKnownAdultSync(creatorId, adultSources)) {
+        if (!silent) await adultBlockedToast("Lustron", creatorId, realName, adultSources);
+        return false;
+    }
+    const validCollabIds = (creator.collab || []).filter(id =>
+        /^unnamed (male|female)$/i.test(id) || (!isDeletedContact(chatState, id) && isContactKnownAdultSync(id, adultSources))
+    );
     let postType = applyLustronMix(lustronSelectPostType(creator.posts || []), await getLustronMix());
     // 8.71.0: with chat images switched off, no image posts.
     if (postType === "image" && await chatImagesBlocked()) postType = "story";
@@ -546,8 +569,6 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     const _lustronDirLine = (_lustronDirGlobal || _lustronDirOwn)
         ? "\n\nContent direction for this post" + (_lustronDirOwn ? ` (this account): ${_lustronDirOwn}` : "") + (_lustronDirGlobal ? `${_lustronDirOwn ? "; " : ": "}${_lustronDirGlobal}` : "") + ". Follow it unless it conflicts with the character."
         : "";
-    const authorContact = chatState.contacts.find(c => c.lorebookId === creatorId) || null;
-    const realName = (authorContact?.displayName || "").trim() || await resolveDisplayName(creatorId);
     const pseudonym = (creator.name || "").trim();
     const authorLabel = pseudonym && pseudonym.toLowerCase() !== realName.toLowerCase()
         ? `${realName} (${pseudonym})`
@@ -557,8 +578,8 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     const transcripts = await lustronBuildChatTranscripts(creatorId, chatState, 20);
     extraMention += transcripts;
     // 8.71.0: name the collab partners, so their lorebook entries are read too.
-    if (postType === "image" && (creator.collab || []).length) {
-        const _cn = (creator.collab || []).filter(id => !/^unnamed (male|female)$/i.test(id) && !isDeletedContact(chatState, id)).map(id =>
+    if (postType === "image" && validCollabIds.length) {
+        const _cn = validCollabIds.filter(id => !/^unnamed (male|female)$/i.test(id)).map(id =>
             (chatState.contacts.find(c => c.lorebookId === id)?.displayName || "").trim()).filter(Boolean);
         if (_cn.length) extraMention += "\n" + _cn.join(", ");
     }
@@ -583,9 +604,9 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
             : (_fetList.length > 0 ? `\nIt may demonstrate one of the following fetishes: ${_fetList.join(", ")}.` : "");
         let collabPart = "";
         let collabDisplayNames: string[] = [];
-        const hasCollab = (creator.collab || []).length > 0;
+        const hasCollab = validCollabIds.length > 0;
         if (hasCollab) {
-            const names = (creator.collab || []).map(id => {
+            const names = validCollabIds.map(id => {
                 const collabCreator = data.creators[id];
                 const pseudonym = (collabCreator?.name || "").trim();
                 const contact = chatState.contacts.find(c => c.lorebookId === id);
@@ -602,7 +623,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
             ? `\nThe following condition is obligatory for this post: ${(creator.trivia || []).join("; ")}.`
             : "";
         // 8.71.0: the example's people tag follows who is actually in the photo.
-        const _gs = [await getContactNormalizedGender(creatorId), ...(hasCollab ? await Promise.all((creator.collab || []).slice(0, 1).map(id => /^unnamed male$/i.test(id) ? Promise.resolve("male" as const) : /^unnamed female$/i.test(id) ? Promise.resolve("female" as const) : getContactNormalizedGender(id))) : [])];
+        const _gs = [await getContactNormalizedGender(creatorId), ...(hasCollab ? await Promise.all(validCollabIds.slice(0, 1).map(id => /^unnamed male$/i.test(id) ? Promise.resolve("male" as const) : /^unnamed female$/i.test(id) ? Promise.resolve("female" as const) : getContactNormalizedGender(id))) : [])];
         const _girls = _gs.filter(g => g !== "male").length, _boys = _gs.filter(g => g === "male").length;
         const exampleGirlCount = [_girls ? `${_girls}girl${_girls > 1 ? "s" : ""}` : "", _boys ? `${_boys}boy${_boys > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ") || "1girl";
         let imageExample = `Caption line matching the creator's voice
@@ -629,7 +650,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     } else {
         const roll = api.v1.random.int(1, 100);
         pollKind = roll <= 30 ? "collab" : roll <= 80 ? "fetish" : "trivia";
-        if (pollKind === "collab" && lustronCollabPollNamePool(creatorId, creator, data, chatState).length < 2) {
+        if (pollKind === "collab" && lustronCollabPollNamePool(creatorId, creator, data, chatState, adultSources).length < 2) {
             pollKind = lustronPickAlternatePollKind();
         }
         const fetishOpen = lustronSpicinessLabel("fetish", spiciness);
@@ -638,7 +659,7 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         let example = "";
         if (pollKind === "collab") {
             pollTypeLine = "The poll must define a participant of upcoming collaboration.";
-            pollSubjectLine = lustronBuildCollabPollOptionsBlock(creatorId, creator, data, chatState);
+            pollSubjectLine = lustronBuildCollabPollOptionsBlock(creatorId, creator, data, chatState, adultSources);
             example = `My twister mat arrived today! Who do I call over to play with?
 - PsychoBunny
 - SassyHime
@@ -674,9 +695,9 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         const personaId = chatState.currentPersonaId;
         // 8.71.0: with only one id this always came back empty.
         const _relIds = [creatorId, ...Object.keys(data.creators), ...chatState.contacts.filter(c => !c.isGroup).map(c => c.lorebookId)]
-            .filter(id => id && id !== personaId && id !== PROTAGONIST_ID && !isDeletedContact(chatState, id));
+            .filter(id => id && id !== personaId && id !== PROTAGONIST_ID && !isDeletedContact(chatState, id) && isContactKnownAdultSync(id, adultSources));
         const filteredRel = await buildRelationshipContextLines(_relIds, relationships);
-        section2 = [filteredRel.join("\n"), lustronBuildCreatorsProfilesBlock(data, chatState), bloomrBlock].filter(Boolean).join("\n\n");
+        section2 = [filteredRel.join("\n"), lustronBuildCreatorsProfilesBlock(data, chatState, adultSources), bloomrBlock].filter(Boolean).join("\n\n");
     }
     section2 += `\n\n${transcripts}`;
 

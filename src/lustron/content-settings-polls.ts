@@ -223,6 +223,7 @@ async function lustronApplyPollWinner(
         if (!creator.trivia.includes(label)) creator.trivia.push(label);
     } else if (kind === "collab") {
         creator.collab = creator.collab || [];
+        const adultSources = await loadAdultCheckSources();
         const allEntries = await api.v1.lorebook.entries();
         const loreKeysById = buildLoreKeysByIdFromEntries(allEntries);
         let peerId = lustronResolveCollabPeerId(label, data, chatState, loreKeysById);
@@ -237,6 +238,10 @@ async function lustronApplyPollWinner(
                 const hit = lustronResolveContactByName(cand, _cs, loreKeysById);
                 if (hit?.lorebookId) { peerId = hit.lorebookId; break; }
             }
+        }
+        // 9.1.11: collab partners on Lustron must have a known age of 18+.
+        if (peerId && !isContactKnownAdultSync(peerId, adultSources)) {
+            peerId = "";
         }
         if (!peerId) {
             const gender = await getContactNormalizedGender(authorId);

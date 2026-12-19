@@ -31,18 +31,24 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
     };
     for (const tid of Object.keys(state.threads)) {
         const to = Object.prototype.hasOwnProperty.call(_newTid, tid) ? _newTid[tid] : "";
-        // Messages that the new id has already (a deleted contact with that entry) stay, in order of time.
-        if (to && (state.threads[to] || []).length && state.threads[tid].length) {
-            state.threads[tid] = [...state.threads[to], ...state.threads[tid]].sort((a, b) => (a?.timestamp || 0) - (b?.timestamp || 0));
+        if (!to || to === tid) continue;
+        const oldMsgs = Array.isArray(state.threads[tid]) ? state.threads[tid] : [];
+        const existingMsgs = Array.isArray(state.threads[to]) ? state.threads[to] : [];
+        // 9.1.11: merge non-empty threads, and never let an empty old thread wipe an existing target thread.
+        if (existingMsgs.length && oldMsgs.length) {
+            state.threads[tid] = [...existingMsgs, ...oldMsgs].sort((a, b) => (a?.timestamp || 0) - (b?.timestamp || 0));
+        } else if (existingMsgs.length && !oldMsgs.length) {
+            delete state.threads[tid];
         }
     }
     _rekeyChats(state.threads);
     _rekeyChats(state.threadThoughts);
     _rekeyChats(state.threadRealism);
-    // Message senderIds inside all threads
+    // Message senderIds and replyBy inside all threads
     for (const msgs of Object.values(state.threads as Record<string, any[]>)) {
         for (const msg of (msgs || [])) {
             if (msg.senderId === oldId) msg.senderId = newId;
+            if (msg.replyBy === oldId) msg.replyBy = newId;
         }
     }
     // Contact array fields (memberIds, lorebookAwareness, chatsAwareness)
@@ -151,7 +157,7 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
     } catch {}
     // 7. 9.1.11: the past scenes, the unread marks, the reference photos and the own Bloomr profile.
     try { const a = await getSceneArchive(); if (_rekeyChats(a)) await saveSceneArchive(a); } catch {}
-    try { const u = await getUnreadSeen(); if (_rekeyChats(u.threads)) await saveUnreadSeen(u); } catch {}
+    try { const u = await getUnreadSeen(); const c1 = _rekeyChats(u.threads); const c2 = _rekeyChats(u.at); if (c1 || c2) await saveUnreadSeen(u); } catch {}
     try {
         const refs = await getImageReferencesStore();
         if (refs[oldId]) {

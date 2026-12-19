@@ -111,10 +111,10 @@ async function writeChatTimeSkip(contactId: string, spanIdx: number, mode: "pass
 
     const genParams = await getEffectiveGenParams();
     const raw = await generateShortAnswer([{ role: "system", content: sys }, { role: "user", content: user }], genParams, 600, "Director");
-    const recapM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?RECAP(?:\*\*)?\s*:\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?GAP(?:\*\*)?\s*:|$)/im);
-    const gapM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?GAP(?:\*\*)?\s*:\s*([\s\S]*)$/im);
-    const recap = (recapM ? recapM[1] : "").replace(/\s+/g, " ").trim().slice(0, 1200);
-    let gap = (gapM ? gapM[1] : "").replace(/\s+/g, " ").trim().slice(0, 600);
+    const recapM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?RECAP(?:\*\*)?\s*:\s*(?:\*\*)?\s*([\s\S]*?)(?=\n\s*(?:[-*]\s*)?(?:\*\*)?GAP(?:\*\*)?\s*:|$)/im);
+    const gapM = raw.match(/^\s*(?:[-*]\s*)?(?:\*\*)?GAP(?:\*\*)?\s*:\s*(?:\*\*)?\s*([\s\S]*)$/im);
+    const recap = (recapM ? recapM[1] : "").replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 1200);
+    let gap = (gapM ? gapM[1] : "").replace(/^\*\*\s*/, "").replace(/\s+/g, " ").trim().slice(0, 600);
     if (!gap && mode === "custom") gap = customText.trim();
     if (!recap && !gap) throw new Error("time skip: model returned nothing usable");
 
