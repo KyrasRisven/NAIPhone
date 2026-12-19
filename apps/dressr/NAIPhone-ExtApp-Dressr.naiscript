@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.13.2
+version: 1.13.3
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.13.2)
+// NAIPhone External App: Dressr (v1.13.3)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.13.2";
+const DRESSR_VERSION = "1.13.3";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -1296,6 +1296,15 @@ function normalizeState(raw: any): DressrState {
             }
         }
     }
+    // 1.13.3: an older version could leave a locked piece in two slots after an
+    // edit of its slot. It stays only in the slot it has now.
+    for (const w of Object.values(base.wardrobes)) {
+        for (const k of WEAR_KEYS) {
+            const it = base.itemsById[w.equippedBySlot[k] || ""];
+            if (it && it.slot !== wearKeySlot(k) && WEAR_KEYS.some(k2 => k2 !== k && w.equippedBySlot[k2] === it.id)) delete w.equippedBySlot[k];
+        }
+        compactAccessoryKeys(w.equippedBySlot);
+    }
     // 1.5.0: locked pieces are on.
     enforceItemLocks(base);
     return base;
@@ -1308,6 +1317,10 @@ let _loadPromise: Promise<DressrState> | null = null;
 // 1.1.1: true when the stored state could not be read. Saves are then
 // blocked, so an empty default state never overwrites the real closet.
 let _stateLoadFailed = false;
+// 1.13.3: the empty states that loadState gave out after a failed read. A
+// handler can hold one while a later read succeeds, which turns
+// _stateLoadFailed off, so saveState refuses these objects themselves.
+const _unreadStates = new WeakSet<object>();
 
 async function loadState(forceReload = false): Promise<DressrState> {
     if (_stateCache && !forceReload) return _stateCache;
@@ -1345,7 +1358,9 @@ async function loadStateFromStorage(): Promise<DressrState> {
         _stateLoadFailed = true;
         api.v1.error(`[Dressr] Failed to load state: ${String((e as any)?.message || e)}. Saves are paused until the closet loads.`);
         // Not cached: the next call tries to read storage again.
-        return createDefaultState();
+        const unread = createDefaultState();
+        _unreadStates.add(unread);
+        return unread;
     }
     _stateCache = createDefaultState();
     return _stateCache;
@@ -1353,7 +1368,7 @@ async function loadStateFromStorage(): Promise<DressrState> {
 
 // 1.10.0: skipLiveSync for the save of a Live Sync pass itself.
 async function saveState(state: DressrState, skipLiveSync = false): Promise<void> {
-    if (_stateLoadFailed && state !== _stateCache) {
+    if (_unreadStates.has(state) || (_stateLoadFailed && state !== _stateCache)) {
         api.v1.error("[Dressr] Save skipped: the stored closet could not be read, and this save would overwrite it.");
         return;
     }
@@ -1514,6 +1529,8 @@ async function registerWithHost(): Promise<void> {
 // back to the raw id, so the story text waits for the list (see
 // ensureContactsLoaded). Before, Dressr wrote "04b1f3b4-...'s other clothes"
 // into the story context after every reload until the app was opened.
+// 1.13.3: and once the ages are known too (refreshAdultFlags), since code that
+// waits for the list also asks isIntimateAllowed.
 let _contactsLoaded = false;
 let _contactsLoadPromise: Promise<void> | null = null;
 
@@ -1541,7 +1558,6 @@ async function refreshHostData(): Promise<void> {
     try {
         const contactsRes = await callHostRpc("getContacts", { avatarSize: 44 }, 15000);
         if (contactsRes && Array.isArray(contactsRes.contacts)) {
-            _contactsLoaded = true;
             _contacts = contactsRes.contacts
                 // 1.1.6: the host ids are "__PROTAGONIST__" and "__SYSTEM__", so the player profile
                 // ("Player") showed as a character and was picked first.
@@ -1561,6 +1577,7 @@ async function refreshHostData(): Promise<void> {
             if (contactsRes.currentPersonaId) _currentPersonaId = String(contactsRes.currentPersonaId);
             syncAdultFlagFromPayload(contactsRes);
             await refreshAdultFlags();
+            _contactsLoaded = true;
         }
     } catch (e) {
         api.v1.error(`[Dressr] getContacts failed: ${String((e as any)?.message || e)}`);
@@ -1677,15 +1694,29 @@ function getEquippedItemsForCharacter(state: DressrState, characterId: string): 
     return { wearable, props, bySlot };
 }
 
+// 1.13.3: the base pieces that are worn together: the first one of each slot
+// (accessories up to 6). A dress never goes on with a top or a bottom: the two
+// win when both are there, else the dress, as in generateBaseOutfitItemsForCharacter.
+function baseOutfitPieces(state: DressrState, w: CharacterWardrobeState): DressrItem[] {
+    const out: DressrItem[] = [];
+    for (const id of w.baseItemIds || []) {
+        const it = state.itemsById[id];
+        if (!it || it.slot === "room_prop" || out.includes(it)) continue;
+        const same = out.filter(x => x.slot === it.slot).length;
+        if (same < (it.slot === "accessory" ? ACCESSORY_KEYS.length : 1)) out.push(it);
+    }
+    const has = (sl: DressrSlot) => out.some(it => it.slot === sl);
+    if (!has("full_body") || (!has("top") && !has("bottom"))) return out;
+    const twoPiece = has("top") && has("bottom");
+    return out.filter(it => twoPiece ? it.slot !== "full_body" : (it.slot !== "top" && it.slot !== "bottom"));
+}
+
 function isWearingExactBaseOutfit(state: DressrState, characterId: string): boolean {
     const w = state.wardrobes[characterId];
     if (!w || !Array.isArray(w.baseItemIds) || w.baseItemIds.length === 0) return false;
     const { wearable } = getEquippedItemsForCharacter(state, characterId);
     const activeIds = new Set(wearable.map(it => it.id));
-    const baseWearableIds = w.baseItemIds.filter(id => {
-        const it = state.itemsById[id];
-        return !!it && it.slot !== "room_prop";
-    });
+    const baseWearableIds = baseOutfitPieces(state, w).map(it => it.id);
     if (baseWearableIds.length === 0 || activeIds.size !== baseWearableIds.length) return false;
     return baseWearableIds.every(id => activeIds.has(id));
 }
@@ -5086,12 +5117,16 @@ function endUniformInWardrobe(state: DressrState, cid: string): boolean {
 // out of the closet, worn slots, saved outfits and the uniform's restore list.
 // Before, loading an outfit or ending a uniform brought it back.
 function forgetItemEverywhere(state: DressrState, cid: string, itemId: string): void {
-    // 1.5.0: a piece that is gone is not locked. Callers refuse locked pieces first.
-    if (state.itemsById[itemId]) delete state.itemsById[itemId].lock;
+    // 1.5.0: callers refuse locked pieces first. 1.13.3: the piece leaves the
+    // storage too. Before, Sync Base found a deleted base piece there.
+    delete state.itemsById[itemId];
     const w = state.wardrobes[cid];
     if (w) {
         w.ownedItemIds = w.ownedItemIds.filter(id => id !== itemId);
-        if (Array.isArray(w.baseItemIds)) w.baseItemIds = w.baseItemIds.filter(id => id !== itemId);
+        if (Array.isArray(w.baseItemIds) && w.baseItemIds.includes(itemId)) {
+            w.baseItemIds = w.baseItemIds.filter(id => id !== itemId);
+            w.baseOutfitTags = joinTags(w.baseItemIds.map(id => state.itemsById[id]?.v5Tags || "").filter(Boolean));
+        }
         for (const sl of WEAR_KEYS) if (w.equippedBySlot[sl] === itemId) delete w.equippedBySlot[sl];
         compactAccessoryKeys(w.equippedBySlot);
         if (w.uniform) {
@@ -5328,13 +5363,9 @@ function resetWardrobeToDefault(state: DressrState, characterId: string): void {
     w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
 
     // If base outfit items were generated from the character's lorebook, re-equip them cleanly
-    if (Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0) {
-        for (const id of w.baseItemIds) {
-            const item = state.itemsById[id];
-            if (!item || item.slot === "room_prop") continue;
-            if (!w.ownedItemIds.includes(id)) w.ownedItemIds.push(id);
-            putInWearMap(w.equippedBySlot, item.slot, id);
-        }
+    for (const item of baseOutfitPieces(state, w)) {
+        if (!w.ownedItemIds.includes(item.id)) w.ownedItemIds.push(item.id);
+        putInWearMap(w.equippedBySlot, item.slot, item.id);
     }
 
     w.updatedAt = nowMs();
@@ -6030,6 +6061,13 @@ function applyParsedDressrCharacterToState(
                     putInWearMap(w.equippedBySlot, slot, id);
                 }
                 baseAdded++;
+            }
+        }
+        // 1.13.3: no dress together with a top or a bottom.
+        if (!hadEquippedWearable) {
+            const fits = new Set(baseOutfitPieces(state, w).map(it => it.id));
+            for (const sl of ["full_body", "top", "bottom"] as DressrSlot[]) {
+                if (w.equippedBySlot[sl] && !fits.has(w.equippedBySlot[sl]!)) delete w.equippedBySlot[sl];
             }
         }
 
@@ -7067,15 +7105,10 @@ async function generateBaseOutfitItemsForCharacter(
                 });
                 if (res.baseAdded > 0 || res.baseUpdated > 0) {
                     // 1.1.1: the same rules as the full base pass: no intimate
-                    // pieces while adult content is off, and a dress wins over a
-                    // separate top and bottom.
+                    // pieces while adult content is off, and no dress together with
+                    // a separate top or bottom (1.13.3: baseOutfitPieces decides).
                     const allowIntBase = isIntimateAllowed(state, characterId);
-                    let loadedItems = (w.baseItemIds || [])
-                        .map(id => state.itemsById[id])
-                        .filter((it): it is DressrItem => !!it && it.slot !== "room_prop" && (allowIntBase || !isIntimateSlot(it.slot)));
-                    if (loadedItems.some(it => it.slot === "full_body")) {
-                        loadedItems = loadedItems.filter(it => it.slot !== "top" && it.slot !== "bottom");
-                    }
+                    const loadedItems = baseOutfitPieces(state, w).filter(it => allowIntBase || !isIntimateSlot(it.slot));
                     if (!preserveNonBase) {
                         const keepProp = w.equippedBySlot.room_prop;
                         w.equippedBySlot = keepProp ? { room_prop: keepProp } : {};
@@ -7103,7 +7136,7 @@ async function generateBaseOutfitItemsForCharacter(
         } catch { }
     }
 
-    // 1. Collect all existing items marked as base for this character (both w.baseItemIds and state.itemsById)
+    // 1. Collect all existing items marked as base for this character (w.baseItemIds and the closet)
     const candidateBaseIds: string[] = [];
     const seenBaseId = new Set<string>();
     const addCandidate = (id: string): void => {
@@ -7119,11 +7152,8 @@ async function generateBaseOutfitItemsForCharacter(
     if (Array.isArray(w.ownedItemIds)) {
         for (const id of w.ownedItemIds) addCandidate(id);
     }
-    for (const [id, it] of Object.entries(state.itemsById)) {
-        if (it && it.characterId === characterId && it.isBaseItem) {
-            addCandidate(id);
-        }
-    }
+    // 1.13.3: no search of all stored items here. Pieces that the player deleted
+    // in an older version are still stored, and they came back.
 
     // Deduplicate existing base items by slot and resolve any full_body vs top/bottom conflict
     const existingBaseBySlot = new Map<DressrSlot, DressrItem>();
@@ -7948,7 +7978,12 @@ function parseOutfitWearMode(raw: any): "override" | "patch" | undefined {
     return undefined;
 }
 
-function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string, outfit: SavedOutfit): boolean {
+// 1.13.3: a locked worn piece that the outfit does not name does not count
+// against it, since the outfit could not take that piece off. With
+// lockedOutCounts, the outfit's pieces that such a locked piece keeps off count
+// as worn too: the place auto-equip uses it, because a new try changes nothing.
+// Before, one locked bracelet made every place message pick another outfit.
+function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string, outfit: SavedOutfit, lockedOutCounts = false): boolean {
     const w = state.wardrobes[characterId];
     if (!w) return false;
     // 1.8.0: a set is worn when all its pieces are worn.
@@ -7959,18 +7994,27 @@ function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string,
     // 1.4.0: the accessories count as a set, in any order.
     // 1.7.0: keep and random slots match whatever is worn in them (1.8.0: and set choices).
     const skip = (sl: DressrSlot) => outfitIgnoresSlot(outfit, sl);
+    const named = new Set(WEAR_KEYS.map(k => outfit.slotItemIds[k]).filter(Boolean) as string[]);
+    const otherLocked = WEAR_KEYS.filter(k => k !== "room_prop" && isItemLocked(state, w.equippedBySlot[k]) && !named.has(w.equippedBySlot[k]!));
+    const lockedSlots = new Set(otherLocked.map(k => wearKeySlot(k)));
+    const lockedOut = (sl: DressrSlot) => lockedOutCounts && (lockedSlots.has(sl) || (EQUIP_TAKES_OFF[sl] || []).some(s => lockedSlots.has(s)));
+    const lockedAcc = otherLocked.filter(k => wearKeySlot(k) === "accessory").map(k => w.equippedBySlot[k]!);
     const outfitAcc = skip("accessory") ? [] : accessoryIdsOf(outfit.slotItemIds);
-    const wornAcc = skip("accessory") ? [] : accessoryIdsOf(w.equippedBySlot);
-    const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!outfit.slotItemIds[sl]);
+    const wornAcc = skip("accessory") ? [] : accessoryIdsOf(w.equippedBySlot).filter(id => !lockedAcc.includes(id));
+    // Locked accessories leave less room, so some of the outfit's may not fit.
+    const accNeeded = lockedOutCounts ? Math.min(outfitAcc.length, ACCESSORY_KEYS.length - lockedAcc.length) : outfitAcc.length;
+    const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!outfit.slotItemIds[sl] && !lockedOut(sl));
     // 1.1.7: an empty override outfit is worn when nothing is worn.
     if (outfitSlots.length === 0 && outfitAcc.length === 0) {
-        return outfit.wearMode !== "patch" && !WEAR_KEYS.some(sl => sl !== "room_prop" && !skip(wearKeySlot(sl)) && !!w.equippedBySlot[sl]);
+        // 1.13.3: a patch whose every piece is locked out counts as worn too.
+        if (outfit.wearMode === "patch") return SLOT_ORDER.some(sl => sl !== "room_prop" && !skip(sl) && !!outfit.slotItemIds[sl] && lockedOut(sl));
+        return !WEAR_KEYS.some(sl => sl !== "room_prop" && !skip(wearKeySlot(sl)) && !!w.equippedBySlot[sl] && !otherLocked.includes(sl));
     }
-    const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.every(id => wornAcc.includes(id));
+    const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.filter(id => wornAcc.includes(id)).length >= accNeeded;
     // 1.1.0: a patch outfit is worn when its own slots match; other slots are free.
     if (outfit.wearMode === "patch") return ownMatch;
-    const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!w.equippedBySlot[sl]);
-    if (outfitSlots.length !== equippedWearableSlots.length || outfitAcc.length !== wornAcc.length) return false;
+    const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!w.equippedBySlot[sl] && !otherLocked.includes(sl));
+    if (outfitSlots.length !== equippedWearableSlots.length || !wornAcc.every(id => outfitAcc.includes(id))) return false;
     return ownMatch;
 }
 
@@ -11882,6 +11926,18 @@ async function handleUiEvent(data: any): Promise<void> {
             return;
         }
 
+        // 1.13.3: a locked piece keeps its slot. Before, it stayed on in the old
+        // slot and went on in the new one too.
+        const lockedEdit = _customDraft.editItemId && isItemLocked(state, _customDraft.editItemId) ? state.itemsById[_customDraft.editItemId] : undefined;
+        const wantSlot = actionId === "cg_set_slot" ? sanitizeSlot(payload.slot) : _customDraft.slot;
+        if (lockedEdit && wantSlot !== lockedEdit.slot && (actionId === "cg_set_slot" || actionId === "cg_save_item")) {
+            _customDraft.slot = lockedEdit.slot;
+            // A toast of NovelAI, because the edit window covers Dressr's own messages.
+            try { api.v1.ui.toast("Unlock this piece before you change its slot.", { type: "warning" }); } catch { }
+            await openAddClothingModal(state, true);
+            return;
+        }
+
         if (actionId === "cg_set_slot") {
             _customDraft.slot = sanitizeSlot(payload.slot);
             if (isIntimateSlot(_customDraft.slot)) _customDraft.tier = "intimate";
@@ -12959,12 +13015,13 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (data.extHooksVersion) _hostHooksVersion = String(data.extHooksVersion);
         syncAdultFlagFromPayload(data);
         await registerWithHost();
-        const state = await loadState();
-        await pushAllActiveOutfitSnapshots(state);
         // 1.13.2: NAIPhone sends this after the player deletes a contact too. Read the
         // contact list again, so the story text does not name a deleted character.
+        // 1.13.3: before the push, which needs the ages. Without them, Core got
+        // the locked plain pieces in place of the worn ones until Dressr was opened.
         await refreshHostData();
-        await syncDressrStoryContext(state);
+        // The push sends the story text too.
+        await pushAllActiveOutfitSnapshots(await loadState());
         return;
     }
 
@@ -13123,6 +13180,13 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (_externalOverrideByChar[cid]) return;
         // 1.1.0: in a uniform from wearOutfit; it comes off with releaseOutfit.
         if (state.wardrobes[cid] && state.wardrobes[cid].uniform) return;
+        // 1.13.3: the rest needs the contact and the age. After a reload this
+        // message can come first, and the place got no outfit.
+        if (!_contactsLoaded) {
+            await ensureContactsLoaded();
+            // A newer message for this character took over during the wait.
+            if (_lastLocationCategory[cid] !== cat) return;
+        }
         if (cat === "intimate" && !isIntimateAllowed(state, cid)) return;
 
         const saved = getSavedOutfitsForCharacter(state, cid);
@@ -13139,7 +13203,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (!Array.isArray(w.recentOutfitIds)) w.recentOutfitIds = [];
 
         // Do NOT auto-change if already wearing a saved outfit in this same category
-        const currentlyWornMatch = matches.find(o => isSavedOutfitCurrentlyEquipped(state, cid, o)) || null;
+        const currentlyWornMatch = matches.find(o => isSavedOutfitCurrentlyEquipped(state, cid, o, true)) || null;
         if (currentlyWornMatch) {
             if (!w.recentOutfitIds.includes(currentlyWornMatch.id)) {
                 w.recentOutfitIds.push(currentlyWornMatch.id);
@@ -13179,6 +13243,10 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     if (msgType === "app:open") {
         _isOpen = true;
         syncAdultFlagFromPayload(data);
+        if (data.reason === "settings") {
+            _activeScreen = "options";
+            _optionsPage = "main";
+        }
         await refreshHostData();
         const state = await loadState();
         if (state.settings.autoParseLoreDressrData !== false && state.settings.ignoreLoreDressrData !== true) {
@@ -13187,10 +13255,9 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         await pushAllActiveOutfitSnapshots(state, "sync");
         await hydrateExternalOverridesFromCore(state);
         await syncDressrStoryContext(state);
-        if (data.reason === "settings") {
-            _activeScreen = "options";
-        }
-        await renderCurrentScreen(true);
+        // 1.13.3: the player may be on another screen by now. forceOpen would pull
+        // them back into Dressr.
+        if (_isOpen) await renderCurrentScreen(true);
         return;
     }
 
@@ -13198,6 +13265,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         _isOpen = true;
         syncAdultFlagFromPayload(data);
         _activeScreen = "options";
+        // 1.13.3: not the Dress Rules page that was open last.
+        _optionsPage = "main";
         await renderCurrentScreen(true);
         refreshHostData().then(async () => {
             if (_isOpen && _activeScreen === "options") {
