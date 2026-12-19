@@ -1,0 +1,118 @@
+# Creates a draft release, ready to read and publish.
+#
+# Before you run it: bump the version, write RELEASE_NOTES.md for that version,
+# and commit both. RELEASE_NOTES.md is the whole text of the release. Its first
+# line must name the version, so the text of the last release cannot go out again.
+#
+# To run it: Actions tab > "Draft release" > Run workflow. It runs the release
+# checks, puts the scripts, the bridge and the apps into NAIPhone-<version>.zip,
+# and creates the draft v<version>. Read the draft on the Releases page, then click
+# "Publish release". GitHub creates the tag at that moment, on the commit that this
+# workflow built.
+#
+# A second run for the same version replaces the text and the zip of the draft, so
+# make text changes in RELEASE_NOTES.md, not in the draft. A version that is
+# already published is never changed.
+#
+# A person must publish the draft. A release that a workflow publishes with the
+# default token starts no other workflow, so pages.yml would not run.
+name: Draft release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: draft-release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # npm ci and the build do not need the write token.
+          persist-credentials: false
+
+      - name: Read version and check the notes
+        id: ver
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version:[[:space:]]*\([0-9][0-9.]*\).*$/\1/p' src/core/header.ts | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::No version found in src/core/header.ts"
+            exit 1
+          fi
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "::error::RELEASE_NOTES.md is missing or empty"
+            exit 1
+          fi
+          first=$(head -n 1 RELEASE_NOTES.md)
+          if ! printf '%s\n' "$first" | grep -qE "(^|[^0-9.])${version//./\\.}([^0-9.]|\$)"; then
+            echo "::error::The first line of RELEASE_NOTES.md does not name version $version: $first"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a release of this version
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft 2>err.txt); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::$TAG is already published. Bump the version first."
+              exit 1
+            fi
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif grep -q "release not found" err.txt; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            cat err.txt
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build and check
+        run: npm run check
+
+      - name: Pack the zip
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp dist/NAIPhone.naiscript "out/NAIPhone-v$VERSION.naiscript"
+          cp dist/NAIPhone-Lite.naiscript "out/NAIPhone-Lite-v$VERSION.naiscript"
+          cp bridge/NAIPhone-bridge.user.js out/
+          cp apps/*/*.naiscript out/
+          # -j: all files at the top level, where pages.yml looks for the bridge.
+          zip -j "NAIPhone-$VERSION.zip" out/*
+
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          EXISTS: ${{ steps.rel.outputs.exists }}
+        run: |
+          set -euo pipefail
+          if [ "$EXISTS" = "true" ]; then
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "NAIPhone v$VERSION" --notes-file RELEASE_NOTES.md
+            gh release upload "v$VERSION" "NAIPhone-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "v$VERSION" "NAIPhone-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --draft \
+              --target "$GITHUB_SHA" --title "NAIPhone v$VERSION" --notes-file RELEASE_NOTES.md
+          fi
+          echo "Draft v$VERSION: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"

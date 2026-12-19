@@ -17,8 +17,15 @@
 # User Scripts window), and Tampermonkey updates the bridge from
 # NAIPhone-bridge.user.js (@updateURL).
 #
-# One-time setup by the repo owner: Settings > Pages > Build and deployment >
-# Source: "GitHub Actions". Each release needs one .zip file attached, with
+# One-time setup by the repo owner:
+#   1. Settings > Pages > Build and deployment > Source: "GitHub Actions".
+#   2. Settings > Environments > github-pages > Deployment branches and tags:
+#      add a tag rule "v*". A release runs this workflow on its tag (for example
+#      refs/tags/v9.1.10), and by default the github-pages environment lets only
+#      the default branch deploy. Without the rule, GitHub stops the deploy with
+#      "Tag ... is not allowed to deploy to github-pages due to environment
+#      protection rules". A run by hand from main works without the rule.
+# Each release needs one .zip file attached, with
 # NAIPhone-bridge.user.js and the .naiscript files at its top level. To publish
 # again by hand (for example after the zip was added late), run this workflow from
 # the Actions tab.

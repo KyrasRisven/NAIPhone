@@ -31,7 +31,17 @@ The main script is split into parts: `src/<theme>/<subtheme>.ts`, or `src/<theme
 
 ## Releasing
 
-Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. The header is in `src/core/header.ts`. `SCRIPT_VERSION` and `updateNote` are in `src/core/constants-storage-keys-update-note.ts`. Then `npm run check`, and attach `dist/NAIPhone.naiscript` (renamed `NAIPhone-vX.Y.Z.naiscript`) to a GitHub release. Attach one `.zip` to every release, with `NAIPhone-bridge.user.js` and every `.naiscript` file at its top level (the files of the Actions build). The workflow `.github/workflows/pages.yml` then copies that zip and the bridge to GitHub Pages, and writes the address of that Pages site into the copied bridge. Tampermonkey updates the bridge from there (`@updateURL`, since bridge 8.4.29), and the bridge's "Latest release" button reads the zip from there. One-time setup: Settings › Pages › Source: "GitHub Actions". If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
+Bump all four together: the header `version:` and `updatedAt:`, `SCRIPT_VERSION`, and add a short `NEW in x.y.z:` entry at the top of `updateNote` with a matching entry in `CHANGELOG.md`. Both are for players: new features, additions to existing ones, and fixes, in plain words. Backend, API, storage and repo changes go in `DEV_CHANGELOG.md` instead. The header is in `src/core/header.ts`. `SCRIPT_VERSION` and `updateNote` are in `src/core/constants-storage-keys-update-note.ts`. If the bridge changed, bump its `@version` and `BRIDGE_VERSION`. If the script needs that bridge, also bump `REQUIRED_BRIDGE_VERSION`.
+
+Then make the release:
+
+1. Write `RELEASE_NOTES.md` for the new version. It replaces the text of the last release, and it is the whole text of the GitHub release. The first line must name the version.
+2. Run `npm run check`. Commit, and merge into `main`.
+3. In the Actions tab, run **Draft release** on `main`. It runs the checks again, and creates a draft release with the text from `RELEASE_NOTES.md` and `NAIPhone-<version>.zip` (both NAIPhone scripts, the bridge and the apps).
+4. Read the draft on the Releases page. To change it, commit the change and run **Draft release** again.
+5. Click **Publish release**. The workflow `pages.yml` then copies the zip and the bridge to GitHub Pages, and writes the address of that Pages site into the copied bridge. Tampermonkey updates the bridge from there (`@updateURL`, since bridge 8.4.29), and the bridge's "Latest release" button reads the zip from there.
+
+One-time setup for GitHub Pages: Settings › Pages › Source: "GitHub Actions", and Settings › Environments › github-pages › Deployment branches and tags: add the tag rule `v*`, because a release runs the workflow on its tag.
 
 ## Things that have bitten us
 
