@@ -691,11 +691,14 @@ function hydrateExternalUiNode(appId: string, node: ExternalUiDescriptor | null 
     return api.v1.ui.part.text({ text: String(node.text || "") });
 }
 
+// 9.1.11: the app that was opened and has not drawn yet. It can open the phone window.
+let _extLaunchWaiting = "";
 async function renderCachedExternalAppScreen(appId: string): Promise<void> {
     const m = _externalApps.get(appId);
     const cached = _externalRenderCache.get(appId);
     if (!m || !cached)
         return;
+    const _redraw = _currentScreen === `ext:${appId}`;
     const sbCfg = cached.statusBar || {};
     const extraLeftParts: UIPart[] = [];
     if (Array.isArray(sbCfg.extraLeft)) {
@@ -775,7 +778,12 @@ async function renderCachedExternalAppScreen(appId: string): Promise<void> {
             })
         ]
     }));
+    // 9.1.11: the player went to another screen while this one was built.
+    if (_redraw && _currentScreen !== `ext:${appId}`)
+        return;
     _currentScreen = `ext:${appId}`;
+    if (_extLaunchWaiting === appId)
+        _extLaunchWaiting = "";
     await openMainPhoneWindow({
         id: "chat-sim-main-window",
         title: cached.windowTitle || `${m.emoji || "📱"} ${m.label}`,
@@ -797,6 +805,7 @@ async function launchExternalPhoneApp(appId: string, reason: "launch" | "rerende
     await notifyActiveExternalAppOnLeave(`ext:${appId}`);
     _currentScreen = `ext:${appId}`;
     _openExternalAppId = appId;
+    _extLaunchWaiting = appId;
     if (_externalRenderCache.has(appId) && reason === "launch" && !m.skipCachedLaunchRender && !openParams) {
         await renderCachedExternalAppScreen(appId);
     }

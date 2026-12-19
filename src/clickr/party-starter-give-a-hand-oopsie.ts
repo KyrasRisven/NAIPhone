@@ -79,6 +79,11 @@ async function runPartyStarterPurchase(): Promise<void> {
 
     const accepted = await openPartyStarterWarningModal();
     if (!accepted) return;
+    // 9.1.11: check again. A second warning window, or a reply, can be open by now.
+    if (anyGenerationInProgress()) {
+        api.v1.ui.toast("Wait until current generation is finished.", { type: "info" });
+        return;
+    }
 
     let pointsSpent = false;
     _isClickrShopBusy = true;
@@ -243,7 +248,7 @@ async function runPartyStarterPurchase(): Promise<void> {
         const finalGroup = finalState.contacts.find(c => c.lorebookId === newGroupId);
         if (finalGroup) {
             const memberSet = new Set<string>(finalGroup.memberIds || []);
-            memberSet.add(finalState.currentPersonaId);
+            memberSet.add(state.currentPersonaId); // 9.1.11: the persona who paid, also after a switch
             finalGroup.memberIds = Array.from(memberSet);
             syncGroupMemberOfflineStates(finalGroup);
             await saveChatState(finalState);

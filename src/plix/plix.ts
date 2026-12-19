@@ -16,6 +16,7 @@ interface PlixLogEntry { who: "me" | "plix"; text: string; at: number; }
 interface PlixSnapshot { story: any; chats: Record<string, any>; note: string; }
 const STORAGE_KEY_PLIX = "naiphone_plix";
 const PLIX_LOG_MAX = 40;
+let _isPlixBusy = false; // 9.1.11: Plix writes an answer; included in anyGenerationInProgress()
 
 async function getPlixState(): Promise<{ log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null }> {
     let raw: any = null;
@@ -263,17 +264,22 @@ async function openPlix(focusId: string | null = null, mood = "happy"): Promise<
     const send = async (text: string) => {
         if (!text.trim()) return;
         if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }
-        const st1 = await getPlixState();
-        st1.log.push({ who: "me", text: text.trim(), at: Date.now() });
-        await savePlixState(st1);
-        await close();
-        await openPlix(focusId, "think");
-        let reply: { say: string; changes: string[] };
-        try { reply = await askPlix(text.trim(), focusId); }
-        catch (e) { api.v1.error("[Plix]", e); reply = { say: "Oops, I couldn't think just now. Try again in a moment? 🫧", changes: [] }; }
-        const st2 = await getPlixState();
-        st2.log.push({ who: "plix", text: reply.say + (reply.changes.length ? `\n\n${reply.changes.join("\n")}` : ""), at: Date.now() });
-        await savePlixState(st2);
+        _isPlixBusy = true;
+        let reply: { say: string; changes: string[] } = { say: "", changes: [] };
+        try {
+            const st1 = await getPlixState();
+            st1.log.push({ who: "me", text: text.trim(), at: Date.now() });
+            await savePlixState(st1);
+            await close();
+            await openPlix(focusId, "think");
+            try { reply = await askPlix(text.trim(), focusId); }
+            catch (e) { api.v1.error("[Plix]", e); reply = { say: "Oops, I couldn't think just now. Try again in a moment? 🫧", changes: [] }; }
+            const st2 = await getPlixState();
+            st2.log.push({ who: "plix", text: reply.say + (reply.changes.length ? `\n\n${reply.changes.join("\n")}` : ""), at: Date.now() });
+            await savePlixState(st2);
+        } finally { _isPlixBusy = false; }
+        // A chat that was drawn meanwhile has its buttons off.
+        await refreshUiAfterGenerationEnded();
         await close();
         await openPlix(focusId, reply.say.startsWith("Oops") ? "oops" : "happy");
     };

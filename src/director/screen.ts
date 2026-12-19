@@ -5,11 +5,22 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return;
     const d = await getDirectorData(contactId);
-    let whisperDraft = d.whisper;
+    // 9.1.11: text that was typed and not saved when a button opened this window again.
+    const _kept = _directorDraft && _directorDraft.id === contactId ? _directorDraft : null;
+    _directorDraft = null;
+    let whisperDraft = _kept ? _kept.whisper : d.whisper;
+    let beatsDraft = _kept ? _kept.beats : String((d as any).beats || "");
+    let skipCustomDraft = _kept ? _kept.skip : "";
+    let goalDraft = _kept ? _kept.goal : String((d as any).goal || "");
+    const stanceDraft: Record<string, string> = { ...(_kept ? _kept.stance : (d as any).stance || {}) };
     let secretDraft = d.secret;
     let handle: any = null;
     const close = async () => { try { if (handle) await handle.close(); } catch {} };
-    const reopen = async (pk: boolean = peek) => { await close(); await openDirectorModal(contactId, pk); };
+    const reopen = async (pk: boolean = peek) => {
+        await close();
+        _directorDraft = { id: contactId, whisper: whisperDraft, beats: beatsDraft, skip: skipCustomDraft, goal: goalDraft, stance: { ...stanceDraft } };
+        await openDirectorModal(contactId, pk);
+    };
     const head = (t: string) => api.v1.ui.part.text({ text: t, style: { fontWeight: "700", fontSize: "0.82em", letterSpacing: "0.04em", margin: "10px 0 2px", opacity: "0.85" } });
     const note = (t: string) => api.v1.ui.part.text({ text: t, style: { fontSize: "0.74em", opacity: "0.7", margin: "0 0 4px" } });
     const btn = (text: string, callback: () => Promise<void>) => api.v1.ui.part.button({ text, style: { width: "100%", margin: "2px 0" }, callback });
@@ -40,7 +51,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
     content.push(head("WHISPER"));
     content.push(note("A private note that shapes the next reply only. It never appears in the chat."));
     content.push(api.v1.ui.part.multilineTextInput({
-        initialValue: d.whisper,
+        initialValue: whisperDraft,
         placeholder: "e.g. she's about to confess something / he gets defensive here",
         onChange: (v: string) => { whisperDraft = v; },
         style: { width: "100%", minHeight: "60px", resize: "none" }
@@ -65,12 +76,11 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
         await close();
     }));
     if (d.lastWhisper && !d.whisper) {
-        content.push(btn("Reuse last whisper", async () => { await setDirectorData(contactId, { whisper: d.lastWhisper }); await reopen(); }));
+        content.push(btn("Reuse last whisper", async () => { whisperDraft = d.lastWhisper; await setDirectorData(contactId, { whisper: d.lastWhisper }); await reopen(); }));
     }
 
     // ── Beats
-    let beatsDraft = String((d as any).beats || "");
-    const _beatCount = beatsDraft.split("\n").filter(x => x.trim()).length;
+    const _beatCount = String((d as any).beats || "").split("\n").filter(x => x.trim()).length;
     _dirMark("BEATS");
     content.push(head("BEATS"));
     content.push(note("Things that should happen, one per line. Each reply plays the next one in order, including during auto-chat."));
@@ -100,7 +110,6 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
     _dirMark("SKIP AHEAD");
     content.push(head("SKIP AHEAD"));
     content.push(note("Jumps the chat forward. Older messages are replaced by a summary, so the story can actually move on."));
-    let skipCustomDraft = "";
     content.push(btn(`Jump: ${TIME_SKIP_SPANS[_timeSkipSpanIdx].label}  (tap to change)`, async () => {
         _timeSkipSpanIdx = (_timeSkipSpanIdx + 1) % TIME_SKIP_SPANS.length;
         await reopen();
@@ -120,7 +129,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
     content.push(btn("Skip: time simply passes", runSkip("passes")));
     content.push(btn("Skip: it came to a head", runSkip("head")));
     content.push(api.v1.ui.part.multilineTextInput({
-        initialValue: "",
+        initialValue: skipCustomDraft,
         placeholder: "Or say what happened in the gap, in plain words\u2026",
         onChange: (v: string) => { skipCustomDraft = v; },
         style: { width: "100%", minHeight: "50px", resize: "none" }
@@ -162,7 +171,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
             if (whisperDraft.trim()) await setDirectorData(contactId, { whisper: whisperDraft.trim() });
             await close();
             await eavesdropAdvance(contactId, n);
-            await renderChatWindow(contactId, false);
+            await redrawChatIfOpen(contactId);
         };
         content.push(btn("Next message", run(1)));
         content.push(btn("Next 3 messages", run(3)));
@@ -172,8 +181,6 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
         const _members = ((contact.memberIds || []) as string[]).slice(0, 2);
         const _names: Record<string, string> = {};
         for (const mid of _members) _names[mid] = (state.contacts.find(c => c.lorebookId === mid) || {} as any).displayName || "Them";
-        let goalDraft = String(dx.goal || "");
-        const stanceDraft: Record<string, string> = { ...(dx.stance || {}) };
         _dirMark("THIS CONVERSATION");
         content.push(head("THIS CONVERSATION"));
         content.push(note("Standing direction for this thread. It applies to every message until you change it."));
@@ -389,6 +396,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
         () => { _directorGroup = _dirGroupAtOpen; return openDirectorModal(contactId, peek); });
 }
 let _directorGroup: string | null = null;
+let _directorDraft: { id: string; whisper: string; beats: string; skip: string; goal: string; stance: Record<string, string> } | null = null;
 async function openDirectorHome(contactId: string): Promise<void> { _directorGroup = null; await openDirectorModal(contactId); }
 
 

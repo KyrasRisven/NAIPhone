@@ -324,13 +324,13 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                         _bloomrImageReqById[imageId] = { ...imgReq, ...await imageRequestMetaExtras(imgReq) };
                         _bloomrProfileReadyIds.add(eid);
                         _bloomrGeneratingCurrent++;
-                        await renderPhoneBloomr();
+                        if (_currentScreen === "bloomr") await renderPhoneBloomr();
                     }
 
                     _bloomrGenerating = false;
                     if (aborted) {
                         _bloomrAwaitFinish = false;
-                        await renderPhoneBloomr();
+                        if (_currentScreen === "bloomr") await renderPhoneBloomr();
                         api.v1.ui.toast("Bloomr generation aborted: failed to parse model output after 3 attempts.", { type: "error" });
                         return;
                     }
@@ -347,7 +347,7 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
 
                     _bloomrAwaitFinish = true;
                     _bloomrGenerating = false;
-                    await renderPhoneBloomr();
+                    if (_currentScreen === "bloomr") await renderPhoneBloomr();
                     api.v1.ui.toast(`Profiles updated: ${_bloomrGeneratingCurrent}/${_bloomrGeneratingTotal}.`, { type: "success" });
                 }
             })

@@ -185,7 +185,18 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                     const _buildChatAwarenessCandidates = async (_state: ChatStorage): Promise<Array<{ id: string; label: string }>> => {
                         return buildThreadAwarenessCandidates(_state, threadId);
                     };
-                    const _cmSavePc = async () => {
+                    // 9.1.11: one save at a time, and keys pressed meanwhile share the next one.
+                    // So the last letters are never lost.
+                    let _cmSaveRun: Promise<void> = Promise.resolve();
+                    let _cmSaveWaits = false;
+                    const _cmSavePc = (): Promise<void> => {
+                        if (!_cmSaveWaits) {
+                            _cmSaveWaits = true;
+                            _cmSaveRun = _cmSaveRun.catch(() => {}).then(() => { _cmSaveWaits = false; return _cmSavePcNow(); });
+                        }
+                        return _cmSaveRun;
+                    };
+                    const _cmSavePcNow = async () => {
                         const s2 = await getChatState();
                         const c = s2.contacts.find(x => x.lorebookId === contact.lorebookId);
                         if (c) {
@@ -317,7 +328,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                api.v1.ui.toast(`Scene shot error: ${(e as Error).message || e}`, { type: "error" });
                         } finally {
                             isGeneratingSceneShot = false;
-                            await renderChatWindow(contactId, false);
+                            await redrawChatIfOpen(contactId);
                         }
                     };
                     const _thisChatViewAtOpen = _chatMenuView;
@@ -647,7 +658,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             } catch(e) { api.v1.ui.toast("Error generating summary.", { type: "error" }); }
                                             finally {
                                                 isSummarizingChat = false;
-                                                await renderChatWindow(contactId, false);
+                                                await redrawChatIfOpen(contactId);
                                             }
                                         }
                                     })

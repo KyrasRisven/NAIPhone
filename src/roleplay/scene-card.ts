@@ -217,7 +217,7 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
                 ] }),
                 api.v1.ui.part.button({ text: `${name}'s conditions (${_condCount})  \u203a`, style: { width: "100%", padding: "6px", margin: "8px 0 0", fontSize: "0.85em", textAlign: "left" }, callback: async () => {
                     try { await handle?.close(); } catch {}
-                    await openConditionsModal(contactId, name, async () => { await openSceneCardModal(contactId, threadId); });
+                    await openConditionsModal(contactId, name, open);   // 9.1.11: with the typed lines
                 } }),
                 api.v1.ui.part.button({ text: "Save", style: { width: "100%", padding: "8px", fontWeight: "bold", margin: "10px 0 0" }, callback: async () => {
                     for (const k of SCENE_FIELDS) draft[k] = String(draft[k] || "").trim().slice(0, 300);

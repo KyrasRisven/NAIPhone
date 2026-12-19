@@ -18,26 +18,22 @@ function anyGenerationInProgress(): boolean {
         _isGeneratingScrollrPost ||
         _isGeneratingScrollrComment ||
         _isClickrShopBusy ||
+        _isPlixBusy ||
         _isLustronBusy
     );
 }
 
-async function rerenderOpenChatIfAny(): Promise<void> {
-    const screenId = _currentScreen;
-    if (!screenId) return;
-    const state = await getChatState();
-    if (state.contacts.some(c => c.lorebookId === screenId)) {
-        await renderChatWindow(screenId, false);
-    }
+// 9.1.11: the end of a long job (a reply, a swipe, a summary, a time skip). Draws the
+// chat only when the player still looks at it, so the phone does not jump back to the
+// chat and does not open again after the player closed it.
+async function redrawChatIfOpen(contactId: string): Promise<void> {
+    if (_currentScreen === contactId && currentWindowId === "chat-sim-main-window") await renderChatWindow(contactId, false);
 }
 
 // Refreshes the visible phone UI after generation ends (re-enables chat footer buttons, etc.).
+// 9.1.11: a closed phone stays closed.
 async function refreshUiAfterGenerationEnded(): Promise<void> {
-    if (currentWindowId === "chat-sim-main-window") {
-        await rerenderCurrentPhoneScreen();
-        return;
-    }
-    await rerenderOpenChatIfAny();
+    await rerenderCurrentPhoneScreen();
 }
 
 async function rerenderCurrentPhoneScreen(): Promise<void> {

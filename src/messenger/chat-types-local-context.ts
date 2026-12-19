@@ -12,6 +12,10 @@ type ChatMessage = {
     // 8.56.0: a narration blurb (system message shown as a grey card).
     // source labels it: "Narration", "Skip ahead", or a character's name.
     blurb?: { source?: string; hex?: boolean };   // 9.0.1: hex = a hex someone cast (pink)
+    // 9.1.11: narration that came with a reply: the id of that reply's message, and
+    // who wrote it. A reply that is only narration has its own id here. Redo uses it.
+    replyId?: string;
+    replyBy?: string;
     // 9.1.7: a line that a stream app mirrored into the Location Chat (see stream-bus). It never goes back
     // to the app, and a stream rewind removes it by beatId.
     syncMeta?: { origin: string; streamId: number; beatId: string };

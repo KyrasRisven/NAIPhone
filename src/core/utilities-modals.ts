@@ -74,6 +74,8 @@ async function switchPersonaModal() {
                 const fresh = await getChatState();
                 const _prevPersona = fresh.currentPersonaId;
                 fresh.currentPersonaId = id;
+                const _self = fresh.contacts.find(c => c.lorebookId === id);
+                if (_self && _self.inContacts === false) delete _self.inContacts; // 9.1.11: a deleted "Player" comes back
                 if (_prevPersona !== id) await clearRecentChatsOnPersonaChange();
                 migrateLegacyContactRealism(fresh);
                 pruneAllEmptyThreadRealism(fresh);
@@ -85,7 +87,7 @@ async function switchPersonaModal() {
     };
 
     state.contacts
-        .filter(c => !c.isGroup && c.inContacts !== false)
+        .filter(c => !c.isGroup && (c.inContacts !== false || c.lorebookId === PROTAGONIST_ID))
         .sort((a, b) => a.displayName.localeCompare(b.displayName))
         .forEach(c => {
             const btnIcon: IconId = c.lorebookId === PROTAGONIST_ID ? "star" : "user";
@@ -104,6 +106,17 @@ async function switchPersonaModal() {
             })
         ]
     });
+}
+
+// 9.1.11: for a button whose work waits before its window closes. A second tap
+// does nothing while the first one still runs, so nothing happens twice.
+function noDoubleTap<A extends any[]>(job: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+    let busy = false;
+    return async (...args: A) => {
+        if (busy) return;
+        busy = true;
+        try { await job(...args); } finally { busy = false; }
+    };
 }
 
 // 9.1.11: the "accept" value for a contact picture upload. NovelAI copies it onto

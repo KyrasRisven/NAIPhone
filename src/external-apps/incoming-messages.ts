@@ -201,7 +201,9 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             root: data.root,
             roots: Array.isArray(data.roots) ? data.roots : undefined
         });
-        if (_currentScreen === `ext:${appId}` || data.forceOpen === true) {
+        // 9.1.11: an app that draws again does not open a phone that the player closed.
+        if (data.forceOpen === true || (_currentScreen === `ext:${appId}`
+            && (currentWindowId === "chat-sim-main-window" || _extLaunchWaiting === appId))) {
             await renderCachedExternalAppScreen(appId);
         }
         return;

@@ -38,6 +38,17 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Scrollr › a post or comment that comes in the background no longer erases what you did in Scrollr meanwhile.
 - Fixed: Scrollr and Lustron › stricter age rules for comments from strangers. With adult content off, strangers also leave out mature topics.
 - Fixed: Clickr › Lucky Mistake, Handpicked Slip and Give A Hand now use the same age check as Bloomr and Lustron: only characters with a known age of 18 or more. When nobody fits, you keep your Credits.
+- Fixed: Phone › a fast double tap no longer does the same thing twice. Before, it could take two photos, pay for a Lustron post two times, post a comment twice, delete two comments, write the same text into the story twice, or save two "NAIPhone Data" entries.
+- Fixed: Phone › the phone stays where you are. A reply, an app or a setting that finishes late no longer pulls you back to its screen, and no longer opens a phone that you closed.
+- Fixed: Phone › the back button no longer opens an old window whose buttons do nothing, or a window that you closed with Save or Close.
+- Fixed: Phone › two things that finish at the same moment, such as two photos, two likes or two changes to your Credits, no longer erase each other.
+- Fixed: Settings › ticked boxes and typed text stay when you pick a chat color, a style slot or another button that draws the window again. A style slot now keeps its text without Save, and a restored home screen stays after Save Changes.
+- Fixed: Settings › You › Upload and Reset of your picture keep the name and text that you typed.
+- Fixed: Director, Story arc, Character sheet, Scene card and Edit Contact › the other buttons no longer throw away typed text. Save Changes in Edit Contact now also saves a custom relationship.
+- Fixed: Director › a whisper or a beat waits for the next reply that you ask for. A text out of the blue or a failed reply no longer uses it, and Redo plays the same beat again. A hex also counts only replies that arrive.
+- Fixed: Messenger › Redo now works on a reply that has narration, and it replaces the narration too.
+- Fixed: Story › when "Again" fails for an epilogue or a story passage, the old text stays.
+- Fixed: Contacts › Delete on your own "Player" contact keeps your profile. Switch Persona still shows it and brings it back. Purge Contacts also keeps your profile when it is linked to a lorebook entry.
 - Fixed: Apps › an app now knows when you leave it or close the phone. So characters can start a stream in Streamr in the background again after you opened Streamr once.
 - Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
 - Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).

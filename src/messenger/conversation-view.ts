@@ -264,7 +264,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         }
     }
     // 9.1.11: during a redo the old message is still stored, but the player asked to replace it.
-    const logs = _redoMsgId ? (state.threads[threadId] || []).filter(m => m.id !== _redoMsgId) : (state.threads[threadId] || []);
+    const logs = _redoMsgId ? (state.threads[threadId] || []).filter(m => !isPartOfReply(m, _redoMsgId as string)) : (state.threads[threadId] || []);
     const _threadRealismEntry = getThreadRealismEntry(state, threadId);
     const _hardcoreEnabled = _threadRealismEntry?.realismEnabled === true;
     const _threadRealism = _hardcoreEnabled
@@ -2415,9 +2415,12 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             }
             const _rtId = getThreadId(s.currentPersonaId, contactId, !!_rc.isGroup);
             const _rt = s.threads[_rtId] || [];
-            const _last = _rt[_rt.length - 1];
-            if (!_last || _last.senderId === SYSTEM_ID || _last.senderId === s.currentPersonaId) {
-                api.v1.ui.toast("Nothing to retry — last message is yours.", { type: "warning" });
+            const _last = redoTargetOf(_rt, s.currentPersonaId);
+            if (!_last) {
+                const _end = _rt[_rt.length - 1];
+                api.v1.ui.toast(_end && _end.senderId === SYSTEM_ID
+                    ? "Nothing to retry: the last line is not a character's message. Remove that line first."
+                    : "Nothing to retry — last message is yours.", { type: "warning" });
                 _chatActionPendingContactId = null;
                 return;
             }
@@ -2427,7 +2430,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             // retry in a group could come back from someone else, or as self-talk.
             if (_rc.isGroup && (_rc.memberIds || []).indexOf(_last.senderId) !== -1) _forcedGenSenderId = _last.senderId;
             // 9.1.11: the old message is removed when the new one is saved, not before.
-            await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { replaceMsgId: _last.id });
+            await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { replaceMsgId: _last.msgId });
             await pruneStaleMessengerImageRequests(await getChatState());
         } finally {
             if (_chatActionPendingContactId === contactId) {
@@ -2572,8 +2575,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 await cb();
             }
         });
-        _eavesBar.push(_evBtn("\u25b6 Next", async () => { await eavesdropAdvance(contactId, 1); await renderChatWindow(contactId, false); }));
-        _eavesBar.push(_evBtn("\u25b6\u25b6 \u00d73", async () => { await eavesdropAdvance(contactId, 3); await renderChatWindow(contactId, false); }));
+        _eavesBar.push(_evBtn("\u25b6 Next", async () => { await eavesdropAdvance(contactId, 1); await redrawChatIfOpen(contactId); }));
+        _eavesBar.push(_evBtn("\u25b6\u25b6 \u00d73", async () => { await eavesdropAdvance(contactId, 3); await redrawChatIfOpen(contactId); }));
         for (const _mid of (((contact as any).memberIds || []) as string[]).slice(0, 2)) {
             const _mc = _evState.contacts.find(c => c.lorebookId === _mid);
             const _first = String((_mc && _mc.displayName) || "?").trim().split(/\s+/)[0].slice(0, 9);
@@ -3153,6 +3156,9 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     if (contactId === LOCATION_CHAT_ID) await syncLocationChat();
     const _nextScreen = contactId ? contactId : "contacts";
     const _isScreenNavigation = _currentScreen !== _nextScreen;
+    // 9.1.11: a redraw of the open screen is dropped when the player goes to another
+    // screen while it is built. Going to a chat is never dropped.
+    const _playerLeft = () => !_isScreenNavigation && _currentScreen !== _nextScreen;
     if (contactId !== null) {
         _activeChatContactId = contactId;
         if (_isScreenNavigation) {
@@ -3188,7 +3194,7 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     const _bridgeParts = [await bridgeKeepPngPart(), await bridgeFitWindowPart(), await bridgeUpdateReposPart()];
     await loadUiStripIds();
     // Before the "take" calls: they hand out their parts only once.
-    if (_renderNo < _chatRenderShown) return;
+    if (_renderNo < _chatRenderShown || _playerLeft()) return;
     _chatRenderShown = _renderNo;
     const _pendingRefSync = takePendingImageReferencesBridgeSyncPart(true);
     if (_pendingRefSync) windowContent = [_pendingRefSync, ...windowContent];

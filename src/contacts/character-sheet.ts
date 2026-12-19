@@ -567,11 +567,14 @@ function messengerInboxRateLabel(rate: number): string {
 // 8.70.0: part = "who" shows the personality side and the stats (Identity on the
 // character page); "looks" shows appearance and clothing; no part shows it all.
 const SHEET_LOOK_SECTIONS = ["Physical appearance"];
-async function openCharacterSheetModal(lorebookId: string, name: string, parentReopen?: () => Promise<void>, part?: "who" | "looks"): Promise<void> {
+async function openCharacterSheetModal(lorebookId: string, name: string, parentReopen?: () => Promise<void>, part?: "who" | "looks",
+    keep?: { sheet: CharacterSheet; inbox: { on: boolean; rate: number } }): Promise<void> {
     const existing = await getCharacterSheet(lorebookId);
-    const draft: CharacterSheet = existing || { replace: false, adultOverride: false, fields: {}, stats: {} };
+    const draft: CharacterSheet = keep?.sheet || existing || { replace: false, adultOverride: false, fields: {}, stats: {} };
     let handle: any = null;
     const reopen = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part); };
+    // 9.1.11: opens it again with what is typed and not saved yet.
+    const reopenTyped = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part, { sheet: draft, inbox: { ...inboxDraft } }); };
     // 9.1.11: texts out of the blue. The two values live on the contact (messengerInboxActivity,
     // messengerInboxRate), not in the sheet: the Messenger filter in Settings › Background Activity shows the
     // same toggle, and a sheet with no other content is deleted on Save. Not for you or a group.
@@ -580,6 +583,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
         ? _inboxState.contacts.find(c => c.lorebookId === lorebookId && !c.isGroup) : undefined;
     const inboxDraft = { on: _inboxContact?.messengerInboxActivity !== false, rate: normalizeActivityRate(_inboxContact?.messengerInboxRate) };
     const _inboxStart = inboxDraft.on + ":" + inboxDraft.rate;
+    if (keep) Object.assign(inboxDraft, keep.inbox);
     // Writes onto a fresh copy of the state, and only after a change, so a reply that arrives
     // while the sheet is open is not lost.
     const saveInboxDraft = async () => {
@@ -608,7 +612,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
         api.v1.ui.part.button({
             text: `Conditions (${(await getConditions(lorebookId)).length}): drunk, soaked, hurt\u2026  \u203a`,
             style: { width: "100%", padding: "6px", margin: "0 0 6px", fontSize: "0.85em", textAlign: "left" },
-            callback: async () => { try { await handle?.close(); } catch {} await openConditionsModal(lorebookId, name, async () => { await openCharacterSheetModal(lorebookId, name, parentReopen); }); }
+            callback: async () => { try { await handle?.close(); } catch {} await openConditionsModal(lorebookId, name, reopenTyped); }
         }),
         api.v1.ui.part.button({
             text: "✨ Fill from lorebook",
@@ -677,7 +681,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                             api.v1.ui.part.button({ text: "New one now", style: { padding: "4px 8px", fontSize: "0.74em", margin: "0" }, callback: async () => {
                                 api.v1.ui.toast("Picking an outfit\u2026", { type: "info" });
                                 const t = await ensureDailyOutfit(lorebookId, name, true, draft.fields.clothing);
-                                if (t) await reopen(); else api.v1.ui.toast("Could not pick one. Describe their style above.", { type: "warning" });
+                                if (t) await reopenTyped(); else api.v1.ui.toast("Could not pick one. Describe their style above.", { type: "warning" });
                             } })
                         ]
                     }));

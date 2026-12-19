@@ -132,12 +132,12 @@ async function openPastScenesModal(contactId: string, tid: string): Promise<void
                 api.v1.ui.part.text({ text: sc.summary, style: { fontSize: "0.82em", fontStyle: "italic", opacity: "0.85", margin: "0 0 8px", lineHeight: "1.45" } }),
                 api.v1.ui.part.text({ text: body, style: { fontSize: "0.8em", whiteSpace: "pre-wrap", lineHeight: "1.45", maxHeight: "50vh", overflowY: "auto" } }),
                 api.v1.ui.part.row({ style: { gap: "8px", margin: "10px 0 0" }, content: [
-                    api.v1.ui.part.button({ text: "Put back in the chat", style: { flex: "2", padding: "6px" }, callback: async () => {
+                    api.v1.ui.part.button({ text: "Put back in the chat", style: { flex: "2", padding: "6px" }, callback: noDoubleTap(async () => {
                         const ok = await restoreScene(contactId, tid, sceneId);
                         try { await handle?.close(); } catch {}
                         api.v1.ui.toast(ok ? "Scene put back in the chat." : "Could not find that scene.", { type: ok ? "success" : "warning" });
                         await renderChatWindow(contactId, false);
-                    } }),
+                    }) }),
                 ] }),
             ]
         });
@@ -159,7 +159,7 @@ async function openEndSceneModal(contactId: string, tid: string): Promise<void> 
             const ok = await endScene(contactId, count);
             api.v1.ui.toast(ok ? "Scene ended. Its summary is in the chat; the full scene is under Past scenes." : "Could not end the scene. See the console.", { type: ok ? "success" : "warning" });
         } catch (e) { api.v1.error("[Scene] could not end the scene", e); api.v1.ui.toast("Could not end the scene. See the console.", { type: "error" }); }
-        await renderChatWindow(contactId, false);
+        await redrawChatIfOpen(contactId);
     };
     const opts: UIPart[] = [];
     if (since >= 2) opts.push(api.v1.ui.part.button({ text: lastBreak >= 0 ? `Everything since the last scene (${since} messages)` : `The whole chat so far (${since} messages)`, style: { width: "100%", padding: "8px", margin: "3px 0" }, callback: async () => { await run(since); } }));

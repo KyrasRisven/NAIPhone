@@ -68,7 +68,21 @@ function replyHistoryView(msgs: ChatMessage[], options?: ChatContextBuildOptions
         const i = list.findIndex(m => m.id === altId);
         return i === -1 ? list : list.slice(0, i);
     }
-    return redoId ? list.filter(m => m.id !== redoId) : list;
+    return redoId ? list.filter(m => !isPartOfReply(m, redoId)) : list;
+}
+// The message itself, or narration that came with it.
+function isPartOfReply(m: ChatMessage, replyMsgId: string): boolean {
+    return m.id === replyMsgId || (!!m.replyId && m.replyId === replyMsgId);
+}
+// 9.1.11: what Redo writes again: the last message when a character wrote it, or the
+// reply that the last narration came with. null when the last line is something else.
+function redoTargetOf(thread: ChatMessage[], personaId: string): { msgId: string; senderId: string } | null {
+    const last = (thread || [])[(thread || []).length - 1];
+    if (!last) return null;
+    const msgId = last.replyId || (last.senderId !== SYSTEM_ID ? last.id : "");
+    const main = msgId ? thread.find(m => m.id === msgId) : undefined;
+    const senderId = main && main.senderId !== SYSTEM_ID ? main.senderId : String(last.replyBy || "");
+    return msgId && senderId && senderId !== personaId ? { msgId, senderId } : null;
 }
 
 async function buildChatGenerationContext(contactId: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, options?: ChatContextBuildOptions): Promise<ChatGenerationContext | null> {

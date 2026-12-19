@@ -48,6 +48,7 @@ async function saveExternalGalleryEntries(entries: ExternalGalleryEntry[]): Prom
 async function removeExternalGalleryEntriesByImageIds(imageIds: string[]): Promise<string[]> {
     const targetSet = new Set<string>((imageIds || []).map(x => String(x || "").trim()).filter(Boolean));
     if (targetSet.size === 0) return [];
+    return await runInStoreQueue("extGallery", async () => {
     const entries = await getExternalGalleryEntries();
     if (entries.length === 0) return [];
     const kept: ExternalGalleryEntry[] = [];
@@ -63,6 +64,7 @@ async function removeExternalGalleryEntriesByImageIds(imageIds: string[]): Promi
         await saveExternalGalleryEntries(kept);
     }
     return removedIds;
+    });
 }
 
 let _bridgeImagePurgeGen = Date.now();
@@ -142,6 +144,8 @@ async function registerExternalGalleryEntry(fromScriptId: string, payload: any):
             ? "hidden_thumbnail"
             : "gallery";
 
+        // 9.1.11: one after another. An app can register several photos at the same time.
+        const galleryEntryId = await runInStoreQueue("extGallery", async () => {
         const entries = await getExternalGalleryEntries();
         const existingIdx = entries.findIndex(e => e.imageId === imageId);
         const galleryEntryId = existingIdx >= 0 ? entries[existingIdx].galleryEntryId : `ext_gal_${api.v1.uuid()}`;
@@ -164,6 +168,8 @@ async function registerExternalGalleryEntry(fromScriptId: string, payload: any):
             entries.push(entry);
         }
         await saveExternalGalleryEntries(entries);
+        return galleryEntryId;
+        });
 
         if (promptMeta) {
             const byCat = await getImageRequestsByCategory();

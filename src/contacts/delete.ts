@@ -65,13 +65,16 @@ async function confirmDeleteContact(contactId: string) {
                     callback: async () => {
                         const latestState = await getChatState();
                         const targetContact = latestState.contacts.find(c => c.lorebookId === contactId);
+                        const threadId = getThreadId(latestState.currentPersonaId, contactId, !!contact.isGroup);
                         if (targetContact) {
                             if (targetContact.isGroup) {
                                 // Groups: fully remove (no lorebook entry to preserve)
                                 latestState.contacts = latestState.contacts.filter(c => c.lorebookId !== contactId);
                             } else if (targetContact.lorebookId === PROTAGONIST_ID) {
-                                // Protagonist slot: remove record; POV falls back to another contact if needed
-                                latestState.contacts = latestState.contacts.filter(c => c.lorebookId !== PROTAGONIST_ID);
+                                // 9.1.11: the player keeps the record (name, picture, looks). It leaves the
+                                // contact list, and Switch Persona still offers it and puts it back.
+                                // Before, the record was removed, and nobody could log in as the player.
+                                targetContact.inContacts = false;
                                 if (latestState.currentPersonaId === PROTAGONIST_ID) {
                                     latestState.currentPersonaId = pickDefaultPersonaId(latestState.contacts);
                                 }
@@ -83,7 +86,6 @@ async function confirmDeleteContact(contactId: string) {
                             }
                         }
                         // Always clear the thread log and thought cache
-                        const threadId = getThreadId(latestState.currentPersonaId, contactId, !!contact.isGroup);
                         if (latestState.threads[threadId]) delete latestState.threads[threadId];
                         resetThreadRealismDefaults(latestState, threadId);
                         if (latestState.threadThoughts && latestState.threadThoughts[threadId]) {

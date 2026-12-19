@@ -94,7 +94,7 @@ async function openLustronWritePostModal(creatorId: string): Promise<void> {
                 ] : []),
                 api.v1.ui.part.text({ text: "Openness 1 to 10 (sets its price)", style: { fontSize: "0.75em", opacity: "0.7", margin: "8px 0 2px" } }),
                 api.v1.ui.part.textInput({ initialValue: spice, onChange: (v: string) => { spice = v; }, style: { width: "80px", margin: "0", padding: "6px 8px", textAlign: "center" } }),
-                api.v1.ui.part.button({ text: "Post", style: { width: "100%", padding: "8px", margin: "12px 0 0", fontWeight: "bold" }, callback: async () => {
+                api.v1.ui.part.button({ text: "Post", style: { width: "100%", padding: "8px", margin: "12px 0 0", fontWeight: "bold" }, callback: noDoubleTap(async () => {
                     if (!text.trim() && !(kind === "image" && tags.trim())) { api.v1.ui.toast("Write something first.", { type: "warning" }); return; }
                     const sp = lustronClampSpiciness(parseInt(spice, 10) || 3);
                     const fresh = await getLustronData();
@@ -113,7 +113,7 @@ async function openLustronWritePostModal(creatorId: string): Promise<void> {
                     await saveLustronData(fresh);
                     handle?.close();
                     if (_currentScreen === "lustron") await renderLustronWindow();
-                } })
+                }) })
             ]
         });
     };

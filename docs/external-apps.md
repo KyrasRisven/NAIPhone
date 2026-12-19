@@ -33,7 +33,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 
 | Type | What it does |
 | --- | --- |
-| `app:render` | Draw the app's screen: `root` or `roots`, `windowTitle`, `statusBar` (`showClock`, `showHome`, `showSettings`, `showBars`, `showBattery`, `showLastChat`, `extraLeft`, `extraRight`), `containerStyle`, `bodyStyle`, `imageReferenceContactIds`, `initialDrafts`, `resetDrafts`, `forceOpen`. |
+| `app:render` | Draw the app's screen: `root` or `roots`, `windowTitle`, `statusBar` (`showClock`, `showHome`, `showSettings`, `showBars`, `showBattery`, `showLastChat`, `extraLeft`, `extraRight`), `containerStyle`, `bodyStyle`, `imageReferenceContactIds`, `initialDrafts`, `resetDrafts`, `forceOpen`. Since 9.1.11, it draws only while the phone is open on the app or the app starts. With `forceOpen: true`, it also opens a closed phone. |
 | `app:update-parts` | Change parts in place (`parts`, `draftPatch`). |
 | `app:open-modal` / `app:update-modal` / `app:close-modal` | Pop-ups by `modalId`: `title`, `size`, `content`, `initialDrafts`, `replaceExisting`, `reopenActionId` (used by the ‹ back button). |
 | `app:navigate` | Go to another phone screen (`target`, for example `scrollr`). |

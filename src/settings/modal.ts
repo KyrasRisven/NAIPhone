@@ -10,6 +10,7 @@ async function openSettingsModal(
     // 9.0 draft: opened from a row of the settings page, it shows that part as
     // if you were on the matching screen; opened otherwise, as before.
     const _currentScreen = _settingsScreenFor();
+    const _viewAtOpen = _settingsView; // 9.1.11: "back" opens the same page again
     const cur = await getPrefs();
     const tempHomeWallpaper = _currentScreen === "home"
         ? (((await guardedStorageGet("home_wallpaper")) as string) || "")
@@ -91,9 +92,13 @@ async function openSettingsModal(
     const _findActivePresetOnce = (presets: Record<string, string>, value: string): string => {
         return Object.entries(presets).find(([, v]) => v === value)?.[0] || "";
     };
-    let tempActiveStylePreset: string = _forcedKind === "style"
+    // 9.1.11: the slot that was used last, when it still holds the shown text. Two slots can hold the same text.
+    const _lastStyleSlot = String((cur as any).imageStyleSlot || "");
+    let tempActiveStylePreset: string = _forcedKind === "style" && _forcedKey
         ? _forcedKey
-        : _findActivePresetOnce(tempStylePresets, tempStyle);
+        : _lastStyleSlot && tempStylePresets[_lastStyleSlot] === tempStyle
+            ? _lastStyleSlot
+            : _findActivePresetOnce(tempStylePresets, tempStyle);
     let tempActiveQualityPreset: string = _forcedKind === "quality"
         ? _forcedKey
         : _findActivePresetOnce(tempQualityPresets, tempQuality);
@@ -188,21 +193,9 @@ async function openSettingsModal(
                         tempActiveNegativePreset = key;
                         tempNegative = presetMap[key] || "";
                     }
-                    // Persist & reopen so the textInput reflects the loaded value
-                    // Persist ALL current field values before reopening so nothing is lost
-                    await savePrefs({
-                        ...await getPrefs(),
-                        protagonistName:   tempName.trim() || "Player",
-                        imageStyleTags:    tempStyle,
-                        imageQualityTags:  tempQuality,
-                        imageNegativeTags: tempNegative,
-                        autoDownloadImage: tempAutoDownload,
-                        useMultilineInput: tempMultiline,
-                        colorTheme:        tempTheme,
-                        imageStylePresets: { ...tempStylePresets },
-                        imageQualityPresets: { ...tempQualityPresets },
-                        imageNegativePresets: { ...tempNegativePresets },
-                    } as any);
+                    // Persist & reopen so the textInput reflects the loaded value.
+                    // 9.1.11: everything that is typed or ticked, also the boxes.
+                    await _persistDraft();
                     if (modalHandle) modalHandle.close();
                     await openSettingsModal(refreshCallback, `${presetKind}:${key}`, undefined, undefined, undefined, tempShowQualityNegativeBlock);
                 }
@@ -222,21 +215,9 @@ async function openSettingsModal(
             },
             callback: async () => {
                 tempStyle = tempStyle.trim() ? `fur dataset, ${tempStyle}` : "fur dataset";
-                await savePrefs({
-                    ...await getPrefs(),
-                    protagonistName:   tempName.trim() || "Player",
-                    imageStyleTags:    tempStyle,
-                    imageQualityTags:  tempQuality,
-                    imageNegativeTags: tempNegative,
-                    autoDownloadImage: tempAutoDownload,
-                    useMultilineInput: tempMultiline,
-                    colorTheme:        tempTheme,
-                    imageStylePresets: { ...tempStylePresets },
-                    imageQualityPresets: { ...tempQualityPresets },
-                    imageNegativePresets: { ...tempNegativePresets },
-                } as any);
+                await _persistDraft();
                 if (modalHandle) modalHandle.close();
-                await openSettingsModal(refreshCallback, "style", undefined, undefined, undefined, tempShowQualityNegativeBlock);
+                await openSettingsModal(refreshCallback, `style:${tempActiveStylePreset}`, undefined, undefined, undefined, tempShowQualityNegativeBlock);
             }
         })] : [];
 
@@ -276,7 +257,7 @@ async function openSettingsModal(
         ? collapsibleSection("settings-home-screen-preferences-section", "Home Screen Preferences", (() => {
             const _hsSave = async (patch: Partial<UserPrefs>) => {
                 await savePrefs(normalizeHomeAppPrefs({ ...(await getPrefs()), ...patch }));
-                if (_currentScreen === "home") await renderPhoneHome();
+                await redrawHomeIfOpen();
             };
             const _reopenHomeSettings = async () => {
                 if (modalHandle) modalHandle.close();
@@ -401,7 +382,7 @@ async function openSettingsModal(
                         if (!fd) return;
                         if (fd.length * 0.75 > 1024 * 1024) { api.v1.ui.toast("Max 1 MB.", { type: "error" }); return; }
                         await guardedStorageSet("home_wallpaper", fd);
-                        if (_currentScreen === "home") await renderPhoneHome();
+                        await redrawHomeIfOpen();
                         api.v1.ui.toast("Wallpaper set!", { type: "success" });
                     }
                 }),
@@ -436,7 +417,7 @@ async function openSettingsModal(
                     }
                 }),
                 api.v1.ui.part.button({ text: "♻️ Reset", style: { flexGrow: 1, marginTop: "0", marginBottom: "0", padding: "8px", textAlign: "center", justifyContent: "center", display: "flex", alignItems: "center" },
-                    callback: async () => { await guardedStorageSet("home_wallpaper", null); if (_currentScreen === "home") await renderPhoneHome(); api.v1.ui.toast("Wallpaper removed.", { type: "success" }); }
+                    callback: async () => { await guardedStorageSet("home_wallpaper", null); await redrawHomeIfOpen(); api.v1.ui.toast("Wallpaper removed.", { type: "success" }); }
                 })
             ]})
         ]
@@ -614,7 +595,12 @@ async function openSettingsModal(
     // ── Context-aware Settings sections ─────────────────────────────────────
     const _imgGenSection = // ── Image Generation ─────────────────────────────────────────────
         collapsibleSection("settings-image-generation-section", "Image Generation", [
-                    ...tagField("Style Prompt", tempStyle, "anime style, cinematic lighting...", async (v) => { tempStyle = v; await savePrefs({ ...await getPrefs(), imageStyleTags: v } as any); }, "style"),
+                    ...tagField("Style Prompt", tempStyle, "anime style, cinematic lighting...", async (v) => {
+                        tempStyle = v;
+                        // 9.1.11: the slot gets the text at once, so it is not lost when the window closes without Save.
+                        if (tempActiveStylePreset) tempStylePresets[tempActiveStylePreset] = v;
+                        await savePrefs({ ...await getPrefs(), imageStyleTags: v, imageStylePresets: { ...tempStylePresets }, imageStyleSlot: tempActiveStylePreset } as any);
+                    }, "style"),
                     api.v1.ui.part.button({ text: "\u{1F9F0} Props: fixed tags for objects (a guitar, a car, a weapon...)", style: { width: "100%", margin: "4px 0 8px", fontSize: "0.84em" }, callback: async () => { await openPropsModal(); } }),
                     ...(tempShowQualityNegativeBlock
                         ? [
@@ -644,6 +630,7 @@ async function openSettingsModal(
                                 },
                                 callback: async () => {
                                     tempShowQualityNegativeBlock = true;
+                                    await _persistDraft();
                                     if (modalHandle) modalHandle.close();
                                     await openSettingsModal(refreshCallback, _forcedActivePreset, undefined, undefined, undefined, true);
                                 }
@@ -1162,8 +1149,9 @@ async function openSettingsModal(
                                                 tempCustomBg = _encodeSvgDataUriIfNeeded((bgDraft || "").trim());
                                                 tempCustomBgVerified = false;
                                                 tempCustomBgError = "";
+                                                await _persistDraft();
                                                 await savePrefs({ ...await getPrefs(), customBackground: tempCustomBg, customBackgroundVerified: false } as any);
-                                                await renderChatWindow(null, false);
+                                                await rerenderCurrentPhoneScreen();
                                                 if (editorHandle) editorHandle.close();
                                                 if (modalHandle) modalHandle.close();
                                                 await openSettingsModal(refreshCallback, _forcedActivePreset, undefined, tempCustomBg, tempCustomBgVerified, tempShowQualityNegativeBlock);
@@ -1300,6 +1288,7 @@ async function openSettingsModal(
                                             const _storageValue = _encodeSvgDataUriIfNeeded(tempCustomBg.trim());
                                             const _parsed = parseBackgroundInput(_storageValue, curTheme.background, curTheme.border);
                                             const _err = _parsed.error || "";
+                                            await _persistDraft();
                                             await savePrefs({ ...await getPrefs(), customBackground: _storageValue, customBackgroundVerified: !_err } as any);
                                             tempCustomBg = _makeSvgDataUriReadable(_storageValue);
                                             tempCustomBgVerified = !_err;
@@ -1316,6 +1305,7 @@ async function openSettingsModal(
                                             tempCustomBg = "";
                                             tempCustomBgVerified = false;
                                             tempCustomBgError = "";
+                                            await _persistDraft();
                                             await savePrefs({ ...await getPrefs(), customBackground: "", customBackgroundVerified: false } as any);
                                             if (modalHandle) modalHandle.close();
                                             await openSettingsModal(refreshCallback, _forcedActivePreset, undefined, undefined, undefined, tempShowQualityNegativeBlock);
@@ -1405,24 +1395,11 @@ async function openSettingsModal(
                                 marginTop: "0", marginBottom: "0"
                             },
                             callback: async () => {
-                                await savePrefs({
-                                    ...cur,
-                                    protagonistName:   tempName.trim() || "Player",
-                                    imageQualityTags:  tempQuality,
-                                    imageStyleTags:    tempStyle,
-                                    imageNegativeTags: tempNegative,
-                                    autoDownloadImage: tempAutoDownload,
-                                    autoViewImage:     tempAutoView,
-                                    keepPngImages:     tempKeepPng,
-                                    ttsBrowser:        tempTtsBrowser,
-                                    ttsBrowserVoice: tempTtsVoice.trim(),
-                            ttsRate: tempTtsRate,
-                            ttsPitch: tempTtsPitch,
-                            useMultilineInput: tempMultiline,
-                                    colorTheme:        theme,
-                                    customBackground:  "",
-                                    customBackgroundVerified: false,
-                                } as any);
+                                // 9.1.11: onto the settings of now, with the boxes that the player ticked.
+                                tempTheme = theme;
+                                tempCustomBg = "";
+                                tempCustomBgVerified = false;
+                                await _persistDraft();
                                 if (modalHandle) modalHandle.close();
                                 refreshCallback();
                             }
@@ -2164,6 +2141,7 @@ async function openSettingsModal(
                             await _lSave({ [key]: val } as any);
                             if (modalHandle)
                                 modalHandle.close();
+                            await _persistDraft();
                             await openSettingsModal(refreshCallback);
                         }
                     });
@@ -2196,6 +2174,7 @@ async function openSettingsModal(
                         await _lSave({ lustronUsersActivity: v });
                         if (modalHandle)
                             modalHandle.close();
+                        await _persistDraft();
                         await openSettingsModal(refreshCallback);
                     }
                 }))
@@ -2554,11 +2533,13 @@ async function openSettingsModal(
                                 callback: async () => {
                                     if (_confirmHandle) _confirmHandle.close();
                                     const st = await getChatState();
-                                    const keptContacts = (st.contacts || []).filter(c => c.lorebookId === PROTAGONIST_ID || c.lorebookId === SYSTEM_ID);
+                                    // 9.1.11: the player's own profile has the id of a lorebook entry when it is linked to one.
+                                    const _me = findPlayerSettingsContact(st, (await getPrefs()).protagonistName);
+                                    const keptContacts = (st.contacts || []).filter(c => c.lorebookId === PROTAGONIST_ID || c.lorebookId === SYSTEM_ID || c === _me);
                                     const contactsPayload: ContactsStorage = {
                                         contacts: keptContacts,
                                         virtualClock: st.virtualClock,
-                                        currentPersonaId: PROTAGONIST_ID,
+                                        currentPersonaId: _me ? _me.lorebookId : PROTAGONIST_ID,
                                         threadThoughts: {}
                                     };
                                     invalidateChatStateSnap(); await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, contactsPayload); invalidateChatStateSnap();
@@ -2733,7 +2714,11 @@ async function openSettingsModal(
             }
             api.v1.ui.toast("Home screen restored.", { type: "success" });
             refreshCallback();
-            if (_currentScreen === "home") await renderPhoneHome();
+            await redrawHomeIfOpen();
+            // 9.1.11: this window still holds the layout from before, and Save would put it back.
+            await _persistDraft();
+            if (modalHandle) modalHandle.close();
+            await openSettingsModal(refreshCallback);
         };
 
 
@@ -3325,6 +3310,7 @@ async function openSettingsModal(
             useMultilineInput: tempMultiline,
             colorTheme: tempTheme,
                             imageStylePresets:  tempStylePresets,
+                            imageStyleSlot:     tempActiveStylePreset,
                             imageQualityPresets: tempQualityPresets,
                             imageNegativePresets: tempNegativePresets,
                             enableEdit:         tempAllowEdit,
@@ -3345,7 +3331,8 @@ async function openSettingsModal(
                         // Save avatarDecryption to PROTAGONIST contact record
                         const _saveState = await getChatState();
                         const _proto = ensurePlayerProfileContact(_saveState, tempName.trim() || cur.protagonistName);
-                        _proto.avatarDecryption = tempAvatarDecryption.trim() || undefined;
+                        // 9.1.11: only after a change here. A restore can bring another text while this window is open.
+                        if (tempAvatarDecryption !== (_protoContact?.avatarDecryption || "")) _proto.avatarDecryption = tempAvatarDecryption.trim() || undefined;
                         await saveChatState(_saveState);
     };
     let content: UIPart[];
@@ -3447,7 +3434,7 @@ async function openSettingsModal(
             content: [
                 api.v1.ui.part.button({
                     text: "❌ Close",
-                    callback: () => { if (modalHandle) modalHandle.close(); }
+                    callback: () => { if (modalHandle) modalHandle.finish(); }
                 }),
                 api.v1.ui.part.button({
                     text: "✔️ Save Changes",
@@ -3461,7 +3448,7 @@ async function openSettingsModal(
                                 app_hide: [...tempAppHide].filter(n => n !== "Messenger")
                             } as any);
                         }
-                        if (modalHandle) modalHandle.close();
+                        if (modalHandle) modalHandle.finish();
                         refreshCallback();
                         api.v1.ui.toast("Settings saved.", { type: "success" });
                     }
@@ -3470,7 +3457,8 @@ async function openSettingsModal(
         }));
 
 
-    modalHandle = await navModalOpen({ title: _settingsView ? `\u2699\uFE0F ${SETTINGS_VIEW_TITLE[_settingsView]}` : "⚙️ Settings", size: "small", content });
+    modalHandle = await navModalOpen({ title: _settingsView ? `\u2699\uFE0F ${SETTINGS_VIEW_TITLE[_settingsView]}` : "⚙️ Settings", size: "small", content },
+        async () => { _settingsView = _viewAtOpen; await openSettingsModal(refreshCallback); });
 }
 
 

@@ -167,12 +167,32 @@ async function getImageRequestsByCategory(): Promise<ImageRequestsStorage> {
     if (!raw) {
         raw = await guardedStorageGet("nai_img_requests");
     }
-    const normalized = normalizeImageRequestsStorage(raw).storage;
+    const { storage: normalized, isLegacyFlatFormat } = normalizeImageRequestsStorage(raw);
     rebuildImageRequestCategoryIndex(normalized);
+    // 9.1.11: the base for the next save (storage/chat-state-merge.ts). The records
+    // in normalized are copies, so the stored value itself can be the base. In the
+    // old flat format they are the same objects, so there is no base.
+    const _rawStore = _tryParseObjectLikeStorageValue(raw);
+    if (!isLegacyFlatFormat && _rawStore && !IMAGE_REQUEST_CATEGORIES.some(c => Array.isArray((_rawStore as any)[c]))) _storeBases.set(normalized, _rawStore);
     return normalized;
 }
 
+// 9.1.11: writes only the records that this caller changed, one save after another.
+// Before, two photos that started together both saved the whole list, and one was lost.
 async function saveImageRequestsByCategory(storage: ImageRequestsStorage): Promise<void> {
+    const mine = { ...storage };
+    for (const c of IMAGE_REQUEST_CATEGORIES) mine[c] = { ...(storage?.[c] || {}) };
+    await runInStoreQueue("images", async () => {
+        const base = _storeBases.get(storage);
+        if (!base) { await writeImageRequestsByCategory(mine); return; }
+        const theirs = await getImageRequestsByCategory();
+        const next = createEmptyImageRequestsStorage();
+        for (const c of IMAGE_REQUEST_CATEGORIES) next[c] = csMergeRecords(sanitizeImageRequestBucket(base[c]), sanitizeImageRequestBucket(mine[c]), theirs[c], false);
+        await writeImageRequestsByCategory(next);
+    });
+}
+
+async function writeImageRequestsByCategory(storage: ImageRequestsStorage): Promise<void> {
     const safe = {
         messenger: sanitizeImageRequestBucket(storage?.messenger),
         scrollr: sanitizeImageRequestBucket(storage?.scrollr),
@@ -186,7 +206,10 @@ async function saveImageRequestsByCategory(storage: ImageRequestsStorage): Promi
 
 async function getImageRequests(): Promise<Record<string, any>> {
     const categorized = await getImageRequestsByCategory();
-    return flattenImageRequestsStorage(categorized);
+    const flat = flattenImageRequestsStorage(categorized);
+    const _base = _storeBases.get(categorized);
+    if (_base) _storeBases.set(flat, _base);
+    return flat;
 }
 
 async function saveImageRequests(data: Record<string, any>): Promise<void> {
@@ -195,10 +218,17 @@ async function saveImageRequests(data: Record<string, any>): Promise<void> {
     // already saved, which forgot the app of a photo being saved for the first
     // time (new Lustron and Scrollr photos ended up under "various").
     const _priorIndex = { ..._imageRequestCategoryIndex };
+    const mine = { ...safeFlat };
+    await runInStoreQueue("images", async () => {
     const current = await getImageRequestsByCategory();
+    const _base = _storeBases.get(data);
+    const merged = _base ? csMergeRecords(flattenImageRequestsStorage({
+        messenger: sanitizeImageRequestBucket(_base.messenger), scrollr: sanitizeImageRequestBucket(_base.scrollr), bloomr: sanitizeImageRequestBucket(_base.bloomr),
+        lustron: sanitizeImageRequestBucket(_base.lustron), various: sanitizeImageRequestBucket(_base.various)
+    }), sanitizeImageRequestBucket(mine), flattenImageRequestsStorage(current), false) : mine;
     const next = createEmptyImageRequestsStorage();
     let liveSourceIds: { messenger: Set<string>; scrollr: Set<string>; bloomr: Set<string>; lustron: Set<string> } | null = null;
-    for (const [id, req] of Object.entries(safeFlat)) {
+    for (const [id, req] of Object.entries(merged)) {
         let cat = _priorIndex[id] || _imageRequestCategoryIndex[id]
             || ((id in (current.messenger || {})) ? "messenger" : undefined)
             || ((id in (current.scrollr || {})) ? "scrollr" : undefined)
@@ -215,7 +245,8 @@ async function saveImageRequests(data: Record<string, any>): Promise<void> {
         const resolvedCat: ImageRequestCategory = cat || "various";
         next[resolvedCat][id] = req;
     }
-    await saveImageRequestsByCategory(next);
+    await writeImageRequestsByCategory(next);
+    });
 }
 
 function collectMessengerMessageIdsFromStorage(rawMessenger: any): Set<string> {

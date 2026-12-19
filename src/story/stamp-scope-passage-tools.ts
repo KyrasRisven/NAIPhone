@@ -124,15 +124,17 @@ async function openStoryPassagePreviewModal(opts: {
                         callback: async () => {
                             handle?.close();
                             api.v1.ui.toast("Writing another\u2026", { type: "info" });
-                            const next = await opts.regenerate(opts.scope);
-                            if (!next) { api.v1.ui.toast("Nothing usable came back.", { type: "error" }); return; }
-                            await openStoryPassagePreviewModal({ ...opts, prose: next });
+                            // 9.1.11: when the new one fails, the old one comes back.
+                            let next = "";
+                            try { next = await opts.regenerate(opts.scope); } catch (e) { api.v1.error("[Passage] again failed", e); }
+                            if (!next) api.v1.ui.toast("Nothing usable came back. Your text is unchanged.", { type: "warning" });
+                            await openStoryPassagePreviewModal({ ...opts, prose: next || opts.prose });
                         }
                     }),
                     api.v1.ui.part.button({
                         text: "Write it in",
                         style: { flex: "1", padding: "8px", fontSize: "0.82em", fontWeight: "bold" },
-                        callback: async () => {
+                        callback: noDoubleTap(async () => {
                             const ok = await api.v1.permissions.request("documentEdit", opts.permReason);
                             if (!ok) { api.v1.ui.toast("Permission denied.", { type: "error" }); return; }
                             handle?.close();
@@ -140,7 +142,7 @@ async function openStoryPassagePreviewModal(opts: {
                             await setStampWatermark(opts.scope.threadId, opts.scope.lastId);
                             await insertSystemMessage(opts.contactId, opts.sysMsg);
                             api.v1.ui.toast(opts.doneToast, { type: "success" });
-                        }
+                        })
                     })
                 ]
             })

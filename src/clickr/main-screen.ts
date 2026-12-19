@@ -368,7 +368,7 @@ async function renderPhoneClickr(): Promise<void> {
                                 api.v1.ui.toast(`Random Ping failed: ${String(e).slice(0, 140)}`, { type: "error" });
                             } finally {
                                 _isClickrShopBusy = false;
-                                await renderPhoneClickr();
+                                if (_currentScreen === "clickr") await renderPhoneClickr();
                             }
                         }
                     }),

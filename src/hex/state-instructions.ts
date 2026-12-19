@@ -323,15 +323,21 @@ function hexTriggeredRules(rules: string[], playerText: string): string[] {
 
 // The block for one character. consume=true counts this reply against the
 // "wears off" timer and the creep. threadContactId finds the player's latest
-// message, for triggers.
-async function hexInstructionFor(contactId: string, name: string, consume: boolean, threadContactId?: string): Promise<string> {
+// message, for triggers. 9.1.11: with commits, the counting waits until the reply
+// is saved. It is skipped when the hex changed meanwhile (the player edited it).
+async function hexInstructionFor(contactId: string, name: string, consume: boolean, threadContactId?: string, commits?: ReplyCommits): Promise<string> {
     let h = await getHex(contactId);
+    const _before = JSON.stringify(h);
+    const _count = async (patch: Partial<HexState>) => {
+        if (!commits) { await setHex(contactId, patch); return; }
+        commits.push(async () => { if (JSON.stringify(await getHex(contactId)) === _before) await setHex(contactId, patch); });
+    };
     if (!hexIsActive(h)) {
         // 9.1.10: aftermath. For a few replies after a hex ends they are back to
         // themselves but remember how they were, and that shows.
         if (h.aftermath) {
             const a = h.aftermath;
-            if (consume) await setHex(contactId, { aftermath: a.left > 1 ? { ...a, left: a.left - 1 } : null, wornOff: false });
+            if (consume) await _count({ aftermath: a.left > 1 ? { ...a, left: a.left - 1 } : null, wornOff: false });
             if (a.left === a.total) {
                 return `[ AFTERMATH. The hex on ${name} has just ended (${a.how}). They are back to their usual self, and they remember everything they said and did under it${a.what ? ` (${a.what})` : ""}. `
                     + (h.awareness === "unaware"
@@ -342,7 +348,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             return `[ ${name} came out from under a hex only recently and is still dealing with how they acted under it, a little less with each message. Show it, don't explain it. ]`;
         }
         if (h.wornOff && consume) {
-            await setHex(contactId, { wornOff: false });
+            await _count({ wornOff: false });
             return `[ ${name} is back to exactly how they were before. ]`;
         }
         return "";
@@ -361,10 +367,11 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
     try { _hexSheet = await getCharacterSheet(contactId); } catch {}
     // 9.1.10: a gradual change takes its step before this reply, so the reply
     // already shows the new value and hears what moved.
+    let _stepPatch: Partial<HexState> = {};
     if (consume && h.pending) {
         const step = await hexPendingStep(h, _hexSheet);
-        await setHex(contactId, { ...step.patch, changed: [...h.changed, ...step.lines].slice(-12) });
-        h = await getHex(contactId);
+        _stepPatch = { ...step.patch, changed: [...h.changed, ...step.lines].slice(-12) };
+        h = { ...h, ..._stepPatch };
     }
     for (const d of HEX_DIALS) {
         const target = h.dials[d.id];
@@ -473,7 +480,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
 
     let justCrept = false;
     if (consume) {
-        const patch: Partial<HexState> = {};
+        const patch: Partial<HexState> = { ..._stepPatch };
         if (_changedNow.length) patch.changed = [];
         if (h.creepIdx && h.creepStep < HEX_CREEP_STEPS) {
             const every = HEX_CREEP[h.creepIdx].every;
@@ -486,7 +493,7 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             if (left <= 0) Object.assign(patch, await hexEndPatch(contactId, h, "it wore off"));
             else patch.left = left;
         }
-        if (Object.keys(patch).length) await setHex(contactId, patch);
+        if (Object.keys(patch).length) await _count(patch);
     }
 
     const cause = await hexCausePhrase(h.cause, me);

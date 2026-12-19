@@ -96,6 +96,8 @@ async function renderScrollrWindow(): Promise<void> {
             const _fanEmoji = cIsPublicUser ? (c.userImage || "👤") : null;
 
             const _cLiked = !!(c as any).liked;
+            // 9.1.11: finds the comment by its id. Its position changes when one above it is deleted.
+            const _cPos = (list: ScrollrComment[]): number => c.id ? list.findIndex(x => x.id === c.id) : i;
             commentParts.push(api.v1.ui.part.box({
                 style: { margin: "3px 0", padding: "4px 6px", background: "rgba(255,255,255,0.06)", borderRadius: "6px", border: "1px solid rgb(80,120,140)", fontSize: "0.9em" },
                 content: [
@@ -147,7 +149,8 @@ async function renderScrollrWindow(): Promise<void> {
                                         callback: async () => {
                                             const ls = await getScrollrState();
                                             const lp = ls.posts.find(px => px.id === post.id);
-                                            if (lp && lp.comments[i]) { (lp.comments[i] as any).liked = !_cLiked; await saveScrollrState(ls); await renderScrollrWindow(); }
+                                            const lc = lp?.comments[_cPos(lp.comments)];
+                                            if (lc) { (lc as any).liked = !_cLiked; await saveScrollrState(ls); await renderScrollrWindow(); }
                                         }
                                     }),
                                     api.v1.ui.part.button({
@@ -195,8 +198,9 @@ async function renderScrollrWindow(): Promise<void> {
                                                                         callback: async () => {
                                                                             const ls = await getScrollrState();
                                                                             const lp = ls.posts.find(px => px.id === post.id);
-                                                                            if (lp && lp.comments[i]) {
-                                                                                lp.comments[i].text = editedComment.trim();
+                                                                            const lc = lp?.comments[_cPos(lp.comments)];
+                                                                            if (lc) {
+                                                                                lc.text = editedComment.trim();
                                                                                 await saveScrollrState(ls);
                                                                             }
                                                                             if (editHandle) editHandle.close();
@@ -220,7 +224,8 @@ async function renderScrollrWindow(): Promise<void> {
                                         callback: async () => {
                                             const ls = await getScrollrState();
                                             const lp = ls.posts.find(px => px.id === post.id);
-                                            if (lp) { lp.comments.splice(i, 1); await saveScrollrState(ls); await renderScrollrWindow(); }
+                                            const at = lp ? _cPos(lp.comments) : -1;
+                                            if (lp && at >= 0) { lp.comments.splice(at, 1); await saveScrollrState(ls); await renderScrollrWindow(); }
                                         }
                                     })
                                 ]

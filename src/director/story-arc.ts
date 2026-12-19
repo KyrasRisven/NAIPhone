@@ -130,14 +130,15 @@ function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "stor
 // Called from directorInstructionFor. Story arc first, then the chat's own.
 // consumeNote is false for background and idle messages, so Plix's note waits
 // for a reply the player asked for, like a whisper.
-async function storyArcInstructionFor(contact: ChatContact, replyAsPersona: boolean, consumeNote: boolean): Promise<string> {
+async function storyArcInstructionFor(contact: ChatContact, replyAsPersona: boolean, consumeNote: boolean, commits: ReplyCommits): Promise<string> {
     if (replyAsPersona) return "";
     const out: string[] = [];
     const sa = await getArc("story");
     if (arcIsActive(sa) && sa.inChats) out.push(arcInstructionBlock(sa, "Story direction", "chat"));
     const ca = await getArc(contact.lorebookId);
     if (arcIsActive(ca)) out.push(arcInstructionBlock(ca, "Direction for this chat", "chat"));
-    const pn = consumeNote ? await consumePlixNote() : "";
+    const pn = consumeNote ? await peekPlixNote() : "";
+    if (pn) commits.push(async () => { if ((await peekPlixNote()) === pn) await consumePlixNote(); });
     if (pn) out.push(`[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`);
     return out.join("\n\n");
 }
@@ -304,21 +305,40 @@ async function draftArcWithModel(scope: ArcScope, idea: string): Promise<StoryAr
 
 // ── Editor ─────────────────────────────────────────────────────────────────
 
-async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<void>): Promise<void> {
+async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<void>, idea = ""): Promise<void> {
     const isStory = scope === "story";
     const s = await getChatState();
     const chatName = isStory ? "" : ((s.contacts.find(c => c.lorebookId === scope) || {} as any).displayName || "this chat");
     const arc = (await getArc(scope)) || emptyStoryArc();
     let beatsDraft = arc.beats.filter(b => !b.done).map(b => b.text).join("\n");
     let endingDraft = arc.ending;
-    let ideaDraft = "";
+    let ideaDraft = idea;
     let handle: any = null;
+    const _beatsAtOpen = beatsDraft, _endingAtOpen = endingDraft;
+    const applyTyped = (a: StoryArc) => {
+        const keepDone = a.beats.filter(b => b.done);
+        const open = beatsDraft.split("\n").map(x => x.trim()).filter(Boolean);
+        const openOld = a.beats.filter(b => !b.done);
+        a.beats = [...keepDone, ...open.map((t, i) => ({ id: openOld[i] && openOld[i].text === t ? openOld[i].id : arcBeatId(), text: t }))];
+        a.ending = endingDraft.trim();
+        // A different beat to work toward starts its build-up from the beginning.
+        const _newCur = arcCurrentBeat(a);
+        if (!_newCur || !openOld[0] || _newCur.id !== openOld[0].id) a.sinceBeat = 0;
+        if (a.pendingBeatId && !a.beats.some(b => b.id === a.pendingBeatId)) delete a.pendingBeatId;
+    };
+    // 9.1.11: the other buttons open this window again, so they save the typed text first.
+    const saveTyped = async () => {
+        if (beatsDraft === _beatsAtOpen && endingDraft === _endingAtOpen) return;
+        const a = (await getArc(scope)) || emptyStoryArc();
+        applyTyped(a);
+        await saveArc(scope, a);
+    };
     const close = async () => { try { if (handle) await handle.close(); } catch { } };
-    const reopen = async () => { await close(); await openStoryArcModal(scope, parentReopen); };
+    const reopen = async () => { await close(); await openStoryArcModal(scope, parentReopen, ideaDraft); };
     const head = (t: string) => api.v1.ui.part.text({ text: t, style: { fontWeight: "700", fontSize: "0.82em", letterSpacing: "0.04em", margin: "10px 0 2px", opacity: "0.85" } });
     const note = (t: string) => api.v1.ui.part.text({ text: t, style: { fontSize: "0.74em", opacity: "0.7", margin: "0 0 4px" } });
     const btn = (text: string, callback: () => Promise<void>) => api.v1.ui.part.button({ text, style: { width: "100%", margin: "2px 0" }, callback });
-    const toggle = async (patch: Partial<StoryArc>) => { const a = (await getArc(scope)) || emptyStoryArc(); await saveArc(scope, { ...a, ...patch }); await reopen(); };
+    const toggle = async (patch: Partial<StoryArc>) => { await saveTyped(); const a = (await getArc(scope)) || emptyStoryArc(); await saveArc(scope, { ...a, ...patch }); await reopen(); };
     const content: any[] = [];
 
     content.push(note(isStory
@@ -330,8 +350,8 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
         if (pb) {
             content.push(head("DID THIS HAPPEN?"));
             content.push(note(`Plix thinks so: "${pb.text}"`));
-            content.push(btn("✓ Yes, mark it done", async () => { await confirmPendingBeat(scope, true); await reopen(); }));
-            content.push(btn("Not yet", async () => { await confirmPendingBeat(scope, false); await reopen(); }));
+            content.push(btn("✓ Yes, mark it done", async () => { await saveTyped(); await confirmPendingBeat(scope, true); await reopen(); }));
+            content.push(btn("Not yet", async () => { await saveTyped(); await confirmPendingBeat(scope, false); await reopen(); }));
         }
     }
 
@@ -347,6 +367,7 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
             ? `Ready: it can happen whenever it feels natural (${Math.min(arc.sinceBeat, _min)} of ${_min} ${isStory && arc.inStory && !arc.inChats ? "story generations" : "replies"}).`
             : `${_p < 0.5 ? "Building up" : "Getting close"}: ${arc.sinceBeat} of ${_min} ${isStory && arc.inStory && !arc.inChats ? "story generations" : "replies"} before it can happen.`));
         if (_p < 1) content.push(btn("Let it happen now", async () => {
+            await saveTyped();
             const a = (await getArc(scope)) || emptyStoryArc(); a.sinceBeat = ARC_PACE[a.pace].minReplies; await saveArc(scope, a); await reopen();
         }));
     }
@@ -371,21 +392,14 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
         async () => toggle({ endingMode: arc.endingMode === "fixed" ? "lean" : "fixed" })));
     content.push(btn("Save arc", async () => {
         const a = (await getArc(scope)) || emptyStoryArc();
-        const keepDone = a.beats.filter(b => b.done);
-        const open = beatsDraft.split("\n").map(x => x.trim()).filter(Boolean);
-        const openOld = a.beats.filter(b => !b.done);
-        a.beats = [...keepDone, ...open.map((t, i) => ({ id: openOld[i] && openOld[i].text === t ? openOld[i].id : arcBeatId(), text: t }))];
-        a.ending = endingDraft.trim();
-        // A different beat to work toward starts its build-up from the beginning.
-        const _newCur = arcCurrentBeat(a);
-        if (!_newCur || !openOld[0] || _newCur.id !== openOld[0].id) a.sinceBeat = 0;
-        if (a.pendingBeatId && !a.beats.some(b => b.id === a.pendingBeatId)) delete a.pendingBeatId;
+        applyTyped(a);
         await saveArc(scope, a);
         api.v1.ui.toast("Arc saved", { type: "info" });
         await reopen();
     }));
     if (cur) {
         content.push(btn("✓ Mark the current beat done", async () => {
+            await saveTyped();
             const a = (await getArc(scope)) || emptyStoryArc();
             const c2 = arcCurrentBeat(a); if (c2) { c2.done = true; a.sinceBeat = 0; }
             delete a.pendingBeatId;
@@ -394,6 +408,7 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
     }
     if (done.length) {
         content.push(btn("↩ Undo the last done beat", async () => {
+            await saveTyped();
             const a = (await getArc(scope)) || emptyStoryArc();
             const last = [...a.beats].reverse().find(b => b.done); if (last) delete last.done;
             await saveArc(scope, a); await reopen();
@@ -402,7 +417,7 @@ async function openStoryArcModal(scope: ArcScope, parentReopen?: () => Promise<v
 
     content.push(head("DRAFT ONE FOR ME"));
     content.push(note("Writes beats and an ending from the characters and what has happened so far. Replaces the beats above."));
-    content.push(api.v1.ui.part.textInput({ initialValue: "", placeholder: "Optional: what you want, e.g. slow burn, ends with them moving in", onChange: (v: string) => { ideaDraft = v; }, style: { width: "100%", margin: "2px 0" } }));
+    content.push(api.v1.ui.part.textInput({ initialValue: ideaDraft, placeholder: "Optional: what you want, e.g. slow burn, ends with them moving in", onChange: (v: string) => { ideaDraft = v; }, style: { width: "100%", margin: "2px 0" } }));
     content.push(btn("✨ Draft an arc", async () => {
         if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }
         api.v1.ui.toast("Drafting an arc…", { type: "info" });

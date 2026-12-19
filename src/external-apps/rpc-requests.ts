@@ -371,15 +371,18 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         }
         if (method === "adjustClickrBalance") {
             const delta = Math.trunc(Number(params.delta) || 0);
-            const cd = await getClickrData();
-            if (delta < 0 && cd.clickrScore + delta < 0 && params.allowNegative !== true) {
-                await reply(true, { applied: false, insufficient: true, credits: cd.clickrScore });
-                return;
-            }
-            const nextScore = Math.max(0, cd.clickrScore + delta);
-            const nextTotal = delta > 0 ? cd.clickrScoreTotal + delta : cd.clickrScoreTotal;
-            await saveClickrData({ ...cd, clickrScore: nextScore, clickrScoreTotal: nextTotal });
-            await reply(true, { applied: true, insufficient: false, credits: nextScore, totalCredits: nextTotal });
+            // 9.1.11: one call at a time, so two calls cannot spend the same Credits.
+            const _adj = await runInStoreQueue("clickrAdjust", async () => {
+                const cd = await getClickrData();
+                if (delta < 0 && cd.clickrScore + delta < 0 && params.allowNegative !== true) {
+                    return { applied: false, insufficient: true, credits: cd.clickrScore };
+                }
+                cd.clickrScore = Math.max(0, cd.clickrScore + delta);
+                if (delta > 0) cd.clickrScoreTotal += delta;
+                await saveClickrData(cd);
+                return { applied: true, insufficient: false, credits: cd.clickrScore, totalCredits: cd.clickrScoreTotal };
+            });
+            await reply(true, _adj);
             return;
         }
         if (method === "notifyBanner") {

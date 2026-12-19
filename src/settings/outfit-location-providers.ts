@@ -454,7 +454,7 @@ async function openModelSettingsModal(onRefresh?: () => void): Promise<void> {
     const reopen = async () => {
         if (modalHandle) modalHandle.close();
         prefs = await getPrefs();
-        modalHandle = await navModalOpen({ title: "Model Settings", size: "small", content: buildContent() });
+        modalHandle = await navModalOpen({ title: "Model Settings", size: "small", content: buildContent() }, () => openModelSettingsModal(onRefresh));
     };
 
     const buildContent = (): UIPart[] => {
@@ -638,7 +638,7 @@ async function openModelSettingsModal(onRefresh?: () => void): Promise<void> {
         ];
     };
 
-    modalHandle = await navModalOpen({ title: "Model Settings", size: "small", content: buildContent() });
+    modalHandle = await navModalOpen({ title: "Model Settings", size: "small", content: buildContent() }, () => openModelSettingsModal(onRefresh));
 }
 
 

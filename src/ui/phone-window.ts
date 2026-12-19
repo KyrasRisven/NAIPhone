@@ -338,6 +338,7 @@ function registerPhoneWindowHandle(handle: any, id: string): void {
             if (_phoneWindowHandle === handle && _phoneWindowHandleVersion === version) {
                 _phoneWindowHandle = null;
                 currentWindowId = null;
+                _extLaunchWaiting = "";
                 void notifyActiveExternalAppOnLeave("");
             }
         }).catch(() => {});

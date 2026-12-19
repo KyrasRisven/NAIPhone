@@ -87,7 +87,7 @@ async function buildChatLeftBar(contactId: string, isTyping: boolean): Promise<U
         api.v1.ui.toast("Skipping ahead\u2026", { type: "info" });
         try { await performChatTimeSkip(contactId, _leaveSkipIdx, "passes", "", opener); }
         catch (e) { api.v1.error("[Leave] time skip failed", e); api.v1.ui.toast("The skip did not work. Nothing was changed; try again.", { type: "warning" }); }
-        await renderChatWindow(contactId, false);
+        await redrawChatIfOpen(contactId);
     };
     const btn = (text: string, cb: () => Promise<void>, grow = "1") => api.v1.ui.part.button({
         text, callback: cb,

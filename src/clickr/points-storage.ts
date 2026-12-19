@@ -63,7 +63,7 @@ function scanTierSeal(k: string, raw: unknown): number {
 async function getClickrData(): Promise<ClickrData> {
     const rawStored = await guardedStoryStorageGet(STORAGE_KEY_CLICKR);
     const raw = _tryParseObjectLikeStorageValue(rawStored) as ClickrData | null;
-    return {
+    const data: ClickrData = {
         clickrScore: cashOutPons(raw?.clickrScore),
         clickrScoreTotal: cashOutPons(raw?.clickrScoreTotal),
         hardcoreGems: typeof raw?.hardcoreGems === "number" && isFinite(raw.hardcoreGems) ? Math.max(0, Math.trunc(raw.hardcoreGems)) : 0,
@@ -78,9 +78,31 @@ async function getClickrData(): Promise<ClickrData> {
         critical_chance_level: scanTierSeal("critical_chance_level", raw?.critical_chance_level),
         jackpot_amount_level: scanTierSeal("jackpot_amount_level", raw?.jackpot_amount_level)
     };
+    _storeBases.set(data, { ...data });
+    return data;
 }
 
+// 9.1.11: Credits come and go in many places at once (a bell tap, a message, an
+// app). So a save adds its own change to what is stored now, one save at a time.
+const CLICKR_COUNTERS = ["clickrScore", "clickrScoreTotal", "hardcoreGems", "clickrClickSeq", "clickrJackpotSeq"];
+
 async function saveClickrData(data: ClickrData): Promise<void> {
+    const mine: any = { ...data };
+    await runInStoreQueue("clickr", async () => {
+        const base = _storeBases.get(data);
+        if (!base) { await writeClickrData(mine); return; }
+        const next: any = await getClickrData();
+        for (const k of Object.keys(mine)) {
+            if (CLICKR_COUNTERS.indexOf(k) !== -1) next[k] = Math.max(0, (next[k] || 0) + (mine[k] || 0) - (base[k] || 0));
+            else if (mine[k] !== base[k]) next[k] = mine[k];
+        }
+        await writeClickrData(next);
+        // The caller can change and save the same object again.
+        _storeBases.set(data, mine);
+    });
+}
+
+async function writeClickrData(data: ClickrData): Promise<void> {
     await guardedStoryStorageSet(STORAGE_KEY_CLICKR, {
         clickrScore: depositPons(data.clickrScore || 0),
         clickrScoreTotal: depositPons(data.clickrScoreTotal || 0),

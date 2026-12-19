@@ -213,6 +213,11 @@ async function openBloomrEditProfileModal(lorebookId: string): Promise<void> {
 
 // 8.71.0: the profile on screen, so a redraw stays on it.
 let _bloomrActiveBrowseId: string | null = null;
+// 9.1.11: after a generation. Only when Bloomr is still open, and on the profile that the player looks at.
+async function redrawBloomrIfOpen(lorebookId: string): Promise<void> {
+    if (_currentScreen === "bloomr") await renderBloomrProfileView(lorebookId, false);
+    else if (_currentScreen === "bloomr_browse") await renderBloomrProfileView(_bloomrActiveBrowseId || lorebookId, false);
+}
 let _bloomrLastCountedId: string | null = null;
 async function renderBloomrProfileView(lorebookId: string, countView: boolean = true): Promise<void> {
     const bloomrData = await getBloomrData();
@@ -540,7 +545,7 @@ async function renderBloomrProfileView(lorebookId: string, countView: boolean = 
                                                 );
                                             }
 
-                                            await renderBloomrProfileView(currentId, false);
+                                            if (_currentScreen === "bloomr_browse") await redrawBloomrIfOpen(currentId);
                                         }
                                     }),
                                     api.v1.ui.part.button({

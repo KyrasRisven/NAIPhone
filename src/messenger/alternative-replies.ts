@@ -101,7 +101,7 @@ async function generateAltReply(contactId: string, msgId: string) {
             await clearAltRecovery();
         } catch (e) { api.v1.error("[Alt] could not store the new version", e); }
         _altGenMsgId = null;
-        await renderChatWindow(contactId, false);
+        await redrawChatIfOpen(contactId);
     }
 }
 

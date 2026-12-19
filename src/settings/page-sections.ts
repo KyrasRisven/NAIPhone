@@ -15,6 +15,10 @@ const SETTINGS_VIEW_TITLE: Record<SettingsView, string> = {
     app_scrollr: "Scrollr", app_bloomr: "Bloomr", app_lustron: "Lustron", app_tempest: "Tempest", app_clickr: "Clickr",
     data_contacts: "Data \u00b7 Contacts and chats", data_home: "Data \u00b7 Home screen", data_scrollr: "Data \u00b7 Scrollr", data_bloomr: "Data \u00b7 Bloomr", data_lustron: "Data \u00b7 Lustron"
 };
+// 9.1.11: the settings pages use the name _currentScreen for their own page, so this reads the phone's real screen.
+async function redrawHomeIfOpen(): Promise<void> {
+    if (_currentScreen === "home" && currentWindowId === "chat-sim-main-window") await renderPhoneHome();
+}
 function _settingsScreenFor(): string { return _settingsView ? SETTINGS_VIEW_SCREEN[_settingsView] : _currentScreen; }
 async function openSettingsSection(view: SettingsView, refresh: () => void): Promise<void> {
     _settingsView = view;

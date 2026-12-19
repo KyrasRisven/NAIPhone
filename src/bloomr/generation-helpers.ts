@@ -240,7 +240,7 @@ async function openBloomrProfileActionModal(lorebookId: string): Promise<void> {
                         const ok = await _regenBloomrSingleProfile(lorebookId, 'bio', effectiveSpiciness);
                         if (ok) api.v1.ui.toast("Bio updated!", { type: "success" });
                         else api.v1.ui.toast("Generation failed.", { type: "error" });
-                        await renderBloomrProfileView(lorebookId, false);
+                        await redrawBloomrIfOpen(lorebookId);
                     }
                 }),
                 api.v1.ui.part.button({
@@ -254,7 +254,7 @@ async function openBloomrProfileActionModal(lorebookId: string): Promise<void> {
                         const ok = await _regenBloomrSingleProfile(lorebookId, 'image', effectiveSpiciness);
                         if (ok) api.v1.ui.toast("Image request queued.", { type: "success" });
                         else api.v1.ui.toast("Generation failed.", { type: "error" });
-                        await renderBloomrProfileView(lorebookId, false);
+                        await redrawBloomrIfOpen(lorebookId);
                     }
                 }),
                 api.v1.ui.part.button({
@@ -268,7 +268,7 @@ async function openBloomrProfileActionModal(lorebookId: string): Promise<void> {
                         const ok = await _regenBloomrSingleProfile(lorebookId, 'all', effectiveSpiciness);
                         if (ok) api.v1.ui.toast("Profile fully updated!", { type: "success" });
                         else api.v1.ui.toast("Generation failed.", { type: "error" });
-                        await renderBloomrProfileView(lorebookId, false);
+                        await redrawBloomrIfOpen(lorebookId);
                     }
                 }),
                 api.v1.ui.part.button({

@@ -167,15 +167,21 @@ async function openEpiloguePreview(prose: string, when: string): Promise<void> {
                         callback: async () => {
                             handle?.close();
                             api.v1.ui.toast("Writing another\u2026", { type: "info" });
-                            const next = await generateEpilogue();
-                            if (!next) { api.v1.ui.toast("Nothing usable came back.", { type: "error" }); return; }
-                            await openEpiloguePreview(next, when);
+                            // 9.1.11: when the new one fails, the old one comes back.
+                            const planBefore = { ..._epiPlan };
+                            let next = "";
+                            try { next = await generateEpilogue(); } catch (e) { api.v1.error("[Epilogue] again failed", e); }
+                            if (!next) {
+                                _epiPlan = planBefore;
+                                api.v1.ui.toast("Nothing usable came back. Your epilogue is unchanged.", { type: "warning" });
+                            }
+                            await openEpiloguePreview(next || prose, when);
                         }
                     }),
                     api.v1.ui.part.button({
                         text: "Write it in",
                         style: { flex: "1", padding: "8px", fontSize: "0.82em", fontWeight: "bold" },
-                        callback: async () => {
+                        callback: noDoubleTap(async () => {
                             const ok = await api.v1.permissions.request("documentEdit", "Required to write the epilogue into the story.");
                             if (!ok) { api.v1.ui.toast("Permission denied.", { type: "error" }); return; }
                             handle?.close();
@@ -183,7 +189,7 @@ async function openEpiloguePreview(prose: string, when: string): Promise<void> {
                             await api.v1.document.append("\n\n" + head + prose);
                             api.v1.ui.toast("Written into the story.", { type: "success" });
                             if (st.snapshot) await takeEpilogueSnapshot(st.snapshot, when);
-                        }
+                        })
                     })
                 ]
             })

@@ -4,6 +4,17 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Bug check, second pass: bugs with the same cause
+- Merge saves for smaller stores: `_storeBases`, `runInStoreQueue` and `csMergeRecords` in `src/storage/chat-state-merge.ts`. The image requests, the Bloomr data, the Credits, the app gallery entries and the Scrollr export use them. A save writes only what its caller changed.
+- `ReplyCommits` (`src/director/data-instructions.ts`): `directorInstructionFor`, `storyArcInstructionFor` and `hexInstructionFor` no longer clear the whisper, the beat, the Plix note or the hex count themselves. They add a function to the list, and `generateChatReply` runs the list after it saved the reply. `lastBeat` keeps the beat of the last reply for a Redo. Background messages and calls with `onSuccess` get no whisper and no beat. A call to `hexInstructionFor` without a list (the app RPC) still counts at once.
+- Narration that comes with a reply has `replyId` and `replyBy`. `redoTargetOf` finds the reply of the last line, and `takeOutReplacedMessage` removes all its parts.
+- `noDoubleTap(job)` in `src/core/utilities-modals.ts` wraps a button callback, and ignores a second tap while the first one runs. `isGeneratingChat` is set before the first wait in `generateChatReply`.
+- `redrawChatIfOpen(contactId)` replaces `rerenderOpenChatIfAny` and the direct `renderChatWindow` calls at the end of long jobs. `redrawHomeIfOpen` and `redrawBloomrIfOpen` do the same for their screens. `renderChatWindow` drops a redraw when the player went to another screen during its waits.
+- `app:render` draws only while the phone window is open on the app, or while the app starts (`_extLaunchWaiting`). `forceOpen: true` still opens the phone.
+- `navModalOpen` handles have `finish()`: the window is closed for good, and the next window is no child of it.
+- Settings: each button that opens the window again calls `_persistDraft()`. Prefs have `imageStyleSlot` (the style slot used last). `openCharacterSheetModal` has a `keep` parameter, `openStoryArcModal` an `idea` parameter, and the Director keeps its typed text in `_directorDraft`.
+- Delete on `__PROTAGONIST__` sets `inContacts = false` and keeps the record. Switch Persona lists it and removes the flag.
+
 ### Bug check: the 19 High bugs
 - Saves are a merge now. New part `src/storage/chat-state-merge.ts`: each loaded chat state keeps the base it came from (`_chatStateBases`, a WeakMap). `saveChatState` reads what is stored now, in the save queue, and writes only the differences between the state and its base (`mergeChatStateForSave`). Lists merge by `lorebookId` or `id`, a delete on the other side wins, and `virtualClock` is one value. The old save guards (too many contacts or threads gone) now apply only to a state with no base.
 - A missing `messenger_data` is read twice (150 ms apart), then it means "no messages" (an undo to before the first save). `removeDuplicateProtagonistShells` removes only an empty shell that nothing uses.

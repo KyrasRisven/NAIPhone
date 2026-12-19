@@ -238,7 +238,7 @@ async function npdWriteEntry(ents: any[], name: string, text: string | null): Pr
 // 9.1.11: auto is the timed save (npdAutoSaveTick): no toast, and no write when
 // the entries already hold the same text.
 async function exportNaiphoneLoreData(auto = false): Promise<void> {
-    if (auto && _npdBusy) return;
+    if (_npdBusy) { if (!auto) api.v1.ui.toast("A save or load of the lorebook data is still running.", { type: "info" }); return; }
     _npdBusy = true;
     try {
         if (!(await npdLorebookEdit())) { api.v1.ui.toast("NAIPhone needs the lorebook permission to save there.", { type: "error" }); return; }
@@ -274,6 +274,7 @@ async function exportNaiphoneLoreData(auto = false): Promise<void> {
 // lorebook_id, else by name. Fields the block leaves out are kept.
 // auto: from the phone opening; runs only when the blocks changed.
 async function importNaiphoneLoreData(auto = false): Promise<void> {
+    if (_npdBusy) { if (!auto) api.v1.ui.toast("A save or load of the lorebook data is still running.", { type: "info" }); return; }
     _npdBusy = true;
     try { await npdImport(auto); } finally { _npdBusy = false; }
 }

@@ -149,7 +149,15 @@ const CAMERA_PROMPT_FALLBACK = [
 ].join("\n");
 
 // The button. Everything above exists so this can be short.
+// 9.1.11: the photo is stored only after its prompt is written, so "pending" is
+// empty for some seconds. This flag stops a second photo in that time.
+let _cameraShotBusy = false;
 async function captureStorySnapshot(aspect: 'V' | 'S' | 'H', userNote: string): Promise<void> {
+    if (_cameraShotBusy) { api.v1.ui.toast("A snapshot is still developing.", { type: "info" }); return; }
+    _cameraShotBusy = true;
+    try { await captureStorySnapshotNow(aspect, userNote); } finally { _cameraShotBusy = false; }
+}
+async function captureStorySnapshotNow(aspect: 'V' | 'S' | 'H', userNote: string): Promise<void> {
     const target = await resolveCameraTarget();
     if (!target) {
         api.v1.ui.toast("Nothing to photograph — the story is empty.", { type: "error" });

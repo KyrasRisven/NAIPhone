@@ -69,7 +69,7 @@ async function openInsertTranscriptModal(contact: ChatContact): Promise<void> {
                         let _insertMsgCount = 24;
                         let _insertTimestamps = true;
                         let _insertModalHandle: any = null;
-                        const _doInsert = async () => {
+                        const _doInsert = noDoubleTap(async () => {
                             const _insState = await getChatState();
                             const _insProtagName = await resolveDisplayName(_insState.currentPersonaId);
                             const _isGroup = contact.isGroup;
@@ -118,7 +118,7 @@ async function openInsertTranscriptModal(contact: ChatContact): Promise<void> {
                             if (!(await api.v1.permissions.request("documentEdit", "Required to insert the transcript into the story."))) return;
                             await api.v1.document.append(_lines);
                             if (_insertModalHandle) _insertModalHandle.close();
-                        };
+                        });
 
                         _insertModalHandle = await navModalOpen({
                             title: "Insert To Story",

@@ -125,7 +125,7 @@ async function migrateLorebookId(oldId: string, newId: string): Promise<void> {
 // Opens a "Link Lorebook" picker modal (modelled on openAddContactsModal) that lets the user assign
 // an unimported lorebook entry as the context identity for a contact.
 // On selection, updates contact.lorebookId and runs migrateLorebookId for the old→new swap.
-async function openLinkLorebookModal(contact: ChatContact, onDone: () => Promise<void>): Promise<void> {
+async function openLinkLorebookModal(contact: ChatContact, onDone: (newId: string) => Promise<void>): Promise<void> {
     const entries = await api.v1.lorebook.entries();
     const state   = await getChatState();
 
@@ -168,7 +168,7 @@ async function openLinkLorebookModal(contact: ChatContact, onDone: () => Promise
                     await migrateLorebookId(oldId, e.id);
                     if (lbHandle) lbHandle.close();
                     api.v1.ui.toast(`Linked to "${e.displayName || e.id}".`, { type: "success" });
-                    await onDone();
+                    await onDone(e.id);
                 }
             });
         });
@@ -443,7 +443,7 @@ async function editGroupModal(group: ChatContact) {
                     api.v1.ui.part.button({
                         text: "✔️ Save Changes",
                         style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
-                        callback: async () => {
+                        callback: noDoubleTap(async () => {
                             if (!newGroupName.trim()) {
                                 api.v1.ui.toast("Group name cannot be empty.", { type: "warning" });
                                 return;
@@ -474,7 +474,7 @@ async function editGroupModal(group: ChatContact) {
                                 await renderChatWindow(group.lorebookId, false);
                                 if (modalHandle) modalHandle.close();
                             }
-                        }
+                        })
                     })
                 ]
             })

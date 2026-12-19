@@ -41,7 +41,8 @@ async function getDirectorData(contactId: string): Promise<DirectorData> {
         ...(d.guardSecrets ? { guardSecrets: true } : {}),
         // 9.1.8: the chat's own story arc. 9.1.7 saved it but this read left it
         // out, so chat arcs never took effect.
-        ...(d.arc ? { arc: d.arc } : {})
+        ...(d.arc ? { arc: d.arc } : {}),
+        ...(d.lastBeat ? { lastBeat: d.lastBeat } : {})
     } as DirectorData;
 }
 
@@ -53,9 +54,22 @@ async function setDirectorData(contactId: string, patch: Partial<DirectorData>):
     await saveAppCache(c);
 }
 
+// 9.1.11: what a reply uses up (a whisper, a beat, one reply of a hex). The steps
+// run only after the reply is saved, with the id of its message. Before, a reply
+// that failed used them up too.
+type ReplyCommits = Array<(replyMsgId: string) => Promise<void>>;
+async function runReplyCommits(commits: ReplyCommits, replyMsgId: string): Promise<void> {
+    for (const step of commits.splice(0)) {
+        try { await step(replyMsgId); } catch (e) { api.v1.error("[Reply] a follow-up step failed", e); }
+    }
+}
+
 // The block appended to the reply instruction. consumeWhisper is false for
 // background and idle messages, so a whisper waits for the reply it was meant for.
-async function directorInstructionFor(contact: ChatContact, contactName: string, replyAsPersona: boolean, consumeWhisper: boolean): Promise<string> {
+// redoOf: the message that this reply replaces (Redo, swipe). It does not count
+// again for a hex, and it plays the same beat again.
+async function directorInstructionFor(contact: ChatContact, contactName: string, replyAsPersona: boolean, consumeWhisper: boolean, playBeat: boolean, commits: ReplyCommits, redoOf: string): Promise<string> {
+    const _countHex = !redoOf;
     const d = await getDirectorData(contact.lorebookId);
     const out: string[] = [];
     // Hex: the speaker's, or in a group with no chosen speaker, everyone's
@@ -67,20 +81,20 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
             if (!contact.isGroup) {
                 const _pid = (await getChatState()).currentPersonaId;
                 if (_pid && _pid !== contact.lorebookId) {
-                    const ph = await hexInstructionFor(_pid, await resolveDisplayName(_pid), true, contact.lorebookId);
+                    const ph = await hexInstructionFor(_pid, await resolveDisplayName(_pid), _countHex, contact.lorebookId, commits);
                     if (ph) out.push(ph);
                 }
             }
             // 9.1.10: crushBlockFor adds the speaker's usual crushes from their
             // sheet (empty when a hex is on them, since the hex lists them).
             if (!contact.isGroup) {
-                const hb = await hexInstructionFor(contact.lorebookId, contactName, true, contact.lorebookId);
+                const hb = await hexInstructionFor(contact.lorebookId, contactName, _countHex, contact.lorebookId, commits);
                 if (hb) out.push(hb);
                 const cb = await crushBlockFor(contact.lorebookId, contactName);
                 if (cb) out.push(cb);
             } else if (_forcedGenSenderId) {
                 const _fn = await resolveDisplayName(_forcedGenSenderId);
-                const hb = await hexInstructionFor(_forcedGenSenderId, _fn, true, contact.lorebookId);
+                const hb = await hexInstructionFor(_forcedGenSenderId, _fn, _countHex, contact.lorebookId, commits);
                 if (hb) out.push(hb);
                 const cb = await crushBlockFor(_forcedGenSenderId, _fn);
                 if (cb) out.push(cb);
@@ -131,18 +145,31 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
         }
     }
     // Beats: a queue of things that should happen. Each reply plays the next.
-    if (!replyAsPersona) {
+    // 9.1.11: a message out of the blue does not play one.
+    if (!replyAsPersona && playBeat) {
         const beats = String((d as any).beats || "").split("\n").map(x => x.trim()).filter(Boolean);
-        if (beats.length) {
-            out.push(`[ Director's beat, for this next message: ${beats[0]} Play it now, naturally, without mentioning it. ]`);
-            await setDirectorData(contact.lorebookId, { beats: beats.slice(1).join("\n") } as any);
+        const _lastBeat = (d as any).lastBeat;
+        const _again = !!redoOf && !!_lastBeat && _lastBeat.msgId === redoOf;
+        const _beat = _again ? String(_lastBeat.text || "") : beats[0];
+        if (_beat) {
+            out.push(`[ Director's beat, for this next message: ${_beat} Play it now, naturally, without mentioning it. ]`);
+            commits.push(async (msgId) => {
+                // Read again: the player can change the beats while the reply is written.
+                const now = String(((await getDirectorData(contact.lorebookId)) as any).beats || "").split("\n").map(x => x.trim()).filter(Boolean);
+                if (!_again && now[0] === _beat) now.shift();
+                await setDirectorData(contact.lorebookId, { beats: now.join("\n"), lastBeat: { text: _beat, msgId } } as any);
+            });
         }
     }
     // Story arc and the chat's own arc, plus a waiting note from Plix.
-    try { const _arcBlock = await storyArcInstructionFor(contact, replyAsPersona, consumeWhisper); if (_arcBlock) out.push(_arcBlock); } catch (e) { }
+    try { const _arcBlock = await storyArcInstructionFor(contact, replyAsPersona, consumeWhisper, commits); if (_arcBlock) out.push(_arcBlock); } catch (e) { }
     if (!replyAsPersona && consumeWhisper && d.whisper.trim()) {
         out.push(`[ Director's note, for this next message only: ${d.whisper.trim()} Follow it without mentioning it. ]`);
-        await setDirectorData(contact.lorebookId, { whisper: "", lastWhisper: d.whisper.trim() });
+        const _used = d.whisper.trim();
+        commits.push(async () => {
+            const now = (await getDirectorData(contact.lorebookId)).whisper.trim();
+            await setDirectorData(contact.lorebookId, { ...(now === _used ? { whisper: "" } : {}), lastWhisper: _used });
+        });
     }
     return out.join("\n\n");
 }
@@ -182,11 +209,11 @@ async function directorRedoLast(contactId: string): Promise<boolean> {
     if (!contact) return false;
     const tid = getThreadId(s.currentPersonaId, contactId, !!contact.isGroup);
     const thread = s.threads[tid] || [];
-    const last = thread[thread.length - 1];
-    if (!last || last.senderId === SYSTEM_ID || last.senderId === s.currentPersonaId) return false;
+    const last = redoTargetOf(thread, s.currentPersonaId);
+    if (!last) return false;
     if (anyGenerationInProgress()) return false;
     if (contact.isGroup && (contact.memberIds || []).indexOf(last.senderId) !== -1) _forcedGenSenderId = last.senderId;
-    await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { replaceMsgId: last.id });
+    await generateChatReply(contactId, null, false, true, undefined, undefined, undefined, false, false, false, { replaceMsgId: last.msgId });
     await pruneStaleMessengerImageRequests(await getChatState());
     return true;
 }

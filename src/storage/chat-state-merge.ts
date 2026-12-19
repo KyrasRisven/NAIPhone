@@ -117,3 +117,31 @@ function mergeChatStateForSave(state: ChatStorage, contacts: ContactsStorage | n
     return combineSplitChatState(c, t);
 }
 
+// ── The same for the smaller stores (Clickr, Bloomr, image requests) ──
+// 9.1.11: the loaders note the base of what they give out, and the savers write
+// only the differences, one save after another. Data with no base (a purge, a
+// shuffle, an import) is written whole.
+var _storeBases = new WeakMap<object, any>();
+var _storeQueues: Record<string, Promise<void>> = {};
+
+// Runs jobs with the same key one after another. A job must not queue another
+// job with its own key and wait for it.
+function runInStoreQueue<T>(key: string, job: () => Promise<T>): Promise<T> {
+    const run = (_storeQueues[key] || Promise.resolve()).then(job);
+    _storeQueues[key] = run.then(() => {}, () => {});
+    return run;
+}
+
+// Merges records by id. A record that one side deleted stays deleted. fields:
+// merge the fields of a record that both sides changed, else the record of this
+// save wins whole.
+function csMergeRecords(base: Record<string, any>, mine: Record<string, any>, theirs: Record<string, any>, fields: boolean): Record<string, any> {
+    const has = (o: any, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+    const out: Record<string, any> = {};
+    for (const id of Object.keys(theirs)) {
+        if (!has(mine, id)) { if (!has(base, id)) out[id] = theirs[id]; continue; }
+        out[id] = fields ? csMerge(base[id], mine[id], theirs[id], "") : csSame(mine[id], base[id]) ? theirs[id] : mine[id];
+    }
+    for (const id of Object.keys(mine)) if (!has(theirs, id) && !has(base, id)) out[id] = mine[id];
+    return out;
+}

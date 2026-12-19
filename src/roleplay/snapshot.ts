@@ -323,7 +323,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         api.v1.ui.toast(`Snapshot failed: ${(e as Error).message || e}`, { type: "error" });
     } finally {
         isGeneratingSceneShot = false;
-        await renderChatWindow(contactId, false);
+        await redrawChatIfOpen(contactId);
     }
 }
 

@@ -254,7 +254,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
     const DRAFT_KEY = "scrollr_user_comment_input";
     let _commentDraft = "";   // 8.71.0: what was typed, in case the stored copy is empty
 
-    const submitComment = async (v?: any) => {
+    const submitComment = noDoubleTap(async (v?: any) => {
         const commentText = String((typeof v === "string" && v) || _commentDraft || (await guardedStorageGet(DRAFT_KEY) as string) || "").trim();
         if (!commentText) return;
         await guardedStorageSet(DRAFT_KEY, "");
@@ -284,7 +284,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
         }
         if (modalHandle) { modalHandle.close(); modalHandle = null; }
         await renderScrollrWindow();
-    };
+    });
 
     modalHandle = await navModalOpen({
         title: "Write a Comment",
