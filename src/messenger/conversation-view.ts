@@ -2380,9 +2380,11 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             await renderChatWindow(contactId, isTyping);
         }
     });
-    const _quickW = 40 + 34 * (1 + _sceneBtn.length);
+    // 9.1.12: the width fits the 32px buttons and the 6px gaps. "flex-start" is necessary: the
+    // badge has a negative margin, and the default layout then moves the bookmark past the edge.
+    const _quickW = 32 + 38 * (1 + _sceneBtn.length);
     const rightGrid = api.v1.ui.part.row({
-        style: { position: "relative", alignItems: "center", flexShrink: 0, width: `${_quickW}px`, minWidth: `${_quickW}px`, margin: "0", gap: "2px" },
+        style: { position: "relative", alignItems: "center", justifyContent: "flex-start", flexShrink: 0, width: `${_quickW}px`, minWidth: `${_quickW}px`, margin: "0", gap: "6px" },
         content: [
                     ..._sceneBtn,
                     _photoBtn,
@@ -2411,7 +2413,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     api.v1.ui.part.text({
                         text: "⬤",
                         style: { fontSize: "8px", color: "#ef4444", opacity: _thoughtBadge ? "1" : "0",
-                            pointerEvents: "none", lineHeight: "1", marginLeft: "-30px",
+                            pointerEvents: "none", lineHeight: "1", marginLeft: "-27px",
                             marginBottom: "20px", marginTop: "6px", alignSelf: "flex-start", zIndex: "2",
                             width: "8px", minWidth: "8px", flexShrink: "0" }
                     })
@@ -3211,7 +3213,7 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
         if (await stepBackOlderLoad(contactId)) return;
         windowContent = [api.v1.ui.part.text({ text: "⚠️ Error loading view. Please try again.", style: { color: "#ff6b6b", padding: "20px", textAlign: "center" } })];
     }
-    const _bridgeParts = [await bridgeKeepPngPart(), await bridgeFitWindowPart(), await bridgeUpdateReposPart()];
+    const _bridgeParts = [await bridgeKeepPngPart(), await bridgeFitWindowPart(), await bridgeUpdateReposPart(), await bridgePhoneVersionsPart()];
     await loadUiStripIds();
     // Before the "take" calls: they hand out their parts only once.
     if (_renderNo < _chatRenderShown || _playerLeft()) return;

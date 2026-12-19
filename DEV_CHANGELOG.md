@@ -4,6 +4,19 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### Update notification (bridge 8.4.37)
+- The hidden part `nai-bridge-versions` on every phone screen holds the versions in this story: `versions:main=9.1.12 mapr=1.0.58`. NAIPhone Lite writes `lite` in place of `main`, because a nightly Lite can have a version of its own. `onInstalledVersionsChanged` updates the part when an app or a helper registers. Left out: adult-only apps that the App Store hides, and several Helper copies.
+- The bridge (`updateCheck`) reads `latest.json` through `loadRelease` every 4 hours. The time is 5 minutes when the phone runs a nightly version, or when the repo that answered has nightly builds. After a failed check, the next try comes after an hour at most. A hidden tab does not check.
+- The result is in `localStorage` (`naiphone_update_check_v1`), so a reload or a second tab asks no new question. Another repo list starts a new check.
+- `drawUpdateNotice` puts the notification into the window frame, not into the screen that NovelAI draws, and only over the home screen. **Update** calls `installFromStore('all')`. `naiphone_update_dismissed_v1` holds the hidden versions.
+- It replaces the daily bridge check (8.4.30) and its box in the corner of the page.
+
+### Phone window and full page (bridge 8.4.37)
+- NovelAI no longer writes a window id into `data-partid`, so `[data-partid="chat-sim-main-window"]` matches nothing. `applyFullPage` now uses `fitFrame`, which finds the window by `nai-required-bridge`.
+- `markPhoneWindow` replaces `applyMainWindowPaddingOverride` and its class name guesses. It sets `data-nai-phone-bar` on the title bar and `data-nai-phone-screen` on the box of the screen, and the CSS uses these marks. The chat part of `applyMainLayoutCompensation` is gone, because the CSS already had the same rules.
+- Chat header: the buttons at the right use `flex-start`. The badge has a negative margin, and the default layout moved the bookmark 10px past its space.
+- The full page layer is 299, under NovelAI's pop-ups (300). Esc ignores the hidden dialogs of the cookie banner.
+
 ### Nightly builds on the Pages site
 - `tools/nightly-site.mjs` builds the branch in the Actions variable `NIGHTLY_BRANCH`, and writes `nightly/latest/` next to `latest/`, with the same kind of `latest.json`. Both site workflows run it, because each publish replaces the whole site. `backup-site.yml` now also runs in a repo that has only `NIGHTLY_BRANCH`.
 - Version: the last released version plus the UTC time of the last commit that changed the script (`9.1.11.20261219.1432`). The version in the source does not count, or the build would hide the next release. `needsNaiphone` and `REQUIRED_BRIDGE_VERSION` go down to the last release for the same reason.

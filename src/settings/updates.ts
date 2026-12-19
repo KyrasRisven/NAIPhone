@@ -46,6 +46,38 @@ async function bridgeUpdateReposPart(): Promise<UIPart> {
     });
 }
 
+// 9.1.12: the versions in this story, for the update notification that the bridge (8.4.37+)
+// puts on the home screen: "versions:main=9.1.12 mapr=1.0.58". "lite" stands in for "main"
+// in NAIPhone Lite, because a nightly Lite can have a version of its own.
+// Left out: adult-only apps that the App Store hides, and several Helper copies, which
+// the bridge cannot update (canInstallApp).
+const PHONE_VERSIONS_PART_ID = "nai-bridge-versions";
+async function phoneVersionsPartText(): Promise<string> {
+    const hideAdult = shouldHideAdultApps(await getPrefs(), (await getConfigValue("enable_adult_content")) === true);
+    const list: string[] = [`${NAIPHONE_LITE ? "lite" : "main"}=${SCRIPT_VERSION}`];
+    const add = (id: string, version: unknown) => { if (/^\d+(\.\d+)*$/.test(String(version || ""))) list.push(`${id}=${version}`); };
+    for (const m of _externalApps.values()) if (!(hideAdult && m.adultOnly === true)) add(m.appId, m.version);
+    if (_phoneHelpers.size === 1) for (const h of _phoneHelpers.values()) add("helper", h.version);
+    return `versions:${list.join(" ")}`;
+}
+
+async function bridgePhoneVersionsPart(): Promise<UIPart> {
+    return api.v1.ui.part.text({
+        id: PHONE_VERSIONS_PART_ID,
+        text: await phoneVersionsPartText(),
+        style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
+    });
+}
+
+// An app or a helper can register while the phone is open.
+function onInstalledVersionsChanged(): void {
+    _appStoreRefresh?.();
+    if (!_phoneWindowHandle) return;
+    void (async () => {
+        try { await api.v1.ui.updateParts([{ id: PHONE_VERSIONS_PART_ID, text: await phoneVersionsPartText() } as any]); } catch { }
+    })();
+}
+
 async function openSettingsUpdates(refresh: () => void): Promise<void> {
     const draft = updateReposOf(await getPrefs());
     let handle: any = null;
@@ -84,6 +116,6 @@ async function openSettingsUpdates(refresh: () => void): Promise<void> {
                 }
             })
         ] }),
-        note("Needs the bridge 8.4.30 or newer. Once a day, the bridge also looks here for a newer bridge and shows an install link. Tampermonkey updates the bridge by itself only from the repo that you installed it from.")
+        note("Needs the bridge 8.4.30 or newer. The bridge 8.4.37 or newer also looks here by itself, every 4 hours, or every 5 minutes with a nightly build. When NAIPhone, an app or the bridge has an update, the home screen shows it. Tampermonkey updates the bridge by itself only from the repo that you installed it from.")
     ] }, () => openSettingsUpdates(refresh));
 }

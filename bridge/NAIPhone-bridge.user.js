@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.36
+// @version      8.4.37
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -19,7 +19,7 @@
 // writes the address of its own Pages site into the two links of its copy, so a
 // bridge that you install from a repo gets its updates from that repo. Tampermonkey
 // takes only one address. The repo list of the phone (8.4.30, Settings > Updates)
-// does not change it, so bridgeUpdateCheck below looks in the repos of that list.
+// does not change it, so updateCheck below looks in the repos of that list.
 
 /* global JSZip */
 
@@ -753,33 +753,19 @@ button[style*="marginLeft: \"-10px\""] {
     outline: 1px solid #6366f1;
     outline-offset: 1px;
 }
-/* NAIPhone main screens (Home/Chat/Scrollr): remove default container padding */
-[data-partid="chat-sim-main-window"] {
+/* The phone window: screens up to the edge, and a slim title bar (markPhoneWindow sets the marks) */
+[data-nai-phone-screen] {
     padding: 0 !important;
 }
-.sc-42566bc6-4 {
-    padding: 0 !important;
-}
-[class^="sc-42566bc6-4"],
-[class*=" sc-42566bc6-4"] {
-    padding: 0 !important;
-}
-[class^="sc-42566bc6-1"],
-[class*=" sc-42566bc6-1"] {
+[data-nai-phone-bar] {
     height: 30px !important;
     padding: 0 0 0 10px !important;
 }
-[class^="sc-42566bc6-1"] [class^="sc-42566bc6-2"],
-[class^="sc-42566bc6-1"] [class*=" sc-42566bc6-2"],
-[class*=" sc-42566bc6-1"] [class^="sc-42566bc6-2"],
-[class*=" sc-42566bc6-1"] [class*=" sc-42566bc6-2"] {
+[data-nai-phone-bar] > div:first-child {
     margin-top: 2px !important;
 }
-.nai-main-window-padding-override {
-    padding: 0 !important;
-}
 /* Remove NAI framework default border from avatar containers in contact list */
-[data-partid="chat-sim-main-window"] *[style*="border: 1px solid rgb(34, 37, 63)"] {
+[data-nai-phone-screen] *[style*="border: 1px solid rgb(34, 37, 63)"] {
     border: none !important;
 }
 [data-partid="chat-sim-contacts-pov-block"],
@@ -1115,7 +1101,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.36';
+    const BRIDGE_VERSION = '8.4.37';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -6311,82 +6297,19 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
 
     // Force zero padding on NAIPhone main screens and nearest padded wrappers.
     // Keep it simple: target known wrapper class suffix and parent chain.
-    function applyMainWindowPaddingOverride() {
-        const hasClassSuffix = (el, prefix, suffix) => {
-            if (!(el instanceof HTMLElement)) return false;
-            return Array.from(el.classList).some(cls => cls.startsWith(prefix) && cls.endsWith(suffix));
-        };
-
-        const closestByClassSuffix = (el, prefix, suffix) => {
-            let node = el instanceof HTMLElement ? el : null;
-            while (node && node !== document.body && node !== document.documentElement) {
-                if (hasClassSuffix(node, prefix, suffix)) return node;
-                node = node.parentElement;
-            }
-            return null;
-        };
-
-        document.querySelectorAll('[data-partid="chat-sim-main-window"]').forEach(el => {
-            if (!(el instanceof HTMLElement)) return;
-            el.style.setProperty('padding', '0', 'important');
-
-            const knownWrap = closestByClassSuffix(el, 'sc-42566bc6-', '-4') || el.closest('.sc-42566bc6-4');
-            if (knownWrap instanceof HTMLElement) {
-                knownWrap.classList.add('nai-main-window-padding-override');
-                knownWrap.style.setProperty('padding', '0', 'important');
-            }
-
-            const knownHeader = closestByClassSuffix(el, 'sc-42566bc6-', '-1');
-            if (knownHeader instanceof HTMLElement) {
-                knownHeader.style.setProperty('height', '30px', 'important');
-                knownHeader.style.setProperty('padding', '0 0 0 10px', 'important');
-            }
-
-            // 8.4.15: NovelAI's class names change with every update, so the
-            // class-based lines above stop matching. Instead, walk up from the
-            // window's own content to its floating frame (the first ancestor
-            // that is positioned and window-sized) and clear the padding on
-            // every wrapper in between. Nothing outside the window is touched.
-            let frame = null;
-            for (let n = el, i = 0; n && n !== document.body && i < 24; n = n.parentElement, i++) {
-                const cs = window.getComputedStyle(n);
-                if ((cs.position === 'fixed' || cs.position === 'absolute') && n.offsetWidth >= 200 && n.offsetHeight >= 150) { frame = n; break; }
-            }
-            if (!frame) return;
-            let paddedBelowFrame = false;
-            for (let p = el.parentElement; p && p !== frame; p = p.parentElement) {
-                if (p.classList.contains('nai-main-window-padding-override')) { paddedBelowFrame = true; continue; }
-                const cs = window.getComputedStyle(p);
-                if ([cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].some(v => v && v !== '0px')) {
-                    p.classList.add('nai-main-window-padding-override');
-                    p.style.setProperty('padding', '0', 'important');
-                    paddedBelowFrame = true;
-                }
-            }
-            // The window part may itself be the frame, with NovelAI's padded
-            // wrapper just inside it: follow single-child wrappers down a few
-            // levels and clear a 10px padding there.
-            for (let d = frame === el ? el.firstElementChild : null, i = 0; d && i < 4; i++) {
-                if (d.getAttribute('data-partid')) break;
-                const cs = window.getComputedStyle(d);
-                if ([cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].some(v => v === '10px') || d.classList.contains('nai-main-window-padding-override')) {
-                    d.classList.add('nai-main-window-padding-override');
-                    d.style.setProperty('padding', '0', 'important');
-                    paddedBelowFrame = true;
-                }
-                if (d.children.length !== 1) break;
-                d = d.firstElementChild;
-            }
-            // Some builds pad the frame itself: keep its top (the title bar) and clear the sides and bottom.
-            if (!paddedBelowFrame) {
-                const fcs = window.getComputedStyle(frame);
-                if ([fcs.paddingRight, fcs.paddingBottom, fcs.paddingLeft].some(v => v && v !== '0px')) {
-                    frame.style.setProperty('padding-left', '0', 'important');
-                    frame.style.setProperty('padding-right', '0', 'important');
-                    frame.style.setProperty('padding-bottom', '0', 'important');
-                }
-            }
-        });
+    // 8.4.37: marks the title bar and the screen of the phone window for the CSS above.
+    // NovelAI's class names change with its updates, and the window id is no longer in the
+    // page. So fitFrame finds the window by a part of the phone.
+    function markPhoneWindow() {
+        const frame = fitFrame();
+        if (!frame) return;
+        const screen = phoneScreenOf(frame), bar = frame.firstElementChild;
+        if (screen && !screen.hasAttribute('data-nai-phone-screen')) screen.setAttribute('data-nai-phone-screen', '1');
+        if (bar && bar !== screen && !bar.hasAttribute('data-nai-phone-bar')) bar.setAttribute('data-nai-phone-bar', '1');
+    }
+    // The child of the window frame that holds the phone.
+    function phoneScreenOf(frame) {
+        return Array.from(frame.children).find(c => c.querySelector('[data-partid="nai-required-bridge"]')) || null;
     }
 
     // ── 8.4.16: Full page ("tablet mode") ─────────────────────────────────
@@ -6401,17 +6324,13 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         try { localStorage.setItem(FULLPAGE_KEY, _fullPage ? '1' : '0'); } catch (_) {}
         applyFullPage();
     }
-    function phoneFrameOf(el) {
-        for (let n = el, i = 0; n && n !== document.body && i < 24; n = n.parentElement, i++) {
-            const cs = window.getComputedStyle(n);
-            if ((cs.position === 'fixed' || cs.position === 'absolute') && n.offsetWidth >= 200 && n.offsetHeight >= 150) return n;
-        }
-        return null;
-    }
+    // 8.4.37: drawUpdateNotice, for each scan, so that the notification leaves with the home screen.
+    let _onPhoneScan = null;
     const FP_FRAME_PROPS = ['position', 'top', 'left', 'right', 'bottom', 'width', 'height', 'max-width', 'max-height', 'transform', 'border-radius', 'z-index'];
     function applyFullPage() {
-        const root = document.querySelector('[data-partid="chat-sim-main-window"]');
-        const frame = root ? phoneFrameOf(root) : null;
+        // 8.4.37: NovelAI no longer writes the window id "chat-sim-main-window" into the page,
+        // so the button was gone. fitFrame finds the window by a part of the phone.
+        const frame = fitFrame();
         // Undo on any frame we styled that is no longer wanted.
         document.querySelectorAll('[data-nai-fullpage="1"]').forEach(f => {
             if (_fullPage && f === frame) return;
@@ -6442,7 +6361,17 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             btn.addEventListener('mousedown', (e) => e.stopPropagation());
             frame.appendChild(btn);
         }
-        btn.textContent = _fullPage ? '\u2921' : '\u2922';
+        // In the title bar, to the left of NovelAI's close button. The close button is the last
+        // one, because "Disable This Script?" can be in front of it.
+        const bar = frame.firstElementChild, closeBtn = bar && Array.from(bar.querySelectorAll('button')).pop();
+        if (closeBtn) {
+            const f = frame.getBoundingClientRect(), c = closeBtn.getBoundingClientRect();
+            btn.style.top = Math.round(c.top - f.top - frame.clientTop + (c.height - 22) / 2) + 'px';
+            btn.style.right = Math.round(f.right - frame.clientLeft - c.left + 4) + 'px';
+        }
+        // Only on a change: new text in the page starts the next scan.
+        const sign = _fullPage ? '\u2921' : '\u2922';
+        if (btn.textContent !== sign) btn.textContent = sign;
         btn.title = _fullPage ? 'Back to a floating window (Esc)' : 'Fill the page';
         if (!_fullPage) return;
         if (!frame.hasAttribute('data-nai-fullpage')) {
@@ -6454,14 +6383,14 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         const set = (k, v) => frame.style.setProperty(k, v, 'important');
         set('position', 'fixed'); set('top', '0'); set('left', '0'); set('right', 'auto'); set('bottom', 'auto');
         set('width', '100vw'); set('height', '100vh'); set('max-width', '100vw'); set('max-height', '100vh');
-        set('transform', 'none'); set('border-radius', '0'); set('z-index', '1000');
+        set('transform', 'none'); set('border-radius', '0');
+        // Over the page and the sidebars (203), but under NovelAI's pop-ups (300).
+        set('z-index', '299');
         // No resize handles while it fills the page.
         frame.querySelectorAll('div[direction]').forEach(h => h.style.setProperty('display', 'none', 'important'));
-        // Centre the screens in a column: the window content, or the frame's
-        // last child when the window part is the frame itself.
-        // 8.4.17: the button is appended last, so lastElementChild was often the button.
-        const col = (root !== frame) ? root : Array.from(frame.children).find(c => c !== btn && !c.hasAttribute('direction'));
-        if (col && col !== btn) {
+        // Centre the screens in a column.
+        const col = phoneScreenOf(frame);
+        if (col) {
             col.setAttribute('data-nai-fullpage-col', '1');
             col.style.setProperty('max-width', FULLPAGE_COL + 'px', 'important');
             col.style.setProperty('width', '100%', 'important');
@@ -6472,7 +6401,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
     document.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape' || !_fullPage) return;
-        if (document.querySelector('[role="dialog"]')) return;   // Esc closes pop-ups first
+        // Esc closes pop-ups first. The cookie banner keeps hidden dialogs in the page.
+        if (Array.from(document.querySelectorAll('[role="dialog"]')).some(d => d.offsetWidth && getComputedStyle(d).visibility !== 'hidden')) return;
         setFullPage(false);
     }, true);
 
@@ -6679,37 +6609,9 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             }
         });
 
-        document.querySelectorAll('[data-partid="chat-sim-main-window"]').forEach(root => {
-            // Chat-specific tweaks (if chat screen is open)
-            const scrollArea = root.querySelector('[data-partid="chat-scroll-area"]');
-            if (!scrollArea) {
-                // Contact list layout is handled by explicit CSS data-partid rules.
-                return;
-            }
-
-            // 3) Chat log container (explicit data-partid only).
-            const chatLogContainer = root.querySelector('[data-partid="chat-sim-chat-log-container"]');
-            if (chatLogContainer) {
-                chatLogContainer.style.setProperty('margin', '0 8px', 'important');
-                chatLogContainer.style.setProperty('padding', '0', 'important');
-            }
-
-            // 4) Input row container (explicit data-partid only).
-            const inputRow = root.querySelector('[data-partid="chat-sim-input-row"]');
-            if (inputRow) {
-                inputRow.style.setProperty('padding-left', '8px', 'important');
-                inputRow.style.setProperty('padding-right', '8px', 'important');
-                inputRow.style.setProperty('padding-bottom', '8px', 'important');
-            }
-
-            // 5) Header row with avatar/name and side buttons (explicit data-partid only).
-            const headerRow = root.querySelector('[data-partid="chat-sim-header-row"]');
-            if (headerRow) {
-                headerRow.style.setProperty('padding-left', '8px', 'important');
-                headerRow.style.setProperty('padding-right', '8px', 'important');
-                headerRow.style.removeProperty('width');
-            }
-        });
+        // The other rules for the chat screen are in the CSS ("Chat screen container compensation").
+        const headerRow = document.querySelector('[data-partid="chat-sim-header-row"]');
+        if (headerRow) headerRow.style.removeProperty('width');
     }
 
     // Avatar hover morph: trigger from overlay button, animate underlying image.
@@ -8812,57 +8714,159 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             ov.appendChild(box);
             document.body.appendChild(ov);
         }
-        // 8.4.30: once a day, look for a newer bridge in the repos of the list. The
-        // first repo that names a bridge version decides, as for the scripts. The
-        // install link opens Tampermonkey's install page, so you confirm there.
-        // With no answer from any repo, the next try is one hour later.
-        const BRIDGE_CHECK_KEY = 'naiphone_bridge_check_v1';
-        const BRIDGE_CHECK_MS = 24 * 60 * 60 * 1000;
-        function showBridgeNotice(version, base, repo) {
-            const old = document.querySelector('[data-nai-bridge-notice]');
+        // 8.4.37: looks for updates in the repos of the list (loadRelease), every 4 hours,
+        // or every 5 minutes with a nightly build. The newest versions stay in this browser,
+        // so a reload or a second tab asks no new question. After no answer, the next try
+        // comes after an hour at most.
+        const UPDATE_CHECK_KEY = 'naiphone_update_check_v1';
+        const UPDATE_DISMISS_KEY = 'naiphone_update_dismissed_v1';
+        const UPDATE_CHECK_MS = 4 * 60 * 60 * 1000, UPDATE_NIGHTLY_MS = 5 * 60 * 1000, UPDATE_RETRY_MS = 60 * 60 * 1000;
+        const readStored = (key) => {
+            try { const o = JSON.parse(localStorage.getItem(key) || 'null'); return o && typeof o === 'object' ? o : null; } catch (_) { return null; }
+        };
+        const writeStored = (key, o) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch (_) {} };
+        // A nightly version is the last release plus the time of the commit: 9.1.11.20261219.1432.
+        const isNightlyVersion = (v) => /^\d+\.\d+\.\d+\.\d{8}\.\d+$/.test(String(v || ''));
+        // The versions in this story, from the hidden part of the phone:
+        // "versions:main=9.1.12 mapr=1.0.58" ("lite" in place of "main" in NAIPhone Lite).
+        // null when the phone is closed, or older than 9.1.12.
+        let _seenNightly = false;
+        const phoneVersions = () => {
+            const el = document.querySelector('[data-partid="nai-bridge-versions"]');
+            const m = /^versions:(.+)$/.exec(el ? String(el.textContent || '').trim() : '');
+            if (!m) return null;
+            const out = {};
+            for (const w of m[1].split(' ')) { const i = w.indexOf('='); if (i > 0) out[w.slice(0, i)] = w.slice(i + 1); }
+            _seenNightly = isNightlyVersion(out.main || out.lite);
+            return out;
+        };
+        let _updateBusy = false;
+        async function updateCheck() {
+            if (_updateBusy || document.hidden) return;
+            readRepoPart();
+            phoneVersions();
+            const repos = releaseRepos().join(' ');
+            if (!repos) return;
+            let c = readStored(UPDATE_CHECK_KEY);
+            if (c && c.repos !== repos) c = null;
+            if (c) {
+                const period = _seenNightly || c.nightly ? UPDATE_NIGHTLY_MS : UPDATE_CHECK_MS;
+                const age = Date.now() - c.at;
+                if (age >= 0 && age < (c.failed ? Math.min(period, UPDATE_RETRY_MS) : period)) return;
+            }
+            _updateBusy = true;
+            // Before the download, so that a second tab does not ask too.
+            writeStored(UPDATE_CHECK_KEY, { ...c, repos, at: Date.now(), failed: true });
+            try {
+                const rel = await loadRelease();
+                writeStored(UPDATE_CHECK_KEY, {
+                    repos, at: Date.now(), base: rel.base, repo: rel.repo, bridge: rel.bridgeVersion,
+                    nightly: rel.scripts.some(s => isNightlyVersion(s.version)) || /\/nightly$/i.test(rel.repo),
+                    scripts: rel.scripts.map(s => ({ id: s.id, app: String(s.app || ''), name: s.name, version: s.version, needs: String(s.needsNaiphone || '') }))
+                });
+            } catch (_) {} finally { _updateBusy = false; }
+        }
+        // What can be updated now: [{ key, label, version, have }]. The bridge comes last.
+        function pendingUpdates(c) {
+            const out = [];
+            const have = phoneVersions();
+            if (have) {
+                const kind = have.lite ? 'lite' : 'main', mine = have[kind];
+                const main = c.scripts.filter(s => s.id === MAIN_SCRIPT_ID && /lite/i.test(s.name) === !!have.lite).map(s => s.version).sort(cmpVer).pop() || '';
+                if (mine && cmpVer(main, mine) > 0) out.push({ key: kind, label: 'NAIPhone', version: main, have: mine });
+                const mainThen = [main, mine || ''].sort(cmpVer).pop();
+                for (const s of c.scripts) {
+                    // An app that needs a NAIPhone that is not out yet cannot be updated.
+                    if (!s.app || !have[s.app] || cmpVer(s.version, have[s.app]) <= 0 || (s.needs && cmpVer(mainThen, s.needs) < 0)) continue;
+                    out.push({ key: s.app, label: s.name.replace(/^NAIPhone ExtApp\s+\S\s+/, ''), version: s.version, have: have[s.app] });
+                }
+            }
+            if (/^\d+(\.\d+)+$/.test(c.bridge || '') && cmpVer(c.bridge, BRIDGE_VERSION) > 0) out.push({ key: 'bridge', label: 'Bridge', version: c.bridge, have: BRIDGE_VERSION });
+            return out;
+        }
+        // The notification lies over the home screen of the phone, inside the window frame,
+        // like the full page button. NovelAI draws the screens again and again, so nothing
+        // goes into the screens themselves. ✕ hides these versions. A newer one shows again.
+        // Its place is over the big clock: below the profile and menu buttons (about 40px), and
+        // above the app icons. The status bar shows the time too.
+        function placeUpdateNotice(box, frame, icon) {
+            let body = icon.parentElement;
+            while (body && body !== frame && !/auto|scroll/.test(getComputedStyle(body).overflowY)) body = body.parentElement;
+            if (!body) return;
+            const f = frame.getBoundingClientRect(), b = body.getBoundingClientRect();
+            const w = Math.min(b.width - 24, 420);
+            const set = (k, v) => { if (box.style[k] !== v) box.style[k] = v; };
+            set('width', Math.round(w) + 'px');
+            set('left', Math.round(b.left - f.left - frame.clientLeft + (b.width - w) / 2) + 'px');
+            set('top', Math.round(b.top - f.top - frame.clientTop + 44) + 'px');
+        }
+        let _bridgeInstallFor = '';
+        function drawUpdateNotice() {
+            const old = document.querySelector('[data-nai-update-notice]');
+            const c = readStored(UPDATE_CHECK_KEY);
+            const icon = document.querySelector('[data-partid^="chat-sim-home-app-icon-"]');
+            const frame = icon && !_installBusy && c && Array.isArray(c.scripts) ? fitFrame() : null;
+            const list = frame && frame.contains(icon) ? pendingUpdates(c) : [];
+            const hidden = readStored(UPDATE_DISMISS_KEY) || {};
+            if (!list.some(u => hidden[u.key] !== u.version)) { if (old) old.remove(); return; }
+            const sig = JSON.stringify([list, _bridgeInstallFor]);
+            if (old && old.parentElement === frame && old.__naiSig === sig) { placeUpdateNotice(old, frame, icon); return; }
             if (old) old.remove();
             const box = document.createElement('div');
-            box.setAttribute('data-nai-bridge-notice', '1');
-            box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:999998;max-width:320px;background:#1a1a2e;color:#fff;border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.4;box-shadow:0 2px 12px rgba(0,0,0,0.6);';
+            box.__naiSig = sig;
+            box.setAttribute('data-nai-update-notice', '1');
+            box.style.cssText = 'position:absolute;z-index:4;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:7px 8px 7px 11px;border-radius:13px;background:#181a2c;color:#fff;font-size:12px;line-height:1.35;box-shadow:0 3px 14px rgba(0,0,0,0.5);';
+            // A drag on the notification must not move the window.
+            box.addEventListener('mousedown', (e) => e.stopPropagation());
             const txt = document.createElement('div');
-            txt.textContent = 'NAIPhone bridge ' + version + ' is out. You have ' + BRIDGE_VERSION + '. Source: ' + repoLabel(repo) + '. Reload NovelAI after the install.';
-            const row = document.createElement('div');
-            row.style.cssText = 'display:flex;gap:14px;justify-content:flex-end;align-items:center;margin-top:8px;';
-            const later = document.createElement('button');
-            later.type = 'button';
-            later.textContent = 'Later';
-            later.style.cssText = 'background:transparent;border:0;color:#fff;opacity:0.75;cursor:pointer;font-size:13px;';
-            later.addEventListener('click', () => box.remove());
-            const a = document.createElement('a');
-            a.href = base + 'NAIPhone-bridge.user.js';
-            a.target = '_blank';
-            a.rel = 'noopener';
-            a.textContent = 'Install';
-            a.style.cssText = 'color:#93c5fd;font-weight:700;';
-            a.addEventListener('click', () => box.remove());
-            row.append(later, a);
-            box.append(txt, row);
-            document.body.appendChild(box);
-        }
-        async function bridgeUpdateCheck() {
-            let last = 0;
-            try { last = Number(localStorage.getItem(BRIDGE_CHECK_KEY)) || 0; } catch (_) {}
-            const age = Date.now() - last;
-            if (age >= 0 && age < BRIDGE_CHECK_MS) return;
-            readRepoPart();
-            for (const repo of releaseRepos()) {
-                try {
-                    const base = repo + '/latest/';
-                    const version = String((await loadReleaseInfo(base)).bridgeVersion || '');
-                    if (!/^\d+(\.\d+)+$/.test(version)) continue;
-                    try { localStorage.setItem(BRIDGE_CHECK_KEY, String(Date.now())); } catch (_) {}
-                    if (cmpVer(version, BRIDGE_VERSION) > 0) showBridgeNotice(version, base, repo);
-                    return;
-                } catch (_) {}
+            txt.style.cssText = 'flex:1 1 auto;min-width:0;';
+            const head = document.createElement('div');
+            head.style.fontWeight = '700';
+            head.textContent = '🔄 ' + (list.length === 1 ? 'Update available' : list.length + ' updates available');
+            const names = document.createElement('div');
+            names.style.cssText = 'opacity:0.8;font-size:11px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;';
+            const bridge = list.find(u => u.key === 'bridge');
+            names.textContent = bridge && _bridgeInstallFor === bridge.version ? 'Reload NovelAI after the install of the bridge.'
+                : list.map(u => list.length === 1 ? u.label + ' ' + u.version : u.label).join(', ');
+            box.title = list.map(u => u.label + ' ' + u.have + ' → ' + u.version).join('\n') + '\nFrom ' + repoLabel(c.repo);
+            txt.append(head, names);
+            box.appendChild(txt);
+            const css = 'flex:0 0 auto;margin:0;padding:4px 11px;border:0;border-radius:12px;background:#2563eb;color:#fff;font:inherit;font-weight:700;cursor:pointer;text-decoration:none;white-space:nowrap;';
+            const button = (label, title, onTap) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = label;
+                b.title = title;
+                b.style.cssText = css;
+                b.addEventListener('click', (e) => { e.stopPropagation(); if (e.isTrusted) onTap(); });
+                box.appendChild(b);
+                return b;
+            };
+            if (list.some(u => u.key !== 'bridge')) button('Update', 'Update NAIPhone and its apps', () => { installFromStore('all'); drawUpdateNotice(); });
+            if (bridge) {
+                // Tampermonkey opens its install page for this link, so you confirm there.
+                const a = document.createElement('a');
+                a.href = c.base + 'NAIPhone-bridge.user.js';
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.textContent = list.length === 1 ? 'Install' : 'Bridge';
+                a.title = 'Install the new bridge';
+                a.style.cssText = css;
+                a.addEventListener('click', () => { _bridgeInstallFor = bridge.version; setTimeout(drawUpdateNotice, 0); });
+                box.appendChild(a);
             }
+            const x = button('✕', 'Hide until the next update', () => {
+                writeStored(UPDATE_DISMISS_KEY, { ...hidden, ...Object.fromEntries(list.map(u => [u.key, u.version])) });
+                drawUpdateNotice();
+            });
+            x.style.background = 'transparent';
+            x.style.padding = '4px 5px';
+            x.style.opacity = '0.7';
+            frame.appendChild(box);
+            placeUpdateNotice(box, frame, icon);
         }
-        setTimeout(bridgeUpdateCheck, 20000);
-        setInterval(bridgeUpdateCheck, 60 * 60 * 1000);
+        _onPhoneScan = drawUpdateNotice;
+        setInterval(() => { try { updateCheck(); drawUpdateNotice(); } catch (_) {} }, 2000);
 
         // 8.4.31: the App Store of the phone has the app versions of the NAIPhone
         // build. An app release can be newer, so the bridge types the list from
@@ -10015,8 +10019,9 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         if ((_anyGenInProgress || window.__naiAnyGenInProgress) && inProgress.size === 0 && _avatarInProgress.size === 0) {
             setGlobalGenLock(false);
         }
-        applyMainWindowPaddingOverride();
+        markPhoneWindow();
         applyFullPage();
+        if (_onPhoneScan) try { _onPhoneScan(); } catch (_) {}
         keepDialogsOnScreen();
         applyMainLayoutCompensation();
         hideDisableThisScriptButton();

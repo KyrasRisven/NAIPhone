@@ -155,7 +155,8 @@ async function getContactListView(): Promise<UIPart[]> {
         }
     }
     const locationChatRow: UIPart | null = _locShown ? api.v1.ui.part.row({
-        style: { margin: "0", padding: "0", gap: "4px", border: "none" },
+        // 9.1.12: 8px, the same as the rows around it (the bridge removes the window's own border).
+        style: { margin: "0", padding: "0 8px", gap: "4px", border: "none" },
         content: [
             api.v1.ui.part.button({
                 text: _locBtnText,
