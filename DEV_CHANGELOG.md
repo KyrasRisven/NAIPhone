@@ -4,6 +4,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### LLM prompts and answer parsers
+- The prompts of most features are now a system message (context and rules) and a user message (the task), not one system message. `_buildBloomrProfileSystemPrompt` returns `{ system, user }`.
+- `generateShortAnswer` takes a list of messages, not one prompt text. It still asks again with more tokens for a model that thinks first.
+- `stripReasoningArtifacts` replaces the separate `<think>` regexes. It also knows the `thinking`, `reasoning` and `redacted_thinking` tags, and tags with no open or close part.
+- The line parsers (`BEAT:`, `RECAP:`, `SAY:`, `TITLE:` and others) accept bullets and bold labels. Most `max_tokens` limits are higher.
+- `capXialongReplyLength` does not count narration lines, and the name line stays before them.
+
 ### Credits follow undo
 - `saveClickrData` reads a spend from the two counters: a spend lowers `clickrScore` only, and a refund raises it only. `noteCreditSpend` adds the price to a sum in history storage (`naiphone_credit_spends`, with the ids of the last 20 purchases). `clickrSpent` in `clickr_data` is the sum that the balance has paid.
 - `restoreCreditsFromHistory` runs in `onHistoryNavigatedHook` and changes the balance by the difference of the two sums. A refund of a purchase that an undo already took away does nothing.

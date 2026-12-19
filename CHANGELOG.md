@@ -101,6 +101,11 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Hex › a preset is no longer moved by an older slow change, and a number that you type is one change. A hex that you clear by hand starts slowly again.
 - Fixed: Hex › the window now tells you when it ignores a text. The sign on the avatar appears and leaves when you close the window.
 - Fixed: Director › the page shows how many beats wait. Story arc checks, hidden agendas and time skips work with AI models that think first.
+- Fixed: AI answers › the instructions for the AI are clearer in Messenger, Camera, Scrollr, Lustron, Bloomr, Clickr, Director, Plix and the story tools. Their examples are now neutral, so the AI copies less from them.
+- Fixed: AI answers › the phone now reads an answer with bold text, bullets or leaked thoughts. Answers also have more room, so fewer of them stop in the middle.
+- Fixed: Scrollr › direct messages follow the emoji and message length settings of the character.
+- Fixed: Outfits › the AI now knows the gender of the character when it picks the outfit of the day, and a missing top or bottom is no longer filled with a dress.
+- Fixed: Plix › several beats that Plix adds at once stay in the right order.
 - Fixed: Plix › "Undo my last changes" takes back only what Plix changed. Your own later changes stay.
 - Fixed: Scrollr › your comment gets its answer and its inbox message one after the other. You can remove the picture of a post, and Low filters no longer stop normal comments.
 - Fixed: Bloomr › an update keeps your like and the matches, goes on when a Lorebook entry is gone, and a heart brings back a deleted contact.
