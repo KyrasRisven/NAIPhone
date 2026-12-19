@@ -63,6 +63,28 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Outfits › clothes follow the story better. A jacket no longer replaces the shirt, new shoes replace the old ones, "nude heels" are no longer nudity, and one piece that comes off no longer takes everything off.
 - Fixed: Outfits › a hat or scarf goes on top of the outfit of the day, pieces that came off stay off, and an undo brings the old clothes back. After a change from a text ends at 4 am, the outfit from the story is back.
 - Fixed: Clickr › Random Ping, Party Starter and Give A Hand return your Credits when no message comes. Party Starter now works with 2 contacts, and a very high number of Credits no longer becomes 0.
+- Fixed: Messenger › an exported chat now keeps all settings of the character and the photos of every swipe. The import works when you use another persona, finds an edited line in the middle of a chat, and refuses a file that is not a chat.
+- Fixed: Messenger › Auto-chat stops when no message comes. A chat that does not exist anymore brings you back to the list, and the typing dots no longer stay after a reload.
+- Fixed: Messenger › an attachment brings you back to a chat that you left, and waits when someone else is typing. The amount of a money transfer no longer comes back as the text of the next picture.
+- Fixed: Messenger › writing your last message again works only when nobody answered it yet. Before, the answers stayed without your message.
+- Fixed: Messenger › "[smiles] hi [waves]" is now a normal message, and an edit can no longer leave an empty bubble. Summaries and the story use the swipe that you see.
+- Fixed: Messenger › the unread numbers are right after you delete a message, undo in the story, import a chat or restore a backup. The Location Chat button shows its number too.
+- Fixed: Messenger › a time skip can no longer run twice, and its first message no longer goes to another persona.
+- Fixed: Messenger › a background message no longer says that you ignored someone when you wrote last. When the phone is closed, the person from the last open chat can text you too.
+- Fixed: Settings › backups now include character sheets and the photos of Scrollr and Bloomr. A restore leaves damaged entries out and tells you how many.
+- Fixed: Contacts › backups and chat files now keep the outfit reference photo and its strength.
+- Fixed: Contacts › deleting a contact also deletes the clothes that the story gave them, and keeps the Camera look of another contact with the same name. The warning now says which chats stay.
+- Fixed: Contacts › Edit Contact shows both directions of a relationship when they are not the same, keeps your capital letters, and tells you when the name is empty.
+- Fixed: Contacts › a group needs at least one other member. Reset of the group picture keeps the members that you selected.
+- Fixed: Contacts › the character sheet no longer writes "blonde hair hair". You can clear a crush with 0, a wrong number gives a message, and Fill from lorebook keeps what you cleared. The label "Append Lorebook Traits" is readable in a narrow window.
+- Fixed: Contacts › a gender that you set by hand stays when the Lorebook does not say it.
+- Fixed: Camera › the Focus and Through buttons work with two contacts of the same name, and Ann is no longer taken for Anna. Each person in a photo gets their own name and tags.
+- Fixed: Camera › a prop is no longer skipped because a longer word contains it.
+- Fixed: Scrollr › comments and direct messages no longer come from your own persona. Background posts also come at a low activity rate, and a comment is never empty.
+- Fixed: Story › a low Injection Limit no longer removes every chat from the story. A very long paragraph no longer hides the story from your contacts.
+- Fixed: Story › the epilogue uses the time that you just typed. After a stamp, the next stamp no longer writes about nothing.
+- Fixed: Tempest › characters know the weather and your global context also when the phone clock is off.
+- Fixed: Plix › a note for what comes next is used only when the story text arrives, and an undo or a retry uses it again. Plix stays closed when you close the window during an answer.
 - Fixed: Mapr › edits that you make in Mapr stay when you change the Lorebook. Before, one changed line in a map data block set every place and schedule back to the Lorebook text the next time you opened Mapr. Now Mapr reads only the sections that changed (Mapr 1.0.58).
 - Fixed: Mapr › Live Sync no longer deletes your own text in the Lorebook. Comments, unknown lines, switched-off uniforms, and schedule lines with a place that is not on the map now stay. When a section changed in Mapr and in the Lorebook, Mapr changes neither side, and you pick the right one in Settings › Lorebook Map Data (Mapr 1.0.58).
 - Fixed: Mapr › an AI schedule that fails or comes back empty no longer erases the old schedule (Mapr 1.0.58).

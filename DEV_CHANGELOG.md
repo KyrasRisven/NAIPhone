@@ -4,6 +4,19 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Bug check, fourth pass
+- `.chat` files: `CHAT_FILE_FIELDS` and `chatFileField` (`src/messenger/chat-import-export.ts`) list the contact settings with their default values. Add a new contact setting there. The file has a new field `personaId`, and the import gives the messages of that persona to the current one.
+- Backups: the unified backup has `sheets`. The Scrollr and Bloomr backups have `image_requests`. `_restore` drops records without an id (`_goodItems`) and counts them.
+- `referenceEntryHasPhoto` is true for an entry with only an outfit photo. Exports keep `strengthV5`, `outfitImage`, `outfitEnabled` and `outfitStrength`.
+- `npdGet`: a list value that starts with a line break has one item per line.
+- `_isSkippingTime` is a new busy flag in `anyGenerationInProgress`. `writeChatTimeSkip` writes the recap and returns the instruction for the first message, or null.
+- `groupMembersWhoCanReply` is the one list of members that can speak. `pickGroupSpeakerId` and the queued speaker use it.
+- Unread: `UnreadSeen.at` holds the time of the seen message, for when that message is gone. `markImportedThreadsSeen` runs after an import and a restore.
+- Plix: the story reads the note with `peekStoryPlixNote`. `markStoryPlixNoteUsed` runs at the end of a story generation with text, and writes the mark `plix_note_used` to history storage, so an undo takes the mark away.
+- `buildPhoneEnvironmentContext` leaves out only the time when the clock is off.
+- The stamp mark is the id of the note that the stamp adds, when no newer message came in between.
+- `openInstructionsManagerModal` has no `onClose` argument anymore. It never ran, and the Back button already returns to Model Settings.
+
 ### Bug check, third pass
 - Speaker names: `xialongSpeakerNameMatches` needs the whole text to be a known name, `speakerNameKeys` keeps only lorebook keys that are names, and `nameIndexIn` finds a name in a message. `cleanNameForContext` has a new rule, so a stored `charId` that came from the old rule is repaired on load.
 - `generateChatReply` returns true when a message (or an action) is in the chat. It still does not throw. The Clickr purchases use this for the refund.

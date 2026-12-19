@@ -165,24 +165,14 @@ async function upsertImgRequest(
         
         // Replace ⟨Name⟩ inside base prompt by finding the contact and using its fullName
         let sceneWithNameReplaced = sceneResolved;
-        const baseNameMatch = sceneResolved.match(/\u27e8([^\u27e9]*)\u27e9/);
-        if (baseNameMatch) {
-            const baseNamePart = baseNameMatch[1].trim();
-            const baseContact = (() => {
-                if (!baseNamePart) return senderContact || null;
-                return bestContactForImageName(baseNamePart, _allContacts, _loreKeysById);
-            })();
-            const baseFullName = asText(baseContact?.fullName).trim();
-            if (baseFullName) {
-                // Replace entire ⟨Name⟩ block with fullName
-                sceneWithNameReplaced = sceneWithNameReplaced.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, baseFullName + ', ');
-            } else {
-                // Strip brackets, keep name as plain text
-                sceneWithNameReplaced = sceneWithNameReplaced.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,
-                    (_, n) => n.trim() ? n.trim() + ', ' : '');
-            }
-        }
-        
+        // 9.1.11: each name by its own contact, and by a function ("$" has a meaning in a replacement text).
+        sceneWithNameReplaced = sceneResolved.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g, (_m: string, n: string) => {
+            const _nm = n.trim();
+            const _c = _nm ? bestContactForImageName(_nm, _allContacts, _loreKeysById) : (senderContact || null);
+            const _t = asText(_c?.fullName).trim() || _nm;
+            return _t ? _t + ", " : "";
+        });
+
         const _nsfwMatch    = sceneWithNameReplaced.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
         const _nsfwPrefix   = _nsfwMatch ? _nsfwMatch[1] : "";
         const _sceneBody    = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
@@ -204,14 +194,16 @@ async function upsertImgRequest(
                 if (!_namePart) return senderContact || null;
                 return bestContactForImageName(_namePart, _allContacts, _loreKeysById);
             })();
-            const charNegative  = asText(_charContact?.imageNegativeTags).trim() || senderNegative;
+            // 9.1.11: the sender's negative tags are only for the sender (or a part with no name).
+            const _isSenderPart = !_namePart || (!!_charContact && _charContact.lorebookId === senderContact?.lorebookId);
+            const charNegative  = asText(_charContact?.imageNegativeTags).trim() || (_isSenderPart ? senderNegative : "");
             const charFullName  = asText(_charContact?.fullName).trim();
 
             // Build char prompt: replace ⟨Name⟩ with fullName (if set) or strip brackets keeping name
             let charPromptRaw = block;
             if (charFullName) {
                 // Replace entire ⟨Name⟩ block with fullName
-                charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, charFullName + ', ');
+                charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, () => charFullName + ', ');
             } else {
                 // Strip brackets, keep name as plain text with trailing comma
                 charPromptRaw = charPromptRaw.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,

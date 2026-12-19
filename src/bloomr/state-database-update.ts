@@ -226,6 +226,8 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     _bloomrProfileReadyIds = new Set<string>();
                     _bloomrImageByLorebook = {};
                     _bloomrImageReqById = {};
+                    // 9.1.11: an error in here used to leave the screen on "Generating profiles" until a reload.
+                    try {
                     await renderPhoneBloomr();
 
                     const genParams = await getEffectiveGenParams();
@@ -349,6 +351,16 @@ async function openBloomrUpdateDatabaseModal(): Promise<void> {
                     _bloomrGenerating = false;
                     if (_currentScreen === "bloomr") await renderPhoneBloomr();
                     api.v1.ui.toast(`Profiles updated: ${_bloomrGeneratingCurrent}/${_bloomrGeneratingTotal}.`, { type: "success" });
+                    } catch (e) {
+                        api.v1.error("[Bloomr] profile update failed:", e);
+                        api.v1.ui.toast("The profile update stopped because of an error. The profiles that were done are saved.", { type: "error" });
+                        _bloomrAwaitFinish = _bloomrProfileReadyIds.size > 0;
+                    } finally {
+                        if (_bloomrGenerating) {
+                            _bloomrGenerating = false;
+                            if (_currentScreen === "bloomr") await renderPhoneBloomr();
+                        }
+                    }
                 }
             })
         ];

@@ -166,9 +166,9 @@ function compileCharacterSheet(sh: CharacterSheet, fallbackName: string): string
     const idBits = [f("age") ? `${f("age")} years old` : "", f("gender"), f("occupation")].filter(Boolean);
     out.push(`${name}${idBits.length ? ": " + idBits.join(", ") : ""}.`);
     const looks = [
-        f("height"), f("weight"), f("build") ? `${f("build")} build` : "",
-        f("hairColor") || f("hairStyle") ? `${[f("hairColor"), "hair"].filter(Boolean).join(" ")}${f("hairStyle") ? " (" + f("hairStyle") + ")" : ""}` : "",
-        f("eyeColor") ? `${f("eyeColor")} eyes` : "", f("skinTone") ? `${f("skinTone")} skin` : "", f("marks")
+        f("height"), f("weight"), f("build") ? sheetWithWord(f("build"), "build") : "",
+        f("hairColor") || f("hairStyle") ? `${f("hairColor") ? sheetWithWord(f("hairColor"), "hair") : "hair"}${f("hairStyle") ? " (" + f("hairStyle") + ")" : ""}` : "",
+        f("eyeColor") ? sheetWithWord(f("eyeColor"), "eyes") : "", f("skinTone") ? sheetWithWord(f("skinTone"), "skin") : "", f("marks")
     ].filter(Boolean);
     if (looks.length) out.push(`Appearance: ${looks.join(", ")}.`);
     if (f("clothing")) out.push(`Usually wears: ${f("clothing")}.`);
@@ -184,6 +184,11 @@ function compileCharacterSheet(sh: CharacterSheet, fallbackName: string): string
     return out.join("\n").replace(/\.\./g, ".");
 }
 
+// 9.1.11: "blonde hair" in the field gave "blonde hair hair".
+function sheetWithWord(value: string, word: string): string {
+    return new RegExp(`\\b${word.replace(/s$/, "")}(?:s|ed)?\\b`, "i").test(value) ? value : `${value} ${word}`;
+}
+
 // Image tags from the appearance fields (Camera look when no Cast look is set).
 function sheetCameraLook(sh: CharacterSheet): string {
     const f = (k: string) => String((sh.fields || {})[k] || "").trim();
@@ -192,11 +197,11 @@ function sheetCameraLook(sh: CharacterSheet): string {
     const fem = /^(f|w|girl|female|woman)/.test(g), masc = /^(m|boy|male|man)/.test(g);
     const tags: string[] = [];
     if (age >= 40) tags.push(fem ? "mature female" : masc ? "mature male" : "mature");
-    if (f("hairColor")) tags.push(`${f("hairColor").toLowerCase()} hair`);
+    if (f("hairColor")) tags.push(sheetWithWord(f("hairColor").toLowerCase(), "hair"));
     if (f("hairStyle")) tags.push(f("hairStyle").split(/[,;]/)[0].trim().toLowerCase().replace(/^(usually|often|mostly|normally|occasionally|sometimes)\s+(a\s+|an\s+)?/, "").replace(/\s+pulled back$/, ""));
-    if (f("eyeColor")) tags.push(`${f("eyeColor").toLowerCase()} eyes`);
-    if (f("skinTone")) tags.push(`${f("skinTone").toLowerCase()} skin`);
-    if (f("build")) tags.push(`${f("build").toLowerCase()} build`);
+    if (f("eyeColor")) tags.push(sheetWithWord(f("eyeColor").toLowerCase(), "eyes"));
+    if (f("skinTone")) tags.push(sheetWithWord(f("skinTone").toLowerCase(), "skin"));
+    if (f("build")) tags.push(sheetWithWord(f("build").toLowerCase(), "build"));
     if (f("marks")) tags.push(...f("marks").split(/[,;]/).map(x => x.trim().toLowerCase()).filter(Boolean));
     return tags.join(", ");
 }
@@ -572,6 +577,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
     const existing = await getCharacterSheet(lorebookId);
     const draft: CharacterSheet = keep?.sheet || existing || { replace: false, adultOverride: false, fields: {}, stats: {} };
     let handle: any = null;
+    const _badNumbers: Record<string, boolean> = {};   // 9.1.11: fields with text that is no number from 1 to 10
     const reopen = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part); };
     // 9.1.11: opens it again with what is typed and not saved yet.
     const reopenTyped = async () => { try { await handle?.close(); } catch {} await openCharacterSheetModal(lorebookId, name, parentReopen, part, { sheet: draft, inbox: { ...inboxDraft } }); };
@@ -617,24 +623,27 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
         api.v1.ui.part.button({
             text: "✨ Fill from lorebook",
             style: { width: "100%", padding: "6px", margin: "0 0 6px", fontSize: "0.85em" },
-            callback: async () => {
+            // 9.1.11: one at a time. The open sheet is the base, so what you cleared or unticked stays so.
+            callback: noDoubleTap(async () => {
+                let _closed = false;
+                try { handle?.closed?.then?.(() => { _closed = true; }); } catch { }
                 api.v1.ui.toast(`Reading ${name}'s lorebook entry…`, { type: "info" });
                 const filled = await fillCharacterSheetFromLore(lorebookId, name);
                 if (!filled) { api.v1.ui.toast("Could not fill the sheet. Details in the console.", { type: "warning" }); return; }
-                const cur = await getCharacterSheet(lorebookId);
+                if (_closed) { api.v1.ui.toast("The sheet was closed, so nothing was filled in.", { type: "info" }); return; }
                 const merged: CharacterSheet = {
-                    replace: (cur && cur.replace) || draft.replace === true,
-                    adultOverride: (cur && cur.adultOverride) || draft.adultOverride === true,
+                    replace: draft.replace === true,
+                    adultOverride: draft.adultOverride === true,
                     // Only empty fields are filled; nothing you wrote is replaced.
-                    fields: { ...filled.fields, ...Object.fromEntries(Object.entries({ ...(cur?.fields || {}), ...draft.fields }).filter(([, v]) => String(v || "").trim())) },
-                    stats: { ...filled.stats, ...(cur?.stats || {}), ...draft.stats },
-                    dailyOutfit: (cur && cur.dailyOutfit) || draft.dailyOutfit === true,
-                    crushes: { ...(cur?.crushes || {}), ...(draft.crushes || {}) }
+                    fields: { ...filled.fields, ...Object.fromEntries(Object.entries(draft.fields).filter(([, v]) => String(v || "").trim())) },
+                    stats: { ...filled.stats, ...draft.stats },
+                    dailyOutfit: draft.dailyOutfit === true,
+                    crushes: { ...(draft.crushes || {}) }
                 };
                 await saveCharacterSheet(lorebookId, merged);
                 await saveInboxDraft();
                 await reopen();
-            }
+            })
         })
     ];
     const _sheetAdult = (await getConfigValue("enable_adult_content")) === true;
@@ -702,8 +711,10 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                     placeholder: "-",
                     onChange: (v: string) => {
                         const n = parseInt(v, 10);
+                        delete _badNumbers[d.label];
                         if (!v.trim()) delete draft.stats[id];
                         else if (n >= 1 && n <= 10) draft.stats[id] = n;
+                        else _badNumbers[d.label] = true;
                     },
                     style: { width: "52px", margin: "0", padding: "4px 6px", textAlign: "center" }
                 })
@@ -715,17 +726,20 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
         content.push(api.v1.ui.part.text({ text: "Crushes (1 butterflies \u2026 10 absolute obsession, blank = none)", style: { fontSize: "0.82em", fontWeight: "bold", margin: "10px 0 2px" } }));
         if (!draft.crushes) draft.crushes = {};
         for (const cid of Object.keys(draft.crushes)) {
+            const _crushName = await resolveDisplayName(cid);
             content.push(api.v1.ui.part.row({
                 style: { alignItems: "center", gap: "6px", margin: "2px 0" },
                 content: [
-                    api.v1.ui.part.text({ text: await resolveDisplayName(cid), style: { fontSize: "0.82em", flex: "1", margin: "0" } }),
+                    api.v1.ui.part.text({ text: _crushName, style: { fontSize: "0.82em", flex: "1", margin: "0" } }),
                     api.v1.ui.part.textInput({
                         initialValue: String(draft.crushes[cid]),
                         placeholder: "-",
                         onChange: (v: string) => {
                             const n = parseInt(v, 10);
-                            if (!v.trim()) delete draft.crushes![cid];
+                            delete _badNumbers[_crushName];
+                            if (!v.trim() || n === 0) delete draft.crushes![cid];
                             else if (n >= 1 && n <= 10) draft.crushes![cid] = n;
+                            else _badNumbers[_crushName] = true;
                         },
                         style: { width: "52px", margin: "0", padding: "4px 6px", textAlign: "center" }
                     })
@@ -778,6 +792,7 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 callback: async () => { await saveCharacterSheet(lorebookId, null); try { await handle?.close(); } catch {} if (parentReopen) await parentReopen(); } }),
             api.v1.ui.part.button({ text: "Save", style: { flex: "1", padding: "8px", fontWeight: "bold" },
                 callback: async () => {
+                    if (Object.keys(_badNumbers).length) { api.v1.ui.toast(`Use a number from 1 to 10, or leave it blank: ${Object.keys(_badNumbers).join(", ")}.`, { type: "warning" }); return; }
                     draft.auto = false;
                     await saveCharacterSheet(lorebookId, sheetHasContent(draft) ? draft : null);
                     await saveInboxDraft();
@@ -802,12 +817,13 @@ async function buildAppendLorePreciseReferenceRow(
     const border = preciseReferenceButtonBorder(ref);
     const _sheetHas = sheetHasContent(await getCharacterSheet(characterId));
     return api.v1.ui.part.row({
-        style: { alignItems: "center", gap: "8px", margin: "4px 0 0", width: "100%" },
+        // 9.1.11: in a narrow window the two buttons go to the next line, and the label stays whole.
+        style: { alignItems: "center", gap: "8px", margin: "4px 0 0", width: "100%", flexWrap: "wrap" },
         content: [
             api.v1.ui.part.checkboxInput({
                 label: "Append Lorebook Traits",
                 initialValue: appendValue,
-                style: { background: "transparent", border: "none", flexGrow: "1", margin: "0" },
+                style: { background: "transparent", border: "none", flexGrow: "1", margin: "0", minWidth: "210px" },
                 onChange: async (val) => { await onAppendChange(val); }
             }),
             api.v1.ui.part.button({

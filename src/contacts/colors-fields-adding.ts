@@ -309,7 +309,7 @@ async function redefineAllContactGenders(): Promise<string[]> {
         if (inferred) {
             c.gender = inferred;
         } else {
-            delete c.gender;
+            // 9.1.11: a gender that was set by hand stays.
             failed.push(await resolveDisplayName(c.lorebookId));
         }
     }

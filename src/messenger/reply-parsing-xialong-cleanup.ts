@@ -20,9 +20,13 @@ function extractPersonaDirectiveHint(userMessage: string): string {
     return "";
 }
 
+// 9.1.11: only when nobody answered it yet. The new text goes to the end of the chat, so a redo of
+// an older message left its answers without a question.
 function lastPersonaMessageId(thread: ChatMessage[], personaId: string): string {
     for (let i = thread.length - 1; i >= 0; i--) {
-        if (thread[i]?.senderId === personaId) return thread[i].id;
+        const _from = thread[i]?.senderId;
+        if (_from === personaId) return thread[i].id;
+        if (_from && _from !== SYSTEM_ID && _from !== "system") return "";
     }
     return "";
 }

@@ -9,6 +9,18 @@ function isSignOffMessage(text: string): boolean {
     return t.length > 0 && t.length <= 240 && SIGN_OFF_RE.test(t);
 }
 
+// 9.1.11: true when the first bracket closes only at the end of the text.
+function isWholeInBrackets(text: string, open: string, close: string): boolean {
+    if (text.charAt(0) !== open || text.charAt(text.length - 1) !== close) return false;
+    let depth = 0;
+    for (let i = 0; i < text.length - 1; i++) {
+        const ch = text.charAt(i);
+        if (ch === open) depth++;
+        else if (ch === close && --depth <= 0) return false;
+    }
+    return true;
+}
+
 // 9.1.11: removes the message that a redo replaces. Only here, once the new reply
 // exists: the old text stays when the generation fails. A redo of a character's
 // message uses up a hardcore attempt.
@@ -64,7 +76,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     let _streamEndAsked = false;
     // Group turn-taking: decide the speaker unless someone already did.
     if (_forcedGenSenderId === null && !skipAI && !isRetry && contextOptions?.replyAsPersona !== true && _queuedGroupSpeaker[contactId]) {
-        _forcedGenSenderId = _queuedGroupSpeaker[contactId];
+        // 9.1.11: only when that member is still in the group and online.
+        try {
+            const _qs = await getChatState();
+            const _qg = _qs.contacts.find(c => c.lorebookId === contactId);
+            if (_qg && (await groupMembersWhoCanReply(_qs, _qg)).indexOf(_queuedGroupSpeaker[contactId]) !== -1) _forcedGenSenderId = _queuedGroupSpeaker[contactId];
+        } catch { }
         delete _queuedGroupSpeaker[contactId];
     }
     if (_forcedGenSenderId === null && !skipAI && !isRetry && contextOptions?.replyAsPersona !== true) {
@@ -109,8 +126,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         }
         if (userMessage) {
             const _trimmedUserMessage = userMessage.trim();
-            const _ctxMatch = _trimmedUserMessage.match(/^\[([\s\S]*)\]$/);
-            const _insMatch = _trimmedUserMessage.match(/^\{([\s\S]*)\}$/);
+            // 9.1.11: one pair of brackets around everything. "[smiles] hi [waves]" is a message.
+            const _ctxMatch = isWholeInBrackets(_trimmedUserMessage, "[", "]") ? _trimmedUserMessage.match(/^\[([\s\S]*)\]$/) : null;
+            const _insMatch = isWholeInBrackets(_trimmedUserMessage, "{", "}") ? _trimmedUserMessage.match(/^\{([\s\S]*)\}$/) : null;
             if (_ctxMatch || _insMatch) {
                 const _innerRaw = (_ctxMatch ? _ctxMatch[1] : _insMatch![1]) || "";
                 const _inner = _innerRaw.trim();
@@ -133,7 +151,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 if (_regenPersona) {
                     _replaceMsgId = lastPersonaMessageId((await getChatState()).threads[threadId] || [], currentPersonaId);
                     if (!_replaceMsgId) {
-                        api.v1.ui.toast("Nothing to regenerate — no recent persona message found.", { type: "warning" });
+                        api.v1.ui.toast("Nothing to write again: your last message already has an answer, or there is none.", { type: "warning" });
                         return;
                     }
                     _redoMsgId = _replaceMsgId;
@@ -1368,6 +1386,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     finalState = _recoveryState;
                 }
             }
+            // 9.1.11: the player deleted the contact during the reply, so the chat does not come back.
+            const _nowC = finalState.contacts.find(c => c.lorebookId === contactId);
+            if (!_nowC || (_nowC.inContacts === false && contact.inContacts !== false)) return;
             // 9.1.11: redo. The old message leaves in the same save that adds the new one.
             if (_replaceMsgId) {
                 await takeOutReplacedMessage(finalState, threadId, _replaceMsgId, currentPersonaId, contactId, !!_hexCastVar);

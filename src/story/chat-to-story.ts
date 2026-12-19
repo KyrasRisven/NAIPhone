@@ -100,13 +100,13 @@ async function openInsertTranscriptModal(contact: ChatContact): Promise<void> {
                                     // 8.74.0: narration, time skips and summaries are kept as
                                     // what they say; scene-shot prompts are left out.
                                     const _bl = blurbContextLine(_m);
-                                    const _st = String(_m.text || "").trim();
+                                    const _st = String(getActiveMsgText(_m) || "").trim();
                                     if (_bl) _lines += `${_bl}\n`;
                                     else if (_st && !/[\u2997\u27EC\u2E28]/.test(_st) && !/^\{/.test(_st)) _lines += `${_st}\n`;
                                 } else {
                                     const _sName = _m.senderNameFallback || await resolveDisplayName(_m.senderId);
                                     const _tStr = (_insertTimestamps && _insState.virtualClock.enabled && _m.displayTime) ? ` (${_m.displayTime})` : "";
-                                    const _annotated = annotateImagePrompts(_m.text || "", _sName).replace(/(\S)(\uFEFF\[)/g, '$1\n$2');
+                                    const _annotated = annotateImagePrompts(getActiveMsgText(_m) || "", _sName).replace(/(\S)(\uFEFF\[)/g, '$1\n$2');
                                     const _imagePrefixed = isAttachmentPrefixedLine(_annotated, _sName);
                                     _lines += _imagePrefixed
                                         ? `${_sName}${_tStr}:\n${_annotated}\n`

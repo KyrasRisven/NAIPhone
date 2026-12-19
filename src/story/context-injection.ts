@@ -78,7 +78,8 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
         .filter(item => item.messages.length > 0)
         .sort((a, b) => a.lastTimestamp - b.lastTimestamp);
 
-    while (candidateThreads.length > 0 && Math.floor(limit / candidateThreads.length) < 512) {
+    // 9.1.11: the newest chat always stays, also with a limit below 512.
+    while (candidateThreads.length > 1 && Math.floor(limit / candidateThreads.length) < 512) {
         candidateThreads.shift();
     }
 
@@ -152,7 +153,8 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     try {
         arcEntry = await storyArcLorebookEntry();
         if (arcEntry) {
-            const pn = await consumePlixNote();
+            // 9.1.11: used up when the story text arrives (off-screen-activity.ts), not here.
+            const pn = await peekStoryPlixNote();
             if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`;
         }
     } catch (e) { arcEntry = null; }

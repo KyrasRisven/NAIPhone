@@ -98,8 +98,8 @@ function applyCameraCast(prompt: string, cast: Record<string, CameraCastEntry>):
         let body = inner;
         const look = (e!.look || "").trim();
         if (look) {
-            if (/\u2987[\s\S]*?\u2988/.test(body)) body = body.replace(/\u2987[\s\S]*?\u2988/, "\u2987" + look + "\u2988");
-            else body = body.replace(/^(\s*\u27e8[^\u27e9]+\u27e9)\s*,?\s*/, "$1, \u2987" + look + "\u2988, ");
+            if (/\u2987[\s\S]*?\u2988/.test(body)) body = body.replace(/\u2987[\s\S]*?\u2988/, () => "\u2987" + look + "\u2988");
+            else body = body.replace(/^(\s*\u27e8[^\u27e9]+\u27e9)\s*,?\s*/, (_m: string, nm: string) => nm + ", \u2987" + look + "\u2988, ");
         }
         const have = body.toLowerCase();
         const add = splitCastTags(e!.always).filter(t => have.indexOf(t.toLowerCase()) === -1);

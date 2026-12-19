@@ -58,11 +58,11 @@ async function buildGroupPrivateThreadsBlock(
             const m = rawMsgs[i];
             let line: string;
             if (m.senderId === SYSTEM_ID) {
-                line = m.text;
+                line = getActiveMsgText(m);
             } else {
                 const mname = m.senderNameFallback ? cleanNameForContext(m.senderNameFallback) || m.senderNameFallback : await resolveContextName(m.senderId);
                 const timeInfo = (showTimeInContext && state.virtualClock.enabled && m.displayTime) ? ` (${m.displayTime})` : "";
-                line = `${mname}${timeInfo}: ${m.text}`;
+                line = `${mname}${timeInfo}: ${getActiveMsgText(m)}`;
             }
             const t = await countTokens(line + "\n", model);
             if (usedTokens + t > perThreadContentBudget && selectedLines.length > 0) break;

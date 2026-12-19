@@ -44,8 +44,8 @@ async function openOutputTokenInfoModal(): Promise<void> {
         remainingMs: Math.max(0, MAX_AGE_MS - (nowMs - e.createdAt))
     }));
 
-    // Sort by age ascending (oldest first) and take only 10 oldest
-    countdownRows.sort((a, b) => a.ageMs - b.ageMs);
+    // 9.1.11: the oldest first (they expire first), and only ten.
+    countdownRows.sort((a, b) => b.ageMs - a.ageMs);
     const oldestTen = countdownRows.slice(0, 10);
 
     for (const item of oldestTen) {

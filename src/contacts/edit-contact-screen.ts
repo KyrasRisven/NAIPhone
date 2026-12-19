@@ -134,6 +134,7 @@ async function editContact(contact: ChatContact) {
         const _currentPersonaName = await resolveDisplayName(_currentPersonaId);
         const _contactName = await resolveDisplayName(contact.lorebookId);
         
+        const _presetOf = (v: string) => _relationshipButtons.find(b => b.label !== "Other" && b.label !== "AUTO" && b.label.toLowerCase() === v.trim().toLowerCase())?.label || "";
         const _loadRelationships = async () => {
             _currentRelationships = await getRelationships();
             // Restore "Other" selection + draft text if the user clicked Other in this session
@@ -143,21 +144,18 @@ async function editContact(contact: ChatContact) {
                 _draftToText = _relOtherToDraft;
                 return;
             }
-            const fromRel = findRelationship(_currentPersonaId, contact.lorebookId, _currentRelationships);
-            if (fromRel) {
-                const buttonMatch = _relationshipButtons.find(b => b.label.toLowerCase() === fromRel.value.toLowerCase());
-                if (buttonMatch) {
-                    _selectedButton = buttonMatch.label;
-                } else {
-                    _selectedButton = "Other";
-                    _draftFromText = fromRel.value ? fromRel.value.charAt(0).toUpperCase() + fromRel.value.slice(1) : "";
-                }
-            } else {
+            // 9.1.11: two directions that are not the same always show in the two fields.
+            const _fromV = (findRelationship(_currentPersonaId, contact.lorebookId, _currentRelationships)?.value || "").trim();
+            const _toV = (findRelationship(contact.lorebookId, _currentPersonaId, _currentRelationships)?.value || "").trim();
+            const _a = _fromV || _toV, _b = _toV || _fromV;
+            if (!_a) {
                 _selectedButton = "AUTO";
-            }
-            const toRel = findRelationship(contact.lorebookId, _currentPersonaId, _currentRelationships);
-            if (toRel && _selectedButton === "Other") {
-                _draftToText = toRel.value ? toRel.value.charAt(0).toUpperCase() + toRel.value.slice(1) : "";
+            } else if (_a.toLowerCase() === _b.toLowerCase() && _presetOf(_a)) {
+                _selectedButton = _presetOf(_a);
+            } else {
+                _selectedButton = "Other";
+                _draftFromText = _presetOf(_fromV) || _fromV;
+                _draftToText = _presetOf(_toV) || _toV;
             }
             _hadOther = _selectedButton === "Other";
         };
@@ -182,8 +180,10 @@ async function editContact(contact: ChatContact) {
         
         const _storeOther = async () => {
             if (_draftFromText || _draftToText) {
-                const fromValue = (_draftFromText || _draftToText).toLowerCase();
-                const toValue = (_draftToText || _draftFromText).toLowerCase();
+                // 9.1.11: your own words keep their capitals (names). A preset is stored in small letters.
+                const _keep = (v: string) => _presetOf(v) ? v.trim().toLowerCase() : v.trim();
+                const fromValue = _keep(_draftFromText || _draftToText);
+                const toValue = _keep(_draftToText || _draftFromText);
                 await updateRelationship(_currentPersonaId, contact.lorebookId, fromValue);
                 await updateRelationship(contact.lorebookId, _currentPersonaId, toValue);
             } else {
@@ -840,7 +840,7 @@ async function editContact(contact: ChatContact) {
                         text: "✔️ Save Changes",
                         style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d" },
                         callback: async () => {
-                            if (!newName.trim()) return;
+                            if (!newName.trim()) { api.v1.ui.toast("The name cannot be empty.", { type: "warning" }); return; }
                             const state = await getChatState();
                             const c = state.contacts.find(x => x.lorebookId === contact.lorebookId);
                             if (c) {

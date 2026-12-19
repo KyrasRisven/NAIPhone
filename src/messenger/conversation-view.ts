@@ -34,6 +34,7 @@ async function idleMode(contactId: string) {
 
     // Recursive async tick — cancellation via _idleActive flag check at each step
     // firstTick=true skips the initial delay so the first reply fires immediately.
+    let _fails = 0;
     const tick = async (cid: string, firstTick: boolean = false, token: number = runToken) => {
         // Wait 1–7 s before each reply (skipped for the very first message)
         if (!firstTick) {
@@ -59,7 +60,19 @@ async function idleMode(contactId: string) {
         }
 
         _idleCount++;
-        try { await generateChatReply(cid, null, false, false, token); } catch {}
+        let _sent = false;
+        try { _sent = (await generateChatReply(cid, null, false, false, token)) === true; } catch {}
+        // 9.1.11: stops when the chat is gone, or after two tries in a row without a message.
+        _fails = _sent ? 0 : _fails + 1;
+        if (_idleActive && _idleContactId === cid && _idleRunToken === token
+            && (_fails >= 2 || !(await getChatState()).contacts.some(c => c.lorebookId === cid && c.inContacts !== false))) {
+            _idleActive    = false;
+            _idleContactId = null;
+            _idleCount     = 0;
+            api.v1.ui.toast("Auto-chat stopped: no new message came.", { type: "info" });
+            await redrawChatIfOpen(cid);
+            return;
+        }
 
         if (_idleActive && _idleContactId === cid && _idleRunToken === token) tick(cid, false, token);  // schedule next (not awaited — fire and forget)
     };
@@ -809,7 +822,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         // Extra fallback for attempts where the prompt is plain text like "rating:safe, ..."
         // (missing markers due to model formatting drift).
         if (!imageMatch) {
-            const ratingIdx = _msgText.search(/(^|\n)\s*\[?\s*rating\s*:/i);
+            // 9.1.11: only with a real rating word. "Rating: 9/10" is a message.
+            const ratingIdx = _msgText.search(/(^|\n)\s*\[?\s*rating\s*:\s*(?:safe|general|sensitive|questionable|explicit)\b/i);
             if (ratingIdx !== -1) {
                 const block = _msgText.slice(ratingIdx).trim();
                 innerPrompt = block
@@ -1346,6 +1360,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                         callback: async () => {
                                             const _metaStrip = extractAndStripImportMetaLines(editedText);
                                             editedText = _metaStrip.text;
+                                            // 9.1.11: an empty bubble had only a time on it.
+                                            if (!editedText.trim()) { api.v1.ui.toast("The message is empty. Use Delete to remove it.", { type: "warning" }); return; }
                                             if (messageTextHasImagePrompt(editedText)) {
                                                 stashPendingImportMetaFromStrip(_editTargetId, _metaStrip);
                                             }
@@ -2606,7 +2622,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         c.chat_sim_draft_msg[contactId] = text;
         await saveAppCache(c);
     };
-    const _isProceduralBusy = isGeneratingSceneShot || isSummarizingChat;
+    const _isProceduralBusy = isGeneratingSceneShot || isSummarizingChat || _isSkippingTime;
     const onSubmitHandler = async (text: string) => {
         if (!text.trim() || isGeneratingChat || _isProceduralBusy) return;
         if (_chatActionPendingContactId === contactId) return;
@@ -2699,12 +2715,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _showSimButton = renderPrefs.showSimButton === true && !_hardcoreEnabled;
     const _simBtnDisabled = !!_altGenMsgId || _genBusy || _actionPendingHere;
     let _canResimPersona = false;
-    for (let _ri = logs.length - 1; _ri >= 0; _ri--) {
-        if (logs[_ri]?.senderId === state.currentPersonaId) {
-            _canResimPersona = true;
-            break;
-        }
-    }
+    if (lastPersonaMessageId(logs, state.currentPersonaId)) _canResimPersona = true;
     const _resimDisabled = _simBtnDisabled || !_canResimPersona;
     const _actionBtnWrapStyle = {
         position: "relative",
@@ -2755,7 +2766,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 const tid = getThreadId(regenState.currentPersonaId, contactId, !!contact.isGroup);
                 _replaceId = lastPersonaMessageId(regenState.threads[tid] || [], regenState.currentPersonaId);
                 if (!_replaceId) {
-                    api.v1.ui.toast("Nothing to regenerate — no recent persona message found.", { type: "warning" });
+                    api.v1.ui.toast("Nothing to write again: your last message already has an answer, or there is none.", { type: "warning" });
                     return;
                 }
             }
@@ -3154,6 +3165,12 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     const _prevChatContactId = _activeChatContactId;
     await prepareChatRealismOnNavigation(_prevChatContactId, contactId);
     if (contactId === LOCATION_CHAT_ID) await syncLocationChat();
+    // 9.1.11: the contact or group is gone: back to the list, not a screen with no buttons.
+    if (contactId && !(await getChatState()).contacts.some(c => c.lorebookId === contactId)) {
+        api.v1.ui.toast("This chat does not exist anymore.", { type: "info" });
+        await renderChatWindow(null, false);
+        return;
+    }
     const _nextScreen = contactId ? contactId : "contacts";
     const _isScreenNavigation = _currentScreen !== _nextScreen;
     // 9.1.11: a redraw of the open screen is dropped when the player goes to another
@@ -3178,7 +3195,8 @@ async function renderChatWindow(contactId: string | null, isTyping: boolean = fa
     allowContactMessageEdit = (_rwPrefs as any).enableEdit === true;
     _enableSwipe = (_rwPrefs as any).enableSwipe !== false; // default true
     // If not explicitly typing, check persistent flag so rerenders during generation show the indicator
-    if (!isTyping && contactId) {
+    // 9.1.11: only while a reply is made. The flag survives a page reload, and then the dots never went away.
+    if (!isTyping && contactId && isGeneratingChat) {
         const typingFor = ((await getAppCache()).chat_sim_typing_for) as string | null;
         if (typingFor === contactId) isTyping = true;
     }

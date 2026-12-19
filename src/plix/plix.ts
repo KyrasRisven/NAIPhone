@@ -18,17 +18,21 @@ const STORAGE_KEY_PLIX = "naiphone_plix";
 const PLIX_LOG_MAX = 40;
 let _isPlixBusy = false; // 9.1.11: Plix writes an answer; included in anyGenerationInProgress()
 
-async function getPlixState(): Promise<{ log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null }> {
+// used (9.1.11): the last note that went into the story text. See peekStoryPlixNote.
+type PlixState = { log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null; used?: { id: string; text: string } };
+const STORAGE_KEY_PLIX_USED = "plix_note_used";
+async function getPlixState(): Promise<PlixState> {
     let raw: any = null;
     try { raw = await guardedStoryStorageGet(STORAGE_KEY_PLIX); } catch { }
     return {
         log: Array.isArray(raw?.log) ? raw.log.slice(-PLIX_LOG_MAX) : [],
         note: String(raw?.note || ""),
-        undo: raw?.undo && typeof raw.undo === "object" ? raw.undo : null
+        undo: raw?.undo && typeof raw.undo === "object" ? raw.undo : null,
+        ...(raw?.used && typeof raw.used.id === "string" && typeof raw.used.text === "string" ? { used: raw.used } : {})
     };
 }
 
-async function savePlixState(st: { log: PlixLogEntry[]; note: string; undo: PlixSnapshot | null }): Promise<void> {
+async function savePlixState(st: PlixState): Promise<void> {
     st.log = st.log.slice(-PLIX_LOG_MAX);
     await guardedStoryStorageSet(STORAGE_KEY_PLIX, st);
 }
@@ -42,6 +46,29 @@ async function consumePlixNote(): Promise<string> {
     st.note = "";
     await savePlixState(st);
     return n;
+}
+
+// 9.1.11: the note for the story text. A finished text marks the note as used in the story
+// history, so an undo or a retry of that text takes the mark away and the note counts again.
+let _storyPlixNoteOut = "";
+async function peekStoryPlixNote(): Promise<string> {
+    const st = await getPlixState();
+    let n = st.note.trim();
+    if (!n && st.used) {
+        let mark: any = null;
+        try { mark = await guardedHistoryStorageGet(STORAGE_KEY_PLIX_USED); } catch { }
+        if (mark !== st.used.id) n = st.used.text;
+    }
+    _storyPlixNoteOut = n;
+    return n;
+}
+async function markStoryPlixNoteUsed(): Promise<void> {
+    const n = _storyPlixNoteOut;
+    _storyPlixNoteOut = "";
+    if (!n) return;
+    const st = await getPlixState();
+    if (st.note.trim() === n) { st.note = ""; st.used = { id: api.v1.uuid(), text: n }; await savePlixState(st); }
+    if (st.used && st.used.text === n) await guardedHistoryStorageSet(STORAGE_KEY_PLIX_USED, st.used.id);
 }
 
 async function peekPlixNote(): Promise<string> {
@@ -244,7 +271,7 @@ async function undoPlixChanges(): Promise<boolean> {
 }
 
 // focusId: the chat Plix was opened from (out of character), or null from the home screen.
-async function openPlix(focusId: string | null = null, mood = "happy"): Promise<void> {
+async function openPlix(focusId: string | null = null, mood = "happy"): Promise<any> {
     const st = await getPlixState();
     const s = await getChatState();
     const focusName = focusId ? ((s.contacts.find(c => c.lorebookId === focusId) || {} as any).displayName || "") : "";
@@ -266,12 +293,17 @@ async function openPlix(focusId: string | null = null, mood = "happy"): Promise<
         if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }
         _isPlixBusy = true;
         let reply: { say: string; changes: string[] } = { say: "", changes: [] };
+        // 9.1.11: the "thinking" window is closed by its own handle, and Plix stays closed when the
+        // player closed it during the wait.
+        let think: any = null;
+        let closedByPlayer = false;
         try {
             const st1 = await getPlixState();
             st1.log.push({ who: "me", text: text.trim(), at: Date.now() });
             await savePlixState(st1);
             await close();
-            await openPlix(focusId, "think");
+            think = await openPlix(focusId, "think");
+            try { think?.closed?.then?.(() => { closedByPlayer = true; }); } catch { }
             try { reply = await askPlix(text.trim(), focusId); }
             catch (e) { api.v1.error("[Plix]", e); reply = { say: "Oops, I couldn't think just now. Try again in a moment? 🫧", changes: [] }; }
             const st2 = await getPlixState();
@@ -280,7 +312,8 @@ async function openPlix(focusId: string | null = null, mood = "happy"): Promise<
         } finally { _isPlixBusy = false; }
         // A chat that was drawn meanwhile has its buttons off.
         await refreshUiAfterGenerationEnded();
-        await close();
+        if (closedByPlayer) { api.v1.ui.toast("Plix has an answer for you. Open Plix to read it.", { type: "info" }); return; }
+        try { await think?.close(); } catch { }
         await openPlix(focusId, reply.say.startsWith("Oops") ? "oops" : "happy");
     };
 
@@ -337,4 +370,5 @@ async function openPlix(focusId: string | null = null, mood = "happy"): Promise<
         content.push(api.v1.ui.part.row({ style: { gap: "4px", margin: "6px 0 0" }, content: extra }));
     }
     handle = await navModalOpen({ title: "🫧 Plix", size: "small", content });
+    return handle;
 }

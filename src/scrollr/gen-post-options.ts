@@ -8,7 +8,7 @@ async function openScrollrGenPostModal(
     preservedForceImage: boolean     = false
 ): Promise<void> {
     const chatState = await getChatState();
-    const available = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.inContacts !== false);
+    const available = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.inContacts !== false);
 
     let selectedId    = preservedAuthorId;
     let forceImage    = preservedForceImage;

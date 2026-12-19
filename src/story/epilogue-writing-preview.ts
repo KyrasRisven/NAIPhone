@@ -323,6 +323,9 @@ async function openEpilogueModal(): Promise<void> {
                             style: { flex: "2", padding: "9px", fontWeight: "bold" },
                             callback: async () => {
                                 handle?.close();
+                                // 9.1.11: what is typed now, not what was set when the window opened.
+                                const _stNow = await epilogueSettings();
+                                const whenNow = (_stNow.custom.trim() || _stNow.skip).trim();
                                 api.v1.ui.toast("Skipping ahead\u2026", { type: "info" });
                                 let prose = "";
                                 try {
@@ -338,7 +341,7 @@ async function openEpilogueModal(): Promise<void> {
                                         : "Nothing usable came back. Try again.", { type: _epiBudgetLeft !== null ? "warning" : "error" });
                                     return;
                                 }
-                                await openEpiloguePreview(prose, when);
+                                await openEpiloguePreview(prose, whenNow);
                             }
                         })
                     ]

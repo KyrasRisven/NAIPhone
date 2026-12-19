@@ -160,8 +160,6 @@ function buildPhoneEnvironmentContext(
     clock: { enabled: boolean; hour: number; minute: number },
     prefs: UserPrefs
 ): string {
-    if (!clock.enabled) return "";
-
     const enableDate = prefs.enableDate ?? false;
     const currentMonth = prefs.currentMonth ?? 5;
     const currentDay = prefs.currentDay ?? 9;
@@ -170,11 +168,12 @@ function buildPhoneEnvironmentContext(
     const globalContext = (prefs.globalContext || "").trim();
 
     const timeSuffix = enableDate ? `, ${getMonthName(currentMonth)} ${currentDay}` : "";
-    let ctx = `\n[ Current Phone Time: ${formatClockTime(clock)}${timeSuffix} ]`;
+    // 9.1.11: with the clock off, only the time is left out. The weather and the global context stay.
+    let ctx = clock.enabled ? `\n[ Current Phone Time: ${formatClockTime(clock)}${timeSuffix} ]` : "";
 
     if (enableWeather) {
         const season = getContextSeason(currentMonth, currentDay);
-        const daytime = getContextDaytime(clock.hour);
+        const daytime = clock.enabled ? getContextDaytime(clock.hour) : "day";
         const weatherDescription = getContextWeatherDescription(prefs.currentWeather);
         const temperature = formatSignedTemperature(prefs.currentTemperature ?? 24);
         ctx += `\n[ It is ${temperature} and ${weatherDescription} outside at this ${season} ${daytime}. ]`;

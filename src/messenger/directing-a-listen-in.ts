@@ -52,7 +52,7 @@ async function eavesdropCarryOver(contactId: string): Promise<string> {
         const log = (state.threads[t.lorebookId] || []).slice(-6);
         for (const m of log) {
             const who = (state.contacts.find(c => c.lorebookId === m.senderId) || {} as any).displayName || m.senderNameFallback || "";
-            const txt = stripImagePromptsForNoImages(String(m.text || "")).replace(/\s+/g, " ").trim().slice(0, 160);
+            const txt = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim().slice(0, 160);
             if (who && txt) lines.push(`${who}: ${txt}`);
         }
     }

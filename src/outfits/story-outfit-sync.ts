@@ -407,7 +407,7 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
             // time filter alone kept them in PRIOR CONTEXT, and the extractor, told not
             // to report changes from it, answered NONE. Leave them out by text as well.
             const inBatch = new Set(b.texts.map(x => x.text.trim().toLowerCase()));
-            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt && !inBatch.has(String(m.text || "").trim().toLowerCase())).slice(-8).map(m => label(String(m.senderId || ""), String(m.text || ""))).join("\n");
+            prior = thread.filter(m => (m.timestamp || 0) < b.startedAt && !inBatch.has(String(getActiveMsgText(m) || "").trim().toLowerCase())).slice(-8).map(m => label(String(m.senderId || ""), String(getActiveMsgText(m) || ""))).join("\n");
         }
     } catch {
         passage = b.texts.map(x => x.text).join("\n");

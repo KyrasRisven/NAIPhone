@@ -89,16 +89,26 @@ async function _cameraContacts(): Promise<ChatContact[]> {
 // lorebook id and lorebook keys. A real name is also simply a better prompt
 // token than a tag list.
 async function getCameraRoster(): Promise<string[]> {
+    // 9.1.11: each name once. The Focus and Through buttons find their place by name, and with
+    // a double name they never got past it.
+    const seen = new Set<string>();
     return (await _cameraContacts())
         .map(c => (c.displayName || c.fullName || "").trim())
-        .filter(Boolean);
+        .filter(nm => { const k = nm.toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; });
 }
 
 async function getCameraNameAliases(): Promise<string[]> {
     const out: string[] = [];
     for (const c of await _cameraContacts()) {
         for (const nm of [c.fullName, c.displayName]) {
-            const t = (typeof nm === "string" ? nm : "").trim();
+            let t = (typeof nm === "string" ? nm : "").trim();
+            // 9.1.11: Activation Tags ("1girl, red hair") are no name, or an unnamed "1girl, waitress"
+            // gets them. Only a first part that starts like the real name counts ("Elena Marsh, tall").
+            if (nm === c.fullName && t.indexOf(",") >= 0) {
+                t = t.split(",")[0].trim();
+                const _first = String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0];
+                if (!_first || t.toLowerCase().split(/\s+/)[0] !== _first) continue;
+            }
             if (t && !out.some(x => x.toLowerCase() === t.toLowerCase())) out.push(t);
         }
     }

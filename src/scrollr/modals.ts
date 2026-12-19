@@ -234,7 +234,9 @@ async function triggerScrollrInboxDM(
     if (!replyText) return;
 
     const freshState = await getChatState();
-    const dmThreadId = getThreadId(freshState.currentPersonaId, authorContact.lorebookId, false);
+    // 9.1.11: the persona who wrote the comment, also after a switch during the generation.
+    if (!freshState.contacts.some(c => c.lorebookId === authorContact.lorebookId && c.inContacts !== false)) return;
+    const dmThreadId = getThreadId(chatState.currentPersonaId, authorContact.lorebookId, false);
     if (!freshState.threads[dmThreadId]) freshState.threads[dmThreadId] = [];
     const aiTime = freshState.virtualClock.enabled ? formatClockTime(freshState.virtualClock) : undefined;
     freshState.threads[dmThreadId].push({
@@ -273,7 +275,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
             const _inboxPrefs = await getPrefs();
             const _inboxEnabled = (_inboxPrefs as any).scrollrEnableInbox !== false;
             const _authorContact = chatState.contacts.find(c =>
-                c.lorebookId === post.authorId && c.lorebookId !== PROTAGONIST_ID && !c.isGroup && c.inContacts !== false
+                c.lorebookId === post.authorId && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && !c.isGroup && c.inContacts !== false
             );
             const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
             const _inboxChance = _hasMentionTag ? 80 : 40;

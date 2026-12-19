@@ -254,7 +254,7 @@ async function showMediaPicker(contactId: string) {
                 api.v1.ui.part.row({
                     style: { justifyContent: "flex-end", gap: "8px", alignItems: "center", marginTop: "8px" },
                     content: [
-                        api.v1.ui.part.button({ text: "❌ Cancel", style: { height: "36px", margin: "0", display: "flex", alignItems: "center", justifyContent: "center" }, callback: async () => { const c2 = await getAppCache(); c2.chat_sim_draft_msg[contactId] = messageText; await saveAppCache(c2); if (mediaModalHandle) mediaModalHandle.close(); } }),
+                        api.v1.ui.part.button({ text: "❌ Cancel", style: { height: "36px", margin: "0", display: "flex", alignItems: "center", justifyContent: "center" }, callback: async () => { const c2 = await getAppCache(); c2.chat_sim_draft_msg[contactId] = messageText; if (c2.chat_sim_attachment_media_body) delete c2.chat_sim_attachment_media_body[contactId]; await saveAppCache(c2); if (mediaModalHandle) mediaModalHandle.close(); } }),
                         api.v1.ui.part.button({
                             text: "📨 Send",
                             style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d", height: "36px", margin: "0", display: "flex", alignItems: "center", justifyContent: "center" },
@@ -286,10 +286,15 @@ async function showMediaPicker(contactId: string) {
                                     payload = `[ ${userName} completed a transfer of ${moneySymbol}${body} ]`;
                                 }
                                 if (!payload) return;
+                                // 9.1.11: nobody answers an attachment that goes in during another reply.
+                                if (anyGenerationInProgress()) { api.v1.ui.toast("Wait for the current generation to finish.", { type: "warning" }); return; }
                                 if (mediaModalHandle) mediaModalHandle.close();
                                 const attachState2 = await getChatState();
                                 const attachContact2 = attachState2.contacts.find(cx => cx.lorebookId === contactId);
                                 if (!attachContact2) return;
+                                // 9.1.11: an attachment brings you back to a chat that you left, as a message does.
+                                const _left2 = await chatLeftFor(contactId);
+                                if (_left2.left?.by === "you") await setChatLeft(_left2.threadId, null);
                                 const attachThreadId2 = getThreadId(attachState2.currentPersonaId, contactId, !!attachContact2.isGroup);
                                 const attachThread2 = attachState2.threads[attachThreadId2] || [];
                                 const attachPersonaName2 = attachState2.contacts.find(cx2 => cx2.lorebookId === attachState2.currentPersonaId)?.displayName || undefined;
@@ -313,6 +318,8 @@ async function showMediaPicker(contactId: string) {
                                     await insertSystemMessage(contactId, payload);
                                     const c2 = await getAppCache();
                                     c2.chat_sim_draft_msg[contactId] = "";
+                                    // 9.1.11: the amount came back as the description of the next picture.
+                                    if (c2.chat_sim_attachment_media_body) delete c2.chat_sim_attachment_media_body[contactId];
                                     await saveAppCache(c2);
                                     await generateChatReply(contactId, null);
                                     return;
@@ -361,6 +368,7 @@ async function showMediaPicker(contactId: string) {
                                     await upsertImgRequest(_attachMsgId, payload, _attachAspect, false, false, _senderForAttach, { chatContactId: contactId });
                                 }
                                 await generateChatReply(contactId, null, _isImgPrompt);
+                                await redrawChatIfOpen(contactId);   // in a chat that they left, no reply draws it
                             }
                         })
                     ]

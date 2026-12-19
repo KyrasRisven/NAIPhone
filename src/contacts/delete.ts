@@ -20,7 +20,7 @@ async function confirmDeleteContact(contactId: string) {
         api.v1.ui.part.text({ 
             text: _isGroup
                 ? "ℹ️ **Note**: The members, their individual chats and settings will not be affected."
-                : "⚠️ **Warning**: The character will be removed from contacts list and your chat history will be erased permanently. However, individual settings (name, profile picture, tags, habits) will persist and automatically restored if you add this contact again.",
+                : "⚠️ **Warning**: The character will be removed from contacts list and your chat with them as the persona you use now will be erased permanently. Chats that they have with your other personas stay. However, individual settings (name, profile picture, tags, habits) will persist and automatically restored if you add this contact again.",
             markdown: true,
             style: { color: _isGroup ? "#3794ff" : "#ff6b6b", marginBottom: "6px" } 
         }),
@@ -163,11 +163,15 @@ async function forgetContactData(contactId: string, displayName = ""): Promise<v
         // 9.1.10: and any hex crush on them.
         for (const hx of Object.values(c.chat_sim_hex || {}) as any[]) if (hx && hx.crushes && contactId in hx.crushes) delete hx.crushes[contactId];
         const nameLc = String(displayName || "").trim().toLowerCase();
-        if (nameLc && c.camera_cast && typeof c.camera_cast === "object") delete c.camera_cast[nameLc];
+        // 9.1.11: the Cast is kept by name. Another contact with this name keeps it.
+        const _twin = nameLc && (await getChatState()).contacts.some(x => x.lorebookId !== contactId && String(x.displayName || "").trim().toLowerCase() === nameLc);
+        if (nameLc && !_twin && c.camera_cast && typeof c.camera_cast === "object") delete c.camera_cast[nameLc];
         // 9.1.11: the <<<NAIPHONE_DATA>>> blocks can still hold them. An automatic Load skips these ids.
         c.npd_gone = Array.from(new Set([...(Array.isArray(c.npd_gone) ? c.npd_gone : []), contactId]));
         await saveAppCache(c);
     } catch {}
+    // 9.1.11: and the clothes that the story gave them.
+    try { await clearNarrativeOutfit(contactId); } catch {}
     // 8.71.0: their reference photos, Bloomr profile and Lustron account too.
     try {
         const refs = await getImageReferencesStore();

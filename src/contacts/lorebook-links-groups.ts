@@ -348,13 +348,13 @@ async function createGroupModal() {
 
 // Opens the Group Settings modal: rename group, manage members, upload/generate group avatar.
 // Inserts auto-generated system messages for added/removed members.
-async function editGroupModal(group: ChatContact) {
+async function editGroupModal(group: ChatContact, keepSelected?: string[]) {
     const state = await getChatState();
     const initialMemberIds = [...(group.memberIds || [])];  // snapshot at open time
     // 9.1.11: a deleted contact shows only while it is a member, so the player can take it out.
     const availableContacts = state.contacts.filter(c => !c.isGroup && c.lorebookId !== state.currentPersonaId
         && (c.inContacts !== false || initialMemberIds.includes(c.lorebookId)));
-    let selectedIds = [...initialMemberIds];
+    let selectedIds = [...(keepSelected || initialMemberIds)];
     let newGroupName = group.displayName;
 
     const prefs = await getPrefs();
@@ -470,7 +470,7 @@ async function editGroupModal(group: ChatContact) {
                                     const c = s.contacts.find(x => x.lorebookId === group.lorebookId);
                                     if (c) { c.avatar = undefined; await saveChatState(s); }
                                     if (modalHandle) modalHandle.close();
-                                    await editGroupModal({ ...group, displayName: newGroupName });
+                                    await editGroupModal({ ...group, avatar: undefined, displayName: newGroupName }, [...selectedIds]);
                                 }
                             })
                         ]
@@ -499,6 +499,11 @@ async function editGroupModal(group: ChatContact) {
                             }
 
                             const latestState = await getChatState();
+                            // 9.1.11: as in Create Group. Nobody answers in a group with no members.
+                            if (!selectedIds.some(id => id !== latestState.currentPersonaId && latestState.contacts.some(c => c.lorebookId === id) && !isDeletedContact(latestState, id))) {
+                                api.v1.ui.toast("Select at least 1 other member.", { type: "warning" });
+                                return;
+                            }
                             const targetGroup = latestState.contacts.find(c => c.lorebookId === group.lorebookId);
                             if (targetGroup) {
                                 const chatName = newGroupName.trim();

@@ -611,10 +611,10 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             }
                                             let sumTranscript = "";
                                             for (const m of sumHistory) {
-                                                if (m.senderId === SYSTEM_ID) { sumTranscript += m.text + "\n"; continue; }
+                                                if (m.senderId === SYSTEM_ID) { sumTranscript += getActiveMsgText(m) + "\n"; continue; }
                                                 const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
                                                 const t = (sumState.virtualClock.enabled && m.displayTime) ? " (" + m.displayTime + ")" : "";
-                                                sumTranscript += spk + t + ": " + m.text + "\n";
+                                                sumTranscript += spk + t + ": " + getActiveMsgText(m) + "\n";
                                             }
                                             let threadHeader = "[ Private SMS Thread: " + sumProtagName + " & " + sumContactName + " ]";
                                             if (sumContact.isGroup) {

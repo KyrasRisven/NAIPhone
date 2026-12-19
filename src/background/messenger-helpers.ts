@@ -37,11 +37,15 @@ function buildMessengerIdleTranscriptAppend(state: ChatStorage, threadId: string
         lastClock.h, lastClock.m,
         state.virtualClock.hour, state.virtualClock.minute
     );
-    if (mins <= 15) return "";
+    // 9.1.11: almost a full day: the clock was moved back a little.
+    if (mins <= 15 || mins >= 1380) return "";
     if (mins > 120) {
         const hours = Math.max(1, Math.round(mins / 60));
         return `[ ${hours} hours have passed since the last message ]`;
     }
+    // 9.1.11: the player wrote last, so nobody waits for the player.
+    const _lastSpoken = [...thread].reverse().find(m => m.senderId && m.senderId !== SYSTEM_ID && m.senderId !== "system");
+    if (_lastSpoken && _lastSpoken.senderId === state.currentPersonaId) return `[ ${mins} minutes have passed since the last message ]`;
     const name = (personaName || "Player").trim();
     if (mins < 30) return `[ ${name} hasn't responded in ${mins} minutes already ]`;
     if (mins < 60) return `[ ${name} hasn't responded for over half an hour already ]`;

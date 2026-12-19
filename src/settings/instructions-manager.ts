@@ -42,7 +42,7 @@ function buildInstructionDefaultHiddenPart(modelCode: string, instructionKey: st
     });
 }
 
-async function openInstructionsManagerModal(onClose?: () => void | Promise<void>): Promise<void> {
+async function openInstructionsManagerModal(): Promise<void> {
     await ensureLlmInstructions();
     let prefs = await getPrefs();
     const currentModelCode = mapModelDisplayNameToCode(prefs.modelName || "GLM 4.6") || "glm-4-6";
@@ -324,6 +324,11 @@ async function openInstructionsManagerModal(onClose?: () => void | Promise<void>
                     ]
                 })
             ]
+        }),
+        // 9.1.11: an empty field does not turn an instruction off (getLlmInstructionText).
+        api.v1.ui.part.text({
+            text: "An empty field uses the standard text.",
+            style: { margin: "0 0 4px", fontSize: "0.78em", color: "rgba(255, 255, 255, 0.5)" }
         }),
         ...buildInstructionBlocks()
     ];

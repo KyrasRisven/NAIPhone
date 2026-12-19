@@ -220,7 +220,19 @@ async function getStoryContextTokens(maxTokens: number, model: string): Promise<
         const text = sections[i].section.text;
         if (!text || !text.trim()) continue;
         const tokenCount = await countTokens(text, model);
-        if (currentTokens + tokenCount > maxTokens) break;
+        if (currentTokens + tokenCount > maxTokens) {
+            // 9.1.11: the newest paragraph alone is too long: keep its end, or the prompt has no story at all.
+            if (!accumulatedText) {
+                let tail = text;
+                let n = tokenCount;
+                for (let cut = 0; n > maxTokens && cut < 6; cut++) {
+                    tail = tail.slice(-Math.max(1, Math.floor(tail.length * maxTokens / n * 0.95)));
+                    n = await countTokens(tail, model);
+                }
+                if (n <= maxTokens) accumulatedText = tail.replace(/^\S*\s+/, "");
+            }
+            break;
+        }
         accumulatedText = text + "\n\n" + accumulatedText;
         currentTokens += tokenCount;
     }

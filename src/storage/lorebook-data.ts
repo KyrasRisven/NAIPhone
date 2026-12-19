@@ -45,6 +45,9 @@ function npdPut(L: string[], key: string, v: any, t: string): void {
 }
 function npdGet(raw: string, t: string): any {
     const s = String(raw ?? "").trim();
+    // 9.1.11: one item per line starts with a line break. The trim removed it, so a list with
+    // one item that has a comma became several items.
+    if (t === "l" && /^\s*\n/.test(String(raw ?? ""))) return s ? s.split("\n").map(x => x.trim()).filter(Boolean) : [];
     if (t === "b") return /^(true|yes|y|on|1)$/i.test(s) ? true : (/^(false|no|n|off|0)$/i.test(s) ? false : undefined);
     if (t === "n") { const n = Number(s); return s && isFinite(n) ? n : undefined; }
     if (t === "l") return s ? s.split(s.indexOf("\n") >= 0 ? "\n" : ",").map(x => x.trim()).filter(Boolean) : [];

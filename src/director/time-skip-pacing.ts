@@ -61,11 +61,22 @@ function timeSkipMinutes(span: { hour?: number; minutes?: number }, clock: { hou
 
 
 // opener (9.1.10): who speaks first after the skip. "you" leaves the chat for you to type.
+// 9.1.11: the phone counts as busy for the whole skip, so a second tap or a message cannot get in between.
 async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "passes" | "head" | "custom", customText: string, opener: "them" | "you" = "them"): Promise<void> {
+    if (_isSkippingTime) return;
+    let openingLine: string | null = null;
+    _isSkippingTime = true;
+    try { openingLine = await writeChatTimeSkip(contactId, spanIdx, mode, customText, opener); }
+    finally { _isSkippingTime = false; await refreshUiAfterGenerationEnded(); }
+    if (openingLine) await generateChatReply(contactId, null, false, false, undefined, undefined, openingLine);
+}
+
+// Writes the recap and the divider. Returns the instruction for the first message after the skip, or null.
+async function writeChatTimeSkip(contactId: string, spanIdx: number, mode: "passes" | "head" | "custom", customText: string, opener: "them" | "you"): Promise<string | null> {
     const span = TIME_SKIP_SPANS[spanIdx] || TIME_SKIP_SPANS[2];
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
-    if (!contact) return;
+    if (!contact) return null;
     const me = await resolveDisplayName(state.currentPersonaId);
     const threadId = getThreadId(state.currentPersonaId, contactId, !!contact.isGroup);
     const full = state.threads[threadId] || [];
@@ -117,11 +128,13 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     if (!newId) throw new Error("time skip: could not insert the divider");
     await setChatTimeSkip(contactId, threadId, { msgId: newId, recap: recap || (prev ? prev.recap : ""), label: span.divider });
 
-    const _vc = (await getChatState()).virtualClock;
+    const _after = await getChatState();
+    const _vc = _after.virtualClock;
     if (_vc.enabled) await advanceClock(timeSkipMinutes(span, _vc), "manual_advance");
 
-    if (opener === "you") return;
-    await generateChatReply(contactId, null, false, false, undefined, undefined,
+    // 9.1.11: after a switch of persona the next message would go into another chat.
+    if (opener === "you" || _after.currentPersonaId !== state.currentPersonaId) return null;
+    return (
         `[ Time has passed: ${span.divider.toLowerCase()}. ${gap} Open the conversation from this new situation, as ${contact.isGroup ? "one of them" : contact.displayName} would after that time and those events. Do not pick the previous exchange back up as if no time had passed. ]`);
 }
 

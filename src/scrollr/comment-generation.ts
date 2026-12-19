@@ -437,6 +437,8 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             }
         }
         replyText = normalizeScrollrCommentBody(replyText);
+        // 9.1.11: the model wrote only a nickname.
+        if (!replyText.trim()) { api.v1.ui.toast("Could not generate comment.", { type: "warning" }); return; }
 
         // Re-fetch current state to avoid overwriting changes made during generation
         // (e.g. manually deleted comments, or the post itself being deleted)

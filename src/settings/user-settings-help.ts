@@ -251,7 +251,7 @@ async function openUserSettingsModal(): Promise<void> {
                                 justifyContent: "center", marginLeft: "-24px",
                                 flexShrink: "0", zIndex: "2"
                             },
-                            callback: async () => { tempAvatarDecryption = ""; }
+                            callback: async () => { tempAvatarDecryption = ""; await reopen(); }
                         })
                     ]
                 })

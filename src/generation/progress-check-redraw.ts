@@ -15,6 +15,7 @@ function anyGenerationInProgress(): boolean {
         isGeneratingChat ||
         isSummarizingChat ||
         isGeneratingSceneShot ||
+        _isSkippingTime ||
         _isGeneratingScrollrPost ||
         _isGeneratingScrollrComment ||
         _isClickrShopBusy ||

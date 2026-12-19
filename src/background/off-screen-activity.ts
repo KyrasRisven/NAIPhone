@@ -99,6 +99,7 @@ async function onGenerationEndBackgroundHook(params: {
     try {
         generationNodeId = await api.v1.document.history.mostRecentGenerationNodeId();
     } catch {
+        void markStoryPlixNoteUsed().catch(() => { });
         return;
     }
 
@@ -106,6 +107,7 @@ async function onGenerationEndBackgroundHook(params: {
     // and where response hooks are available, require the final response as well.
     if (generationNodeId === undefined || generationNodeId === tracked.previousGenerationNodeId) return;
     if (tracked.sawResponse && !tracked.sawFinalResponse) return;
+    try { await markStoryPlixNoteUsed(); } catch { }
 
     // 9.1.5: story clothing changes → narrative_sync layer. Not awaited, so a
     // slow extractor never holds up background activity.

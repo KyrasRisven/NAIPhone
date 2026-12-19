@@ -9,6 +9,7 @@ let isGeneratingChat = false;
 let _isClickrShopBusy = false;
 let isSummarizingChat = false;
 let isGeneratingSceneShot = false;
+let _isSkippingTime = false;   // 9.1.11: a time skip writes its recap (director/time-skip-pacing.ts)
 let _isGeneratingScrollrPost = false;
 let _isGeneratingScrollrComment = false;
 let _generatingScrollrCommentPostId: string | null = null;

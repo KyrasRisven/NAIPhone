@@ -50,7 +50,8 @@ async function pickBackgroundMessengerTarget(): Promise<{ contactId: string; isG
     }
 
     // The tickets hold only personal contacts, so an open group chat removes nobody here.
-    if (activeScreenId) tickets.delete(activeScreenId);
+    // 9.1.11: in a closed phone no chat is open.
+    if (activeScreenId && !isPhoneWindowClosed()) tickets.delete(activeScreenId);
 
     if (groupPool.length > 0 && api.v1.random.int(1, 100) <= 25) {
         const g = groupPool[api.v1.random.int(0, groupPool.length - 1)];
@@ -209,7 +210,8 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
 
     const adjustedFactor = probabilityFactor * (scrollrRate / 100);
 
-    const roll = api.v1.random.int(1, 100);
+    // 9.1.11: with decimals, or a chance below 1 % never comes.
+    const roll = api.v1.random.int(1, 10000) / 100;
     const chanceA = Math.min(100, (1 * adjustedFactor));
 
     if (roll <= chanceA) {
@@ -466,6 +468,7 @@ async function _triggerBackgroundComment(): Promise<void> {
             }
         }
         commentText = normalizeScrollrCommentBody(commentText);
+        if (!commentText.trim()) return;   // 9.1.11: only a nickname
         // 9.1.11: read again, as in _triggerBackgroundPost. The post can be gone by now.
         const freshScrollr = await getScrollrState();
         const freshPost = freshScrollr.posts.find(p => p.id === targetPost!.id);

@@ -48,10 +48,10 @@ function messagesSinceStamp(history: ChatMessage[], lastId: string | undefined, 
 async function buildThreadTranscript(state: ChatStorage, msgs: ChatMessage[]): Promise<string> {
     let out = "";
     for (const m of msgs) {
-        if (m.senderId === SYSTEM_ID) { out += m.text + "\n"; continue; }
+        if (m.senderId === SYSTEM_ID) { out += getActiveMsgText(m) + "\n"; continue; }   // 9.1.11: the swipe that is shown
         const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
         const t = (state.virtualClock.enabled && m.displayTime) ? " (" + m.displayTime + ")" : "";
-        out += spk + t + ": " + m.text + "\n";
+        out += spk + t + ": " + getActiveMsgText(m) + "\n";
     }
     return out.trim();
 }

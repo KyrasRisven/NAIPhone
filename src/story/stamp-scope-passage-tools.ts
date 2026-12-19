@@ -139,8 +139,12 @@ async function openStoryPassagePreviewModal(opts: {
                             if (!ok) { api.v1.ui.toast("Permission denied.", { type: "error" }); return; }
                             handle?.close();
                             await api.v1.document.append("\n\n" + opts.prose);
-                            await setStampWatermark(opts.scope.threadId, opts.scope.lastId);
-                            await insertSystemMessage(opts.contactId, opts.sysMsg);
+                            const _thr = (await getChatState()).threads[opts.scope.threadId] || [];
+                            const _isLast = _thr.length > 0 && _thr[_thr.length - 1].id === opts.scope.lastId;
+                            const _noteId = await insertSystemMessage(opts.contactId, opts.sysMsg, opts.scope.threadId);
+                            // 9.1.11: the mark is the note itself, or the next stamp tells only about the note.
+                            // With newer messages before the note, the old place stays.
+                            await setStampWatermark(opts.scope.threadId, (_isLast && _noteId) || opts.scope.lastId);
                             api.v1.ui.toast(opts.doneToast, { type: "success" });
                         })
                     })

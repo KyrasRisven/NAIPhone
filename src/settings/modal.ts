@@ -2338,7 +2338,7 @@ async function openSettingsModal(
                 const entry = byId[lbId];
                 if (entry) cc.lorebook = _serializeLorebookForBackup(entry, lbId);
                 const refEntry = refs[lbId];
-                if (referenceEntryHasImage(refEntry)) {
+                if (referenceEntryHasPhoto(refEntry)) {
                     cc.reference = normalizeReferenceForExport(refEntry!);
                 }
                 return orderContactRecordForStorage(cc as ChatContact);
@@ -2401,6 +2401,9 @@ async function openSettingsModal(
             // 8.67.0: ended scenes are part of the chat.
             const _sa = await getSceneArchive();
             if (Object.keys(_sa).length) payload.scene_archive = _sa;
+            // 9.1.11: the character sheets too.
+            const _sheetsAll = await getCharacterSheets();
+            if (Object.keys(_sheetsAll).length) payload.sheets = _sheetsAll;
 
             const messageIds = collectMessengerMessageIdsFromStorage(messenger_data);
             if (messageIds.size > 0) {
@@ -2440,6 +2443,8 @@ async function openSettingsModal(
             const payload: Record<string, any> = { contacts_data: contacts_data_export, relationships };
             const _hexAll2 = ((await getAppCache()) as any).chat_sim_hex;
             if (_hexAll2 && typeof _hexAll2 === "object" && Object.keys(_hexAll2).length) payload.hex = _hexAll2;
+            const _sheetsAll2 = await getCharacterSheets();
+            if (Object.keys(_sheetsAll2).length) payload.sheets = _sheetsAll2;
             const refs = await getImageReferencesStore();
             if (Object.keys(refs).length > 0) {
                 payload.image_references = { references: refs };
@@ -2555,6 +2560,7 @@ async function openSettingsModal(
                                         for (const k of Object.keys(_sheets)) { if (_sheets[k] && _sheets[k].auto === true) delete _sheets[k]; }
                                         await guardedStoryStorageSet(STORAGE_KEY_SHEETS, _sheets);
                                     } catch {}
+                                    try { await clearNarrativeOutfit("__all__"); } catch {}
                                     await pruneOrphanImageRequests();
                                     api.v1.ui.toast("Contacts and chat logs purged.", { type: "success" });
                                     refreshCallback();
@@ -2574,12 +2580,15 @@ async function openSettingsModal(
         const _backup = async () => {
             if (_isScrollr) {
                 const raw = await guardedHistoryStorageGet(STORAGE_KEY_SCROLLR);
-                await _saveJson("scrollr-backup", raw || { posts: [] });
+                // 9.1.11: the photo records go with the posts, as in the Lustron backup.
+                const _posts = _tryParseObjectLikeStorageValue(raw) || { posts: [] };
+                await _saveJson("scrollr-backup", { ..._posts, image_requests: { scrollr: (await getImageRequestsByCategory()).scrollr || {} } });
                 return;
             }
             if (_isBloomr) {
                 const raw = await guardedStoryStorageGet(STORAGE_KEY_BLOOMR);
-                await _saveJson("bloomr-backup", raw || { profiles: [] });
+                const _profiles = _tryParseObjectLikeStorageValue(raw) || { profiles: [] };
+                await _saveJson("bloomr-backup", { ..._profiles, image_requests: { bloomr: (await getImageRequestsByCategory()).bloomr || {} } });
                 return;
             }
             if (_isChatLike) {
@@ -2599,23 +2608,45 @@ async function openSettingsModal(
             const parsed = await _readJsonFromFile();
             if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
 
+            // 9.1.11: only entries that are real records with an id. A damaged file made a screen unusable.
+            let _left = 0;
+            const _goodItems = (list: any, idKey: string): any[] => (Array.isArray(list) ? list : []).filter(x => {
+                const ok = !!x && typeof x === "object" && !Array.isArray(x) && typeof x[idKey] === "string" && !!x[idKey];
+                if (!ok) _left++;
+                return ok;
+            });
+            const _done = (what: string) => api.v1.ui.toast(_left
+                ? `${what} Damaged entries in the file that were left out: ${_left}.` : what, { type: _left ? "warning" : "success" });
+            const _restoreImageRecords = async () => {
+                const incoming = normalizeImageRequestsStorage((parsed as any).image_requests).storage;
+                if (hasAnyImageRequests(incoming)) await saveImageRequestsByCategory(mergeImageRequestsStorage(await getImageRequestsByCategory(), incoming));
+            };
+
             if (_isScrollr) {
-                if (!("posts" in parsed)) {
-                    api.v1.ui.toast("Restore failed: JSON must contain key \"posts\".", { type: "error" });
+                if (!Array.isArray((parsed as any).posts)) {
+                    api.v1.ui.toast("Restore failed: JSON must contain a list \"posts\".", { type: "error" });
                     return;
                 }
-                await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, parsed);
-                api.v1.ui.toast("Scrollr data restored.", { type: "success" });
+                const { image_requests: _sImg, ..._sRest } = parsed as any;
+                _sRest.posts = _goodItems(_sRest.posts, "id").map(p => ({ ...p, text: String(p.text ?? ""), comments: _goodItems(p.comments, "id") }));
+                await guardedHistoryStorageSet(STORAGE_KEY_SCROLLR, _sRest);
+                if (_sImg) await _restoreImageRecords();
+                _done("Scrollr data restored.");
                 refreshCallback();
                 return;
             }
             if (_isBloomr) {
-                if (!("profiles" in parsed)) {
+                if (!(parsed as any).profiles || typeof (parsed as any).profiles !== "object") {
                     api.v1.ui.toast("Restore failed: JSON must contain key \"profiles\".", { type: "error" });
                     return;
                 }
-                await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, parsed);
-                api.v1.ui.toast("Bloomr data restored.", { type: "success" });
+                const { image_requests: _bImg, ..._bRest } = parsed as any;
+                // An older file can hold the profiles by id instead of a list.
+                if (Array.isArray(_bRest.profiles)) _bRest.profiles = _goodItems(_bRest.profiles, "id");
+                else _bRest.profiles = _goodItems(Object.entries(_bRest.profiles).map(([id, p]) => p && typeof p === "object" ? { id, ...(p as any) } : null), "id");
+                await guardedStoryStorageSet(STORAGE_KEY_BLOOMR, _bRest);
+                if (_bImg) await _restoreImageRecords();
+                _done("Bloomr data restored.");
                 refreshCallback();
                 return;
             }
@@ -2636,7 +2667,13 @@ async function openSettingsModal(
                     if (!(_contacts as any)[k] && _existingContacts?.[k]) (_contacts as any)[k] = _existingContacts[k];
                 }
 
-                const _contactList = Array.isArray((_contacts as any).contacts) ? (_contacts as any).contacts : [];
+                const _contactList = _goodItems((_contacts as any).contacts, "lorebookId");
+                for (const _cc of _contactList) if (typeof _cc.displayName !== "string" || !_cc.displayName.trim()) _cc.displayName = String(_cc.lorebook?.displayName || _cc.fullName || "Unnamed");
+                _relationships.relationships = _relationships.relationships.filter((r: any) => {
+                    const ok = !!r && typeof r === "object" && typeof r.from === "string" && typeof r.to === "string";
+                    if (!ok) _left++;
+                    return ok;
+                });
                 await _restoreMissingLorebooksForContacts(_contactList);
                 await restoreImageReferencesFromContacts(_contactList);
                 if (Object.prototype.hasOwnProperty.call(parsed as any, "image_references")) {
@@ -2652,25 +2689,28 @@ async function openSettingsModal(
                     await saveAppCache(_hc);
                 }
 
+                const _sheetsIn = (parsed as any).sheets;
+                if (_sheetsIn && typeof _sheetsIn === "object" && !Array.isArray(_sheetsIn)) {
+                    const _sheetsNow = { ...(await getCharacterSheets()) };
+                    for (const [id, sh] of Object.entries(_sheetsIn)) { if (sh && typeof sh === "object" && !Array.isArray(sh)) _sheetsNow[id] = sh as CharacterSheet; else _left++; }
+                    await guardedStoryStorageSet(STORAGE_KEY_SHEETS, _sheetsNow);
+                }
+
                 if ((parsed as any).scene_archive && typeof (parsed as any).scene_archive === "object" && !Array.isArray((parsed as any).scene_archive)) {
                     await saveSceneArchive({ ...(await getSceneArchive()), ...(parsed as any).scene_archive });
                 }
                 if (Object.prototype.hasOwnProperty.call(parsed as any, "messenger_data")) {
                     const _messenger = tryParseMessengerStorage((parsed as any).messenger_data);
                     if (_messenger) {
+                        for (const [tid, list] of Object.entries(_messenger.threads)) _messenger.threads[tid] = _goodItems(list, "id").map(m => ({ ...m, text: String(m.text ?? "") }));
                         invalidateChatStateSnap(); await guardedHistoryStorageSet(STORAGE_KEY_DATA, _messenger); invalidateChatStateSnap();
-                    }
+                        await markImportedThreadsSeen(_messenger.threads);
+                    } else _left++;
                 }
 
-                if (Object.prototype.hasOwnProperty.call(parsed as any, "image_requests")) {
-                    const incoming = normalizeImageRequestsStorage((parsed as any).image_requests).storage;
-                    if (hasAnyImageRequests(incoming)) {
-                        const current = await getImageRequestsByCategory();
-                        await saveImageRequestsByCategory(mergeImageRequestsStorage(current, incoming));
-                    }
-                }
+                if (Object.prototype.hasOwnProperty.call(parsed as any, "image_requests")) await _restoreImageRecords();
 
-                api.v1.ui.toast("Backup restored.", { type: "success" });
+                _done("Backup restored.");
                 refreshCallback();
             }
         };
@@ -3129,7 +3169,7 @@ async function openSettingsModal(
                                 size: "small",
                                 content: [
                                     api.v1.ui.part.text({
-                                        text: "Could not define gender of the following characters:",
+                                        text: "The lorebook does not say the gender of these characters. Their setting stays as it was:",
                                         style: { margin: "0 0 8px", fontSize: "0.9em", color: "#ffffff" }
                                     }),
                                     ...failed.map(name => api.v1.ui.part.text({

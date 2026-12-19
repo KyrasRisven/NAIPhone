@@ -118,7 +118,7 @@ function snapSheetLine(f: Record<string, string>, keys: [string, string][]): str
 }
 
 async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> {
-    if (isGeneratingChat || isGeneratingSceneShot || isSummarizingChat) {
+    if (isGeneratingChat || isGeneratingSceneShot || isSummarizingChat || _isSkippingTime) {
         api.v1.ui.toast("Wait until the current generation is finished.", { type: "info" });
         return;
     }
@@ -302,7 +302,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         if (atMsgId) {
             // Right after the message it shows, not at the end of the chat.
             const st2 = await getChatState();
-            const tid2 = getThreadId(st2.currentPersonaId, contactId, false);
+            const tid2 = _tid;   // 9.1.11: the chat from the start, also after a switch of persona
             const h2 = st2.threads[tid2] || [];
             const at = h2.findIndex(m => m.id === atMsgId);
             if (at >= 0) {
@@ -312,7 +312,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
                 await saveChatState(st2);
             }
         }
-        if (!msgId) msgId = await insertSystemMessage(contactId, `[ ${prompt} ]`);
+        if (!msgId) msgId = await insertSystemMessage(contactId, `[ ${prompt} ]`, _tid);
         // 9.1.6: the photo uses the place the prompt was written for, or none.
         if (msgId) await upsertImgRequest(msgId, prompt, "V", false, false, subject, {
             cfgRescale: 0.5,

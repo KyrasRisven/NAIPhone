@@ -191,7 +191,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |
 | `getLlmInstruction` / `getLlmInstructions` | `key`, `modelCode`, `vars` / `items` | the user's current text for a prompt |
-| `getRoleplayContextBundle` | `participantIds`, `speakerId`, `appId`, `include…` flags (`includeLocations` default `true`), `storyMaxTokens` | lore, story, environment, hex, `locationByContactId`, and relationship context |
+| `getRoleplayContextBundle` | `participantIds`, `speakerId`, `appId`, `include…` flags (`includeLocations` default `true`), `storyMaxTokens` | lore, story, environment, hex, `locationByContactId`, and relationship context. With the phone clock off, the environment still has the weather and the global context, without a time (9.1.11) |
 | `isGenerationBusy` | | `busy` |
 | `budgetGenerate` | `messages`, `params`, `waitForIdle`, `logSource` | generated text, through NAIPhone's budget, helpers, and logging. Calls from all apps run one at a time, in order of arrival. Since 1.10 the host sends `rpc:progress` while the call waits and when it starts |
 | `resolveImageGenMeta` | `targets` | photo metadata for the bridge |

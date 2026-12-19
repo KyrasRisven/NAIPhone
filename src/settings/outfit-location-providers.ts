@@ -632,7 +632,7 @@ async function openModelSettingsModal(onRefresh?: () => void): Promise<void> {
                 },
                 callback: async () => {
                     if (modalHandle) modalHandle.close();
-                    await openInstructionsManagerModal(async () => { await openModelSettingsModal(onRefresh); });
+                    await openInstructionsManagerModal();   // its Back button returns to Model Settings
                 }
             })
         ];

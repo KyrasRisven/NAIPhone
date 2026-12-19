@@ -7,22 +7,27 @@
 //   - whoever that message names, if it names someone
 //   - otherwise someone who has been quiet, weighted over recent speakers
 // After the player speaks the model still chooses, unless a member is named.
+// 9.1.11: the members that can speak now: online, with a contact, and not the player.
+async function groupMembersWhoCanReply(state: ChatStorage, group: ChatContact): Promise<string[]> {
+    const online = await getEffectiveOnlineState(group);
+    if (online.contactOffline) return [];
+    return (group.memberIds || []).filter(id => id !== state.currentPersonaId && online.memberOffline[id] !== true
+        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
+}
+
 async function pickGroupSpeakerId(contactId: string, userMessage: string | null): Promise<string | null> {
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact || !contact.isGroup) return null;
     const me = state.currentPersonaId;
-    const online = await getEffectiveOnlineState(contact);
-    if (online.contactOffline) return null;
-    const members = (contact.memberIds || []).filter(id => id !== me && online.memberOffline[id] !== true
-        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
+    const members = await groupMembersWhoCanReply(state, contact);
     if (members.length < 2) return null;
 
     const log = (state.threads[getThreadId(me, contactId, true)] || [])
         .filter(m => m.senderId !== SYSTEM_ID && m.senderId !== "system");
     const last = log.length ? log[log.length - 1] : null;
     const lastIsMember = !userMessage && !!last && members.indexOf(last.senderId) !== -1;
-    const lastText = userMessage || (last ? String(last.text || "") : "");
+    const lastText = userMessage || (last ? String(getActiveMsgText(last) || "") : "");
 
     const candidates = lastIsMember ? members.filter(id => id !== (last as ChatMessage).senderId) : members;
     if (!candidates.length) return null;

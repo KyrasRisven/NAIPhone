@@ -37,7 +37,7 @@ async function archivedSceneImageIds(): Promise<Set<string>> {
     return out;
 }
 function sceneLineForSummary(m: ChatMessage, nameOf: (id: string) => string): string {
-    let t = String(m.text || "").replace(/\[?\s*⦗[\s\S]*?(?:⟭|⦘)\s*\]?/g, "[photo]").replace(/\s+/g, " ").trim();
+    let t = String(getActiveMsgText(m) || "").replace(/\[?\s*⦗[\s\S]*?(?:⟭|⦘)\s*\]?/g, "[photo]").replace(/\s+/g, " ").trim();
     if (!t) return "";
     if (t.length > 500) t = t.slice(0, 500) + "…";
     return m.senderId === SYSTEM_ID ? `(${t})` : `${nameOf(m.senderId)}: ${t}`;
