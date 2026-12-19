@@ -11,6 +11,18 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `AppCache.npd_gone` holds the ids removed with "Delete everything". An automatic Load of the `<<<NAIPHONE_DATA>>>` blocks skips them, and keeps a deleted contact deleted. The Load button in Settings brings both back.
 - After a delete, the host broadcasts `host:ready`, so that each app reads `getContacts` again. `getContacts` leaves deleted contacts out of `memberIds`, unless `includeHidden` is set. Dressr 1.13.2 reads its contact list again on `host:ready`.
 
+### Streamr 1.44.1: bug fixes
+- Lorebook sync: `winStreamrTagValues` merges a flag tag with no value over `=false`. `_channelIdsCache` and `streamrDataSectionId` match a section by channel ID when the channel has no entry, so Live Sync writes no repeated section. A gag write keeps the roster lines of the section when Streamr has no roster of its own (`keepRoster`), and the deletion of the last gag is written. A failed Regenerate keeps a `fromLore` roster with fewer than 30 viewers.
+- VTuber edit screen: `readVtuberEntryTags` replaces `readCharacterEntryText`. `saveVtuberDraftToLorebook` drops the same tags from the data sections (`dropVtuberTagsFromSections`) and waits for a running beat.
+- A failed contacts call (`rosterInfo.failed`) no longer ends a hosted stream, is not cached by `getLobbyData`, and keeps the persona in Go Live and the default spiciness in Settings.
+- `streamFrameCast` gives the same cast for each image request: reroll, image shape, lost frame and the prompt editor.
+- Undo: the snapshot also has `streamLocationId` and `hostTally`. The Director copies the fields that the player changed into `lastUndo`, and always merges fields that the player did not touch. `setGoalByHand` is the one place that sets a goal by hand (Director and host goal screen).
+- `StreamGoalState.celebrated` limits the goal reward to one beat. A goal with no mark gets it on the next beat.
+- `ActiveStreamSession.hostTally` counts the tips by name and the contacts in chat for a whole hosted stream. A stream from an older version starts with the lines in its chat log.
+- `StreamRoomEvent.prevText` keeps the action or speech that a Location Chat line replaced. Revert and edit use it, then send the stream state to the host again.
+- `flushPendingHexHit` also runs after a rewind, a profile modal, a title idea and `runWhenStreamrIdle`. `hexTargetName` names a hit guest, and `roomMembers` and `remoteGuestIds` count as targets on a hosted stream.
+- The echo of Streamr's own closet change is dropped when `naiphone:outfit:invalidated` arrives, before the hook queue. The story context is empty after `endedByStreamer`. `requestEncounterChange` saves before the place query. `onOpen` with reason "rerender" keeps Go Live and the edit screen.
+
 ### Streamr 1.44.0: newest chat at the bottom
 - New setting `chatNewestAtTop` (off). `chatOrderStyle` sets the order for the feed (`streamr-live-chat-feed`) and the chat box (`streamr-chat-overlay`). The newest row is always the first child, and the default order is `column-reverse`. So `scrollTop = 0` shows the newest row in both orders, and the chat starts there with no bridge.
 - Blocks of system and room lines exist only with the newest message at the top. At the bottom, the rows are the reversed `chatLog`.
