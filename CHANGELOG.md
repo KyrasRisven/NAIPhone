@@ -106,6 +106,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Bloomr › an update keeps your like and the matches, goes on when a Lorebook entry is gone, and a heart brings back a deleted contact.
 - Fixed: Lustron › Clear asks first, and a post that fails tells you why.
 - Fixed: Clickr › Peek A Match lists only the people you can choose, and a match stays until its post is saved.
+- Fixed: Clickr › an undo in the story returns the Credits that you spent since then, and a redo spends them again. Credits that you earned stay. Upgrades, Hardcore Gems and purchases in add-on apps stay too, so their price does not come back.
 - Fixed: Settings › "Keep lorebook data out of the story file" no longer loses some contact fields when the data entry was missing once.
 - Fixed: Settings › a setting that you never changed follows the new standard value of an update.
 - Fixed: Outfits › the window of current outfits no longer offers "Only this chat" when no chat is open.

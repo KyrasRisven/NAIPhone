@@ -390,7 +390,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 }
                 cd.clickrScore = Math.max(0, cd.clickrScore + delta);
                 if (delta > 0) cd.clickrScoreTotal += delta;
-                await saveClickrData(cd);
+                await saveClickrData(cd, true);
                 return { applied: true, insufficient: false, credits: cd.clickrScore, totalCredits: cd.clickrScoreTotal };
             });
             await reply(true, _adj);

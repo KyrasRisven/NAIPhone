@@ -295,7 +295,7 @@ async function renderPhoneClickr(): Promise<void> {
                                 const data = await getClickrData();
                                 if (data.clickrScore < hardcoreGemPrice) return;
                                 data.clickrScore -= hardcoreGemPrice;
-                                await saveClickrData(data);
+                                await saveClickrData(data, true);
                                 data.hardcoreGems = (data.hardcoreGems || 0) + 1;
                                 await saveClickrData(data);
                             } finally {

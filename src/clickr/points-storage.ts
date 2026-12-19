@@ -80,6 +80,7 @@ async function getClickrData(): Promise<ClickrData> {
         critical_chance_level: scanTierSeal("critical_chance_level", raw?.critical_chance_level),
         jackpot_amount_level: scanTierSeal("jackpot_amount_level", raw?.jackpot_amount_level)
     };
+    if (typeof raw?.clickrSpent === "number" && isFinite(raw.clickrSpent)) data.clickrSpent = Math.trunc(raw.clickrSpent);
     _storeBases.set(data, { ...data });
     return data;
 }
@@ -88,7 +89,69 @@ async function getClickrData(): Promise<ClickrData> {
 // app). So a save adds its own change to what is stored now, one save at a time.
 const CLICKR_COUNTERS = ["clickrScore", "clickrScoreTotal", "hardcoreGems", "clickrClickSeq", "clickrJackpotSeq"];
 
-async function saveClickrData(data: ClickrData): Promise<void> {
+// 9.1.11: an undo in the story returns the Credits that were spent since that point, and a redo
+// takes them again. Earned Credits stay. Credits are in story storage, which does not follow
+// undo. So each purchase also adds its price to a sum in history storage, and clickrSpent is the
+// sum that the balance has paid. After an undo the two differ by what must come back.
+// A spend lowers clickrScore only, and a refund raises clickrScore only. Earned Credits raise
+// clickrScoreTotal too, so the difference of the two is the spend.
+const STORAGE_KEY_CREDIT_SPENDS = "naiphone_credit_spends";
+type CreditSpends = { n: number; ids: string[] };   // the sum, and the newest purchases in it
+let _creditSpends: { id: string; cost: number }[] = [];   // of this session, for a later refund
+
+async function getCreditSpends(): Promise<CreditSpends> {
+    const v: any = await guardedHistoryStorageGet(STORAGE_KEY_CREDIT_SPENDS);
+    return {
+        n: typeof v?.n === "number" && isFinite(v.n) ? Math.trunc(v.n) : 0,
+        ids: Array.isArray(v?.ids) ? v.ids.map(String) : []
+    };
+}
+
+// Notes a spend (cost above 0) or a refund (below 0) on `next`, the data that is about to be saved.
+async function noteCreditSpend(next: ClickrData, cost: number): Promise<void> {
+    const log = await getCreditSpends();
+    const paid = next.clickrSpent ?? log.n;
+    if (cost > 0) {
+        const id = api.v1.uuid();
+        _creditSpends = [..._creditSpends, { id, cost }].slice(-20);
+        log.ids = [...log.ids, id].slice(-20);
+    } else {
+        let i = _creditSpends.length - 1;
+        while (i >= 0 && _creditSpends[i].cost !== -cost) i--;
+        if (i < 0) return;
+        const [spend] = _creditSpends.splice(i, 1);
+        if (log.ids.indexOf(spend.id) === -1) {
+            // An undo took this purchase away while it ran. The undo returns the Credits.
+            next.clickrScore = Math.max(0, (next.clickrScore || 0) + cost);
+            return;
+        }
+        log.ids = log.ids.filter(x => x !== spend.id);
+    }
+    log.n += cost;
+    await guardedHistoryStorageSet(STORAGE_KEY_CREDIT_SPENDS, log);
+    next.clickrSpent = paid + cost;
+}
+
+// After an undo, redo or retry.
+async function restoreCreditsFromHistory(): Promise<void> {
+    const back = await runInStoreQueue("clickr", async () => {
+        const data = await getClickrData();
+        if (data.clickrSpent === undefined) return 0;   // nothing bought since 9.1.11
+        const log = await getCreditSpends();
+        const diff = data.clickrSpent - log.n;
+        if (!diff) return 0;
+        const had = data.clickrScore || 0;
+        data.clickrScore = Math.min(CLICKR_MAX_CREDITS, Math.max(0, had + diff));
+        data.clickrSpent = log.n;
+        await writeClickrData(data);
+        return data.clickrScore - had;
+    });
+    if (back > 0) api.v1.ui.toast(`Undo: ${back.toLocaleString()} Credits came back.`, { type: "info" });
+    else if (back < 0) api.v1.ui.toast(`Redo: ${(-back).toLocaleString()} Credits are spent again.`, { type: "info" });
+}
+
+// keepsOnUndo: the purchase stays after an undo (an upgrade, a gem, an app's own), so its price does too.
+async function saveClickrData(data: ClickrData, keepsOnUndo = false): Promise<void> {
     const mine: any = { ...data };
     await runInStoreQueue("clickr", async () => {
         const base = _storeBases.get(data);
@@ -97,6 +160,10 @@ async function saveClickrData(data: ClickrData): Promise<void> {
         for (const k of Object.keys(mine)) {
             if (CLICKR_COUNTERS.indexOf(k) !== -1) next[k] = Math.max(0, (next[k] || 0) + (mine[k] || 0) - (base[k] || 0));
             else if (mine[k] !== base[k]) next[k] = mine[k];
+        }
+        const cost = keepsOnUndo ? 0 : ((mine.clickrScoreTotal || 0) - (base.clickrScoreTotal || 0)) - ((mine.clickrScore || 0) - (base.clickrScore || 0));
+        if (cost) {
+            try { await noteCreditSpend(next, cost); } catch (e) { api.v1.error("[Clickr] the spend was not noted for undo", e); }
         }
         await writeClickrData(next);
         // The caller can change and save the same object again.
@@ -109,6 +176,7 @@ async function writeClickrData(data: ClickrData): Promise<void> {
         clickrScore: depositPons(data.clickrScore || 0),
         clickrScoreTotal: depositPons(data.clickrScoreTotal || 0),
         hardcoreGems: Math.max(0, Math.trunc(data.hardcoreGems || 0)),
+        ...(data.clickrSpent !== undefined ? { clickrSpent: data.clickrSpent } : {}),
         clickrLastGain: Math.max(0, Math.trunc(data.clickrLastGain || 0)),
         clickrClickSeq: Math.max(0, Math.trunc(data.clickrClickSeq || 0)),
         clickrLastHeartTier: data.clickrLastHeartTier === "orange" || data.clickrLastHeartTier === "red" ? data.clickrLastHeartTier : "yellow",

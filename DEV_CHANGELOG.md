@@ -4,6 +4,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.11
 
+### Credits follow undo
+- `saveClickrData` reads a spend from the two counters: a spend lowers `clickrScore` only, and a refund raises it only. `noteCreditSpend` adds the price to a sum in history storage (`naiphone_credit_spends`, with the ids of the last 20 purchases). `clickrSpent` in `clickr_data` is the sum that the balance has paid.
+- `restoreCreditsFromHistory` runs in `onHistoryNavigatedHook` and changes the balance by the difference of the two sums. A refund of a purchase that an undo already took away does nothing.
+- `saveClickrData(data, true)` is for a purchase that stays after an undo: upgrades, gems and `adjustClickrBalance`.
+
 ### Bug check, fifth pass
 - Camera: `_cameraShotSettings` holds the shot size, mode and focus for the shot that runs now (Coverage, epilogue snapshot). The stored settings stay as they are. `cameraAnchorMoment` gives the story position of an existing photo. Photos past 40 keep a small record (no passage), up to 400, and `getCameraAnchor` reads the prompt from the image request. `dropCameraAnchor` has one argument now. `replaceLostCameraWidgets` runs after an undo or redo.
 - Image requests have new fields: `imageModel` (the model that was counted, read with `imageRequestModel`), `aspectChosen`, `declaredShape`, `declaredWidth`, `declaredHeight` and `goneAt`. A record without a message stays 24 hours, at most 40 of them (`agedOutPhotoIds`). `pruneOrphanImageRequests(true)` removes all at once, for the purge buttons.

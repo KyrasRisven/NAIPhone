@@ -78,6 +78,7 @@ type ClickrData = {
     clickrScore: number;        // current points for spending
     clickrScoreTotal: number;   // lifetime total clicks
     hardcoreGems: number;       // shared hardcore reroll reserve
+    clickrSpent?: number;       // 9.1.11: spent Credits that the balance has paid (see noteCreditSpend)
     clickrLastGain?: number;    // last click bonus (used by bridge feedback)
     clickrClickSeq?: number;    // monotonic click id so bridge can show one heart per click
     clickrLastHeartTier?: "yellow" | "orange" | "red";

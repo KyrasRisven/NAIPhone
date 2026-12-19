@@ -209,6 +209,8 @@ function onHistoryNavigatedHook(): void {
         .catch(e => api.v1.error("[Clock] undo sync failed", e))
         .then(() => restoreNarrativeOutfitsFromHistory())
         .catch(e => api.v1.error("[Outfit] undo sync failed", e))
+        .then(() => restoreCreditsFromHistory())
+        .catch(e => api.v1.error("[Clickr] undo sync failed", e))
         .then(() => replaceLostCameraWidgets())
         .catch(e => api.v1.error("[Camera] undo sync failed", e))
         // 9.1.11: always, not only when the clock moved. An open chat kept the undone messages.
