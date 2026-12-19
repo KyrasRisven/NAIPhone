@@ -4,6 +4,14 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### Nightly builds on the Pages site
+- `tools/nightly-site.mjs` builds the branch in the Actions variable `NIGHTLY_BRANCH`, and writes `nightly/latest/` next to `latest/`, with the same kind of `latest.json`. Both site workflows run it, because each publish replaces the whole site. `backup-site.yml` now also runs in a repo that has only `NIGHTLY_BRANCH`.
+- Version: the last released version plus the UTC time of the last commit that changed the script (`9.1.11.20261219.1432`). The version in the source does not count, or the build would hide the next release. `needsNaiphone` and `REQUIRED_BRIDGE_VERSION` go down to the last release for the same reason.
+- A script gets a nightly version only when its built code differs from the released file, its source version is not lower, and its last commit is newer than the commit of the release. Otherwise the folder holds the released file. The app versions in the App Store list do not count as a change of NAIPhone.
+- `latest.json` holds `code` (a hash of the code without the version stamp). The same code keeps its version, and other code always gets a higher one.
+- With the same commit, release and tool as on the live site, there is no build. With a failed build, the live nightly files stay, and the normal site is still published.
+- The bridge and the phone needed no change: `Settings › Updates` already takes `https://<owner>.github.io/NAIPhone/nightly`.
+
 ### Do mode: difficulty from the AI
 - New switch `rp_ai_difficulty` (app cache, off by default), only read when `rp_uncertain` is on.
 - `rateActionDifficulty` (`src/roleplay/switches.ts`) asks for one word. The prompt holds `doContext` and the last 6 messages.

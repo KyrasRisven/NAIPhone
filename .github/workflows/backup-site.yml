@@ -1,15 +1,23 @@
-# Keeps a backup of the GitHub Pages site of another repo.
+# Once an hour: keeps a backup of the GitHub Pages site of another repo, and adds the
+# nightly builds of this repo. Each part works without the other.
 #
+# The backup (variable BACKUP_OF):
 # The bridge reads the newest scripts from the Pages site of the main repo. When
 # that site does not answer, the bridge tries the next repo of Settings > Updates in
 # the phone. This workflow runs in that second repo. Once an hour, it builds the
 # same site from the releases of the main repo (tools/pages-site.mjs), and publishes
 # it when something changed. The second repo needs no releases of its own.
 #
+# The nightly builds (variable NIGHTLY_BRANCH):
+# tools/nightly-site.mjs builds that branch of this repo and puts it in the folder
+# "nightly" of the same site, with no release. In a repo with no BACKUP_OF, the rest
+# of the site comes from its own releases, the same as in pages.yml.
+#
 # One-time setup in the backup repo:
 #   1. Settings > Secrets and variables > Actions > Variables: add the variable
-#      BACKUP_OF with the main repo, for example MPotts93/NAIPhone. Without this
-#      variable, the workflow does nothing.
+#      BACKUP_OF with the main repo, for example MPotts93/NAIPhone. For nightly
+#      builds, add NIGHTLY_BRANCH with the name of a branch. With none of the two
+#      variables, the workflow does nothing.
 #   2. Settings > Pages > Build and deployment > Source: "GitHub Actions".
 #   3. Actions tab > "Backup site": enable the workflow if GitHub shows it as
 #      disabled (GitHub does this for schedules in a fork), then run it one time by
@@ -36,7 +44,7 @@ concurrency:
 
 jobs:
   build:
-    if: vars.BACKUP_OF != ''
+    if: vars.BACKUP_OF != '' || vars.NIGHTLY_BRANCH != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -56,12 +64,21 @@ jobs:
       - id: pages
         uses: actions/configure-pages@v5
 
-      - name: Build the site from the releases of the main repo
+      - name: Build the site from the releases
         env:
-          SOURCE_REPO: ${{ vars.BACKUP_OF }}
+          SOURCE_REPO: ${{ vars.BACKUP_OF || github.repository }}
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
           GH_TOKEN: ${{ github.token }}
         run: node tools/pages-site.mjs site
+
+      # A problem in this step gives a warning, and never stops the rest of the site.
+      - name: Add the nightly builds
+        if: vars.NIGHTLY_BRANCH != ''
+        env:
+          NIGHTLY_BRANCH: ${{ vars.NIGHTLY_BRANCH }}
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/nightly-site.mjs site
 
       - name: Compare with the live site
         id: compare
@@ -69,9 +86,13 @@ jobs:
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           set -euo pipefail
-          new=$(jq -r .digest site/latest/latest.json)
-          # No answer, or a site with no digest, counts as a change.
-          live=$(curl -fsSL --max-time 30 "${PAGES_URL%/}/latest/latest.json?run=$GITHUB_RUN_ID" | jq -r .digest) || live=""
+          # No answer, or a site with no digest, counts as a change. A folder that is
+          # neither in the new site nor on the live site does not.
+          new="" live=""
+          for dir in latest nightly/latest; do
+            new="$new $(jq -r .digest "site/$dir/latest.json" 2>/dev/null || echo none)"
+            live="$live $(curl -fsSL --max-time 30 "${PAGES_URL%/}/$dir/latest.json?run=$GITHUB_RUN_ID" | jq -er .digest || echo none)"
+          done
           if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$new" = "$live" ]; then
             echo "The live site is up to date"
             echo "changed=false" >> "$GITHUB_OUTPUT"
