@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797748944000
-version: 1.2.0
+updatedAt: 1797774801085
+version: 1.2.1
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.2.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.2.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.2.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -3513,6 +3513,19 @@ function buildContactControllerNote(d: VibesDevice, inPerson: boolean): string {
   return `[ Remote control: You control ${wearerName}'s ${d.name}. Current setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audiblePart}. ]`;
 }
 
+// Are the other members of this chat in the player's place? The places from Mapr decide. If Vibes does
+// not know each place, the last message decides.
+function isPlayerWithMembers(threadId: string, members: string[]): boolean {
+  if (state.settings.integrations.mapr) {
+    const mine = locationCache[activePersonaId];
+    const others = members.filter(id => id !== activePersonaId).map(id => locationCache[id]);
+    if (mine && mine.locationId && others.length && others.every(l => l && l.locationId)) {
+      return others.every(l => l.locationId === mine.locationId && String(l.areaName || "") === String(mine.areaName || ""));
+    }
+  }
+  return lastPassageInPersonByThread[threadId] === true;
+}
+
 function buildContextPayload(): {
   enabled: boolean;
   sections: { characterId: string; body: string }[];
@@ -3577,6 +3590,9 @@ function buildContextPayload(): {
         const wearerIn = members.indexOf(d.wearerId) >= 0;
         const ctrlIn = !!d.controllerId && d.controllerId !== "stream" && d.controllerId !== d.wearerId && members.indexOf(d.controllerId) >= 0;
         if (!wearerIn && !ctrlIn) continue;
+        // 1.2.1: a contact who is apart does not know about the player's toy, on or off, unless the
+        // contact controls it. Pulse has the same rule for a running toy.
+        if (d.wearerId === activePersonaId && !ctrlIn && !isLocChat && !isPlayerWithMembers(tid, members)) continue;
         if (usingPulse && !pulseMutedHere) {
           if (ctrlIn && d.controllerId !== activePersonaId) {
             blocks.push(buildContactControllerNote(d, inPerson));

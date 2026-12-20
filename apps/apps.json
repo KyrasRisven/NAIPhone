@@ -70,7 +70,7 @@
       "id": "vibes",
       "name": "Vibes",
       "emoji": "📳",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "file": "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript",
       "about": "Remote control for virtual toys: pair them with adult characters, ask for consent, and set intensity, patterns and programs.",
       "adultOnly": true

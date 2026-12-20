@@ -1,4 +1,4 @@
-// Headless test suite for Vibes 1.2.0 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
+// Headless test suite for Vibes 1.2.1 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
 // Run with: node apps/vibes/vibes-headless-test.mjs
 
 import fs from "fs";
@@ -444,7 +444,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.2.0");
+  assert.equal(h.hostState.manifest.version, "1.2.1");
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
   assert.ok(txt.includes("Set your persona's age to 18 or more"));
@@ -1345,6 +1345,75 @@ await test("35. Quick modal: give their toy or your toy, refusal, and the owner 
   assert.equal(h.dev("My Ring").wearerId, ME);
   assert.equal(h.dev("My Ring").equipped, false);
   assert.equal(Object.keys(h.getState().personas[ME].devices).length, 2);
+});
+
+await test("36. The player's toy, on or off: hidden from contacts who are apart, not from the controller", async () => {
+  const place = (locationId, areaName = "Room") => ({ source: "provider", locationId, locationName: locationId, areaName, placeCategory: "home", isPublic: false });
+  const ready = h => h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const body = (h, tid) => (h.getCtx()?.threadSections || []).find(s => s.threadId === tid)?.body || "";
+  const note = "Alex is wearing a paired My Egg (currently off";
+
+  for (const pulse of [true, false]) {
+    const h = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+    await h.boot();
+    await h.open();
+    if (pulse) await ready(h);
+    await h.addToy("My Egg", ME);
+    assert.equal(body(h, TID), "", "apart");
+    assert.equal(body(h, "grp_adults"), "", "a text group");
+    assert.ok(h.getCtx().sections.some(s => s.characterId === ME), "the story keeps it");
+
+    // The same house, but another room. Then the same room.
+    h.hostState.locations.char_mira = place("home", "Kitchen");
+    await h.deliver("mapr", { type: "naiphone:location:invalidated" });
+    assert.equal(body(h, TID), "", "another room");
+    h.hostState.locations.char_mira = place("home");
+    await h.deliver("mapr", { type: "naiphone:location:invalidated" });
+    assert.ok(body(h, TID).includes(pulse ? note : "My Egg"), "the same room");
+  }
+
+  // A running toy, when Vibes describes it: without Pulse, and in a chat that is muted in Pulse.
+  for (const pulse of [false, true]) {
+    const r = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+    await r.boot();
+    await r.open();
+    if (pulse) {
+      await ready(r);
+      await r.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", snapshots: {}, mutedThreadIds: [TID] });
+    }
+    await r.addToy("My Egg", ME, {}, 65);
+    assert.equal(body(r, TID), "", "running, apart");
+    r.hostState.locations.char_mira = place("home");
+    await r.deliver("mapr", { type: "naiphone:location:invalidated" });
+    assert.ok(body(r, TID).includes("My Egg"), "running, the same room");
+  }
+  const rc = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+  await rc.boot();
+  await rc.open();
+  await rc.addToy("My Egg", ME, {}, 65, "char_mira");
+  assert.ok(body(rc, TID).includes("You control Alex's My Egg."), "running, the controller is apart");
+
+  // Mira controls the toy, and she is apart.
+  const c = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+  await c.boot();
+  await c.open();
+  await ready(c);
+  await c.addToy("My Egg", ME, {}, 0, "char_mira");
+  assert.ok(body(c, TID).includes("You control Alex's My Egg. Current setting: currently off."));
+
+  // Places are unknown: the last message decides. The toy of Mira herself always shows.
+  const u = createVibesHarness();
+  await u.boot();
+  await u.open();
+  await ready(u);
+  await u.addToy("My Egg", ME);
+  await u.addToy("Her Egg", "char_mira");
+  const say = inPerson => u.passage({ source: "chat", text: "Hello there.", threadId: TID, contactId: "char_mira", memberIds: [ME, "char_mira"], inPerson });
+  assert.ok(!body(u, TID).includes("My Egg") && body(u, TID).includes("Her Egg"));
+  await say(true);
+  assert.ok(body(u, TID).includes(note));
+  await say(false);
+  assert.ok(!body(u, TID).includes("My Egg"));
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);
