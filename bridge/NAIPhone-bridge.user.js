@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.39
+// @version      8.4.40
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/*
 // @grant        none
@@ -1120,7 +1120,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.39';
+    const BRIDGE_VERSION = '8.4.40';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8299,25 +8299,28 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const t = String(b.title || '').trim(), a = String(b.getAttribute('aria-label') || '').trim(), txt = String(b.textContent || '').trim();
             return /^import(\s+script)?$/i.test(t) || /^import(\s+script)?$/i.test(a) || /^import(\s+script)?$/i.test(txt);
         };
-        const hasScriptsHeadings = (root) => {
+        const hasScriptsSections = (root) => {
             if (!isElement(root)) return false;
             const leaves = root.querySelectorAll('h1,h2,h3,div,span');
             for (let i = 0; i < leaves.length; i++) {
                 const el = leaves[i];
                 if (el.children.length) continue;
                 const t = String(el.textContent || '').trim();
-                if (t === 'Account Scripts' || t === 'Story Scripts' || t === 'User Scripts') return true;
+                if (t === 'Account Scripts' || t === 'Story Scripts') return true;
             }
             return false;
         };
         const isScriptsHost = (root) => isElement(root) && root !== document.body && root !== document.documentElement && root.id !== '__next'
-            && (!!root.querySelector('button[title="Import Script"], button[aria-label="Import Script"]') || hasScriptsHeadings(root));
+            && !root.querySelector('.ProseMirror')
+            && (!!root.querySelector('button[title="Import Script"], button[aria-label="Import Script"]') || hasScriptsSections(root));
         const scriptDialogOf = (el) => {
             if (!isElement(el)) return null;
-            const d = el.closest(DIALOG_SEL);
+            const d = el.closest('[role="dialog"]') || el.closest(DIALOG_SEL);
             if (d) return d;
             let cur = el.parentElement;
             while (cur && cur !== document.body && cur !== document.documentElement && cur.id !== '__next') {
+                // Never climb from a page-level input into the story editor or an ancestor holding a modal.
+                if (cur.querySelector('.ProseMirror') || cur.querySelector(DIALOG_SEL)) break;
                 if (isScriptsHost(cur)) return cur;
                 cur = cur.parentElement;
             }
@@ -8348,7 +8351,21 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             }
             return null;
         };
-        const findScriptInput = () => Array.from(document.querySelectorAll('input[type="file"]')).find(isScriptInput) || null;
+        const findScriptInput = () => {
+            const all = Array.from(document.querySelectorAll('input[type="file"]')).filter(isFileInput);
+            // 1. Prefer explicit dialog input accepting .naiscript (exact desktop behavior).
+            const exact = all.find(el => /naiscript/i.test(String(el.accept || '')) && !!(el.closest('[role="dialog"]') || el.closest(DIALOG_SEL)));
+            if (exact) return exact;
+            // 2. Android empty/*/* accept inside an explicit User Scripts dialog.
+            const dlgEmpty = all.find(el => {
+                const acc = String(el.accept || '').trim();
+                const d = el.closest('[role="dialog"]') || el.closest(DIALOG_SEL);
+                return (!acc || acc === '*/*') && d && isScriptsHost(d);
+            });
+            if (dlgEmpty) return dlgEmpty;
+            // 3. Mobile non-dialog panel fallback.
+            return all.find(isScriptInput) || null;
+        };
         // Open NovelAI prompts: every visible dialog except the User Scripts window.
         const openPrompts = (host) => Array.from(document.querySelectorAll(DIALOG_SEL))
             .filter(d => d !== host && !d.contains(host) && !host.contains(d) && !d.querySelector('input[type="file"]') && String(d.innerText || '').trim());
