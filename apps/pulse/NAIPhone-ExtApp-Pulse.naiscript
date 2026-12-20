@@ -1,0 +1,4332 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-pulse
+name: NAIPhone ExtApp — Pulse
+createdAt: 1797600000000
+updatedAt: 1797600000000
+version: 1.0.2
+author: Kyras
+description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, and mode-aware sexting/in-person scene continuity.
+memoryLimit: 12
+---*/
+
+// ============================================================================
+// Pulse 1.0.2 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
+// ============================================================================
+
+const APP_ID = "pulse";
+const APP_VERSION = "1.0.2";
+const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
+const PROTAGONIST_ID = "__PROTAGONIST__";
+const SYSTEM_ID = "__SYSTEM__";
+const LOCATION_CHAT_ID = "location-chat";
+const STORAGE_KEY_STATE = "pulse_state_v1";
+const STORAGE_KEY_PASSAGES = "pulse_passages_v1";
+const CONTEXT_PRIORITY = 46;
+const MAX_APPLIED_STORY = 60;
+const MAX_APPLIED_CHAT = 40;
+const MAX_MARKS = 4;
+const MAX_DISPLACED = 6;
+const MAX_BODY_CUES = 4;
+const MAX_LEARNED = 8;
+const MAX_ACTIVE_PARTICIPANTS = 4;
+const BATHING_RE = /\b(bath|bathroom|shower|tub|spa|hot\s+spring|onsen)\b/i;
+
+const DRIVE_SCALES: Record<string, number> = { none: 0.0, low: 0.7, mid: 1.0, high: 1.35, extreme: 2.0 };
+const FOCUS_SCALES: Record<string, number> = { immune: 0.0, low: 0.6, mid: 1.0, high: 1.4 };
+const RISK_SCALES: Record<string, number> = { immune: 0.0, low: 0.5, mid: 1.0, high: 1.5 };
+const PACING_SCALES: Record<string, number> = { glacier: 0.35, slow_burn: 0.7, steady: 1.0, eager: 1.35, instant: 2.0 };
+const STAMINA_DRAIN_SCALES: Record<string, number> = { low: 1.5, normal: 1.0, high: 0.5, endless: 0.0 };
+const TOY_RESPONSE_SCALES: Record<string, number> = { weak: 0.5, normal: 1.0, strong: 1.4, overwhelming: 1.85 };
+const POISE_BASELINES: Record<string, number> = { low: 45, mid: 65, high: 85 };
+
+const REFRACTORY_RULES: Record<string, { drop: number; minutes: number }> = {
+  none: { drop: 15, minutes: 0 },
+  short: { drop: 35, minutes: 5 },
+  normal: { drop: 65, minutes: 15 },
+  long: { drop: 85, minutes: 35 },
+  sensitive: { drop: 55, minutes: 20 },
+  cascade: { drop: 10, minutes: 0 }
+};
+
+const VALID_BODY = ["penis", "vulva", "both"];
+const VALID_DYNAMIC = ["lead", "responsive", "switch", "brat", "shy", "tease"];
+const VALID_PACING = ["glacier", "slow_burn", "steady", "eager", "instant"];
+const VALID_POISE = ["low", "mid", "high"];
+const VALID_VOICE = ["quiet", "expressive", "talkative", "blunt"];
+const VALID_SEXTING = ["teasing", "explicit", "flustered", "visual", "reluctant"];
+const VALID_VOCAB = ["inherit", "sensual", "natural", "crude"];
+const VALID_REFRACTORY = ["none", "short", "normal", "long", "sensitive", "cascade"];
+const VALID_STAMINA = ["low", "normal", "high", "endless"];
+const VALID_TOY_RESPONSE = ["weak", "normal", "strong", "overwhelming"];
+const VALID_AFTERGLOW = ["cuddly", "playful", "quiet", "embarrassed", "hungry"];
+const VALID_DRIVE = ["none", "low", "mid", "high", "extreme"];
+const VALID_FOCUS = ["immune", "low", "mid", "high"];
+const VALID_RISK = ["immune", "low", "mid", "high"];
+const VALID_PACE_LOCK = ["build_slow", "natural", "let_peak"];
+const VALID_PRIVACY = ["private", "semi_private", "public"];
+const VALID_SELF_TOUCH = ["none", "hidden", "open"];
+
+const TRAIT_DEFS: { id: string; label: string; desc: string }[] = [
+  { id: "orgasm_lock", label: "Orgasm lock", desc: "Caps arousal at edge (94) and blocks climax" },
+  { id: "no_pleasure", label: "No pleasure", desc: "Locks excitation, arousal, and sensitivity at 0" },
+  { id: "numbed", label: "Numbed", desc: "Halves sensitivity gains and caps arousal at 45" },
+  { id: "hypersensitive", label: "Hypersensitive", desc: "High sensitivity floor (60), faster drops and overstimulation" },
+  { id: "pain_to_pleasure", label: "Pain to pleasure", desc: "Rough cues boost drive instead of focus brake" },
+  { id: "heat_cycle", label: "Heat cycle", desc: "Baseline arousal floor 45, excitation floor 50, poise -20" },
+  { id: "energy_drain", label: "Energy drain", desc: "Climaxes restore +15 stamina instead of draining it" },
+  { id: "pheromone_aura", label: "Pheromone aura", desc: "Boosts co-located adults' drive and eases focus brake" },
+  { id: "touch_starved", label: "Touch starved", desc: "Triples drive from light touch; doubles afterglow" },
+  { id: "voice_trigger", label: "Voice trigger", desc: "Turn-on words trigger a strong drive spike and composure drop" },
+  { id: "mind_fog", label: "Mind fog", desc: "High arousal drops composure 1.5x faster with hazy cues" },
+  { id: "quick_peak", label: "Quick peak", desc: "Lowers auto-climax threshold to 88" },
+  { id: "hard_to_peak", label: "Hard to peak", desc: "Requires sensitivity >= 75 and low brakes to climax" },
+  { id: "edge_addict", label: "Edge addict", desc: "Holding at edge raises sensitivity and eases focus brake" },
+  { id: "post_peak_collapse", label: "Post-peak collapse", desc: "Climax drains extra stamina and drops composure sharply" },
+  { id: "fabric_sensitive", label: "Fabric sensitive", desc: "Gentle passive drive trickle on active turns" },
+  { id: "visible_tell", label: "Visible tell", desc: "Signs show early; adds +15 risk brake when not private" },
+  { id: "remote_sensitive", label: "Remote sensitive", desc: "Sexting and remote stimuli land at 1.25x drive" },
+  { id: "no_pain_brake", label: "No pain brake", desc: "Rough cues do not raise focus brake" }
+];
+const VALID_TRAIT_IDS = TRAIT_DEFS.map(t => t.id);
+
+const NO_PLEASURE_CONFLICTS = [
+  "heat_cycle", "hypersensitive", "numbed", "pain_to_pleasure",
+  "touch_starved", "fabric_sensitive", "edge_addict", "quick_peak"
+];
+
+const PRESET_NUDGES: { id: string; label: string; text: string }[] = [
+  { id: "edge", label: "Hold back", text: "hold back and keep teasing near the edge instead of finishing yet" },
+  { id: "lose", label: "Lose poise", text: "let composure slip and show breathless, unfiltered reactions" },
+  { id: "lead", label: "Take lead", text: "take the lead with confident, deliberate pacing" },
+  { id: "slower", label: "Tease slower", text: "slow down and draw out the teasing and anticipation" },
+  { id: "quiet", label: "Keep quiet", text: "stay hushed, discreet, and mindful of being overheard or seen" },
+  { id: "ease", label: "Ease brakes", text: "feel reassured and let soft tension or hesitation ease for this beat" },
+  { id: "self", label: "Touch self", text: "touch themselves discreetly or openly to build pleasure or tease (if comfortable and allowed)" },
+  { id: "afterglow", label: "Afterglow", text: "shift gently into warm, close afterglow and slowing breath" }
+];
+
+const AGENCY_RULE = "Arousal and composure color physical reactions and urges only; they never override consent, boundaries, or free will. Characters stay themselves and may tease, pause, deflect, or refuse.";
+
+// ============================================================================
+// PART 1: External App Client SDK & Virtual UI Helpers
+// ============================================================================
+
+type ExtUiNode = {
+  kind:
+    | "column"
+    | "row"
+    | "box"
+    | "collapsibleSection"
+    | "text"
+    | "image"
+    | "button"
+    | "textInput"
+    | "multilineTextInput"
+    | "numberInput"
+    | "sliderInput"
+    | "checkboxInput";
+  id?: string;
+  text?: string;
+  title?: string;
+  label?: string;
+  src?: string;
+  alt?: string;
+  iconId?: string;
+  placeholder?: string;
+  initialValue?: any;
+  initialCollapsed?: boolean;
+  disabled?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  style?: Record<string, any>;
+  actionId?: string;
+  submitActionId?: string;
+  changeActionId?: string;
+  fieldKey?: string;
+  keepTyped?: boolean;
+  immediate?: boolean;
+  closeModalId?: string;
+  payload?: any;
+  content?: ExtUiNode[];
+};
+
+type ExtAppManifestInput = {
+  appId: string;
+  label: string;
+  emoji: string;
+  iconBg?: string;
+  iconShadow?: string;
+  homePartId?: string;
+  adultOnly?: boolean;
+  hasSettings?: boolean;
+  settingsSummary?: string;
+  hasBackgroundActivity?: boolean;
+  backgroundWeight?: number;
+  skipCachedLaunchRender?: boolean;
+  handlesReplyRewrite?: boolean;
+  version?: string;
+};
+
+type ExtActionContext = {
+  actionId: string;
+  eventKind: "click" | "submit" | "change";
+  value: any;
+  payload: any;
+  drafts: Record<string, any>;
+  modalId?: string;
+};
+
+function getOwnScriptId(): string {
+  try {
+    const sid = (api.v1 as any).script?.id;
+    if (typeof sid === "string" && sid.trim()) return sid.trim();
+  } catch {}
+  return "naiphone-ext-pulse";
+}
+
+function clearPendingTimer(timer: any): void {
+  void Promise.resolve(timer).then((id: any) => {
+    if (typeof id === "number") return api.v1.timers.clearTimeout(id);
+  }).catch(() => {});
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  if (!Number.isFinite(n)) return lo;
+  return n < lo ? lo : n > hi ? hi : n;
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = String(a || "0").split(".").map(x => parseInt(x, 10) || 0);
+  const pb = String(b || "0").split(".").map(x => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function hashText(s: string): string {
+  let h = 2166136261;
+  const str = String(s || "");
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function getThreadId(personaId: string, contactId: string, isGroup: boolean): string {
+  if (isGroup) return contactId;
+  return [personaId, contactId].sort().join("_");
+}
+
+function randInt(lo: number, hi: number): number {
+  try {
+    if ((api.v1 as any).random && typeof (api.v1 as any).random.int === "function") {
+      return (api.v1 as any).random.int(lo, hi);
+    }
+  } catch {}
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+function safeClone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v));
+}
+
+class NAIPhoneExternalAppClient {
+  private manifest: ExtAppManifestInput;
+  private hostScriptId: string | null = null;
+  hostApiVersion = "1.12";
+  private pendingRpcs = new Map<
+    string,
+    { resolve: (val: any) => void; reject: (err: Error) => void; timer: any; arm?: (ms: number) => any; timeoutMs?: number }
+  >();
+  private openHandler: ((reason: string, hostCtx: any, params?: any) => Promise<void>) | null = null;
+  private leaveHandler: ((nextScreen: string, hostCtx: any) => Promise<void>) | null = null;
+  private settingsHandler: ((source: string, hostCtx: any) => Promise<void>) | null = null;
+  private commandHandler: ((command: string, params: any, hostCtx: any) => Promise<void>) | null = null;
+  private adultChangedHandler: ((enabled: boolean) => Promise<void>) | null = null;
+  private hostReadyHandler: ((hostCtx: any) => Promise<void>) | null = null;
+  private hookHandler: ((type: string, data: any, fromId: string) => Promise<void>) | null = null;
+  private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
+
+  constructor(manifest: ExtAppManifestInput) {
+    this.manifest = manifest;
+  }
+
+  onHostConnected(fn: (hostCtx: any) => Promise<void>): void { this.hostReadyHandler = fn; }
+  onOpen(fn: (reason: string, hostCtx: any, params?: any) => Promise<void>): void { this.openHandler = fn; }
+  onLeave(fn: (nextScreen: string, hostCtx: any) => Promise<void>): void { this.leaveHandler = fn; }
+  onOpenSettings(fn: (source: string, hostCtx: any) => Promise<void>): void { this.settingsHandler = fn; }
+  onCommand(fn: (command: string, params: any, hostCtx: any) => Promise<void>): void { this.commandHandler = fn; }
+  onAdultChanged(fn: (enabled: boolean) => Promise<void>): void { this.adultChangedHandler = fn; }
+  onHookMessage(fn: (type: string, data: any, fromId: string) => Promise<void>): void { this.hookHandler = fn; }
+  onAnyAction(fn: (ctx: ExtActionContext) => Promise<void>): void { this.fallbackActionHandler = fn; }
+
+  private async sendToHost(payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi) return;
+    const envelope = {
+      ...payload,
+      protocol: NAIPHONE_EXT_PROTOCOL,
+      senderScriptId: getOwnScriptId(),
+      targetScriptId: this.hostScriptId || undefined
+    };
+    if (this.hostScriptId && typeof msgApi.send === "function") {
+      try {
+        await msgApi.send(this.hostScriptId, envelope);
+        return;
+      } catch {}
+    }
+    if (typeof msgApi.broadcast === "function") {
+      await msgApi.broadcast(envelope);
+    }
+  }
+
+  async registerWithHost(): Promise<void> {
+    await this.sendToHost({ type: "app:register", manifest: this.manifest });
+  }
+
+  async discoverHost(): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    await msgApi.broadcast({
+      protocol: NAIPHONE_EXT_PROTOCOL,
+      type: "host:discover",
+      senderScriptId: getOwnScriptId()
+    });
+    await this.registerWithHost();
+  }
+
+  async render(opts: {
+    root?: ExtUiNode;
+    roots?: ExtUiNode[];
+    windowTitle?: string;
+    containerStyle?: Record<string, any>;
+    bodyStyle?: Record<string, any>;
+    initialDrafts?: Record<string, any>;
+    resetDrafts?: boolean;
+    forceOpen?: boolean;
+    statusBar?: {
+      showClock?: boolean;
+      showHome?: boolean;
+      showSettings?: boolean;
+      showBars?: boolean;
+      showBattery?: boolean;
+      showLastChat?: boolean;
+      extraLeft?: ExtUiNode[];
+      extraRight?: ExtUiNode[];
+    };
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:render",
+      appId: this.manifest.appId,
+      windowTitle: opts.windowTitle,
+      containerStyle: opts.containerStyle,
+      bodyStyle: opts.bodyStyle,
+      statusBar: opts.statusBar,
+      root: opts.root,
+      roots: opts.roots,
+      initialDrafts: opts.initialDrafts,
+      resetDrafts: opts.resetDrafts === true,
+      forceOpen: opts.forceOpen === true
+    });
+  }
+
+  async openModal(opts: {
+    modalId?: string;
+    title: string;
+    size?: "small" | "medium" | "large";
+    content: ExtUiNode[];
+    initialDrafts?: Record<string, any>;
+    replaceExisting?: boolean;
+    reopenActionId?: string;
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:open-modal",
+      appId: this.manifest.appId,
+      modalId: opts.modalId || "default",
+      title: opts.title,
+      size: opts.size || "small",
+      content: opts.content,
+      initialDrafts: opts.initialDrafts,
+      replaceExisting: opts.replaceExisting === true,
+      reopenActionId: opts.reopenActionId
+    });
+  }
+
+  async updateModal(opts: {
+    modalId?: string;
+    title?: string;
+    content: ExtUiNode[];
+    initialDrafts?: Record<string, any>;
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:update-modal",
+      appId: this.manifest.appId,
+      modalId: opts.modalId || "default",
+      title: opts.title,
+      content: opts.content,
+      initialDrafts: opts.initialDrafts
+    });
+  }
+
+  async closeModal(modalId: string = "default"): Promise<void> {
+    await this.sendToHost({ type: "app:close-modal", appId: this.manifest.appId, modalId });
+  }
+
+  async navigate(target: string): Promise<void> {
+    await this.sendToHost({ type: "app:navigate", appId: this.manifest.appId, target });
+  }
+
+  async replyRewriteReady(requestId: string): Promise<void> {
+    await this.sendToHost({ type: "naiphone:thread:replyRewriteReady", requestId });
+  }
+
+  async setContext(opts: {
+    slot?: string;
+    target?: "story" | "chat" | "both";
+    chatPlacement?: "system" | "reply_note";
+    header?: string;
+    body?: string;
+    sharedBody?: string;
+    sections?: { characterId: string; body: string }[];
+    threadSections?: { threadId: string; body: string }[];
+    enabled?: boolean;
+    priority?: number;
+    adultOnly?: boolean;
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:set-context",
+      appId: this.manifest.appId,
+      slot: opts.slot || "default",
+      target: opts.target || "story",
+      chatPlacement: opts.chatPlacement || "system",
+      header: opts.header,
+      body: opts.body,
+      sharedBody: opts.sharedBody,
+      sections: opts.sections,
+      threadSections: opts.threadSections,
+      enabled: opts.enabled !== false,
+      priority: typeof opts.priority === "number" ? opts.priority : CONTEXT_PRIORITY,
+      adultOnly: opts.adultOnly !== false
+    });
+  }
+
+  async setChatButton(opts: {
+    enabled: boolean;
+    emoji?: string;
+    iconId?: string;
+    label?: string;
+    active?: boolean;
+    openMode?: "modal" | "app";
+    adultOnly?: boolean;
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:set-chat-button",
+      appId: this.manifest.appId,
+      enabled: opts.enabled === true,
+      emoji: opts.emoji,
+      iconId: opts.iconId,
+      label: opts.label,
+      active: opts.active === true,
+      openMode: opts.openMode === "app" ? "app" : "modal",
+      adultOnly: opts.adultOnly !== false
+    });
+  }
+
+  async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
+    const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    return new Promise<T>((resolve, reject) => {
+      let token = 0;
+      const arm = (wait: number): any => {
+        const mine = ++token;
+        return api.v1.timers.setTimeout(() => {
+          if (mine !== token) return;
+          if (this.pendingRpcs.has(requestId)) {
+            this.pendingRpcs.delete(requestId);
+            reject(new Error(`NAIPhone RPC "${method}" timed out`));
+          }
+        }, wait);
+      };
+      const timer = arm(timeoutMs);
+      this.pendingRpcs.set(requestId, { resolve, reject, timer, arm, timeoutMs });
+      void this.sendToHost({ type: "rpc:request", requestId, method, params });
+    });
+  }
+
+  init(): void {
+    const msgApi = (api.v1 as any).messaging;
+    if (msgApi && typeof msgApi.onMessage === "function") {
+      msgApi.onMessage((arg0: any, arg1?: any) => {
+        void this.handleEnvelope(arg0, arg1);
+      });
+    }
+    try {
+      api.v1.hooks.register("onScriptsLoaded" as any, async () => {
+        await this.discoverHost();
+      });
+    } catch {}
+  }
+
+  private async handleEnvelope(arg0: any, arg1?: any): Promise<void> {
+    let fromId = "";
+    let data: any = null;
+    if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
+      fromId = arg0;
+      data = arg1;
+    } else if (arg0 && typeof arg0 === "object") {
+      data = arg0.data !== undefined && typeof arg0.data === "object"
+        ? arg0.data
+        : arg0.payload !== undefined && typeof arg0.payload === "object"
+        ? arg0.payload
+        : arg0;
+      fromId = String(arg0.fromScriptId || arg0.senderScriptId || data?.senderScriptId || "");
+    }
+    if (!data) return;
+    const t = String(data.type || "");
+    const isHook = t.indexOf("naiphone:") === 0;
+    if (data.protocol !== NAIPHONE_EXT_PROTOCOL && !isHook) return;
+    const selfId = getOwnScriptId();
+    if (fromId === selfId) return;
+    if (data.targetScriptId && data.targetScriptId !== selfId) return;
+
+    if (isHook && this.hookHandler) {
+      await this.hookHandler(t, data, fromId);
+      return;
+    }
+    if (typeof data.apiVersion === "string" && data.apiVersion) {
+      this.hostApiVersion = data.apiVersion;
+    }
+    if (t === "host:ready") {
+      this.hostScriptId = String(data.hostScriptId || fromId || "").trim() || null;
+      await this.registerWithHost();
+      if (this.hostReadyHandler) await this.hostReadyHandler(data);
+      return;
+    }
+    if (t === "host:adult-changed") {
+      if (this.adultChangedHandler) await this.adultChangedHandler(data.adultContentEnabled === true);
+      return;
+    }
+    if (t === "app:registered") {
+      if (data.hostScriptId) this.hostScriptId = String(data.hostScriptId);
+      if (this.hostReadyHandler) await this.hostReadyHandler(data);
+      return;
+    }
+    if (t === "rpc:progress") {
+      const pending = this.pendingRpcs.get(String(data.requestId || ""));
+      if (pending && pending.arm) {
+        if (data.stage === "queued") pending.timer = pending.arm(15 * 60 * 1000);
+        else if (data.stage === "started") pending.timer = pending.arm(pending.timeoutMs || 15000);
+      }
+      return;
+    }
+    if (t === "rpc:response") {
+      const reqId = String(data.requestId || "");
+      const pending = this.pendingRpcs.get(reqId);
+      if (!pending) return;
+      this.pendingRpcs.delete(reqId);
+      clearPendingTimer(pending.timer);
+      if (data.ok) pending.resolve(data.result);
+      else pending.reject(new Error(String(data.error || "RPC failed")));
+      return;
+    }
+    if (data.appId && data.appId !== this.manifest.appId) return;
+    if (t === "app:open" && this.openHandler) {
+      await this.openHandler(String(data.reason || "launch"), data.context || {}, data.params);
+      return;
+    }
+    if (t === "app:leave" && this.leaveHandler) {
+      await this.leaveHandler(String(data.nextScreen || ""), data.context || {});
+      return;
+    }
+    if (t === "app:open-settings" && this.settingsHandler) {
+      await this.settingsHandler(String(data.source || "status_bar"), data.context || {});
+      return;
+    }
+    if (t === "app:command" && this.commandHandler) {
+      await this.commandHandler(String(data.command || ""), data.params || {}, data.context || {});
+      return;
+    }
+    if (t === "app:event" && this.fallbackActionHandler) {
+      await this.fallbackActionHandler({
+        actionId: String(data.actionId || ""),
+        eventKind: data.eventKind || "click",
+        value: data.value,
+        payload: data.payload,
+        drafts: (data.drafts && typeof data.drafts === "object") ? data.drafts : {},
+        modalId: data.modalId
+      });
+    }
+  }
+}
+
+const extClient = new NAIPhoneExternalAppClient({
+  appId: APP_ID,
+  version: APP_VERSION,
+  label: "Pulse",
+  emoji: "💓",
+  homePartId: "chat-sim-home-app-icon-pulse",
+  iconBg: "linear-gradient(135deg, #be185d, #ec4899)",
+  iconShadow: "0 4px 10px rgba(236,72,153,0.45)",
+  adultOnly: true,
+  hasSettings: true,
+  settingsSummary: "vocabulary, speed, context, and chat button",
+  hasBackgroundActivity: false,
+  skipCachedLaunchRender: true,
+  handlesReplyRewrite: true
+});
+
+let _vuiActionSeq = 0;
+let _vuiModalSeq = 0;
+const _vuiCallbacks = new Map<string, (val?: any) => any>();
+const _vuiPinnedIds = new Set<string>();
+const _vuiFieldTrackers = new Map<string, { lastValue: any; onChange: (val: any) => any }>();
+const VUI_RING_CAP = 5000;
+
+function registerVuiCallback(fn?: (val?: any) => any): string {
+  if (!fn) return "noop";
+  const id = `act_${++_vuiActionSeq}`;
+  _vuiCallbacks.set(id, fn);
+  if (_vuiCallbacks.size > VUI_RING_CAP) {
+    for (const k of _vuiCallbacks.keys()) {
+      if (!_vuiPinnedIds.has(k)) {
+        _vuiCallbacks.delete(k);
+        if (_vuiCallbacks.size <= VUI_RING_CAP) break;
+      }
+    }
+  }
+  return id;
+}
+
+function collectNodeActionIds(nodes: ExtUiNode[] | undefined, out: Set<string>): void {
+  if (!Array.isArray(nodes)) return;
+  for (const n of nodes) {
+    if (!n || typeof n !== "object") continue;
+    if (n.actionId) out.add(n.actionId);
+    if (n.changeActionId) out.add(n.changeActionId);
+    if (n.submitActionId) out.add(n.submitActionId);
+    if (Array.isArray(n.content)) collectNodeActionIds(n.content, out);
+  }
+}
+
+const vui = {
+  part: {
+    column(opts: { id?: string; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
+      return { kind: "column", ...(opts.id ? { id: opts.id } : {}), ...(opts.style ? { style: opts.style } : {}), content: opts.content || [] };
+    },
+    row(opts: { id?: string; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
+      return { kind: "row", ...(opts.id ? { id: opts.id } : {}), ...(opts.style ? { style: opts.style } : {}), content: opts.content || [] };
+    },
+    box(opts: { id?: string; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
+      return { kind: "box", ...(opts.id ? { id: opts.id } : {}), ...(opts.style ? { style: opts.style } : {}), content: opts.content || [] };
+    },
+    collapsibleSection(opts: { id?: string; title: string; initialCollapsed?: boolean; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
+      return { kind: "collapsibleSection", ...(opts.id ? { id: opts.id } : {}), title: opts.title, initialCollapsed: opts.initialCollapsed === true, ...(opts.style ? { style: opts.style } : {}), content: opts.content || [] };
+    },
+    text(opts: { id?: string; text: string; style?: Record<string, any> }): ExtUiNode {
+      return { kind: "text", ...(opts.id ? { id: opts.id } : {}), text: String(opts.text ?? ""), ...(opts.style ? { style: opts.style } : {}) };
+    },
+    button(opts: { id?: string; text?: string; iconId?: string; closeModalId?: string; disabled?: boolean; style?: Record<string, any>; callback?: () => any }): ExtUiNode {
+      return {
+        kind: "button",
+        ...(opts.id ? { id: opts.id } : {}),
+        text: String(opts.text ?? ""),
+        ...(opts.iconId ? { iconId: opts.iconId } : {}),
+        ...(opts.closeModalId ? { closeModalId: opts.closeModalId } : {}),
+        ...(opts.disabled ? { disabled: true } : {}),
+        ...(opts.style ? { style: opts.style } : {}),
+        actionId: registerVuiCallback(opts.callback)
+      };
+    },
+    textInput(opts: { id?: string; fieldKey?: string; initialValue?: string; placeholder?: string; keepTyped?: boolean; disabled?: boolean; style?: Record<string, any>; onChange?: (v: string) => any; onSubmit?: (v: string) => any }): ExtUiNode {
+      const fk = opts.fieldKey || `fld_${++_vuiActionSeq}`;
+      const initVal = String(opts.initialValue ?? "");
+      if (opts.onChange) _vuiFieldTrackers.set(fk, { lastValue: initVal, onChange: opts.onChange });
+      const changeActionId = opts.onChange ? registerVuiCallback(async (v: any) => {
+        const s = String(v ?? "");
+        const tr = _vuiFieldTrackers.get(fk);
+        if (tr) tr.lastValue = s;
+        await opts.onChange!(s);
+      }) : undefined;
+      const submitActionId = opts.onSubmit ? registerVuiCallback(async (v: any) => {
+        await opts.onSubmit!(String(v ?? ""));
+      }) : undefined;
+      return {
+        kind: "textInput",
+        ...(opts.id ? { id: opts.id } : {}),
+        fieldKey: fk,
+        initialValue: initVal,
+        ...(opts.keepTyped === true ? { keepTyped: true } : {}),
+        ...(typeof opts.placeholder === "string" ? { placeholder: opts.placeholder } : {}),
+        ...(opts.disabled ? { disabled: true } : {}),
+        ...(opts.style ? { style: opts.style } : {}),
+        ...(changeActionId ? { changeActionId, immediate: true } : {}),
+        ...(submitActionId ? { submitActionId } : {})
+      };
+    },
+    multilineTextInput(opts: { id?: string; fieldKey?: string; initialValue?: string; placeholder?: string; keepTyped?: boolean; disabled?: boolean; style?: Record<string, any>; onChange?: (v: string) => any; onSubmit?: (v: string) => any }): ExtUiNode {
+      const node = vui.part.textInput(opts);
+      node.kind = "multilineTextInput";
+      return node;
+    },
+    sliderInput(opts: { id?: string; fieldKey?: string; label?: string; initialValue?: number; min?: number; max?: number; step?: number; disabled?: boolean; style?: Record<string, any>; onChange?: (v: number) => any }): ExtUiNode {
+      const fk = opts.fieldKey || `sld_${++_vuiActionSeq}`;
+      const changeActionId = opts.onChange ? registerVuiCallback(async (v: any) => {
+        await opts.onChange!(Number(v) || 0);
+      }) : undefined;
+      return {
+        kind: "sliderInput",
+        ...(opts.id ? { id: opts.id } : {}),
+        fieldKey: fk,
+        ...(typeof opts.label === "string" ? { label: opts.label } : {}),
+        initialValue: typeof opts.initialValue === "number" ? opts.initialValue : 0,
+        ...(typeof opts.min === "number" ? { min: opts.min } : {}),
+        ...(typeof opts.max === "number" ? { max: opts.max } : {}),
+        ...(typeof opts.step === "number" ? { step: opts.step } : {}),
+        ...(opts.disabled ? { disabled: true } : {}),
+        ...(opts.style ? { style: opts.style } : {}),
+        ...(changeActionId ? { changeActionId, immediate: true } : {})
+      };
+    },
+    checkboxInput(opts: { id?: string; fieldKey?: string; label: string; initialValue?: boolean; disabled?: boolean; style?: Record<string, any>; onChange?: (v: boolean) => any }): ExtUiNode {
+      const fk = opts.fieldKey || `chk_${++_vuiActionSeq}`;
+      const changeActionId = opts.onChange ? registerVuiCallback(async (v: any) => {
+        await opts.onChange!(!!v);
+      }) : undefined;
+      return {
+        kind: "checkboxInput",
+        ...(opts.id ? { id: opts.id } : {}),
+        fieldKey: fk,
+        label: opts.label,
+        initialValue: !!opts.initialValue,
+        ...(opts.disabled ? { disabled: true } : {}),
+        ...(opts.style ? { style: opts.style } : {}),
+        ...(changeActionId ? { changeActionId, immediate: true } : {})
+      };
+    }
+  }
+};
+
+extClient.onAnyAction(async (ctx) => {
+  if (ctx.eventKind === "click" || ctx.eventKind === "submit") {
+    for (const [fk, tr] of _vuiFieldTrackers.entries()) {
+      if (Object.prototype.hasOwnProperty.call(ctx.drafts, fk)) {
+        const draftVal = String(ctx.drafts[fk] ?? "");
+        if (draftVal !== String(tr.lastValue ?? "")) {
+          tr.lastValue = draftVal;
+          try { await tr.onChange(draftVal); } catch {}
+        }
+      }
+    }
+  }
+  const fn = _vuiCallbacks.get(ctx.actionId);
+  if (fn) await fn(ctx.value);
+});
+
+async function pulseToast(text: string, type: "info" | "success" | "warning" | "error" = "info"): Promise<void> {
+  try { api.v1.ui.toast(text, { type }); } catch {}
+}
+
+// ============================================================================
+// PART 2: State Storage (schemaVersion: 3), Persona Isolation, Split Undo
+// ============================================================================
+
+type PulseSettings = {
+  vocab: "sensual" | "natural" | "crude";
+  speed: number;
+  analyzer: "off" | "heated" | "always";
+  staticProfileTiming: "when_heated" | "always";
+  antiCliche: boolean;
+  storyContext: boolean;
+  chatContext: boolean;
+  chatStatusBarButton: "off" | "modal" | "app";
+  integrations: { dressr: boolean; mapr: boolean; needr: boolean; streamr: boolean; hex: boolean };
+};
+
+type PulseProfileFields = {
+  body?: "penis" | "vulva" | "both" | null;
+  dynamic?: string;
+  pacing?: string;
+  poise?: string;
+  voice?: string;
+  sexting?: string;
+  vocab?: string;
+  refractory?: string;
+  stamina?: string;
+  toyResponse?: string;
+  afterglow?: string;
+  drive?: string;
+  focusBrakeSens?: string;
+  riskBrakeSens?: string;
+  riskThrill?: boolean;
+  turnOns?: string[];
+  erogenous?: string[];
+  turnOffs?: string[];
+  limits?: string[];
+  traits?: string[];
+  fantasyNote?: string;
+  anatomy?: string;
+};
+
+type PulseMark = {
+  id: string;
+  text: string;
+  kind: "mark" | "aftermath";
+  expiresAtTs: number;
+  clearsOnBathe?: boolean;
+};
+
+type PulsePhysiology = {
+  arousal: number;
+  composure: number;
+  sensitivity: number;
+  stamina: number;
+  excitation: number;
+  focusBrake: number;
+  riskBrake: number;
+  brakeReasons: string[];
+  justSurged: boolean;
+  justPeaked: boolean;
+  totalClimaxCount: number;
+  overstimulated: boolean;
+  overstimIdleMinutes: number;
+  refractoryUntilTs: number | null;
+  afterglowUntilTs: number | null;
+  marks: PulseMark[];
+  stimuli: any[];
+  modifiers: any[];
+  recentLinkEcho: any | null;
+  offscreenLinkHits: any[];
+  lastUpdatedTs: number;
+};
+
+type PulseSceneParticipant = {
+  privacy: "private" | "semi_private" | "public";
+  position: string;
+  displaced: string[];
+  bodyCues: string[];
+  selfTouch: "none" | "hidden" | "open";
+  heatedTurns: number;
+  sceneClimaxCount: number;
+  peakArousal: number;
+  counted: boolean;
+  withPersona?: boolean;  // 1.0.1: story only. false: the player's character was not in the scene
+};
+
+type PulseScene = {
+  contactId: string;
+  isGroup: boolean;
+  participantIds: string[];
+  mode: "sexting" | "in_person" | "story";
+  stage: string;
+  paceLock: "build_slow" | "natural" | "let_peak";
+  nudge: string;
+  lastPassageTs: number;
+  active: boolean;
+  personaAbsent?: boolean;  // 1.0.1: story only, for the passage that is read now
+  byParticipant: Record<string, PulseSceneParticipant>;
+};
+
+type PulsePair = {
+  familiarity: number;
+  dailyFamGain: { dayKey: number; gained: number };
+  tension: number;
+  lastTensionCueTs: number | null;
+  learned: string[];
+  totals: { encounters: number; sextingSessions: number; lastIntimateTs: number | null };
+};
+
+type PulsePersonaData = {
+  mutedThreads: string[];
+  body: {
+    bodyWords: "penis" | "vulva" | "both" | null;
+    poise: string;
+    pacing: string;
+    drive: string;
+    focusBrakeSens: string;
+    riskBrakeSens: string;
+    riskThrill: boolean;
+    toyResponse: string;
+    refractory: string;
+    staminaPref: string;
+    traits: string[];
+    fantasyNote: string;
+  };
+  physiology: Record<string, PulsePhysiology>;
+  links: any[];
+  pendingLinkEchoes: any[];
+  dismissedLoreLinks: string[];
+  scenes: Record<string, PulseScene>;
+};
+
+type PulseDeltaItem = {
+  target: string;
+  kind: "delta" | "snapshot";
+  delta?: number;
+  before?: any;
+  after?: any;
+  // 1.0.1: undone only with the newest passage of its scene. The value is whole, so a
+  // later passage would lose its own change.
+  newestOnly?: boolean;
+};
+
+type PulseAppliedStory = {
+  personaId: string;
+  hash: string;
+  atTs: number;
+  eventId?: string;
+  usedNudge?: string;
+  deltas: PulseDeltaItem[];
+};
+
+type PulseAppliedChat = {
+  personaId: string;
+  threadId: string;
+  msgIds: string[];
+  atTs: number;
+  eventId?: string;
+  usedNudge?: string;
+  deltas: PulseDeltaItem[];
+  parts?: PulseChatPart[];
+  // speakers: the contacts who wrote in this batch, also after a Redo took the reply out.
+  source?: { contactId: string; isGroup: boolean; memberIds: string[]; mode: "sexting" | "in_person"; speakers: string[] };
+  awaitsReply?: boolean;  // 1.0.1: a Redo took the reply out; deltas hold the rest of the batch
+  swipedId?: string;      // 1.0.1: a Swipe replaced the text of this reply
+};
+
+type PulseState = {
+  schemaVersion: 3;
+  clockMode: "phone" | "real";
+  lastClockTs: number | null;
+  lastTickSeq: number;
+  settings: PulseSettings;
+  profiles: Record<string, { overrides: PulseProfileFields }>;
+  pairs: Record<string, PulsePair>;
+  personas: Record<string, PulsePersonaData>;
+  appliedStory: PulseAppliedStory[];
+  appliedChat: PulseAppliedChat[];
+};
+
+function defaultSettings(): PulseSettings {
+  return {
+    vocab: "natural",
+    speed: 1.0,
+    analyzer: "off",
+    staticProfileTiming: "when_heated",
+    antiCliche: true,
+    storyContext: true,
+    chatContext: true,
+    chatStatusBarButton: "off",
+    integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true }
+  };
+}
+
+function defaultPersonaData(): PulsePersonaData {
+  return {
+    mutedThreads: [],
+    body: {
+      bodyWords: null,
+      poise: "mid",
+      pacing: "steady",
+      drive: "mid",
+      focusBrakeSens: "mid",
+      riskBrakeSens: "mid",
+      riskThrill: false,
+      toyResponse: "normal",
+      refractory: "normal",
+      staminaPref: "normal",
+      traits: [],
+      fantasyNote: ""
+    },
+    physiology: {},
+    links: [],
+    pendingLinkEchoes: [],
+    dismissedLoreLinks: [],
+    scenes: {}
+  };
+}
+
+function defaultPhysiology(poise: string = "mid", traits: string[] = [], nowTs: number = 0): PulsePhysiology {
+  const hasHeat = traits.indexOf("heat_cycle") !== -1;
+  const hasHyper = traits.indexOf("hypersensitive") !== -1;
+  const hasNoPleasure = traits.indexOf("no_pleasure") !== -1;
+  let basePoise = POISE_BASELINES[poise] ?? 65;
+  if (hasHeat) basePoise = Math.max(15, basePoise - 20);
+  return {
+    arousal: hasNoPleasure ? 0 : (hasHeat ? 45 : 0),
+    composure: basePoise,
+    sensitivity: hasNoPleasure ? 0 : (hasHyper ? 70 : 20),
+    stamina: 100,
+    excitation: hasNoPleasure ? 0 : (hasHeat ? 50 : 0),
+    focusBrake: 0,
+    riskBrake: 0,
+    brakeReasons: [],
+    justSurged: false,
+    justPeaked: false,
+    totalClimaxCount: 0,
+    overstimulated: false,
+    overstimIdleMinutes: 0,
+    refractoryUntilTs: null,
+    afterglowUntilTs: null,
+    marks: [],
+    stimuli: [],
+    modifiers: [],
+    recentLinkEcho: null,
+    offscreenLinkHits: [],
+    lastUpdatedTs: nowTs
+  };
+}
+
+function defaultPair(): PulsePair {
+  return {
+    familiarity: 0,
+    dailyFamGain: { dayKey: 0, gained: 0 },
+    tension: 0,
+    lastTensionCueTs: null,
+    learned: [],
+    totals: { encounters: 0, sextingSessions: 0, lastIntimateTs: null }
+  };
+}
+
+function defaultSceneParticipant(curArousal: number = 0): PulseSceneParticipant {
+  return {
+    privacy: "private",
+    position: "",
+    displaced: [],
+    bodyCues: [],
+    selfTouch: "none",
+    heatedTurns: 0,
+    sceneClimaxCount: 0,
+    peakArousal: curArousal,
+    counted: false
+  };
+}
+
+function normalizeState(raw: any): PulseState {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const defS = defaultSettings();
+  const rs = r.settings && typeof r.settings === "object" ? r.settings : {};
+  const settings: PulseSettings = {
+    vocab: (rs.vocab === "sensual" || rs.vocab === "crude") ? rs.vocab : "natural",
+    speed: clamp(Number(rs.speed) || 1.0, 0.5, 2.0),
+    analyzer: (rs.analyzer === "heated" || rs.analyzer === "always") ? rs.analyzer : "off",
+    staticProfileTiming: rs.staticProfileTiming === "always" ? "always" : "when_heated",
+    antiCliche: rs.antiCliche !== false,
+    storyContext: rs.storyContext !== false,
+    chatContext: rs.chatContext !== false,
+    chatStatusBarButton: (rs.chatStatusBarButton === "modal" || rs.chatStatusBarButton === "app") ? rs.chatStatusBarButton : "off",
+    integrations: { ...defS.integrations, ...(rs.integrations && typeof rs.integrations === "object" ? rs.integrations : {}) }
+  };
+  return {
+    schemaVersion: 3,
+    clockMode: r.clockMode === "phone" ? "phone" : "real",
+    lastClockTs: typeof r.lastClockTs === "number" && Number.isFinite(r.lastClockTs) ? r.lastClockTs : null,
+    lastTickSeq: typeof r.lastTickSeq === "number" && Number.isFinite(r.lastTickSeq) ? r.lastTickSeq : 0,
+    settings,
+    profiles: r.profiles && typeof r.profiles === "object" ? r.profiles : {},
+    pairs: r.pairs && typeof r.pairs === "object" ? r.pairs : {},
+    personas: r.personas && typeof r.personas === "object" ? r.personas : {},
+    appliedStory: Array.isArray(r.appliedStory) ? r.appliedStory.slice(-MAX_APPLIED_STORY) : [],
+    appliedChat: Array.isArray(r.appliedChat) ? r.appliedChat.slice(-MAX_APPLIED_CHAT) : []
+  };
+}
+
+let _stateCache: PulseState | null = null;
+let _stateLoadPromise: Promise<PulseState> | null = null;
+let _saveQueue: Promise<void> = Promise.resolve();
+let _eventQueue: Promise<void> = Promise.resolve();
+
+function loadState(): Promise<PulseState> {
+  if (_stateCache) return Promise.resolve(_stateCache);
+  if (!_stateLoadPromise) {
+    _stateLoadPromise = (async () => {
+      let raw: any = null;
+      try { raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE); } catch {}
+      if (typeof raw === "string") {
+        try { raw = JSON.parse(raw); } catch { raw = null; }
+      }
+      return normalizeState(raw);
+    })().then(st => {
+      if (!_stateCache) _stateCache = st;
+      _stateLoadPromise = null;
+      return _stateCache;
+    }, err => {
+      _stateLoadPromise = null;
+      throw err;
+    });
+  }
+  return _stateLoadPromise;
+}
+
+function saveState(state: PulseState): Promise<void> {
+  _stateCache = state;
+  const serialized = JSON.stringify(state);
+  _saveQueue = _saveQueue.catch(() => {}).then(async () => {
+    try { await api.v1.storyStorage.set(STORAGE_KEY_STATE, serialized); } catch {}
+  });
+  return _saveQueue;
+}
+
+async function readBranchPassages(): Promise<string[] | null> {
+  try {
+    let raw = await api.v1.historyStorage.get(STORAGE_KEY_PASSAGES);
+    if (typeof raw === "string") {
+      try { raw = JSON.parse(raw); } catch { raw = null; }
+    }
+    return Array.isArray(raw) ? raw.map(String) : [];
+  } catch {
+    return null;
+  }
+}
+
+async function writeBranchPassages(hashes: string[]): Promise<void> {
+  try { await api.v1.historyStorage.set(STORAGE_KEY_PASSAGES, hashes.slice(-MAX_APPLIED_STORY)); } catch {}
+}
+
+function ensurePersonaData(state: PulseState, personaId: string): PulsePersonaData {
+  if (!state.personas[personaId]) state.personas[personaId] = defaultPersonaData();
+  const p = state.personas[personaId];
+  if (!Array.isArray(p.mutedThreads)) p.mutedThreads = [];
+  if (!p.body || typeof p.body !== "object") p.body = defaultPersonaData().body;
+  if (!Array.isArray(p.body.traits)) p.body.traits = [];
+  if (!p.physiology || typeof p.physiology !== "object") p.physiology = {};
+  if (!Array.isArray(p.links)) p.links = [];
+  if (!Array.isArray(p.pendingLinkEchoes)) p.pendingLinkEchoes = [];
+  if (!Array.isArray(p.dismissedLoreLinks)) p.dismissedLoreLinks = [];
+  if (!p.scenes || typeof p.scenes !== "object") p.scenes = {};
+  return p;
+}
+
+function getPairKey(contactId: string, personaId: string): string {
+  return `${contactId}|${personaId}`;
+}
+
+function ensurePair(state: PulseState, contactId: string, personaId: string): PulsePair {
+  const k = getPairKey(contactId, personaId);
+  if (!state.pairs[k]) state.pairs[k] = defaultPair();
+  const pair = state.pairs[k];
+  if (!Array.isArray(pair.learned)) pair.learned = [];
+  if (!pair.dailyFamGain) pair.dailyFamGain = { dayKey: 0, gained: 0 };
+  if (!pair.totals) pair.totals = { encounters: 0, sextingSessions: 0, lastIntimateTs: null };
+  return pair;
+}
+
+// ============================================================================
+// PART 3: Host Sync, 3-Check Adult Gate, Contact Cleanup, Lorebook Tags
+// ============================================================================
+
+let _adultContent = false;
+let _persona = { personaId: PROTAGONIST_ID, displayName: "Player" };
+let _contacts: any[] = [];
+let _adultById: Record<string, boolean> | null = null;
+let _loreEntries: any[] = [];
+let _loreTagsById: Record<string, PulseProfileFields> = {};
+let _clock = { enabled: false, currTs: Math.floor(Date.now() / 60000), hour: 9, minute: 0, formatted: "" };
+let _lastHostSyncAt = 0;
+
+function realNowMinutes(): number {
+  return Math.floor(Date.now() / 60000);
+}
+
+function nowMinutes(state: PulseState): number {
+  if (_clock.enabled && Number.isFinite(_clock.currTs) && _clock.currTs > 0) return _clock.currTs;
+  return state.clockMode === "phone" && typeof state.lastClockTs === "number" ? state.lastClockTs : realNowMinutes();
+}
+
+function isEntityAdult(id: string): boolean {
+  if (!_adultContent || !_adultById) return false;
+  return _adultById[id] === true;
+}
+
+function isPersonaAdult(): boolean {
+  return isEntityAdult(_persona.personaId);
+}
+
+function isThreadAdultSafe(memberIds: string[]): boolean {
+  if (!_adultContent || !_adultById) return false;
+  if (!isPersonaAdult()) return false;
+  const list = Array.from(new Set(memberIds.filter(id => id && id !== SYSTEM_ID)));
+  if (!list.length) return false;
+  return list.every(id => _adultById![id] === true);
+}
+
+// 1.0.1: the host keeps a deleted contact (inContacts false) so that its settings come back
+// when the player adds it again. Pulse does the same: it keeps the data and hides the contact.
+function isDeletedContact(id: string): boolean {
+  const c = _contacts.find(x => x && x.lorebookId === id);
+  return !!c && !c.isGroup && c.inContacts === false;
+}
+
+function getContactName(id: string): string {
+  if (id === _persona.personaId) return _persona.displayName || "You";
+  const c = _contacts.find(x => x && x.lorebookId === id);
+  return String(c?.displayName || id);
+}
+
+function pickOne(raw: string, allowed: string[], fallback?: string): string | undefined {
+  const v = String(raw || "").trim().toLowerCase();
+  if (allowed.indexOf(v) !== -1) return v;
+  return fallback;
+}
+
+function splitList(raw: string, cap: number, ignorePlaceholders: boolean = false): string[] {
+  const out: string[] = [];
+  for (const part of String(raw || "").split(",")) {
+    const clean = part.replace(/_/g, " ").trim().toLowerCase();
+    if (!clean) continue;
+    if (ignorePlaceholders && (clean === "none" || clean === "n/a" || clean === "-")) continue;
+    if (out.indexOf(clean) === -1) out.push(clean);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+function parsePulseLoreTags(text: string): PulseProfileFields {
+  const out: PulseProfileFields = {};
+  const lines = String(text || "").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.indexOf("##") !== 0) continue;
+    const re = /\bpulse:([a-z_]+)=([^\s]+)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(trimmed)) !== null) {
+      const k = m[1].toLowerCase();
+      const v = m[2].trim();
+      if (k === "body") {
+        const b = pickOne(v, VALID_BODY);
+        if (b) out.body = b as any;
+      } else if (k === "dynamic") {
+        const d = pickOne(v, VALID_DYNAMIC);
+        if (d) out.dynamic = d;
+      } else if (k === "pacing") {
+        const p = pickOne(v, VALID_PACING);
+        if (p) out.pacing = p;
+      } else if (k === "poise") {
+        const p = pickOne(v, VALID_POISE);
+        if (p) out.poise = p;
+      } else if (k === "voice") {
+        const vc = pickOne(v, VALID_VOICE);
+        if (vc) out.voice = vc;
+      } else if (k === "sexting") {
+        const sx = pickOne(v, VALID_SEXTING);
+        if (sx) out.sexting = sx;
+      } else if (k === "vocab") {
+        const vb = pickOne(v, VALID_VOCAB);
+        if (vb) out.vocab = vb;
+      } else if (k === "refractory") {
+        const rf = pickOne(v, VALID_REFRACTORY);
+        if (rf) out.refractory = rf;
+      } else if (k === "stamina") {
+        const st = pickOne(v, VALID_STAMINA);
+        if (st) out.stamina = st;
+      } else if (k === "toy_response") {
+        const tr = pickOne(v, VALID_TOY_RESPONSE);
+        if (tr) out.toyResponse = tr;
+      } else if (k === "afterglow") {
+        const ag = pickOne(v, VALID_AFTERGLOW);
+        if (ag) out.afterglow = ag;
+      } else if (k === "drive") {
+        const dr = pickOne(v, VALID_DRIVE);
+        if (dr) out.drive = dr;
+      } else if (k === "focus") {
+        const fc = pickOne(v, VALID_FOCUS);
+        if (fc) out.focusBrakeSens = fc;
+      } else if (k === "risk") {
+        const rk = pickOne(v, VALID_RISK);
+        if (rk) out.riskBrakeSens = rk;
+      } else if (k === "risk_thrill") {
+        if (v.toLowerCase() === "true") out.riskThrill = true;
+        else if (v.toLowerCase() === "false") out.riskThrill = false;
+      } else if (k === "turn_ons") {
+        const arr = splitList(v, 6, true);
+        if (arr.length) out.turnOns = arr;
+      } else if (k === "erogenous") {
+        const arr = splitList(v, 5, true);
+        if (arr.length) out.erogenous = arr;
+      } else if (k === "turn_offs") {
+        const arr = splitList(v, 6, true);
+        if (arr.length) out.turnOffs = arr;
+      } else if (k === "limits") {
+        const arr = splitList(v, 6, true);
+        if (arr.length) out.limits = arr;
+      } else if (k === "traits") {
+        const arr = String(v || "").split(",").map(x => x.trim().toLowerCase()).filter(t => t && VALID_TRAIT_IDS.indexOf(t) !== -1).slice(0, 6);
+        if (arr.length) out.traits = arr;
+      } else if (k === "note") {
+        const note = v.replace(/_/g, " ").trim().slice(0, 160);
+        if (note && note.toLowerCase() !== "none") out.fantasyNote = note;
+      }
+      // Note: pulse:link= is parsed in Phase 3 (Pulse 1.1.0).
+    }
+  }
+  return out;
+}
+
+function getEffectiveProfile(state: PulseState, entityId: string, isPersona: boolean): Required<Omit<PulseProfileFields, "body">> & { body: "penis" | "vulva" | "both" | null } {
+  const base = {
+    body: null as "penis" | "vulva" | "both" | null,
+    dynamic: "responsive",
+    pacing: "steady",
+    poise: "mid",
+    voice: "expressive",
+    sexting: "teasing",
+    vocab: "inherit",
+    refractory: "normal",
+    stamina: "normal",
+    toyResponse: "normal",
+    afterglow: "cuddly",
+    drive: "mid",
+    focusBrakeSens: "mid",
+    riskBrakeSens: "mid",
+    riskThrill: false,
+    turnOns: [] as string[],
+    erogenous: [] as string[],
+    turnOffs: [] as string[],
+    limits: [] as string[],
+    traits: [] as string[],
+    fantasyNote: "",
+    anatomy: ""
+  };
+  if (isPersona) {
+    const pData = ensurePersonaData(state, entityId);
+    const b = pData.body;
+    return {
+      ...base,
+      body: b.bodyWords || null,
+      poise: b.poise || "mid",
+      pacing: b.pacing || "steady",
+      drive: b.drive || "mid",
+      focusBrakeSens: b.focusBrakeSens || "mid",
+      riskBrakeSens: b.riskBrakeSens || "mid",
+      riskThrill: b.riskThrill === true,
+      toyResponse: b.toyResponse || "normal",
+      refractory: b.refractory || "normal",
+      stamina: b.staminaPref || "normal",
+      traits: Array.isArray(b.traits) ? b.traits.slice(0, 6) : [],
+      fantasyNote: b.fantasyNote || ""
+    };
+  }
+  const lore = _loreTagsById[entityId] || {};
+  const ov = state.profiles[entityId]?.overrides || {};
+  return {
+    ...base,
+    ...lore,
+    ...ov,
+    body: (ov.body !== undefined ? ov.body : (lore.body !== undefined ? lore.body : null)) || null,
+    turnOns: Array.isArray(ov.turnOns) ? ov.turnOns : (Array.isArray(lore.turnOns) ? lore.turnOns : []),
+    erogenous: Array.isArray(ov.erogenous) ? ov.erogenous : (Array.isArray(lore.erogenous) ? lore.erogenous : []),
+    turnOffs: Array.isArray(ov.turnOffs) ? ov.turnOffs : (Array.isArray(lore.turnOffs) ? lore.turnOffs : []),
+    limits: Array.isArray(ov.limits) ? ov.limits : (Array.isArray(lore.limits) ? lore.limits : []),
+    traits: Array.isArray(ov.traits) ? ov.traits.slice(0, 6) : (Array.isArray(lore.traits) ? lore.traits.slice(0, 6) : []),
+    fantasyNote: ov.fantasyNote !== undefined ? ov.fantasyNote : (lore.fantasyNote || ""),
+    anatomy: ov.anatomy || ""
+  };
+}
+
+function detectProfileConflicts(profile: { traits: string[]; refractory: string; paceLock?: string }): string[] {
+  const warnings: string[] = [];
+  const t = profile.traits || [];
+  const has = (id: string) => t.indexOf(id) !== -1;
+  if (has("no_pleasure")) {
+    const clash = NO_PLEASURE_CONFLICTS.filter(id => has(id));
+    if (clash.length) warnings.push(`no_pleasure overrides: ${clash.join(", ")}`);
+  }
+  if (has("orgasm_lock")) {
+    if (has("quick_peak")) warnings.push("orgasm_lock overrides quick_peak");
+    if (profile.refractory === "cascade") warnings.push("orgasm_lock overrides refractory=cascade");
+    if (profile.paceLock === "let_peak") warnings.push("orgasm_lock overrides let_peak");
+  }
+  if (has("numbed") && has("hypersensitive")) warnings.push("numbed overrides hypersensitive");
+  if (has("hard_to_peak") && has("quick_peak")) warnings.push("hard_to_peak overrides quick_peak");
+  if (has("pain_to_pleasure") && has("no_pain_brake")) warnings.push("pain_to_pleasure overrides no_pain_brake");
+  return warnings;
+}
+
+function ensurePhysiology(state: PulseState, personaId: string, entityId: string): PulsePhysiology {
+  const pData = ensurePersonaData(state, personaId);
+  const now = nowMinutes(state);
+  if (!pData.physiology[entityId]) {
+    const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+    pData.physiology[entityId] = defaultPhysiology(prof.poise, prof.traits, now);
+  }
+  const phy = pData.physiology[entityId];
+  if (!Array.isArray(phy.brakeReasons)) phy.brakeReasons = [];
+  if (!Array.isArray(phy.marks)) phy.marks = [];
+  if (!Array.isArray(phy.stimuli)) phy.stimuli = [];
+  if (!Array.isArray(phy.modifiers)) phy.modifiers = [];
+  if (!Array.isArray(phy.offscreenLinkHits)) phy.offscreenLinkHits = [];
+  return phy;
+}
+
+function shiftTimestamp(ts: number | null, oldNow: number, newNow: number): number | null {
+  if (typeof ts !== "number" || !Number.isFinite(ts)) return null;
+  return newNow + (ts - oldNow);
+}
+
+function syncClockMode(state: PulseState, clockEnabled: boolean, newNowTs: number): void {
+  const nextMode: "phone" | "real" = clockEnabled ? "phone" : "real";
+  if (state.clockMode === nextMode) {
+    state.lastClockTs = newNowTs;
+    return;
+  }
+  const oldNow = typeof state.lastClockTs === "number" && Number.isFinite(state.lastClockTs) ? state.lastClockTs : newNowTs;
+  for (const pid of Object.keys(state.personas)) {
+    const pData = state.personas[pid];
+    for (const eid of Object.keys(pData.physiology || {})) {
+      const phy = pData.physiology[eid];
+      phy.refractoryUntilTs = shiftTimestamp(phy.refractoryUntilTs, oldNow, newNowTs);
+      phy.afterglowUntilTs = shiftTimestamp(phy.afterglowUntilTs, oldNow, newNowTs);
+      phy.lastUpdatedTs = shiftTimestamp(phy.lastUpdatedTs, oldNow, newNowTs) ?? newNowTs;
+      for (const m of phy.marks || []) m.expiresAtTs = shiftTimestamp(m.expiresAtTs, oldNow, newNowTs) ?? newNowTs;
+      for (const st of phy.stimuli || []) {
+        st.expiresAt = shiftTimestamp(st.expiresAt, oldNow, newNowTs) ?? newNowTs;
+        st.updatedAt = shiftTimestamp(st.updatedAt, oldNow, newNowTs) ?? newNowTs;
+      }
+      for (const mod of phy.modifiers || []) {
+        if (typeof mod.expiresAt === "number") mod.expiresAt = shiftTimestamp(mod.expiresAt, oldNow, newNowTs);
+        mod.updatedAt = shiftTimestamp(mod.updatedAt, oldNow, newNowTs) ?? newNowTs;
+      }
+      if (phy.recentLinkEcho && typeof phy.recentLinkEcho.atTs === "number") {
+        phy.recentLinkEcho.atTs = shiftTimestamp(phy.recentLinkEcho.atTs, oldNow, newNowTs) ?? newNowTs;
+      }
+      for (const h of phy.offscreenLinkHits || []) {
+        h.atTs = shiftTimestamp(h.atTs, oldNow, newNowTs) ?? newNowTs;
+      }
+    }
+    for (const scKey of Object.keys(pData.scenes || {})) {
+      const sc = pData.scenes[scKey];
+      sc.lastPassageTs = shiftTimestamp(sc.lastPassageTs, oldNow, newNowTs) ?? newNowTs;
+    }
+    for (const lnk of pData.links || []) {
+      if (typeof lnk.expiresAt === "number") lnk.expiresAt = shiftTimestamp(lnk.expiresAt, oldNow, newNowTs);
+    }
+    for (const ech of pData.pendingLinkEchoes || []) {
+      if (typeof ech.deliverAtTs === "number") ech.deliverAtTs = shiftTimestamp(ech.deliverAtTs, oldNow, newNowTs);
+      ech.createdAtTs = shiftTimestamp(ech.createdAtTs, oldNow, newNowTs) ?? newNowTs;
+    }
+  }
+  for (const pk of Object.keys(state.pairs)) {
+    const pair = state.pairs[pk];
+    pair.lastTensionCueTs = shiftTimestamp(pair.lastTensionCueTs, oldNow, newNowTs);
+    if (pair.totals) pair.totals.lastIntimateTs = shiftTimestamp(pair.totals.lastIntimateTs, oldNow, newNowTs);
+  }
+  state.clockMode = nextMode;
+  state.lastClockTs = newNowTs;
+}
+
+function pruneDeletedContacts(state: PulseState): boolean {
+  if (!_contacts.length) return false;
+  const alive = new Set<string>();
+  alive.add(_persona.personaId);
+  alive.add(PROTAGONIST_ID);
+  for (const pid of Object.keys(state.personas)) alive.add(pid);
+  for (const c of _contacts) {
+    if (c && c.lorebookId) alive.add(String(c.lorebookId));
+  }
+  let changed = false;
+  for (const cid of Object.keys(state.profiles)) {
+    if (!alive.has(cid)) { delete state.profiles[cid]; changed = true; }
+  }
+  for (const pk of Object.keys(state.pairs)) {
+    const cid = pk.split("|")[0];
+    if (cid && !alive.has(cid)) { delete state.pairs[pk]; changed = true; }
+  }
+  for (const pid of Object.keys(state.personas)) {
+    const pData = state.personas[pid];
+    for (const eid of Object.keys(pData.physiology)) {
+      if (!alive.has(eid)) { delete pData.physiology[eid]; changed = true; }
+    }
+    for (const scKey of Object.keys(pData.scenes)) {
+      const sc = pData.scenes[scKey];
+      const nextP = sc.participantIds.filter(id => alive.has(id));
+      if (nextP.length !== sc.participantIds.length) { sc.participantIds = nextP; changed = true; }
+      for (const eid of Object.keys(sc.byParticipant || {})) {
+        if (!alive.has(eid)) { delete sc.byParticipant[eid]; changed = true; }
+      }
+      if (sc.contactId && !sc.isGroup && !alive.has(sc.contactId)) {
+        delete pData.scenes[scKey];
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+async function refreshHostData(force: boolean = false): Promise<void> {
+  const now = Date.now();
+  if (!force && now - _lastHostSyncAt < 8000) return;
+  _lastHostSyncAt = now;
+  const state = await loadState();
+  try {
+    const info = await extClient.rpc<any>("getHostInfo", {}, 10000);
+    if (info) {
+      if (typeof info.apiVersion === "string" && info.apiVersion) extClient.hostApiVersion = info.apiVersion;
+      _adultContent = info.adultContentEnabled === true;
+      if (info.persona && info.persona.personaId) {
+        _persona = { personaId: String(info.persona.personaId), displayName: String(info.persona.displayName || "Player") };
+      }
+      if (info.clock) {
+        const enabled = info.clock.enabled === true;
+        _clock.enabled = enabled;
+        _clock.hour = Number(info.clock.hour) || 0;
+        _clock.minute = Number(info.clock.minute) || 0;
+        _clock.formatted = String(info.clock.formatted || "");
+        if (!enabled) {
+          syncClockMode(state, false, realNowMinutes());
+          _clock.currTs = realNowMinutes();
+        }
+      }
+    }
+  } catch {}
+  try {
+    const cRes = await extClient.rpc<any>("getContacts", { includeHidden: true }, 10000);
+    if (cRes && Array.isArray(cRes.contacts)) _contacts = cRes.contacts;
+  } catch {}
+  try {
+    const ids: string[] = [_persona.personaId];
+    for (const c of _contacts) {
+      if (c && !c.isGroup && c.lorebookId && c.lorebookId !== SYSTEM_ID && ids.indexOf(c.lorebookId) === -1) {
+        ids.push(c.lorebookId);
+      }
+    }
+    const aRes = await extClient.rpc<any>("isAdult", { contactIds: ids.slice(0, 200) }, 10000);
+    if (aRes && aRes.results && typeof aRes.results === "object") {
+      _adultById = aRes.results;
+    } else {
+      _adultById = null;
+    }
+  } catch {
+    _adultById = null;
+  }
+  try {
+    const lRes = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: true }, 10000);
+    const list = Array.isArray(lRes?.entries) ? lRes.entries : (Array.isArray(lRes) ? lRes : []);
+    _loreEntries = list;
+    const nextTags: Record<string, PulseProfileFields> = {};
+    for (const entry of list) {
+      if (!entry || !entry.id) continue;
+      const parsed = parsePulseLoreTags(String(entry.text || ""));
+      if (Object.keys(parsed).length > 0) nextTags[entry.id] = parsed;
+    }
+    _loreTagsById = nextTags;
+  } catch {}
+  if (pruneDeletedContacts(state)) await saveState(state);
+  ensurePersonaData(state, _persona.personaId);
+}
+
+// ============================================================================
+// PART 4: Dual-Control Physiology Engine & Hook B Clock Decay
+// ============================================================================
+
+function arousalBand(arousal: number): string {
+  if (arousal >= 100) return "peak";
+  if (arousal >= 85) return "edge";
+  if (arousal >= 65) return "high";
+  if (arousal >= 40) return "aroused";
+  if (arousal >= 20) return "warmed";
+  return "calm";
+}
+
+function effectiveTraits(prof: { traits: string[] }, phy: PulsePhysiology): string[] {
+  const set = new Set<string>(prof.traits || []);
+  for (const mod of phy.modifiers || []) {
+    if (Array.isArray(mod.traitsAdd)) {
+      for (const t of mod.traitsAdd) set.add(t);
+    }
+    if (Array.isArray(mod.traitsSuppress)) {
+      for (const t of mod.traitsSuppress) set.delete(t);
+    }
+  }
+  return Array.from(set);
+}
+
+function addBrakeReason(phy: PulsePhysiology, reason: string): void {
+  const r = String(reason || "").trim().slice(0, 32);
+  if (!r) return;
+  if (phy.brakeReasons.indexOf(r) === -1) {
+    phy.brakeReasons.push(r);
+    if (phy.brakeReasons.length > 3) phy.brakeReasons.shift();
+  }
+}
+
+function getRestingFloors(traits: string[]): { exc: number; arousal: number } {
+  if (traits.indexOf("no_pleasure") !== -1) return { exc: 0, arousal: 0 };
+  if (traits.indexOf("heat_cycle") !== -1) return { exc: 50, arousal: 45 };
+  return { exc: 0, arousal: 0 };
+}
+
+function recomputeRiskBrake(
+  phy: PulsePhysiology,
+  prof: ReturnType<typeof getEffectiveProfile>,
+  privacy: "private" | "semi_private" | "public",
+  familiarity: number,
+  traits: string[]
+): void {
+  const riskScale = RISK_SCALES[prof.riskBrakeSens] ?? 1.0;
+  let base = 0;
+  if (privacy === "semi_private") base = prof.riskThrill ? 20 : 45;
+  else if (privacy === "public") base = prof.riskThrill ? 40 : 75;
+  if (familiarity < 20) base += 20;
+  else if (familiarity >= 60) base -= 10;
+  if (traits.indexOf("visible_tell") !== -1 && privacy !== "private") base += 15;
+  phy.riskBrake = clamp(Math.round(Math.max(0, base) * riskScale), 0, 100);
+  if (privacy === "public") addBrakeReason(phy, "public space");
+  else if (privacy === "semi_private") addBrakeReason(phy, "others nearby");
+}
+
+function clearOverstimulationIfReady(phy: PulsePhysiology, nowTs: number): void {
+  if (!phy.overstimulated) return;
+  const maxStim = (phy.stimuli || []).reduce((m: number, s: any) => Math.max(m, Number(s?.intensity) || 0), 0);
+  if ((phy.refractoryUntilTs === null || nowTs >= phy.refractoryUntilTs) && maxStim <= 10) {
+    phy.overstimulated = false;
+    phy.overstimIdleMinutes = 0;
+  } else if (phy.overstimIdleMinutes >= 15 && maxStim <= 0) {
+    phy.overstimulated = false;
+    phy.overstimIdleMinutes = 0;
+  }
+}
+
+function triggerClimax(
+  state: PulseState,
+  personaId: string,
+  entityId: string,
+  scene: PulseScene | null,
+  nowTs: number,
+  deltas?: PulseDeltaItem[]
+): void {
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const traits = effectiveTraits(prof, phy);
+  if (traits.indexOf("no_pleasure") !== -1 || traits.indexOf("orgasm_lock") !== -1) return;
+
+  const refRule = REFRACTORY_RULES[prof.refractory] || REFRACTORY_RULES.normal;
+  const stamScale = STAMINA_DRAIN_SCALES[prof.stamina] ?? 1.0;
+  const beforeArousal = phy.arousal;
+  const beforeComp = phy.composure;
+  const beforeSens = phy.sensitivity;
+  const beforeStam = phy.stamina;
+
+  if (deltas) {
+    deltas.push({ target: `${entityId}.refractoryUntilTs`, kind: "snapshot", before: phy.refractoryUntilTs });
+    deltas.push({ target: `${entityId}.afterglowUntilTs`, kind: "snapshot", before: phy.afterglowUntilTs });
+    deltas.push({ target: `${entityId}.overstimulated`, kind: "snapshot", before: phy.overstimulated });
+    deltas.push({ target: `${entityId}.marks`, kind: "snapshot", before: safeClone(phy.marks) });
+  }
+
+  phy.totalClimaxCount += 1;
+  phy.justPeaked = true;
+  if (scene && scene.byParticipant[entityId]) {
+    if (deltas) {
+      deltas.push({ target: `scene:${entityId}.sceneClimaxCount`, kind: "snapshot", before: scene.byParticipant[entityId].sceneClimaxCount });
+      deltas.push({ target: `scene:${entityId}.selfTouch`, kind: "snapshot", before: scene.byParticipant[entityId].selfTouch });
+    }
+    scene.byParticipant[entityId].sceneClimaxCount += 1;
+    scene.byParticipant[entityId].peakArousal = Math.max(scene.byParticipant[entityId].peakArousal, 100);
+    scene.byParticipant[entityId].selfTouch = "none";
+  }
+
+  if (traits.indexOf("energy_drain") !== -1) {
+    phy.stamina = clamp(phy.stamina + 15, 0, 100);
+  } else {
+    let drain = randInt(20, 30);
+    if (traits.indexOf("post_peak_collapse") !== -1) drain = randInt(35, 45);
+    phy.stamina = clamp(phy.stamina - Math.round(drain * stamScale), 0, 100);
+  }
+
+  if (traits.indexOf("post_peak_collapse") !== -1) {
+    phy.composure = Math.min(phy.composure, 5);
+  }
+
+  if (prof.refractory === "cascade" && phy.stamina >= 15) {
+    phy.sensitivity = clamp(phy.sensitivity + 15, 0, 100);
+    phy.arousal = clamp(phy.arousal - refRule.drop, 0, 100);
+    phy.refractoryUntilTs = null;
+  } else {
+    phy.sensitivity = randInt(90, 100);
+    phy.arousal = clamp(phy.arousal - refRule.drop, 0, 100);
+    phy.refractoryUntilTs = refRule.minutes > 0 ? nowTs + refRule.minutes : null;
+  }
+
+  const agMin = randInt(15, 30) * (traits.indexOf("touch_starved") !== -1 ? 2 : 1);
+  phy.afterglowUntilTs = nowTs + agMin;
+  phy.excitation = Math.max(getRestingFloors(traits).exc, Math.round(phy.excitation * 0.45));
+  phy.lastUpdatedTs = nowTs;
+
+  // Optional light aftermath mark on climax.
+  if (phy.marks.length < MAX_MARKS && !phy.marks.some(m => m.kind === "aftermath")) {
+    phy.marks.push({
+      id: `mk_${nowTs}_${randInt(10, 99)}`,
+      text: "flushed and breathless",
+      kind: "aftermath",
+      expiresAtTs: nowTs + 120,
+      clearsOnBathe: true
+    });
+  }
+
+  if (deltas) {
+    deltas.push({ target: `${entityId}.arousal`, kind: "delta", delta: phy.arousal - beforeArousal });
+    deltas.push({ target: `${entityId}.composure`, kind: "delta", delta: phy.composure - beforeComp });
+    deltas.push({ target: `${entityId}.sensitivity`, kind: "delta", delta: phy.sensitivity - beforeSens });
+    deltas.push({ target: `${entityId}.stamina`, kind: "delta", delta: phy.stamina - beforeStam });
+  }
+}
+
+function applyExcitationDelta(
+  state: PulseState,
+  personaId: string,
+  entityId: string,
+  rawExcGain: number,
+  rawSensGain: number,
+  focusDelta: number,
+  riskDelta: number,
+  scene: PulseScene | null,
+  nowTs: number,
+  deltas?: PulseDeltaItem[]
+): { arousedGain: number; surged: boolean; climaxed: boolean } {
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const traits = effectiveTraits(prof, phy);
+  const speed = clamp(state.settings.speed || 1.0, 0.5, 2.0);
+  const hasNoPleasure = traits.indexOf("no_pleasure") !== -1;
+  const hasOrgasmLock = traits.indexOf("orgasm_lock") !== -1;
+  const hasNumbed = traits.indexOf("numbed") !== -1;
+  const hasHyper = traits.indexOf("hypersensitive") !== -1;
+  const hasHeat = traits.indexOf("heat_cycle") !== -1;
+  const hasMindFog = traits.indexOf("mind_fog") !== -1;
+  const hasEdgeAddict = traits.indexOf("edge_addict") !== -1;
+  const hasQuickPeak = traits.indexOf("quick_peak") !== -1;
+  const hasHardToPeak = traits.indexOf("hard_to_peak") !== -1;
+  const paceLock = scene ? scene.paceLock : "natural";
+
+  const driveScale = hasNoPleasure ? 0 : (DRIVE_SCALES[prof.drive] ?? 1.0);
+  const focusScale = FOCUS_SCALES[prof.focusBrakeSens] ?? 1.0;
+  const riskScale = RISK_SCALES[prof.riskBrakeSens] ?? 1.0;
+  const pacingScale = PACING_SCALES[prof.pacing] ?? 1.0;
+
+  const beforeExc = phy.excitation;
+  const beforeArousal = phy.arousal;
+  const beforeComp = phy.composure;
+  const beforeSens = phy.sensitivity;
+  const beforeFocus = phy.focusBrake;
+  const beforeRisk = phy.riskBrake;
+  const prevBrakeLoad = Math.max(phy.focusBrake, phy.riskBrake);
+
+  if (focusDelta !== 0) phy.focusBrake = clamp(phy.focusBrake + Math.round(focusDelta * focusScale), 0, 100);
+  if (riskDelta !== 0) phy.riskBrake = clamp(phy.riskBrake + Math.round(riskDelta * riskScale), 0, 100);
+  if (paceLock === "let_peak" && !hasOrgasmLock && scene && (scene.stage === "escalation" || scene.stage === "peak")) {
+    phy.focusBrake = Math.max(0, phy.focusBrake - 10);
+  }
+  if (hasEdgeAddict && arousalBand(phy.arousal) === "edge") {
+    phy.focusBrake = Math.max(0, phy.focusBrake - 10);
+  }
+
+  const brakeLoad = Math.max(phy.focusBrake, phy.riskBrake);
+  const damp = 1 - 0.75 * (brakeLoad / 100);
+  const coolMult = 1 + 0.5 * (brakeLoad / 100);
+
+  let arousalCap = 100;
+  if (hasNoPleasure) arousalCap = 0;
+  else if (hasNumbed) arousalCap = 45;
+  else if (hasOrgasmLock || paceLock === "build_slow") arousalCap = 94;
+
+  let arousalGain = 0;
+  if (hasNoPleasure) {
+    phy.excitation = 0;
+    phy.arousal = 0;
+    phy.sensitivity = 0;
+  } else {
+    if (rawExcGain > 0) {
+      phy.excitation = clamp(phy.excitation + Math.round(rawExcGain * driveScale * speed), 0, 100);
+      arousalGain = Math.round(rawExcGain * driveScale * pacingScale * (1 + phy.sensitivity / 200) * damp * speed);
+      if (paceLock === "let_peak" && !hasOrgasmLock && phy.arousal > 65) {
+        arousalGain = Math.round(arousalGain * 1.25);
+      }
+      phy.arousal = clamp(phy.arousal + arousalGain, 0, arousalCap);
+      let compDrop = Math.round(arousalGain * 0.65);
+      if (brakeLoad >= 50) compDrop = Math.round(compDrop * 0.5);
+      if (hasMindFog && phy.arousal >= 60) compDrop = Math.round(compDrop * 1.5);
+      if (hasHyper) compDrop = Math.round(compDrop * 1.3);
+      phy.composure = clamp(phy.composure - compDrop, 0, 100);
+    } else if (rawExcGain < 0) {
+      const floor = hasHeat ? (phy.refractoryUntilTs && nowTs < phy.refractoryUntilTs ? { exc: 0, arousal: 0 } : { exc: 50, arousal: 45 }) : { exc: 0, arousal: 0 };
+      phy.excitation = clamp(phy.excitation + Math.round(rawExcGain * coolMult * speed), floor.exc, 100);
+      const arousalDrop = Math.round(rawExcGain * coolMult * speed);
+      phy.arousal = clamp(phy.arousal + arousalDrop, floor.arousal, 100);
+    }
+
+    if (rawSensGain !== 0) {
+      let sg = rawSensGain;
+      if (hasNumbed && sg > 0) sg *= 0.5;
+      if (hasHyper && sg > 0) sg *= 2;
+      const sensFloor = hasHyper ? 60 : 0;
+      phy.sensitivity = clamp(phy.sensitivity + Math.round(sg), sensFloor, 100);
+    }
+    if ((paceLock === "build_slow" || hasOrgasmLock) && rawExcGain > 0 && phy.arousal >= 85) {
+      phy.sensitivity = clamp(phy.sensitivity + (hasOrgasmLock ? 3 : 2), 0, 100);
+    }
+    if (hasEdgeAddict && rawExcGain > 0 && arousalBand(phy.arousal) === "edge") {
+      phy.sensitivity = clamp(phy.sensitivity + 3, 0, 100);
+    }
+  }
+
+  // Coiled-spring tension when accelerator >= 55 and brakeLoad >= 50.
+  if (rawExcGain > 0 && phy.excitation >= 55 && brakeLoad >= 50 && entityId !== personaId && !(scene && scene.personaAbsent)) {
+    const pair = ensurePair(state, entityId, personaId);
+    pair.tension = clamp(pair.tension + 2, 0, 100);
+  }
+
+  // Overstimulation during refractory.
+  if (rawExcGain > 0 && phy.refractoryUntilTs !== null && nowTs < phy.refractoryUntilTs) {
+    if (prof.refractory === "sensitive") {
+      phy.overstimulated = true;
+      phy.overstimIdleMinutes = 0;
+      phy.focusBrake = clamp(phy.focusBrake + Math.round(50 * focusScale), 0, 100);
+      addBrakeReason(phy, "overstimulated");
+    } else if ((prof.refractory === "short" || prof.refractory === "normal" || prof.refractory === "long") && rawExcGain >= 12) {
+      phy.overstimulated = true;
+      phy.overstimIdleMinutes = 0;
+      phy.focusBrake = clamp(phy.focusBrake + Math.round(50 * focusScale), 0, 100);
+      addBrakeReason(phy, "overstimulated");
+    }
+  }
+
+  // Brake-release surge.
+  let surged = false;
+  if (!hasNoPleasure && phy.excitation >= 55 && prevBrakeLoad - brakeLoad >= 25 && brakeLoad <= 30) {
+    const surge = clamp(Math.round((phy.excitation - 40) * 0.45 * pacingScale), 10, 25);
+    phy.arousal = clamp(phy.arousal + surge, 0, arousalCap);
+    phy.composure = clamp(phy.composure - Math.round(surge * 0.8), 0, 100);
+    phy.justSurged = true;
+    surged = true;
+  }
+
+  // Auto-climax check.
+  let climaxed = false;
+  const threshold = hasQuickPeak ? 88 : 100;
+  const stageAllowsPeak = scene && (scene.stage === "escalation" || scene.stage === "peak" || scene.stage === "mutual_play");
+  const blocked = hasNoPleasure || hasOrgasmLock || hasNumbed || paceLock === "build_slow" ||
+    (hasHardToPeak && (phy.sensitivity < 75 || brakeLoad > 30));
+  if (!blocked && stageAllowsPeak && phy.arousal >= threshold) {
+    triggerClimax(state, personaId, entityId, scene, nowTs, deltas);
+    climaxed = true;
+  }
+
+  if (scene && scene.byParticipant[entityId]) {
+    scene.byParticipant[entityId].peakArousal = Math.max(scene.byParticipant[entityId].peakArousal, phy.arousal);
+  }
+  phy.lastUpdatedTs = nowTs;
+
+  if (deltas) {
+    if (phy.excitation !== beforeExc) deltas.push({ target: `${entityId}.excitation`, kind: "delta", delta: phy.excitation - beforeExc });
+    if (phy.arousal !== beforeArousal) deltas.push({ target: `${entityId}.arousal`, kind: "delta", delta: phy.arousal - beforeArousal });
+    if (phy.composure !== beforeComp) deltas.push({ target: `${entityId}.composure`, kind: "delta", delta: phy.composure - beforeComp });
+    if (phy.sensitivity !== beforeSens) deltas.push({ target: `${entityId}.sensitivity`, kind: "delta", delta: phy.sensitivity - beforeSens });
+    if (phy.focusBrake !== beforeFocus) deltas.push({ target: `${entityId}.focusBrake`, kind: "delta", delta: phy.focusBrake - beforeFocus });
+    if (phy.riskBrake !== beforeRisk) deltas.push({ target: `${entityId}.riskBrake`, kind: "delta", delta: phy.riskBrake - beforeRisk });
+  }
+  return { arousedGain: arousalGain, surged, climaxed };
+}
+
+function endScene(state: PulseState, personaId: string, sceneKey: string, nowTs: number, coolMeters: boolean = false): void {
+  const pData = ensurePersonaData(state, personaId);
+  const sc = pData.scenes[sceneKey];
+  if (!sc) return;
+  for (const eid of Object.keys(sc.byParticipant || {})) {
+    const bp = sc.byParticipant[eid];
+    const phy = ensurePhysiology(state, personaId, eid);
+    const prof = getEffectiveProfile(state, eid, eid === personaId);
+    const traits = effectiveTraits(prof, phy);
+    if (eid !== personaId && bp.peakArousal >= 45 && bp.withPersona !== false) {
+      const pair = ensurePair(state, eid, personaId);
+      if (bp.sceneClimaxCount === 0) {
+        pair.tension = clamp(pair.tension + Math.round((bp.peakArousal - 30) * 0.5), 0, 100);
+      } else if (sc.mode === "sexting") {
+        pair.tension = clamp(pair.tension + Math.round((bp.peakArousal - 30) * 0.25), 0, 100);
+      }
+    }
+    const floors = getRestingFloors(traits);
+    if (coolMeters) {
+      phy.excitation = floors.exc;
+      phy.arousal = floors.arousal;
+      phy.composure = Math.max(phy.composure, POISE_BASELINES[prof.poise] ?? 65);
+    } else {
+      phy.excitation = Math.min(phy.excitation, floors.exc);
+      phy.arousal = Math.min(phy.arousal, floors.arousal);
+    }
+    phy.overstimulated = false;
+    phy.overstimIdleMinutes = 0;
+    phy.justSurged = false;
+    phy.justPeaked = false;
+    phy.lastUpdatedTs = nowTs;
+    bp.heatedTurns = 0;
+    bp.sceneClimaxCount = 0;
+    bp.peakArousal = phy.arousal;
+    bp.selfTouch = "none";
+    bp.counted = false;
+    delete bp.withPersona;
+  }
+  sc.active = false;
+  sc.nudge = "";
+}
+
+function handleClockTick(data: any): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    const state = await loadState();
+    const tickSeq = Number(data.tickSeq) || 0;
+    if (tickSeq > 0 && tickSeq <= state.lastTickSeq && data.reason !== "sync") return;
+    const currTs = typeof data.currTimestamp === "number" && Number.isFinite(data.currTimestamp) ? data.currTimestamp : realNowMinutes();
+    const clockObj = data.clock || {};
+    const clockEnabled = clockObj.enabled !== false;
+    _clock.enabled = clockEnabled;
+    _clock.currTs = currTs;
+    _clock.hour = Number(clockObj.hour) || 0;
+    _clock.minute = Number(clockObj.minute) || 0;
+    _clock.formatted = String(clockObj.formatted || "");
+
+    const prevMode = state.clockMode;
+    const hadPriorClock = typeof state.lastClockTs === "number";
+    syncClockMode(state, clockEnabled, currTs);
+    if (hadPriorClock && prevMode !== state.clockMode) {
+      await saveState(state);
+      return;
+    }
+
+    const deltaMinutes = typeof data.deltaMinutes === "number" && Number.isFinite(data.deltaMinutes) ? data.deltaMinutes : 0;
+    if (tickSeq > 0) state.lastTickSeq = tickSeq;
+    state.lastClockTs = currTs;
+
+    if (deltaMinutes < 0) {
+      // Backward clock jump: no negative decay, validate per-kind max lifetimes.
+      for (const pid of Object.keys(state.personas)) {
+        const pData = state.personas[pid];
+        for (const eid of Object.keys(pData.physiology)) {
+          const phy = pData.physiology[eid];
+          if (phy.refractoryUntilTs !== null && phy.refractoryUntilTs - currTs > 120) phy.refractoryUntilTs = null;
+          if (phy.afterglowUntilTs !== null && phy.afterglowUntilTs - currTs > 120) phy.afterglowUntilTs = null;
+          phy.marks = (phy.marks || []).filter(m => m.expiresAtTs - currTs <= 2880);
+          phy.stimuli = (phy.stimuli || []).filter((s: any) => (s.expiresAt || 0) - currTs <= 720);
+          phy.offscreenLinkHits = (phy.offscreenLinkHits || []).filter((h: any) => (h.atTs || 0) <= currTs);
+        }
+      }
+      await saveState(state);
+      await pushAllContexts(state);
+      return;
+    }
+
+    if (deltaMinutes >= 120) {
+      // Large forward jump: end idle scenes and reset meters.
+      for (const pid of Object.keys(state.personas)) {
+        const pData = state.personas[pid];
+        for (const scKey of Object.keys(pData.scenes)) {
+          if (pData.scenes[scKey].active) endScene(state, pid, scKey, currTs, true);
+        }
+        for (const eid of Object.keys(pData.physiology)) {
+          const phy = pData.physiology[eid];
+          const prof = getEffectiveProfile(state, eid, eid === pid);
+          const traits = effectiveTraits(prof, phy);
+          const floors = getRestingFloors(traits);
+          phy.excitation = floors.exc;
+          phy.arousal = floors.arousal;
+          phy.composure = Math.max(15, (POISE_BASELINES[prof.poise] ?? 65) - (traits.indexOf("heat_cycle") !== -1 ? 20 : 0));
+          phy.sensitivity = traits.indexOf("hypersensitive") !== -1 ? 60 : (traits.indexOf("no_pleasure") !== -1 ? 0 : 20);
+          phy.stamina = 100;
+          phy.focusBrake = 0;
+          phy.overstimulated = false;
+          phy.overstimIdleMinutes = 0;
+          if (phy.refractoryUntilTs !== null && currTs >= phy.refractoryUntilTs) phy.refractoryUntilTs = null;
+          if (phy.afterglowUntilTs !== null && currTs >= phy.afterglowUntilTs) phy.afterglowUntilTs = null;
+          phy.marks = (phy.marks || []).filter(m => currTs < m.expiresAtTs);
+          phy.lastUpdatedTs = currTs;
+        }
+      }
+      const fullDays = Math.floor(deltaMinutes / 1440);
+      if (fullDays > 0) {
+        for (const pk of Object.keys(state.pairs)) {
+          state.pairs[pk].tension = clamp(state.pairs[pk].tension - fullDays * 10, 0, 100);
+        }
+      }
+      await saveState(state);
+      await pushAllContexts(state);
+      return;
+    }
+
+    if (deltaMinutes > 0) {
+      const hrs = deltaMinutes / 60;
+      const idleTimeout = state.clockMode === "phone" ? 60 : 120;
+      for (const pid of Object.keys(state.personas)) {
+        const pData = state.personas[pid];
+        const activeEntities = new Set<string>();
+        for (const scKey of Object.keys(pData.scenes)) {
+          const sc = pData.scenes[scKey];
+          if (!sc.active) continue;
+          if (currTs - (sc.lastPassageTs || currTs) >= idleTimeout) {
+            endScene(state, pid, scKey, currTs, false);
+          } else {
+            for (const eid of sc.participantIds) activeEntities.add(eid);
+            activeEntities.add(pid);
+          }
+        }
+        for (const eid of Object.keys(pData.physiology)) {
+          const phy = pData.physiology[eid];
+          const prof = getEffectiveProfile(state, eid, eid === pid);
+          const traits = effectiveTraits(prof, phy);
+          const hasNoPleasure = traits.indexOf("no_pleasure") !== -1;
+          const hasHeat = traits.indexOf("heat_cycle") !== -1;
+          const inScene = activeEntities.has(eid);
+          if (phy.refractoryUntilTs !== null && currTs >= phy.refractoryUntilTs) phy.refractoryUntilTs = null;
+          if (phy.afterglowUntilTs !== null && currTs >= phy.afterglowUntilTs) phy.afterglowUntilTs = null;
+          if (!hasNoPleasure) {
+            const excDecay = (inScene ? 20 : 30) * hrs;
+            const arousalDecay = (inScene ? 15 : 25) * hrs;
+            const floors = getRestingFloors(traits);
+            const inRef = phy.refractoryUntilTs !== null && currTs < phy.refractoryUntilTs;
+            if (!hasHeat || inRef || phy.excitation > floors.exc) {
+              phy.excitation = clamp(phy.excitation - excDecay, hasHeat && !inRef ? floors.exc : 0, 100);
+            }
+            if (hasHeat && !inRef && phy.arousal < 45) {
+              phy.arousal = clamp(phy.arousal + 30 * hrs, 0, 45);
+            } else if (!hasHeat || inRef || phy.arousal > floors.arousal) {
+              phy.arousal = clamp(phy.arousal - arousalDecay, hasHeat && !inRef ? floors.arousal : 0, 100);
+            }
+            const sensFloor = traits.indexOf("hypersensitive") !== -1 ? 60 : 20;
+            if (phy.sensitivity > sensFloor) phy.sensitivity = clamp(phy.sensitivity - 15 * hrs, sensFloor, 100);
+          }
+          const poiseBase = Math.max(15, (POISE_BASELINES[prof.poise] ?? 65) - (hasHeat ? 20 : 0));
+          if (phy.composure < poiseBase) phy.composure = clamp(phy.composure + 20 * hrs, 0, poiseBase);
+          phy.focusBrake = clamp(phy.focusBrake - 25 * hrs, 0, 100);
+          phy.stamina = clamp(phy.stamina + 25 * hrs, 0, 100);
+          phy.overstimIdleMinutes += deltaMinutes;
+          clearOverstimulationIfReady(phy, currTs);
+          phy.marks = (phy.marks || []).filter(m => currTs < m.expiresAtTs);
+          if (phy.recentLinkEcho && currTs - (phy.recentLinkEcho.atTs || 0) >= 15) phy.recentLinkEcho = null;
+          phy.lastUpdatedTs = currTs;
+        }
+      }
+      const tensionDecay = (10 / 1440) * deltaMinutes;
+      for (const pk of Object.keys(state.pairs)) {
+        state.pairs[pk].tension = clamp(state.pairs[pk].tension - tensionDecay, 0, 100);
+      }
+      await saveState(state);
+      await pushAllContexts(state);
+      if (_isOpen && !_modalOpen) await renderActiveScreen();
+    }
+  });
+  return _eventQueue;
+}
+
+// ============================================================================
+// PART 5: Tier 1 Heuristic Engine, Scene Lifecycle, Undo & Scene Switch
+// ============================================================================
+
+const T1_TEASE_RE = /\b(teas(?:e|es|ed|ing)|flirt(?:s|ed|ing)?|wink(?:s|ed|ing)?|smirk(?:s|ed|ing)?|blush(?:es|ed|ing)?|bite(?:s|ing)?\s+(?:my|her|his|their)\s+lip|lip\s+bite|suggestive|naughty|playful(?:ly)?|bite(?:s|ing)?|whisper(?:s|ed|ing)?\s+in|lean(?:s|ed|ing)?\s+close)\b/i;
+const T1_TOUCH_RE = /\b(kiss(?:es|ed|ing)?|caress(?:es|ed|ing)?|strok(?:e|es|ed|ing)|fondl(?:e|es|ed|ing)|cup(?:s|ped|ping)?|grasp(?:s|ed|ing)?|grip(?:s|ped|ping)?|press(?:es|ed|ing)?\s+against|straddl(?:e|es|ed|ing)|unbutton(?:s|ed|ing)?|unzip(?:s|ped|ping)?|hike(?:s|d|ing)?\s+up|pull(?:s|ed|ing)?\s+aside|grinding|grind|rub(?:s|bed|bing)?|suck(?:s|ed|ing)?|lick(?:s|ed|ing)?|nibbl(?:e|es|ed|ing)|trail(?:s|ed|ing)?\s+(?:fingers|lips|kisses)|grope(?:s|d|ing)?|massag(?:e|es|ed|ing))\b/i;
+const T1_EXPLICIT_RE = /\b(thrust(?:s|ed|ing)?|fuck(?:s|ed|ing)?|penetra(?:te|tes|ted|ting)|inside\s+(?:me|her|him|them)|ride(?:s|ing)?|riding|pant(?:s|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed|ing)?|whimper(?:s|ed|ing)?|arch(?:es|ed|ing)?\s+back|clit|cock|pussy|dick|cunt|wet|hard|throbbing|slick|dripping|fingering|fingered|deepthroat|oral|blowjob|eat\s+(?:me|her|him|them)\s+out|spread(?:s|ing)?\s+(?:my|her|his|their)\s+legs)\b/i;
+const T1_DENIAL_RE = /\b(edge|edging|not\s+yet|hold\s+back|don'?t\s+stop|almost\s+there|so\s+close|make\s+me\s+wait|deny|denied|stop\s+right\s+there|ruin(?:ed)?|beg\s+for\s+it|keep\s+still)\b/i;
+const T1_BRAKE_FOCUS_RE = /\b(awkward|embarrassed|rushing|too\s+fast|wait\s+a\s+second|slow\s+down|self[- ]conscious|tired|exhausted|distracted|nervous|weird|uncomfortable|not\s+in\s+the\s+mood|headache)\b/i;
+const T1_BRAKE_RISK_RE = /\b(footsteps|someone\s+(?:is\s+)?coming|knock(?:s|ed|ing)?\s+on\s+the\s+door|might\s+hear|thin\s+walls|people\s+nearby|walking\s+by|camera|public|caught|interrupt(?:s|ed|ing)?|door\s+opened)\b/i;
+const T1_ROUGH_RE = /\b(slap(?:s|ped|ping)?|bite(?:s|ing)?\s+hard|spank(?:s|ed|ing)?|chok(?:e|es|ed|ing)|pin(?:s|ned|ning)?\s+hard|pull(?:s|ed|ing)?\s+(?:my|her|his|their)\s+hair|bruis(?:e|es|ed|ing)|rough(?:ly)?|harder|scratch(?:es|ed|ing)?)\b/i;
+const T1_RELEASE_FOCUS_RE = /\b(it'?s\s+okay|i\s+got\s+you|take\s+your\s+time|no\s+rush|gentle|gently|reassur(?:e|es|ed|ing)|trust\s+me|relax|breathe|i'?m\s+right\s+here)\b/i;
+const T1_RELEASE_RISK_RE = /\b(lock(?:s|ed|ing)?\s+the\s+door|deadbolt|bolted\s+the\s+door|alone\s+now|no\s+one\s+(?:is\s+)?here|nobody\s+(?:is\s+)?home|shut\s+the\s+blinds|curtains\s+closed|private\s+room|soundproof|empty\s+room)\b/i;
+const T1_WINDDOWN_RE = /\b(afterglow|ciddl|cuddl(?:e|es|ed|ing)|catch(?:ing)?\s+(?:my|our|her|his|their)\s+breath|pull(?:s|ed|ing)?\s+back|stop\s+for\s+now|let'?s\s+rest|fell\s+asleep|sleepy|done\s+for\s+tonight|need\s+a\s+minute|cooling\s+down)\b/i;
+// 1.0.1: "came", "inside" and "spilled over" are plain words in most sentences ("her hands
+// came up", "she came inside the house"), so they count only next to a word that settles it.
+const T1_CLIMAX_RE = /\b(cum(?:s|ming)?(?!\s+laude)|(?:i|he|she|they|we|you)\s+came\s+(?:(?:so|very|really)\s+)?(?:hard|undone|loudly|(?:apart\s+)?(?:inside|beneath|under|around)\s+(?:me|him|them|you|her(?!\s+[a-z]))\b|with\s+a\s+(?:\w+\s+)?(?:cry|moan|gasp|groan|shudder|whimper))|orgasm(?:s|ed|ing)?|climax(?:es|ed|ing)|climax(?!\s+(?:of|to|scene)\b)|finish(?:es|ed|ing)?\s+(?:hard|loudly)|finish(?:es|ed|ing)?\s+(?:all\s+over|inside)\s+(?:me|him|them|you|her(?!\s+[a-z]))|came\s+(?:so|very|really)\s+hard|shatter(?:s|ed|ing)?\s+over\s+the\s+edge|spill(?:s|ed|ing)?\s+inside\s+(?:me|him|them|you|her(?!\s+[a-z]))|release(?:d|s)?\s+(?:loudly|hard|shuddering)|buck(?:s|ed|ing)?\s+and\s+cry)\b/i;
+const T1_SELF_OPEN_RE = /\b(touch(?:ing)?\s+myself|fingering\s+myself|stroking\s+myself|rubbing\s+myself|playing\s+with\s+myself|masturbat(?:e|es|ed|ing)|jerking\s+off|jacking\s+off|hand\s+between\s+my\s+legs|hand\s+on\s+myself|one\s+hand\s+typing)\b/i;
+const T1_SELF_HIDDEN_RE = /\b(under\s+the\s+desk|under\s+the\s+blanket|beneath\s+the\s+covers|sneakily\s+touch|quietly\s+touch|secretly\s+touch|hiding\s+(?:my|her|his|their)\s+hand)\b/i;
+const T1_SELF_STOP_RE = /\b(pulled\s+(?:my|her|his|their)\s+hand\s+away|stopped\s+touching\s+myself|hands\s+off\s+myself)\b/i;
+
+function wordMatch(haystackLower: string, term: string): boolean {
+  const t = String(term || "").trim().toLowerCase();
+  if (!t) return false;
+  return haystackLower.indexOf(t) !== -1;
+}
+
+function escapeRegExpSimple(s: string): string {
+  return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function wholeWordMatch(haystackLower: string, word: string): boolean {
+  const w = String(word || "").trim().toLowerCase();
+  if (!w) return false;
+  const re = new RegExp(`\\b${escapeRegExpSimple(w)}\\b`, "i");
+  return re.test(haystackLower);
+}
+
+function resolveTier1Stage(
+  mode: "sexting" | "in_person" | "story",
+  arousal: number,
+  phy: PulsePhysiology,
+  nowTs: number,
+  selfTouch: "none" | "hidden" | "open",
+  hasTouch: boolean,
+  hasExplicit: boolean,
+  hasWinddown: boolean,
+  hasClimax: boolean
+): string {
+  const inAfterglow = phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs;
+  if (mode === "sexting") {
+    if ((inAfterglow && arousal < 50) || (hasWinddown && arousal < 60)) return "wind_down";
+    if (arousal >= 75 || selfTouch === "open") return "mutual_play";
+    if (arousal >= 55 || hasExplicit) return "explicit_tease";
+    if (arousal >= 35) return "suggestive";
+    if (arousal >= 20) return "flirting";
+    return "banter";
+  }
+  if (inAfterglow && arousal < 50) return "afterglow";
+  if (hasClimax || arousal >= 85) return "peak";
+  if (arousal >= 60 || hasExplicit) return "escalation";
+  if (arousal >= 35 || hasTouch) return "foreplay";
+  return "tension";
+}
+
+function ensureScene(
+  state: PulseState,
+  personaId: string,
+  sceneKey: string,
+  mode: "sexting" | "in_person" | "story",
+  contactId: string,
+  isGroup: boolean,
+  nowTs: number
+): PulseScene {
+  const pData = ensurePersonaData(state, personaId);
+  if (!pData.scenes[sceneKey]) {
+    pData.scenes[sceneKey] = {
+      contactId,
+      isGroup,
+      participantIds: [],
+      mode,
+      stage: mode === "sexting" ? "banter" : "tension",
+      paceLock: "natural",
+      nudge: "",
+      lastPassageTs: nowTs,
+      active: false,
+      byParticipant: {}
+    };
+  }
+  const sc = pData.scenes[sceneKey];
+  if (!Array.isArray(sc.participantIds)) sc.participantIds = [];
+  if (!sc.byParticipant || typeof sc.byParticipant !== "object") sc.byParticipant = {};
+  return sc;
+}
+
+function ensureParticipant(state: PulseState, personaId: string, sc: PulseScene, entityId: string): PulseSceneParticipant {
+  if (!sc.byParticipant[entityId]) {
+    const phy = ensurePhysiology(state, personaId, entityId);
+    sc.byParticipant[entityId] = defaultSceneParticipant(phy.arousal);
+  }
+  const bp = sc.byParticipant[entityId];
+  if (!Array.isArray(bp.displaced)) bp.displaced = [];
+  if (!Array.isArray(bp.bodyCues)) bp.bodyCues = [];
+  return bp;
+}
+
+function scanTextForCues(
+  text: string,
+  prof: ReturnType<typeof getEffectiveProfile>,
+  traits: string[],
+  mode: "sexting" | "in_person" | "story"
+): {
+  rawExc: number;
+  rawSens: number;
+  focusDelta: number;
+  riskDelta: number;
+  hasTouch: boolean;
+  hasExplicit: boolean;
+  hasWinddown: boolean;
+  hasClimax: boolean;
+  selfTouchAction: "" | "open" | "hidden" | "stop";
+  brakeNotes: string[];
+} {
+  const lower = String(text || "").toLowerCase();
+  let rawExc = 0;
+  let rawSens = 0;
+  let focusDelta = 0;
+  let riskDelta = 0;
+  const brakeNotes: string[] = [];
+  const hasTease = T1_TEASE_RE.test(lower);
+  const hasTouch = T1_TOUCH_RE.test(lower);
+  const hasExplicit = T1_EXPLICIT_RE.test(lower);
+  const hasDenial = T1_DENIAL_RE.test(lower);
+  const hasBrakeFocus = T1_BRAKE_FOCUS_RE.test(lower);
+  const hasBrakeRisk = T1_BRAKE_RISK_RE.test(lower);
+  const hasRough = T1_ROUGH_RE.test(lower);
+  const hasReleaseFocus = T1_RELEASE_FOCUS_RE.test(lower);
+  const hasReleaseRisk = T1_RELEASE_RISK_RE.test(lower);
+  const hasWinddown = T1_WINDDOWN_RE.test(lower);
+  const hasClimax = T1_CLIMAX_RE.test(lower);
+
+  if (hasTease) rawExc += 6;
+  if (hasTouch) {
+    rawExc += traits.indexOf("touch_starved") !== -1 ? 30 : 10;
+    rawSens += 3;
+  }
+  if (hasExplicit) {
+    rawExc += 15;
+    rawSens += 5;
+  }
+  if (hasDenial) {
+    rawExc += 6;
+    rawSens += 6;
+  }
+  if (hasWinddown) rawExc -= 15;
+
+  // turnOns / erogenous matching (capped +16 / -15 per passage, voice_trigger bonus)
+  let matchExc = 0;
+  let matchFocus = 0;
+  const hasVoiceTrigger = traits.indexOf("voice_trigger") !== -1;
+  const triggers = [...(prof.turnOns || []), ...(prof.erogenous || [])];
+  for (const term of triggers) {
+    if (wordMatch(lower, term)) {
+      if (hasVoiceTrigger) {
+        matchExc += 20;
+        matchFocus -= 15;
+      } else {
+        matchExc += 8;
+        matchFocus -= 8;
+      }
+    }
+  }
+  rawExc += Math.min(hasVoiceTrigger ? 20 : 16, matchExc);
+  focusDelta += Math.max(-15, matchFocus);
+
+  // turnOffs / brakes
+  for (const term of (prof.turnOffs || [])) {
+    if (wordMatch(lower, term)) {
+      focusDelta += 20;
+      rawExc -= 8;
+      brakeNotes.push(term);
+      break;
+    }
+  }
+  if (hasBrakeFocus) {
+    focusDelta += 20;
+    rawExc -= 8;
+    brakeNotes.push("distracted");
+  }
+  if (hasBrakeRisk) {
+    riskDelta += 20;
+    rawExc -= 8;
+    brakeNotes.push("interruption risk");
+  }
+  if (hasRough) {
+    if (traits.indexOf("pain_to_pleasure") !== -1) rawExc += 12;
+    else if (traits.indexOf("no_pain_brake") === -1) {
+      focusDelta += 15;
+      brakeNotes.push("rough");
+    }
+  }
+  if (hasReleaseFocus) focusDelta -= 25;
+  if (hasReleaseRisk) riskDelta -= 30;
+
+  if (mode === "sexting" && rawExc > 0 && traits.indexOf("remote_sensitive") !== -1) {
+    rawExc = Math.round(rawExc * 1.25);
+  }
+  if (rawExc > 0 && traits.indexOf("fabric_sensitive") !== -1) {
+    rawExc += 2;
+  }
+
+  let selfTouchAction: "" | "open" | "hidden" | "stop" = "";
+  if (T1_SELF_STOP_RE.test(lower)) selfTouchAction = "stop";
+  else if (T1_SELF_HIDDEN_RE.test(lower)) selfTouchAction = "hidden";
+  else if (T1_SELF_OPEN_RE.test(lower)) selfTouchAction = "open";
+
+  // Tier 1 clamps (excitation at most +20 unless climax; positive brakes +20, releases up to -25 focus / -30 risk so brake-release surge triggers).
+  if (!hasClimax) rawExc = clamp(rawExc, -25, 20);
+  focusDelta = clamp(focusDelta, -25, 20);
+  riskDelta = clamp(riskDelta, -30, 20);
+
+  return { rawExc, rawSens, focusDelta, riskDelta, hasTouch, hasExplicit, hasWinddown, hasClimax, selfTouchAction, brakeNotes };
+}
+
+// 1.0.1: is the player's character in this story passage? Story text between two other
+// characters must not change what the player's character and they know of each other.
+// Speech does not count: "I want you" in quotes is about the two who talk.
+function narrationNamesPersona(text: string): boolean {
+  const plain = String(text || "").replace(/“[^”\n]*(?:”|$)/gm, " ").replace(/"[^"\n]*(?:"|$)/gm, " ");
+  const lower = plain.toLowerCase();
+  const id = _persona.personaId;
+  const lore = _loreEntries.find(e => e && e.id === id);
+  const names = [String(_persona.displayName || "").trim().split(/\s+/)[0] || ""];
+  for (const k of (lore && Array.isArray(lore.keys) ? lore.keys : [])) names.push(String(k || "").replace(/^\/|\/$/g, "").trim());
+  if (names.some(n => n.length >= 2 && wholeWordMatch(lower, n))) return true;
+  return /\b(?:you|your|yours|yourself|me|my|mine|myself)\b/.test(lower) || /\bI\b/.test(plain);
+}
+
+function storyHasPersona(text: string, priorText: string, mentioned: string[]): boolean {
+  if (narrationNamesPersona(text)) return true;
+  // Two other characters and no player's character: the scene is theirs.
+  if (mentioned.length >= 2) return false;
+  // One character and "him" or "her": the text before says who that is.
+  if (narrationNamesPersona(priorText)) return true;
+  return !findMentionedAdults(priorText).some(id => mentioned.indexOf(id) === -1);
+}
+
+function findMentionedAdults(text: string): string[] {
+  const lower = String(text || "").toLowerCase();
+  const out: string[] = [];
+  for (const c of _contacts) {
+    if (!c || c.isGroup || c.inContacts === false || c.lorebookId === SYSTEM_ID || c.lorebookId === _persona.personaId) continue;
+    const id = String(c.lorebookId || "");
+    if (!id) continue;
+    const firstName = String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0] || "";
+    const lore = _loreEntries.find(e => e && e.id === id);
+    let hit = firstName.length >= 2 && wholeWordMatch(lower, firstName);
+    if (!hit && lore && Array.isArray(lore.keys)) {
+      for (const k of lore.keys) {
+        const cleanKey = String(k || "").replace(/^\/|\/$/g, "").trim().toLowerCase();
+        if (cleanKey.length >= 2 && wholeWordMatch(lower, cleanKey)) { hit = true; break; }
+      }
+    }
+    if (hit && out.indexOf(id) === -1) out.push(id);
+  }
+  return out;
+}
+
+// 1.0.1: what a passage changes besides the meters. A Redo reads the rest of the batch
+// again, so a value that stays behind would count twice.
+const UNDO_PHY_FIELDS = ["brakeReasons", "justSurged", "justPeaked", "overstimulated", "overstimIdleMinutes"];
+const UNDO_METERS = ["arousal", "composure", "sensitivity", "stamina", "excitation", "focusBrake", "riskBrake", "totalClimaxCount"];
+const UNDO_PARTICIPANT_FIELDS = ["selfTouch", "counted", "heatedTurns", "sceneClimaxCount", "peakArousal", "withPersona"];
+const UNDO_SCENE_FIELDS = ["active", "participantIds", "stage"];
+
+function pickUndoFields(from: any, fields: string[]): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const f of fields) out[f] = from[f] === undefined ? null : safeClone(from[f]);
+  return out;
+}
+
+function pairCounts(pair: PulsePair): any {
+  return {
+    encounters: pair.totals.encounters, sextingSessions: pair.totals.sextingSessions, lastIntimateTs: pair.totals.lastIntimateTs,
+    dayKey: pair.dailyFamGain.dayKey, gained: pair.dailyFamGain.gained, tension: pair.tension
+  };
+}
+
+type PulseUndoStart = { scene: Record<string, any>; who: Record<string, { phy: Record<string, any>; bp: Record<string, any>; pair: any }> };
+
+function captureUndo(state: PulseState, personaId: string, sc: PulseScene): PulseUndoStart {
+  const pData = ensurePersonaData(state, personaId);
+  const who: PulseUndoStart["who"] = {};
+  for (const eid of Object.keys(pData.physiology)) {
+    who[eid] = {
+      phy: pickUndoFields(pData.physiology[eid], [...UNDO_PHY_FIELDS, ...UNDO_METERS]),
+      bp: pickUndoFields(sc.byParticipant[eid] || defaultSceneParticipant(pData.physiology[eid].arousal), UNDO_PARTICIPANT_FIELDS),
+      pair: pairCounts(eid !== personaId && state.pairs[getPairKey(eid, personaId)] || defaultPair())
+    };
+  }
+  return { scene: pickUndoFields(sc, UNDO_SCENE_FIELDS), who };
+}
+
+// These go first in the list, so the undo, which runs from the end, applies them last.
+// They replace the steps that the engine noted for the same values: a climax lowered the
+// excitation without a note, so the steps did not always add up to the change.
+function addCapturedUndo(state: PulseState, personaId: string, sc: PulseScene, start: PulseUndoStart, deltas: PulseDeltaItem[]): void {
+  const pData = ensurePersonaData(state, personaId);
+  const noted = deltas.filter(d => d.target.indexOf("scene:") !== 0 && d.target.indexOf("sceneMeta:") !== 0
+    && (d.target.indexOf("pair:") === 0 || UNDO_METERS.indexOf(d.target.slice(d.target.lastIndexOf(".") + 1)) === -1));
+  const newcomer = (eid: string): PulsePhysiology => {
+    const prof = getEffectiveProfile(state, eid, eid === personaId);
+    return defaultPhysiology(prof.poise, prof.traits);
+  };
+  const first: PulseDeltaItem[] = [];
+  const note = (target: string, now: any, before: any) => {
+    const n = now === undefined ? null : now;
+    if (JSON.stringify(n) !== JSON.stringify(before)) first.push({ target, kind: "snapshot", before, newestOnly: true });
+  };
+  for (const f of UNDO_SCENE_FIELDS) note(`sceneMeta:${f}`, (sc as any)[f], start.scene[f]);
+  for (const eid of Object.keys(pData.physiology)) {
+    const was = start.who[eid] || {
+      phy: pickUndoFields(newcomer(eid), [...UNDO_PHY_FIELDS, ...UNDO_METERS]),
+      bp: pickUndoFields(defaultSceneParticipant(), UNDO_PARTICIPANT_FIELDS),
+      pair: pairCounts(defaultPair())
+    };
+    for (const f of UNDO_PHY_FIELDS) note(`${eid}.${f}`, (pData.physiology[eid] as any)[f], was.phy[f]);
+    for (const f of UNDO_METERS) {
+      const d = (Number((pData.physiology[eid] as any)[f]) || 0) - (Number(was.phy[f]) || 0);
+      if (d !== 0) first.push({ target: `${eid}.${f}`, kind: "delta", delta: d });
+    }
+    const bp = sc.byParticipant[eid];
+    if (bp) for (const f of UNDO_PARTICIPANT_FIELDS) note(`scene:${eid}.${f}`, (bp as any)[f], was.bp[f]);
+    const key = getPairKey(eid, personaId);
+    const pair = eid !== personaId ? state.pairs[key] : null;
+    if (!pair) continue;
+    const now = pairCounts(pair);
+    if (JSON.stringify(now) !== JSON.stringify(was.pair)) first.push({ target: `pairCounts:${key}`, kind: "snapshot", before: was.pair, after: now });
+  }
+  deltas.splice(0, deltas.length, ...first, ...noted);
+}
+
+function undoPairCounts(pair: PulsePair, before: any, after: any, newest: boolean): void {
+  pair.totals.encounters = Math.max(0, pair.totals.encounters - (after.encounters - before.encounters));
+  pair.totals.sextingSessions = Math.max(0, pair.totals.sextingSessions - (after.sextingSessions - before.sextingSessions));
+  if (newest && pair.totals.lastIntimateTs === after.lastIntimateTs) pair.totals.lastIntimateTs = before.lastIntimateTs;
+  if (pair.dailyFamGain.dayKey === after.dayKey) {
+    pair.dailyFamGain.gained = Math.max(0, pair.dailyFamGain.gained - (after.gained - (before.dayKey === after.dayKey ? before.gained : 0)));
+  }
+  pair.tension = clamp(pair.tension - (after.tension - before.tension), 0, 100);
+}
+
+function applyUndoDeltas(state: PulseState, personaId: string, sceneKey: string | null, deltas: PulseDeltaItem[], usedNudge?: string, newest: boolean = true): void {
+  const pData = ensurePersonaData(state, personaId);
+  for (let i = deltas.length - 1; i >= 0; i--) {
+    const d = deltas[i];
+    if (!d || !d.target || (d.newestOnly && !newest)) continue;
+    if (d.target.indexOf("pairCounts:") === 0) {
+      const pair = state.pairs[d.target.slice(11)];
+      if (pair && d.before && d.after) undoPairCounts(pair, d.before, d.after, newest);
+      continue;
+    }
+    if (d.target.indexOf("scene:") === 0 && sceneKey && pData.scenes[sceneKey]) {
+      const rest = d.target.slice(6);
+      const dot = rest.lastIndexOf(".");
+      if (dot > 0) {
+        const eid = rest.slice(0, dot);
+        const field = rest.slice(dot + 1);
+        const bp = pData.scenes[sceneKey].byParticipant[eid];
+        if (bp && d.kind === "snapshot") (bp as any)[field] = safeClone(d.before);
+      }
+      continue;
+    }
+    if (d.target.indexOf("sceneMeta:") === 0 && sceneKey && pData.scenes[sceneKey]) {
+      const field = d.target.slice(10);
+      if (d.kind === "snapshot") (pData.scenes[sceneKey] as any)[field] = safeClone(d.before);
+      continue;
+    }
+    if (d.target.indexOf("pair:") === 0) {
+      const rest = d.target.slice(5);
+      const dot = rest.lastIndexOf(".");
+      if (dot > 0) {
+        const pk = rest.slice(0, dot);
+        const field = rest.slice(dot + 1);
+        const pair = state.pairs[pk];
+        if (pair && d.kind === "delta" && typeof d.delta === "number") {
+          (pair as any)[field] = clamp((Number((pair as any)[field]) || 0) - d.delta, 0, 100);
+        } else if (pair && d.kind === "snapshot") {
+          (pair as any)[field] = safeClone(d.before);
+        }
+      }
+      continue;
+    }
+    const dot = d.target.lastIndexOf(".");
+    if (dot > 0) {
+      const eid = d.target.slice(0, dot);
+      const field = d.target.slice(dot + 1);
+      const phy = pData.physiology[eid];
+      if (!phy) continue;
+      if (d.kind === "delta" && typeof d.delta === "number") {
+        (phy as any)[field] = clamp((Number((phy as any)[field]) || 0) - d.delta, 0, 100);
+      } else if (d.kind === "snapshot") {
+        (phy as any)[field] = safeClone(d.before);
+      }
+    }
+  }
+  if (usedNudge && sceneKey && pData.scenes[sceneKey] && !pData.scenes[sceneKey].nudge) {
+    pData.scenes[sceneKey].nudge = usedNudge;
+  }
+}
+
+function reconcileStoryPassages(state: PulseState, branch: string[] | null): boolean {
+  if (!branch || !state.appliedStory.length) return false;
+  let lastKept = -1;
+  for (let i = state.appliedStory.length - 1; i >= 0; i--) {
+    if (branch.indexOf(state.appliedStory[i].hash) !== -1) { lastKept = i; break; }
+  }
+  const undone = state.appliedStory.slice(lastKept + 1).filter(a => branch.indexOf(a.hash) === -1);
+  if (!undone.length) return false;
+  for (let i = undone.length - 1; i >= 0; i--) {
+    applyUndoDeltas(state, undone[i].personaId, "story", undone[i].deltas || [], undone[i].usedNudge);
+  }
+  state.appliedStory = state.appliedStory.filter(a => undone.indexOf(a) === -1);
+  return true;
+}
+
+// 1.0.1: a Redo or Swipe takes out only the reply. The rest of the batch (the player's
+// message) is still in the chat, so it is read again on its own.
+// Swipe: the new version used the nudge, so the nudge stays with the entry. A host that sends
+// the new version as a passage gets it read with the rest (1.0.2, see handleNarrativePassage).
+function removeChatMessages(state: PulseState, threadId: string, msgIds: string[], reason: string, nowTs: number): boolean {
+  const removed = new Set<string>(msgIds);
+  const rewrite = reason === "redo" || reason === "swipe";
+  const keep: PulseAppliedChat[] = [];
+  let changed = false;
+  let rest: PulseAppliedChat | null = null;
+  for (let i = state.appliedChat.length - 1; i >= 0; i--) {
+    const entry = state.appliedChat[i];
+    const hit = entry.threadId === threadId && (entry.msgIds || []).some(id => removed.has(id));
+    // The player chose one of the versions: the host says "swipe" again, with nothing new to undo.
+    if (!hit || (reason === "swipe" && entry.swipedId && removed.has(entry.swipedId))) {
+      keep.unshift(entry);
+      continue;
+    }
+    const newest = !keep.some(e => e.threadId === threadId && e.personaId === entry.personaId);
+    applyUndoDeltas(state, entry.personaId, threadId, entry.deltas || [], reason === "swipe" ? undefined : entry.usedNudge, newest);
+    changed = true;
+    if (rewrite && newest && entry.parts && entry.source) rest = entry;
+  }
+  state.appliedChat = keep;
+  if (rest && rest.parts && rest.source && isThreadAdultSafe(rest.source.memberIds)) {
+    const parts = rest.parts.filter(p => !removed.has(p.msgId));
+    const ids = rest.msgIds.filter(id => !removed.has(id));
+    const read = parts.length > 0 && applyChatPassage(state, {
+      ...rest.source, personaId: rest.personaId, threadId, parts, msgIds: ids, text: chatPartsText(rest.personaId, parts)
+    }, nowTs, false);
+    const entry = read ? state.appliedChat[state.appliedChat.length - 1] : null;
+    if (reason === "redo") {
+      if (entry) entry.awaitsReply = true;
+    } else {
+      const swiped = { swipedId: msgIds[0], msgIds: ids.concat(msgIds), ...(rest.usedNudge ? { usedNudge: rest.usedNudge } : {}) };
+      if (entry) Object.assign(entry, swiped);
+      else state.appliedChat.push({ personaId: rest.personaId, threadId, atTs: nowTs, deltas: [], parts, source: rest.source, ...swiped });
+      trimAppliedChat(state);
+    }
+  }
+  return changed;
+}
+
+function handleThreadMessagesRemoved(data: any): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    const threadId = String(data.threadId || "");
+    const msgIds = Array.isArray(data.msgIds) ? data.msgIds.map(String) : [];
+    if (!threadId || !msgIds.length) return;
+    const state = await loadState();
+    if (removeChatMessages(state, threadId, msgIds, String(data.reason || ""), nowMinutes(state))) {
+      await saveState(state);
+      await pushAllContexts(state);
+      if (_isOpen && !_modalOpen) await renderActiveScreen();
+    }
+  });
+  return _eventQueue;
+}
+
+// 1.0.1: the host is about to write a reply again. The prompt gets the state without the
+// old reply, from a copy: the old reply stays when the generation fails.
+let _replyRewriteShown = false;
+function handleReplyRewrite(data: any): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    const state = await loadState();
+    if (data.phase === "end") {
+      if (_replyRewriteShown) {
+        _replyRewriteShown = false;
+        await pushAllContexts(state);
+      }
+      return;
+    }
+    try {
+      const copy = safeClone(state);
+      const msgIds = Array.isArray(data.msgIds) ? data.msgIds.map(String) : [];
+      // Always "redo": the new version gets the nudge of the old one, also for a Swipe.
+      if (removeChatMessages(copy, String(data.threadId || ""), msgIds, "redo", nowMinutes(state))) {
+        _replyRewriteShown = true;
+        await pushAllContexts(copy);
+      }
+    } finally {
+      await extClient.replyRewriteReady(String(data.requestId || ""));
+    }
+  });
+  return _eventQueue;
+}
+
+function handleSceneSwitched(data: any): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    await refreshHostData(false);
+    const state = await loadState();
+    const charId = String(data.characterId || "");
+    const personaId = String(data.personaId || _persona.personaId);
+    if (!charId || !isEntityAdult(charId) || !isEntityAdult(personaId)) return;
+    const pData = ensurePersonaData(state, personaId);
+    const inPerson = data.inPerson === true;
+    const nowTs = nowMinutes(state);
+    let targetKey = "";
+    for (const scKey of Object.keys(pData.scenes)) {
+      const sc = pData.scenes[scKey];
+      if (!sc.isGroup && sc.contactId === charId) { targetKey = scKey; break; }
+    }
+    if (!targetKey) targetKey = getThreadId(personaId, charId, false);
+    if (pData.mutedThreads.indexOf(targetKey) !== -1) return;
+    const sc = ensureScene(state, personaId, targetKey, inPerson ? "in_person" : "sexting", charId, false, nowTs);
+    if (!sc.active) return;
+    sc.mode = inPerson ? "in_person" : "sexting";
+    sc.lastPassageTs = nowTs;
+    const bp = ensureParticipant(state, personaId, sc, charId);
+    if (!inPerson) {
+      bp.position = "";
+      bp.selfTouch = "none";
+    } else {
+      const phy = ensurePhysiology(state, personaId, charId);
+      const prof = getEffectiveProfile(state, charId, false);
+      const pair = ensurePair(state, charId, personaId);
+      recomputeRiskBrake(phy, prof, bp.privacy, pair.familiarity, effectiveTraits(prof, phy));
+      if (phy.excitation >= 55 && Math.max(phy.focusBrake, phy.riskBrake) <= 30) {
+        const surge = clamp(Math.round((phy.excitation - 40) * 0.45 * (PACING_SCALES[prof.pacing] ?? 1.0)), 10, 25);
+        phy.arousal = clamp(phy.arousal + surge, 0, prof.traits.indexOf("orgasm_lock") !== -1 ? 94 : 100);
+        phy.composure = clamp(phy.composure - Math.round(surge * 0.8), 0, 100);
+        phy.justSurged = true;
+      }
+    }
+    await saveState(state);
+    await pushAllContexts(state);
+    if (_isOpen && !_modalOpen) await renderActiveScreen();
+  });
+  return _eventQueue;
+}
+
+type PulseChatPart = { msgId: string; senderId: string; text: string };
+type PulseChatPassage = {
+  personaId: string;
+  threadId: string;
+  contactId: string;
+  isGroup: boolean;
+  memberIds: string[];
+  mode: "sexting" | "in_person";
+  speakers: string[];
+  text: string;
+  parts: PulseChatPart[];
+  msgIds: string[];
+};
+
+function chatPartsText(personaId: string, parts: PulseChatPart[]): string {
+  return parts.map(p => {
+    const name = !p.senderId || p.senderId === SYSTEM_ID ? "" : (p.senderId === personaId ? _persona.displayName : getContactName(p.senderId));
+    return name ? `${name}: ${p.text}` : p.text;
+  }).join("\n");
+}
+
+function newestChatEntry(state: PulseState, personaId: string, threadId: string): PulseAppliedChat | null {
+  for (let i = state.appliedChat.length - 1; i >= 0; i--) {
+    const e = state.appliedChat[i];
+    if (e.threadId === threadId && e.personaId === personaId) return e;
+  }
+  return null;
+}
+
+// spendNudge: false for the player's message alone, which no reply answered yet.
+function applyChatPassage(state: PulseState, p: PulseChatPassage, nowTs: number, spendNudge: boolean): boolean {
+  const { personaId, threadId, contactId, isGroup, memberIds, mode, text } = p;
+  const sc = ensureScene(state, personaId, threadId, mode, isGroup ? "" : contactId, isGroup, nowTs);
+  sc.mode = mode;
+  const usedNudge = (spendNudge && sc.nudge) || undefined;
+  const undoStart = captureUndo(state, personaId, sc);
+  const deltas: PulseDeltaItem[] = [];
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  const activeContacts = memberIds.filter(id => id && id !== personaId && id !== SYSTEM_ID);
+  const weights: Record<string, number> = {};
+  for (const line of lines) {
+    const m = line.match(/^([^:]{1,40}):\s*([\s\S]*)$/);
+    const speakerName = m ? m[1].trim().toLowerCase() : "";
+    const body = m ? m[2] : line;
+    let matchedSpeaker = "";
+    if (speakerName) {
+      if (speakerName === (_persona.displayName || "").toLowerCase()) matchedSpeaker = personaId;
+      else {
+        for (const cid of activeContacts) {
+          if (getContactName(cid).toLowerCase() === speakerName) { matchedSpeaker = cid; break; }
+        }
+      }
+    }
+    if (matchedSpeaker) weights[matchedSpeaker] = Math.max(weights[matchedSpeaker] || 0, 1.0);
+    for (const cid of activeContacts) {
+      const first = getContactName(cid).toLowerCase().split(/\s+/)[0] || "";
+      if (first.length >= 2 && wholeWordMatch(body.toLowerCase(), first)) {
+        weights[cid] = Math.max(weights[cid] || 0, 1.0);
+      }
+    }
+    if (mode === "in_person" && !matchedSpeaker) {
+      const w = !isGroup && activeContacts.length === 1 ? 1.0 : 0.5;
+      for (const cid of activeContacts) weights[cid] = Math.max(weights[cid] || 0, w);
+    }
+  }
+  // The player's message without its reply still reaches the one who answered it.
+  for (const cid of activeContacts) if (p.speakers.indexOf(cid) !== -1) weights[cid] = 1.0;
+  if (!Object.keys(weights).length) {
+    for (const cid of activeContacts) weights[cid] = 1.0;
+  }
+  if (isPersonaAdult()) weights[personaId] = weights[personaId] || 1.0;
+
+  let anyHeated = false;
+  const beforeStage = sc.stage;
+  for (const eid of Object.keys(weights)) {
+    if (!isEntityAdult(eid)) continue;
+    const w = weights[eid];
+    const phy = ensurePhysiology(state, personaId, eid);
+    const prof = getEffectiveProfile(state, eid, eid === personaId);
+    const traits = effectiveTraits(prof, phy);
+    const scan = scanTextForCues(text, prof, traits, mode);
+    const bp = ensureParticipant(state, personaId, sc, eid);
+    const scaledExc = Math.round(scan.rawExc * w);
+    const wasHeated = scaledExc > 0 || scan.hasClimax || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden" || bp.selfTouch !== "none";
+    if (!wasHeated && !sc.active && !scan.hasWinddown) continue;
+    if (wasHeated) anyHeated = true;
+    if (!sc.active && wasHeated) {
+      sc.active = true;
+      bp.heatedTurns = 0;
+      bp.sceneClimaxCount = 0;
+      bp.peakArousal = phy.arousal;
+      bp.counted = false;
+    }
+    if (eid !== personaId && sc.participantIds.indexOf(eid) === -1) sc.participantIds.push(eid);
+    if (scan.selfTouchAction === "stop") bp.selfTouch = "none";
+    else if (scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden") bp.selfTouch = scan.selfTouchAction;
+    for (const n of scan.brakeNotes) addBrakeReason(phy, n);
+
+    if (bp.selfTouch === "open") {
+      applyExcitationDelta(state, personaId, eid, 6, 2, 0, 0, sc, nowTs, deltas);
+    }
+    applyExcitationDelta(state, personaId, eid, scaledExc, Math.round(scan.rawSens * w), Math.round(scan.focusDelta * w), Math.round(scan.riskDelta * w), sc, nowTs, deltas);
+    if (scan.hasClimax && w >= 0.9) triggerClimax(state, personaId, eid, sc, nowTs, deltas);
+    if (wasHeated) {
+      deltas.push({ target: `scene:${eid}.heatedTurns`, kind: "snapshot", before: bp.heatedTurns });
+      bp.heatedTurns += 1;
+      bp.peakArousal = Math.max(bp.peakArousal, phy.arousal);
+      if (eid !== personaId) {
+        const pair = ensurePair(state, eid, personaId);
+        const dayKey = Math.floor(nowTs / 1440);
+        if (pair.dailyFamGain.dayKey !== dayKey) pair.dailyFamGain = { dayKey, gained: 0 };
+        if (pair.dailyFamGain.gained < 10) {
+          const famAdd = Math.min(2, 10 - pair.dailyFamGain.gained);
+          deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: famAdd });
+          pair.familiarity = clamp(pair.familiarity + famAdd, 0, 100);
+          pair.dailyFamGain.gained += famAdd;
+        }
+        if (!bp.counted && bp.peakArousal >= 40 && (bp.heatedTurns >= 2 || bp.sceneClimaxCount >= 1)) {
+          bp.counted = true;
+          deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: Math.min(8, 100 - pair.familiarity) });
+          if (mode === "sexting") pair.totals.sextingSessions += 1;
+          else pair.totals.encounters += 1;
+          pair.totals.lastIntimateTs = nowTs;
+          pair.familiarity = clamp(pair.familiarity + 8, 0, 100);
+        }
+      }
+    }
+    if (eid === activeContacts[0] || (eid === personaId && !activeContacts.length)) {
+      const nextStage = resolveTier1Stage(mode, phy.arousal, phy, nowTs, bp.selfTouch, scan.hasTouch, scan.hasExplicit, scan.hasWinddown, scan.hasClimax);
+      if (nextStage !== sc.stage) {
+        deltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: beforeStage });
+        sc.stage = nextStage;
+      }
+    }
+  }
+
+  if (!anyHeated && !deltas.length) return false;
+  addCapturedUndo(state, personaId, sc, undoStart, deltas);
+  sc.lastPassageTs = nowTs;
+  if (usedNudge) sc.nudge = "";
+  const speakers = activeContacts.filter(cid => p.speakers.indexOf(cid) !== -1 || p.parts.some(m => m.senderId === cid));
+  state.appliedChat.push({
+    personaId, threadId, msgIds: p.msgIds, atTs: nowTs, ...(usedNudge ? { usedNudge } : {}), deltas,
+    ...(p.parts.length ? { parts: p.parts, source: { contactId, isGroup, memberIds, mode, speakers } } : {})
+  });
+  trimAppliedChat(state);
+  return true;
+}
+
+// The message texts serve only Redo and Swipe of a recent reply, so old ones go.
+function trimAppliedChat(state: PulseState): void {
+  if (state.appliedChat.length > MAX_APPLIED_CHAT) state.appliedChat = state.appliedChat.slice(-MAX_APPLIED_CHAT);
+  for (const e of state.appliedChat.slice(0, -8)) {
+    delete e.parts;
+    delete e.source;
+    delete e.awaitsReply;
+  }
+}
+
+function handleNarrativePassage(data: any): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    const text = String(data.text || "").trim();
+    if (!text) return;
+    await refreshHostData(false);
+    const state = await loadState();
+    const personaId = String(data.personaId || _persona.personaId);
+    if (!isPersonaAdult()) return;
+    const pData = ensurePersonaData(state, personaId);
+    const source = String(data.source || "story");
+    const nowTs = nowMinutes(state);
+    // 1.0.2: contacts in the player's room who are not in the chat (such as an offline one).
+    const nearbyIds: string[] = Array.isArray(data.nearbyIds) ? data.nearbyIds.map(String) : [];
+
+    if (source === "story") {
+      const branch = await readBranchPassages();
+      const h = hashText(`story|${text}`);
+      if (branch && branch.indexOf(h) !== -1) return;
+      reconcileStoryPassages(state, branch);
+      // 1.0.2: somebody in the room who is not a known adult, also when the text does not name them.
+      if (nearbyIds.some(id => !isEntityAdult(id))) return;
+      const mentioned = findMentionedAdults(text);
+      // Multi-partner safety: suppress story updates if any non-adult contact is named in the passage.
+      for (const c of _contacts) {
+        if (!c || c.isGroup || c.lorebookId === SYSTEM_ID || c.lorebookId === personaId) continue;
+        if (isEntityAdult(c.lorebookId)) continue;
+        const first = String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0] || "";
+        if (first.length >= 2 && wholeWordMatch(text.toLowerCase(), first)) return;
+      }
+      if (!mentioned.length) return;
+      const sc = ensureScene(state, personaId, "story", "story", "", true, nowTs);
+      const usedNudge = sc.nudge || undefined;
+      const deltas: PulseDeltaItem[] = [];
+      let anyHeated = false;
+
+      const withPersona = storyHasPersona(text, String(data.priorText || ""), mentioned);
+      sc.personaAbsent = !withPersona;
+      const undoStart = captureUndo(state, personaId, sc);
+
+      const allTargets = Array.from(new Set([...mentioned.slice(0, MAX_ACTIVE_PARTICIPANTS), ...(withPersona ? [personaId] : [])]));
+      const beforeStage = sc.stage;
+      for (const eid of allTargets) {
+        if (!isEntityAdult(eid)) continue;
+        const phy = ensurePhysiology(state, personaId, eid);
+        const prof = getEffectiveProfile(state, eid, eid === personaId);
+        const traits = effectiveTraits(prof, phy);
+        const scan = scanTextForCues(text, prof, traits, "story");
+        const bp = ensureParticipant(state, personaId, sc, eid);
+        const wasHeated = scan.rawExc > 0 || scan.hasClimax || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden" || bp.selfTouch !== "none";
+        if (!wasHeated && !sc.active && !scan.hasWinddown) continue;
+        if (wasHeated) anyHeated = true;
+        if (!sc.active && wasHeated) {
+          sc.active = true;
+          bp.heatedTurns = 0;
+          bp.sceneClimaxCount = 0;
+          bp.peakArousal = phy.arousal;
+          bp.counted = false;
+        }
+        if (eid !== personaId && sc.participantIds.indexOf(eid) === -1) sc.participantIds.push(eid);
+        if (scan.selfTouchAction === "stop") bp.selfTouch = "none";
+        else if (scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden") bp.selfTouch = scan.selfTouchAction;
+        for (const n of scan.brakeNotes) addBrakeReason(phy, n);
+
+        // Separate self-touch additive tick.
+        if (bp.selfTouch === "open") {
+          applyExcitationDelta(state, personaId, eid, 6, 2, 0, 0, sc, nowTs, deltas);
+        }
+        applyExcitationDelta(state, personaId, eid, scan.rawExc, scan.rawSens, scan.focusDelta, scan.riskDelta, sc, nowTs, deltas);
+        if (scan.hasClimax) triggerClimax(state, personaId, eid, sc, nowTs, deltas);
+        if (wasHeated) {
+          deltas.push({ target: `scene:${eid}.heatedTurns`, kind: "snapshot", before: bp.heatedTurns });
+          bp.heatedTurns += 1;
+          bp.peakArousal = Math.max(bp.peakArousal, phy.arousal);
+          if (withPersona) bp.withPersona = true;
+          else if (bp.heatedTurns === 1) bp.withPersona = false;
+          if (eid !== personaId && withPersona) {
+            const pair = ensurePair(state, eid, personaId);
+            const dayKey = Math.floor(nowTs / 1440);
+            if (pair.dailyFamGain.dayKey !== dayKey) pair.dailyFamGain = { dayKey, gained: 0 };
+            if (pair.dailyFamGain.gained < 10) {
+              const famAdd = Math.min(2, 10 - pair.dailyFamGain.gained);
+              deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: famAdd });
+              pair.familiarity = clamp(pair.familiarity + famAdd, 0, 100);
+              pair.dailyFamGain.gained += famAdd;
+            }
+            if (!bp.counted && bp.peakArousal >= 40 && (bp.heatedTurns >= 2 || bp.sceneClimaxCount >= 1)) {
+              bp.counted = true;
+              deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: Math.min(8, 100 - pair.familiarity) });
+              pair.totals.encounters += 1;
+              pair.totals.lastIntimateTs = nowTs;
+              pair.familiarity = clamp(pair.familiarity + 8, 0, 100);
+            }
+          }
+        }
+        if (eid === personaId || sc.participantIds[0] === eid) {
+          const nextStage = resolveTier1Stage("story", phy.arousal, phy, nowTs, bp.selfTouch, scan.hasTouch, scan.hasExplicit, scan.hasWinddown, scan.hasClimax);
+          if (nextStage !== sc.stage) {
+            deltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: beforeStage });
+            sc.stage = nextStage;
+          }
+        }
+      }
+
+      if (anyHeated || deltas.length > 0) {
+        addCapturedUndo(state, personaId, sc, undoStart, deltas);
+        sc.lastPassageTs = nowTs;
+        if (usedNudge) sc.nudge = "";
+        state.appliedStory.push({ personaId, hash: h, atTs: nowTs, ...(usedNudge ? { usedNudge } : {}), deltas });
+        if (state.appliedStory.length > MAX_APPLIED_STORY) state.appliedStory = state.appliedStory.slice(-MAX_APPLIED_STORY);
+        const nextBranch = (branch || []).concat([h]).slice(-MAX_APPLIED_STORY);
+        await writeBranchPassages(nextBranch);
+        await saveState(state);
+        await pushAllContexts(state);
+        if (_isOpen && !_modalOpen) await renderActiveScreen();
+      }
+      return;
+    }
+
+    // Chat passage (DM, group, or Location Chat).
+    const contactId = String(data.contactId || "");
+    const isGroup = data.isGroup === true;
+    const threadId = String(data.threadId || (contactId ? getThreadId(personaId, contactId, isGroup) : ""));
+    if (!threadId || pData.mutedThreads.indexOf(threadId) !== -1) return;
+    const memberIds: string[] = Array.isArray(data.memberIds) && data.memberIds.length
+      ? data.memberIds.map(String)
+      : (isGroup ? [] : [contactId, personaId]);
+    if (!isThreadAdultSafe(memberIds.concat(nearbyIds))) return;
+    const mode: "sexting" | "in_person" = data.inPerson === true ? "in_person" : "sexting";
+    const parts: PulseChatPart[] = (Array.isArray(data.messages) ? data.messages : [])
+      .map((m: any) => ({ msgId: String(m?.msgId || ""), senderId: String(m?.senderId || ""), text: String(m?.text || "").trim() }))
+      .filter((m: PulseChatPart) => m.text);
+    const passage: PulseChatPassage = {
+      personaId, threadId, contactId, isGroup, memberIds, mode, text, parts, speakers: [],
+      msgIds: Array.isArray(data.msgIds) ? data.msgIds.map(String) : []
+    };
+    // 1.0.1: the reply of a Redo arrives without the player's message. Read the two together,
+    // as for a first reply. An empty senderId is the player's own narration, so a new turn.
+    const prev = newestChatEntry(state, personaId, threadId);
+    // 1.0.2: the same for the new version of a Swipe, when the host sends it.
+    const swiped = !!prev && !!prev.swipedId && parts.some(m => m.msgId === prev.swipedId);
+    const scene = pData.scenes[threadId];
+    const nudgeBefore = scene ? scene.nudge : "";
+    let joined = false;
+    if (prev && (prev.awaitsReply || swiped) && prev.parts && parts.length && parts.every(m => m.senderId && m.senderId !== personaId)) {
+      state.appliedChat = state.appliedChat.filter(e => e !== prev);
+      applyUndoDeltas(state, personaId, threadId, prev.deltas || [], undefined, true);
+      passage.parts = prev.parts.concat(parts);
+      passage.text = chatPartsText(personaId, passage.parts);
+      passage.msgIds = Array.from(new Set(prev.msgIds.concat(passage.msgIds)));
+      // The new version used this nudge. Put it back, so that the joined entry spends and records it.
+      if (swiped && scene && !scene.nudge && prev.usedNudge) scene.nudge = prev.usedNudge;
+      joined = swiped;
+    }
+    if (applyChatPassage(state, passage, nowTs, true)) {
+      await saveState(state);
+      await pushAllContexts(state);
+      if (_isOpen && !_modalOpen) await renderActiveScreen();
+    } else if (joined && prev) {
+      // Nothing to record: keep the entry of the Swipe as it was.
+      if (scene) scene.nudge = nudgeBefore;
+      state.appliedChat.push(prev);
+    }
+  });
+  return _eventQueue;
+}
+
+// ============================================================================
+// PART 6: Context Builder & Host Push (API 1.13 + Stock 9.1.11 Fallback)
+// ============================================================================
+
+function formatBandLabel(arousal: number): string {
+  const b = arousalBand(arousal);
+  if (b === "peak") return "at peak";
+  if (b === "edge") return "on the edge";
+  if (b === "high") return "heavily aroused";
+  if (b === "aroused") return "aroused";
+  if (b === "warmed") return "warmed up";
+  return "calm";
+}
+
+function formatComposureLabel(comp: number): string {
+  if (comp >= 75) return "composed";
+  if (comp >= 50) return "holding steady";
+  if (comp >= 30) return "composure slipping";
+  return "unraveled";
+}
+
+function formatDriveBrakeLine(phy: PulsePhysiology, privacy: string): string {
+  const brakeLoad = Math.max(phy.focusBrake, phy.riskBrake);
+  const reasons = phy.brakeReasons.length ? ` (${phy.brakeReasons.join(", ")})` : "";
+  if (phy.justSurged) {
+    return "Drive & brakes: brake just released — built-up tension breaks fast.";
+  }
+  if (phy.overstimulated) {
+    return "Drive & brakes: overstimulated — sensitive and needs gentler pacing.";
+  }
+  const driveWord = phy.excitation >= 70 ? "strong pull" : phy.excitation >= 40 ? "building pull" : "light pull";
+  if (brakeLoad >= 55) {
+    const kind = phy.riskBrake >= phy.focusBrake ? "risk brake" : "focus brake";
+    return `Drive & brakes: ${driveWord}, ${kind} high${reasons} — holds back.`;
+  }
+  if (brakeLoad >= 30) {
+    const kind = phy.riskBrake >= phy.focusBrake ? "risk brake" : "focus brake";
+    return `Drive & brakes: ${driveWord}, mild ${kind}${reasons}.`;
+  }
+  if (privacy === "private" && phy.excitation >= 40) {
+    return `Drive & brakes: ${driveWord}, brakes clear (private).`;
+  }
+  return `Drive & brakes: ${driveWord}.`;
+}
+
+function antiClicheLine(vocab: string, voice: string): string {
+  const tone = vocab === "crude" ? "direct, raw wording" : vocab === "sensual" ? "warm, sensory phrasing" : "grounded, natural phrasing";
+  return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (breath, weight, grip, eye contact, pauses) and avoid repetitive stock phrases.`;
+}
+
+function buildStaticBlockForContact(state: PulseState, personaId: string, contactId: string, isChat: boolean): string {
+  const prof = getEffectiveProfile(state, contactId, false);
+  const pair = ensurePair(state, contactId, personaId);
+  const name = getContactName(contactId);
+  const lines: string[] = [`[ Intimate profile: ${name} ]`];
+  const core: string[] = [`Dynamic: ${prof.dynamic}`, `pacing: ${prof.pacing}`, `poise: ${prof.poise}`, `voice: ${prof.voice}`];
+  if (isChat) core.push(`sexting: ${prof.sexting}`);
+  lines.push(core.join(", ") + ".");
+  lines.push(`Tendencies: drive ${prof.drive}, focus brake ${prof.focusBrakeSens}, risk brake ${prof.riskBrakeSens}${prof.riskThrill ? " (thrill from risk)" : ""}, afterglow ${prof.afterglow}.`);
+  if (prof.turnOns.length) lines.push(`Turn-ons: ${prof.turnOns.join(", ")}.`);
+  if (prof.erogenous.length) lines.push(`Sensitive zones: ${prof.erogenous.join(", ")}.`);
+  if (prof.turnOffs.length) lines.push(`Turn-offs: ${prof.turnOffs.join(", ")}.`);
+  if (prof.limits.length) lines.push(`Hard limits: ${prof.limits.join(", ")}.`);
+  if (prof.traits.length) lines.push(`Traits: ${prof.traits.join(", ")}.`);
+  if (prof.fantasyNote) lines.push(`Note: ${prof.fantasyNote}`);
+  if (pair.familiarity >= 60) lines.push("Familiarity: comfortable, learned rhythm.");
+  else if (pair.familiarity < 20) lines.push("Familiarity: new, cautious novelty.");
+  if (pair.learned.length) lines.push(`Learned: ${pair.learned.slice(-4).join("; ")}.`);
+  lines.push(AGENCY_RULE);
+  return lines.join("\n");
+}
+
+function buildDynamicBlockForEntity(
+  state: PulseState,
+  personaId: string,
+  entityId: string,
+  scene: PulseScene,
+  nowTs: number,
+  includeMarks: boolean
+): string {
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const bp = ensureParticipant(state, personaId, scene, entityId);
+  const name = getContactName(entityId);
+  const modeLabel = scene.mode === "sexting" ? "sexting, apart" : (scene.mode === "story" ? "story scene" : "in person");
+  const lines: string[] = [`[ Intimate state: ${name} (${modeLabel}) ]`];
+  let mood = `${formatBandLabel(phy.arousal)}, ${formatComposureLabel(phy.composure)}`;
+  if (phy.sensitivity >= 70) mood += ", sensitive";
+  if (phy.stamina < 30) mood += ", tired";
+  if (phy.justPeaked) mood += ", just peaked";
+  if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) mood += ", in afterglow";
+  let stageTxt = scene.stage.replace(/_/g, " ");
+  if (scene.paceLock === "build_slow") stageTxt += " (hold near edge)";
+  lines.push(`Mood: ${mood}. Stage: ${stageTxt}.`);
+  if (scene.nudge) lines.push(`Beat: ${scene.nudge}.`);
+  lines.push(formatDriveBrakeLine(phy, bp.privacy));
+  if (scene.mode === "sexting") {
+    const sx: string[] = [];
+    if (bp.selfTouch === "hidden") sx.push("touching self secretly (one-hand typing, distracted bursts)");
+    else if (bp.selfTouch === "open") sx.push("touching self openly (one-hand typing)");
+    if (bp.privacy !== "private") sx.push("discreet screen tension");
+    if (phy.composure <= 40) sx.push("shorter texts, hesitations");
+    if (sx.length) lines.push(`Sexting: ${sx.join("; ")}.`);
+  } else {
+    if (bp.position) lines.push(`Position: ${bp.position}.`);
+    if (bp.displaced.length) lines.push(`Displaced: ${bp.displaced.join("; ")}.`);
+    if (bp.selfTouch === "open") lines.push("Self-touch: using own hand openly.");
+    else if (bp.selfTouch === "hidden") lines.push("Self-touch: discreetly touching self.");
+  }
+  if (includeMarks && phy.marks.length) {
+    lines.push(`Marks: ${phy.marks.map(m => m.text).join("; ")}.`);
+  }
+  if (state.settings.antiCliche) {
+    const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
+    lines.push(antiClicheLine(v, prof.voice));
+  }
+  if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
+  // Clear one-shot reply flags only during render/read? Keep until next passage or manual clear.
+  return lines.join("\n");
+}
+
+function isEntityHeated(phy: PulsePhysiology, bp: PulseSceneParticipant | null, scene: PulseScene | null, nowTs: number): boolean {
+  if (phy.arousal >= 20) return true;
+  if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) return true;
+  if (phy.stimuli && phy.stimuli.length > 0) return true;
+  if (bp && bp.selfTouch !== "none") return true;
+  if (scene && scene.active && !!scene.nudge) return true;
+  return false;
+}
+
+function buildThreadContext(state: PulseState, personaId: string, sceneKey: string, nowTs: number): {
+  status: "full" | "ambient" | "silent" | "muted" | "unsafe";
+  staticBody: string;
+  dynamicBody: string;
+} {
+  const pData = ensurePersonaData(state, personaId);
+  if (pData.mutedThreads.indexOf(sceneKey) !== -1) return { status: "muted", staticBody: "", dynamicBody: "" };
+  const sc = pData.scenes[sceneKey];
+  if (!sc) return { status: "silent", staticBody: "", dynamicBody: "" };
+  const ids = Array.from(new Set([...sc.participantIds, ...(sc.contactId ? [sc.contactId] : [])])).filter(id => id && id !== personaId && id !== SYSTEM_ID);
+  if (!ids.length) return { status: "silent", staticBody: "", dynamicBody: "" };
+  if (!isThreadAdultSafe([...ids, personaId])) return { status: "unsafe", staticBody: "", dynamicBody: "" };
+
+  const activeIds = ids.filter(id => !isDeletedContact(id)).slice(0, MAX_ACTIVE_PARTICIPANTS);
+  if (!activeIds.length) return { status: "silent", staticBody: "", dynamicBody: "" };
+  const heatedIds = activeIds.filter(id => isEntityHeated(ensurePhysiology(state, personaId, id), sc.byParticipant[id] || null, sc, nowTs));
+  const includeMarks = sc.mode !== "sexting";
+
+  if (heatedIds.length > 0) {
+    const statics = heatedIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story"));
+    const dynamics = heatedIds.map(id => buildDynamicBlockForEntity(state, personaId, id, sc, nowTs, includeMarks));
+    return { status: "full", staticBody: statics.join("\n\n"), dynamicBody: dynamics.join("\n\n") };
+  }
+
+  if (state.settings.staticProfileTiming === "always") {
+    const statics = activeIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story"));
+    return { status: "ambient", staticBody: statics.join("\n\n"), dynamicBody: "" };
+  }
+
+  // Brief ambient whisper (tail only, no static block).
+  const whispers: string[] = [];
+  for (const id of activeIds) {
+    const phy = ensurePhysiology(state, personaId, id);
+    const pair = ensurePair(state, id, personaId);
+    const name = getContactName(id);
+    if (includeMarks && phy.marks.length) {
+      whispers.push(`${name}: ${phy.marks.map(m => m.text).join(", ")}.`);
+    } else if (pair.tension >= 40 && (pair.lastTensionCueTs === null || nowTs - pair.lastTensionCueTs >= 240)) {
+      whispers.push(`${name}: still slightly distracted by unresolved tension from earlier.`);
+    }
+  }
+  if (whispers.length) {
+    return { status: "ambient", staticBody: "", dynamicBody: `[ Lingering cue ]\n${whispers.join("\n")}` };
+  }
+  return { status: "silent", staticBody: "", dynamicBody: "" };
+}
+
+function approxTokens(text: string): number {
+  const s = String(text || "").trim();
+  if (!s) return 0;
+  return Math.max(1, Math.round(s.length / 4));
+}
+
+async function syncChatButton(state: PulseState): Promise<void> {
+  if (compareSemver(extClient.hostApiVersion, "1.13") < 0) return;
+  const mode = state.settings.chatStatusBarButton;
+  const enabled = mode !== "off" && _adultContent && isPersonaAdult();
+  await extClient.setChatButton({
+    enabled,
+    emoji: "💓",
+    active: enabled,
+    openMode: mode === "app" ? "app" : "modal",
+    adultOnly: true
+  });
+}
+
+async function pushAllContexts(state: PulseState): Promise<void> {
+  const supportsV113 = compareSemver(extClient.hostApiVersion, "1.13") >= 0;
+  const personaId = _persona.personaId;
+  const nowTs = nowMinutes(state);
+  const canEmit = _adultContent && isPersonaAdult();
+
+  await syncChatButton(state);
+
+  if (!canEmit) {
+    await extClient.setContext({ slot: "default", target: "story", enabled: false, body: "" });
+    if (supportsV113) {
+      await extClient.setContext({ slot: "chat_static", target: "chat", chatPlacement: "system", enabled: false, body: "" });
+      await extClient.setContext({ slot: "chat_dynamic", target: "chat", chatPlacement: "reply_note", enabled: false, body: "" });
+    }
+    return;
+  }
+
+  const pData = ensurePersonaData(state, personaId);
+
+  // Story context (works on both API 1.13 and stock 9.1.11).
+  if (state.settings.storyContext && pData.scenes.story) {
+    const storyCtx = buildThreadContext(state, personaId, "story", nowTs);
+    if (storyCtx.status === "full") {
+      const fullBody = `${storyCtx.staticBody}\n\n${storyCtx.dynamicBody}`;
+      await extClient.setContext({
+        slot: "default",
+        target: "story",
+        header: "[ 💓 Pulse ]",
+        body: fullBody,
+        sharedBody: fullBody,
+        enabled: true,
+        priority: CONTEXT_PRIORITY,
+        adultOnly: true
+      });
+    } else if (storyCtx.status === "ambient" && storyCtx.dynamicBody) {
+      await extClient.setContext({
+        slot: "default",
+        target: "story",
+        header: "[ 💓 Pulse ]",
+        body: storyCtx.dynamicBody,
+        enabled: true,
+        priority: CONTEXT_PRIORITY,
+        adultOnly: true
+      });
+    } else {
+      await extClient.setContext({ slot: "default", target: "story", enabled: false, body: "" });
+    }
+  } else {
+    await extClient.setContext({ slot: "default", target: "story", enabled: false, body: "" });
+  }
+
+  // Chat context (API 1.13+ only).
+  if (!supportsV113) return;
+  if (!state.settings.chatContext) {
+    await extClient.setContext({ slot: "chat_static", target: "chat", chatPlacement: "system", enabled: false, body: "" });
+    await extClient.setContext({ slot: "chat_dynamic", target: "chat", chatPlacement: "reply_note", enabled: false, body: "" });
+    return;
+  }
+  const staticThreadSections: { threadId: string; body: string }[] = [];
+  const dynamicThreadSections: { threadId: string; body: string }[] = [];
+  for (const scKey of Object.keys(pData.scenes)) {
+    if (scKey === "story") continue;
+    const built = buildThreadContext(state, personaId, scKey, nowTs);
+    if (built.staticBody) staticThreadSections.push({ threadId: scKey, body: built.staticBody });
+    if (built.dynamicBody) dynamicThreadSections.push({ threadId: scKey, body: built.dynamicBody });
+  }
+  await extClient.setContext({
+    slot: "chat_static",
+    target: "chat",
+    chatPlacement: "system",
+    header: "[ 💓 Pulse profile ]",
+    sharedBody: "",
+    threadSections: staticThreadSections,
+    enabled: staticThreadSections.length > 0,
+    priority: CONTEXT_PRIORITY,
+    adultOnly: true
+  });
+  await extClient.setContext({
+    slot: "chat_dynamic",
+    target: "chat",
+    chatPlacement: "reply_note",
+    header: "[ 💓 Pulse scene ]",
+    sharedBody: "",
+    threadSections: dynamicThreadSections,
+    enabled: dynamicThreadSections.length > 0,
+    priority: CONTEXT_PRIORITY,
+    adultOnly: true
+  });
+}
+
+// ============================================================================
+// PART 7: UI Screens, Quick Modal, Lock Screen & Startup
+// ============================================================================
+
+let _isOpen = false;
+let _modalOpen = false;
+let _screen: "scene" | "contacts" | "profile" | "persona" | "settings" = "scene";
+let _selectedSceneKey = "";
+let _selectedContactId = "";
+let _expandedBrakeIds: Record<string, boolean> = {};
+let _confirmResetLive = false;
+let _quickModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] } | null = null;
+let _customNudgeDraft = "";
+
+function chipStyle(active: boolean, accent: string = "#ec4899"): Record<string, any> {
+  return {
+    padding: "3px 7px",
+    fontSize: "0.75em",
+    margin: "0",
+    borderRadius: "6px",
+    border: `1px solid ${active ? accent : "rgba(255,255,255,0.18)"}`,
+    background: active ? `${accent}33` : "rgba(255,255,255,0.05)",
+    color: active ? "#fff" : "#d4d4d8",
+    minWidth: "0"
+  };
+}
+
+function cardStyle(): Record<string, any> {
+  return {
+    padding: "8px 10px",
+    borderRadius: "10px",
+    background: "rgba(255,255,255,0.04)",
+    border: "1px solid rgba(255,255,255,0.10)",
+    marginBottom: "8px",
+    gap: "6px"
+  };
+}
+
+function meterBar(label: string, value: number, color: string): ExtUiNode {
+  const pct = clamp(Math.round(value), 0, 100);
+  return vui.part.column({
+    style: { gap: "2px", margin: "0" },
+    content: [
+      vui.part.row({
+        style: { justifyContent: "space-between", alignItems: "center", margin: "0" },
+        content: [
+          vui.part.text({ text: label, style: { fontSize: "0.74em", opacity: 0.78, margin: "0" } }),
+          vui.part.text({ text: `${pct}%`, style: { fontSize: "0.74em", fontWeight: "bold", color, margin: "0" } })
+        ]
+      }),
+      vui.part.box({
+        style: { width: "100%", height: "6px", borderRadius: "4px", background: "rgba(255,255,255,0.1)", overflow: "hidden", margin: "0", padding: "0" },
+        content: [
+          vui.part.box({
+            style: { width: `${pct}%`, height: "100%", borderRadius: "4px", background: color, margin: "0", padding: "0" },
+            content: []
+          })
+        ]
+      })
+    ]
+  });
+}
+
+function buildNavBar(): ExtUiNode {
+  const tabs: { id: typeof _screen; label: string }[] = [
+    { id: "scene", label: "Scene" },
+    { id: "contacts", label: "Profiles" },
+    { id: "persona", label: "Body" },
+    { id: "settings", label: "Settings" }
+  ];
+  return vui.part.row({
+    style: { gap: "4px", marginBottom: "8px", flexShrink: "0" },
+    content: tabs.map(t => vui.part.button({
+      text: t.label,
+      style: { ...chipStyle(_screen === t.id || (_screen === "profile" && t.id === "contacts")), flex: "1", textAlign: "center", justifyContent: "center", padding: "5px 4px", fontSize: "0.78em" },
+      callback: async () => {
+        _confirmResetLive = false;
+        _screen = t.id;
+        await renderActiveScreen();
+      }
+    }))
+  });
+}
+
+function buildBanner(text: string, color: string = "#f59e0b", actionBtn?: ExtUiNode): ExtUiNode {
+  return vui.part.row({
+    style: {
+      padding: "6px 8px",
+      borderRadius: "8px",
+      border: `1px solid ${color}66`,
+      background: `${color}1A`,
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "6px",
+      marginBottom: "8px"
+    },
+    content: [
+      vui.part.text({ text, style: { fontSize: "0.76em", color: "#fde68a", margin: "0", flex: "1" } }),
+      ...(actionBtn ? [actionBtn] : [])
+    ]
+  });
+}
+
+function suppressionBannerForScene(state: PulseState, sceneKey: string, nowTs: number): ExtUiNode | null {
+  if (!_adultContent) return buildBanner("Pulse silent: Adult content off", "#ef4444");
+  if (!isPersonaAdult()) return buildBanner("Pulse silent: Persona fails age check", "#ef4444");
+  const pData = ensurePersonaData(state, _persona.personaId);
+  if (sceneKey && pData.mutedThreads.indexOf(sceneKey) !== -1) {
+    return buildBanner(
+      "Pulse silent: Thread muted",
+      "#f59e0b",
+      vui.part.button({
+        text: "Unmute",
+        style: chipStyle(true, "#22c55e"),
+        callback: async () => {
+          pData.mutedThreads = pData.mutedThreads.filter(t => t !== sceneKey);
+          await saveState(state);
+          await pushAllContexts(state);
+          await renderActiveScreen();
+        }
+      })
+    );
+  }
+  if (!sceneKey) return null;
+  const ctx = buildThreadContext(state, _persona.personaId, sceneKey, nowTs);
+  if (ctx.status === "unsafe") return buildBanner("Pulse silent: Thread has underage or unknown-age member", "#ef4444");
+  if (ctx.status === "silent") return buildBanner("Calm (below warmed threshold)", "#94a3b8");
+  return null;
+}
+
+function buildGasBrakeLine(state: PulseState, personaId: string, entityId: string, phy: PulsePhysiology, onChanged: () => Promise<void>): ExtUiNode {
+  const brakeLoad = Math.max(phy.focusBrake, phy.riskBrake);
+  const expanded = _expandedBrakeIds[entityId] === true;
+  const summary = `Gas ${Math.round(phy.excitation)} · Focus ${Math.round(phy.focusBrake)} · Risk ${Math.round(phy.riskBrake)}${phy.overstimulated ? " · Overstim" : ""}`;
+  const nodes: ExtUiNode[] = [
+    vui.part.button({
+      text: `${expanded ? "▾" : "▸"} ${summary}`,
+      style: {
+        width: "100%",
+        textAlign: "left",
+        justifyContent: "flex-start",
+        padding: "4px 6px",
+        fontSize: "0.74em",
+        borderRadius: "6px",
+        border: `1px solid ${brakeLoad >= 50 ? "#f9731666" : "rgba(255,255,255,0.12)"}`,
+        background: brakeLoad >= 50 ? "rgba(249,115,22,0.14)" : "rgba(255,255,255,0.04)",
+        color: "#e4e4e7",
+        margin: "0"
+      },
+      callback: async () => {
+        _expandedBrakeIds[entityId] = !expanded;
+        await onChanged();
+      }
+    })
+  ];
+  if (expanded) {
+    const chips: ExtUiNode[] = [];
+    for (const r of phy.brakeReasons) {
+      chips.push(vui.part.button({
+        text: `${r} ×`,
+        style: chipStyle(true, "#f97316"),
+        callback: async () => {
+          phy.brakeReasons = phy.brakeReasons.filter(x => x !== r);
+          await saveState(state);
+          await pushAllContexts(state);
+          await onChanged();
+        }
+      }));
+    }
+    chips.push(vui.part.button({
+      text: "Clear focus brake",
+      style: chipStyle(false, "#22c55e"),
+      callback: async () => {
+        phy.focusBrake = 0;
+        phy.overstimulated = false;
+        await saveState(state);
+        await pushAllContexts(state);
+        await onChanged();
+      }
+    }));
+    nodes.push(vui.part.row({ style: { gap: "4px", flexWrap: "wrap", marginTop: "3px" }, content: chips }));
+  }
+  return vui.part.column({ style: { gap: "2px", margin: "0" }, content: nodes });
+}
+
+function buildLockScreen(): ExtUiNode {
+  const msg = !_adultContent
+    ? "Adult content is turned off in NAIPhone Settings. Enable it to use Pulse."
+    : "Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Pulse.";
+  return vui.part.column({
+    style: { padding: "14px", gap: "10px", alignItems: "center" },
+    content: [
+      vui.part.text({ text: "💓 Pulse Locked", style: { fontSize: "1.1em", fontWeight: "bold", textAlign: "center", margin: "0" } }),
+      vui.part.text({ text: msg, style: { fontSize: "0.86em", opacity: 0.85, textAlign: "center", whiteSpace: "pre-wrap", margin: "0" } }),
+      vui.part.button({
+        text: "Re-check",
+        style: chipStyle(true, "#ec4899"),
+        callback: async () => {
+          await refreshHostData(true);
+          const state = await loadState();
+          await pushAllContexts(state);
+          await renderActiveScreen();
+        }
+      })
+    ]
+  });
+}
+
+function buildSceneScreen(state: PulseState): ExtUiNode {
+  const personaId = _persona.personaId;
+  const pData = ensurePersonaData(state, personaId);
+  const nowTs = nowMinutes(state);
+  const supportsV113 = compareSemver(extClient.hostApiVersion, "1.13") >= 0;
+  const sceneKeys = Object.keys(pData.scenes).filter(k => pData.scenes[k].active);
+  if (_selectedSceneKey && !pData.scenes[_selectedSceneKey]) _selectedSceneKey = "";
+  if (!_selectedSceneKey && sceneKeys.length > 0) _selectedSceneKey = sceneKeys[0];
+
+  const items: ExtUiNode[] = [buildNavBar()];
+  if (!supportsV113) {
+    items.push(buildBanner("Main story context active; chat context, status bar button, and full undo require NAIPhone API 1.13.", "#38bdf8"));
+  }
+  const sup = suppressionBannerForScene(state, _selectedSceneKey, nowTs);
+  if (sup) items.push(sup);
+
+  if (sceneKeys.length > 1) {
+    items.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" },
+      content: sceneKeys.map(k => {
+        const sc = pData.scenes[k];
+        const lbl = k === "story" ? "Story" : (sc.contactId ? getContactName(sc.contactId) : "Group");
+        return vui.part.button({
+          text: lbl,
+          style: chipStyle(_selectedSceneKey === k),
+          callback: async () => { _selectedSceneKey = k; await renderActiveScreen(); }
+        });
+      })
+    }));
+  }
+
+  if (_selectedSceneKey && pData.scenes[_selectedSceneKey]) {
+    const sc = pData.scenes[_selectedSceneKey];
+    const partIds = Array.from(new Set([...(sc.participantIds || []), ...(sc.contactId ? [sc.contactId] : [])])).filter(id => id && id !== personaId);
+    const primaryId = partIds[0] || personaId;
+    const primaryBp = ensureParticipant(state, personaId, sc, primaryId);
+
+    // Scene header bar: mode / stage / privacy / pace lock
+    items.push(vui.part.column({
+      style: cardStyle(),
+      content: [
+        vui.part.row({
+          style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "4px" },
+          content: [
+            vui.part.text({ text: `${sc.mode.replace("_", " ").toUpperCase()} · ${sc.stage.replace(/_/g, " ")}`, style: { fontSize: "0.78em", fontWeight: "bold", color: "#f472b6", margin: "0" } }),
+            vui.part.button({
+              text: pData.mutedThreads.indexOf(_selectedSceneKey) !== -1 ? "Unmute" : "Mute chat",
+              style: chipStyle(pData.mutedThreads.indexOf(_selectedSceneKey) !== -1, "#f59e0b"),
+              callback: async () => {
+                if (pData.mutedThreads.indexOf(_selectedSceneKey) !== -1) {
+                  pData.mutedThreads = pData.mutedThreads.filter(t => t !== _selectedSceneKey);
+                } else {
+                  pData.mutedThreads.push(_selectedSceneKey);
+                }
+                await saveState(state);
+                await pushAllContexts(state);
+                await renderActiveScreen();
+              }
+            })
+          ]
+        }),
+        vui.part.row({
+          style: { gap: "4px", flexWrap: "wrap" },
+          content: VALID_PRIVACY.map(pr => vui.part.button({
+            text: pr.replace("_", "-"),
+            style: chipStyle(primaryBp.privacy === pr, "#38bdf8"),
+            callback: async () => {
+              primaryBp.privacy = pr as any;
+              const phy = ensurePhysiology(state, personaId, primaryId);
+              const prof = getEffectiveProfile(state, primaryId, primaryId === personaId);
+              const fam = primaryId !== personaId ? ensurePair(state, primaryId, personaId).familiarity : 50;
+              recomputeRiskBrake(phy, prof, primaryBp.privacy, fam, effectiveTraits(prof, phy));
+              await saveState(state);
+              await pushAllContexts(state);
+              await renderActiveScreen();
+            }
+          }))
+        }),
+        vui.part.row({
+          style: { gap: "4px", flexWrap: "wrap" },
+          content: VALID_PACE_LOCK.map(pl => vui.part.button({
+            text: pl.replace("_", " "),
+            style: chipStyle(sc.paceLock === pl, "#a855f7"),
+            callback: async () => {
+              sc.paceLock = pl as any;
+              await saveState(state);
+              await pushAllContexts(state);
+              await renderActiveScreen();
+            }
+          }))
+        })
+      ]
+    }));
+
+    // Partner cards
+    for (const eid of partIds.slice(0, MAX_ACTIVE_PARTICIPANTS)) {
+      if (!isEntityAdult(eid)) continue;
+      const phy = ensurePhysiology(state, personaId, eid);
+      const bp = ensureParticipant(state, personaId, sc, eid);
+      const refRem = phy.refractoryUntilTs && nowTs < phy.refractoryUntilTs ? Math.ceil(phy.refractoryUntilTs - nowTs) : 0;
+      const agRem = phy.afterglowUntilTs && nowTs < phy.afterglowUntilTs ? Math.ceil(phy.afterglowUntilTs - nowTs) : 0;
+      items.push(vui.part.column({
+        style: cardStyle(),
+        content: [
+          vui.part.row({
+            style: { justifyContent: "space-between", alignItems: "center" },
+            content: [
+              vui.part.text({ text: `${getContactName(eid)} · ${arousalBand(phy.arousal)}`, style: { fontWeight: "bold", fontSize: "0.88em", margin: "0" } }),
+              vui.part.text({
+                text: `${refRem > 0 ? `Refr ${refRem}m ` : ""}${agRem > 0 ? `Afterglow ${agRem}m ` : ""}#${bp.sceneClimaxCount}`,
+                style: { fontSize: "0.72em", opacity: 0.72, margin: "0" }
+              })
+            ]
+          }),
+          meterBar("Arousal", phy.arousal, "#ec4899"),
+          meterBar("Composure", phy.composure, "#38bdf8"),
+          meterBar("Sensitivity", phy.sensitivity, "#f59e0b"),
+          meterBar("Stamina", phy.stamina, "#22c55e"),
+          buildGasBrakeLine(state, personaId, eid, phy, renderActiveScreen),
+          vui.part.row({
+            style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
+            content: [
+              vui.part.text({ text: "Self-touch:", style: { fontSize: "0.74em", opacity: 0.75, margin: "0" } }),
+              ...VALID_SELF_TOUCH.map(st => vui.part.button({
+                text: st === "none" ? "Off" : (st === "hidden" ? "Hidden" : "Open"),
+                style: chipStyle(bp.selfTouch === st, "#ec4899"),
+                callback: async () => {
+                  bp.selfTouch = st as any;
+                  await saveState(state);
+                  await pushAllContexts(state);
+                  await renderActiveScreen();
+                }
+              }))
+            ]
+          }),
+          vui.part.collapsibleSection({
+            title: "Continuity & marks",
+            initialCollapsed: true,
+            content: [
+              vui.part.textInput({
+                fieldKey: `pos_${eid}`,
+                initialValue: bp.position,
+                placeholder: "Position (short factual line)",
+                keepTyped: true,
+                onChange: async (v) => { bp.position = v.slice(0, 120); await saveState(state); await pushAllContexts(state); }
+              }),
+              vui.part.textInput({
+                fieldKey: `disp_${eid}`,
+                initialValue: bp.displaced.join(", "),
+                placeholder: "Displaced garments (comma separated)",
+                keepTyped: true,
+                onChange: async (v) => { bp.displaced = v.split(",").map(x => x.trim()).filter(Boolean).slice(0, MAX_DISPLACED); await saveState(state); await pushAllContexts(state); }
+              }),
+              vui.part.textInput({
+                fieldKey: `cues_${eid}`,
+                initialValue: bp.bodyCues.join(", "),
+                placeholder: "Body cues (comma separated)",
+                keepTyped: true,
+                onChange: async (v) => { bp.bodyCues = v.split(",").map(x => x.trim()).filter(Boolean).slice(0, MAX_BODY_CUES); await saveState(state); await pushAllContexts(state); }
+              }),
+              vui.part.textInput({
+                fieldKey: `marks_${eid}`,
+                initialValue: phy.marks.map(m => m.text).join(", "),
+                placeholder: "Marks / aftermath (comma separated)",
+                keepTyped: true,
+                onChange: async (v) => {
+                  const arr = v.split(",").map(x => x.trim()).filter(Boolean).slice(0, MAX_MARKS);
+                  phy.marks = arr.map((txt, idx) => ({ id: `mk_m_${idx}_${nowTs}`, text: txt.slice(0, 80), kind: "mark", expiresAtTs: nowTs + 2880 }));
+                  await saveState(state);
+                  await pushAllContexts(state);
+                }
+              })
+            ]
+          })
+        ]
+      }));
+    }
+
+    // Beat nudges
+    items.push(vui.part.column({
+      style: cardStyle(),
+      content: [
+        vui.part.text({ text: sc.nudge ? `Queued beat: ${sc.nudge}` : "Queue one-shot beat nudge", style: { fontSize: "0.78em", fontWeight: "bold", margin: "0" } }),
+        vui.part.row({
+          style: { gap: "4px", flexWrap: "wrap" },
+          content: PRESET_NUDGES.map(n => vui.part.button({
+            text: n.label,
+            style: chipStyle(sc.nudge === n.text),
+            callback: async () => {
+              sc.nudge = sc.nudge === n.text ? "" : n.text;
+              await saveState(state);
+              await pushAllContexts(state);
+              await renderActiveScreen();
+            }
+          }))
+        }),
+        vui.part.row({
+          style: { gap: "4px", alignItems: "center" },
+          content: [
+            vui.part.textInput({
+              fieldKey: "custom_nudge",
+              initialValue: _customNudgeDraft,
+              placeholder: "Custom beat note...",
+              keepTyped: true,
+              style: { flex: "1" },
+              onChange: (v) => { _customNudgeDraft = v.slice(0, 140); }
+            }),
+            vui.part.button({
+              text: "Set",
+              style: chipStyle(true),
+              callback: async () => {
+                sc.nudge = _customNudgeDraft.trim().slice(0, 140);
+                _customNudgeDraft = "";
+                await saveState(state);
+                await pushAllContexts(state);
+                await renderActiveScreen();
+              }
+            })
+          ]
+        })
+      ]
+    }));
+
+    // Quick actions
+    items.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", marginBottom: "8px" },
+      content: [
+        vui.part.button({
+          text: "Stop / Pull back",
+          style: chipStyle(true, "#f59e0b"),
+          callback: async () => {
+            sc.nudge = "pull back gently, slow down, and shift into respectful aftercare and reassurance";
+            for (const eid of partIds) {
+              const bp = ensureParticipant(state, personaId, sc, eid);
+              bp.selfTouch = "none";
+              applyExcitationDelta(state, personaId, eid, -20, -10, 0, 0, sc, nowTs);
+            }
+            await saveState(state);
+            await pushAllContexts(state);
+            await pulseToast("Queued respectful pull-back beat.", "info");
+            await renderActiveScreen();
+          }
+        }),
+        vui.part.button({
+          text: "Log climax",
+          style: chipStyle(true, "#ec4899"),
+          callback: async () => {
+            for (const eid of partIds) triggerClimax(state, personaId, eid, sc, nowTs);
+            await saveState(state);
+            await pushAllContexts(state);
+            await pulseToast("Climax logged.", "success");
+            await renderActiveScreen();
+          }
+        }),
+        vui.part.button({
+          text: "Cool down",
+          style: chipStyle(false, "#38bdf8"),
+          callback: async () => {
+            endScene(state, personaId, _selectedSceneKey, nowTs, true);
+            await saveState(state);
+            await pushAllContexts(state);
+            await renderActiveScreen();
+          }
+        }),
+        vui.part.button({
+          text: "End scene",
+          style: chipStyle(false, "#94a3b8"),
+          callback: async () => {
+            endScene(state, personaId, _selectedSceneKey, nowTs, false);
+            await saveState(state);
+            await pushAllContexts(state);
+            await renderActiveScreen();
+          }
+        }),
+        vui.part.button({
+          text: "Clear scene",
+          style: chipStyle(false, "#ef4444"),
+          callback: async () => {
+            delete pData.scenes[_selectedSceneKey];
+            _selectedSceneKey = "";
+            await saveState(state);
+            await pushAllContexts(state);
+            await renderActiveScreen();
+          }
+        })
+      ]
+    }));
+
+    // Preview context debug panel
+    const preview = buildThreadContext(state, personaId, _selectedSceneKey, nowTs);
+    const previewText = [preview.staticBody, preview.dynamicBody].filter(Boolean).join("\n\n") || "(empty — Pulse is silent)";
+    items.push(vui.part.collapsibleSection({
+      title: `Preview context (~${approxTokens(previewText)} tok)`,
+      initialCollapsed: true,
+      content: [
+        vui.part.text({ text: previewText, style: { fontFamily: "monospace", fontSize: "0.72em", whiteSpace: "pre-wrap", margin: "0" } }),
+        ...(!supportsV113 ? [vui.part.multilineTextInput({ fieldKey: "copy_note_box", initialValue: preview.dynamicBody || preview.staticBody, placeholder: "Copy scene note for Director Whisper" })] : [])
+      ]
+    }));
+  } else {
+    // Idle view: list adult contacts sorted by tension & recent activity
+    const adults = _contacts
+      .filter(c => c && !c.isGroup && c.inContacts !== false && c.lorebookId !== SYSTEM_ID && c.lorebookId !== personaId && isEntityAdult(c.lorebookId))
+      .sort((a, b) => {
+        const pa = ensurePair(state, a.lorebookId, personaId);
+        const pb = ensurePair(state, b.lorebookId, personaId);
+        if (pb.tension !== pa.tension) return pb.tension - pa.tension;
+        return (pb.totals.lastIntimateTs || 0) - (pa.totals.lastIntimateTs || 0);
+      });
+    items.push(vui.part.text({ text: "No active heated scenes. Tap a contact to start a scene or inspect chemistry.", style: { fontSize: "0.8em", opacity: 0.72, marginBottom: "6px" } }));
+    for (const c of adults.slice(0, 20)) {
+      const pair = ensurePair(state, c.lorebookId, personaId);
+      items.push(vui.part.row({
+        style: { ...cardStyle(), alignItems: "center", justifyContent: "space-between", marginBottom: "4px" },
+        content: [
+          vui.part.column({
+            style: { flex: "1", gap: "1px", margin: "0" },
+            content: [
+              vui.part.text({ text: c.displayName || c.lorebookId, style: { fontWeight: "bold", fontSize: "0.85em", margin: "0" } }),
+              vui.part.text({ text: `Fam ${Math.round(pair.familiarity)} · Tension ${Math.round(pair.tension)}`, style: { fontSize: "0.72em", opacity: 0.7, margin: "0" } })
+            ]
+          }),
+          vui.part.row({
+            style: { gap: "4px" },
+            content: [
+              vui.part.button({
+                text: "Start",
+                style: chipStyle(true, "#ec4899"),
+                callback: async () => {
+                  const tid = getThreadId(personaId, c.lorebookId, false);
+                  const sc = ensureScene(state, personaId, tid, "sexting", c.lorebookId, false, nowTs);
+                  sc.active = true;
+                  if (sc.participantIds.indexOf(c.lorebookId) === -1) sc.participantIds.push(c.lorebookId);
+                  ensureParticipant(state, personaId, sc, c.lorebookId);
+                  _selectedSceneKey = tid;
+                  await saveState(state);
+                  await pushAllContexts(state);
+                  await renderActiveScreen();
+                }
+              }),
+              vui.part.button({
+                text: "Profile",
+                style: chipStyle(false),
+                callback: async () => {
+                  _selectedContactId = c.lorebookId;
+                  _screen = "profile";
+                  await renderActiveScreen();
+                }
+              })
+            ]
+          })
+        ]
+      }));
+    }
+  }
+
+  return vui.part.column({ style: { padding: "8px", gap: "2px" }, content: items });
+}
+
+function buildContactsScreen(state: PulseState): ExtUiNode {
+  const personaId = _persona.personaId;
+  const adults = _contacts.filter(c => c && !c.isGroup && c.inContacts !== false && c.lorebookId !== SYSTEM_ID && c.lorebookId !== personaId && isEntityAdult(c.lorebookId));
+  const items: ExtUiNode[] = [buildNavBar()];
+  items.push(vui.part.text({ text: "Adult Contact Profiles", style: { fontWeight: "bold", fontSize: "0.9em", marginBottom: "6px" } }));
+  if (!adults.length) {
+    items.push(vui.part.text({ text: "No contacts pass the 18+ age check yet.", style: { fontSize: "0.8em", opacity: 0.7 } }));
+  }
+  for (const c of adults) {
+    const prof = getEffectiveProfile(state, c.lorebookId, false);
+    const pair = ensurePair(state, c.lorebookId, personaId);
+    items.push(vui.part.button({
+      text: `${c.displayName}  —  ${prof.dynamic} · ${prof.pacing} · Fam ${Math.round(pair.familiarity)} · Tension ${Math.round(pair.tension)}`,
+      style: { width: "100%", textAlign: "left", justifyContent: "flex-start", padding: "8px 10px", marginBottom: "4px", fontSize: "0.8em" },
+      callback: async () => {
+        _selectedContactId = c.lorebookId;
+        _screen = "profile";
+        await renderActiveScreen();
+      }
+    }));
+  }
+  return vui.part.column({ style: { padding: "8px" }, content: items });
+}
+
+function buildChoiceRow(label: string, values: string[], current: string, onPick: (v: string) => Promise<void>): ExtUiNode {
+  return vui.part.column({
+    style: { gap: "3px", marginBottom: "6px" },
+    content: [
+      vui.part.text({ text: label, style: { fontSize: "0.75em", opacity: 0.78, margin: "0" } }),
+      vui.part.row({
+        style: { gap: "3px", flexWrap: "wrap" },
+        content: values.map(v => vui.part.button({
+          text: v.replace(/_/g, " "),
+          style: chipStyle(current === v),
+          callback: async () => { await onPick(v); }
+        }))
+      })
+    ]
+  });
+}
+
+function buildProfileScreen(state: PulseState): ExtUiNode {
+  const personaId = _persona.personaId;
+  const cid = _selectedContactId;
+  if (!cid || !isEntityAdult(cid)) {
+    _screen = "contacts";
+    return buildContactsScreen(state);
+  }
+  if (!state.profiles[cid]) state.profiles[cid] = { overrides: {} };
+  const ov = state.profiles[cid].overrides;
+  const prof = getEffectiveProfile(state, cid, false);
+  const pair = ensurePair(state, cid, personaId);
+  const conflicts = detectProfileConflicts({ traits: prof.traits, refractory: prof.refractory });
+  const saveAndDraw = async () => {
+    await saveState(state);
+    await pushAllContexts(state);
+    await renderActiveScreen();
+  };
+
+  const items: ExtUiNode[] = [
+    buildNavBar(),
+    vui.part.row({
+      style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" },
+      content: [
+        vui.part.text({ text: getContactName(cid), style: { fontSize: "1em", fontWeight: "bold", margin: "0" } }),
+        vui.part.button({ text: "‹ Back", style: chipStyle(false), callback: async () => { _screen = "contacts"; await renderActiveScreen(); } })
+      ]
+    })
+  ];
+  for (const w of conflicts) items.push(buildBanner(`Conflict: ${w}`, "#f59e0b"));
+
+  items.push(vui.part.column({
+    style: cardStyle(),
+    content: [
+      meterBar("Familiarity", pair.familiarity, "#22c55e"),
+      meterBar("Tension", pair.tension, "#ec4899"),
+      vui.part.text({ text: `Encounters: ${pair.totals.encounters} · Sexting: ${pair.totals.sextingSessions}`, style: { fontSize: "0.74em", opacity: 0.72, margin: "0" } }),
+      vui.part.textInput({
+        fieldKey: `learned_${cid}`,
+        initialValue: pair.learned.join("; "),
+        placeholder: "Learned notes (semicolon separated)",
+        keepTyped: true,
+        onChange: async (v) => { pair.learned = v.split(";").map(x => x.trim()).filter(Boolean).slice(0, MAX_LEARNED); await saveState(state); await pushAllContexts(state); }
+      })
+    ]
+  }));
+
+  items.push(vui.part.column({
+    style: cardStyle(),
+    content: [
+      buildChoiceRow("Body", ["penis", "vulva", "both"], prof.body || "", async (v) => { ov.body = v as any; await saveAndDraw(); }),
+      buildChoiceRow("Dynamic", VALID_DYNAMIC, prof.dynamic, async (v) => { ov.dynamic = v; await saveAndDraw(); }),
+      buildChoiceRow("Pacing", VALID_PACING, prof.pacing, async (v) => { ov.pacing = v; await saveAndDraw(); }),
+      buildChoiceRow("Poise", VALID_POISE, prof.poise, async (v) => { ov.poise = v; await saveAndDraw(); }),
+      buildChoiceRow("Voice", VALID_VOICE, prof.voice, async (v) => { ov.voice = v; await saveAndDraw(); }),
+      buildChoiceRow("Sexting style", VALID_SEXTING, prof.sexting, async (v) => { ov.sexting = v; await saveAndDraw(); }),
+      buildChoiceRow("Vocabulary", VALID_VOCAB, prof.vocab, async (v) => { ov.vocab = v; await saveAndDraw(); }),
+      buildChoiceRow("Refractory", VALID_REFRACTORY, prof.refractory, async (v) => { ov.refractory = v; await saveAndDraw(); }),
+      buildChoiceRow("Afterglow", VALID_AFTERGLOW, prof.afterglow, async (v) => { ov.afterglow = v; await saveAndDraw(); }),
+      buildChoiceRow("Drive", VALID_DRIVE, prof.drive, async (v) => { ov.drive = v; await saveAndDraw(); }),
+      buildChoiceRow("Focus brake", VALID_FOCUS, prof.focusBrakeSens, async (v) => { ov.focusBrakeSens = v; await saveAndDraw(); }),
+      buildChoiceRow("Risk brake", VALID_RISK, prof.riskBrakeSens, async (v) => { ov.riskBrakeSens = v; await saveAndDraw(); }),
+      buildChoiceRow("Toy response", VALID_TOY_RESPONSE, prof.toyResponse, async (v) => { ov.toyResponse = v; await saveAndDraw(); }),
+      vui.part.checkboxInput({
+        fieldKey: `riskthrill_${cid}`,
+        label: "Thrill from public / semi-private risk",
+        initialValue: prof.riskThrill === true,
+        onChange: async (b) => { ov.riskThrill = b; await saveAndDraw(); }
+      }),
+      vui.part.textInput({
+        fieldKey: `turnons_${cid}`,
+        initialValue: prof.turnOns.join(", "),
+        placeholder: "Turn-ons (comma separated, up to 6)",
+        keepTyped: true,
+        onChange: async (v) => { ov.turnOns = v.split(",").map(x => x.trim().toLowerCase()).filter(Boolean).slice(0, 6); await saveState(state); await pushAllContexts(state); }
+      }),
+      vui.part.textInput({
+        fieldKey: `ero_${cid}`,
+        initialValue: prof.erogenous.join(", "),
+        placeholder: "Sensitive zones (comma separated, up to 5)",
+        keepTyped: true,
+        onChange: async (v) => { ov.erogenous = v.split(",").map(x => x.trim().toLowerCase()).filter(Boolean).slice(0, 5); await saveState(state); await pushAllContexts(state); }
+      }),
+      vui.part.textInput({
+        fieldKey: `turnoffs_${cid}`,
+        initialValue: prof.turnOffs.join(", "),
+        placeholder: "Turn-offs (comma separated, up to 6)",
+        keepTyped: true,
+        onChange: async (v) => { ov.turnOffs = v.split(",").map(x => x.trim().toLowerCase()).filter(Boolean).slice(0, 6); await saveState(state); await pushAllContexts(state); }
+      }),
+      vui.part.textInput({
+        fieldKey: `limits_${cid}`,
+        initialValue: prof.limits.join(", "),
+        placeholder: "Hard limits (comma separated, up to 6)",
+        keepTyped: true,
+        onChange: async (v) => { ov.limits = v.split(",").map(x => x.trim().toLowerCase()).filter(Boolean).slice(0, 6); await saveState(state); await pushAllContexts(state); }
+      }),
+      vui.part.textInput({
+        fieldKey: `anat_${cid}`,
+        initialValue: prof.anatomy,
+        placeholder: "Anatomy note (optional)",
+        keepTyped: true,
+        onChange: async (v) => { ov.anatomy = v.slice(0, 120); await saveState(state); }
+      })
+    ]
+  }));
+
+  items.push(vui.part.collapsibleSection({
+    title: "Fantasy / Unrealistic",
+    initialCollapsed: true,
+    content: [
+      buildChoiceRow("Stamina", VALID_STAMINA, prof.stamina, async (v) => { ov.stamina = v; await saveAndDraw(); }),
+      vui.part.text({ text: `Traits (${prof.traits.length}/6)`, style: { fontSize: "0.75em", opacity: 0.78, margin: "0" } }),
+      ...TRAIT_DEFS.map(tr => vui.part.checkboxInput({
+        fieldKey: `tr_${cid}_${tr.id}`,
+        label: `${tr.label} — ${tr.desc}`,
+        initialValue: prof.traits.indexOf(tr.id) !== -1,
+        onChange: async (b) => {
+          const next = (ov.traits ? ov.traits.slice() : prof.traits.slice());
+          const idx = next.indexOf(tr.id);
+          if (b && idx === -1) {
+            if (next.length >= 6) { await pulseToast("Maximum 6 traits.", "warning"); await renderActiveScreen(); return; }
+            next.push(tr.id);
+          } else if (!b && idx !== -1) {
+            next.splice(idx, 1);
+          }
+          ov.traits = next;
+          await saveAndDraw();
+        }
+      })),
+      vui.part.textInput({
+        fieldKey: `fnote_${cid}`,
+        initialValue: prof.fantasyNote,
+        placeholder: "Fantasy physiology note (up to 160 chars)",
+        keepTyped: true,
+        onChange: async (v) => { ov.fantasyNote = v.slice(0, 160); await saveState(state); await pushAllContexts(state); }
+      })
+    ]
+  }));
+
+  items.push(vui.part.button({
+    text: "Reset overrides to lorebook",
+    style: { ...chipStyle(false, "#ef4444"), width: "100%", textAlign: "center", justifyContent: "center", marginTop: "6px" },
+    callback: async () => {
+      delete state.profiles[cid];
+      await saveAndDraw();
+      await pulseToast("Overrides cleared.", "info");
+    }
+  }));
+
+  return vui.part.column({ style: { padding: "8px" }, content: items });
+}
+
+function buildPersonaScreen(state: PulseState): ExtUiNode {
+  const personaId = _persona.personaId;
+  const pData = ensurePersonaData(state, personaId);
+  const b = pData.body;
+  const phy = ensurePhysiology(state, personaId, personaId);
+  const saveAndDraw = async () => {
+    await saveState(state);
+    await pushAllContexts(state);
+    await renderActiveScreen();
+  };
+  const items: ExtUiNode[] = [
+    buildNavBar(),
+    vui.part.column({
+      style: cardStyle(),
+      content: [
+        vui.part.text({ text: `Your Body (${_persona.displayName})`, style: { fontWeight: "bold", fontSize: "0.92em", margin: "0" } }),
+        !b.bodyWords ? vui.part.text({ text: "Choose your body below (Pulse never guesses it from the lorebook).", style: { fontSize: "0.76em", color: "#fde68a", margin: "0" } }) : vui.part.text({ text: "", style: { display: "none" } }),
+        buildChoiceRow("Your body", VALID_BODY, b.bodyWords || "", async (v) => { b.bodyWords = v as any; await saveAndDraw(); }),
+        meterBar("Arousal", phy.arousal, "#ec4899"),
+        meterBar("Composure", phy.composure, "#38bdf8"),
+        meterBar("Sensitivity", phy.sensitivity, "#f59e0b"),
+        meterBar("Stamina", phy.stamina, "#22c55e"),
+        buildGasBrakeLine(state, personaId, personaId, phy, renderActiveScreen),
+        buildChoiceRow("Poise", VALID_POISE, b.poise, async (v) => { b.poise = v; await saveAndDraw(); }),
+        buildChoiceRow("Pacing", VALID_PACING, b.pacing, async (v) => { b.pacing = v; await saveAndDraw(); }),
+        buildChoiceRow("Drive", VALID_DRIVE, b.drive, async (v) => { b.drive = v; await saveAndDraw(); }),
+        buildChoiceRow("Focus brake", VALID_FOCUS, b.focusBrakeSens, async (v) => { b.focusBrakeSens = v; await saveAndDraw(); }),
+        buildChoiceRow("Risk brake", VALID_RISK, b.riskBrakeSens, async (v) => { b.riskBrakeSens = v; await saveAndDraw(); }),
+        buildChoiceRow("Toy response", VALID_TOY_RESPONSE, b.toyResponse, async (v) => { b.toyResponse = v; await saveAndDraw(); }),
+        buildChoiceRow("Refractory", VALID_REFRACTORY, b.refractory, async (v) => { b.refractory = v; await saveAndDraw(); }),
+        vui.part.checkboxInput({
+          fieldKey: "persona_riskthrill",
+          label: "Thrill from public / semi-private risk",
+          initialValue: b.riskThrill === true,
+          onChange: async (val) => { b.riskThrill = val; await saveAndDraw(); }
+        })
+      ]
+    }),
+    vui.part.collapsibleSection({
+      title: "Fantasy / Unrealistic",
+      initialCollapsed: true,
+      content: [
+        buildChoiceRow("Stamina", VALID_STAMINA, b.staminaPref, async (v) => { b.staminaPref = v; await saveAndDraw(); }),
+        ...TRAIT_DEFS.map(tr => vui.part.checkboxInput({
+          fieldKey: `ptr_${tr.id}`,
+          label: `${tr.label} — ${tr.desc}`,
+          initialValue: b.traits.indexOf(tr.id) !== -1,
+          onChange: async (val) => {
+            const idx = b.traits.indexOf(tr.id);
+            if (val && idx === -1) {
+              if (b.traits.length >= 6) { await pulseToast("Maximum 6 traits.", "warning"); await renderActiveScreen(); return; }
+              b.traits.push(tr.id);
+            } else if (!val && idx !== -1) {
+              b.traits.splice(idx, 1);
+            }
+            await saveAndDraw();
+          }
+        })),
+        vui.part.textInput({
+          fieldKey: "persona_fnote",
+          initialValue: b.fantasyNote,
+          placeholder: "Fantasy note (up to 160 chars)",
+          keepTyped: true,
+          onChange: async (v) => { b.fantasyNote = v.slice(0, 160); await saveState(state); }
+        })
+      ]
+    })
+  ];
+  return vui.part.column({ style: { padding: "8px" }, content: items });
+}
+
+function buildSettingsScreen(state: PulseState): ExtUiNode {
+  const s = state.settings;
+  const supportsV113 = compareSemver(extClient.hostApiVersion, "1.13") >= 0;
+  const saveAndDraw = async () => {
+    await saveState(state);
+    await pushAllContexts(state);
+    await renderActiveScreen();
+  };
+  const items: ExtUiNode[] = [
+    buildNavBar(),
+    vui.part.column({
+      style: cardStyle(),
+      content: [
+        vui.part.text({ text: `Pulse v${APP_VERSION} · Host API ${extClient.hostApiVersion}`, style: { fontSize: "0.74em", opacity: 0.72, margin: "0" } }),
+        !supportsV113 ? buildBanner("Chat context and status bar button require NAIPhone API 1.13.", "#38bdf8") : vui.part.text({ text: "", style: { display: "none" } }),
+        buildChoiceRow("Vocabulary tone", ["sensual", "natural", "crude"], s.vocab, async (v) => { s.vocab = v as any; await saveAndDraw(); }),
+        vui.part.sliderInput({
+          fieldKey: "pulse_speed",
+          label: `Simulation speed (${s.speed.toFixed(1)}x)`,
+          initialValue: s.speed,
+          min: 0.5,
+          max: 2.0,
+          step: 0.1,
+          onChange: async (v) => { s.speed = clamp(Math.round(v * 10) / 10, 0.5, 2.0); await saveState(state); }
+        }),
+        buildChoiceRow("Static profile timing", ["when_heated", "always"], s.staticProfileTiming, async (v) => { s.staticProfileTiming = v as any; await saveAndDraw(); }),
+        buildChoiceRow("Messenger status bar button", ["off", "modal", "app"], s.chatStatusBarButton, async (v) => { s.chatStatusBarButton = v as any; await saveAndDraw(); }),
+        vui.part.checkboxInput({
+          fieldKey: "set_anticliche",
+          label: "Anti-cliche realism cues",
+          initialValue: s.antiCliche,
+          onChange: async (v) => { s.antiCliche = v; await saveAndDraw(); }
+        }),
+        vui.part.checkboxInput({
+          fieldKey: "set_storyctx",
+          label: "Inject main story context",
+          initialValue: s.storyContext,
+          onChange: async (v) => { s.storyContext = v; await saveAndDraw(); }
+        }),
+        vui.part.checkboxInput({
+          fieldKey: "set_chatctx",
+          label: "Inject Messenger / RP chat context (API 1.13+)",
+          initialValue: s.chatContext,
+          onChange: async (v) => { s.chatContext = v; await saveAndDraw(); }
+        })
+      ]
+    }),
+    vui.part.button({
+      text: _confirmResetLive ? "Tap again to clear live meters & scenes" : "Reset current persona live state",
+      style: { ...chipStyle(_confirmResetLive, "#ef4444"), width: "100%", textAlign: "center", justifyContent: "center" },
+      callback: async () => {
+        if (!_confirmResetLive) {
+          _confirmResetLive = true;
+          await renderActiveScreen();
+          return;
+        }
+        _confirmResetLive = false;
+        const pData = ensurePersonaData(state, _persona.personaId);
+        pData.physiology = {};
+        pData.scenes = {};
+        _selectedSceneKey = "";
+        await saveAndDraw();
+        await pulseToast("Cleared live state for this persona.", "info");
+      }
+    })
+  ];
+  return vui.part.column({ style: { padding: "8px" }, content: items });
+}
+
+async function renderActiveScreen(): Promise<void> {
+  if (!_isOpen) return;
+  const state = await loadState();
+  const root = (!_adultContent || !isPersonaAdult())
+    ? buildLockScreen()
+    : _screen === "contacts"
+    ? buildContactsScreen(state)
+    : _screen === "profile"
+    ? buildProfileScreen(state)
+    : _screen === "persona"
+    ? buildPersonaScreen(state)
+    : _screen === "settings"
+    ? buildSettingsScreen(state)
+    : buildSceneScreen(state);
+
+  await extClient.render({
+    windowTitle: "💓 Pulse",
+    root,
+    statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true }
+  });
+}
+
+async function openQuickModal(params: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] }): Promise<void> {
+  await refreshHostData(true);
+  _quickModalParams = params;
+  const state = await loadState();
+  const personaId = _persona.personaId;
+  const nowTs = nowMinutes(state);
+  const pData = ensurePersonaData(state, personaId);
+  const threadId = params.threadId || getThreadId(personaId, params.contactId, params.isGroup);
+  const memberIds = Array.isArray(params.memberIds) && params.memberIds.length ? params.memberIds : [params.contactId, personaId];
+  const isSafe = _adultContent && isPersonaAdult() && isThreadAdultSafe(memberIds);
+  const isMuted = pData.mutedThreads.indexOf(threadId) !== -1;
+
+  const content: ExtUiNode[] = [];
+  const sup = suppressionBannerForScene(state, threadId, nowTs);
+  if (sup) content.push(sup);
+
+  if (isSafe && !isMuted) {
+    const sc = ensureScene(state, personaId, threadId, params.contactId === LOCATION_CHAT_ID ? "in_person" : "sexting", params.isGroup ? "" : params.contactId, params.isGroup, nowTs);
+    const activeContacts = memberIds.filter(id => id && id !== personaId && id !== SYSTEM_ID);
+    const primaryId = activeContacts[0] || personaId;
+    const phy = ensurePhysiology(state, personaId, primaryId);
+    const bp = ensureParticipant(state, personaId, sc, primaryId);
+    const redrawModal = async () => { await openQuickModal(params); };
+
+    content.push(meterBar(`${getContactName(primaryId)} · Arousal`, phy.arousal, "#ec4899"));
+    content.push(meterBar("Composure", phy.composure, "#38bdf8"));
+    content.push(buildGasBrakeLine(state, personaId, primaryId, phy, redrawModal));
+    content.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", marginTop: "6px" },
+      content: VALID_PACE_LOCK.map(pl => vui.part.button({
+        text: pl.replace("_", " "),
+        style: chipStyle(sc.paceLock === pl, "#a855f7"),
+        callback: async () => {
+          sc.paceLock = pl as any;
+          await saveState(state);
+          await pushAllContexts(state);
+          await redrawModal();
+        }
+      }))
+    }));
+    content.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", marginTop: "4px" },
+      content: VALID_SELF_TOUCH.map(st => vui.part.button({
+        text: `Self: ${st === "none" ? "Off" : st}`,
+        style: chipStyle(bp.selfTouch === st, "#ec4899"),
+        callback: async () => {
+          bp.selfTouch = st as any;
+          await saveState(state);
+          await pushAllContexts(state);
+          await redrawModal();
+        }
+      }))
+    }));
+    content.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", marginTop: "6px" },
+      content: PRESET_NUDGES.slice(0, 6).map(n => vui.part.button({
+        text: n.label,
+        style: chipStyle(sc.nudge === n.text),
+        callback: async () => {
+          sc.active = true;
+          if (sc.participantIds.indexOf(primaryId) === -1 && primaryId !== personaId) sc.participantIds.push(primaryId);
+          sc.nudge = sc.nudge === n.text ? "" : n.text;
+          await saveState(state);
+          await pushAllContexts(state);
+          await redrawModal();
+        }
+      }))
+    }));
+    content.push(vui.part.row({
+      style: { gap: "4px", flexWrap: "wrap", marginTop: "6px" },
+      content: [
+        vui.part.button({
+          text: "Stop / Pull back",
+          style: chipStyle(true, "#f59e0b"),
+          callback: async () => {
+            sc.nudge = "pull back gently and shift into respectful aftercare";
+            bp.selfTouch = "none";
+            applyExcitationDelta(state, personaId, primaryId, -20, -10, 0, 0, sc, nowTs);
+            await saveState(state);
+            await pushAllContexts(state);
+            await redrawModal();
+          }
+        }),
+        vui.part.button({
+          text: "Log climax",
+          style: chipStyle(true, "#ec4899"),
+          callback: async () => {
+            triggerClimax(state, personaId, primaryId, sc, nowTs);
+            await saveState(state);
+            await pushAllContexts(state);
+            await redrawModal();
+          }
+        }),
+        vui.part.button({
+          text: "Cool down",
+          style: chipStyle(false, "#38bdf8"),
+          callback: async () => {
+            endScene(state, personaId, threadId, nowTs, true);
+            await saveState(state);
+            await pushAllContexts(state);
+            await redrawModal();
+          }
+        })
+      ]
+    }));
+  }
+
+  content.push(vui.part.row({
+    style: { justifyContent: "space-between", marginTop: "8px", gap: "6px" },
+    content: [
+      vui.part.button({
+        text: isMuted ? "Unmute Pulse" : "Mute this chat",
+        style: chipStyle(isMuted, "#f59e0b"),
+        callback: async () => {
+          if (isMuted) pData.mutedThreads = pData.mutedThreads.filter(t => t !== threadId);
+          else pData.mutedThreads.push(threadId);
+          await saveState(state);
+          await pushAllContexts(state);
+          await openQuickModal(params);
+        }
+      }),
+      vui.part.button({
+        text: "Open Pulse ›",
+        closeModalId: "pulse_quick",
+        style: chipStyle(true, "#ec4899"),
+        callback: async () => {
+          _modalOpen = false;
+          _selectedSceneKey = threadId;
+          _screen = "scene";
+          await extClient.navigate("ext:pulse");
+        }
+      })
+    ]
+  }));
+
+  if (_modalOpen) {
+    await extClient.updateModal({ modalId: "pulse_quick", title: "💓 Pulse", content });
+  } else {
+    _modalOpen = true;
+    await extClient.openModal({ modalId: "pulse_quick", title: "💓 Pulse", size: "small", content, replaceExisting: true });
+  }
+}
+
+// ============================================================================
+// Lifecycle & Event Wiring
+// ============================================================================
+
+extClient.onHostConnected(async () => {
+  await refreshHostData(true);
+  const state = await loadState();
+  await pushAllContexts(state);
+});
+
+extClient.onAdultChanged(async (enabled) => {
+  _adultContent = enabled;
+  const state = await loadState();
+  await pushAllContexts(state);
+  if (_modalOpen && !enabled) {
+    _modalOpen = false;
+    await extClient.closeModal("pulse_quick");
+  }
+  if (_isOpen) await renderActiveScreen();
+});
+
+extClient.onOpen(async (reason, hostCtx, params) => {
+  _isOpen = true;
+  _modalOpen = false;
+  await refreshHostData(true);
+  const state = await loadState();
+  reconcileStoryPassages(state, await readBranchPassages());
+  if (reason === "deep_link" && params && params.threadId) {
+    _selectedSceneKey = String(params.threadId);
+    _screen = "scene";
+  } else {
+    const pData = ensurePersonaData(state, _persona.personaId);
+    if (!pData.body.bodyWords && isPersonaAdult()) _screen = "persona";
+  }
+  await saveState(state);
+  await pushAllContexts(state);
+  await renderActiveScreen();
+});
+
+extClient.onLeave(async () => {
+  _isOpen = false;
+});
+
+extClient.onOpenSettings(async () => {
+  _isOpen = true;
+  _screen = "settings";
+  await refreshHostData(true);
+  await renderActiveScreen();
+});
+
+extClient.onCommand(async (command, params) => {
+  if (command === "chat_status_bar") {
+    _modalOpen = false;
+    await openQuickModal({
+      contactId: String(params?.contactId || ""),
+      threadId: String(params?.threadId || ""),
+      isGroup: params?.isGroup === true,
+      memberIds: Array.isArray(params?.memberIds) ? params.memberIds.map(String) : []
+    });
+  }
+});
+
+extClient.onHookMessage(async (type, data) => {
+  if (type === "naiphone:clock:tick") {
+    await handleClockTick(data);
+  } else if (type === "naiphone:narrative:passage") {
+    await handleNarrativePassage(data);
+  } else if (type === "naiphone:thread:messagesRemoved") {
+    await handleThreadMessagesRemoved(data);
+  } else if (type === "naiphone:thread:replyRewrite") {
+    await handleReplyRewrite(data);
+  } else if (type === "naiphone:scene:switched") {
+    await handleSceneSwitched(data);
+  }
+});
+
+extClient.init();
