@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797748302136
-version: 1.1.3
+updatedAt: 1797775223652
+version: 1.1.4
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.1.3 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.1.4 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.1.3";
+const APP_VERSION = "1.1.4";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -2052,6 +2052,8 @@ function handleClockTick(data: any): Promise<void> {
     }
 
     if (deltaMinutes > 0) {
+      // Before the decay: a wearer who stays at the edge sends no second event.
+      const marks = markMeters(state, _persona.personaId);
       const hrs = deltaMinutes / 60;
       const idleTimeout = state.clockMode === "phone" ? 60 : 120;
       for (const pid of Object.keys(state.personas)) {
@@ -2113,8 +2115,9 @@ function handleClockTick(data: any): Promise<void> {
       for (const pk of Object.keys(state.pairs)) {
         state.pairs[pk].tension = clamp(state.pairs[pk].tension - tensionDecay, 0, 100);
       }
-      await tickStimuliAndLinks(state, currTs, deltaMinutes);
+      const reached = await tickStimuliAndLinks(state, currTs, deltaMinutes);
       await saveState(state);
+      if (_adultContent && isPersonaAdult()) emitMeterChanges(state, marks, reached.climaxIds, reached.surgedIds);
       await pushAllContexts(state);
       if (_isOpen && !_modalOpen) await renderActiveScreen();
     }
@@ -2815,6 +2818,31 @@ function emitStateTransitionEvents(
   if (!beforeOverstim && phy.overstimulated) void emitIntimacyEvent(state, personaId, entityId, "overstimulated");
   if (beforeBand !== "edge" && arousalBand(phy.arousal) === "edge") void emitIntimacyEvent(state, personaId, entityId, "edge_reached");
   void maybePushIntimacySnapshot(state, personaId, entityId);
+}
+
+// 1.1.4: the clock and the events of other apps change the meters too. Before, only a passage sent
+// "edge_reached", so Auto-Edge in Vibes missed the edge after a zap.
+type MeterMark = { personaId: string; entityId: string; band: string; overstimulated: boolean; afterglow: number | null };
+
+function markMeters(state: PulseState, personaId: string): MeterMark[] {
+  const physiology = ensurePersonaData(state, personaId).physiology;
+  return Object.keys(physiology).filter(id => isEntityAdult(id)).map(id => ({
+    personaId,
+    entityId: id,
+    band: arousalBand(physiology[id].arousal),
+    overstimulated: physiology[id].overstimulated,
+    afterglow: physiology[id].afterglowUntilTs
+  }));
+}
+
+// Call it after saveState. climaxIds: the characters with a climax since the marks.
+function emitMeterChanges(state: PulseState, marks: MeterMark[], climaxIds: string[], surgedIds: string[]): void {
+  for (const m of marks) {
+    const phy = ensurePhysiology(state, m.personaId, m.entityId);
+    // A climax through a link is not in climaxIds, but it starts a new afterglow.
+    const climaxed = climaxIds.indexOf(m.entityId) !== -1 || (phy.afterglowUntilTs !== null && phy.afterglowUntilTs !== m.afterglow);
+    emitStateTransitionEvents(state, m.personaId, m.entityId, m.band, m.overstimulated, surgedIds.indexOf(m.entityId) !== -1, climaxed);
+  }
 }
 
 // 1.1.0: the main story and the chats share one passage reader.
@@ -3711,6 +3739,7 @@ function suppressionBannerForScene(state: PulseState, sceneKey: string, nowTs: n
         callback: async () => {
           pData.mutedThreads = pData.mutedThreads.filter(t => t !== sceneKey);
           await saveState(state);
+          await announceMutes(state);
           await pushAllContexts(state);
           await renderActiveScreen();
         }
@@ -3857,6 +3886,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
                   pData.mutedThreads.push(_selectedSceneKey);
                 }
                 await saveState(state);
+                await announceMutes(state);
                 await pushAllContexts(state);
                 await renderActiveScreen();
               }
@@ -4701,6 +4731,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
           if (isMuted) pData.mutedThreads = pData.mutedThreads.filter(t => t !== threadId);
           else pData.mutedThreads.push(threadId);
           await saveState(state);
+          await announceMutes(state);
           await pushAllContexts(state);
           await openQuickModal(params);
         }
@@ -4767,6 +4798,18 @@ async function broadcastIntimacyMessage(payload: Record<string, any>): Promise<v
       ...payload
     });
   } catch {}
+}
+
+// 1.1.4: Vibes writes its own text in a chat that is muted here. Before, it learned of a mute only when
+// Vibes opened. Vibes 1.1.0 and newer read the list from this message.
+async function announceMutes(state: PulseState): Promise<void> {
+  await broadcastIntimacyMessage({
+    type: "naiphone:intimacy:result",
+    requestId: "",
+    providerId: APP_ID,
+    snapshots: {},
+    mutedThreadIds: ensurePersonaData(state, _persona.personaId).mutedThreads.slice()
+  });
 }
 
 function buildProfileSummary(state: PulseState, personaId: string, entityId: string): Record<string, any> {
@@ -5450,7 +5493,10 @@ async function refreshChastityNote(state: PulseState): Promise<void> {
   }
 }
 
-async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinutes: number): Promise<void> {
+// Returns the characters of the active persona with a climax or a surge.
+async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinutes: number): Promise<{ climaxIds: string[]; surgedIds: string[] }> {
+  const climaxIds: string[] = [];
+  const surgedIds: string[] = [];
   for (const pid of Object.keys(state.personas)) {
     const pData = state.personas[pid];
     deliverDueLinkEchoes(state, pid, nowTs, []);
@@ -5469,11 +5515,14 @@ async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinute
         const mult = PATTERN_MULTS[st.pattern] || 1.0;
         const raw = Math.round((clamp(Number(st.intensity) || 0, 0, 100) / 100) * 14 * mult * toyScale) * steps;
         const focusD = (st.pattern === "pulse" || st.pattern === "random" || st.pattern === "burst") ? 15 : 0;
-        applyExcitationDelta(state, pid, eid, raw, 1, focusD, 0, null, nowTs);
+        const res = applyExcitationDelta(state, pid, eid, raw, 1, focusD, 0, null, nowTs);
+        if (pid === _persona.personaId && res.climaxed) climaxIds.push(eid);
+        if (pid === _persona.personaId && res.surged) surgedIds.push(eid);
         propagateLinks(state, pid, eid, raw, focusD > 0 ? 5 : 0, false, [], nowTs);
       }
     }
   }
+  return { climaxIds, surgedIds };
 }
 
 // --- Two-Way Intimacy Bus Handlers ---
@@ -5511,6 +5560,8 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
     if (!cid || !isEntityAdult(cid)) return;
     const ev = String(data.event || "");
     const phy = ensurePhysiology(state, personaId, cid);
+    const marks = markMeters(state, personaId).filter(m => m.entityId === cid);
+    let res: { surged: boolean; climaxed: boolean } | null = null;
     if (ev === "revert") {
       const idx = _inboundEventRing.findIndex(e => e.eventId === data.eventId);
       if (idx !== -1) {
@@ -5520,11 +5571,11 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
     } else {
       const deltas: PulseDeltaItem[] = [];
       if (ev === "excitation_delta" || ev === "arousal_delta") {
-        applyExcitationDelta(state, personaId, cid, clamp(Number(data.delta) || 0, -40, 40), 0, 0, 0, null, nowTs, deltas);
+        res = applyExcitationDelta(state, personaId, cid, clamp(Number(data.delta) || 0, -40, 40), 0, 0, 0, null, nowTs, deltas);
       } else if (ev === "brake_delta" || ev === "brake_release") {
         const d = clamp(Number(data.delta) || 0, -40, 40);
-        if (data.brakeKind === "risk") applyExcitationDelta(state, personaId, cid, 0, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, null, nowTs, deltas);
-        else applyExcitationDelta(state, personaId, cid, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, 0, null, nowTs, deltas);
+        if (data.brakeKind === "risk") res = applyExcitationDelta(state, personaId, cid, 0, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, null, nowTs, deltas);
+        else res = applyExcitationDelta(state, personaId, cid, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, 0, null, nowTs, deltas);
         if (data.reason) addBrakeReason(phy, String(data.reason));
       } else if (ev === "tease_cut") {
         phy.sensitivity = clamp(phy.sensitivity + 12, 0, 100);
@@ -5541,6 +5592,7 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
       }
     }
     await saveState(state);
+    if (res && personaId === _persona.personaId) emitMeterChanges(state, marks, res.climaxed ? [cid] : [], res.surged ? [cid] : []);
     await maybePushIntimacySnapshot(state, personaId, cid);
     await pushAllContexts(state);
     return;
@@ -6278,6 +6330,12 @@ extClient.onHookMessage(async (type, data, fromId) => {
     await handleThreadMessagesRemoved(data);
   } else if (type === "naiphone:thread:replyRewrite") {
     await handleReplyRewrite(data);
+  } else if (type === "naiphone:contacts:changed") {
+    // 1.1.4: Vibes leaves a running toy to Pulse, so a new group chat needs its block here at once.
+    await enqueue(async () => {
+      await refreshHostData(true);
+      await pushAllContexts(await loadState());
+    });
   } else if (type === "naiphone:scene:switched") {
     await handleSceneSwitched(data);
   } else if (type === "naiphone:outfit:coverageUpdated") {

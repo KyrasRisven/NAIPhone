@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797774801085
-version: 1.2.1
+updatedAt: 1797775070008
+version: 1.2.2
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.2.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.2.2 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.2.2";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -741,7 +741,7 @@ type VibesAppliedStory = {
   personaId: string;
   hash: string;
   atTs: number;
-  pulseEventIds: string[];
+  pulseEvents?: PendingPulseEvent[];  // 1.2.2: was pulseEventIds. The undo needs the wearer of each event
   deltas: VibesUndoDelta[];
 };
 
@@ -751,7 +751,7 @@ type VibesAppliedChat = {
   threadId: string;
   msgIds: string[];
   atTs: number;
-  pulseEventIds: string[];
+  pulseEvents?: PendingPulseEvent[];  // 1.2.2: was pulseEventIds. The undo needs the wearer of each event
   deltas: VibesUndoDelta[];
 };
 
@@ -853,6 +853,9 @@ let editingDeviceId: string | null = null;
 let editingContactId: string | null = null;
 // 1.2.0: true for a form from New Device, which offers the owned toys. Edit keeps its one toy.
 let formOffersToys = false;
+// 1.2.2: not collapsibleSection. The host closes that at each render, and a light theme gives it a pale background.
+let advancedOpen = false;
+let previewOpen = false;
 let givingToy = false;
 let deviceForm: {
   wearerId: string;
@@ -876,6 +879,7 @@ let deviceForm: {
   pushThroughRefractory: boolean;
   chastityLockModifier: boolean;
   lockedById: string | null;
+  note: string;
   gelMinutes: number;
 } = {
   wearerId: "",
@@ -899,6 +903,7 @@ let deviceForm: {
   pushThroughRefractory: false,
   chastityLockModifier: false,
   lockedById: null,
+  note: "",
   gelMinutes: 60
 };
 let profileForm: { style: string; wearAttitude: string; publicPlay: string; reaction: string } = {
@@ -910,6 +915,7 @@ let profileForm: { style: string; wearAttitude: string; publicPlay: string; reac
 let confirmDeleteDeviceId: string | null = null;
 let confirmDeleteProgramId: string | null = null;
 let tipTierEditOpen = false;
+let goalForm = { intensity: 100, duration: 5, pattern: "burst" };
 let sliderSeq = 0;
 let statusNotice = "";
 let statusNoticeKind: "info" | "ok" | "warn" | "error" = "info";
@@ -1108,14 +1114,7 @@ async function refreshHostContext(hostCtx?: any): Promise<void> {
     await saveState();
   }
   ensurePersona(activePersonaId);
-  try {
-    const cRes = await extClient.rpc("getContacts", { includeHidden: true }, 4000);
-    const list = Array.isArray(cRes) ? cRes : (cRes && Array.isArray(cRes.contacts) ? cRes.contacts : []);
-    contactsCache = list.filter((c: any) => c && c.lorebookId && c.lorebookId !== SYSTEM_ID);
-    if (pruneDeletedContacts()) await saveState();
-  } catch {}
-  await refreshAdultCache();
-  await refreshLoreTags();
+  await refreshContacts();
   if (state.settings.integrations.mapr) {
     await refreshLocations(collectRelevantCharacterIds());
     evaluateBluetoothRange(ensurePersona(activePersonaId));
@@ -1125,6 +1124,17 @@ async function refreshHostContext(hostCtx?: any): Promise<void> {
     // 1.1.0: the badge reads Dressr's coverage and wardrobe, so the Dressr switch controls it.
     await refreshChastityBadges(collectRelevantCharacterIds());
   }
+}
+
+async function refreshContacts(): Promise<void> {
+  try {
+    const cRes = await extClient.rpc("getContacts", { includeHidden: true }, 4000);
+    const list = Array.isArray(cRes) ? cRes : (cRes && Array.isArray(cRes.contacts) ? cRes.contacts : []);
+    contactsCache = list.filter((c: any) => c && c.lorebookId && c.lorebookId !== SYSTEM_ID);
+    if (pruneDeletedContacts()) await saveState();
+  } catch {}
+  await refreshAdultCache();
+  await refreshLoreTags();
 }
 
 async function refreshAdultCache(): Promise<void> {
@@ -1997,13 +2007,14 @@ function pushPendingPulseEvent(p: VibesPersonaState, wearerId: string, deviceId:
   }
 }
 
-function consumePendingPulseEvents(p: VibesPersonaState, participantIds: string[], nowTs: number): string[] {
-  const claimed: string[] = [];
+// participantIds null: story text. The host gives no list of characters for it, so each event counts.
+function consumePendingPulseEvents(p: VibesPersonaState, participantIds: string[] | null, nowTs: number): PendingPulseEvent[] {
+  const claimed: PendingPulseEvent[] = [];
   const kept: PendingPulseEvent[] = [];
   for (let i = 0; i < p.pendingPulseEvents.length; i++) {
     const e = p.pendingPulseEvents[i];
     if (nowTs - e.atTs > 15) continue;
-    if (participantIds.indexOf(e.wearerId) >= 0) claimed.push(e.eventId);
+    if (!participantIds || participantIds.indexOf(e.wearerId) >= 0) claimed.push(e);
     else kept.push(e);
   }
   p.pendingPulseEvents = kept;
@@ -2697,6 +2708,8 @@ async function handleIntimacyMessage(type: string, data: any): Promise<void> {
     await saveState();
     await pushContext();
     await syncChatButton();
+    // 1.2.2: a zap can end at the edge, so the toy changes while the player looks at it.
+    if (currentScreen === "remote") await renderApp();
   }
 }
 
@@ -2895,16 +2908,16 @@ async function handleStreamBroadcast(type: string, data: any): Promise<void> {
   const targets = Object.keys(p.devices)
     .map(k => p.devices[k])
     .filter(d => d.equipped && d.paired && d.controllerId === "stream" && isDeviceEligible(d) && (d.wearerId === streamerId || guestIds.indexOf(d.wearerId) >= 0));
-  if (!targets.length) {
-    await saveState();
-    return;
-  }
-  const recent = Array.isArray(data.recentChat) ? data.recentChat : [];
+  // 1.2.2: Streamr 1.45.1 sends the last tips apart. recentChat has only six lines, and the viewer lines
+  // after a tip push the tip out of it.
+  const recent = Array.isArray(data.recentTips)
+    ? data.recentTips
+    : (Array.isArray(data.recentChat) ? data.recentChat : []).filter((c: any) => c && c.kind === "superchat");
   for (let i = 0; i < recent.length; i++) {
     const c = recent[i];
-    if (!c || c.kind !== "superchat") continue;
+    if (!c) continue;
     const amount = Number(c.amount || 0);
-    const key = `${String(c.authorName || "")}|${amount}|${String(c.text || "")}`;
+    const key = c.id ? `id:${String(c.id)}` : `${String(c.authorName || "")}|${amount}|${String(c.text || "")}`;
     if (p.streamState.seenTipKeys.indexOf(key) >= 0) continue;
     p.streamState.seenTipKeys.push(key);
     if (p.streamState.seenTipKeys.length > MAX_SEEN_TIP_KEYS) {
@@ -2918,6 +2931,11 @@ async function handleStreamBroadcast(type: string, data: any): Promise<void> {
     if (bestTier) {
       for (let t = 0; t < targets.length; t++) triggerTipBurst(p, targets[t], bestTier, nowTs);
     }
+  }
+  // The tips count as seen without a toy too, or an old tip would start a toy that gets the stream later.
+  if (!targets.length) {
+    await saveState();
+    return;
   }
   const goal = data.goal;
   if (goal && Number(goal.targetCredits) > 0 && Number(goal.currentCredits) >= Number(goal.targetCredits) && p.streamState.lastGoalCredits < Number(goal.targetCredits)) {
@@ -3219,6 +3237,9 @@ function exportVibesLorebookData(): string {
     lines.push(`edging_cap: ${d.edgingCap}`);
     lines.push(`push_through_refractory: ${d.pushThroughRefractory}`);
     lines.push(`hook_a_enabled: ${d.hookAEnabled}`);
+    if (d.lockedById) lines.push(`keyholder_lorebook_id: ${toPortableId(d.lockedById)}`);
+    if (d.chastityLockModifier) lines.push("chastity_lock_modifier: true");
+    if (d.controllerAiOverride !== "inherit") lines.push(`controller_ai: ${d.controllerAiOverride}`);
     lines.push(`sync_mode: ${d.syncMode}`);
     if (d.syncWithDeviceId && p.devices[d.syncWithDeviceId]) {
       lines.push(`sync_with: ${p.devices[d.syncWithDeviceId].name}`);
@@ -3344,6 +3365,12 @@ function importVibesLorebookData(entries: any[]): number {
         dev.edgingCap = curMap.edging_cap === "true";
         dev.pushThroughRefractory = curMap.push_through_refractory === "true";
         dev.hookAEnabled = ARCHETYPE_MAP[arch].hookAAllowed && curMap.hook_a_enabled === "true";
+        // 1.2.2: a missing line is the default, because Save writes these three only when they are set.
+        const keyholderId = curMap.keyholder_lorebook_id ? resolveChar(curMap.keyholder_lorebook_id, "") : "";
+        dev.lockedById = (arch === "plug" || arch === "chastity_vibe") && isEntityAdult(keyholderId) ? keyholderId : null;
+        dev.chastityLockModifier = curMap.chastity_lock_modifier === "true";
+        const aiRaw = curMap.controller_ai;
+        dev.controllerAiOverride = aiRaw === "off" || aiRaw === "manual" || aiRaw === "auto" ? aiRaw : "inherit";
         if (curMap.note) dev.note = curMap.note.slice(0, 120);
         p.devices[dev.deviceId] = dev;
         ensureSession(p, dev.deviceId);
@@ -3424,6 +3451,13 @@ function importVibesLorebookData(entries: any[]): number {
 async function saveVibesDataToLorebook(): Promise<void> {
   const text = exportVibesLorebookData();
   try {
+    // 1.2.2: without this request, NovelAI refuses the write and the player gets no question.
+    const perm = (api.v1 as any).permissions;
+    if (perm && typeof perm.has === "function" && !(await perm.has("lorebookEdit"))
+      && !(await perm.request("lorebookEdit", "Vibes writes its data into the lorebook entry \"Vibes Data\"."))) {
+      setNotice("Not saved. Vibes needs the permission to edit the Lorebook.", "warn");
+      return;
+    }
     const entries = (await api.v1.lorebook.entries()) || [];
     const existing = entries.find((e: any) => e && String(e.displayName || "").trim() === "Vibes Data");
     if (existing) await api.v1.lorebook.updateEntry(existing.id, { text });
@@ -3690,14 +3724,16 @@ function laterDeltas(entry: VibesAppliedEntry, delta: VibesUndoDelta): VibesUndo
 function rollbackEntry(entry: VibesAppliedEntry): void {
   const p = state.personas[entry.personaId];
   if (!p) return;
-  if (Array.isArray(entry.pulseEventIds) && entry.pulseEventIds.length && pulseConnected && state.settings.integrations.pulse) {
-    for (let pi = 0; pi < entry.pulseEventIds.length; pi++) {
+  if (Array.isArray(entry.pulseEvents) && entry.pulseEvents.length && pulseConnected && state.settings.integrations.pulse) {
+    for (let pi = 0; pi < entry.pulseEvents.length; pi++) {
       void extClient.broadcastHook({
         type: "naiphone:intimacy:applyEvent",
         source: APP_ID,
         personaId: entry.personaId,
+        // 1.2.2: Pulse ignores an event without a character.
+        characterId: entry.pulseEvents[pi].wearerId,
         event: "revert",
-        eventId: entry.pulseEventIds[pi]
+        eventId: entry.pulseEvents[pi].eventId
       });
     }
   }
@@ -3793,26 +3829,49 @@ function findPatternCue(lower: string): VibesPattern | null {
 // controllerId: the character who says or does it. Only a toy with this remote holder reacts.
 function scanLineCues(text: string, p: VibesPersonaState, deltas: VibesUndoDelta[], controllerId: string): void {
   const lower = String(text || "").toLowerCase();
-  // Wearer self-removal scan with locked-toy guard.
-  if (/\b(pulls? it out|takes? it off|removes? (it|the \w+)|slips? it out)\b/.test(lower)) {
-    const worn = Object.keys(p.devices)
-      .map(k => p.devices[k])
-      .filter(d => d.equipped && d.paired && d.wearerId === controllerId && isDeviceEligible(d));
-    if (worn.length) {
-      worn.sort((a, b) => b.lastControlledAt - a.lastControlledAt);
-      const named = worn.filter(d => lower.indexOf(d.name.toLowerCase()) >= 0 || lower.indexOf(d.archetype.replace(/_/g, " ")) >= 0);
-      const remTarget = named.length ? named[0] : worn[0];
-      // Locked toy guard: ignore wearer self-removal when locked by someone else.
-      if (!remTarget.lockedById || remTarget.lockedById === controllerId) {
-        const epoch = remTarget.controlEpoch;
-        remTarget.equipped = false;
-        stopDeviceMotor(p, remTarget, false, false, "unequip");
-        void syncHookAOnUnequip(remTarget);
-        deltas.push({ target: "equipped", deviceId: remTarget.deviceId, deviceEpoch: epoch, before: true, after: false, abs: true });
-      }
-    }
-  }
+  if (findRemovalCue(lower, p) >= 0) removeOwnToy(lower, p, deltas, controllerId);
+  scanControlCues(lower, p, deltas, controllerId);
+}
 
+const TOY_WORDS = /\b(toys?|vib(?:e|es|rator|rators)|devices?|eggs?|bullets?|plugs?|cage|wand|clamps?)\b/;
+
+// The place of "pulls it out", "pulls the egg out" and the like in the text, or -1.
+function findRemovalCue(lower: string, p: VibesPersonaState): number {
+  const word = "(?!(?:out|off|of|from|and|then|with|as|while)\\b)[\\w-]+";
+  const thing = `(?:it|(?:the|my|your|her|his|their) (${word}(?: ${word}){0,2}))`;
+  const re = new RegExp(`\\b(?:(?:pulls?|slips?|takes?) ${thing} (?:out|off)|(?:pulls?|slips?|takes?) (?:out|off) ${thing}|removes? ${thing})\\b`, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(lower))) {
+    if (/(?:n['\u2019]t|\bnot|\bnever)\s+$/.test(lower.slice(0, m.index))) continue;
+    // "pulls the plug out of the wall", "removes the egg from the pan"
+    if (/^ (?:(?:out )?of|from) (?:the|a|an)\b/.test(lower.slice(m.index + m[0].length))) continue;
+    // 1.2.2: "removes the plate" is not a toy.
+    const what = m[1] || m[2] || m[3];
+    if (what && !TOY_WORDS.test(what) && !Object.keys(p.devices).some(k => what.indexOf(p.devices[k].name.toLowerCase()) >= 0
+      || p.devices[k].name.toLowerCase().split(/\s+/).indexOf(what) >= 0)) continue;
+    return m.index;
+  }
+  return -1;
+}
+
+// The wearer takes off a toy. A toy that somebody else locked stays on.
+function removeOwnToy(lower: string, p: VibesPersonaState, deltas: VibesUndoDelta[], wearerId: string): void {
+  const worn = Object.keys(p.devices)
+    .map(k => p.devices[k])
+    .filter(d => d.equipped && d.paired && d.wearerId === wearerId && isDeviceEligible(d));
+  if (!worn.length) return;
+  worn.sort((a, b) => b.lastControlledAt - a.lastControlledAt);
+  const named = worn.filter(d => lower.indexOf(d.name.toLowerCase()) >= 0 || lower.indexOf(d.archetype.replace(/_/g, " ")) >= 0);
+  const remTarget = named.length ? named[0] : worn[0];
+  if (remTarget.lockedById && remTarget.lockedById !== wearerId) return;
+  const epoch = remTarget.controlEpoch;
+  remTarget.equipped = false;
+  stopDeviceMotor(p, remTarget, false, false, "unequip");
+  void syncHookAOnUnequip(remTarget);
+  deltas.push({ target: "equipped", deviceId: remTarget.deviceId, deviceEpoch: epoch, before: true, after: false, abs: true });
+}
+
+function scanControlCues(lower: string, p: VibesPersonaState, deltas: VibesUndoDelta[], controllerId: string): void {
   const equipped = Object.keys(p.devices)
     .map(k => p.devices[k])
     .filter(d => d.equipped && d.paired && d.controllerId === controllerId && !d.outOfRange && isDeviceEligible(d));
@@ -3881,7 +3940,8 @@ function scanLineCues(text: string, p: VibesPersonaState, deltas: VibesUndoDelta
 
 // Story text has no sender. A sentence that names a contact who holds a remote counts for
 // that contact, and the rest of the text counts for the player.
-function scanStoryCues(text: string, p: VibesPersonaState, deltas: VibesUndoDelta[]): void {
+function scanStoryCues(text: string, priorText: string, p: VibesPersonaState, deltas: VibesUndoDelta[]): void {
+  scanStoryRemovals(text, priorText, p, deltas);
   const holders: string[] = [];
   for (const k of Object.keys(p.devices)) {
     const c = p.devices[k].controllerId;
@@ -3895,8 +3955,61 @@ function scanStoryCues(text: string, p: VibesPersonaState, deltas: VibesUndoDelt
     if (who) (theirs[who] = theirs[who] || []).push(part);
     else mine.push(part);
   }
-  scanLineCues(mine.join(""), p, deltas, activePersonaId);
-  for (const id of Object.keys(theirs)) scanLineCues(theirs[id].join(""), p, deltas, id);
+  scanControlCues(mine.join("").toLowerCase(), p, deltas, activePersonaId);
+  for (const id of Object.keys(theirs)) scanControlCues(theirs[id].join("").toLowerCase(), p, deltas, id);
+}
+
+const BEFORE_OBJECT = ["at", "to", "for", "of", "with", "from", "beside", "near", "behind", "on", "under", "over", "toward", "towards", "by", "against"];
+
+// 1.2.2: who takes off a toy in story text. Before, "Claire smiles. She pulls it out." removed the toy
+// of the player. "She" is the person whom the text named last, also in the text before this passage.
+function scanStoryRemovals(text: string, priorText: string, p: VibesPersonaState, deltas: VibesUndoDelta[]): void {
+  const names: Record<string, string> = {};
+  for (const c of contactsCache) if (!c.isGroup && c.displayName) names[String(c.displayName).trim().split(/\s+/)[0]] = c.lorebookId;
+  names[activePersonaName.trim().split(/\s+/)[0]] = activePersonaId;
+  const nameOf = (w: string): string => (Object.prototype.hasOwnProperty.call(names, w) ? names[w] : "");
+  // Spoken words are no action.
+  const sentences = (t: string): string[] => t.replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d/g, " ").match(/[^.!?\n]+[.!?\n]*/g) || [];
+  let topic = "";
+  let actor = "";
+  const recent: string[] = [];
+  const read = (sentence: string, act: boolean): void => {
+    const lower = sentence.toLowerCase();
+    const at = act ? findRemovalCue(lower, p) : -1;
+    const words = (at >= 0 ? sentence.slice(0, at) : sentence).split(/[^A-Za-z0-9\u00c0-\uffff]+/).filter(Boolean);
+    const subjects: string[] = [];
+    let firstName = "";
+    let unknown = false;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i].toLowerCase();
+      const id = nameOf(words[i]);
+      if (id && !firstName) firstName = id;
+      if (i > 0 && BEFORE_OBJECT.indexOf(words[i - 1].toLowerCase()) >= 0) continue;
+      if (id) subjects.push(id);
+      else if (w === "i" || w === "you") subjects.push(activePersonaId);
+      else if (w === "she" || w === "he" || w === "they") {
+        const who = firstName || topic;
+        if (who) subjects.push(who);
+        else unknown = true;
+      }
+    }
+    recent.push(lower);
+    if (recent.length > 3) recent.shift();
+    if (at >= 0) {
+      // "Mira looks at Nora and slowly pulls it out": after "and", the first person still acts.
+      const last = words.filter(w => !/ly$/i.test(w)).pop() || "";
+      const who = /^(?:and|then)$/i.test(last) ? subjects[0] : subjects[subjects.length - 1];
+      const wearerId = who || (unknown ? "" : actor || activePersonaId);
+      // A contact also takes off a coat, so the text must name a toy.
+      const aboutToy = recent.some(x => TOY_WORDS.test(x) || Object.keys(p.devices).some(k => p.devices[k].wearerId === wearerId && x.indexOf(p.devices[k].name.toLowerCase()) >= 0));
+      if (wearerId && (wearerId === activePersonaId || aboutToy)) removeOwnToy(lower, p, deltas, wearerId);
+    }
+    if (subjects.length) actor = subjects[0];
+    const named = subjects.find(id => words.some(w => nameOf(w) === id)) || firstName;
+    if (named) topic = named;
+  };
+  for (const s of sentences(priorText)) read(s, false);
+  for (const s of sentences(text)) read(s, true);
 }
 
 // Once for each passage or reply: the zap is over, Auto-Edge turn pause ticks down, and "escalate" goes up by 5.
@@ -3945,6 +4058,8 @@ async function handleNarrativePassage(data: any): Promise<void> {
     lastPassageInPersonByThread[tid] = data.inPerson;
   }
   if (source !== "story" && tid && p.mutedThreads.indexOf(tid) >= 0) return;
+  // 1.2.2: a chat that Vibes does not know yet, from a host without naiphone:contacts:changed.
+  if (source !== "story" && data.contactId && !contactsCache.some(c => c.lorebookId === String(data.contactId))) await refreshContacts();
   if (source !== "story") {
     const members = Array.isArray(data.memberIds) && data.memberIds.length
       ? data.memberIds
@@ -3971,8 +4086,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
   if (Array.isArray(data.memberIds)) data.memberIds.forEach((x: any) => { const s = String(x); if (participants.indexOf(s) === -1) participants.push(s); });
   if (Array.isArray(data.characterIds)) data.characterIds.forEach((x: any) => { const s = String(x); if (participants.indexOf(s) === -1) participants.push(s); });
   if (data.contactId && participants.indexOf(String(data.contactId)) === -1) participants.push(String(data.contactId));
-  const claimedEvents = consumePendingPulseEvents(p, participants, nowTs);
-  let eventsAttached = false;
+  const claimedEvents = consumePendingPulseEvents(p, source === "story" ? null : participants, nowTs);
 
   // Snapshot contact-controlled devices before Tier 1 so Tier 2 "auto" mode replaces rather than stacks.
   const preTier1ByDev: Record<string, { intensity: number; pattern: VibesPattern; edgingCap: boolean }> = {};
@@ -3983,11 +4097,10 @@ async function handleNarrativePassage(data: any): Promise<void> {
     }
   }
 
-  const addChatEntry = (msgIds: string[], deltas: VibesUndoDelta[]) => {
-    if (!deltas.length || !msgIds.length) return;
-    const evs = eventsAttached ? [] : claimedEvents;
-    eventsAttached = true;
-    state.appliedChat.push({ seq: ++state.undoSeq, personaId: activePersonaId, threadId: tid, msgIds, atTs: nowTs, pulseEventIds: evs, deltas });
+  // 1.2.2: the zap belongs to the reply after it, also when the reply changes no toy.
+  const addChatEntry = (msgIds: string[], deltas: VibesUndoDelta[], events: PendingPulseEvent[]) => {
+    if ((!deltas.length && !events.length) || !msgIds.length) return;
+    state.appliedChat.push({ seq: ++state.undoSeq, personaId: activePersonaId, threadId: tid, msgIds, atTs: nowTs, pulseEvents: events, deltas });
   };
   // 1.0.1: one entry for each message, so a Redo of the reply keeps the player's own cue.
   const lines: { msgId: string; senderId: string; text: string }[] = source !== "story" && tid && Array.isArray(data.messages)
@@ -4002,17 +4115,17 @@ async function handleNarrativePassage(data: any): Promise<void> {
       const deltas: VibesUndoDelta[] = [];
       scanLineCues(lines[i].text, p, deltas, lines[i].senderId || activePersonaId);
       if (i === replyIdx) applyPassageStep(p, deltas);
-      addChatEntry(lines[i].msgId ? [lines[i].msgId] : [], deltas);
+      addChatEntry(lines[i].msgId ? [lines[i].msgId] : [], deltas, i === replyIdx ? claimedEvents : []);
     }
   } else {
     const deltas: VibesUndoDelta[] = [];
     applyPassageStep(p, deltas);
     if (source === "story") {
-      scanStoryCues(text, p, deltas);
-      state.appliedStory.push({ seq: ++state.undoSeq, personaId: activePersonaId, hash: passageHash, atTs: nowTs, pulseEventIds: claimedEvents, deltas });
+      scanStoryCues(text, String(data.priorText || ""), p, deltas);
+      state.appliedStory.push({ seq: ++state.undoSeq, personaId: activePersonaId, hash: passageHash, atTs: nowTs, pulseEvents: claimedEvents, deltas });
     } else {
       scanLineCues(text, p, deltas, activePersonaId);
-      if (tid && Array.isArray(data.msgIds)) addChatEntry(data.msgIds.map((x: any) => String(x)), deltas);
+      if (tid && Array.isArray(data.msgIds)) addChatEntry(data.msgIds.map((x: any) => String(x)), deltas, claimedEvents);
     }
   }
 
@@ -4029,7 +4142,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
 }
 
 // Takes back what these messages changed. Returns their entries.
-function removeChatEntries(tid: string, msgIds: string[]): VibesAppliedChat[] {
+function removeChatEntries(tid: string, msgIds: string[], reason: string): VibesAppliedChat[] {
   const kept: VibesAppliedChat[] = [];
   const toUndo: VibesAppliedChat[] = [];
   for (const entry of state.appliedChat) {
@@ -4037,6 +4150,14 @@ function removeChatEntries(tid: string, msgIds: string[]): VibesAppliedChat[] {
     else kept.push(entry);
   }
   state.appliedChat = kept;
+  if (reason === "redo" || reason === "swipe") {
+    // 1.2.2: the new reply reacts to the same zap, so the zap waits for that reply and Pulse keeps it.
+    for (const entry of toUndo) {
+      const p = state.personas[entry.personaId];
+      if (p) p.pendingPulseEvents.push(...(entry.pulseEvents || []).map(e => ({ ...e, atTs: currentNowTs() })));
+      entry.pulseEvents = [];
+    }
+  }
   for (let i = toUndo.length - 1; i >= 0; i--) rollbackEntry(toUndo[i]);
   return toUndo;
 }
@@ -4046,7 +4167,7 @@ async function handleMessagesRemoved(data: any): Promise<void> {
   const tid = String(data.threadId || "");
   const removed = Array.isArray(data.msgIds) ? data.msgIds.map((x: any) => String(x)) : [];
   if (!tid || !removed.length) return;
-  const changed = removeChatEntries(tid, removed).length > 0;
+  const changed = removeChatEntries(tid, removed, String(data.reason || "")).length > 0;
   if (changed) {
     await saveState();
     await pushContext();
@@ -4088,7 +4209,7 @@ async function handleReplyRewrite(data: any): Promise<void> {
     let message: ReturnType<typeof buildContextMessage>;
     state = safeClone(real);
     try {
-      const undone = removeChatEntries(String(data.threadId || ""), (Array.isArray(data.msgIds) ? data.msgIds : []).map((x: any) => String(x)));
+      const undone = removeChatEntries(String(data.threadId || ""), (Array.isArray(data.msgIds) ? data.msgIds : []).map((x: any) => String(x)), "redo");
       // The new reply reacts to the same zap.
       for (const e of undone) {
         for (const x of e.deltas) {
@@ -4182,7 +4303,8 @@ function sectionStyle(): Record<string, any> {
     background: C.card,
     border: `1px solid ${C.border}`,
     borderRadius: "6px",
-    padding: "6px"
+    padding: "6px",
+    gap: "6px"
   };
 }
 
@@ -4214,6 +4336,17 @@ function btn(text: string, actionId: string, payload: any = {}, style: Record<st
 
 function txt(text: string, style: Record<string, any> = {}): ExtUiNode {
   return { kind: "text", text, style: { color: C.text, fontSize: "12px", ...style } };
+}
+
+function foldSection(title: string, open: boolean, actionId: string, content: ExtUiNode[]): ExtUiNode {
+  return {
+    kind: "column",
+    style: sectionStyle(),
+    content: [
+      btn(`${open ? "▾" : "▸"} ${title}`, actionId, {}, { width: "100%", textAlign: "left", justifyContent: "flex-start" }),
+      ...(open ? content : [])
+    ]
+  };
 }
 
 function navBar(): ExtUiNode {
@@ -4346,7 +4479,9 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
       changeActionId: "dev_slider",
       immediate: true,
       payload: { deviceId: d.deviceId },
-      style: { width: "100%" }
+      // 1.2.2: NovelAI gives the number its own theme color, which no style here can change. The number is
+      // white in a dark theme and dark in a light theme, so this gray must stay readable with both.
+      style: { width: "100%", padding: "4px 6px 0", borderRadius: "6px", background: "#767087" }
     },
     {
       kind: "row",
@@ -4574,16 +4709,6 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
   const partnerCandidates = Object.keys(p.devices)
     .map(k => p.devices[k])
     .filter(d => (!existing || d.deviceId !== existing.deviceId) && d.wearerId !== deviceForm.wearerId && isEntityAdult(d.wearerId));
-  const hasAdvancedSet = !!(existing && (
-    existing.connectionMode === "bluetooth"
-    || existing.controllerAiOverride !== "inherit"
-    || existing.syncWithDeviceId
-    || existing.hookAEnabled
-    || existing.pushThroughRefractory
-    || existing.chastityLockModifier
-    || existing.lockedById
-    || existing.warmingGelUntilTs
-  ));
   const advancedContent: ExtUiNode[] = [
     txt("Battery drain % per hour (1-60)", { color: C.muted, fontSize: "11px" }),
     { kind: "numberInput", fieldKey: "dev_drain_hr", initialValue: deviceForm.batteryDrainPerHour, style: inputStyle({ width: "100px" }) },
@@ -4640,7 +4765,7 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
       ] : [])
     ] : []),
     txt("Note", { color: C.muted, fontSize: "11px" }),
-    { kind: "textInput", fieldKey: "dev_note", initialValue: existing ? existing.note : "", keepTyped: true, style: inputStyle() },
+    { kind: "textInput", fieldKey: "dev_note", initialValue: deviceForm.note, keepTyped: true, style: inputStyle() },
     { kind: "checkboxInput", fieldKey: "dev_knows_ctrl", label: "Wearer knows who holds the remote", initialValue: deviceForm.knowsController, style: checkboxStyle() },
     { kind: "checkboxInput", fieldKey: "dev_push_ref", label: "Push through refractory (disables Overstim Guard)", initialValue: deviceForm.pushThroughRefractory, style: checkboxStyle() },
     { kind: "checkboxInput", fieldKey: "dev_lock_mod", label: "Send Pulse orgasm_lock modifier while locked", initialValue: deviceForm.chastityLockModifier, style: checkboxStyle() },
@@ -4717,13 +4842,7 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
     },
     txt("Max Power (40-100)", { color: C.muted, fontSize: "11px" }),
     { kind: "numberInput", fieldKey: "dev_power_max", initialValue: deviceForm.powerMax, style: inputStyle({ width: "100px" }) },
-    {
-      kind: "collapsibleSection",
-      title: "Advanced & Integrations",
-      initialCollapsed: !hasAdvancedSet,
-      style: sectionStyle(),
-      content: advancedContent
-    },
+    foldSection("Advanced & Integrations", advancedOpen, "dev_fold_adv", advancedContent),
     {
       kind: "row",
       style: { gap: "6px" },
@@ -4855,14 +4974,14 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
         kind: "row",
         style: { gap: "6px" },
         content: [
-          { kind: "numberInput", fieldKey: "goal_intensity", initialValue: p.goalBurst.intensity, style: inputStyle({ width: "80px" }) },
-          { kind: "numberInput", fieldKey: "goal_duration", initialValue: p.goalBurst.durationMinutes, style: inputStyle({ width: "80px" }) }
+          { kind: "numberInput", fieldKey: "goal_intensity", initialValue: goalForm.intensity, style: inputStyle({ width: "80px" }) },
+          { kind: "numberInput", fieldKey: "goal_duration", initialValue: goalForm.duration, style: inputStyle({ width: "80px" }) }
         ]
       },
       {
         kind: "row",
         style: { flexWrap: "wrap", gap: "4px" },
-        content: VALID_PATTERNS.map(pat => btn(pat, "goal_pick_pat", { pattern: pat }, { fontSize: "10.5px", padding: "3px 6px", background: p.goalBurst.pattern === pat ? C.accentAlt : C.surfaceAlt, color: "#ffffff" }))
+        content: VALID_PATTERNS.map(pat => btn(pat, "goal_pick_pat", { pattern: pat }, { fontSize: "10.5px", padding: "3px 6px", background: goalForm.pattern === pat ? C.accentAlt : C.surfaceAlt, color: "#ffffff" }))
       },
       btn("Save goal burst", "goal_save", {}, { background: C.accent, color: "#ffffff", border: "none" })
     );
@@ -5008,13 +5127,7 @@ function buildSettingsScreen(): ExtUiNode[] {
         btn("Load <<<VIBES_DATA>>>", "data_load", {}, { flex: "1" })
       ]
     },
-    {
-      kind: "collapsibleSection",
-      title: "Preview context",
-      initialCollapsed: true,
-      style: sectionStyle(),
-      content: [txt(preview, { fontSize: "11px", color: C.muted })]
-    }
+    foldSection("Preview context", previewOpen, "set_fold_preview", [txt(preview, { fontSize: "11px", color: C.muted })])
   ];
 }
 
@@ -5167,6 +5280,7 @@ function keepFormValues(drafts: Record<string, any>): void {
   if (typeof drafts.dev_push_ref === "boolean") deviceForm.pushThroughRefractory = drafts.dev_push_ref;
   if (typeof drafts.dev_lock_mod === "boolean") deviceForm.chastityLockModifier = drafts.dev_lock_mod;
   if (typeof drafts.dev_hook_a === "boolean") deviceForm.hookAEnabled = drafts.dev_hook_a;
+  if (typeof drafts.dev_note === "string") deviceForm.note = drafts.dev_note;
 }
 
 async function handleAction(ctx: ExtActionContext): Promise<void> {
@@ -5380,7 +5494,10 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     const def = ARCHETYPE_MAP[String(pl.archetype) as VibesArchetype];
     if (def) {
       keepFormValues(drafts);
-      if (editingDeviceId) editingDeviceId = null;
+      if (editingDeviceId) {
+        editingDeviceId = null;
+        deviceForm.note = "";
+      }
       deviceForm.ownerId = String(pl.ownerId || "");
       deviceForm.name = def.label;
       deviceForm.archetype = def.id;
@@ -5420,6 +5537,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
           pushThroughRefractory: d.pushThroughRefractory,
           chastityLockModifier: d.chastityLockModifier,
           lockedById: d.lockedById,
+          note: d.note || "",
           gelMinutes: 60
         }
       : {
@@ -5444,10 +5562,23 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
           pushThroughRefractory: false,
           chastityLockModifier: false,
           lockedById: null,
+          note: "",
           gelMinutes: 60
         };
+    advancedOpen = !!d && !!(
+      d.connectionMode === "bluetooth" || d.controllerAiOverride !== "inherit" || d.syncWithDeviceId || d.hookAEnabled
+      || d.pushThroughRefractory || d.chastityLockModifier || d.lockedById || d.warmingGelUntilTs
+    );
     currentScreen = "device_form";
     await renderApp({ resetDrafts: true });
+    return;
+  }
+  if (id === "dev_fold_adv" || id === "set_fold_preview") {
+    if (id === "dev_fold_adv") {
+      keepFormValues(drafts);
+      advancedOpen = !advancedOpen;
+    } else previewOpen = !previewOpen;
+    await renderApp();
     return;
   }
   if (
@@ -5464,6 +5595,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         editingDeviceId = null;
         deviceForm.ownerId = "";
         deviceForm.name = "Rose Mini Egg";
+        deviceForm.note = "";
         deviceForm.lockedById = null;
         deviceForm.syncWithDeviceId = null;
         deviceForm.syncMode = "none";
@@ -5534,19 +5666,21 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "dev_save") {
+    // 1.2.2: a closed section sends no values, so the form holds them.
+    keepFormValues(drafts);
     const name = String(drafts.dev_name || "Remote Vibe").trim().slice(0, 48);
     const wearerId = String(drafts.dev_wearer || deviceForm.wearerId || activePersonaId).trim();
     const archRaw = String(drafts.dev_arch || deviceForm.archetype || "egg").trim().toLowerCase() as VibesArchetype;
     const arch = ARCHETYPE_MAP[archRaw] ? archRaw : "egg";
     const noiseRaw = String(drafts.dev_noise || deviceForm.noiseProfile || ARCHETYPE_MAP[arch].defaultNoise).trim().toLowerCase() as VibesNoiseProfile;
     const noise = VALID_NOISE.indexOf(noiseRaw) >= 0 ? noiseRaw : ARCHETYPE_MAP[arch].defaultNoise;
-    const powerMax = clamp(Number(drafts.dev_power_max || 100), 40, 100);
-    const drainHr = clamp(Number(drafts.dev_drain_hr || deviceForm.batteryDrainPerHour || 12), 1, 60);
-    const note = String(drafts.dev_note || "").trim().slice(0, 120);
-    const knowsController = drafts.dev_knows_ctrl !== false;
-    const pushThroughRefractory = drafts.dev_push_ref === true;
-    const chastityLockModifier = drafts.dev_lock_mod === true;
-    const hookAEnabled = ARCHETYPE_MAP[arch].hookAAllowed && drafts.dev_hook_a === true;
+    const powerMax = clamp(Number(deviceForm.powerMax || 100), 40, 100);
+    const drainHr = clamp(Number(deviceForm.batteryDrainPerHour || 12), 1, 60);
+    const note = deviceForm.note.trim().slice(0, 120);
+    const knowsController = deviceForm.knowsController;
+    const pushThroughRefractory = deviceForm.pushThroughRefractory;
+    const chastityLockModifier = deviceForm.chastityLockModifier;
+    const hookAEnabled = ARCHETYPE_MAP[arch].hookAAllowed && deviceForm.hookAEnabled;
     const controllerId = deviceForm.controllerId;
     const controllerOk = !controllerId || controllerId === "stream" || isEntityAdult(controllerId);
     if (!isEntityAdult(wearerId) || !controllerOk) {
@@ -5805,19 +5939,24 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "tip_toggle_editor") {
     tipTierEditOpen = !tipTierEditOpen;
+    goalForm = { intensity: p.goalBurst.intensity, duration: p.goalBurst.durationMinutes, pattern: p.goalBurst.pattern };
     await renderApp();
     return;
   }
   if (id === "goal_pick_pat") {
+    // 1.2.2: each render puts initialValue back, so the form keeps the typed numbers. Save writes all three.
+    if (typeof drafts.goal_intensity === "number") goalForm.intensity = drafts.goal_intensity;
+    if (typeof drafts.goal_duration === "number") goalForm.duration = drafts.goal_duration;
     const pat = String(pl.pattern || "");
-    if (VALID_PATTERNS.indexOf(pat as VibesPattern) >= 0) p.goalBurst.pattern = pat;
-    await saveState();
+    if (VALID_PATTERNS.indexOf(pat as VibesPattern) >= 0) goalForm.pattern = pat;
     await renderApp();
     return;
   }
   if (id === "goal_save") {
-    p.goalBurst.intensity = clamp(Number(drafts.goal_intensity ?? p.goalBurst.intensity), 0, 100);
-    p.goalBurst.durationMinutes = clamp(Number(drafts.goal_duration ?? p.goalBurst.durationMinutes), 1, 60);
+    p.goalBurst.intensity = clamp(Number(drafts.goal_intensity ?? goalForm.intensity), 0, 100);
+    p.goalBurst.durationMinutes = clamp(Number(drafts.goal_duration ?? goalForm.duration), 1, 60);
+    p.goalBurst.pattern = goalForm.pattern;
+    goalForm = { intensity: p.goalBurst.intensity, duration: p.goalBurst.durationMinutes, pattern: p.goalBurst.pattern };
     setNotice("Goal burst updated.", "ok");
     await saveState();
     await renderApp();
@@ -6049,6 +6188,11 @@ extClient.onHookMessage(async (type, data, fromId) => {
     await handleClockTick(data);
   } else if (type === "naiphone:narrative:passage") {
     await handleNarrativePassage(data);
+  } else if (type === "naiphone:contacts:changed") {
+    // 1.2.2: a new group chat gets its text before the first reply.
+    await loadState();
+    await refreshContacts();
+    await pushContext();
   } else if (type === "naiphone:thread:messagesRemoved") {
     await handleMessagesRemoved(data);
   } else if (type === "naiphone:thread:replyRewrite") {

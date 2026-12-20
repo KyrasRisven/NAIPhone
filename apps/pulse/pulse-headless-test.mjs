@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.1.3 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.1.4 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -514,7 +514,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.1.3");
+    assert.equal(h.host.manifest.version, "1.1.4");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, false);
@@ -885,6 +885,8 @@ test("7. Multi-partner safety and per-chat mute", async () => {
       memberIds: ["char_mira", "__PROTAGONIST__"]
     });
     await h.clickButton(h.host.modals.pulse_quick.content.reduce((a, b) => ({ kind: "column", content: [...(a.content || []), b] }), { kind: "column", content: [] }), "Mute this chat", "pulse_quick");
+    assert.equal(h.host.broadcasts.filter(b => b.type === "naiphone:intimacy:result").pop().mutedThreadIds.join(), h.getState().personas.__PROTAGONIST__.mutedThreads.join(), "Vibes hears of the mute");
+    assert.ok(h.getState().personas.__PROTAGONIST__.mutedThreads.length);
     await h.sendHook({
       type: "naiphone:narrative:passage",
       source: "rp",
@@ -2433,6 +2435,48 @@ test("41. The wearer joins an open scene of others, and the story text does not 
     await say("Mira kissed Alex hard and moaned.");
     assert.match(storyOf(h).sharedBody, /Mira \(story scene\)[\s\S]*Stimulus: remote egg/);
     assert.equal(sectionOf(h, "char_mira"), "", "Mira is in the text of the scene already");
+  } finally { h.dispose(); }
+});
+
+// ---- 1.1.4 ----
+test("42. A zap and the phone clock send edge_reached once, and a zap past the edge sends climax", async () => {
+  const count = (h, kind) => h.host.broadcasts.filter(b => b.type === "naiphone:intimacy:event" && b.kind === kind && b.characterId === "char_mira").length;
+  const zap = (h, delta = 40) => h.sendHook({ type: "naiphone:intimacy:applyEvent", characterId: "char_mira", event: "excitation_delta", delta, eventId: "z" + Math.random() });
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    await h.sendHook(tick(1, 1000, 0));
+    await h.sendHook(stimulus({ edgingCap: true }));
+    for (let i = 0; i < 6; i++) await zap(h);
+    assert.ok(phyOf(h).arousal >= 85);
+    assert.equal(count(h, "edge_reached"), 1);
+    let ts = 1000;
+    for (let i = 2; i < 5; i++) { ts += 10; await h.sendHook(tick(i, ts, 10)); }
+    assert.ok(phyOf(h).arousal >= 85);
+    assert.equal(count(h, "edge_reached"), 1, "still at the edge");
+    assert.equal(count(h, "climax"), 0);
+    await h.sendHook(stimulus({ edgingCap: false }));
+    for (let i = 0; i < 3 && !count(h, "climax"); i++) await zap(h);
+    assert.equal(count(h, "climax"), 1);
+  } finally { h.dispose(); }
+  const c = createPulseHarness();
+  try {
+    await c.boot();
+    await c.sendHook(tick(1, 1000, 0));
+    await c.sendHook(stimulus({ edgingCap: true }));
+    let ts = 1000;
+    for (let i = 2; i < 40 && !count(c, "edge_reached"); i++) { ts += 10; await c.sendHook(tick(i, ts, 10)); }
+    assert.equal(count(c, "edge_reached"), 1, "the clock alone");
+  } finally { c.dispose(); }
+});
+
+test("43. A new group chat gets the text of a running toy at once", async () => {
+  const h = await started();
+  try {
+    await h.sendHook(vibe("char_mira"));
+    h.host.contacts.push({ lorebookId: "grp_new", displayName: "New", isGroup: true, memberIds: [ME, "char_mira", "char_nyx"] });
+    await h.sendHook({ type: "naiphone:contacts:changed", updatedAt: 1 });
+    assert.match(bodyOf(h, "grp_new"), /Mira[\s\S]*Stimulus: remote egg/);
   } finally { h.dispose(); }
 });
 

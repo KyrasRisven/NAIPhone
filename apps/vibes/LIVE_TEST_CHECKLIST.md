@@ -141,6 +141,8 @@ NAIPhone 9.1.11 (API 1.13), Vibes 1.1.0, Pulse 1.1.1, Dressr 1.15.2, Mapr 1.0.59
 
 ### Faults
 
+All 12 faults are fixed in Vibes 1.2.2, Pulse 1.1.4, Streamr 1.45.1 and NAIPhone 9.1.12. The second live test is at the end of this file.
+
 1. **Device form:** a tap on a chip closes **Advanced & Integrations**, also when the chip is inside that section.
 2. **Light theme:** the sections **Preview context** and **Advanced & Integrations** show pale text on a pale background when they are open. The number above the slider is dark on dark.
 3. **New group chat:** Vibes sends no text for it until you open Vibes, because the contact list in Vibes is old.
@@ -162,3 +164,20 @@ NAIPhone 9.1.11 (API 1.13), Vibes 1.1.0, Pulse 1.1.1, Dressr 1.15.2, Mapr 1.0.59
 - Pulse cuts the label of the toy in the middle of a word.
 - An undo sets the old pattern again, also when the user chose another pattern by hand after the cue.
 - The conflict warning also shows for a contact without a `pulse:risk_thrill` tag, because Pulse sends `false` as its default.
+
+## Second live test (2026-12-20)
+
+NAIPhone 9.1.12 in development, Vibes 1.2.2, Pulse 1.1.4, Streamr 1.45.1 (a copy that makes no pictures). Only the 12 faults.
+
+1. **Device form:** pass. **Advanced & Integrations** stays open after a tap on a chip, and the typed name stays.
+2. **Light theme:** pass, without a light theme. The color check found one text with a theme color: the number above the slider. It is on gray now, and a dark test color was readable.
+3. **New group chat:** pass. The group gets the text of Vibes and Pulse at once.
+4. **Self-removal in the story:** pass. Claire's egg came off, the plug of the player stayed, and Undo put the egg back.
+5. **Pulse without a scene:** pass in a new group chat.
+6. **Mute in Pulse:** pass with the button on the scene card.
+7. **Undo of a zap:** pass. Story: 93% to 48%. Chat with Rewind: 63% to 47%.
+8. **Edge in Pulse:** pass with zaps (Auto-Edge 1/3). The phone clock was tested only in the local test.
+9. **Goal burst editor:** pass.
+10. **Superchat:** pass. A tip of 50 ran the small burst, with seven viewer lines after the tip.
+11. **Save:** pass. The story had the permission already, so the question for it was tested only in the local test.
+12. **Load:** pass. The keyholder came back.

@@ -7,6 +7,12 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### External apps API 1.13: TTS voices
 - External apps can call the `getTtsVoices` RPC to read the phone TTS defaults (`browser`, `voice`, `rate`, `pitch`) and non-group contact voice settings (`ttsVoice`, `ttsRate`, `ttsPitch`).
 
+### External apps API 1.13: contact list signal
+- `naiphone:contacts:changed` (`{ updatedAt }`) goes to all apps after a save that adds, removes or renames a contact or group, or changes the members of a group. Before, an app with a copy of `getContacts` did not know a new group until the player opened the app. `announceContactListChange` compares a small signature of the list, so other saves send nothing.
+
+### Streamr 1.45.1
+- `naiphone:stream:pushState` has `recentTips`: the last 8 Superchats with `id`. `recentChat` holds six lines, and the viewer lines of the same beat come after the tip, so an app could miss it.
+
 ### Streamr 1.45.0
 - Added `extClient.updateParts` (`app:update-parts`) and per-message 🔊 TTS playback using `getTtsVoices` and `nai-tts-cue` (QuickJS-safe regexes with no `/u` flag; debug toasts gated on `enableDebug`).
 - Added `"pov"` to `StreamCameraRig` (planner prompts, image protocol, camera tags, Director, Go Live, presence, IRL encounters, `hideCameraGearInImagePrompt`) and host-only `body_cam` camera angle preset.

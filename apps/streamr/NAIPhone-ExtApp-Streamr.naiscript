@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1798037000000
-version: 1.45.0
+updatedAt: 1798038000000
+version: 1.45.1
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -552,7 +552,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.45.0",
+  version: "1.45.1",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -5566,6 +5566,9 @@ async function pushStreamStateToHost(state: StreamrStorageData): Promise<void> {
     syncLocationChat: state.settings.syncLocationChat !== false,
     recentChat: s.chatLog.filter((c) => c.kind !== "system" && c.kind !== "room").slice(-6)
       .map((c) => ({ authorName: c.authorName, kind: c.kind, amount: c.amount || 0, text: c.text })),
+    // 1.45.1: the viewer lines of the same beat push a Superchat out of the six lines above, and Vibes missed the tip.
+    recentTips: s.chatLog.filter((c) => c.kind === "superchat").slice(-8)
+      .map((c) => ({ id: c.id, authorName: c.authorName, amount: c.amount || 0, text: c.text })),
     latestAction: s.streamerAction,
     latestSpeech: s.streamerSpeech,
     // 1.16.0: the stranger, so the people in the room see them too.
@@ -22031,7 +22034,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.45.0 booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.45.1 booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }

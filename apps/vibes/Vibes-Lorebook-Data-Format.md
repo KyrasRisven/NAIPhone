@@ -118,6 +118,9 @@ One toy. The name of the toy is in the header.
 | `edging_cap` | `true`, `false`: the toy keeps the wearer at the edge | `false`, and `true` for `chastity_vibe` |
 | `push_through_refractory` | `true`, `false`: `overstim_guard` does not stop this toy | `false` |
 | `hook_a_enabled` | `true`, `false`: the toy shows in the outfit. Only for `wand`, `chastity_vibe` and `plug`. | `false` |
+| `keyholder_lorebook_id` | The character who locked the toy (1.2.2). Only this character or you can unlock it. | none, the toy is not locked |
+| `chastity_lock_modifier` | `true`, `false`: Pulse gets the trait `orgasm_lock` while the toy is locked (1.2.2) | `false` |
+| `controller_ai` | `off`, `manual`, `auto`: replaces `controller_ai_mode` for this toy (1.2.2) | The setting |
 | `note` | A short text, up to 120 characters | none |
 
 These fields connect two toys on two different adults:

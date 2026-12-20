@@ -1,4 +1,4 @@
-// Headless test suite for Vibes 1.2.1 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
+// Headless test suite for Vibes 1.2.2 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
 // Run with: node apps/vibes/vibes-headless-test.mjs
 
 import fs from "fs";
@@ -92,6 +92,9 @@ function createVibesHarness(opts = {}) {
     contextLog: [],
     ready: [],
     broadcasts: [],
+    permissionAsks: [],
+    lorebookEdit: opts.lorebookEdit,
+    grant: true,
     loreEntries: opts.loreEntries ? JSON.parse(JSON.stringify(opts.loreEntries)) : [],
     locations: opts.locations ? JSON.parse(JSON.stringify(opts.locations)) : {},
     wardrobes: opts.wardrobes ? JSON.parse(JSON.stringify(opts.wardrobes)) : {},
@@ -261,6 +264,10 @@ function createVibesHarness(opts = {}) {
         historyStorage: {
           get: async (k) => historyStorage.get(k),
           set: async (k, v) => { historyStorage.set(k, v); }
+        },
+        permissions: {
+          has: async () => hostState.lorebookEdit !== false,
+          request: async (name) => { hostState.permissionAsks.push(name); return hostState.lorebookEdit = hostState.grant !== false; }
         },
         lorebook: {
           entries: async () => hostState.loreEntries,
@@ -444,7 +451,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.2.1");
+  assert.equal(h.hostState.manifest.version, "1.2.2");
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
   assert.ok(txt.includes("Set your persona's age to 18 or more"));
@@ -1178,6 +1185,7 @@ await test("32. Live archetype picker, haptic_link config controls, and 2-step d
   const idA = await h.addToy("Partner Ring", ME, { dev_arch: "ring" }, 0);
   await h.action("dev_new");
   await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_fold_adv");
   await h.action("dev_pick_arch", { archetype: "chastity_vibe" });
   const formText = collectText(h.hostState.lastRender.root).join(" ");
   assert.ok(formText.includes("Hook A outfit sync") && formText.includes("Keyholder"), "Hook A and Keyholder should show before saving new chastity_vibe");
@@ -1414,6 +1422,168 @@ await test("36. The player's toy, on or off: hidden from contacts who are apart,
   assert.ok(body(u, TID).includes(note));
   await say(false);
   assert.ok(!body(u, TID).includes("My Egg"));
+});
+
+await test("37. Advanced stays open, a closed section keeps its values, and no part takes a theme color", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const root = () => h.hostState.lastRender.root;
+  const kinds = (n, out = []) => { out.push(n.kind); (n.content || []).forEach(c => kinds(c, out)); return out; };
+  await h.action("dev_new");
+  assert.equal(field(root(), "dev_note"), null, "closed at first");
+  await h.action("dev_fold_adv");
+  assert.ok(field(root(), "dev_note"));
+  await h.action("dev_pick_conn", { mode: "bluetooth" }, { dev_note: "Pink", dev_drain_hr: 33, dev_push_ref: true });
+  assert.ok(field(root(), "dev_note"), "a chip keeps the section open");
+  await h.action("dev_fold_adv", {}, { dev_note: "Pink one", dev_drain_hr: 33, dev_push_ref: true, dev_knows_ctrl: false });
+  assert.equal(field(root(), "dev_note"), null);
+  // The host sends no values of a closed section.
+  await h.action("dev_save", {}, { dev_name: "Keep Egg", dev_power_max: 90 });
+  const d = h.dev("Keep Egg");
+  assert.deepEqual([d.note, d.batteryDrainPerHour, d.pushThroughRefractory, d.knowsController, d.connectionMode, d.powerMax], ["Pink one", 33, true, false, "bluetooth", 90]);
+  await h.action("dev_edit", { deviceId: d.deviceId });
+  assert.equal(field(root(), "dev_note").initialValue, "Pink one", "open, because a value is set");
+  assert.ok(!kinds(root()).includes("collapsibleSection"));
+  await h.action("nav", { screen: "settings" });
+  assert.ok(!collectText(root()).join("|").includes("no equipped eligible"));
+  await h.action("set_fold_preview");
+  assert.ok(collectText(root()).join("|").includes("no equipped eligible"));
+  assert.ok(!kinds(root()).includes("collapsibleSection"));
+});
+
+await test("38. A new group gets its text at once, also from a host without the signal", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Egg", "char_mira", {}, 40);
+  const has = id => h.getCtx().threadSections.some(s => s.threadId === id);
+  h.hostState.contacts.push({ lorebookId: "grp_new", displayName: "New", isGroup: true, memberIds: [ME, "char_mira"] });
+  await h.deliver("naiphone-core", { type: "naiphone:contacts:changed" });
+  assert.ok(has("grp_new"));
+  h.hostState.contacts.push({ lorebookId: "grp_old", displayName: "Old host", isGroup: true, memberIds: [ME, "char_mira"] });
+  await h.passage({ source: "texting", threadId: "grp_old", contactId: "grp_old", isGroup: true, memberIds: [ME, "char_mira"], text: "Hello.", messages: [{ msgId: "g1", senderId: ME, text: "Hello." }] });
+  assert.ok(has("grp_old"));
+});
+
+await test("39. Story: each person takes off only the own toy", async () => {
+  const run = async (text, priorText = "") => {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.addToy("My Egg", ME);
+    await h.addToy("Her Egg", "char_mira");
+    await h.passage({ source: "story", text, priorText, characterIds: [] });
+    return [h.dev("My Egg").equipped, h.dev("Her Egg").equipped];
+  };
+  const none = [true, true], mine = [false, true], hers = [true, false];
+  assert.deepEqual(await run("Mira feels the egg stop. She pulls it out."), hers);
+  assert.deepEqual(await run("She pulls it out.", "Mira feels the egg stop."), hers);
+  assert.deepEqual(await run("Mira looks at you and slowly pulls it out, and the egg is still warm."), hers);
+  assert.deepEqual(await run("I look at Mira and pull it out."), mine);
+  assert.deepEqual(await run("Mira watches the egg as I pull it out."), mine);
+  assert.deepEqual(await run("You pull it out."), mine);
+  assert.deepEqual(await run("Alex smiles. She pulls it out."), mine);
+  assert.deepEqual(await run("Nora holds an egg. She pulls it out."), none, "Nora wears no toy");
+  assert.deepEqual(await run("Mira opens her coat. She takes it off."), none, "a coat");
+  assert.deepEqual(await run("Mira feels the egg. She does not pull it out."), none);
+  assert.deepEqual(await run("Mira points at the egg. \"I pull it out when I want,\" she says."), none, "spoken words");
+  assert.deepEqual(await run("She pulls it out."), none, "nobody has a name");
+  assert.deepEqual(await run("I remove the plate."), none);
+  assert.deepEqual(await run("Mira locks the door. She pulls the egg out and puts it in her bag."), hers);
+  assert.deepEqual(await run("Mira sighs and takes out the small egg."), hers);
+  assert.deepEqual(await run("You slip your egg out."), mine);
+  assert.deepEqual(await run("Mira feels the egg. She takes her coat off."), none, "a coat");
+  assert.deepEqual(await run("Mira pulls the plug out of the wall."), none, "a wall plug");
+});
+
+await test("40. Undo of a Pulse zap: story without a character list, a reply that changes no toy, and Redo", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("Egg", "char_mira", {}, 40);
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const events = ev => h.hostState.broadcasts.filter(b => b.type === "naiphone:intimacy:applyEvent" && b.event === ev);
+  const zap = async () => { await h.action("dev_zap", { deviceId: id }); return events("excitation_delta").pop().eventId; };
+  const back = e => events("revert").filter(b => b.eventId === e);
+
+  const z1 = await zap();
+  await h.passage({ source: "story", text: "A quiet moment.", characterIds: [] });
+  h.setHashes(h.getHashes().slice(0, -1));
+  await h.navigate();
+  assert.equal(back(z1).length, 1);
+  assert.equal(back(z1)[0].characterId, "char_mira", "Pulse ignores an event without a character");
+
+  const z2 = await zap();
+  await h.passage(chat([{ msgId: "a1", senderId: ME, text: "Hi." }, { msgId: "a2", senderId: "char_mira", text: "Hello." }]));
+  await h.replyRewrite({ requestId: "q", phase: "start", contactId: "char_mira", threadId: TID, msgIds: ["a2"], reason: "redo" });
+  await h.messagesRemoved({ threadId: TID, msgIds: ["a2"], reason: "redo" });
+  assert.equal(back(z2).length, 0, "the new reply reacts to the same zap");
+  await h.passage(chat([{ msgId: "a3", senderId: "char_mira", text: "Hello again." }]));
+  await h.messagesRemoved({ threadId: TID, msgIds: ["a3"], reason: "delete" });
+  assert.equal(back(z2).length, 1);
+});
+
+await test("41. The goal burst editor keeps the typed numbers", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("nav", { screen: "programs" });
+  await h.action("tip_toggle_editor");
+  await h.action("goal_pick_pat", { pattern: "wave" }, { goal_intensity: 70, goal_duration: 9 });
+  const root = h.hostState.lastRender.root;
+  assert.equal(field(root, "goal_intensity").initialValue, 70);
+  assert.equal(field(root, "goal_duration").initialValue, 9);
+  await h.action("goal_save", {}, { goal_intensity: 70, goal_duration: 9 });
+  assert.deepEqual(h.getState().personas[ME].goalBurst, { intensity: 70, pattern: "wave", durationMinutes: 9 });
+});
+
+await test("42. A Superchat with viewer lines after it, the same tip twice, and an old tip", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.tick(1000, 0, true, "sync");
+  const id = await h.addToy("Egg", "char_mira", {}, 20);
+  const push = tips => h.deliver("naiphone-ext-streamr", { type: "naiphone:stream:pushState", streamId: 7, streamerId: "char_mira", guestIds: [],
+    recentChat: Array.from({ length: 6 }, (x, i) => ({ kind: "viewer", authorName: "V" + i, amount: 0, text: "Hi" })), recentTips: tips });
+  const tip = n => ({ id: "sc_" + n, authorName: "Alex", amount: 250, text: "Go!" });
+  await push([tip(1)]);
+  await h.action("dev_edit", { deviceId: id });
+  await h.action("dev_pick_ctrl", { controllerId: "stream" });
+  await h.action("dev_save", {}, { dev_name: "Egg", dev_power_max: 100 });
+  await push([tip(1)]);
+  assert.equal(h.dev("Egg").intensity, 20, "a tip from before the stream held the remote");
+  await push([tip(1), tip(2)]);
+  assert.equal(h.dev("Egg").intensity, 80);
+  await h.tick(1004, 4);
+  assert.equal(h.dev("Egg").intensity, 20);
+  await push([tip(1), tip(2), tip(3)]);
+  assert.equal(h.dev("Egg").intensity, 80, "the same amount and text again");
+});
+
+await test("43. Save asks for the permission, and the keyholder comes back", async () => {
+  const h = createVibesHarness({ lorebookEdit: false });
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_pick_arch", { archetype: "plug" });
+  await h.action("dev_pick_keyholder", { id: "char_nora" });
+  await h.action("dev_pick_ai", { mode: "manual" });
+  await h.action("dev_save", {}, { dev_name: "Plug", dev_wearer: "char_mira", dev_power_max: 100, dev_lock_mod: true });
+  await h.action("nav", { screen: "settings" });
+  h.hostState.grant = false;
+  await h.action("data_save");
+  assert.equal(h.hostState.loreEntries.length, 0);
+  assert.ok(collectText(h.hostState.lastRender.root).join("|").includes("Not saved."));
+  h.hostState.grant = true;
+  await h.action("data_save");
+  assert.deepEqual([...h.hostState.permissionAsks], ["lorebookEdit", "lorebookEdit"]);
+  const h2 = createVibesHarness({ loreEntries: h.hostState.loreEntries });
+  await h2.boot();
+  await h2.open();
+  await h2.action("data_load");
+  const d = h2.dev("Plug");
+  assert.deepEqual([d.lockedById, d.chastityLockModifier, d.controllerAiOverride], ["char_nora", true, "manual"]);
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);
