@@ -183,6 +183,8 @@ function createHarness(opts = {}) {
       host.channelReady.push(msg.requestId);
     } else if (msg.type === "naiphone:thread:replyRewriteReady") {
       host.rewriteReady.push(msg.requestId);
+    } else if (msg.type && msg.type.indexOf("naiphone:tether:") === 0) {
+      host.broadcasts.push(msg);
     } else if (msg.type === "rpc:request") {
       handleRpc(msg);
     }
@@ -214,6 +216,7 @@ function createHarness(opts = {}) {
     } else if (m === "getLorebookEntries") {
       reply(true, { entries: host.loreEntries });
     } else if (m === "budgetGenerate") {
+      assert.ok(Array.isArray(p.messages) && p.messages.length > 0, "budgetGenerate RPC requires non-empty messages[]");
       host.budgetCalls++;
       reply(true, host.budgetReply);
     } else if (m === "notifyBanner") {
@@ -304,8 +307,8 @@ function createHarness(opts = {}) {
     await flush(80);
   }
 
-  async function hook(type, data = {}) {
-    deliver({ type, ...data });
+  async function hook(type, data = {}, fromId = "") {
+    deliver({ type, ...(fromId ? { senderScriptId: fromId } : {}), ...data });
     await flush(80);
   }
 
@@ -1005,9 +1008,294 @@ await test("1.9c Distant keyholder remote note, knowsKeyholder:false, Lock reset
   h.eval(`unlockRestraint(ensurePersona("__PROTAGONIST__"), ensurePersona("__PROTAGONIST__").restraints["${col.restraint.restraintId}"])`);
   assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${col.restraint.restraintId}"].keyholderId`), "char_mira");
 
-  // 1.10: Tether 1.0 sends zero Pulse/Dressr/Mapr/Vibes broadcasts
-  const extMsgs = h.host.broadcasts.filter(b => b && typeof b.type === "string" && /^naiphone:(intimacy|outfit|location|vibes):/.test(b.type));
-  assert.equal(extMsgs.length, 0, "v1.0 must not broadcast to Pulse/Dressr/Mapr/Vibes");
+  // 1.1.0 broadcasts tether:ready on connect
+  const readyMsg = h.host.broadcasts.find(b => b && b.type === "naiphone:tether:ready");
+  assert.ok(readyMsg && readyMsg.providerId === "tether", "1.1.0 broadcasts naiphone:tether:ready");
+});
+
+// ---- 1.1.0: Phase 3 Cross-App Integrations, Tier 1/2, Save/Load & Tether Bus ----
+
+await test("1.1 Pulse: setModifier scaleMods, orgasm_lock, clearModifier (no reason), limits union & reactions", async () => {
+  const h = createHarness();
+  await h.connect();
+  // Simulate Pulse 1.1.6+ snapshot with profileSummary.limits + muted thread
+  await h.hook("naiphone:intimacy:result", {
+    requestId: "pq1",
+    mutedThreadIds: [threadIdFor("__PROTAGONIST__", "char_nora", false)],
+    characters: {
+      char_mira: {
+        arousal: 35, arousalBand: "heated", composure: 60, brakeReasons: [], overstimulated: false,
+        profileSummary: { limits: ["choking"], painToPleasure: true, riskThrill: true }
+      },
+      __PROTAGONIST__: {
+        arousal: 20, arousalBand: "heated", composure: 80, brakeReasons: [], overstimulated: false,
+        profileSummary: { limits: ["should_not_apply_to_persona"] }
+      }
+    }
+  });
+  assert.equal(h.eval(`pulseConnected`), true);
+  assert.equal(h.eval(`pulseSupportsV116`), true);
+  assert.ok(h.eval(`getEffectiveProfile("char_mira").effectiveLimits.includes("choking")`), "contact inherits Pulse limits");
+  assert.ok(!h.eval(`getEffectiveProfile("__PROTAGONIST__").effectiveLimits.includes("should_not_apply_to_persona")`), "persona does NOT inherit Pulse limits");
+
+  // Equip blindfold + locked chastity belt on Mira -> composed modifier
+  const bf = await h.eval(`equipNewRestraint("char_mira", { archetype: "blindfold", material: "silk", tightness: "tight" }, true)`);
+  assert.equal(bf.ok, true);
+  const cb = await h.eval(`equipNewRestraint("char_mira", { archetype: "chastity_belt", lockMode: "keyholder", keyholderId: "__PROTAGONIST__", orgasmLockModifier: true }, true)`);
+  assert.equal(cb.ok, true);
+  await h.eval(`syncPulseModifierForWearer(ensurePersona("__PROTAGONIST__"), "char_mira")`);
+  const setMod = h.host.broadcasts.slice().reverse().find(b => b && b.type === "naiphone:intimacy:setModifier" && b.characterId === "char_mira");
+  assert.ok(setMod, "Pulse setModifier emitted");
+  assert.equal(setMod.modifierId, "tether:char_mira");
+  assert.ok(setMod.scaleMods.sensitivity > 1.0, "blindfold boosts sensitivity");
+  assert.ok(setMod.traitsAdd.includes("orgasm_lock"), "locked chastity adds orgasm_lock");
+  assert.equal(setMod.note, undefined, "note omitted while Tether context is enabled");
+
+  // Overstimulated event sets badge; cooled_down clears badge but keeps comfortWarned
+  h.eval(`ensureWearerState(ensurePersona("__PROTAGONIST__"), "char_mira").comfortWarned = true`);
+  await h.hook("naiphone:intimacy:event", { characterId: "char_mira", event: "overstimulated" });
+  assert.equal(h.eval(`pulseNoticeByWearer["char_mira"].overstimBadge`), true);
+  await h.hook("naiphone:intimacy:event", { characterId: "char_mira", event: "cooled_down" });
+  assert.equal(h.eval(`pulseNoticeByWearer["char_mira"].overstimBadge`), false);
+  assert.equal(h.eval(`ensureWearerState(ensurePersona("__PROTAGONIST__"), "char_mira").comfortWarned`), true, "cooled_down keeps comfortWarned");
+
+  // Release All sends clearModifier WITHOUT reason field
+  await h.eval(`saveState()`);
+  await h.act("act:release_all");
+  const clr = h.host.broadcasts.slice().reverse().find(b => b && b.type === "naiphone:intimacy:clearModifier" && b.characterId === "char_mira");
+  assert.ok(clr, "clearModifier emitted on release all");
+  assert.equal("reason" in clr, false, "clearModifier must have no reason field");
+});
+
+await test("1.1 Dressr: 17-zone auto concealment, own-gear topItemId guard, sleep_sack enclosure & slots", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.hook("naiphone:provider:register", { providerId: "dressr", supportsAccessorySlots: true });
+  assert.equal(h.eval(`dressrSupportsAccessorySlots`), true);
+
+  // ballet_boots -> footwear; straightjacket/sleep_sack -> accessory
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.eval(`getDressrSlotForRestraint({ archetype: "ballet_boots", zone: "feet", accessorySlot: "" })`))),
+    { slot: "footwear" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.eval(`getDressrSlotForRestraint({ archetype: "straightjacket", zone: "upper_body", accessorySlot: "" })`))),
+    { slot: "accessory", accessorySlot: "upper body" }
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(h.eval(`getDressrSlotForRestraint({ archetype: "gag", zone: "mouth", accessorySlot: "" })`))),
+    { slot: "accessory", accessorySlot: "mouth" }
+  );
+
+  // Own-gear topItemId guard: blindfold never hides itself
+  const bf = await h.eval(`equipNewRestraint("char_mira", { archetype: "blindfold", concealment: "auto" }, true)`);
+  h.eval(`ensurePersona("__PROTAGONIST__").restraints["${bf.restraint.restraintId}"].outfitItemId = "own_bf_1"`);
+  await h.hook("naiphone:outfit:coverageResult", {
+    characterId: "char_mira",
+    zones: { eyes: { state: "covered", topItemId: "own_bf_1" } }
+  });
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${bf.restraint.restraintId}"].effectiveConcealed`), false, "own gear must not hide itself");
+
+  // External clothing covering eyes hides blindfold
+  await h.hook("naiphone:outfit:coverageResult", {
+    characterId: "char_mira",
+    zones: { eyes: { state: "covered", topItemId: "mask_1" } }
+  });
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${bf.restraint.restraintId}"].effectiveConcealed`), true, "external mask hides blindfold");
+
+  // Sleep sack conceals enclosed chastity_belt
+  const cb = await h.eval(`equipNewRestraint("char_mira", { archetype: "chastity_belt", concealment: "auto" }, true)`);
+  assert.equal(cb.ok, true);
+  h.eval(`ensurePersona("__PROTAGONIST__").restraints["${cb.restraint.restraintId}"].effectiveConcealed = false`);
+  await h.eval(`equipNewRestraint("char_mira", { archetype: "sleep_sack", concealment: "exposed" }, true)`);
+  assert.equal(h.eval(`computeEffectiveConcealed(ensurePersona("__PROTAGONIST__"), ensurePersona("__PROTAGONIST__").restraints["${cb.restraint.restraintId}"])`), true, "sleep_sack hides enclosed chastity_belt");
+});
+
+await test("1.1 Mapr: privacy cues, public_play avoids refusal, Bluetooth range & fixed anchor detach", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.eval(`locationByChar["__PROTAGONIST__"] = { locationId: "loc_cafe", name: "Cafe", privacy: "public" }`);
+  h.eval(`locationByChar["char_mira"] = { locationId: "loc_cafe", name: "Cafe", privacy: "public" }`);
+  h.eval(`locationByChar["char_nora"] = { locationId: "loc_home", name: "Home", privacy: "private" }`);
+
+  // public_play: avoids refuses exposed gear in public
+  h.eval(`getProfileOverrides("char_mira").publicPlay = "avoids"`);
+  const refused = await h.eval(`checkContactConsent("char_mira", "leather wrist cuffs", { isExposed: true })`);
+  assert.equal(refused.accepted, false, "public_play: avoids must refuse exposed gear in public");
+
+  // Hook D co-location overrides apart/text for inPerson check
+  assert.equal(h.eval(`isThreadInPersonByHookD(["__PROTAGONIST__", "char_mira"])`), true);
+  assert.equal(h.eval(`isThreadInPersonByHookD(["__PROTAGONIST__", "char_nora"])`), false);
+
+  // Fixed anchor records first known location without detaching, detaches on move
+  await h.eval(`equipNewRestraint("char_mira", { archetype: "collar" }, true)`);
+  h.eval(`setWearerAnchor(ensurePersona("__PROTAGONIST__"), "char_mira", { kind: "furniture", label: "chair", slack: "short", attachedRestraintId: null, holderId: null, locationId: null })`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona("__PROTAGONIST__"))`);
+  assert.equal(h.eval(`ensureWearerState(ensurePersona("__PROTAGONIST__"), "char_mira").anchor.locationId`), "loc_cafe", "records first known place");
+  h.eval(`locationByChar["char_mira"].locationId = "loc_park"`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona("__PROTAGONIST__"))`);
+  assert.equal(h.eval(`ensureWearerState(ensurePersona("__PROTAGONIST__"), "char_mira").anchor`), null, "detaches fixed anchor on move");
+
+  // Bluetooth range: solo always in range; different known places -> outOfRange
+  const bt = await h.eval(`equipNewRestraint("char_mira", { archetype: "wrist_cuffs", lockMode: "remote_smart", keyholderId: "__PROTAGONIST__", connectionMode: "bluetooth" }, true)`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona("__PROTAGONIST__"))`);
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${bt.restraint.restraintId}"].outOfRange`), true);
+  h.eval(`locationByChar["char_mira"].locationId = "loc_cafe"`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona("__PROTAGONIST__"))`);
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${bt.restraint.restraintId}"].outOfRange`), false);
+});
+
+await test("1.1 Vibes: synergy line & stopVibesOnReleaseAll", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.eval(`equipNewRestraint("char_mira", { archetype: "wrist_cuffs", handPosition: "behind_back" }, true)`);
+  await h.hook("naiphone:vibes:result", {
+    requestId: "vq1",
+    devices: [{ deviceId: "d1", wearerId: "char_mira", name: "remote egg", intensity: 60 }]
+  });
+  await h.eval(`pushContext()`);
+  assert.ok(h.host.contextSlots.tether_live.body.includes("Synergy:"), "Vibes synergy line emitted when bound");
+  assert.ok(h.host.contextSlots.tether_live.body.includes("remote egg"));
+
+  h.eval(`state.settings.stopVibesOnReleaseAll = true`);
+  await h.eval(`saveState()`);
+  await h.act("act:release_all");
+  const stopCmd = h.host.broadcasts.slice().reverse().find(b => b && b.type === "naiphone:vibes:command" && b.action === "stop");
+  assert.ok(stopCmd, "stopVibesOnReleaseAll sends vibes stop command");
+});
+
+await test("1.1 <<<TETHER_DATA>>> Save/Load roundtrip, load order, validation & single tape on gag", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.eval(`getProfileOverrides("char_mira").limits = ["pain"]`);
+  await h.eval(`equipNewRestraint("char_mira", { archetype: "wrist_cuffs", name: "Saved Cuffs", lockMode: "timed_keyholder", keyholderId: "__PROTAGONIST__", timerDurationMin: 30 }, true)`);
+  const exported = h.eval(`exportTetherLorebookData()`);
+  assert.ok(exported.includes("## APP IGNORE"));
+  assert.ok(exported.includes("<<<TETHER_DATA>>>"));
+  assert.ok(exported.includes("equipped: true"));
+  assert.ok(exported.includes("timer_minutes:"));
+  assert.ok(!stripCheck(exported), "no runtime outfitItemId leaked");
+  function stripCheck(s) { return s.includes("outfitItemId") || s.includes("effectiveConcealed"); }
+
+  // Strip helper removes block before LLM prompts
+  assert.equal(h.eval(`stripTetherDataBlocks("before\\n<<<TETHER_DATA>>>\\nsecret\\n<<<END_TETHER_DATA>>>\\nafter")`), "before\n\nafter");
+
+  // Single bare `tape` on gag sets both material & gagStyle
+  const tapeItem = h.eval(`parseSetItemSpec("gag tape snug")`);
+  assert.equal(tapeItem.material, "tape");
+  assert.equal(tapeItem.gagStyle, "tape");
+
+  // Load validates equipped, downgrades timed/timed_keyholder without timer_minutes, skips bad connection
+  const loadText = [
+    "## APP IGNORE",
+    "<<<TETHER_DATA>>>",
+    "[PROFILE: Mira]",
+    "lorebook_id: char_mira",
+    "limits: pain",
+    "[RESTRAINT: Bad Clamps]",
+    "archetype: clamps",
+    "wearer_lorebook_id: char_mira",
+    "equipped: true",
+    "[RESTRAINT: Untimed Cuffs]",
+    "archetype: wrist_cuffs",
+    "wearer_lorebook_id: char_mira",
+    "equipped: true",
+    "lock_mode: timed",
+    "[RESTRAINT: Untimed KH Collar]",
+    "archetype: collar",
+    "wearer_lorebook_id: char_mira",
+    "equipped: true",
+    "lock_mode: timed_keyholder",
+    "keyholder: __PROTAGONIST__",
+    "[CONNECTION: Bad Conn]",
+    "wearer_lorebook_id: char_mira",
+    "from: Bad Clamps",
+    "to: Untimed Cuffs",
+    "link_type: chain",
+    "slack: short",
+    "<<<END_TETHER_DATA>>>"
+  ].join("\n");
+  h.eval(`ensurePersona("__PROTAGONIST__").restraints = {}; ensurePersona("__PROTAGONIST__").connections = [];`);
+  const res = h.eval(`importTetherLorebookData([{ id: "e1", text: ${JSON.stringify(loadText)} }])`);
+  assert.ok(res.warnings.length >= 3, "warns on limit failure, downgraded timers, and unworn connection");
+  const allR = Object.values(h.eval(`ensurePersona("__PROTAGONIST__").restraints`));
+  assert.equal(allR.find(r => r.name === "Bad Clamps").equipped, false);
+  assert.equal(allR.find(r => r.name === "Untimed Cuffs").lockMode, "none");
+  assert.equal(allR.find(r => r.name === "Untimed KH Collar").lockMode, "keyholder");
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").connections.length`), 0);
+});
+
+await test("1.1 Tier 1 passage scan (equip + before:null undo, keyholder unlock guard, bound-hands guard)", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.eval(`activePersonaName = "Alex"`);
+
+  // Passage equips cuffs on Mira -> new record with before: null
+  await h.hook("naiphone:narrative:passage", {
+    source: "story",
+    text: "Alex clips steel wrist cuffs onto Mira."
+  });
+  const miraWorn = h.eval(`getEquippedRestraints(ensurePersona("__PROTAGONIST__"), "char_mira")`);
+  assert.equal(miraWorn.length, 1);
+  assert.equal(miraWorn[0].archetype, "wrist_cuffs");
+  assert.equal(miraWorn[0].material, "steel");
+
+  // Story undo deletes the newly created record
+  h.eval(`setPassageHashes([])`);
+  await h.eval(`reconcileStoryUndo()`);
+  assert.equal(Object.keys(h.eval(`ensurePersona("__PROTAGONIST__").restraints`)).length, 0, "undo deletes before:null record");
+
+  // Locked piece: unknown person opening shows Unlock/Keep chip, keeps piece locked
+  const col = await h.eval(`equipNewRestraint("char_mira", { archetype: "collar", lockMode: "keyholder", keyholderId: "__PROTAGONIST__" }, true)`);
+  await h.eval(`saveState()`);
+  await h.hook("naiphone:narrative:passage", {
+    source: "story",
+    text: "Someone unlocks Mira's collar."
+  });
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${col.restraint.restraintId}"].equipped`), true, "stays worn on unknown opener");
+  assert.equal(h.eval(`pendingUnlockChips.length`), 1, "shows Unlock/Keep locked chip");
+});
+
+await test("1.1 naiphone:tether:* bus: query/result, release always allowed, auth & omitted restraintId", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.eval(`equipNewRestraint("char_mira", { archetype: "wrist_cuffs", lockMode: "keyholder", keyholderId: "__PROTAGONIST__", handPosition: "behind_back" }, true)`);
+
+  await h.hook("naiphone:tether:query", { requestId: "tq1" }, "ext_other");
+  const qRes = h.host.broadcasts.slice().reverse().find(b => b && b.type === "naiphone:tether:result" && b.requestId === "tq1");
+  assert.ok(qRes && qRes.wearers.length === 1);
+  assert.equal(qRes.wearers[0].handsState, "bound_back");
+  assert.ok("dexterity" in qRes.wearers[0] && "hearingState" in qRes.wearers[0] && "chastityState" in qRes.wearers[0]);
+
+  // Unauthorized tighten rejected
+  await h.hook("naiphone:tether:command", { requestId: "tc_bad", action: "tighten", wearerId: "char_mira", keyholderId: "char_nora" }, "ext_other");
+  const badAck = h.host.broadcasts.slice().reverse().find(b => b && b.type === "naiphone:tether:commandAck" && b.requestId === "tc_bad");
+  assert.equal(badAck.ok, false);
+
+  // Release ALWAYS works even when allowExternalCommands === false
+  h.eval(`state.settings.allowExternalCommands = false`);
+  await h.hook("naiphone:tether:command", { requestId: "tc_rel", action: "release", wearerId: "char_mira" }, "ext_other");
+  const relAck = h.host.broadcasts.slice().reverse().find(b => b && b.type === "naiphone:tether:commandAck" && b.requestId === "tc_rel");
+  assert.equal(relAck.ok, true);
+  assert.equal(h.eval(`getEquippedRestraints(ensurePersona("__PROTAGONIST__"), "char_mira").length`), 0);
+});
+
+await test("1.1 Tier 2 tether_keyholder_turn: registered prompt, valid JSON action, bad JSON ignored", async () => {
+  const h = createHarness();
+  await h.connect();
+  assert.ok(h.host.registeredInstructions.instructions.tether_keyholder_turn, "tether_keyholder_turn registered");
+
+  const cuffs = await h.eval(`equipNewRestraint("__PROTAGONIST__", { archetype: "wrist_cuffs", tightness: "snug", lockMode: "keyholder", keyholderId: "char_mira" }, true)`);
+  h.host.budgetReply = { text: '{"action": "tighten", "reason": "testing"}' };
+  const res = await h.eval(`runKeyholderTurnForWearer("__PROTAGONIST__", { manual: true })`);
+  assert.equal(res.ok, true);
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${cuffs.restraint.restraintId}"].tightness`), "tight");
+
+  // Bad JSON leaves state unchanged
+  h.host.budgetReply = { text: "not json at all" };
+  const bad = await h.eval(`runKeyholderTurnForWearer("__PROTAGONIST__", { manual: true })`);
+  assert.equal(bad.ok, false);
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${cuffs.restraint.restraintId}"].tightness`), "tight");
 });
 
 // ---- 1.0.1: voice calls ----

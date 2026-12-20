@@ -3,19 +3,19 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-tether
 name: NAIPhone ExtApp — Tether
 description: Virtual bondage, restraints, and sensory deprivation tracker for NAIPhone (18+ adult-only).
-version: 1.0.1
+version: 1.1.0
 author: NAIPhone
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Tether 1.0.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
-// Standalone core (Phase 2). Falls back to story-only context / copy box
-// on stock NAIPhone 9.1.11 (API 1.12).
+// Tether 1.1.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse/Dressr/Mapr/Vibes, Tier 1/2 AI, <<<TETHER_DATA>>>, naiphone:tether:*
+// Falls back to story-only context / copy box on API 1.12.
 // ============================================================================
 
 const APP_ID = "tether";
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.1.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -33,6 +33,13 @@ const MAX_LIMITS = 6;
 const LARGE_SKIP_MINUTES = 120;
 const CONSENT_INSTRUCTION_KEY = "tether_consent_check";
 const CONSENT_INSTRUCTION = "Decide in character whether ${CHAR_NAME} accepts or refuses wearing ${GEAR_DESC}. Attitude: ${ATTITUDE}. Public play: ${PUBLIC_PLAY}. Limits: ${LIMITS}. Note: ${NOTE}. Reply strictly with JSON: {\"accepted\": true|false, \"reply\": \"one short in-character sentence\"}";
+const KEYHOLDER_INSTRUCTION_KEY = "tether_keyholder_turn";
+const KEYHOLDER_INSTRUCTION = "You are ${KEYHOLDER_NAME} acting as keyholder for ${WEARER_NAME}. Style: ${STYLE}. Wearer reaction: ${REACTION}. Public play: ${PUBLIC_PLAY}. Venue privacy: ${PRIVACY}. Hard limits: ${LIMITS}. Active gear: ${GEAR}. Pulse: ${PULSE}. Passage: ${PASSAGE}. Pick ONE in-character action respecting hard limits and agency. Reply strictly with JSON: {\"action\": \"tighten|loosen|tug|add_time|toggle_blindfold|toggle_gag|lock|unlock|set_posture|reassure|hold\", \"targetId\": \"optional restraintId\", \"minutes\": 0, \"posture\": \"optional posture\", \"reason\": \"short phrase\"}";
+const TETHER_DATA_START = "<<<TETHER_DATA>>>";
+const TETHER_DATA_END = "<<<END_TETHER_DATA>>>";
+const PULSE_EVENT_TTL_MS = 15 * 60 * 1000;
+const TETHER_TIMER_ID = "tether_timer";
+const TETHER_TIMER_NAME = "Tether Timer";
 const LOCK_HELP_TEXT = "Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Tether.";
 const DEFAULT_SAFE_SIGNAL = "three short hums";
 
@@ -392,6 +399,26 @@ class NAIPhoneExternalAppClient {
     } catch {}
   }
 
+  async sendHookReply(targetScriptId: string, payload: Record<string, any>): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi) return;
+    const envelope = {
+      ...payload,
+      protocol: NAIPHONE_EXT_PROTOCOL,
+      senderScriptId: getOwnScriptId(),
+      ...(targetScriptId ? { targetScriptId } : {})
+    };
+    if (targetScriptId && typeof msgApi.send === "function") {
+      try {
+        await msgApi.send(targetScriptId, envelope);
+        return;
+      } catch {}
+    }
+    if (typeof msgApi.broadcast === "function") {
+      try { await msgApi.broadcast(envelope); } catch {}
+    }
+  }
+
   async notifyBanner(text: string, kind: "info" | "warn" | "error" | "ok" = "warn"): Promise<void> {
     try {
       await this.rpc("notifyBanner", {
@@ -697,6 +724,11 @@ async function registerTetherPrompts(): Promise<void> {
           description: "Tether: does a contact agree to wear a restraint or set",
           filter: ["tether"],
           default: CONSENT_INSTRUCTION
+        },
+        [KEYHOLDER_INSTRUCTION_KEY]: {
+          description: "Tether: AI keyholder turn controller (returns one JSON action)",
+          filter: ["tether"],
+          default: KEYHOLDER_INSTRUCTION
         }
       }
     }, 8000);
@@ -709,6 +741,14 @@ async function getConsentPrompt(vars: Record<string, string>): Promise<string> {
     if (res && typeof res.text === "string" && res.text.trim()) return res.text;
   } catch {}
   return CONSENT_INSTRUCTION.replace(/\$\{([A-Z_]+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m));
+}
+
+async function getKeyholderPrompt(vars: Record<string, string>): Promise<string> {
+  try {
+    const res = await extClient.rpc("getLlmInstruction", { key: KEYHOLDER_INSTRUCTION_KEY, vars }, 6000);
+    if (res && typeof res.text === "string" && res.text.trim()) return res.text;
+  } catch {}
+  return KEYHOLDER_INSTRUCTION.replace(/\$\{([A-Z_]+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m));
 }
 
 // ============================================================================
@@ -1348,13 +1388,17 @@ function isThreadSafeForAdultContext(memberIds: string[], nearbyIds?: string[]):
 
 function isStorySafeForAdultContext(storyText?: string): boolean {
   const text = String(storyText !== undefined ? storyText : lastStoryText || "").slice(-3000);
-  if (!text) return true;
+  const pLoc = getKnownLocationId(activePersonaId);
   for (let i = 0; i < contactsCache.length; i++) {
     const c = contactsCache[i];
     if (c.isGroup || !c.displayName) continue;
     if (isEntityAdult(c.lorebookId)) continue;
-    const re = new RegExp(`\\b${escapeRegExp(c.displayName.trim())}\\b`, "i");
-    if (re.test(text)) return false;
+    // Hook D co-location underage check
+    if (pLoc && getKnownLocationId(c.lorebookId) === pLoc) return false;
+    if (text) {
+      const re = new RegExp(`\\b${escapeRegExp(c.displayName.trim())}\\b`, "i");
+      if (re.test(text)) return false;
+    }
   }
   return true;
 }
@@ -1427,6 +1471,12 @@ async function refreshHostContext(hostCtx: any): Promise<boolean> {
   }
   if (nextPersona !== prevPersona) {
     handlePersonaSwitch(prevPersona, nextPersona);
+    dropAllHeldTier1();
+    void (async () => {
+      await clearAllPulseModifiersForPersona(prevPersona, false);
+      await syncPersonaGearToDressrOnSwitch(prevPersona, nextPersona);
+      await syncAllPulseModifiersForActivePersona();
+    })();
     dirty = true;
   }
   activePersonaId = nextPersona;
@@ -1938,7 +1988,17 @@ function getEffectiveProfile(charId: string): {
 
   const owns = ov.owns !== undefined ? ov.owns : lore.owns;
   const limits = ov.limits !== undefined ? ov.limits : lore.limits;
-  const pulseLimits = lore.pulseLimits || [];
+  const lorePulseLimits = lore.pulseLimits || [];
+  const livePulseLimits = getPulseLimitsForContact(lookupId);
+  const pulseLimits: string[] = [];
+  const seenPL: Record<string, boolean> = {};
+  const mergedPL = [...lorePulseLimits, ...livePulseLimits];
+  for (let i = 0; i < mergedPL.length; i++) {
+    const term = String(mergedPL[i] || "").trim();
+    if (!term) continue;
+    const k = term.toLowerCase();
+    if (!seenPL[k]) { seenPL[k] = true; pulseLimits.push(term); }
+  }
   const effectiveLimits: string[] = [];
   const seenLim: Record<string, boolean> = {};
   const merged = [...limits, ...pulseLimits];
@@ -1965,7 +2025,7 @@ function getEffectiveProfile(charId: string): {
   }
 
   const publicPlay = ov.publicPlay !== undefined ? ov.publicPlay : (lore.publicPlay || "cautious");
-  const pulseRiskThrill = lore.pulseRiskThrill;
+  const pulseRiskThrill = getPulseRiskThrill(lookupId);
   const publicPlayConflict =
     (publicPlay === "avoids" && pulseRiskThrill === true) ||
     (publicPlay === "thrill" && pulseRiskThrill === false);
@@ -1985,7 +2045,7 @@ function getEffectiveProfile(charId: string): {
     pulseLimits,
     effectiveLimits,
     note: ov.note !== undefined ? ov.note : (lore.note || ""),
-    pulsePainToPleasure: lore.pulsePainToPleasure === true,
+    pulsePainToPleasure: isPainToPleasure(lookupId),
     pulseRiskThrill,
     publicPlayConflict
   };
@@ -2126,7 +2186,7 @@ function deriveWearerState(p: TetherPersonaState, wearerId: string): TetherWeare
     const r = worn[i];
     byArch[r.archetype] = r;
     byId[r.restraintId] = r;
-    r.effectiveConcealed = getEffectiveConcealed(r);
+    r.effectiveConcealed = computeEffectiveConcealed(p, r);
     if (typeof r.equippedAtTs === "number") {
       if (earliestEquipTs === null || r.equippedAtTs < earliestEquipTs) earliestEquipTs = r.equippedAtTs;
     }
@@ -2631,8 +2691,8 @@ async function checkContactConsent(
   if (!state.settings.consentCheck) return { accepted: true, reply: "" };
   const prof = getEffectiveProfile(wearerId);
   const name = getCharacterName(wearerId);
-  // Without Hook D in 1.0, privacy defaults to "private".
-  const privacy = (opts && opts.privacy) ? opts.privacy : "private";
+  // Hook D privacy (defaults to "private" when Mapr is off or unknown)
+  const privacy = (opts && opts.privacy) ? opts.privacy : getCharacterPrivacy(wearerId);
   if (opts && opts.isExposed !== false && prof.publicPlay === "avoids" && (privacy === "semi_private" || privacy === "public")) {
     return { accepted: false, reply: `${name} refuses to wear exposed restraints in public.` };
   }
@@ -2848,17 +2908,23 @@ function applyClockDelta(eff: number, nowTs: number, isRealMode: boolean): boole
     if (!r.equipped || r.unlockAtTs === null) continue;
     if (nowTs >= r.unlockAtTs) {
       if (r.lockMode === "timed") {
+        const lockedMin = r.lockedSinceTs !== null ? Math.max(0, nowTs - r.lockedSinceTs) : 0;
         resetRestraintLock(r);
         r.updatedAt = Date.now();
         affectedWearers[r.wearerId] = true;
         changed = true;
+        void emitTimerExpiryPulseRelease(p, r, lockedMin);
         if (state.settings.autoDropOnUnlock) {
+          void syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
           r.equipped = false;
           r.equippedAtTs = null;
           removeConnectionsForRestraint(p, r.restraintId);
           const ws = ensureWearerState(p, r.wearerId);
           ws.pendingCue = `${getCharacterName(r.wearerId)}'s ${r.name} timer ended and the restraint came off.`;
+        } else {
+          void syncRestraintLockToDressr(r, false, true);
         }
+        void syncPulseModifierForWearer(p, r.wearerId);
         void extClient.notifyBanner(`${r.name} timer expired — unlocked.`, "info");
       } else if (r.lockMode === "timed_keyholder") {
         if (!r.timerReady) {
@@ -2889,11 +2955,13 @@ function applyClockDelta(eff: number, nowTs: number, isRealMode: boolean): boole
       const def = ARCHETYPE_MAP[r.archetype];
       const isLongTerm = def && def.wearableOnSkip && !(r.archetype === "thigh_cuffs" && r.selfLink && r.selfLink !== "unlinked");
       if (state.settings.persistWearablesOnSkip && isLongTerm) continue;
+      void syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
       r.equipped = false;
       r.equippedAtTs = null;
       resetRestraintLock(r);
       removeConnectionsForRestraint(p, r.restraintId);
       affectedWearers[r.wearerId] = true;
+      void syncPulseModifierForWearer(p, r.wearerId);
       changed = true;
     }
     // Keep anchor only while its attachedRestraintId is still locked; reset posture when anchor drops
@@ -3004,13 +3072,13 @@ function makeRestraintRecord(wearerId: string, opts: Partial<TetherRestraint> & 
     timerDurationMin: null,
     pausedRemainingMin: null,
     timerReady: false,
-    connectionMode: "wifi",
+    connectionMode: opts.connectionMode === "bluetooth" ? "bluetooth" : "wifi",
     outOfRange: false,
     hookAEnabled: opts.hookAEnabled !== false,
     inOutfitApp: false,
     outfitItemId: null,
     replacedItems: [],
-    accessorySlot: opts.accessorySlot || def.defaultAccessorySlot,
+    accessorySlot: opts.accessorySlot ? String(opts.accessorySlot).trim() : "",
     outfitFallback: false,
     v5Tags: String(opts.v5Tags || "").slice(0, 120),
     note: String(opts.note || "").slice(0, 160),
@@ -3025,8 +3093,15 @@ function makeRestraintRecord(wearerId: string, opts: Partial<TetherRestraint> & 
       r.unlockAtTs = nowTs + r.timerDurationMin;
     }
   }
-  r.effectiveConcealed = getEffectiveConcealed(r);
+  r.effectiveConcealed = computeEffectiveConcealed(ensurePersona(activePersonaId), r);
   return r;
+}
+
+async function ensureFreshPulseLimitsForContact(wearerId: string): Promise<void> {
+  if (!pulseConnected || !state.settings.integrations.pulse || !isContactId(wearerId)) return;
+  const cached = pulseByChar[wearerId];
+  if (cached && (Date.now() - cached.fetchedAt) <= 5000) return;
+  await queryPulseState([wearerId], 300);
 }
 
 async function equipNewRestraint(
@@ -3068,8 +3143,18 @@ async function equipNewRestraint(
   p.restraints[candidate.restraintId] = candidate;
   const ws = ensureWearerState(p, wearerId);
   ws.controlEpoch++;
+  dropHeldTier1ForWearer(wearerId);
   if (ws.comfortLastCheckTs === null) ws.comfortLastCheckTs = currentNowTs();
   deriveWearerState(p, wearerId);
+  if (candidate.hookAEnabled && !candidate.effectiveConcealed) {
+    await syncRestraintAddToDressr(candidate);
+  }
+  await syncPulseModifierForWearer(p, wearerId);
+  const att = getEffectiveProfile(wearerId).wearAttitude;
+  if (isWearerHeated(wearerId) || att === "shy" || att === "enjoys") {
+    await sendPulseEvent(p, wearerId, { event: "excitation_delta", delta: 6, composureDelta: -6, reason: "restraints applied" });
+  }
+  void queryVibesIfNeeded();
   scheduleRealTimer();
   return { ok: true, reason: "", restraint: candidate, reply: consentReply };
 }
@@ -3135,7 +3220,7 @@ function releaseAllGlobal(p: TetherPersonaState): number {
   return total;
 }
 
-function tightenRestraint(p: TetherPersonaState, r: TetherRestraint): { ok: boolean; reason: string } {
+function tightenRestraint(p: TetherPersonaState, r: TetherRestraint, skipConsent = false): { ok: boolean; reason: string } {
   if (!r.equipped) return { ok: false, reason: "Restraint is not worn." };
   const idx = VALID_TIGHTNESS.indexOf(r.tightness);
   if (idx >= VALID_TIGHTNESS.length - 1) return { ok: false, reason: "Already at strict tightness." };
@@ -3143,9 +3228,11 @@ function tightenRestraint(p: TetherPersonaState, r: TetherRestraint): { ok: bool
   const candidate = { ...r, tightness: nextTight };
   const lim = checkHardLimitsForRestraint(r.wearerId, candidate);
   if (!lim.ok) return { ok: false, reason: `${getCharacterName(r.wearerId)} has a hard limit: "${lim.term}".` };
-  // Decision #12: escalation re-consent runs offline rules with NO AI call
-  const con = checkOfflineEscalationConsent(r.wearerId, `tightening ${r.name} to ${nextTight}`, nextTight === "strict");
-  if (!con.accepted) return { ok: false, reason: con.reply };
+  if (!skipConsent) {
+    // Decision #12: escalation re-consent runs offline rules with NO AI call
+    const con = checkOfflineEscalationConsent(r.wearerId, `tightening ${r.name} to ${nextTight}`, nextTight === "strict");
+    if (!con.accepted) return { ok: false, reason: con.reply };
+  }
   r.tightness = nextTight;
   r.lastControlledAt = Date.now();
   r.updatedAt = Date.now();
@@ -3259,7 +3346,8 @@ function addConnection(
   linkType: TetherLinkType,
   slack: TetherSlack,
   locked: boolean,
-  note: string
+  note: string,
+  skipConsent = false
 ): { ok: boolean; reason: string; connection?: TetherConnection } {
   if (!fromId || !toId || fromId === toId) {
     return { ok: false, reason: "Pick two different equipped restraints." };
@@ -3271,13 +3359,15 @@ function addConnection(
   }
   const lim = checkHardLimitsForConnection(wearerId, a, b, slack, linkType);
   if (!lim.ok) return { ok: false, reason: `${getCharacterName(wearerId)} has a hard limit: "${lim.term}".` };
-  const isSevere = slack !== "long" && (
-    isPairAny(a, b, ["wrist_cuffs", "armbinder", "elbow_cuffs"], ["ankle_cuffs", "spreader_bar"]) ||
-    isPair(a, b, "wrist_cuffs", "knee_cuffs") ||
-    isPairAny(a, b, ["ankle_cuffs"], ["collar", "harness"])
-  );
-  const con = checkOfflineEscalationConsent(wearerId, `connecting ${a.name} to ${b.name}`, isSevere, undefined, { leadsToImmobilized: isSevere });
-  if (!con.accepted) return { ok: false, reason: con.reply };
+  if (!skipConsent) {
+    const isSevere = slack !== "long" && (
+      isPairAny(a, b, ["wrist_cuffs", "armbinder", "elbow_cuffs"], ["ankle_cuffs", "spreader_bar"]) ||
+      isPair(a, b, "wrist_cuffs", "knee_cuffs") ||
+      isPairAny(a, b, ["ankle_cuffs"], ["collar", "harness"])
+    );
+    const con = checkOfflineEscalationConsent(wearerId, `connecting ${a.name} to ${b.name}`, isSevere, undefined, { leadsToImmobilized: isSevere });
+    if (!con.accepted) return { ok: false, reason: con.reply };
+  }
 
   const existing = p.connections.find(c =>
     c.wearerId === wearerId &&
@@ -3309,6 +3399,16 @@ function addConnection(
   ensureWearerState(p, wearerId).controlEpoch++;
   deriveWearerState(p, wearerId);
   return { ok: true, reason: `Connected ${a.name} to ${b.name}.`, connection: conn };
+}
+
+function removeConnection(p: TetherPersonaState, connectionId: string): boolean {
+  const idx = p.connections.findIndex(c => c.connectionId === connectionId);
+  if (idx < 0) return false;
+  const wid = p.connections[idx].wearerId;
+  p.connections.splice(idx, 1);
+  ensureWearerState(p, wid).controlEpoch++;
+  deriveWearerState(p, wid);
+  return true;
 }
 
 function setWearerAnchor(
@@ -3370,7 +3470,7 @@ async function applyQuickSet(
     if (lm === "keyholder" || lm === "timed_keyholder") {
       if (khRole === "wearer") keyholderId = wearerId;
       else if (khRole === "contact" && wearerId === activePersonaId) {
-        const firstAdult = getAdultContacts()[0];
+        const firstAdult = getAdultContacts().find(c => c.lorebookId !== activePersonaId && c.lorebookId !== PROTAGONIST_ID);
         keyholderId = firstAdult ? firstAdult.lorebookId : activePersonaId;
       } else {
         keyholderId = activePersonaId;
@@ -3472,6 +3572,1224 @@ async function applyQuickSet(
 }
 
 // ============================================================================
+// PART 3E: Pulse Integration (naiphone:intimacy:*, Section 7)
+// ============================================================================
+
+interface PulseCharCache {
+  arousal: number;
+  arousalBand: string;
+  composure: number;
+  brakeReasons: string[];
+  overstimulated: boolean;
+  profileSummary?: {
+    limits?: string[];
+    painToPleasure?: boolean;
+    riskThrill?: boolean;
+  };
+  fetchedAt: number;
+}
+
+let pulseConnected = false;
+let pulseSupportsV116 = false;
+let pulseByChar: Record<string, PulseCharCache> = {};
+let pulseMutedThreads: Record<string, boolean> = {};
+let pulseNoticeByWearer: Record<string, { overstimBadge?: boolean; tensionBroke?: boolean }> = {};
+let pulsePendingClearOnAdultOn: Record<string, string[]> = {};
+let pendingPulseQueryResolvers: Record<string, (data: any) => void> = {};
+let pulseEventSeq = 0;
+
+function isContactId(id: string): boolean {
+  const norm = normalizeId(id);
+  return !!norm && norm !== PROTAGONIST_ID && norm !== activePersonaId;
+}
+
+function getPulseLimitsForContact(charId: string): string[] {
+  if (!pulseConnected || !state.settings.integrations.pulse) return [];
+  if (!isContactId(charId)) return []; // Contacts only, never persona (TEST_PLAN 1.3)
+  const cached = pulseByChar[charId];
+  if (!cached || !cached.profileSummary || !Array.isArray(cached.profileSummary.limits)) return [];
+  return cached.profileSummary.limits.map(x => String(x || "").trim()).filter(Boolean);
+}
+
+function getPulseRiskThrill(charId: string): boolean | undefined {
+  if (pulseConnected && state.settings.integrations.pulse) {
+    const cached = pulseByChar[charId];
+    if (cached && cached.profileSummary && typeof cached.profileSummary.riskThrill === "boolean") {
+      return cached.profileSummary.riskThrill;
+    }
+  }
+  const lore = loreTagsByChar[charId];
+  if (lore && typeof lore.pulseRiskThrill === "boolean") return lore.pulseRiskThrill;
+  return undefined;
+}
+
+function isPainToPleasure(charId: string): boolean {
+  if (pulseConnected && state.settings.integrations.pulse && isContactId(charId)) {
+    const cached = pulseByChar[charId];
+    if (cached && cached.profileSummary && cached.profileSummary.painToPleasure === true) return true;
+  }
+  const lore = loreTagsByChar[charId];
+  return !!(lore && lore.pulsePainToPleasure === true);
+}
+
+function isWearerHeated(wearerId: string): boolean {
+  const cached = pulseByChar[wearerId];
+  if (!cached) return false;
+  return cached.arousal >= 20 || (!!cached.arousalBand && cached.arousalBand !== "calm");
+}
+
+function isWearerReceptive(wearerId: string): boolean {
+  const prof = getEffectiveProfile(wearerId);
+  // reluctant always wins over role: sub; reaction: bratty never counts as reluctant
+  if (prof.wearAttitude === "reluctant") return false;
+  return prof.wearAttitude === "enjoys" || prof.role === "sub";
+}
+
+function prunePendingPulseEvents(p: TetherPersonaState): void {
+  if (!Array.isArray(p.pendingPulseEvents)) { p.pendingPulseEvents = []; return; }
+  const cutoff = Date.now() - PULSE_EVENT_TTL_MS;
+  p.pendingPulseEvents = p.pendingPulseEvents.filter(ev => ev && typeof ev.atTs === "number" && ev.atTs >= cutoff);
+}
+
+function consumePendingPulseEvents(p: TetherPersonaState, wearerIds: string[]): string[] {
+  prunePendingPulseEvents(p);
+  const ids: string[] = [];
+  const keep: { eventId: string; wearerId: string; atTs: number }[] = [];
+  for (let i = 0; i < p.pendingPulseEvents.length; i++) {
+    const ev = p.pendingPulseEvents[i];
+    if (wearerIds.length === 0 || wearerIds.indexOf(ev.wearerId) >= 0) {
+      ids.push(ev.eventId);
+    } else {
+      keep.push(ev);
+    }
+  }
+  p.pendingPulseEvents = keep;
+  return ids;
+}
+
+function roundScale2(n: number): number {
+  const clamped = Math.max(0.25, Math.min(2.5, n));
+  return Math.round(clamped * 100) / 100;
+}
+
+function computePulseModifierPayload(p: TetherPersonaState, wearerId: string): {
+  scaleMods: Record<string, number>;
+  traitsAdd: string[];
+  note?: string;
+} {
+  const worn = getEquippedRestraints(p, wearerId);
+  const ws = deriveWearerState(p, wearerId);
+  const prof = getEffectiveProfile(wearerId);
+  const receptive = isWearerReceptive(wearerId);
+  const p2p = isPainToPleasure(wearerId);
+  const riskThrill = getPulseRiskThrill(wearerId) === true;
+
+  let sensitivity = 1.0;
+  let focus = 1.0;
+  let drive = 1.0;
+  let risk = 1.0;
+
+  if (ws.sightState === "blindfolded") {
+    sensitivity += 0.25;
+    if (prof.wearAttitude === "reluctant") focus += 0.15;
+    else focus -= 0.10;
+  } else if (ws.sightState === "partial") {
+    sensitivity += 0.10;
+  }
+
+  if (ws.handsState === "bound_front") {
+    sensitivity += 0.10;
+  } else if (ws.handsState === "bound_back" || ws.handsState === "bound_overhead" || ws.handsState === "bound_spread") {
+    sensitivity += 0.20;
+    drive += 0.10;
+  }
+
+  if (ws.speechState === "muffled" || ws.speechState === "slurred") {
+    sensitivity += 0.10;
+  }
+  if (ws.hearingState === "muffled") {
+    sensitivity += 0.10;
+  } else if (ws.hearingState === "blocked") {
+    sensitivity += 0.15;
+  }
+
+  const conns = getWearerConnections(p, wearerId);
+  const hasCrotchRope = worn.some(r => r.archetype === "crotch_rope");
+  if (hasCrotchRope) {
+    drive += 0.10;
+    sensitivity += 0.10;
+  }
+  const clampsList = worn.filter(r => r.archetype === "clamps");
+  if (clampsList.length > 0) {
+    sensitivity += 0.15;
+    const clampsConnected = clampsList.some(c => conns.some(cn => cn.fromRestraintId === c.restraintId || cn.toRestraintId === c.restraintId));
+    if (clampsConnected || p2p) drive += 0.10;
+  }
+
+  if (ws.mobility === "tethered_tight") sensitivity += 0.10;
+  else if (ws.mobility === "immobilized") sensitivity += 0.15;
+
+  if (receptive && worn.some(r => r.tightness === "tight" || r.tightness === "strict")) {
+    focus -= 0.05;
+  }
+
+  const venuePrivacy = getCharacterPrivacy(wearerId);
+  if (venuePrivacy === "semi_private" || venuePrivacy === "public") {
+    const anyExposed = worn.some(r => !r.effectiveConcealed);
+    if (anyExposed) {
+      risk += 0.20;
+      if (riskThrill) drive += 0.10;
+    } else if (worn.length > 0) {
+      risk += 0.05;
+    }
+  }
+
+  const scaleMods: Record<string, number> = {};
+  const sv = roundScale2(sensitivity);
+  const fv = roundScale2(focus);
+  const dv = roundScale2(drive);
+  const rv = roundScale2(risk);
+  if (sv !== 1.0) scaleMods.sensitivity = sv;
+  if (fv !== 1.0) scaleMods.focus = fv;
+  if (dv !== 1.0) scaleMods.drive = dv;
+  if (rv !== 1.0) scaleMods.risk = rv;
+
+  const traitsAdd: string[] = [];
+  const hasLockedOrgasm = worn.some(r =>
+    (r.archetype === "chastity_belt" || r.archetype === "chastity_cage") &&
+    r.lockMode !== "none" &&
+    r.orgasmLockModifier !== false
+  );
+  if (hasLockedOrgasm) traitsAdd.push("orgasm_lock");
+  if (state.settings.fantasyTraits) {
+    if (ws.chastityState === "locked" && traitsAdd.indexOf("edge_addict") < 0) traitsAdd.push("edge_addict");
+    if ((ws.sightState === "blindfolded" || ws.hearingState === "blocked") && traitsAdd.indexOf("mind_fog") < 0) traitsAdd.push("mind_fog");
+  }
+
+  // Note omitted while Tether's own context block is enabled
+  let note: string | undefined = undefined;
+  if (!state.settings.storyContext && !state.settings.chatContext && worn.length > 0) {
+    note = `Wearing: ${worn.map(r => r.name).join(", ")}`.slice(0, 120);
+  }
+  return { scaleMods, traitsAdd, ...(note ? { note } : {}) };
+}
+
+async function syncPulseModifierForWearer(p: TetherPersonaState, wearerId: string): Promise<void> {
+  if (!state.settings.integrations.pulse || !passesAdultGate()) return;
+  const worn = getEquippedRestraints(p, wearerId);
+  const ws = ensureWearerState(p, wearerId);
+  const modId = `tether:${wearerId}`;
+  if (worn.length === 0) {
+    if (ws.activeModifierId) {
+      await clearPulseModifier(wearerId, activePersonaId);
+      ws.activeModifierId = null;
+    }
+    return;
+  }
+  const mod = computePulseModifierPayload(p, wearerId);
+  ws.activeModifierId = modId;
+  await extClient.broadcastHook({
+    type: "naiphone:intimacy:setModifier",
+    modifierId: modId,
+    source: "tether",
+    characterId: wearerId,
+    personaId: activePersonaId,
+    scaleMods: mod.scaleMods,
+    traitsAdd: mod.traitsAdd,
+    ...(mod.note ? { note: mod.note } : {})
+  });
+}
+
+async function clearPulseModifier(wearerId: string, personaId: string): Promise<void> {
+  // Never include a `reason` field on clearModifier per Pulse's contract
+  await extClient.broadcastHook({
+    type: "naiphone:intimacy:clearModifier",
+    modifierId: `tether:${wearerId}`,
+    source: "tether",
+    characterId: wearerId,
+    personaId
+  });
+}
+
+async function clearAllPulseModifiersForPersona(personaId: string, trackForAdultOn = false): Promise<void> {
+  const p = state.personas[personaId];
+  if (!p) return;
+  const ids: string[] = [];
+  for (const wid of Object.keys(p.wearerState || {})) {
+    const ws = p.wearerState[wid];
+    if (ws && (ws.activeModifierId || getEquippedRestraints(p, wid).length > 0)) {
+      ids.push(wid);
+      await clearPulseModifier(wid, personaId);
+      ws.activeModifierId = null;
+    }
+  }
+  if (trackForAdultOn && !pulseSupportsV116 && ids.length > 0) {
+    pulsePendingClearOnAdultOn[personaId] = ids;
+  }
+}
+
+async function syncAllPulseModifiersForActivePersona(): Promise<void> {
+  if (!state.settings.integrations.pulse || !passesAdultGate()) return;
+  const p = ensurePersona(activePersonaId);
+  const seen: Record<string, boolean> = {};
+  for (const rid of Object.keys(p.restraints || {})) {
+    const r = p.restraints[rid];
+    if (r && r.equipped && !seen[r.wearerId]) {
+      seen[r.wearerId] = true;
+      await syncPulseModifierForWearer(p, r.wearerId);
+    }
+  }
+  for (const wid of Object.keys(p.wearerState || {})) {
+    if (!seen[wid] && p.wearerState[wid] && p.wearerState[wid].activeModifierId) {
+      await clearPulseModifier(wid, activePersonaId);
+      p.wearerState[wid].activeModifierId = null;
+    }
+  }
+}
+
+async function sendPulseEvent(
+  p: TetherPersonaState,
+  wearerId: string,
+  payload: {
+    event: string;
+    delta?: number;
+    brakeKind?: string;
+    composureDelta?: number;
+    reason?: string;
+  }
+): Promise<string | null> {
+  if (!state.settings.integrations.pulse || !pulseConnected || !passesAdultGate()) return null;
+  prunePendingPulseEvents(p);
+  pulseEventSeq++;
+  const eventId = `tether_ev_${Date.now().toString(36)}_${pulseEventSeq}`;
+  const msg: Record<string, any> = {
+    type: "naiphone:intimacy:applyEvent",
+    event: payload.event,
+    eventId,
+    source: "tether",
+    characterId: wearerId,
+    personaId: activePersonaId
+  };
+  if (typeof payload.delta === "number") msg.delta = payload.delta;
+  if (payload.brakeKind) msg.brakeKind = payload.brakeKind;
+  if (typeof payload.composureDelta === "number") msg.composureDelta = payload.composureDelta;
+  // Pulse < 1.1.6 displays `reason` on brake_release as a brake reason — omit when older Pulse.
+  if (payload.reason && (payload.event !== "brake_release" || pulseSupportsV116)) {
+    msg.reason = payload.reason;
+  }
+  p.pendingPulseEvents.push({ eventId, wearerId, atTs: Date.now() });
+  await extClient.broadcastHook(msg);
+  return eventId;
+}
+
+async function revertPulseEvents(wearerId: string, personaId: string, eventIds: string[]): Promise<void> {
+  if (!state.settings.integrations.pulse || !pulseConnected || !eventIds.length) return;
+  for (let i = 0; i < eventIds.length; i++) {
+    await extClient.broadcastHook({
+      type: "naiphone:intimacy:applyEvent",
+      event: "revert",
+      eventId: eventIds[i],
+      source: "tether",
+      characterId: wearerId,
+      personaId
+    });
+  }
+}
+
+async function queryPulseState(characterIds?: string[], timeoutMs = 1500): Promise<boolean> {
+  if (!state.settings.integrations.pulse) return false;
+  const reqId = uid("tether_pq");
+  const ids = Array.isArray(characterIds) && characterIds.length > 0
+    ? characterIds
+    : getAdultWearerOptions().map(o => o.id);
+  const done = new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      delete pendingPulseQueryResolvers[reqId];
+      resolve(ok);
+    };
+    const tPromise = Promise.resolve((api.v1 as any).timers.setTimeout(() => finish(false), timeoutMs));
+    pendingPulseQueryResolvers[reqId] = () => {
+      tPromise.then(h => { try { (api.v1 as any).timers.clearTimeout(h); } catch {} }).catch(() => {});
+      finish(true);
+    };
+  });
+  await extClient.broadcastHook({
+    type: "naiphone:intimacy:query",
+    requestId: reqId,
+    personaId: activePersonaId,
+    characterIds: ids
+  });
+  return done;
+}
+
+function ingestPulseSnapshot(data: any): void {
+  if (!data || typeof data !== "object") return;
+  pulseConnected = true;
+  if (Array.isArray(data.mutedThreadIds)) {
+    const nextMuted: Record<string, boolean> = {};
+    for (let i = 0; i < data.mutedThreadIds.length; i++) {
+      nextMuted[String(data.mutedThreadIds[i])] = true;
+    }
+    pulseMutedThreads = nextMuted;
+  }
+  const applyEntry = (cid: string, entry: any) => {
+    if (!cid || !entry || typeof entry !== "object") return;
+    const ps = (entry.profileSummary && typeof entry.profileSummary === "object") ? entry.profileSummary : undefined;
+    if (ps && Array.isArray(ps.limits)) {
+      pulseSupportsV116 = true;
+    }
+    pulseByChar[cid] = {
+      arousal: Number(entry.arousal || 0),
+      arousalBand: String(entry.arousalBand || "calm"),
+      composure: Number(entry.composure !== undefined ? entry.composure : 100),
+      brakeReasons: Array.isArray(entry.brakeReasons) ? entry.brakeReasons.map((x: any) => String(x)) : [],
+      overstimulated: entry.overstimulated === true,
+      profileSummary: ps ? {
+        limits: Array.isArray(ps.limits) ? ps.limits.map((x: any) => String(x)) : undefined,
+        painToPleasure: typeof ps.painToPleasure === "boolean" ? ps.painToPleasure : undefined,
+        riskThrill: typeof ps.riskThrill === "boolean" ? ps.riskThrill : undefined
+      } : undefined,
+      fetchedAt: Date.now()
+    };
+  };
+  if (data.characters && typeof data.characters === "object") {
+    for (const cid of Object.keys(data.characters)) applyEntry(cid, data.characters[cid]);
+  } else if (Array.isArray(data.characters)) {
+    for (let i = 0; i < data.characters.length; i++) {
+      const e = data.characters[i];
+      if (e && e.characterId) applyEntry(String(e.characterId), e);
+    }
+  } else if (data.characterId) {
+    applyEntry(String(data.characterId), data);
+  }
+  if (data.states && typeof data.states === "object") {
+    for (const cid of Object.keys(data.states)) applyEntry(cid, data.states[cid]);
+  }
+}
+
+async function handlePulseMessage(type: string, data: any): Promise<void> {
+  if (!state.settings.integrations.pulse) return;
+  if (type === "naiphone:intimacy:ready") {
+    pulseConnected = true;
+    await queryPulseState(undefined, 1500);
+    await syncAllPulseModifiersForActivePersona();
+    return;
+  }
+  if (type === "naiphone:intimacy:result" || type === "naiphone:intimacy:pushSnapshot") {
+    ingestPulseSnapshot(data);
+    const reqId = String(data.requestId || "");
+    if (reqId && pendingPulseQueryResolvers[reqId]) {
+      pendingPulseQueryResolvers[reqId](data);
+    }
+    const p = ensurePersona(activePersonaId);
+    const seenW: Record<string, boolean> = {};
+    for (const rid of Object.keys(p.restraints || {})) {
+      const r = p.restraints[rid];
+      if (!r || !r.equipped || seenW[r.wearerId]) continue;
+      seenW[r.wearerId] = true;
+      const conflicts = findLimitConflictsForWearer(p, r.wearerId);
+      if (conflicts.length > 0) {
+        const sig = computeLimitConflictSignature(p, r.wearerId, conflicts);
+        if (dismissedLimitConflictSig[r.wearerId] !== sig) {
+          setNotice(`${getCharacterName(r.wearerId)} is wearing gear that conflicts with a hard limit.`, "warn");
+        }
+      }
+    }
+    await pushContext();
+    return;
+  }
+  if (type === "naiphone:intimacy:event") {
+    const charId = normalizeId(data.characterId || "");
+    const ev = String(data.event || "");
+    if (!charId) return;
+    if (!pulseNoticeByWearer[charId]) pulseNoticeByWearer[charId] = {};
+    if (ev === "climax" || ev === "overstimulated") {
+      pulseNoticeByWearer[charId].overstimBadge = true;
+      if (state.settings.autoReleaseOnOverstim && passesAdultGate()) {
+        const p = ensurePersona(activePersonaId);
+        const worn = getEquippedRestraints(p, charId);
+        const tightest = worn.find(r => r.tightness === "strict") || worn.find(r => r.tightness === "tight") || worn.find(r => r.tightness === "snug");
+        if (tightest) {
+          loosenRestraint(p, tightest);
+        } else {
+          const sens = worn.find(r => r.archetype === "gag" || r.archetype === "blindfold");
+          if (sens) {
+            unequipRestraint(p, sens);
+            await syncRestraintRemoveFromDressr(sens, { restoreReplaced: true });
+          }
+        }
+        await syncPulseModifierForWearer(p, charId);
+        await saveState();
+      }
+      await pushContext();
+      return;
+    }
+    if (ev === "brake_surge") {
+      pulseNoticeByWearer[charId].tensionBroke = true;
+      await pushContext();
+      return;
+    }
+    if (ev === "cooled_down") {
+      pulseNoticeByWearer[charId].overstimBadge = false;
+      // Do NOT clear comfortWarned — wearer is still bound
+      return;
+    }
+  }
+}
+
+async function emitTimerExpiryPulseRelease(p: TetherPersonaState, r: TetherRestraint, lockedMin: number): Promise<void> {
+  if (!state.settings.integrations.pulse || !pulseConnected) return;
+  if ((r.archetype === "chastity_belt" || r.archetype === "chastity_cage") && lockedMin >= 360) {
+    await sendPulseEvent(p, r.wearerId, {
+      event: "brake_release",
+      brakeKind: "focus",
+      delta: -20,
+      reason: "chastity unlocked"
+    });
+  } else if (isWearerHeated(r.wearerId)) {
+    await sendPulseEvent(p, r.wearerId, {
+      event: "brake_release",
+      brakeKind: "focus",
+      delta: -10,
+      reason: "restraints released"
+    });
+  }
+}
+
+// ============================================================================
+// PART 3F: Dressr Hook A & Teasr Integration (naiphone:outfit:*, Sections 9.1 & 9.4)
+// ============================================================================
+
+const DRESSR_CONCEAL_ZONES: Record<string, string[]> = {
+  groin: ["groin"],
+  neck: ["neck"],
+  torso: ["chest", "midriff"],
+  waist: ["midriff", "hips_pelvis"],
+  wrists: ["wrists_hands"],
+  hands: ["wrists_hands"],
+  ankles: ["lower_legs"],
+  thighs: ["thighs"],
+  knees: ["lower_legs", "thighs"],
+  arms: ["arms"],
+  chest: ["nipples"],
+  mouth: ["mouth"],
+  eyes: ["eyes"]
+};
+
+const DRESSR_ACCESSORY_SLOTS: Record<string, string> = {
+  wrists: "wrist",
+  ankles: "ankle",
+  neck: "neck",
+  eyes: "eyes",
+  hands: "hands",
+  head: "head",
+  arms: "arms",
+  waist: "waist",
+  thighs: "thigh",
+  mouth: "mouth",
+  ears: "earplugs",
+  chest: "nipples",
+  torso: "torso",
+  groin: "groin",
+  knees: "knees",
+  upper_body: "upper body",
+  full_body: "full body"
+};
+
+const UNDER_CLOTHING_DEFAULT_ARCHS: string[] = [
+  "chastity_belt", "chastity_cage", "crotch_rope", "harness", "belt_anchor",
+  "ankle_cuffs", "thigh_cuffs", "knee_cuffs", "clamps", "ear_plugs", "elbow_cuffs"
+];
+
+const ALWAYS_EXPOSED_ARCHS: string[] = [
+  "spreader_bar", "hood", "armbinder", "straightjacket", "sleep_sack", "ballet_boots"
+];
+
+const SLEEP_SACK_ENCLOSED_ARCHS: string[] = [
+  "chastity_belt", "chastity_cage", "crotch_rope", "clamps", "harness", "belt_anchor"
+];
+
+let dressrConnected = false;
+let dressrSupportsAccessorySlots = false;
+let coverageSnapshots: Record<string, any> = {};
+let blockedByByRestraint: Record<string, string[]> = {};
+let dressrRemovedChips: { restraintId: string; wearerId: string; name: string }[] = [];
+let dressrUnlockedChips: { restraintId: string; wearerId: string; name: string }[] = [];
+let dressrImportHints: { id: string; wearerId: string; archetype: TetherArchetype; label: string; accessorySlot?: string; itemId?: string }[] = [];
+let externalGroinLockByWearer: Record<string, { locked: boolean; keyholder?: string; lockReason?: string; name?: string } | null> = {};
+let pendingAccessoryResolvers: Record<string, (data: any) => void> = {};
+
+function getDressrSlotForRestraint(r: TetherRestraint): { slot: string; accessorySlot?: string } {
+  if (r.archetype === "ballet_boots") {
+    return { slot: "footwear" };
+  }
+  const override = String(r.accessorySlot || "").trim();
+  if (override) {
+    return { slot: "accessory", accessorySlot: override };
+  }
+  return { slot: "accessory", accessorySlot: DRESSR_ACCESSORY_SLOTS[r.zone] || r.zone };
+}
+
+function getOwnDressrItemIds(p: TetherPersonaState, wearerId: string): Record<string, boolean> {
+  const own: Record<string, boolean> = {};
+  const worn = getEquippedRestraints(p, wearerId);
+  for (let i = 0; i < worn.length; i++) {
+    if (worn[i].outfitItemId) own[String(worn[i].outfitItemId)] = true;
+  }
+  return own;
+}
+
+function computeEffectiveConcealed(p: TetherPersonaState, r: TetherRestraint): boolean {
+  if (r.concealment === "exposed") return false;
+  if (r.concealment === "under_clothes") return true;
+  if (ALWAYS_EXPOSED_ARCHS.indexOf(r.archetype) >= 0) return false;
+  // Sleep sack enclosure exception
+  if (SLEEP_SACK_ENCLOSED_ARCHS.indexOf(r.archetype) >= 0) {
+    const hasSleepSack = getEquippedRestraints(p, r.wearerId).some(x => x.archetype === "sleep_sack" && x.restraintId !== r.restraintId);
+    if (hasSleepSack) return true;
+  }
+  const fallbackDefault = UNDER_CLOTHING_DEFAULT_ARCHS.indexOf(r.archetype) >= 0;
+  if (!state.settings.integrations.dressr || r.zone === "ears") return fallbackDefault;
+  const snap = coverageSnapshots[r.wearerId];
+  if (!snap || !snap.zones || typeof snap.zones !== "object") return fallbackDefault;
+  const mappedZones = DRESSR_CONCEAL_ZONES[r.zone];
+  if (!mappedZones || mappedZones.length === 0) return fallbackDefault;
+  const ownIds = getOwnDressrItemIds(p, r.wearerId);
+  for (let i = 0; i < mappedZones.length; i++) {
+    const zName = mappedZones[i];
+    const z = snap.zones[zName];
+    if (!z) return fallbackDefault;
+    const stateVal = String(z.state || z.coverage || z || "").toLowerCase();
+    if (stateVal === "unknown" || !stateVal) return fallbackDefault;
+    // Own gear never hides itself (topItemId guard)
+    if (z.topItemId && ownIds[String(z.topItemId)]) return false;
+    // Two-zone rule: ALL mapped zones must be covered or partial
+    if (stateVal !== "covered" && stateVal !== "partial") return false;
+  }
+  return true;
+}
+
+function recomputeConcealmentForWearer(p: TetherPersonaState, wearerId: string): { becameHidden: TetherRestraint[]; becameVisible: TetherRestraint[] } {
+  const becameHidden: TetherRestraint[] = [];
+  const becameVisible: TetherRestraint[] = [];
+  const worn = getEquippedRestraints(p, wearerId);
+  for (let i = 0; i < worn.length; i++) {
+    const r = worn[i];
+    const prev = r.effectiveConcealed === true;
+    const next = computeEffectiveConcealed(p, r);
+    r.effectiveConcealed = next;
+    if (!prev && next) becameHidden.push(r);
+    else if (prev && !next) becameVisible.push(r);
+  }
+  return { becameHidden, becameVisible };
+}
+
+function getRestraintDressrLockActor(r: TetherRestraint): { keyholderId: string; keyholderName: string } {
+  if (r.lockMode === "timed" && (!r.keyholderId || r.keyholderId === r.wearerId)) {
+    return { keyholderId: TETHER_TIMER_ID, keyholderName: TETHER_TIMER_NAME };
+  }
+  const kid = r.keyholderId || activePersonaId;
+  return { keyholderId: kid, keyholderName: getCharacterName(kid) };
+}
+
+async function syncRestraintAddToDressr(r: TetherRestraint): Promise<void> {
+  if (!state.settings.integrations.dressr || !r.hookAEnabled || !r.equipped) return;
+  if (r.effectiveConcealed === true) return; // Never write concealed gear to Hook A
+  const slotInfo = getDressrSlotForRestraint(r);
+  // Capture footwear before sending ballet_boots (Dressr replaced[] covers accessories only)
+  if (r.archetype === "ballet_boots") {
+    const snap = coverageSnapshots[r.wearerId];
+    const fw = snap && snap.slots && snap.slots.footwear;
+    if (fw && (fw.itemId || fw.name)) {
+      const existing = Array.isArray(r.replacedItems) ? r.replacedItems : [];
+      const fwId = String(fw.itemId || "");
+      if (!existing.some(x => (fwId && x.itemId === fwId) || x.name === String(fw.name || ""))) {
+        existing.push({
+          itemId: fwId,
+          name: String(fw.name || fw.itemName || "shoes"),
+          slot: "footwear"
+        });
+        r.replacedItems = existing;
+      }
+    }
+  }
+  const lock = r.lockMode !== "none";
+  const actor = getRestraintDressrLockActor(r);
+  try {
+    const res = await extClient.rpc<any>("addOutfitItem", {
+      characterId: r.wearerId,
+      itemName: r.name,
+      slot: slotInfo.slot,
+      ...(slotInfo.accessorySlot ? { accessorySlot: slotInfo.accessorySlot } : {}),
+      tier: "intimate",
+      action: "wear",
+      v5Tags: r.v5Tags || (ARCHETYPE_MAP[r.archetype] ? ARCHETYPE_MAP[r.archetype].defaultV5Tags : ""),
+      ...(lock ? { lock: true, keyholderId: actor.keyholderId, keyholderName: actor.keyholderName } : {}),
+      sourceApp: "tether"
+    }, 6000);
+    if (!res || res.ok === false) return;
+    const item = Array.isArray(res.items) && res.items[0] ? res.items[0] : null;
+    if (item && item.worn === false) {
+      r.inOutfitApp = false;
+      r.outfitItemId = null;
+      const blockers = Array.isArray(item.blockedBy) ? item.blockedBy : [];
+      blockedByByRestraint[r.restraintId] = blockers.map((b: any) => String(b.itemId || b.name || b));
+      setNotice(`Dressr couldn't equip ${r.name}: blocked by ${blockers.map((b: any) => b.name || b).join(", ") || "slot limit"}.`, "warn");
+      return;
+    }
+    delete blockedByByRestraint[r.restraintId];
+    r.inOutfitApp = true;
+    r.outfitFallback = res.fallback === true;
+    r.outfitItemId = (item && item.itemId) ? String(item.itemId) : r.name;
+    if (item && Array.isArray(item.replaced) && item.replaced.length > 0) {
+      const saved = Array.isArray(r.replacedItems) ? r.replacedItems.slice() : [];
+      for (let i = 0; i < item.replaced.length; i++) {
+        const rep = item.replaced[i];
+        if (!rep) continue;
+        saved.push({
+          itemId: String(rep.itemId || ""),
+          name: String(rep.name || rep.itemName || ""),
+          slot: String(rep.slot || "accessory"),
+          accessorySlot: rep.accessorySlot ? String(rep.accessorySlot) : undefined
+        });
+      }
+      r.replacedItems = saved;
+      setNotice(`Dressr replaced ${item.replaced.map((x: any) => x.name || x.itemName || x).join(", ")} with ${r.name}.`, "info");
+    }
+  } catch {}
+}
+
+async function queryDressrAccessories(characterId: string, accessorySlots?: string[], timeoutMs = 300): Promise<any[]> {
+  if (!state.settings.integrations.dressr) return [];
+  const reqId = uid("tether_acc");
+  const done = new Promise<any[]>((resolve) => {
+    let settled = false;
+    const finish = (list: any[]) => {
+      if (settled) return;
+      settled = true;
+      delete pendingAccessoryResolvers[reqId];
+      resolve(list);
+    };
+    const tPromise = Promise.resolve((api.v1 as any).timers.setTimeout(() => finish([]), timeoutMs));
+    pendingAccessoryResolvers[reqId] = (data: any) => {
+      tPromise.then(h => { try { (api.v1 as any).timers.clearTimeout(h); } catch {} }).catch(() => {});
+      const items = data && Array.isArray(data.accessories) ? data.accessories : (data && Array.isArray(data.items) ? data.items : []);
+      finish(items);
+    };
+  });
+  await extClient.broadcastHook({
+    type: "naiphone:outfit:queryAccessories",
+    requestId: reqId,
+    characterId,
+    ...(accessorySlots && accessorySlots.length ? { accessorySlots } : {}),
+    allowIntimate: true
+  });
+  return done;
+}
+
+async function restoreReplacedItemsInDressr(wearerId: string, toRestore: { itemId: string; name: string; slot: string; accessorySlot?: string }[]): Promise<void> {
+  if (!state.settings.integrations.dressr || !toRestore || toRestore.length === 0) return;
+  const snap = coverageSnapshots[wearerId];
+  let accList: any[] = [];
+  if (dressrSupportsAccessorySlots && toRestore.some(x => x.slot === "accessory")) {
+    accList = await queryDressrAccessories(wearerId, undefined, 300);
+  }
+  for (let i = 0; i < toRestore.length; i++) {
+    const rep = toRestore[i];
+    if (!rep || !rep.name) continue;
+    let slotOccupied = false;
+    if (rep.slot === "footwear") {
+      const fw = snap && snap.slots && snap.slots.footwear;
+      if (fw && (fw.itemId || fw.name)) slotOccupied = true;
+    } else if (rep.accessorySlot && accList.length > 0) {
+      slotOccupied = accList.some(a => a && String(a.accessorySlot || "").toLowerCase() === rep.accessorySlot!.toLowerCase());
+    }
+    if (slotOccupied) continue;
+    try {
+      await extClient.rpc("addOutfitItem", {
+        characterId: wearerId,
+        itemName: rep.name,
+        slot: rep.slot || "accessory",
+        ...(rep.accessorySlot ? { accessorySlot: rep.accessorySlot } : {}),
+        action: "wear",
+        sourceApp: "tether"
+      }, 6000);
+    } catch {}
+  }
+}
+
+async function syncRestraintRemoveFromDressr(r: TetherRestraint, opts: { force?: boolean; restoreReplaced: boolean }): Promise<void> {
+  // Always snapshot replacedItems BEFORE caller deletes the record (e.g. undo with before: null)
+  const toRestore = opts.restoreReplaced && Array.isArray(r.replacedItems) ? r.replacedItems.slice() : [];
+  const shouldRemove = r.inOutfitApp === true;
+  const itemId = r.outfitItemId;
+  const wearerId = r.wearerId;
+  const actor = getRestraintDressrLockActor(r);
+  r.inOutfitApp = false;
+  r.outfitItemId = null;
+  r.outfitFallback = false;
+  if (opts.restoreReplaced) r.replacedItems = [];
+  if (!state.settings.integrations.dressr) return;
+  if (shouldRemove) {
+    try {
+      await extClient.rpc("removeOutfitItem", {
+        characterId: wearerId,
+        ...(itemId ? { itemId } : {}),
+        itemName: r.name,
+        byCharacterId: actor.keyholderId,
+        force: !!opts.force,
+        sourceApp: "tether"
+      }, 6000);
+    } catch {}
+  }
+  if (toRestore.length > 0) {
+    await restoreReplacedItemsInDressr(wearerId, toRestore);
+  }
+}
+
+async function syncRestraintLockToDressr(r: TetherRestraint, locked: boolean, force = false): Promise<void> {
+  if (!state.settings.integrations.dressr || !r.inOutfitApp) return;
+  const actor = getRestraintDressrLockActor(r);
+  await extClient.broadcastHook({
+    type: "naiphone:outfit:lockItem",
+    characterId: r.wearerId,
+    ...(r.outfitItemId ? { itemId: r.outfitItemId } : {}),
+    itemName: r.name,
+    locked,
+    byCharacterId: actor.keyholderId,
+    keyholderId: actor.keyholderId,
+    keyholderName: actor.keyholderName,
+    force,
+    sourceApp: "tether"
+  });
+}
+
+async function syncPersonaGearToDressrOnSwitch(outPersonaId: string, inPersonaId: string): Promise<void> {
+  if (!state.settings.integrations.dressr) return;
+  const outP = state.personas[outPersonaId];
+  if (outP) {
+    for (const rid of Object.keys(outP.restraints || {})) {
+      const r = outP.restraints[rid];
+      if (r && (r.inOutfitApp || (Array.isArray(r.replacedItems) && r.replacedItems.length > 0))) {
+        await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+      }
+    }
+  }
+  const inP = state.personas[inPersonaId];
+  if (inP && passesAdultGate()) {
+    for (const rid of Object.keys(inP.restraints || {})) {
+      const r = inP.restraints[rid];
+      if (r && r.equipped && r.hookAEnabled) {
+        r.effectiveConcealed = computeEffectiveConcealed(inP, r);
+        if (!r.effectiveConcealed) await syncRestraintAddToDressr(r);
+      }
+    }
+  }
+}
+
+async function checkDressrAccessoriesAndTeasr(wearerId: string): Promise<void> {
+  if (!state.settings.integrations.dressr) return;
+  const p = ensurePersona(activePersonaId);
+  const worn = getEquippedRestraints(p, wearerId);
+  const ownIds = getOwnDressrItemIds(p, wearerId);
+  if (dressrSupportsAccessorySlots) {
+    const items = await queryDressrAccessories(wearerId, undefined, 300);
+    // Check Dressr-side unlocks (ballet_boots lives in footwear, not returned by queryAccessories)
+    dressrUnlockedChips = dressrUnlockedChips.filter(c => c.wearerId !== wearerId);
+    for (let i = 0; i < worn.length; i++) {
+      const r = worn[i];
+      if (r.archetype === "ballet_boots" || !r.inOutfitApp || r.lockMode === "none") continue;
+      const hit = items.find(a => a && ((r.outfitItemId && String(a.itemId || "") === r.outfitItemId) || String(a.name || "").toLowerCase() === r.name.toLowerCase()));
+      if (hit && hit.locked === false) {
+        dressrUnlockedChips.push({ restraintId: r.restraintId, wearerId, name: r.name });
+      }
+    }
+    // Teasr / external groin lock badge
+    if (state.settings.integrations.teasr) {
+      const hasTetherChastity = worn.some(r => r.archetype === "chastity_belt" || r.archetype === "chastity_cage");
+      if (hasTetherChastity) {
+        externalGroinLockByWearer[wearerId] = null;
+      } else {
+        const groin = items.find(a => a && String(a.accessorySlot || "").toLowerCase() === "groin" && a.locked === true && !ownIds[String(a.itemId || "")]);
+        externalGroinLockByWearer[wearerId] = groin
+          ? { locked: true, keyholder: groin.keyholderName || groin.keyholder || "", lockReason: groin.lockReason || "", name: groin.name || "Chastity lock" }
+          : null;
+      }
+    }
+  } else if (state.settings.integrations.teasr) {
+    // Fallback keyword scan for Dressr < 1.17.0
+    const hasTetherChastity = worn.some(r => r.archetype === "chastity_belt" || r.archetype === "chastity_cage");
+    if (hasTetherChastity) {
+      externalGroinLockByWearer[wearerId] = null;
+    } else {
+      const snap = coverageSnapshots[wearerId];
+      const names: string[] = [];
+      if (snap && Array.isArray(snap.items)) {
+        for (let i = 0; i < snap.items.length; i++) names.push(String(snap.items[i].name || snap.items[i] || ""));
+      }
+      const match = names.find(n => /\b(chastity|locked panties|locked briefs)\b/i.test(n));
+      externalGroinLockByWearer[wearerId] = match ? { locked: true, name: match } : null;
+    }
+  }
+}
+
+function detectDressrImportHints(charId: string, snap: any, diff: any): void {
+  const p = ensurePersona(activePersonaId);
+  const worn = getEquippedRestraints(p, charId);
+  const ownIds = getOwnDressrItemIds(p, charId);
+  const addHint = (arch: TetherArchetype, label: string, accessorySlot?: string, itemId?: string) => {
+    if (worn.some(r => r.archetype === arch)) return;
+    if (itemId && ownIds[itemId]) return;
+    if (dressrImportHints.some(h => h.wearerId === charId && h.archetype === arch)) return;
+    dressrImportHints.push({ id: uid("imp"), wearerId: charId, archetype: arch, label, accessorySlot, itemId });
+  };
+  if (snap) {
+    if (snap.isBlindfolded === true) addHint("blindfold", "blindfold", "eyes");
+    if (snap.isGagged === true) addHint("gag", "gag", "mouth");
+    const traits = Array.isArray(snap.garmentTraits) ? snap.garmentTraits.map((x: any) => String(x).toLowerCase()) : [];
+    if (traits.indexOf("collared") >= 0) addHint("collar", "collar", "neck");
+  }
+  if (diff && Array.isArray(diff.slotChanges)) {
+    for (let i = 0; i < diff.slotChanges.length; i++) {
+      const sc = diff.slotChanges[i];
+      if (!sc || sc.action === "removed" || !sc.accessorySlot) continue;
+      if (sc.itemId && ownIds[String(sc.itemId)]) continue;
+      const aslot = String(sc.accessorySlot).toLowerCase();
+      if (aslot === "eyes") addHint("blindfold", String(sc.name || "blindfold"), "eyes", sc.itemId);
+      else if (aslot === "mouth") addHint("gag", String(sc.name || "gag"), "mouth", sc.itemId);
+      else if (aslot === "neck") addHint("collar", String(sc.name || "collar"), "neck", sc.itemId);
+      else if (aslot === "groin") addHint("chastity_belt", String(sc.name || "chastity belt"), "groin", sc.itemId);
+    }
+  }
+}
+
+async function handleDressrMessage(type: string, data: any): Promise<void> {
+  if (type === "naiphone:provider:register" || type === "naiphone:provider:ready") {
+    if (String(data.providerId || data.appId || "").toLowerCase() === "dressr" || data.capability === "outfit") {
+      dressrConnected = true;
+      dressrSupportsAccessorySlots = data.supportsAccessorySlots === true;
+    }
+    return;
+  }
+  if (!state.settings.integrations.dressr) return;
+  if (type === "naiphone:outfit:accessoriesResult") {
+    const reqId = String(data.requestId || "");
+    if (reqId && pendingAccessoryResolvers[reqId]) {
+      pendingAccessoryResolvers[reqId](data);
+    }
+    return;
+  }
+  if (type === "naiphone:outfit:coverageResult" || type === "naiphone:outfit:coverageUpdated") {
+    // Feedback-loop guard: ignore updates caused by Tether itself
+    const diff = data.diff && typeof data.diff === "object" ? data.diff : null;
+    if (type === "naiphone:outfit:coverageUpdated" && diff && diff.sourceApp === "tether") return;
+    dressrConnected = true;
+    if (data.supportsAccessorySlots === true) dressrSupportsAccessorySlots = true;
+    const applySnap = async (charId: string, snap: any) => {
+      if (!charId || !snap || typeof snap !== "object") return;
+      coverageSnapshots[charId] = snap;
+      const p = ensurePersona(activePersonaId);
+      // Dressr-side removal chip on non-baseline coverageUpdated
+      if (type === "naiphone:outfit:coverageUpdated" && diff && !diff.isBaseline && Array.isArray(diff.slotChanges)) {
+        const worn = getEquippedRestraints(p, charId);
+        for (let i = 0; i < diff.slotChanges.length; i++) {
+          const sc = diff.slotChanges[i];
+          if (!sc || (sc.action !== "removed" && sc.action !== "replaced") || !sc.prevItemId) continue;
+          const prevId = String(sc.prevItemId);
+          const match = worn.find(r => r.outfitItemId === prevId);
+          if (match) {
+            match.inOutfitApp = false;
+            match.outfitItemId = null;
+            if (!dressrRemovedChips.some(c => c.restraintId === match.restraintId)) {
+              dressrRemovedChips.push({ restraintId: match.restraintId, wearerId: charId, name: match.name });
+            }
+          }
+          // Retry any restraint previously blockedBy this item
+          for (const rid of Object.keys(blockedByByRestraint)) {
+            const list = blockedByByRestraint[rid];
+            if (list && list.indexOf(prevId) >= 0 && p.restraints[rid] && p.restraints[rid].equipped) {
+              delete blockedByByRestraint[rid];
+              await syncRestraintAddToDressr(p.restraints[rid]);
+            }
+          }
+        }
+      }
+      detectDressrImportHints(charId, snap, diff);
+      const trans = recomputeConcealmentForWearer(p, charId);
+      for (let i = 0; i < trans.becameHidden.length; i++) {
+        // NEVER restore replacedItems on concealment flip!
+        await syncRestraintRemoveFromDressr(trans.becameHidden[i], { restoreReplaced: false });
+      }
+      for (let i = 0; i < trans.becameVisible.length; i++) {
+        if (trans.becameVisible[i].hookAEnabled) await syncRestraintAddToDressr(trans.becameVisible[i]);
+      }
+      if (trans.becameHidden.length > 0 || trans.becameVisible.length > 0) {
+        await syncPulseModifierForWearer(p, charId);
+        await saveState();
+      }
+    };
+    if (data.snapshots && typeof data.snapshots === "object") {
+      for (const cid of Object.keys(data.snapshots)) await applySnap(cid, data.snapshots[cid]);
+    } else if (data.characterId && (data.snapshot || data.zones)) {
+      await applySnap(String(data.characterId), data.snapshot || data);
+    }
+    await pushContext();
+  }
+}
+
+async function queryDressrCoverage(): Promise<void> {
+  if (!state.settings.integrations.dressr) return;
+  await extClient.broadcastHook({
+    type: "naiphone:outfit:queryCoverage",
+    requestId: uid("tether_cov"),
+    characterId: "*",
+    allowIntimate: true
+  });
+}
+
+// ============================================================================
+// PART 3G: Mapr Hook D Integration (Section 9.2)
+// ============================================================================
+
+interface TetherLocationEntry {
+  locationId: string | null;
+  name: string;
+  privacy: "private" | "semi_private" | "public";
+}
+
+let locationByChar: Record<string, TetherLocationEntry> = {};
+let rangeUnverifiedByRestraint: Record<string, boolean> = {};
+
+function getCharacterPrivacy(charId: string): "private" | "semi_private" | "public" {
+  if (!state.settings.integrations.mapr) return "private";
+  const loc = locationByChar[charId];
+  return loc ? loc.privacy : "private";
+}
+
+function getKnownLocationId(charId: string): string | null {
+  if (!state.settings.integrations.mapr) return null;
+  const loc = locationByChar[charId];
+  return (loc && loc.locationId) ? loc.locationId : null;
+}
+
+function isThreadInPersonByHookD(memberIds: string[]): boolean | null {
+  if (!state.settings.integrations.mapr) return null;
+  const pLoc = getKnownLocationId(activePersonaId);
+  if (!pLoc) return null;
+  const others = memberIds.filter(m => m !== activePersonaId && m !== PROTAGONIST_ID && m !== SYSTEM_ID);
+  if (others.length === 0) return null;
+  let anyKnown = false;
+  for (let i = 0; i < others.length; i++) {
+    const oLoc = getKnownLocationId(others[i]);
+    if (oLoc) {
+      anyKnown = true;
+      if (oLoc === pLoc) return true;
+    }
+  }
+  return anyKnown ? false : null;
+}
+
+async function refreshLocationsForCharacters(charIds?: string[]): Promise<Record<string, string | null>> {
+  const prevIds: Record<string, string | null> = {};
+  if (!state.settings.integrations.mapr) return prevIds;
+  const ids = Array.isArray(charIds) && charIds.length > 0
+    ? charIds
+    : getAdultWearerOptions().map(o => o.id);
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    prevIds[id] = locationByChar[id] ? locationByChar[id].locationId : null;
+    try {
+      const res = await extClient.rpc<any>("getEffectiveLocation", {
+        characterId: id,
+        appId: "tether",
+        allowLiveQuery: false
+      }, 1500);
+      if (res && typeof res === "object") {
+        const lid = res.locationId ? String(res.locationId) : null;
+        const privRaw = String(res.privacy || "private").toLowerCase();
+        const privacy: "private" | "semi_private" | "public" =
+          privRaw === "public" ? "public" : (privRaw === "semi_private" ? "semi_private" : "private");
+        locationByChar[id] = { locationId: lid, name: String(res.name || res.locationName || ""), privacy };
+      }
+    } catch {}
+  }
+  return prevIds;
+}
+
+function refreshBluetoothRangesAndAnchors(p: TetherPersonaState): boolean {
+  let changed = false;
+  for (const wid of Object.keys(p.wearerState || {})) {
+    const ws = p.wearerState[wid];
+    if (!ws || !ws.anchor) continue;
+    const wLoc = getKnownLocationId(wid);
+    if (ws.anchor.kind === "furniture" || ws.anchor.kind === "wall") {
+      if (!ws.anchor.locationId && wLoc) {
+        ws.anchor.locationId = wLoc; // Record first known place without detaching
+        changed = true;
+      } else if (ws.anchor.locationId && wLoc && ws.anchor.locationId !== wLoc) {
+        ws.anchor = null;
+        deriveWearerState(p, wid);
+        setNotice(`${getCharacterName(wid)}'s anchor detached after moving.`, "info");
+        changed = true;
+      }
+    } else if (ws.anchor.kind === "leash" || ws.anchor.kind === "partner_hold") {
+      const hId = ws.anchor.holderId;
+      const hLoc = hId ? getKnownLocationId(hId) : null;
+      if (wLoc && hLoc && wLoc !== hLoc) {
+        ws.anchor = null;
+        deriveWearerState(p, wid);
+        setNotice(`${getCharacterName(wid)}'s anchor detached after moving.`, "info");
+        changed = true;
+      }
+    }
+  }
+  for (const rid of Object.keys(p.restraints || {})) {
+    const r = p.restraints[rid];
+    if (!r || !r.equipped || r.lockMode !== "remote_smart" || r.connectionMode !== "bluetooth") {
+      delete rangeUnverifiedByRestraint[rid];
+      continue;
+    }
+    if (!r.keyholderId || r.keyholderId === r.wearerId) {
+      r.outOfRange = false;
+      delete rangeUnverifiedByRestraint[rid];
+      continue;
+    }
+    const wLoc = getKnownLocationId(r.wearerId);
+    const kLoc = getKnownLocationId(r.keyholderId);
+    if (!state.settings.integrations.mapr || !wLoc || !kLoc) {
+      r.outOfRange = false; // Fail open when Hook D unavailable
+      rangeUnverifiedByRestraint[rid] = true;
+    } else {
+      delete rangeUnverifiedByRestraint[rid];
+      const nextOut = wLoc !== kLoc;
+      if (r.outOfRange !== nextOut) {
+        r.outOfRange = nextOut;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+async function handleLocationInvalidated(data: any): Promise<void> {
+  if (!state.settings.integrations.mapr) return;
+  const affected: string[] = Array.isArray(data && data.characterIds)
+    ? data.characterIds.map((x: any) => String(x))
+    : (data && data.characterId ? [String(data.characterId)] : getAdultWearerOptions().map(o => o.id));
+  const prevIds = await refreshLocationsForCharacters(affected);
+  const p = ensurePersona(activePersonaId);
+  const changed = refreshBluetoothRangesAndAnchors(p);
+  // Re-send Dressr narrative_sync (fallback: true) items after location move
+  for (let i = 0; i < affected.length; i++) {
+    const cid = affected[i];
+    const nextLid = getKnownLocationId(cid);
+    if (nextLid && nextLid !== prevIds[cid]) {
+      const worn = getEquippedRestraints(p, cid);
+      for (let j = 0; j < worn.length; j++) {
+        if (worn[j].outfitFallback && worn[j].hookAEnabled && !worn[j].effectiveConcealed) {
+          await syncRestraintAddToDressr(worn[j]);
+        }
+      }
+    }
+  }
+  if (changed) await saveState();
+  await syncAllPulseModifiersForActivePersona();
+  await pushContext();
+}
+
+// ============================================================================
+// PART 3H: Vibes Synergy (naiphone:vibes:*, Section 9.3)
+// ============================================================================
+
+interface VibesDeviceSummary {
+  deviceId: string;
+  name: string;
+  zone?: string;
+  intensity: number;
+}
+
+let vibesConnected = false;
+let vibesActiveByWearer: Record<string, VibesDeviceSummary[]> = {};
+
+async function queryVibesIfNeeded(): Promise<void> {
+  if (!state.settings.integrations.vibes) return;
+  const p = ensurePersona(activePersonaId);
+  const targetWearers: string[] = [];
+  for (const wid of Object.keys(p.wearerState || {})) {
+    const ws = p.wearerState[wid];
+    if (ws && (ws.handsState !== "free" || ws.chastityState === "locked") && getEquippedRestraints(p, wid).length > 0) {
+      targetWearers.push(wid);
+    }
+  }
+  if (targetWearers.length === 0) return;
+  await extClient.broadcastHook({
+    type: "naiphone:vibes:query",
+    requestId: uid("tether_vq"),
+    personaId: activePersonaId,
+    wearerIds: targetWearers
+  });
+}
+
+async function stopVibesForWearers(wearerIds: string[]): Promise<void> {
+  if (!state.settings.integrations.vibes || !state.settings.stopVibesOnReleaseAll) return;
+  for (let i = 0; i < wearerIds.length; i++) {
+    await extClient.broadcastHook({
+      type: "naiphone:vibes:command",
+      requestId: uid("tether_vc"),
+      action: "stop",
+      wearerId: wearerIds[i],
+      personaId: activePersonaId
+    });
+  }
+}
+
+async function handleVibesMessage(type: string, data: any): Promise<void> {
+  if (!state.settings.integrations.vibes) return;
+  if (type === "naiphone:vibes:ready") {
+    vibesConnected = true;
+    await queryVibesIfNeeded();
+    return;
+  }
+  if (type === "naiphone:vibes:result") {
+    vibesConnected = true;
+    const devs = Array.isArray(data.devices) ? data.devices : [];
+    const next: Record<string, VibesDeviceSummary[]> = {};
+    for (let i = 0; i < devs.length; i++) {
+      const d = devs[i];
+      if (!d || Number(d.intensity || 0) <= 0) continue;
+      const wid = normalizeId(d.wearerId || d.characterId || "");
+      if (!wid) continue;
+      if (!next[wid]) next[wid] = [];
+      next[wid].push({
+        deviceId: String(d.deviceId || d.id || ""),
+        name: String(d.name || "remote vibe"),
+        zone: d.zone ? String(d.zone) : undefined,
+        intensity: Number(d.intensity || 0)
+      });
+    }
+    vibesActiveByWearer = next;
+    await pushContext();
+  }
+}
+
+function getVibesSynergyLine(p: TetherPersonaState, wearerId: string): string {
+  if (!state.settings.integrations.vibes) return "";
+  const active = vibesActiveByWearer[wearerId];
+  if (!active || active.length === 0) return "";
+  const ws = deriveWearerState(p, wearerId);
+  if (ws.handsState === "free" && ws.chastityState !== "locked") return "";
+  const devName = active[0].name;
+  if (ws.chastityState === "locked") {
+    const chastity = getEquippedRestraints(p, wearerId).find(r => r.archetype === "chastity_belt" || r.archetype === "chastity_cage");
+    return `${devName} trapped under locked ${chastity ? chastity.name : "chastity gear"}`;
+  }
+  return `cannot reach or remove active ${devName} while bound`;
+}
+
+// ============================================================================
 // PART 4: Context Output, Safeword / safe_signal, Split Undo & replyRewrite
 // ============================================================================
 
@@ -3561,7 +4879,7 @@ function buildWearerContextBody(
   p: TetherPersonaState,
   wearerId: string,
   includePhoneCue: boolean,
-  opts?: { inPerson?: boolean; channel?: TetherChannel; callState?: "ringing" | "live"; viewerIsKeyholder?: boolean; secretKeyholderId?: string | null }
+  opts?: { inPerson?: boolean; channel?: TetherChannel; callState?: "ringing" | "live"; viewerIsKeyholder?: boolean; secretKeyholderId?: string | null; forceStandalone?: boolean }
 ): string {
   const worn = getEquippedRestraints(p, wearerId);
   const ws = deriveWearerState(p, wearerId);
@@ -3570,6 +4888,7 @@ function buildWearerContextBody(
   const inPerson = !onCall && (opts ? opts.inPerson !== false : true);
   const texting = !onCall && !inPerson;
   const viewerIsKh = opts ? opts.viewerIsKeyholder === true : false;
+  const usePulseMode = pulseConnected && state.settings.integrations.pulse && !(opts && opts.forceStandalone);
   const lines: string[] = [];
 
   // Silent rule with one-turn release cue exception
@@ -3658,12 +4977,31 @@ function buildWearerContextBody(
       cues.push("texting is clumsy and slow (typos, takes effort)");
     }
   }
+  const venuePrivacy = getCharacterPrivacy(wearerId);
+  if (venuePrivacy === "semi_private" || venuePrivacy === "public") {
+    const anyExposed = worn.some(r => !r.effectiveConcealed);
+    cues.push(anyExposed ? "exposed in public" : "hidden under clothes in public");
+  }
   if (cues.length > 0) {
     lines.push(`State: ${cues.join("; ")}.`);
   }
 
+  const vibesLine = getVibesSynergyLine(p, wearerId);
+  if (vibesLine) {
+    lines.push(`Synergy: ${vibesLine}.`);
+  }
+
   const prof = getEffectiveProfile(wearerId);
-  if (prof.reaction) lines.push(`Style: ${prof.reaction}.`);
+  if (!usePulseMode) {
+    const styleParts: string[] = [];
+    if (prof.wearAttitude && prof.wearAttitude !== "neutral") styleParts.push(`${prof.wearAttitude} wearing`);
+    if (prof.reaction) styleParts.push(`${prof.reaction} reactions`);
+    let styleText = styleParts.join(", ");
+    if (venuePrivacy === "semi_private" || venuePrivacy === "public") {
+      styleText = styleText ? `${styleText} (public play: ${prof.publicPlay})` : `public play: ${prof.publicPlay}`;
+    }
+    if (styleText) lines.push(`Style: ${styleText}.`);
+  }
   if (prof.safeword || prof.safeSignal) {
     if (ws.speechState !== "clear") {
       const swParts: string[] = [];
@@ -3674,10 +5012,17 @@ function buildWearerContextBody(
       lines.push(`Safeword: "${prof.safeword}".`);
     }
   }
-  if (prof.effectiveLimits.length > 0) {
-    lines.push(`Limits: ${prof.effectiveLimits.join(", ")}.`);
+  let displayLimits = prof.effectiveLimits;
+  if (usePulseMode && pulseSupportsV116 && isContactId(wearerId)) {
+    const pLimits = getPulseLimitsForContact(wearerId).map(x => x.toLowerCase());
+    if (pLimits.length > 0) {
+      displayLimits = prof.effectiveLimits.filter(x => pLimits.indexOf(x.toLowerCase()) < 0);
+    }
   }
-  if (prof.note) {
+  if (displayLimits.length > 0) {
+    lines.push(`Limits: ${displayLimits.join(", ")}.`);
+  }
+  if (!usePulseMode && prof.note) {
     lines.push(`Note: ${prof.note}`);
   }
   if (ws.pendingCue) {
@@ -3792,8 +5137,11 @@ function buildContextMessage(): {
         ? (Array.isArray(c.memberIds) ? c.memberIds : [activePersonaId])
         : [activePersonaId, c.lorebookId];
       const channel: TetherChannel = c.lorebookId === LOCATION_CHAT_ID ? "in_person" : (channelByThread[tid] || "text");
+      // Hook D place wins over inPerson when known (except LOCATION_CHAT_ID and live calls)
+      const hookDInPerson = (c.lorebookId === LOCATION_CHAT_ID || channel === "call") ? null : isThreadInPersonByHookD(members);
+      const effectiveInPerson = hookDInPerson !== null ? hookDInPerson : (channel === "in_person");
       // On a call, the people in the room of the contact can overhear, so the age check counts them.
-      candidates.push({ tid, memberIds: members, nearbyIds: channel === "call" ? (c.nearbyIds || []).concat(nearbyByThread[tid] || []) : c.nearbyIds, inPerson: channel === "in_person", channel });
+      candidates.push({ tid, memberIds: members, nearbyIds: channel === "call" ? (c.nearbyIds || []).concat(nearbyByThread[tid] || []) : c.nearbyIds, inPerson: effectiveInPerson, channel });
     }
 
     for (let i = 0; i < candidates.length; i++) {
@@ -3828,7 +5176,8 @@ function buildContextMessage(): {
             channel: cand.channel,
             callState: ringingThreads[cand.tid] ? "ringing" : "live",
             viewerIsKeyholder: !!khMember,
-            secretKeyholderId: khMember || null
+            secretKeyholderId: khMember || null,
+            forceStandalone: pulseMutedThreads[cand.tid] === true
           });
           if (b) tBodies.push(b);
         }
@@ -3976,23 +5325,392 @@ async function checkSafewordsInPassage(data: any): Promise<void> {
   }
 }
 
-// Split story/chat undo (Section 8.3, Decision #9)
-function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): boolean {
+// ============================================================================
+// PART 4A: Tier 1 Passage Scan, Tier 2 tether_keyholder_turn & Full Split Undo
+// ============================================================================
+
+const TIER1_EQUIP_SYNONYMS: { re: RegExp; arch: TetherArchetype }[] = [
+  { re: /\b(?:handcuffs?|wrist\s+cuffs?)\b/i, arch: "wrist_cuffs" },
+  { re: /\bankle\s+cuffs?\b/i, arch: "ankle_cuffs" },
+  { re: /\belbow\s+cuffs?\b/i, arch: "elbow_cuffs" },
+  { re: /\bknee\s+cuffs?\b/i, arch: "knee_cuffs" },
+  { re: /\bthigh\s+cuffs?\b/i, arch: "thigh_cuffs" },
+  { re: /\bspreader\s+bar\b/i, arch: "spreader_bar" },
+  { re: /\bblindfold\b/i, arch: "blindfold" },
+  { re: /\b(?:ball\s+gag|ring\s+gag|bit\s+gag|dildo\s+gag|tape\s+gag|cloth\s+gag|gag)\b/i, arch: "gag" },
+  { re: /\bcollar\b/i, arch: "collar" },
+  { re: /\bharness\b/i, arch: "harness" },
+  { re: /\b(?:mittens|mitts)\b/i, arch: "mitts" },
+  { re: /\bhood\b/i, arch: "hood" },
+  { re: /\barmbinder\b/i, arch: "armbinder" },
+  { re: /\bstraigh?tjacket\b/i, arch: "straightjacket" },
+  { re: /\bsleep\s+sack\b/i, arch: "sleep_sack" },
+  { re: /\bear\s*plugs?\b/i, arch: "ear_plugs" },
+  { re: /\bballet\s+boots?\b/i, arch: "ballet_boots" },
+  { re: /\bchastity\s+belt\b/i, arch: "chastity_belt" },
+  { re: /\bchastity\s+cage\b/i, arch: "chastity_cage" },
+  { re: /\bcrotch\s+rope\b/i, arch: "crotch_rope" },
+  { re: /\b(?:nipple\s+)?clamps?\b/i, arch: "clamps" },
+  { re: /\b(?:corset|waist\s+belt)\b/i, arch: "belt_anchor" }
+];
+
+const LONG_TERM_WEARABLE_ARCHS: string[] = [
+  "collar", "harness", "belt_anchor", "chastity_belt", "chastity_cage", "thigh_cuffs"
+];
+
+const VALID_MATERIALS_LIST: string[] = [
+  "leather", "steel", "rope", "silk", "silicone", "tape", "lace", "latex"
+];
+
+interface PendingUnlockChip {
+  id: string;
+  wearerId: string;
+  restraintId: string;
+  actorName: string;
+  restraintName: string;
+}
+
+interface PendingSwapChip {
+  id: string;
+  wearerId: string;
+  oldRestraintId: string;
+  oldName: string;
+  candidate: TetherRestraint;
+}
+
+interface HeldTier1Action {
+  wearerId: string;
+  controlEpoch: number;
+  passageSeq: number;
+  isChat: boolean;
+  threadId?: string;
+  msgIds?: string[];
+  pausedByRewrite?: boolean;
+  apply: (entry: TetherAppliedStory | TetherAppliedChat | null) => Promise<void>;
+}
+
+let pendingUnlockChips: PendingUnlockChip[] = [];
+let pendingSwapChips: PendingSwapChip[] = [];
+let selectedKeyholderByWearer: Record<string, string> = {};
+let heldTier1ByWearer: Record<string, HeldTier1Action | null> = {};
+let tier2QueueByWearer: Record<string, { req: any; epoch: number; paused?: boolean } | null> = {};
+let tier2RunningByWearer: Record<string, boolean> = {};
+let activeReplyRewritesByThread: Record<string, string[]> = {};
+let deferredTier2ByWearer: Record<string, { result: any; epoch: number; passageSeq: number; isChat: boolean; threadId?: string; msgIds?: string[]; keyholderId: string } | null> = {};
+
+function findUndoEntryBySeq(seq: number, isChat: boolean): TetherAppliedStory | TetherAppliedChat | null {
+  const list = isChat ? state.appliedChat : state.appliedStory;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].seq === seq) return list[i];
+  }
+  return null;
+}
+
+function getEffectiveKeyholderAiMode(p: TetherPersonaState, wearerId: string): "off" | "manual" | "auto" {
+  const ws = p.wearerState[wearerId];
+  if (ws && ws.keyholderAiOverride && ws.keyholderAiOverride !== "inherit") {
+    return ws.keyholderAiOverride;
+  }
+  return state.settings.keyholderAiMode || "manual";
+}
+
+function getWearerKeyholderIds(p: TetherPersonaState, wearerId: string): string[] {
+  const worn = getEquippedRestraints(p, wearerId);
+  const ids: string[] = [];
+  for (let i = 0; i < worn.length; i++) {
+    const kid = worn[i].keyholderId;
+    if (kid && worn[i].lockMode !== "none" && kid !== wearerId && isValidKnownAdultEntity(kid) && ids.indexOf(kid) < 0) {
+      ids.push(kid);
+    }
+  }
+  return ids;
+}
+
+function pickKeyholderForWearer(p: TetherPersonaState, wearerId: string, preferredContactId?: string): string | null {
+  const kids = getWearerKeyholderIds(p, wearerId);
+  if (kids.length === 0) return null;
+  if (preferredContactId && kids.indexOf(preferredContactId) >= 0) return preferredContactId;
+  const sel = selectedKeyholderByWearer[wearerId];
+  if (sel && kids.indexOf(sel) >= 0) return sel;
+  const worn = getEquippedRestraints(p, wearerId)
+    .filter(r => r.lockMode !== "none" && r.keyholderId && kids.indexOf(r.keyholderId) >= 0)
+    .sort((a, b) => (b.lastControlledAt || 0) - (a.lastControlledAt || 0));
+  return worn.length > 0 && worn[0].keyholderId ? worn[0].keyholderId : kids[0];
+}
+
+function detectMaterialInText(text: string): TetherMaterial | null {
+  const lower = String(text || "").toLowerCase();
+  for (let i = 0; i < VALID_MATERIALS_LIST.length; i++) {
+    const m = VALID_MATERIALS_LIST[i];
+    if (new RegExp(`\\b${m}\\b`, "i").test(lower)) return m as TetherMaterial;
+  }
+  return null;
+}
+
+function findNamedActorId(text: string): string | null {
+  const lower = String(text || "");
+  if (activePersonaName && new RegExp(`\\b${escapeRegExp(activePersonaName)}\\b`, "i").test(lower)) {
+    return activePersonaId;
+  }
+  for (let i = 0; i < contactsCache.length; i++) {
+    const c = contactsCache[i];
+    if (!c.isGroup && c.displayName && new RegExp(`\\b${escapeRegExp(c.displayName)}\\b`, "i").test(lower)) {
+      return c.lorebookId;
+    }
+  }
+  return null;
+}
+
+function resolveTier1Targets(p: TetherPersonaState, wearerId: string, text: string): TetherRestraint[] {
+  const worn = getEquippedRestraints(p, wearerId);
+  if (worn.length === 0) return [];
+  if (/\b(everything|all\s+(?:the\s+)?restraints|all\s+of\s+(?:them|it)|restraints)\b/i.test(text)) {
+    return worn;
+  }
+  const byMatch: TetherRestraint[] = [];
+  for (let i = 0; i < worn.length; i++) {
+    const r = worn[i];
+    const nameRe = r.name ? new RegExp(`\\b${escapeRegExp(r.name)}\\b`, "i") : null;
+    const archWord = r.archetype.replace(/_/g, " ");
+    const zoneRe = new RegExp(`\\b${escapeRegExp(r.zone)}\\b`, "i");
+    if ((nameRe && nameRe.test(text)) || new RegExp(`\\b${escapeRegExp(archWord)}\\b`, "i").test(text) || zoneRe.test(text)) {
+      byMatch.push(r);
+    }
+  }
+  if (byMatch.length > 0) return byMatch;
+  for (let i = 0; i < TIER1_EQUIP_SYNONYMS.length; i++) {
+    if (TIER1_EQUIP_SYNONYMS[i].re.test(text)) {
+      const hit = worn.filter(r => r.archetype === TIER1_EQUIP_SYNONYMS[i].arch);
+      if (hit.length > 0) return hit;
+    }
+  }
+  const sorted = worn.slice().sort((a, b) => (b.lastControlledAt || 0) - (a.lastControlledAt || 0));
+  return sorted.length > 0 ? [sorted[0]] : [];
+}
+
+function isWearerBoundFromSelfRemoval(ws: TetherWearerState, r: TetherRestraint): boolean {
+  if (ws.handsState === "bound_back" || ws.handsState === "bound_overhead" || ws.handsState === "bound_spread") {
+    return true;
+  }
+  if ((ws.dexterity === "unavailable" || ws.dexterity === "no_fingers") && (r.tightness === "snug" || r.tightness === "tight" || r.tightness === "strict")) {
+    return true;
+  }
+  return false;
+}
+
+function snapshotRestraintFields(r: TetherRestraint, fields: string[]): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (let i = 0; i < fields.length; i++) {
+    const k = fields[i];
+    out[k] = (r as any)[k] === undefined ? null : safeClone((r as any)[k]);
+  }
+  return out;
+}
+
+async function applyPassageEquip(
+  p: TetherPersonaState,
+  wearerId: string,
+  arch: TetherArchetype,
+  text: string,
+  actorId: string | null,
+  deltasOut: TetherDelta[]
+): Promise<boolean> {
+  if (!passesAdultGate() || !isEntityAdult(wearerId)) return false;
+  const prof = getEffectiveProfile(wearerId);
+  const ownsHit = prof.owns.find(o => o.archetype === arch);
+  const matFromText = detectMaterialInText(text);
+  const mat = matFromText || (ownsHit && ownsHit.material) || prof.material || (ARCHETYPE_MAP[arch] ? ARCHETYPE_MAP[arch].defaultMaterial : "leather");
+  const isLocking = /\b(locks?|padlocks?|snaps?\s+shut)\b/i.test(text) && !!actorId;
+
+  let existingUnworn: TetherRestraint | null = null;
+  for (const rid of Object.keys(p.restraints || {})) {
+    const r = p.restraints[rid];
+    if (r && r.wearerId === wearerId && !r.equipped && r.archetype === arch) {
+      existingUnworn = r;
+      break;
+    }
+  }
+  const cand = existingUnworn
+    ? { ...safeClone(existingUnworn), equipped: true, tightness: "snug" as TetherTightness, material: mat as TetherMaterial }
+    : makeRestraintRecord(wearerId, { archetype: arch, material: mat as TetherMaterial, tightness: "snug", equipped: true, lockMode: "none" });
+  if (isLocking && actorId) {
+    cand.lockMode = "keyholder";
+    cand.keyholderId = actorId;
+    cand.lockedSinceTs = currentNowTs();
+  } else {
+    cand.lockMode = "none";
+  }
+
+  const lim = checkHardLimitsForRestraint(wearerId, cand);
+  if (!lim.ok) {
+    setNotice(`Passage couldn't equip ${cand.name}: conflicts with ${getCharacterName(wearerId)}'s limit "${lim.term}".`, "warn");
+    return false;
+  }
+
+  const col = checkZoneCollisions(p, wearerId, cand);
+  if (!col.ok) {
+    const blockerId = col.conflictId || "";
+    const blocker = blockerId ? p.restraints[blockerId] : null;
+    if (blocker) {
+      if (!pendingSwapChips.some(c => c.wearerId === wearerId && c.oldRestraintId === blocker.restraintId && c.candidate.archetype === arch)) {
+        pendingSwapChips.push({
+          id: uid("swap"),
+          wearerId,
+          oldRestraintId: blocker.restraintId,
+          oldName: blocker.name,
+          candidate: cand
+        });
+      }
+      setNotice(`Zone occupied by ${blocker.name} — swap prompt added.`, "info");
+    }
+    return false;
+  }
+
+  const nowTs = currentNowTs();
+  if (existingUnworn) {
+    const before = snapshotRestraintFields(existingUnworn, ["equipped", "equippedAtTs", "tightness", "material", "lockMode", "keyholderId", "lockedSinceTs"]);
+    existingUnworn.equipped = true;
+    existingUnworn.equippedAtTs = nowTs;
+    existingUnworn.tightness = "snug";
+    existingUnworn.material = mat as TetherMaterial;
+    existingUnworn.lastControlledAt = Date.now();
+    existingUnworn.effectiveConcealed = computeEffectiveConcealed(p, existingUnworn);
+    if (isLocking && actorId) {
+      existingUnworn.lockMode = "keyholder";
+      existingUnworn.keyholderId = actorId;
+      existingUnworn.lockedSinceTs = nowTs;
+    }
+    const ws = ensureWearerState(p, wearerId);
+    deltasOut.push({
+      kind: "restraint",
+      id: existingUnworn.restraintId,
+      wearerId,
+      controlEpoch: ws.controlEpoch,
+      before,
+      after: snapshotRestraintFields(existingUnworn, ["equipped", "equippedAtTs", "tightness", "material", "lockMode", "keyholderId", "lockedSinceTs"])
+    });
+    if (existingUnworn.hookAEnabled && !existingUnworn.effectiveConcealed) await syncRestraintAddToDressr(existingUnworn);
+  } else {
+    cand.equipped = true;
+    cand.equippedAtTs = nowTs;
+    cand.lastControlledAt = Date.now();
+    cand.effectiveConcealed = computeEffectiveConcealed(p, cand);
+    p.restraints[cand.restraintId] = cand;
+    const ws = ensureWearerState(p, wearerId);
+    deltasOut.push({
+      kind: "restraint",
+      id: cand.restraintId,
+      wearerId,
+      controlEpoch: ws.controlEpoch,
+      before: null,
+      after: { equipped: true, name: cand.name, archetype: cand.archetype }
+    });
+    if (cand.hookAEnabled && !cand.effectiveConcealed) await syncRestraintAddToDressr(cand);
+  }
+  deriveWearerState(p, wearerId);
+  await syncPulseModifierForWearer(p, wearerId);
+  return true;
+}
+
+// Split story/chat undo (Section 9.5) — handles restraint, connection, and state deltas
+async function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): Promise<boolean> {
   if (entry.personaId !== activePersonaId) return false;
   const p = state.personas[entry.personaId];
   if (!p) return false;
   let changed = false;
+  const affectedWearers: Record<string, boolean> = {};
+
+  if (Array.isArray(entry.pulseEventIds) && entry.pulseEventIds.length > 0) {
+    const anyWearer = entry.deltas.length > 0 ? entry.deltas[0].wearerId : activePersonaId;
+    await revertPulseEvents(anyWearer, entry.personaId, entry.pulseEventIds);
+  }
+
   for (let i = entry.deltas.length - 1; i >= 0; i--) {
     const d = entry.deltas[i];
+    const ws = ensureWearerState(p, d.wearerId);
+    const pastManualRelease = d.controlEpoch < ws.lastManualReleaseEpoch;
+
     if (d.kind === "state") {
-      const ws = ensureWearerState(p, d.wearerId);
-      // Never roll back past a manual Release All
-      if (d.controlEpoch <= ws.lastManualReleaseEpoch) continue;
-      if (d.before && typeof d.before === "object" && "pendingCue" in d.before) {
-        ws.pendingCue = d.before.pendingCue;
+      if (pastManualRelease && d.before && d.before.anchor) continue;
+      if (d.before && typeof d.before === "object") {
+        if ("pendingCue" in d.before) { ws.pendingCue = d.before.pendingCue; changed = true; }
+        if ("posture" in d.before && d.before.posture) { ws.posture = d.before.posture; changed = true; }
+        if ("anchor" in d.before && !pastManualRelease) { ws.anchor = d.before.anchor; changed = true; }
+        affectedWearers[d.wearerId] = true;
+      }
+      continue;
+    }
+
+    if (d.kind === "restraint" && d.id) {
+      const r = p.restraints[d.id];
+      if (d.before === null) {
+        if (r) {
+          await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+          delete p.restraints[d.id];
+          affectedWearers[d.wearerId] = true;
+          changed = true;
+        }
+      } else if (r && typeof d.before === "object") {
+        const wouldRebind = d.before.equipped === true && !r.equipped;
+        const wouldRelock = d.before.lockMode && d.before.lockMode !== "none" && r.lockMode === "none";
+        if (pastManualRelease && (wouldRebind || wouldRelock)) continue;
+        if (wouldRebind && !checkHardLimitsForRestraint(d.wearerId, { ...r, ...d.before }).ok) continue;
+        const prevEq = r.equipped;
+        const prevLock = r.lockMode;
+        for (const k of Object.keys(d.before)) {
+          (r as any)[k] = d.before[k] === null && (k === "keyholderId" || k === "lockedSinceTs" || k === "unlockAtTs" || k === "equippedAtTs" || k === "timerDurationMin")
+            ? null
+            : d.before[k];
+        }
+        r.effectiveConcealed = computeEffectiveConcealed(p, r);
+        if (prevEq && !r.equipped) {
+          await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+        } else if (!prevEq && r.equipped && r.hookAEnabled && !r.effectiveConcealed) {
+          await syncRestraintAddToDressr(r);
+        } else if (prevLock !== r.lockMode && r.inOutfitApp) {
+          await syncRestraintLockToDressr(r, r.lockMode !== "none", true);
+        }
+        affectedWearers[d.wearerId] = true;
         changed = true;
       }
+      continue;
     }
+
+    if (d.kind === "connection" && d.id) {
+      if (d.before === null) {
+        const prevLen = p.connections.length;
+        p.connections = p.connections.filter(c => c.connectionId !== d.id);
+        if (p.connections.length !== prevLen) {
+          affectedWearers[d.wearerId] = true;
+          changed = true;
+        }
+      } else if (d.after === null) {
+        if (pastManualRelease) continue;
+        const conn = d.before as TetherConnection;
+        const fromR = conn && p.restraints[conn.fromRestraintId];
+        const toR = conn && p.restraints[conn.toRestraintId];
+        if (!fromR || !toR || !fromR.equipped || !toR.equipped) continue;
+        if (!checkHardLimitsForConnection(d.wearerId, fromR, toR, conn.slack, conn.linkType).ok) continue;
+        if (!p.connections.some(c => c.connectionId === conn.connectionId)) {
+          p.connections.push(safeClone(conn));
+          affectedWearers[d.wearerId] = true;
+          changed = true;
+        }
+      } else if (typeof d.before === "object") {
+        const conn = p.connections.find(c => c.connectionId === d.id);
+        if (conn) {
+          if (pastManualRelease && d.before.locked === true && !conn.locked) continue;
+          for (const k of Object.keys(d.before)) (conn as any)[k] = d.before[k];
+          affectedWearers[d.wearerId] = true;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  for (const wid of Object.keys(affectedWearers)) {
+    deriveWearerState(p, wid);
+    await syncPulseModifierForWearer(p, wid);
   }
   return changed;
 }
@@ -4014,12 +5732,19 @@ async function reconcileStoryUndo(): Promise<boolean> {
   let changed = false;
   undone.sort((a, b) => (b.seq || 0) - (a.seq || 0));
   for (let i = 0; i < undone.length; i++) {
-    if (rollbackEntry(undone[i])) changed = true;
+    for (const wid of Object.keys(heldTier1ByWearer)) {
+      const h = heldTier1ByWearer[wid];
+      if (h && !h.isChat && h.passageSeq === undone[i].seq) {
+        heldTier1ByWearer[wid] = null;
+        ensureWearerState(ensurePersona(activePersonaId), wid).controlEpoch++;
+      }
+    }
+    if (await rollbackEntry(undone[i])) changed = true;
   }
   return changed;
 }
 
-function removeChatEntries(threadId: string, msgIds: string[], dryRun = false): TetherAppliedChat[] {
+async function removeChatEntries(threadId: string, msgIds: string[], dryRun = false): Promise<TetherAppliedChat[]> {
   const kept: TetherAppliedChat[] = [];
   const removed: TetherAppliedChat[] = [];
   for (let i = 0; i < state.appliedChat.length; i++) {
@@ -4032,10 +5757,1197 @@ function removeChatEntries(threadId: string, msgIds: string[], dryRun = false): 
     state.appliedChat = kept;
     removed.sort((a, b) => (b.seq || 0) - (a.seq || 0));
     for (let i = 0; i < removed.length; i++) {
-      rollbackEntry(removed[i]);
+      for (const wid of Object.keys(heldTier1ByWearer)) {
+        const h = heldTier1ByWearer[wid];
+        if (h && h.isChat && h.threadId === threadId && h.passageSeq === removed[i].seq) {
+          heldTier1ByWearer[wid] = null;
+          ensureWearerState(ensurePersona(activePersonaId), wid).controlEpoch++;
+        }
+      }
+      await rollbackEntry(removed[i]);
     }
   }
   return removed;
+}
+
+function dropHeldTier1ForWearer(wearerId: string): void {
+  if (heldTier1ByWearer[wearerId]) heldTier1ByWearer[wearerId] = null;
+  if (deferredTier2ByWearer[wearerId]) deferredTier2ByWearer[wearerId] = null;
+}
+
+function dropAllHeldTier1(): void {
+  heldTier1ByWearer = {};
+  deferredTier2ByWearer = {};
+  tier2QueueByWearer = {};
+}
+
+async function applyTier2Action(
+  p: TetherPersonaState,
+  wearerId: string,
+  keyholderId: string,
+  parsed: any,
+  deltasOut: TetherDelta[]
+): Promise<{ ok: boolean; summary: string }> {
+  if (!parsed || typeof parsed !== "object") return { ok: false, summary: "Invalid JSON action." };
+  const action = String(parsed.action || "").trim().toLowerCase();
+  const reason = String(parsed.reason || "").trim();
+  const targetId = parsed.targetId ? String(parsed.targetId) : "";
+  const ws = ensureWearerState(p, wearerId);
+  const worn = getEquippedRestraints(p, wearerId);
+
+  if (action === "hold") {
+    return { ok: true, summary: `${getCharacterName(keyholderId)} waits (${reason || "holding"}).` };
+  }
+
+  let target: TetherRestraint | null = null;
+  if (targetId) {
+    if (!p.restraints[targetId] || p.restraints[targetId].wearerId !== wearerId) {
+      return { ok: false, summary: "Unknown target restraint." };
+    }
+    target = p.restraints[targetId];
+  } else {
+    target = worn.slice().sort((a, b) => (b.lastControlledAt || 0) - (a.lastControlledAt || 0))[0] || null;
+  }
+
+  if (action === "tighten" && target && target.equipped) {
+    const before = snapshotRestraintFields(target, ["tightness"]);
+    const res = tightenRestraint(p, target, true);
+    if (!res.ok) return { ok: false, summary: res.reason };
+    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: { tightness: target.tightness } });
+    await syncPulseModifierForWearer(p, wearerId);
+    return { ok: true, summary: `${getCharacterName(keyholderId)} tightened ${target.name}.` };
+  }
+  if (action === "loosen" && target && target.equipped) {
+    const before = snapshotRestraintFields(target, ["tightness"]);
+    loosenRestraint(p, target);
+    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: { tightness: target.tightness } });
+    await syncPulseModifierForWearer(p, wearerId);
+    return { ok: true, summary: `${getCharacterName(keyholderId)} loosened ${target.name}.` };
+  }
+  if (action === "tug") {
+    const res = tugLeashForWearer(p, wearerId);
+    if (!res.ok) return { ok: false, summary: res.reason };
+    await sendPulseEvent(p, wearerId, { event: "excitation_delta", delta: 10, composureDelta: -12, reason: "leash tug" });
+    return { ok: true, summary: `${getCharacterName(keyholderId)} tugged the leash.` };
+  }
+  if (action === "add_time" && target && target.equipped && (target.lockMode === "timed" || target.lockMode === "timed_keyholder")) {
+    const maxStep = LONG_TERM_WEARABLE_ARCHS.indexOf(target.archetype) >= 0 ? 10080 : 1440;
+    const rawMin = Math.floor(Number(parsed.minutes || 0));
+    if (!Number.isFinite(rawMin) || rawMin < 1 || rawMin > maxStep) {
+      return { ok: false, summary: "Invalid add_time minutes." };
+    }
+    const before = snapshotRestraintFields(target, ["unlockAtTs", "timerDurationMin", "timerReady"]);
+    addTimeToRestraint(p, target, rawMin);
+    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: snapshotRestraintFields(target, ["unlockAtTs", "timerDurationMin", "timerReady"]) });
+    return { ok: true, summary: `${getCharacterName(keyholderId)} added ${formatDuration(rawMin)} to ${target.name}.` };
+  }
+  if (action === "toggle_blindfold" || action === "toggle_gag") {
+    const arch: TetherArchetype = action === "toggle_blindfold" ? "blindfold" : "gag";
+    let piece: TetherRestraint | null = null;
+    for (const rid of Object.keys(p.restraints || {})) {
+      if (p.restraints[rid].wearerId === wearerId && p.restraints[rid].archetype === arch) {
+        piece = p.restraints[rid];
+        break;
+      }
+    }
+    if (!piece) return { ok: false, summary: `No ${arch} in inventory.` };
+    const before = snapshotRestraintFields(piece, ["equipped", "equippedAtTs", "lockMode", "keyholderId"]);
+    if (piece.equipped) {
+      unequipRestraint(p, piece);
+      await syncRestraintRemoveFromDressr(piece, { restoreReplaced: true });
+    } else {
+      if (!checkHardLimitsForRestraint(wearerId, piece).ok) return { ok: false, summary: "Blocked by hard limit." };
+      piece.equipped = true;
+      piece.equippedAtTs = currentNowTs();
+      piece.effectiveConcealed = computeEffectiveConcealed(p, piece);
+      if (piece.hookAEnabled && !piece.effectiveConcealed) await syncRestraintAddToDressr(piece);
+    }
+    deltasOut.push({ kind: "restraint", id: piece.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: { equipped: piece.equipped } });
+    deriveWearerState(p, wearerId);
+    await syncPulseModifierForWearer(p, wearerId);
+    return { ok: true, summary: `${getCharacterName(keyholderId)} ${piece.equipped ? "applied" : "removed"} ${piece.name}.` };
+  }
+  if (action === "lock" && target && target.equipped) {
+    const mins = Math.floor(Number(parsed.minutes || 0));
+    const before = snapshotRestraintFields(target, ["lockMode", "keyholderId", "lockedSinceTs", "unlockAtTs", "timerDurationMin"]);
+    const nextMode: TetherLockMode = mins > 0 ? "timed_keyholder" : "keyholder";
+    if (!checkHardLimitsForRestraint(wearerId, { ...target, lockMode: nextMode }).ok) return { ok: false, summary: "Blocked by hard limit." };
+    target.lockMode = nextMode;
+    target.keyholderId = keyholderId;
+    target.lockedSinceTs = currentNowTs();
+    if (mins > 0) {
+      const cap = LONG_TERM_WEARABLE_ARCHS.indexOf(target.archetype) >= 0 ? 10080 : 1440;
+      const d = Math.max(1, Math.min(cap, mins));
+      target.timerDurationMin = d;
+      target.unlockAtTs = currentNowTs() + d;
+      target.timerReady = false;
+    }
+    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: snapshotRestraintFields(target, ["lockMode", "keyholderId", "lockedSinceTs", "unlockAtTs", "timerDurationMin"]) });
+    await syncRestraintLockToDressr(target, true, false);
+    await syncPulseModifierForWearer(p, wearerId);
+    return { ok: true, summary: `${getCharacterName(keyholderId)} locked ${target.name}.` };
+  }
+  if (action === "unlock" && target && target.equipped && target.lockMode !== "none") {
+    const before = snapshotRestraintFields(target, ["lockMode", "keyholderId", "lockedSinceTs", "unlockAtTs", "timerDurationMin", "timerReady"]);
+    unlockRestraint(p, target);
+    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: { lockMode: "none" } });
+    await syncRestraintLockToDressr(target, false, false);
+    await syncPulseModifierForWearer(p, wearerId);
+    return { ok: true, summary: `${getCharacterName(keyholderId)} unlocked ${target.name}.` };
+  }
+  if (action === "set_posture") {
+    const pos = String(parsed.posture || "").trim().toLowerCase();
+    if (VALID_POSTURES.indexOf(pos as TetherPosture) < 0) return { ok: false, summary: "Unknown posture." };
+    const before = { posture: ws.posture };
+    ws.posture = pos as TetherPosture;
+    deltasOut.push({ kind: "state", id: null, wearerId, controlEpoch: ws.controlEpoch, before, after: { posture: ws.posture } });
+    return { ok: true, summary: `${getCharacterName(keyholderId)} set posture to ${pos.replace(/_/g, " ")}.` };
+  }
+  if (action === "reassure") {
+    reassureWearer(p, wearerId);
+    await sendPulseEvent(p, wearerId, { event: "brake_release", brakeKind: "focus", delta: -15, reason: "reassured" });
+    return { ok: true, summary: `${getCharacterName(keyholderId)} reassured ${getCharacterName(wearerId)}.` };
+  }
+  return { ok: false, summary: `Unknown action: ${action}` };
+}
+
+function parseTier2Json(raw: string): any | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const sIdx = trimmed.indexOf("{");
+  const eIdx = trimmed.lastIndexOf("}");
+  if (sIdx < 0 || eIdx <= sIdx) return null;
+  try {
+    const obj = JSON.parse(trimmed.slice(sIdx, eIdx + 1));
+    if (obj && typeof obj === "object" && typeof obj.action === "string") return obj;
+  } catch {}
+  return null;
+}
+
+async function runKeyholderTurnForWearer(
+  wearerId: string,
+  opts: { manual?: boolean; preferredContactId?: string; passageText?: string; passageSeq?: number; isChat?: boolean; threadId?: string; msgIds?: string[] }
+): Promise<{ ok: boolean; summary: string }> {
+  if (!passesAdultGate()) return { ok: false, summary: "Adult gate not passed." };
+  const p = ensurePersona(activePersonaId);
+  const keyholderId = pickKeyholderForWearer(p, wearerId, opts.preferredContactId);
+  if (!keyholderId) return { ok: false, summary: "No active keyholder assigned." };
+  const ws = ensureWearerState(p, wearerId);
+  const capturedEpoch = ws.controlEpoch;
+
+  const req = {
+    wearerId,
+    keyholderId,
+    manual: !!opts.manual,
+    passageText: String(opts.passageText || ""),
+    passageSeq: opts.passageSeq || 0,
+    isChat: !!opts.isChat,
+    threadId: opts.threadId || "",
+    msgIds: opts.msgIds || []
+  };
+
+  if (tier2RunningByWearer[wearerId]) {
+    tier2QueueByWearer[wearerId] = { req, epoch: capturedEpoch };
+    return { ok: true, summary: "Queued keyholder turn." };
+  }
+
+  tier2RunningByWearer[wearerId] = true;
+  let finalResult = { ok: false, summary: "No action taken." };
+
+  try {
+    const khProf = getEffectiveProfile(keyholderId);
+    const wProf = getEffectiveProfile(wearerId);
+    const worn = getEquippedRestraints(p, wearerId);
+    const pulse = pulseByChar[wearerId];
+    const prompt = await getKeyholderPrompt({
+      KEYHOLDER_NAME: getCharacterName(keyholderId),
+      WEARER_NAME: getCharacterName(wearerId),
+      STYLE: khProf.style || "tease",
+      REACTION: wProf.reaction || "flustered",
+      PUBLIC_PLAY: wProf.publicPlay || "cautious",
+      PRIVACY: getCharacterPrivacy(wearerId),
+      LIMITS: wProf.effectiveLimits.join(", ") || "none",
+      GEAR: worn.map(r => `${r.name} (${r.restraintId}, ${r.tightness}, ${r.lockMode})`).join("; ") || "none",
+      PULSE: pulse ? `${pulse.arousalBand}, composure ${pulse.composure}` : "offline",
+      PASSAGE: stripTetherDataBlocks(req.passageText).slice(-500)
+    });
+
+    let rawText = "";
+    try {
+      const gen = await extClient.rpc<any>("budgetGenerate", {
+        messages: [{ role: "user", content: prompt }],
+        params: { max_tokens: 450, temperature: 0.5 },
+        waitForIdle: false,
+        logSource: KEYHOLDER_INSTRUCTION_KEY
+      }, 20000);
+      rawText = String((gen && (gen.text || gen.output || gen.reply)) || (typeof gen === "string" ? gen : ""));
+    } catch {
+      rawText = "";
+    }
+
+    const curWs = ensureWearerState(p, wearerId);
+    if (curWs.controlEpoch !== capturedEpoch || !passesAdultGate()) {
+      heldTier1ByWearer[wearerId] = null;
+      return { ok: false, summary: "Discarded stale keyholder turn." };
+    }
+
+    const parsed = parseTier2Json(rawText);
+
+    if (req.isChat && req.threadId && activeReplyRewritesByThread[req.threadId] && activeReplyRewritesByThread[req.threadId].length > 0) {
+      deferredTier2ByWearer[wearerId] = {
+        result: parsed,
+        epoch: capturedEpoch,
+        passageSeq: req.passageSeq,
+        isChat: req.isChat,
+        threadId: req.threadId,
+        msgIds: req.msgIds,
+        keyholderId
+      };
+      return { ok: true, summary: "Deferred during reply rewrite." };
+    }
+
+    if (parsed) {
+      heldTier1ByWearer[wearerId] = null;
+      const entry = req.passageSeq > 0 ? findUndoEntryBySeq(req.passageSeq, req.isChat) : null;
+      const newDeltas: TetherDelta[] = [];
+      finalResult = await applyTier2Action(p, wearerId, keyholderId, parsed, newDeltas);
+      if (entry && newDeltas.length > 0) {
+        entry.deltas.push(...newDeltas);
+        const consumed = consumePendingPulseEvents(p, [wearerId]);
+        if (consumed.length > 0) entry.pulseEventIds.push(...consumed);
+      }
+      if (opts.manual && finalResult.ok) {
+        await extClient.notifyBanner(finalResult.summary, "info");
+      }
+    } else {
+      const held = heldTier1ByWearer[wearerId];
+      heldTier1ByWearer[wearerId] = null;
+      if (held && held.controlEpoch === capturedEpoch) {
+        const entry = held.passageSeq > 0 ? findUndoEntryBySeq(held.passageSeq, held.isChat) : null;
+        await held.apply(entry);
+      }
+      finalResult = { ok: false, summary: "Keyholder turn failed or returned invalid JSON." };
+    }
+
+    await saveState();
+    await pushContext();
+  } finally {
+    tier2RunningByWearer[wearerId] = false;
+    const queued = tier2QueueByWearer[wearerId];
+    tier2QueueByWearer[wearerId] = null;
+    if (queued && ensureWearerState(p, wearerId).controlEpoch === queued.epoch) {
+      void runKeyholderTurnForWearer(wearerId, queued.req);
+    }
+  }
+  return finalResult;
+}
+
+async function scanPassageForRestraintCues(
+  p: TetherPersonaState,
+  data: any,
+  entry: TetherAppliedStory | TetherAppliedChat | null,
+  isChat: boolean,
+  tid: string
+): Promise<boolean> {
+  const rawText = isChat && Array.isArray(data.messages)
+    ? data.messages.map((m: any) => String((m && m.text) || "")).join("\n")
+    : String(data.text || "");
+  const text = stripTetherDataBlocks(rawText).trim();
+  if (!text) return false;
+
+  const actorId = findNamedActorId(text);
+  const actorName = actorId ? getCharacterName(actorId) : "Someone";
+
+  const candidateWearers: string[] = [];
+  if (activePersonaName && new RegExp(`\\b${escapeRegExp(activePersonaName)}\\b`, "i").test(text)) {
+    candidateWearers.push(activePersonaId);
+  }
+  for (let i = 0; i < contactsCache.length; i++) {
+    const c = contactsCache[i];
+    if (!c.isGroup && c.displayName && isEntityAdult(c.lorebookId) && new RegExp(`\\b${escapeRegExp(c.displayName)}\\b`, "i").test(text)) {
+      if (candidateWearers.indexOf(c.lorebookId) < 0) candidateWearers.push(c.lorebookId);
+    }
+  }
+  if (candidateWearers.length === 0) {
+    const bound = Object.keys(p.wearerState || {}).filter(wid => getEquippedRestraints(p, wid).length > 0);
+    if (bound.length === 1) candidateWearers.push(bound[0]);
+  }
+  if (candidateWearers.length === 0) return false;
+
+  let changed = false;
+  const isUnlockOrRemove = /\b(unties?|unlocks?|unfastens?|unclips?|unbuckles?|removes?|takes?\s+off|slips?\s+off|frees?)\b/i.test(text);
+  const isLoosen = /\b(loosens?|eases?|gives?\s+slack)\b/i.test(text);
+  const isTighten = /\b(tightens?|cinches?|pulls?\s+tighter)\b/i.test(text);
+  const isTug = /\b(tugs?|yanks?|pulls?)\s+(?:on\s+)?(?:the\s+)?leash\b/i.test(text);
+  const isEquip = /\b(clips?|buckles?|fastens?|puts?\s+on|slips?\s+on|binds?|ties?|cuffs?|gags?|blindfolds?|collars?|straps?)\b/i.test(text);
+
+  for (let wi = 0; wi < candidateWearers.length; wi++) {
+    const wid = candidateWearers[wi];
+    const ws = ensureWearerState(p, wid);
+    const nowTs = currentNowTs();
+
+    const prevHeld = heldTier1ByWearer[wid];
+    if (prevHeld) {
+      heldTier1ByWearer[wid] = null;
+      const prevEntry = prevHeld.passageSeq > 0 ? findUndoEntryBySeq(prevHeld.passageSeq, prevHeld.isChat) : null;
+      await prevHeld.apply(prevEntry);
+      ws.controlEpoch++;
+      changed = true;
+    }
+
+    if (isUnlockOrRemove || isLoosen) {
+      const targets = resolveTier1Targets(p, wid, text);
+      for (let ti = 0; ti < targets.length; ti++) {
+        const r = targets[ti];
+        if (isUnlockOrRemove) {
+          if (actorId === wid && r.lockMode === "none" && isWearerBoundFromSelfRemoval(ws, r)) {
+            continue;
+          }
+          if (r.lockMode !== "none") {
+            const isSoloTimed = r.lockMode === "timed" && (!r.keyholderId || r.keyholderId === r.wearerId);
+            const timerDone = r.timerReady || (r.unlockAtTs !== null && r.unlockAtTs <= nowTs);
+            if (isSoloTimed && !timerDone) continue;
+            const khOk = !!actorId && actorId === r.keyholderId && (r.lockMode !== "timed_keyholder" || timerDone);
+            if (!khOk) {
+              if (!pendingUnlockChips.some(c => c.restraintId === r.restraintId)) {
+                pendingUnlockChips.push({
+                  id: uid("ulc"),
+                  wearerId: wid,
+                  restraintId: r.restraintId,
+                  actorName,
+                  restraintName: r.name
+                });
+              }
+              continue;
+            }
+          }
+          const before = snapshotRestraintFields(r, ["equipped", "lockMode", "keyholderId", "lockedSinceTs", "unlockAtTs", "timerDurationMin", "timerReady"]);
+          unequipRestraint(p, r);
+          await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+          if (entry) entry.deltas.push({ kind: "restraint", id: r.restraintId, wearerId: wid, controlEpoch: ws.controlEpoch, before, after: { equipped: false } });
+          ws.controlEpoch++;
+          changed = true;
+        } else if (isLoosen) {
+          const before = snapshotRestraintFields(r, ["tightness"]);
+          loosenRestraint(p, r);
+          if (entry) entry.deltas.push({ kind: "restraint", id: r.restraintId, wearerId: wid, controlEpoch: ws.controlEpoch, before, after: { tightness: r.tightness } });
+          ws.controlEpoch++;
+          changed = true;
+        }
+      }
+      if (changed) {
+        deriveWearerState(p, wid);
+        await syncPulseModifierForWearer(p, wid);
+      }
+      continue;
+    }
+
+    const aiMode = getEffectiveKeyholderAiMode(p, wid);
+    const hasContactKh = getWearerKeyholderIds(p, wid).some(k => k !== activePersonaId);
+    const runTier1Apply = async (targetEntry: TetherAppliedStory | TetherAppliedChat | null) => {
+      const localDeltas: TetherDelta[] = [];
+      let didApply = false;
+      if (isTug) {
+        const res = tugLeashForWearer(p, wid);
+        if (res.ok) didApply = true;
+      } else if (isTighten) {
+        const targets = resolveTier1Targets(p, wid, text);
+        for (let ti = 0; ti < targets.length; ti++) {
+          const r = targets[ti];
+          const before = snapshotRestraintFields(r, ["tightness"]);
+          const res = tightenRestraint(p, r, true);
+          if (res.ok) {
+            localDeltas.push({ kind: "restraint", id: r.restraintId, wearerId: wid, controlEpoch: ws.controlEpoch, before, after: { tightness: r.tightness } });
+            didApply = true;
+          }
+        }
+      } else if (isEquip) {
+        for (let si = 0; si < TIER1_EQUIP_SYNONYMS.length; si++) {
+          if (TIER1_EQUIP_SYNONYMS[si].re.test(text)) {
+            if (await applyPassageEquip(p, wid, TIER1_EQUIP_SYNONYMS[si].arch, text, actorId, localDeltas)) {
+              didApply = true;
+            }
+          }
+        }
+      }
+      if (targetEntry && localDeltas.length > 0) {
+        targetEntry.deltas.push(...localDeltas);
+      }
+      if (didApply) {
+        deriveWearerState(p, wid);
+        await syncPulseModifierForWearer(p, wid);
+      }
+      return didApply;
+    };
+
+    if (aiMode === "auto" && hasContactKh && actorId !== activePersonaId && (isTug || isTighten || isEquip)) {
+      heldTier1ByWearer[wid] = {
+        wearerId: wid,
+        controlEpoch: ws.controlEpoch,
+        passageSeq: entry ? entry.seq : 0,
+        isChat,
+        threadId: tid,
+        apply: async (targetEntry) => { await runTier1Apply(targetEntry); }
+      };
+      void runKeyholderTurnForWearer(wid, {
+        manual: false,
+        passageText: text,
+        passageSeq: entry ? entry.seq : 0,
+        isChat,
+        threadId: tid
+      });
+    } else if (isTug || isTighten || isEquip) {
+      if (await runTier1Apply(entry)) changed = true;
+    }
+  }
+  return changed;
+}
+
+// ============================================================================
+// PART 4B: <<<TETHER_DATA>>> Manual Lorebook Save / Load (Section 10.3)
+// ============================================================================
+
+function stripTetherDataBlocks(text: string): string {
+  const raw = String(text || "");
+  if (raw.indexOf(TETHER_DATA_START) < 0) return raw;
+  return raw.replace(/<<<TETHER_DATA>>>[\s\S]*?<<<END_TETHER_DATA>>>/g, "").trim();
+}
+
+function parseDataBool(v: string): boolean | undefined {
+  const l = String(v || "").trim().toLowerCase();
+  if (l === "true" || l === "yes" || l === "y" || l === "on" || l === "1") return true;
+  if (l === "false" || l === "no" || l === "n" || l === "off" || l === "0") return false;
+  return undefined;
+}
+
+function exportTetherLorebookData(): string {
+  const p = ensurePersona(activePersonaId);
+  const s = state.settings;
+  const nowTs = currentNowTs();
+  const lines: string[] = [
+    "## APP IGNORE",
+    TETHER_DATA_START,
+    "[SETTINGS]",
+    `consent_check: ${s.consentCheck}`,
+    `enforce_phone_cue: ${s.enforcePhoneCue}`,
+    `comfort_reminders: ${s.comfortReminders}`,
+    `comfort_interval_minutes: ${s.comfortIntervalMinutes}`,
+    `auto_release_on_time_skip: ${s.autoReleaseOnTimeSkip}`,
+    `persist_wearables_on_skip: ${s.persistWearablesOnSkip}`,
+    `auto_drop_on_unlock: ${s.autoDropOnUnlock}`,
+    `auto_release_on_overstim: ${s.autoReleaseOnOverstim}`,
+    `stop_vibes_on_release_all: ${s.stopVibesOnReleaseAll}`,
+    `fantasy_traits: ${s.fantasyTraits}`,
+    `keyholder_ai_mode: ${s.keyholderAiMode}`,
+    `allow_external_commands: ${s.allowExternalCommands}`,
+    `chat_status_bar_button: ${s.chatStatusBarButton}`,
+    `story_context: ${s.storyContext}`,
+    `chat_context: ${s.chatContext}`
+  ];
+
+  const writeProfile = (headerName: string, lid: string, ov: TetherProfileOverrides) => {
+    if (!ov || Object.keys(ov).length === 0) return;
+    lines.push("", `[PROFILE: ${headerName}]`, `lorebook_id: ${lid}`);
+    if (Array.isArray(ov.owns)) {
+      lines.push(`owns: ${ov.owns.map(o => `${o.archetype}${o.subtype ? ":" + o.subtype : ""}${o.material ? "@" + o.material : ""}`).join(", ")}`);
+    }
+    if (ov.role) lines.push(`role: ${ov.role}`);
+    if (ov.style) lines.push(`style: ${ov.style}`);
+    if (ov.wearAttitude) lines.push(`wear_attitude: ${ov.wearAttitude}`);
+    if (ov.reaction) lines.push(`reaction: ${ov.reaction}`);
+    if (ov.publicPlay) lines.push(`public_play: ${ov.publicPlay}`);
+    if (ov.material) lines.push(`material: ${ov.material}`);
+    if (ov.gagStyle) lines.push(`gag_style: ${ov.gagStyle}`);
+    if (ov.safeword !== undefined) lines.push(`safeword: ${ov.safeword}`);
+    if (ov.safeSignal !== undefined) lines.push(`safe_signal: ${ov.safeSignal}`);
+    if (Array.isArray(ov.limits)) lines.push(`limits: ${ov.limits.join(", ")}`);
+    if (ov.note !== undefined) lines.push(`note: ${ov.note}`);
+  };
+  writeProfile(activePersonaName || "You", PROTAGONIST_ID, p.profile.overrides);
+  for (const cid of Object.keys(state.profiles || {})) {
+    writeProfile(getCharacterName(cid), cid, state.profiles[cid].overrides);
+  }
+
+  const toPortableId = (id: string | null): string => (!id || id === activePersonaId || id === PROTAGONIST_ID) ? PROTAGONIST_ID : id;
+
+  for (const rid of Object.keys(p.restraints || {})) {
+    const r = p.restraints[rid];
+    lines.push(
+      "",
+      `[RESTRAINT: ${r.name}]`,
+      `persona: ${PROTAGONIST_ID}`,
+      `archetype: ${r.archetype}`,
+      `zone: ${r.zone}`,
+      `wearer_lorebook_id: ${toPortableId(r.wearerId)}`,
+      `material: ${r.material}`,
+      `equipped: ${r.equipped}`,
+      `tightness: ${r.tightness}`
+    );
+    if (r.handPosition) lines.push(`hand_position: ${r.handPosition}`);
+    if (r.selfLink) lines.push(`self_link: ${r.selfLink}`);
+    if (r.visionLevel) lines.push(`vision_level: ${r.visionLevel}`);
+    if (r.hearingLevel) lines.push(`hearing_level: ${r.hearingLevel}`);
+    if (r.gagStyle) lines.push(`gag_style: ${r.gagStyle}`);
+    if (r.collarStyle) lines.push(`collar_style: ${r.collarStyle}`);
+    if (r.beltStyle) lines.push(`belt_style: ${r.beltStyle}`);
+    if (r.hoodStyle) lines.push(`hood_style: ${r.hoodStyle}`);
+    if (r.hoodCoversMouth) lines.push("hood_covers_mouth: true");
+    if (r.hoodCoversEars) lines.push("hood_covers_ears: true");
+    if (r.leashAttached) lines.push("leash_attached: true");
+    if (r.orgasmLockModifier === false) lines.push("orgasm_lock_modifier: false");
+    lines.push(`concealment: ${r.concealment}`);
+    lines.push(`lock_mode: ${r.lockMode}`);
+    if (r.keyholderId) lines.push(`keyholder: ${toPortableId(r.keyholderId)}`);
+    lines.push(`knows_keyholder: ${r.knowsKeyholder}`);
+    if (r.keyLocation) lines.push(`key_location: ${r.keyLocation}`);
+    if (r.equipped && (r.lockMode === "timed" || r.lockMode === "timed_keyholder")) {
+      const rem = r.unlockAtTs !== null ? Math.max(0, Math.round(r.unlockAtTs - nowTs)) : Math.max(0, Math.round(r.pausedRemainingMin || r.timerDurationMin || 0));
+      if (rem > 0) lines.push(`timer_minutes: ${rem}`);
+    }
+    if (r.connectionMode !== "wifi") lines.push(`connection_mode: ${r.connectionMode}`);
+    if (r.hookAEnabled) lines.push("hook_a_enabled: true");
+    if (r.accessorySlot) lines.push(`accessory_slot: ${r.accessorySlot}`);
+    if (r.v5Tags) lines.push(`v5_tags: ${r.v5Tags}`);
+    if (r.note) lines.push(`note: ${r.note}`);
+  }
+
+  for (let i = 0; i < p.connections.length; i++) {
+    const c = p.connections[i];
+    const fromR = p.restraints[c.fromRestraintId];
+    const toR = p.restraints[c.toRestraintId];
+    if (!fromR || !toR) continue;
+    lines.push(
+      "",
+      `[CONNECTION: ${fromR.name} to ${toR.name}]`,
+      `persona: ${PROTAGONIST_ID}`,
+      `wearer_lorebook_id: ${toPortableId(c.wearerId)}`,
+      `from: ${fromR.name}`,
+      `to: ${toR.name}`,
+      `link_type: ${c.linkType}`,
+      `slack: ${c.slack}`,
+      `locked: ${c.locked}`
+    );
+    if (c.keyholderId) lines.push(`keyholder: ${toPortableId(c.keyholderId)}`);
+    if (c.note) lines.push(`note: ${c.note}`);
+  }
+
+  for (const sid of Object.keys(p.sets || {})) {
+    const sd = p.sets[sid];
+    if (!sd || sd.builtIn) continue;
+    const itemSpecs = sd.items.map(it => {
+      const parts: string[] = [it.archetype];
+      if (it.material) parts.push(it.material);
+      if (it.tightness) parts.push(it.tightness);
+      if (it.handPosition) parts.push(it.handPosition);
+      if (it.gagStyle) parts.push(it.gagStyle);
+      if (it.collarStyle) parts.push(it.collarStyle);
+      if (it.beltStyle) parts.push(it.beltStyle);
+      if (it.hoodStyle) parts.push(it.hoodStyle);
+      if (it.visionLevel) parts.push(it.visionLevel);
+      if (it.hearingLevel) parts.push(it.hearingLevel);
+      if (it.lockMode) parts.push(it.lockMode);
+      if (it.optional) parts.push("optional");
+      if (it.altArchetype) parts.push(`or=${it.altArchetype}`);
+      if (it.keyholder) parts.push(`keyholder=${it.keyholder}`);
+      if (it.timerMinutes) parts.push(`timer=${it.timerMinutes}`);
+      if (it.selfLink) parts.push(`self_link=${it.selfLink}`);
+      if (it.concealment) parts.push(`concealment=${it.concealment}`);
+      if (it.leashAttached) parts.push("leash");
+      if (it.hoodCoversMouth) parts.push("covers_mouth");
+      if (it.hoodCoversEars) parts.push("covers_ears");
+      if (it.orgasmLockModifier === false) parts.push("orgasm_lock=false");
+      if (it.accessorySlot) parts.push(`accessory_slot=${it.accessorySlot}`);
+      return parts.join(" ");
+    });
+    lines.push("", `[SET: ${sd.name}]`, `persona: ${PROTAGONIST_ID}`, `items: ${itemSpecs.join(", ")}`);
+    if (Array.isArray(sd.defaultConnections) && sd.defaultConnections.length) {
+      lines.push(`default_connections: ${sd.defaultConnections.map(dc => `${dc.fromArchetype}->${dc.toArchetype} ${dc.linkType} ${dc.slack}`).join(", ")}`);
+    }
+    if (sd.defaultPosture) lines.push(`default_posture: ${sd.defaultPosture}`);
+    if (sd.defaultAnchorKind) lines.push(`default_anchor_kind: ${sd.defaultAnchorKind}`);
+    if (sd.defaultAnchorLabel) lines.push(`default_anchor_label: ${sd.defaultAnchorLabel}`);
+    if (sd.defaultAnchorSlack) lines.push(`default_anchor_slack: ${sd.defaultAnchorSlack}`);
+  }
+
+  lines.push(TETHER_DATA_END);
+  return lines.join("\n");
+}
+
+function resolvePortableCharId(rawId: string | undefined, fallbackName?: string): string {
+  const s = String(rawId || "").trim();
+  if (!s || s === PROTAGONIST_ID) return activePersonaId;
+  if (s === activePersonaId) return activePersonaId;
+  const byId = getContact(s);
+  if (byId) return byId.lorebookId;
+  const matchName = (s || fallbackName || "").toLowerCase();
+  if (matchName) {
+    if (activePersonaName && activePersonaName.toLowerCase() === matchName) return activePersonaId;
+    const hit = contactsCache.find(c => !c.isGroup && c.displayName.toLowerCase() === matchName);
+    if (hit) return hit.lorebookId;
+  }
+  return s;
+}
+
+function parseSetItemSpec(raw: string): any | null {
+  const toks = String(raw || "").trim().split(/\s+/).filter(Boolean);
+  if (toks.length === 0) return null;
+  const arch = toks[0].toLowerCase();
+  if (!ARCHETYPE_MAP[arch as TetherArchetype]) return null;
+  const item: any = { archetype: arch, material: "", tightness: "snug" };
+  let explicitMat = false;
+  let explicitGagStyle = false;
+  let sawBareTape = false;
+  for (let i = 1; i < toks.length; i++) {
+    const tk = toks[i].toLowerCase();
+    if (tk === "optional") { item.optional = true; continue; }
+    if (tk === "leash") { item.leashAttached = true; continue; }
+    if (tk === "covers_mouth") { item.hoodCoversMouth = true; continue; }
+    if (tk === "covers_ears") { item.hoodCoversEars = true; continue; }
+    if (tk.indexOf("or=") === 0) { item.altArchetype = tk.slice(3); continue; }
+    if (tk.indexOf("keyholder=") === 0) { item.keyholder = tk.slice(10); continue; }
+    if (tk.indexOf("timer=") === 0) {
+      const m = Number(tk.slice(6));
+      if (Number.isFinite(m) && m > 0) item.timerMinutes = m;
+      continue;
+    }
+    if (tk.indexOf("self_link=") === 0) { item.selfLink = tk.slice(10); continue; }
+    if (tk.indexOf("concealment=") === 0) { item.concealment = tk.slice(12); continue; }
+    if (tk.indexOf("orgasm_lock=") === 0) { item.orgasmLockModifier = parseDataBool(tk.slice(12)); continue; }
+    if (tk.indexOf("accessory_slot=") === 0) { item.accessorySlot = toks[i].slice(15); continue; }
+    if (tk === "tape" && arch === "gag") { sawBareTape = true; continue; }
+    if (VALID_MATERIALS_LIST.indexOf(tk) >= 0) { item.material = tk; explicitMat = true; continue; }
+    if (["light", "snug", "tight", "strict"].indexOf(tk) >= 0) { item.tightness = tk; continue; }
+    if (["front", "behind_back", "overhead", "spread"].indexOf(tk) >= 0) { item.handPosition = tk; continue; }
+    if (["none", "keyholder", "timed", "timed_keyholder", "remote_smart"].indexOf(tk) >= 0) { item.lockMode = tk; continue; }
+    if (arch === "gag" && ["ball", "ring", "bit", "dildo", "cloth", "tape"].indexOf(tk) >= 0) { item.gagStyle = tk; explicitGagStyle = true; continue; }
+    if (arch === "collar" && (tk === "standard" || tk === "posture")) { item.collarStyle = tk; continue; }
+    if (arch === "belt_anchor" && (tk === "belt" || tk === "corset")) { item.beltStyle = tk; continue; }
+    if (arch === "hood" && (tk === "full_hood" || tk === "open_harness")) { item.hoodStyle = tk; continue; }
+    if (arch === "blindfold" && (tk === "blackout" || tk === "partial")) { item.visionLevel = tk; continue; }
+    if (arch === "ear_plugs" && (tk === "muffled" || tk === "blocked")) { item.hearingLevel = tk; continue; }
+  }
+  if (sawBareTape) {
+    if (!explicitMat) item.material = "tape";
+    if (!explicitGagStyle) item.gagStyle = "tape";
+  }
+  if (!item.material) item.material = ARCHETYPE_MAP[arch as TetherArchetype].defaultMaterial;
+  return item;
+}
+
+function importTetherLorebookData(entries: any[]): { sectionsLoaded: number; warnings: string[] } {
+  const sorted = (Array.isArray(entries) ? entries.slice() : []).sort((a, b) => String((a && a.id) || "").localeCompare(String((b && b.id) || "")));
+  const settingsSec: Record<string, string>[] = [];
+  const profileSec: { name: string; kv: Record<string, string> }[] = [];
+  const restraintSec: { name: string; kv: Record<string, string> }[] = [];
+  const connectionSec: { name: string; kv: Record<string, string> }[] = [];
+  const setSec: { name: string; kv: Record<string, string> }[] = [];
+
+  for (let ei = 0; ei < sorted.length; ei++) {
+    const raw = String((sorted[ei] && (sorted[ei].text || sorted[ei].content)) || "");
+    let pos = 0;
+    while (pos < raw.length) {
+      const sIdx = raw.indexOf(TETHER_DATA_START, pos);
+      if (sIdx < 0) break;
+      const eIdx = raw.indexOf(TETHER_DATA_END, sIdx + TETHER_DATA_START.length);
+      if (eIdx < 0) break;
+      const block = raw.slice(sIdx + TETHER_DATA_START.length, eIdx);
+      pos = eIdx + TETHER_DATA_END.length;
+
+      let curKind = "";
+      let curName = "";
+      let curKv: Record<string, string> = {};
+      const flush = () => {
+        if (!curKind) return;
+        if (curKind === "SETTINGS") settingsSec.push(curKv);
+        else if (curKind === "PROFILE") profileSec.push({ name: curName, kv: curKv });
+        else if (curKind === "RESTRAINT") restraintSec.push({ name: curName, kv: curKv });
+        else if (curKind === "CONNECTION") connectionSec.push({ name: curName, kv: curKv });
+        else if (curKind === "SET") setSec.push({ name: curName, kv: curKv });
+        curKind = ""; curName = ""; curKv = {};
+      };
+
+      const lines = block.split(/\r?\n/);
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li].trim();
+        if (!line || line.charAt(0) === "#" || line.indexOf("//") === 0) continue;
+        const hm = /^\[(SETTINGS|PROFILE|RESTRAINT|CONNECTION|SET)(?:\s*:\s*(.+))?\]$/i.exec(line);
+        if (hm) {
+          flush();
+          curKind = hm[1].toUpperCase();
+          curName = hm[2] ? hm[2].trim() : "";
+          continue;
+        }
+        const ci = line.indexOf(":");
+        if (ci > 0 && curKind) {
+          const key = line.slice(0, ci).trim().toLowerCase().replace(/[\s-]+/g, "_");
+          const val = line.slice(ci + 1).trim();
+          curKv[key] = val;
+        }
+      }
+      flush();
+    }
+  }
+
+  let sectionsLoaded = 0;
+  const warnings: string[] = [];
+  const nowTs = currentNowTs();
+
+  for (let i = 0; i < settingsSec.length; i++) {
+    const kv = settingsSec[i];
+    const s = state.settings;
+    const setB = (k: string, fn: (v: boolean) => void) => {
+      if (kv[k] === undefined) return;
+      const b = parseDataBool(kv[k]);
+      if (b !== undefined) fn(b);
+    };
+    setB("consent_check", v => { s.consentCheck = v; });
+    setB("enforce_phone_cue", v => { s.enforcePhoneCue = v; });
+    setB("comfort_reminders", v => { s.comfortReminders = v; });
+    if (kv.comfort_interval_minutes !== undefined) {
+      const n = Number(kv.comfort_interval_minutes);
+      if (Number.isFinite(n)) s.comfortIntervalMinutes = Math.max(30, Math.min(180, Math.round(n)));
+    }
+    setB("auto_release_on_time_skip", v => { s.autoReleaseOnTimeSkip = v; });
+    setB("persist_wearables_on_skip", v => { s.persistWearablesOnSkip = v; });
+    setB("auto_drop_on_unlock", v => { s.autoDropOnUnlock = v; });
+    setB("auto_release_on_overstim", v => { s.autoReleaseOnOverstim = v; });
+    setB("stop_vibes_on_release_all", v => { s.stopVibesOnReleaseAll = v; });
+    setB("fantasy_traits", v => { s.fantasyTraits = v; });
+    if (kv.keyholder_ai_mode && ["off", "manual", "auto"].indexOf(kv.keyholder_ai_mode.toLowerCase()) >= 0) {
+      s.keyholderAiMode = kv.keyholder_ai_mode.toLowerCase() as "off" | "manual" | "auto";
+    }
+    setB("allow_external_commands", v => { s.allowExternalCommands = v; });
+    if (kv.chat_status_bar_button && ["off", "modal", "app"].indexOf(kv.chat_status_bar_button.toLowerCase()) >= 0) {
+      s.chatStatusBarButton = kv.chat_status_bar_button.toLowerCase() as "off" | "modal" | "app";
+    }
+    setB("story_context", v => { s.storyContext = v; });
+    setB("chat_context", v => { s.chatContext = v; });
+    sectionsLoaded++;
+  }
+
+  for (let i = 0; i < profileSec.length; i++) {
+    const { name, kv } = profileSec[i];
+    const cid = resolvePortableCharId(kv.lorebook_id, name);
+    const ov = getProfileOverrides(cid);
+    if (kv.owns !== undefined) ov.owns = parseOwnsToken(kv.owns.replace(/,\s+/g, ","));
+    if (kv.role && ["dom", "sub", "switch", "neutral"].indexOf(kv.role.toLowerCase()) >= 0) ov.role = kv.role.toLowerCase();
+    if (kv.style && ["strict", "tease", "gentle", "playful", "cruel"].indexOf(kv.style.toLowerCase()) >= 0) ov.style = kv.style.toLowerCase();
+    if (kv.wear_attitude && ["enjoys", "neutral", "shy", "reluctant"].indexOf(kv.wear_attitude.toLowerCase()) >= 0) ov.wearAttitude = kv.wear_attitude.toLowerCase();
+    if (kv.reaction && ["quiet", "flustered", "composed", "vocal", "bratty"].indexOf(kv.reaction.toLowerCase()) >= 0) ov.reaction = kv.reaction.toLowerCase();
+    if (kv.public_play && ["thrill", "cautious", "avoids"].indexOf(kv.public_play.toLowerCase()) >= 0) ov.publicPlay = kv.public_play.toLowerCase();
+    if (kv.material && VALID_MATERIALS_LIST.indexOf(kv.material.toLowerCase()) >= 0) ov.material = kv.material.toLowerCase() as TetherMaterial;
+    if (kv.gag_style && ["ball", "ring", "bit", "dildo", "cloth", "tape"].indexOf(kv.gag_style.toLowerCase()) >= 0) ov.gagStyle = kv.gag_style.toLowerCase() as TetherGagStyle;
+    if (kv.safeword !== undefined) ov.safeword = normalizeTextToken(kv.safeword, 24, true);
+    if (kv.safe_signal !== undefined) ov.safeSignal = normalizeTextToken(kv.safe_signal, 40, true);
+    if (kv.limits !== undefined) ov.limits = normalizeLimitList(kv.limits.replace(/,\s+/g, ","));
+    if (kv.note !== undefined) ov.note = kv.note.slice(0, 120);
+    sectionsLoaded++;
+  }
+
+  for (let i = 0; i < restraintSec.length; i++) {
+    const { name, kv } = restraintSec[i];
+    if (!name || !kv.archetype) continue;
+    const arch = kv.archetype.toLowerCase() as TetherArchetype;
+    if (!ARCHETYPE_MAP[arch]) { warnings.push(`Skipped unknown archetype "${kv.archetype}" for "${name}".`); continue; }
+    const pid = resolvePortableCharId(kv.persona || PROTAGONIST_ID);
+    const p = ensurePersona(pid);
+    const wid = resolvePortableCharId(kv.wearer_lorebook_id || PROTAGONIST_ID);
+    let existing: TetherRestraint | null = null;
+    for (const rid of Object.keys(p.restraints || {})) {
+      const r = p.restraints[rid];
+      if (r && r.wearerId === wid && r.name.toLowerCase() === name.toLowerCase()) { existing = r; break; }
+    }
+    const base = existing ? safeClone(existing) : makeRestraintRecord(wid, { archetype: arch, name, equipped: false });
+    base.name = name;
+    base.archetype = arch;
+    base.zone = ARCHETYPE_MAP[arch].zone;
+    if (kv.material && VALID_MATERIALS_LIST.indexOf(kv.material.toLowerCase()) >= 0) base.material = kv.material.toLowerCase() as TetherMaterial;
+    if (kv.tightness && ["light", "snug", "tight", "strict"].indexOf(kv.tightness.toLowerCase()) >= 0) base.tightness = kv.tightness.toLowerCase() as TetherTightness;
+    if (kv.hand_position && ["front", "behind_back", "overhead", "spread"].indexOf(kv.hand_position.toLowerCase()) >= 0) base.handPosition = kv.hand_position.toLowerCase() as TetherHandPosition;
+    if (kv.self_link && ["unlinked", "short", "long"].indexOf(kv.self_link.toLowerCase()) >= 0) base.selfLink = kv.self_link.toLowerCase() as TetherSelfLink;
+    if (kv.vision_level && ["blackout", "partial"].indexOf(kv.vision_level.toLowerCase()) >= 0) base.visionLevel = kv.vision_level.toLowerCase() as TetherVisionLevel;
+    if (kv.hearing_level && ["muffled", "blocked"].indexOf(kv.hearing_level.toLowerCase()) >= 0) base.hearingLevel = kv.hearing_level.toLowerCase() as TetherHearingLevel;
+    if (kv.gag_style && ["ball", "ring", "bit", "dildo", "cloth", "tape"].indexOf(kv.gag_style.toLowerCase()) >= 0) base.gagStyle = kv.gag_style.toLowerCase() as TetherGagStyle;
+    if (kv.collar_style && ["standard", "posture"].indexOf(kv.collar_style.toLowerCase()) >= 0) base.collarStyle = kv.collar_style.toLowerCase() as TetherCollarStyle;
+    if (kv.belt_style && ["belt", "corset"].indexOf(kv.belt_style.toLowerCase()) >= 0) base.beltStyle = kv.belt_style.toLowerCase() as TetherBeltStyle;
+    if (kv.hood_style && ["full_hood", "open_harness"].indexOf(kv.hood_style.toLowerCase()) >= 0) base.hoodStyle = kv.hood_style.toLowerCase() as TetherHoodStyle;
+    if (kv.hood_covers_mouth !== undefined) base.hoodCoversMouth = parseDataBool(kv.hood_covers_mouth) === true;
+    if (kv.hood_covers_ears !== undefined) base.hoodCoversEars = parseDataBool(kv.hood_covers_ears) === true;
+    if (kv.leash_attached !== undefined) base.leashAttached = parseDataBool(kv.leash_attached) === true;
+    if (kv.orgasm_lock_modifier !== undefined) base.orgasmLockModifier = parseDataBool(kv.orgasm_lock_modifier) !== false;
+    if (kv.concealment && ["exposed", "under_clothes", "auto"].indexOf(kv.concealment.toLowerCase()) >= 0) base.concealment = kv.concealment.toLowerCase() as TetherConcealment;
+    if (kv.connection_mode && ["wifi", "bluetooth"].indexOf(kv.connection_mode.toLowerCase()) >= 0) base.connectionMode = kv.connection_mode.toLowerCase() as "wifi" | "bluetooth";
+    if (kv.hook_a_enabled !== undefined) base.hookAEnabled = parseDataBool(kv.hook_a_enabled) === true;
+    if (kv.accessory_slot !== undefined) base.accessorySlot = kv.accessory_slot.slice(0, 24);
+    if (kv.v5_tags !== undefined) base.v5Tags = kv.v5_tags;
+    if (kv.note !== undefined) base.note = kv.note.slice(0, 120);
+    if (kv.knows_keyholder !== undefined) base.knowsKeyholder = parseDataBool(kv.knows_keyholder) !== false;
+    if (kv.key_location !== undefined) base.keyLocation = kv.key_location.slice(0, 80);
+
+    const reqEquipped = kv.equipped !== undefined ? parseDataBool(kv.equipped) : (existing ? existing.equipped : false);
+    let finalEquipped = reqEquipped === true;
+    if (finalEquipped) {
+      if (!passesAdultGate() || !isEntityAdult(wid)) {
+        finalEquipped = false;
+        warnings.push(`"${name}" loaded unworn (adult gate).`);
+      } else if (!checkHardLimitsForRestraint(wid, base).ok) {
+        finalEquipped = false;
+        warnings.push(`"${name}" loaded unworn (hard limit conflict).`);
+      } else if (!checkZoneCollisions(p, wid, base).ok) {
+        finalEquipped = false;
+        warnings.push(`"${name}" loaded unworn (zone collision).`);
+      }
+    }
+    base.equipped = finalEquipped;
+    if (finalEquipped) {
+      base.equippedAtTs = base.equippedAtTs || nowTs;
+      let lm: TetherLockMode = (kv.lock_mode && ["none", "keyholder", "timed", "timed_keyholder", "remote_smart"].indexOf(kv.lock_mode.toLowerCase()) >= 0)
+        ? kv.lock_mode.toLowerCase() as TetherLockMode
+        : (existing ? existing.lockMode : "none");
+      const tMin = kv.timer_minutes !== undefined ? Number(kv.timer_minutes) : NaN;
+      const validTimer = Number.isFinite(tMin) && tMin > 0;
+      if (lm === "timed" && !validTimer) {
+        lm = "none";
+        warnings.push(`"${name}" downgraded timed → none (missing timer_minutes).`);
+      } else if (lm === "timed_keyholder" && !validTimer) {
+        lm = "keyholder";
+        warnings.push(`"${name}" downgraded timed_keyholder → keyholder (missing timer_minutes).`);
+      }
+      base.lockMode = lm;
+      if (lm === "none") {
+        resetRestraintLock(base, false);
+      } else {
+        base.keyholderId = kv.keyholder ? resolvePortableCharId(kv.keyholder) : base.keyholderId;
+        base.lockedSinceTs = nowTs;
+        if (lm === "timed" || lm === "timed_keyholder") {
+          base.timerDurationMin = tMin;
+          base.unlockAtTs = nowTs + tMin;
+          base.timerReady = false;
+        }
+      }
+    } else {
+      base.equippedAtTs = null;
+      resetRestraintLock(base, false);
+    }
+    base.effectiveConcealed = computeEffectiveConcealed(p, base);
+    p.restraints[base.restraintId] = base;
+    sectionsLoaded++;
+  }
+
+  for (let i = 0; i < connectionSec.length; i++) {
+    const { name, kv } = connectionSec[i];
+    const pid = resolvePortableCharId(kv.persona || PROTAGONIST_ID);
+    const p = ensurePersona(pid);
+    const wid = resolvePortableCharId(kv.wearer_lorebook_id || PROTAGONIST_ID);
+    const findByName = (n: string): TetherRestraint | null => {
+      const target = String(n || "").trim().toLowerCase();
+      for (const rid of Object.keys(p.restraints || {})) {
+        const r = p.restraints[rid];
+        if (r && r.wearerId === wid && r.name.toLowerCase() === target) return r;
+      }
+      return null;
+    };
+    const fromR = findByName(kv.from);
+    const toR = findByName(kv.to);
+    if (!fromR || !toR || !fromR.equipped || !toR.equipped) {
+      warnings.push(`Skipped connection "${name}": both restraints must be worn.`);
+      continue;
+    }
+    const linkType = (kv.link_type || "strap").toLowerCase() as TetherLinkType;
+    const slack = (kv.slack || "short").toLowerCase() as TetherSlack;
+    if (!checkHardLimitsForConnection(wid, fromR, toR, slack, linkType).ok) {
+      warnings.push(`Skipped connection "${name}": hard limit conflict.`);
+      continue;
+    }
+    const locked = parseDataBool(kv.locked || "false") === true;
+    const kh = kv.keyholder ? resolvePortableCharId(kv.keyholder) : null;
+    const res = addConnection(p, wid, fromR.restraintId, toR.restraintId, linkType, slack, locked, kv.note || "", true);
+    if (res.ok && res.connection && kh) res.connection.keyholderId = kh;
+    sectionsLoaded++;
+  }
+
+  for (let i = 0; i < setSec.length; i++) {
+    const { name, kv } = setSec[i];
+    if (!name || !kv.items) continue;
+    const pid = resolvePortableCharId(kv.persona || PROTAGONIST_ID);
+    const p = ensurePersona(pid);
+    const items = kv.items.split(",").map(parseSetItemSpec).filter(Boolean);
+    if (items.length === 0) continue;
+    const setId = `custom_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+    const defConns: { fromArchetype: TetherArchetype; toArchetype: TetherArchetype; linkType: TetherLinkType; slack: TetherSlack }[] = [];
+    if (kv.default_connections) {
+      const specs = kv.default_connections.split(",");
+      for (let si = 0; si < specs.length; si++) {
+        const m = /^\s*([a-z_]+)\s*->\s*([a-z_]+)\s+([a-z_]+)\s+([a-z_]+)\s*$/i.exec(specs[si]);
+        if (m) defConns.push({ fromArchetype: m[1].toLowerCase() as TetherArchetype, toArchetype: m[2].toLowerCase() as TetherArchetype, linkType: m[3].toLowerCase() as TetherLinkType, slack: m[4].toLowerCase() as TetherSlack });
+      }
+    }
+    p.sets[setId] = {
+      setId,
+      name,
+      builtIn: false,
+      items,
+      ...(defConns.length ? { defaultConnections: defConns } : {}),
+      ...(kv.default_posture ? { defaultPosture: kv.default_posture.toLowerCase() as TetherPosture } : {}),
+      ...(kv.default_anchor_kind ? { defaultAnchorKind: kv.default_anchor_kind.toLowerCase() as TetherAnchorKind } : {}),
+      ...(kv.default_anchor_label ? { defaultAnchorLabel: kv.default_anchor_label } : {}),
+      ...(kv.default_anchor_slack ? { defaultAnchorSlack: kv.default_anchor_slack.toLowerCase() as TetherSlack } : {})
+    };
+    sectionsLoaded++;
+  }
+
+  const activeP = ensurePersona(activePersonaId);
+  for (const wid of Object.keys(activeP.wearerState || {})) {
+    deriveWearerState(activeP, wid);
+  }
+  return { sectionsLoaded, warnings };
+}
+
+async function saveTetherDataToLorebook(): Promise<void> {
+  const text = exportTetherLorebookData();
+  try {
+    const perm = (api.v1 as any).permissions;
+    if (perm && typeof perm.has === "function" && !(await perm.has("lorebookEdit"))
+      && !(await perm.request("lorebookEdit", 'Tether writes its data into the lorebook entry "Tether Data".'))) {
+      setNotice("Not saved. Tether needs permission to edit the Lorebook.", "warn");
+      return;
+    }
+    const entries = (await api.v1.lorebook.entries()) || [];
+    const existing = entries.find((e: any) => e && String(e.displayName || "").trim() === "Tether Data");
+    if (existing) await api.v1.lorebook.updateEntry(existing.id, { text });
+    else await api.v1.lorebook.createEntry({ displayName: "Tether Data", text, enabled: false, keys: [] });
+    setNotice("Saved <<<TETHER_DATA>>> to Lorebook.", "ok");
+  } catch {
+    setNotice("Could not write Lorebook entry (check permission).", "warn");
+  }
+}
+
+async function loadTetherDataFromLorebook(): Promise<void> {
+  let list: any[] = [];
+  try {
+    const lRes = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: true }, 8000);
+    list = Array.isArray(lRes && lRes.entries) ? lRes.entries : (Array.isArray(lRes) ? lRes : []);
+  } catch {}
+  if (!list.length) {
+    try { list = (await api.v1.lorebook.entries()) || []; } catch {}
+  }
+  const res = importTetherLorebookData(list);
+  await saveState();
+  await syncAllPulseModifiersForActivePersona();
+  const p = ensurePersona(activePersonaId);
+  for (const rid of Object.keys(p.restraints || {})) {
+    const r = p.restraints[rid];
+    if (r && r.equipped && r.hookAEnabled && !r.effectiveConcealed) await syncRestraintAddToDressr(r);
+  }
+  await pushContext();
+  await syncChatButton();
+  if (res.sectionsLoaded === 0) {
+    setNotice("No <<<TETHER_DATA>>> blocks found.", "info");
+  } else if (res.warnings.length > 0) {
+    setNotice(`Loaded ${res.sectionsLoaded} section(s). ${res.warnings[0]}`, "warn");
+  } else {
+    setNotice(`Loaded ${res.sectionsLoaded} section(s) from <<<TETHER_DATA>>>.`, "ok");
+  }
+}
+
+// ============================================================================
+// PART 4C: naiphone:tether:* Cross-App Bus (Section 10.2)
+// ============================================================================
+
+async function broadcastTetherReady(): Promise<void> {
+  await extClient.broadcastHook({
+    type: "naiphone:tether:ready",
+    providerId: "tether",
+    apiVersion: "1.0"
+  });
+}
+
+async function handleTetherBusMessage(type: string, data: any, fromId: string): Promise<void> {
+  const reqId = String(data.requestId || "");
+  if (type === "naiphone:tether:query") {
+    const pid = data.personaId ? String(data.personaId) : activePersonaId;
+    const p = state.personas[pid];
+    const wearers: any[] = [];
+    if (p && passesAdultGate()) {
+      const filterIds: string[] | null = Array.isArray(data.wearerIds) ? data.wearerIds.map((x: any) => String(x)) : null;
+      const seen: Record<string, boolean> = {};
+      for (const rid of Object.keys(p.restraints || {})) {
+        const r = p.restraints[rid];
+        if (!r || !r.equipped || seen[r.wearerId]) continue;
+        if (filterIds && filterIds.indexOf(r.wearerId) < 0) continue;
+        if (!isEntityAdult(r.wearerId)) continue;
+        seen[r.wearerId] = true;
+        const ws = deriveWearerState(p, r.wearerId);
+        const worn = getEquippedRestraints(p, r.wearerId);
+        const conns = getWearerConnections(p, r.wearerId);
+        wearers.push({
+          wearerId: r.wearerId,
+          handsState: ws.handsState,
+          dexterity: ws.dexterity,
+          phoneAccess: ws.phoneAccess,
+          mobility: ws.mobility,
+          sightState: ws.sightState,
+          speechState: ws.speechState,
+          hearingState: ws.hearingState,
+          chastityState: ws.chastityState,
+          posture: ws.posture,
+          anchor: ws.anchor,
+          connections: conns.map(c => ({ connectionId: c.connectionId, fromRestraintId: c.fromRestraintId, toRestraintId: c.toRestraintId, linkType: c.linkType, slack: c.slack, locked: c.locked })),
+          restraints: worn.map(x => ({ restraintId: x.restraintId, name: x.name, archetype: x.archetype, zone: x.zone, tightness: x.tightness, lockMode: x.lockMode, keyholderId: x.keyholderId, effectiveConcealed: x.effectiveConcealed, outOfRange: x.outOfRange }))
+        });
+      }
+    }
+    await extClient.sendHookReply(fromId, { type: "naiphone:tether:result", requestId: reqId, wearers });
+    return;
+  }
+
+  if (type === "naiphone:tether:command") {
+    const action = String(data.action || "").trim().toLowerCase();
+    const pid = data.personaId ? String(data.personaId) : activePersonaId;
+    const p = state.personas[pid];
+    const wid = String(data.wearerId || "");
+    const cmdKh = data.keyholderId ? String(data.keyholderId) : "";
+
+    if (action === "release") {
+      const affectedIds: string[] = [];
+      if (p) {
+        const targets = wid === "*" ? Object.keys(p.wearerState || {}) : [wid];
+        for (let i = 0; i < targets.length; i++) {
+          const worn = getEquippedRestraints(p, targets[i]);
+          for (let j = 0; j < worn.length; j++) {
+            affectedIds.push(worn[j].restraintId);
+            await syncRestraintRemoveFromDressr(worn[j], { force: true, restoreReplaced: true });
+          }
+          releaseAllForWearer(p, targets[i]);
+          await clearPulseModifier(targets[i], pid);
+          dropHeldTier1ForWearer(targets[i]);
+        }
+        await saveState();
+        await pushContext();
+      }
+      await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: true, affectedIds });
+      return;
+    }
+
+    if (!state.settings.allowExternalCommands) {
+      await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "External commands disabled." });
+      return;
+    }
+    if (!p || !passesAdultGate() || !isEntityAdult(wid)) {
+      await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Adult gate failed." });
+      return;
+    }
+
+    const isAuthorized = (r: TetherRestraint): boolean => {
+      if (!r.keyholderId || r.lockMode === "none") return true;
+      return !!cmdKh && r.keyholderId === cmdKh;
+    };
+
+    const worn = getEquippedRestraints(p, wid);
+    const affectedIds: string[] = [];
+
+    if (action === "disconnect") {
+      const cid = String(data.connectionId || "");
+      const conn = p.connections.find(c => c.connectionId === cid && c.wearerId === wid);
+      if (!conn) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Connection not found." });
+        return;
+      }
+      if (conn.locked && conn.keyholderId && conn.keyholderId !== cmdKh) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Unauthorized keyholder." });
+        return;
+      }
+      removeConnection(p, cid);
+      affectedIds.push(cid);
+    } else if (action === "tug") {
+      const collar = worn.find(r => r.archetype === "collar" && r.leashAttached);
+      const ws = ensureWearerState(p, wid);
+      if (!collar && (!ws.anchor || ws.anchor.kind !== "leash")) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "No leash attached." });
+        return;
+      }
+      if (collar && collar.outOfRange) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Out of range." });
+        return;
+      }
+      const res = tugLeashForWearer(p, wid);
+      if (!res.ok) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: res.reason });
+        return;
+      }
+      if (collar) affectedIds.push(collar.restraintId);
+    } else if (action === "unlock" || action === "add_time") {
+      let targets: TetherRestraint[] = [];
+      if (data.restraintId) {
+        const r = p.restraints[String(data.restraintId)];
+        if (r && r.equipped && r.wearerId === wid) targets = [r];
+      } else if (action === "unlock") {
+        targets = worn.filter(r => r.lockMode !== "none" && isAuthorized(r));
+      } else {
+        targets = worn.filter(r => (r.lockMode === "timed" || r.lockMode === "timed_keyholder") && isAuthorized(r));
+      }
+      if (targets.length === 0) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "No matching authorized restraint." });
+        return;
+      }
+      const mins = Number(data.minutes || 0);
+      if (action === "add_time" && (!Number.isFinite(mins) || mins <= 0)) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Invalid minutes." });
+        return;
+      }
+      for (let i = 0; i < targets.length; i++) {
+        const r = targets[i];
+        if (!isAuthorized(r) || r.outOfRange) continue;
+        if (action === "unlock") {
+          unlockRestraint(p, r);
+          await syncRestraintLockToDressr(r, false, false);
+          affectedIds.push(r.restraintId);
+        } else {
+          addTimeToRestraint(p, r, mins);
+          affectedIds.push(r.restraintId);
+        }
+      }
+      if (affectedIds.length === 0) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Unauthorized or out of range." });
+        return;
+      }
+    } else if (action === "tighten" || action === "loosen") {
+      let target: TetherRestraint | null = null;
+      if (data.restraintId) {
+        const r = p.restraints[String(data.restraintId)];
+        if (r && r.equipped && r.wearerId === wid) target = r;
+      } else {
+        const eligible = worn.filter(isAuthorized).sort((a, b) => (b.lastControlledAt || 0) - (a.lastControlledAt || 0));
+        target = eligible[0] || null;
+      }
+      if (!target || !isAuthorized(target)) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "No authorized target restraint." });
+        return;
+      }
+      if (target.outOfRange) {
+        await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: "Out of range." });
+        return;
+      }
+      if (action === "tighten") {
+        const res = tightenRestraint(p, target, true);
+        if (!res.ok) {
+          await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: res.reason });
+          return;
+        }
+      } else {
+        loosenRestraint(p, target);
+      }
+      affectedIds.push(target.restraintId);
+    } else {
+      await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: false, error: `Unknown action: ${action}` });
+      return;
+    }
+
+    await syncPulseModifierForWearer(p, wid);
+    await saveState();
+    await pushContext();
+    await extClient.sendHookReply(fromId, { type: "naiphone:tether:commandAck", requestId: reqId, ok: true, affectedIds });
+  }
 }
 
 async function handleNarrativePassage(data: any): Promise<void> {
@@ -4078,23 +6990,42 @@ async function handleNarrativePassage(data: any): Promise<void> {
     }
   }
 
+  let scanChanged = false;
   if (isChat) {
     const msgs = Array.isArray(data.messages) ? data.messages : [];
-    const firstMsgId = msgs.length > 0 && msgs[0] && msgs[0].msgId ? String(msgs[0].msgId) : "";
-    if (deltas.length > 0 && tid && firstMsgId) {
+    const createdEntries: TetherAppliedChat[] = [];
+    for (let mi = 0; mi < msgs.length; mi++) {
+      const m = msgs[mi];
+      const mid = m && m.msgId ? String(m.msgId) : "";
+      if (!tid || !mid) continue;
       state.undoSeq++;
-      state.appliedChat.push({
+      const mEntry: TetherAppliedChat = {
         seq: state.undoSeq,
         personaId: activePersonaId,
         threadId: tid,
-        msgIds: [firstMsgId],
+        msgIds: [mid],
         atTs: nowTs,
         pulseEventIds: [],
-        deltas
-      });
-      if (state.appliedChat.length > MAX_APPLIED_CHAT) {
-        state.appliedChat = state.appliedChat.slice(-MAX_APPLIED_CHAT);
+        deltas: mi === 0 ? deltas : []
+      };
+      state.appliedChat.push(mEntry);
+      createdEntries.push(mEntry);
+      if (!p.mutedThreads || p.mutedThreads.indexOf(tid) < 0) {
+        const msgData = { ...data, messages: [m], text: String((m && m.text) || "") };
+        if (await scanPassageForRestraintCues(p, msgData, mEntry, true, tid)) scanChanged = true;
       }
+      const consumed = consumePendingPulseEvents(p, []);
+      if (consumed.length > 0) mEntry.pulseEventIds.push(...consumed);
+    }
+    for (let ci = 0; ci < createdEntries.length; ci++) {
+      const ce = createdEntries[ci];
+      if (ce.deltas.length === 0 && ce.pulseEventIds.length === 0) {
+        const hasHeld = Object.keys(heldTier1ByWearer).some(k => heldTier1ByWearer[k] && heldTier1ByWearer[k]!.passageSeq === ce.seq);
+        if (!hasHeld) state.appliedChat = state.appliedChat.filter(e => e.seq !== ce.seq);
+      }
+    }
+    if (state.appliedChat.length > MAX_APPLIED_CHAT) {
+      state.appliedChat = state.appliedChat.slice(-MAX_APPLIED_CHAT);
     }
   } else {
     const h = hashText(String(data.text || ""));
@@ -4103,27 +7034,40 @@ async function handleNarrativePassage(data: any): Promise<void> {
       hashes.push(h);
       await setPassageHashes(hashes);
     }
-    if (deltas.length > 0 && h) {
+    let sEntry: TetherAppliedStory | null = null;
+    if (h) {
       state.undoSeq++;
-      state.appliedStory.push({
+      sEntry = {
         seq: state.undoSeq,
         personaId: activePersonaId,
         hash: h,
         atTs: nowTs,
         pulseEventIds: [],
         deltas
-      });
+      };
+      state.appliedStory.push(sEntry);
       if (state.appliedStory.length > MAX_APPLIED_STORY) {
         state.appliedStory = state.appliedStory.slice(-MAX_APPLIED_STORY);
       }
     }
+    if (!tid || p.mutedThreads.indexOf(tid) < 0) {
+      scanChanged = await scanPassageForRestraintCues(p, data, sEntry, false, tid);
+    }
+    if (sEntry) {
+      const consumed = consumePendingPulseEvents(p, []);
+      if (consumed.length > 0) sEntry.pulseEventIds.push(...consumed);
+      if (sEntry.deltas.length === 0 && sEntry.pulseEventIds.length === 0) {
+        const hasHeld = Object.keys(heldTier1ByWearer).some(k => heldTier1ByWearer[k] && heldTier1ByWearer[k]!.passageSeq === sEntry!.seq);
+        if (!hasHeld) state.appliedStory = state.appliedStory.filter(e => e.seq !== sEntry!.seq);
+      }
+    }
   }
 
-  if (deltas.length > 0 || !isChat) {
+  if (deltas.length > 0 || scanChanged || !isChat) {
     await saveState();
     await pushContext();
   } else if (tid && (channelByThread[tid] || "text") !== oldChannel) {
-    await pushContext();   // 1.0.1: a host before API 1.14 tells the change only with the passage
+    await pushContext();   // 1.1.0: a host before API 1.14 tells the change only with the passage
   }
 }
 
@@ -4132,7 +7076,7 @@ async function handleMessagesRemoved(data: any): Promise<void> {
   const tid = String(data.threadId || "");
   const removed = Array.isArray(data.msgIds) ? data.msgIds.map((x: any) => String(x)) : [];
   if (!tid || !removed.length) return;
-  const changed = removeChatEntries(tid, removed, false).length > 0;
+  const changed = (await removeChatEntries(tid, removed, false)).length > 0;
   if (changed) {
     await saveState();
     await pushContext();
@@ -4200,19 +7144,47 @@ async function loadChannels(): Promise<void> {
 }
 
 async function handleReplyRewrite(data: any): Promise<void> {
+  const tid = String(data.threadId || "");
+  const msgIds = Array.isArray(data.msgIds) ? data.msgIds.map((x: any) => String(x)) : [];
   if (String(data.phase || "") !== "start") {
+    if (tid) delete activeReplyRewritesByThread[tid];
+    // Resume any deferred Tier 2 result if not removed
+    let resumed = false;
+    const p = ensurePersona(activePersonaId);
+    for (const wid of Object.keys(deferredTier2ByWearer)) {
+      const def = deferredTier2ByWearer[wid];
+      if (!def || (tid && def.threadId !== tid)) continue;
+      deferredTier2ByWearer[wid] = null;
+      const ws = ensureWearerState(p, wid);
+      if (ws.controlEpoch !== def.epoch) continue;
+      const entry = def.passageSeq > 0 ? findUndoEntryBySeq(def.passageSeq, def.isChat) : null;
+      if (def.result) {
+        heldTier1ByWearer[wid] = null;
+        const newDeltas: TetherDelta[] = [];
+        await applyTier2Action(p, wid, def.keyholderId, def.result, newDeltas);
+        if (entry && newDeltas.length > 0) entry.deltas.push(...newDeltas);
+        resumed = true;
+      } else {
+        const held = heldTier1ByWearer[wid];
+        heldTier1ByWearer[wid] = null;
+        if (held && held.controlEpoch === def.epoch) {
+          await held.apply(entry);
+          resumed = true;
+        }
+      }
+    }
+    if (resumed) await saveState();
     await pushContext();
     return;
   }
   try {
+    if (tid && msgIds.length > 0) activeReplyRewritesByThread[tid] = msgIds;
     await loadState();
     const real = state;
     let message: ReturnType<typeof buildContextMessage>;
     state = safeClone(real);
     try {
-      const tid = String(data.threadId || "");
-      const msgIds = Array.isArray(data.msgIds) ? data.msgIds.map((x: any) => String(x)) : [];
-      removeChatEntries(tid, msgIds, false);
+      await removeChatEntries(tid, msgIds, false);
       message = buildContextMessage();
     } finally {
       state = real;
@@ -4482,7 +7454,141 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       chip(`posture: ${ws.posture.replace(/_/g, " ")}`)
     ];
     if (ws.anchor) chips.push(chip(`anchor: ${ws.anchor.label} (${ws.anchor.slack})`, C.warn));
+    // Vibes active synergy pill (Section 9.3)
+    const vActive = vibesActiveByWearer[wid];
+    if (state.settings.integrations.vibes && vActive && vActive.length > 0 && (ws.handsState !== "free" || ws.chastityState === "locked")) {
+      chips.push(chip("📳 Vibes active", C.accentBright));
+    }
+    // External Teasr / Dressr groin lock badge (Section 9.4)
+    const extGroin = externalGroinLockByWearer[wid];
+    if (state.settings.integrations.teasr && extGroin && extGroin.locked) {
+      chips.push(chip(`🔒 ${extGroin.name || "External chastity"}${extGroin.keyholder ? " (" + extGroin.keyholder + ")" : ""}`, C.warn));
+    }
     cardContent.push({ kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: chips });
+
+    // Pulse event badges (Section 7)
+    const pNotice = pulseNoticeByWearer[wid];
+    if (pNotice && pNotice.overstimBadge) {
+      cardContent.push({
+        kind: "row",
+        style: { gap: "6px", alignItems: "center", background: "rgba(251,113,133,0.14)", padding: "5px 6px", borderRadius: "6px", border: `1px solid ${C.accentBright}` },
+        content: [
+          txt("Check in / loosen?", { color: C.accentBright, fontSize: "11px", flex: "1" }),
+          btn("Dismiss", "pulse:dismiss_overstim", { wearerId: wid }, { fontSize: "10px", padding: "2px 6px" })
+        ]
+      });
+    }
+    if (pNotice && pNotice.tensionBroke) {
+      cardContent.push({
+        kind: "row",
+        style: { gap: "6px", alignItems: "center", background: "rgba(56,189,248,0.14)", padding: "5px 6px", borderRadius: "6px", border: `1px solid ${C.info}` },
+        content: [
+          txt("Tension broke", { color: C.info, fontSize: "11px", flex: "1" }),
+          btn("OK", "pulse:dismiss_tension", { wearerId: wid }, { fontSize: "10px", padding: "2px 6px" })
+        ]
+      });
+    }
+
+    // Keyholder AI controller row (Section 6)
+    const khIds = getWearerKeyholderIds(p, wid);
+    if (khIds.length > 0) {
+      const activeKh = pickKeyholderForWearer(p, wid) || khIds[0];
+      const khRow: ExtUiNode[] = [
+        btn(`Let ${getCharacterName(activeKh)} act now`, "keyholder:act_now", { wearerId: wid }, { background: C.accent, color: "#fff", fontSize: "11px", padding: "3px 7px" })
+      ];
+      if (khIds.length > 1) {
+        for (let ki = 0; ki < khIds.length; ki++) {
+          const kid = khIds[ki];
+          khRow.push(btn(
+            getCharacterName(kid),
+            "keyholder:select",
+            { wearerId: wid, keyholderId: kid },
+            kid === activeKh ? { background: C.info, color: "#000", fontSize: "10px", padding: "2px 5px" } : { fontSize: "10px", padding: "2px 5px" }
+          ));
+        }
+      }
+      cardContent.push({ kind: "row", style: { flexWrap: "wrap", gap: "4px", alignItems: "center" }, content: khRow });
+      cardContent.push({
+        kind: "row",
+        style: { gap: "3px", alignItems: "center" },
+        content: [
+          txt("AI:", { fontSize: "10px", color: C.muted }),
+          ...(["inherit", "off", "manual", "auto"] as const).map(ov => btn(
+            ov,
+            "keyholder:set_override",
+            { wearerId: wid, mode: ov },
+            (ws.keyholderAiOverride || "inherit") === ov ? { background: C.accent, color: "#fff", fontSize: "10px", padding: "2px 5px" } : { fontSize: "10px", padding: "2px 5px" }
+          ))
+        ]
+      });
+    }
+
+    // Dressr sync chips & Tier 1 confirmation chips
+    const rmChips = dressrRemovedChips.filter(c => c.wearerId === wid);
+    for (let ci = 0; ci < rmChips.length; ci++) {
+      const ch = rmChips[ci];
+      cardContent.push({
+        kind: "row",
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        content: [
+          txt(`${ch.name} came off in Dressr.`, { fontSize: "10px", color: C.warn, flex: "1" }),
+          btn("Take off", "dressr:take_off", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" }),
+          btn("Put back on", "dressr:put_back", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" })
+        ]
+      });
+    }
+    const ulChips = dressrUnlockedChips.filter(c => c.wearerId === wid);
+    for (let ci = 0; ci < ulChips.length; ci++) {
+      const ch = ulChips[ci];
+      cardContent.push({
+        kind: "row",
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        content: [
+          txt(`${ch.name} unlocked in Dressr.`, { fontSize: "10px", color: C.warn, flex: "1" }),
+          btn("Unlock", "dressr:unlock_here", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" }),
+          btn("Lock again", "dressr:relock", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" })
+        ]
+      });
+    }
+    const t1UlChips = pendingUnlockChips.filter(c => c.wearerId === wid);
+    for (let ci = 0; ci < t1UlChips.length; ci++) {
+      const ch = t1UlChips[ci];
+      cardContent.push({
+        kind: "row",
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        content: [
+          txt(`${ch.actorName} opened ${ch.restraintName}?`, { fontSize: "10px", color: C.info, flex: "1" }),
+          btn("Unlock", "tier1:accept_unlock", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" }),
+          btn("Keep locked", "tier1:keep_locked", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" })
+        ]
+      });
+    }
+    const t1SwChips = pendingSwapChips.filter(c => c.wearerId === wid);
+    for (let ci = 0; ci < t1SwChips.length; ci++) {
+      const ch = t1SwChips[ci];
+      cardContent.push({
+        kind: "row",
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        content: [
+          txt(`Swap ${ch.oldName} for ${ch.candidate.name}?`, { fontSize: "10px", color: C.info, flex: "1" }),
+          btn("Swap", "tier1:accept_swap", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" }),
+          btn("Keep", "tier1:dismiss_swap", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" })
+        ]
+      });
+    }
+    const impChips = dressrImportHints.filter(c => c.wearerId === wid);
+    for (let ci = 0; ci < impChips.length; ci++) {
+      const ch = impChips[ci];
+      cardContent.push({
+        kind: "row",
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        content: [
+          txt(`Import ${ch.label} from Dressr?`, { fontSize: "10px", color: C.info, flex: "1" }),
+          btn("Import", "dressr:import", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" }),
+          btn("Dismiss", "dressr:dismiss_import", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" })
+        ]
+      });
+    }
 
     // Comfort check-in badge
     if (ws.comfortWarned) {
@@ -4847,6 +7953,20 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
     });
   }
   if (formDraft.lockMode !== "none") {
+    const khOpts = getAdultWearerOptions();
+    formContent.push({
+      kind: "row",
+      style: { gap: "4px", flexWrap: "wrap", alignItems: "center" },
+      content: [
+        txt("Keyholder:", { fontSize: "10px", color: C.muted }),
+        ...khOpts.map(w => btn(
+          w.name,
+          "form:keyholder",
+          { val: w.id },
+          (formDraft.keyholderId || activePersonaId) === w.id ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
+        ))
+      ]
+    });
     formContent.push({
       kind: "textInput",
       fieldKey: "form_key_location",
@@ -4857,6 +7977,42 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       style: inputStyle()
     });
   }
+  if (formDraft.lockMode === "remote_smart") {
+    formContent.push({
+      kind: "row",
+      style: { gap: "4px", alignItems: "center" },
+      content: [
+        txt("Range:", { fontSize: "10px", color: C.muted }),
+        ...(["wifi", "bluetooth"] as const).map(cm => btn(
+          cm,
+          "form:conn_mode",
+          { val: cm },
+          (formDraft.connectionMode || "wifi") === cm ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
+        ))
+      ]
+    });
+  }
+  formContent.push({
+    kind: "row",
+    style: { gap: "6px", alignItems: "center", flexWrap: "wrap" },
+    content: [
+      btn(
+        `Sync to Dressr: ${formDraft.hookAEnabled !== false ? "ON" : "OFF"}`,
+        "form:toggle",
+        { field: "hookAEnabled" },
+        formDraft.hookAEnabled !== false ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
+      ),
+      {
+        kind: "textInput",
+        fieldKey: "form_accessory_slot",
+        label: "Dressr accessorySlot override",
+        initialValue: formDraft.accessorySlot || "",
+        placeholder: "auto (or e.g. left wrist / none)",
+        keepTyped: true,
+        style: inputStyle({ flex: "1" })
+      }
+    ]
+  });
   formContent.push({
     kind: "textInput",
     fieldKey: "form_note",
@@ -5079,8 +8235,43 @@ function buildSettingsScreen(): ExtUiNode[] {
         toggleRow("Auto-release unlocked scene gear on time skip (≥ 2h)", "autoReleaseOnTimeSkip"),
         toggleRow("Keep long-term wearables on time skip", "persistWearablesOnSkip"),
         toggleRow("Auto-drop gear when timed lock expires", "autoDropOnUnlock"),
+        toggleRow("Auto-loosen/release on Pulse overstimulated", "autoReleaseOnOverstim"),
+        toggleRow("Stop Vibes devices on Release All", "stopVibesOnReleaseAll"),
+        toggleRow("Opt-in fantasy traits (edge_addict / mind_fog)", "fantasyTraits"),
+        toggleRow("Allow external naiphone:tether:command", "allowExternalCommands"),
         toggleRow("Story context enabled", "storyContext"),
         toggleRow("Chat context enabled", "chatContext"),
+        txt("AI keyholder controller (tether_keyholder_turn)", { fontSize: "11px", color: C.subtext }),
+        {
+          kind: "row",
+          style: { gap: "4px" },
+          content: (["off", "manual", "auto"] as const).map(mode => btn(
+            mode === "off" ? "Off" : mode === "manual" ? "Manual" : "Auto",
+            "set:keyholder_ai",
+            { mode },
+            s.keyholderAiMode === mode ? { background: C.accent, color: "#fff", flex: "1", fontSize: "11px" } : { flex: "1", fontSize: "11px" }
+          ))
+        },
+        txt("Integrations", { fontSize: "11px", color: C.subtext }),
+        {
+          kind: "row",
+          style: { flexWrap: "wrap", gap: "4px" },
+          content: (["pulse", "dressr", "mapr", "vibes", "teasr"] as const).map(name => btn(
+            `${name}: ${s.integrations[name] ? "ON" : "OFF"}`,
+            "set:integration",
+            { name },
+            s.integrations[name] ? { background: C.accent, color: "#fff", fontSize: "10px", padding: "3px 6px" } : { fontSize: "10px", padding: "3px 6px" }
+          ))
+        },
+        txt("Lorebook portable data", { fontSize: "11px", color: C.subtext }),
+        {
+          kind: "row",
+          style: { gap: "6px" },
+          content: [
+            btn("Save <<<TETHER_DATA>>>", "data:save", {}, { flex: "1", background: C.accent, color: "#fff", fontSize: "11px" }),
+            btn("Load <<<TETHER_DATA>>>", "data:load", {}, { flex: "1", fontSize: "11px" })
+          ]
+        },
         txt("Messenger status bar button (⛓️)", { fontSize: "11px", color: C.subtext }),
         {
           kind: "row",
@@ -5261,6 +8452,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (d.form_key_location !== undefined) formDraft.keyLocation = String(d.form_key_location);
   if (d.form_timer_min !== undefined) formDraft.timerMinutes = String(d.form_timer_min);
   if (d.form_note !== undefined) formDraft.note = String(d.form_note);
+  if (d.form_accessory_slot !== undefined) formDraft.accessorySlot = String(d.form_accessory_slot);
   if (d.custom_add_minutes !== undefined) customTimeMinutesDraft = String(d.custom_add_minutes);
   if (d.custom_set_name !== undefined) customSetNameDraft = String(d.custom_set_name);
   if (d.prof_safeword !== undefined) profileDraft.safeword = String(d.prof_safeword);
@@ -5281,44 +8473,95 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
 
   // Tactical actions
   if (id === "act:release_all") {
+    const affectedWearers = Object.keys(p.wearerState || {});
+    for (const rid of Object.keys(p.restraints || {})) {
+      const rr = p.restraints[rid];
+      if (rr && (rr.inOutfitApp || (Array.isArray(rr.replacedItems) && rr.replacedItems.length > 0))) {
+        await syncRestraintRemoveFromDressr(rr, { force: true, restoreReplaced: true });
+      }
+    }
     const n = releaseAllGlobal(p);
+    for (let wi = 0; wi < affectedWearers.length; wi++) {
+      await clearPulseModifier(affectedWearers[wi], activePersonaId);
+      dropHeldTier1ForWearer(affectedWearers[wi]);
+    }
+    await stopVibesForWearers(affectedWearers);
     slipFreeOfferId = null;
     setNotice(n > 0 ? `Released ${n} restraint${n === 1 ? "" : "s"}.` : "All restraints already released.", "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
   if (id === "act:release_wearer") {
-    const n = releaseAllForWearer(p, String(pl.wearerId || activePersonaId));
+    const wid = String(pl.wearerId || activePersonaId);
+    const worn = getEquippedRestraints(p, wid);
+    for (let wi = 0; wi < worn.length; wi++) {
+      await syncRestraintRemoveFromDressr(worn[wi], { force: true, restoreReplaced: true });
+    }
+    const n = releaseAllForWearer(p, wid);
+    await clearPulseModifier(wid, activePersonaId);
+    await stopVibesForWearers([wid]);
+    dropHeldTier1ForWearer(wid);
     setNotice(`Released ${n} restraint${n === 1 ? "" : "s"}.`, "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
   if (id === "act:comfort_ok" || id === "act:reassure") {
-    const r = reassureWearer(p, String(pl.wearerId || activePersonaId));
+    const wid = String(pl.wearerId || activePersonaId);
+    const r = reassureWearer(p, wid);
+    if (r.ok) await sendPulseEvent(p, wid, { event: "brake_release", brakeKind: "focus", delta: -15, reason: "reassured" });
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:tug_leash") {
-    const r = tugLeashForWearer(p, String(pl.wearerId || activePersonaId));
+    const wid = String(pl.wearerId || activePersonaId);
+    const r = tugLeashForWearer(p, wid);
+    if (r.ok) {
+      dropHeldTier1ForWearer(wid);
+      await sendPulseEvent(p, wid, { event: "excitation_delta", delta: 10, composureDelta: -12, reason: "leash tug" });
+    }
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:tighten" && p.restraints[pl.id]) {
-    const r = tightenRestraint(p, p.restraints[pl.id]);
+    const tr = p.restraints[pl.id];
+    const r = tightenRestraint(p, tr);
+    if (r.ok) {
+      dropHeldTier1ForWearer(tr.wearerId);
+      const prof = getEffectiveProfile(tr.wearerId);
+      if (isWearerReceptive(tr.wearerId) || isPainToPleasure(tr.wearerId)) {
+        await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 8, composureDelta: -8, reason: "restraints tightened" });
+      } else if (prof.wearAttitude === "reluctant") {
+        await sendPulseEvent(p, tr.wearerId, { event: "brake_delta", brakeKind: "focus", delta: 10, reason: "uncomfortable tightness" });
+      } else {
+        await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 3, composureDelta: -4, reason: "restraints tightened" });
+      }
+      await syncPulseModifierForWearer(p, tr.wearerId);
+    }
     setNotice(r.reason, r.ok ? "ok" : "error");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:loosen" && p.restraints[pl.id]) {
-    const r = loosenRestraint(p, p.restraints[pl.id]);
+    const tr = p.restraints[pl.id];
+    const r = loosenRestraint(p, tr);
+    if (r.ok) {
+      dropHeldTier1ForWearer(tr.wearerId);
+      await sendPulseEvent(p, tr.wearerId, { event: "brake_release", brakeKind: "focus", delta: -8, reason: "restraints loosened" });
+      await syncPulseModifierForWearer(p, tr.wearerId);
+    }
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:struggle" && p.restraints[pl.id]) {
-    const r = struggleRestraint(p, p.restraints[pl.id]);
+    const tr = p.restraints[pl.id];
+    const r = struggleRestraint(p, tr);
+    await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 5, composureDelta: -4, reason: "tested restraints" });
     slipFreeOfferId = r.canSlipFree ? pl.id : null;
     setNotice(r.reason, r.canSlipFree ? "warn" : "info");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:slip_free" && p.restraints[pl.id]) {
-    unequipRestraint(p, p.restraints[pl.id], true);
+    const tr = p.restraints[pl.id];
+    await syncRestraintRemoveFromDressr(tr, { force: true, restoreReplaced: true });
+    unequipRestraint(p, tr, true);
+    await syncPulseModifierForWearer(p, tr.wearerId);
     slipFreeOfferId = null;
     setNotice("Slipped free.", "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
@@ -5337,7 +8580,15 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:unlock" && p.restraints[pl.id]) {
-    const r = unlockRestraint(p, p.restraints[pl.id]);
+    const tr = p.restraints[pl.id];
+    const lockedMin = tr.lockedSinceTs !== null ? Math.max(0, currentNowTs() - tr.lockedSinceTs) : 0;
+    const r = unlockRestraint(p, tr);
+    if (r.ok) {
+      dropHeldTier1ForWearer(tr.wearerId);
+      await syncRestraintLockToDressr(tr, false, false);
+      await emitTimerExpiryPulseRelease(p, tr, lockedMin);
+      await syncPulseModifierForWearer(p, tr.wearerId);
+    }
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
@@ -5357,8 +8608,12 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       return;
     }
     pendingDeleteRestraintId = null;
-    const name = p.restraints[pl.id].name;
-    unequipRestraint(p, p.restraints[pl.id], true);
+    const tr = p.restraints[pl.id];
+    const name = tr.name;
+    await syncRestraintRemoveFromDressr(tr, { force: true, restoreReplaced: true });
+    unequipRestraint(p, tr, true);
+    await syncPulseModifierForWearer(p, tr.wearerId);
+    dropHeldTier1ForWearer(tr.wearerId);
     setNotice(`Removed ${name}.`, "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
@@ -5383,6 +8638,8 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "form:hood_style") { formDraft.hoodStyle = pl.val; await renderApp(); return; }
   if (id === "form:hearing") { formDraft.hearingLevel = pl.val; await renderApp(); return; }
   if (id === "form:lock") { formDraft.lockMode = pl.val; await renderApp(); return; }
+  if (id === "form:keyholder") { formDraft.keyholderId = String(pl.val || activePersonaId); await renderApp(); return; }
+  if (id === "form:conn_mode") { formDraft.connectionMode = pl.val; await renderApp(); return; }
   if (id === "form:toggle" && pl.field) { formDraft[pl.field] = !formDraft[pl.field]; await renderApp(); return; }
   if (id === "form:equip") {
     const opts = {
@@ -5402,8 +8659,14 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       hoodCoversEars: formDraft.hoodCoversEars,
       leashAttached: formDraft.leashAttached,
       orgasmLockModifier: formDraft.orgasmLockModifier,
-      concealment: formDraft.concealment || "auto",
+      connectionMode: formDraft.connectionMode || "wifi",
+    hookAEnabled: formDraft.hookAEnabled !== false,
+    accessorySlot: formDraft.accessorySlot || "",
+    concealment: formDraft.concealment || "auto",
       lockMode: formDraft.lockMode || "none",
+      connectionMode: formDraft.connectionMode || "wifi",
+      hookAEnabled: formDraft.hookAEnabled !== false,
+      accessorySlot: formDraft.accessorySlot || "",
       keyholderId: formDraft.lockMode === "none" ? null : (formDraft.keyholderId || activePersonaId),
       keyLocation: formDraft.keyLocation || "",
       timerDurationMin: parseInt(formDraft.timerMinutes, 10) || undefined,
@@ -5611,6 +8874,134 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     (state.settings as any)[pl.key] = !(state.settings as any)[pl.key];
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
+  if (id === "set:keyholder_ai" && pl.mode) {
+    state.settings.keyholderAiMode = pl.mode;
+    await saveState(); await renderApp(); return;
+  }
+  if (id === "set:integration" && pl.name) {
+    const k = pl.name as keyof typeof state.settings.integrations;
+    state.settings.integrations[k] = !state.settings.integrations[k];
+    if (k === "pulse" && !state.settings.integrations.pulse) {
+      await clearAllPulseModifiersForPersona(activePersonaId, false);
+    } else if (k === "pulse" && state.settings.integrations.pulse) {
+      await queryPulseState(undefined, 1500);
+      await syncAllPulseModifiersForActivePersona();
+    }
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "data:save") {
+    await saveTetherDataToLorebook();
+    await renderApp(); return;
+  }
+  if (id === "data:load") {
+    await loadTetherDataFromLorebook();
+    await renderApp(); return;
+  }
+  // Phase 3 Home chips & keyholder actions
+  if (id === "pulse:dismiss_overstim" && pl.wearerId) {
+    if (pulseNoticeByWearer[pl.wearerId]) pulseNoticeByWearer[pl.wearerId].overstimBadge = false;
+    await renderApp(); return;
+  }
+  if (id === "pulse:dismiss_tension" && pl.wearerId) {
+    if (pulseNoticeByWearer[pl.wearerId]) pulseNoticeByWearer[pl.wearerId].tensionBroke = false;
+    await renderApp(); return;
+  }
+  if (id === "keyholder:select" && pl.wearerId && pl.keyholderId) {
+    selectedKeyholderByWearer[pl.wearerId] = String(pl.keyholderId);
+    await renderApp(); return;
+  }
+  if (id === "keyholder:set_override" && pl.wearerId && pl.mode) {
+    ensureWearerState(p, String(pl.wearerId)).keyholderAiOverride = pl.mode;
+    await saveState(); await renderApp(); return;
+  }
+  if (id === "keyholder:act_now" && pl.wearerId) {
+    const res = await runKeyholderTurnForWearer(String(pl.wearerId), { manual: true });
+    setNotice(res.summary, res.ok ? "ok" : "warn");
+    await renderApp(); return;
+  }
+  if (id === "dressr:take_off" && pl.id) {
+    const r = p.restraints[pl.id];
+    if (r) { unequipRestraint(p, r, true); await syncPulseModifierForWearer(p, r.wearerId); }
+    dressrRemovedChips = dressrRemovedChips.filter(c => c.restraintId !== pl.id);
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "dressr:put_back" && pl.id) {
+    const r = p.restraints[pl.id];
+    if (r && passesAdultGate() && checkHardLimitsForRestraint(r.wearerId, r).ok) {
+      await syncRestraintAddToDressr(r);
+    } else if (r) {
+      setNotice(`Cannot put ${r.name} back on (limit or adult gate).`, "warn");
+    }
+    dressrRemovedChips = dressrRemovedChips.filter(c => c.restraintId !== pl.id);
+    await saveState(); await renderApp(); return;
+  }
+  if (id === "dressr:unlock_here" && pl.id) {
+    const r = p.restraints[pl.id];
+    if (r) { unlockRestraint(p, r); await syncPulseModifierForWearer(p, r.wearerId); }
+    dressrUnlockedChips = dressrUnlockedChips.filter(c => c.restraintId !== pl.id);
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "dressr:relock" && pl.id) {
+    const r = p.restraints[pl.id];
+    if (r) await syncRestraintLockToDressr(r, true, true);
+    dressrUnlockedChips = dressrUnlockedChips.filter(c => c.restraintId !== pl.id);
+    await renderApp(); return;
+  }
+  if (id === "dressr:import" && pl.chipId) {
+    const hint = dressrImportHints.find(c => c.id === pl.chipId);
+    dressrImportHints = dressrImportHints.filter(c => c.id !== pl.chipId);
+    if (hint && passesAdultGate() && isEntityAdult(hint.wearerId)) {
+      const rec = makeRestraintRecord(hint.wearerId, { archetype: hint.archetype, name: hint.label, equipped: true, lockMode: "none" });
+      if (checkHardLimitsForRestraint(hint.wearerId, rec).ok && checkZoneCollisions(p, hint.wearerId, rec).ok) {
+        rec.equippedAtTs = currentNowTs();
+        if (hint.itemId) { rec.inOutfitApp = true; rec.outfitItemId = hint.itemId; }
+        p.restraints[rec.restraintId] = rec;
+        deriveWearerState(p, hint.wearerId);
+        await syncPulseModifierForWearer(p, hint.wearerId);
+      }
+    }
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "dressr:dismiss_import" && pl.chipId) {
+    dressrImportHints = dressrImportHints.filter(c => c.id !== pl.chipId);
+    await renderApp(); return;
+  }
+  if (id === "tier1:accept_unlock" && pl.chipId) {
+    const ch = pendingUnlockChips.find(c => c.id === pl.chipId);
+    pendingUnlockChips = pendingUnlockChips.filter(c => c.id !== pl.chipId);
+    if (ch && p.restraints[ch.restraintId]) {
+      const r = p.restraints[ch.restraintId];
+      unlockRestraint(p, r);
+      await syncRestraintLockToDressr(r, false, true);
+      await syncPulseModifierForWearer(p, r.wearerId);
+    }
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "tier1:keep_locked" && pl.chipId) {
+    pendingUnlockChips = pendingUnlockChips.filter(c => c.id !== pl.chipId);
+    await renderApp(); return;
+  }
+  if (id === "tier1:accept_swap" && pl.chipId) {
+    const ch = pendingSwapChips.find(c => c.id === pl.chipId);
+    pendingSwapChips = pendingSwapChips.filter(c => c.id !== pl.chipId);
+    if (ch && p.restraints[ch.oldRestraintId]) {
+      const oldR = p.restraints[ch.oldRestraintId];
+      await syncRestraintRemoveFromDressr(oldR, { force: true, restoreReplaced: true });
+      unequipRestraint(p, oldR, true);
+      ch.candidate.equipped = true;
+      ch.candidate.equippedAtTs = currentNowTs();
+      ch.candidate.effectiveConcealed = computeEffectiveConcealed(p, ch.candidate);
+      p.restraints[ch.candidate.restraintId] = ch.candidate;
+      if (ch.candidate.hookAEnabled && !ch.candidate.effectiveConcealed) await syncRestraintAddToDressr(ch.candidate);
+      deriveWearerState(p, ch.wearerId);
+      await syncPulseModifierForWearer(p, ch.wearerId);
+    }
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "tier1:dismiss_swap" && pl.chipId) {
+    pendingSwapChips = pendingSwapChips.filter(c => c.id !== pl.chipId);
+    await renderApp(); return;
+  }
   if (id === "set:comfort_interval") {
     state.settings.comfortIntervalMinutes = clamp(Number(ctx.value) || 60, 30, 180);
     await saveState(); await renderApp(); return;
@@ -5650,10 +9041,15 @@ extClient.onHostConnected(async (hostCtx) => {
   await refreshLoreTags();
   if (cleanupInvalidContacts() || ctxChanged) await saveState();
   await reconcileStoryUndo();
+  await broadcastTetherReady();
   await pushContext();
   await syncChatButton();
   scheduleRealTimer();
   void loadChannels();
+  void queryPulseState(undefined, 1500);
+  void queryDressrCoverage();
+  void refreshLocationsForCharacters();
+  void queryVibesIfNeeded();
 });
 
 extClient.onOpen(async (_reason, hostCtx) => {
@@ -5666,6 +9062,11 @@ extClient.onOpen(async (_reason, hostCtx) => {
   await pushContext();
   await syncChatButton();
   scheduleRealTimer();
+  void queryPulseState(undefined, 1500);
+  void queryDressrCoverage();
+  void refreshLocationsForCharacters();
+  void queryVibesIfNeeded();
+  void checkDressrAccessoriesAndTeasr(selectedWearerId);
   await renderApp();
 });
 
@@ -5696,6 +9097,7 @@ extClient.onCommand(async (command, params, hostCtx) => {
       inPerson: params.inPerson === true
     };
     if (await reconcileStoryUndo()) await pushContext();
+    void checkDressrAccessoriesAndTeasr(modalActiveWearerId || activePersonaId);
     await renderQuickModal();
   }
 });
@@ -5704,6 +9106,17 @@ extClient.onAdultChanged(async (enabled) => {
   await loadState();
   adultContentEnabled = enabled === true;
   if (!adultContentEnabled) {
+    dropAllHeldTier1();
+    await clearAllPulseModifiersForPersona(activePersonaId, true);
+    const p = state.personas[activePersonaId];
+    if (p) {
+      for (const rid of Object.keys(p.restraints || {})) {
+        const r = p.restraints[rid];
+        if (r && (r.inOutfitApp || (Array.isArray(r.replacedItems) && r.replacedItems.length > 0))) {
+          await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+        }
+      }
+    }
     handleAdultOffResetAll();
     await saveState();
     await extClient.setContext({
@@ -5717,13 +9130,21 @@ extClient.onAdultChanged(async (enabled) => {
     });
     await extClient.setChatButton({ enabled: false, adultOnly: true });
   } else {
+    // Pulse < 1.1.6: re-send clearModifier once adult content is back on
+    const pendingClear = pulsePendingClearOnAdultOn[activePersonaId];
+    if (Array.isArray(pendingClear) && pendingClear.length > 0) {
+      delete pulsePendingClearOnAdultOn[activePersonaId];
+      for (let i = 0; i < pendingClear.length; i++) {
+        await clearPulseModifier(pendingClear[i], activePersonaId);
+      }
+    }
     await pushContext();
     await syncChatButton();
   }
   await renderApp();
 });
 
-extClient.onHookMessage(async (type, data) => {
+extClient.onHookMessage(async (type, data, fromId) => {
   if (type === "naiphone:clock:tick") {
     await handleClockTick(data);
   } else if (type === "naiphone:narrative:passage") {
@@ -5741,6 +9162,16 @@ extClient.onHookMessage(async (type, data) => {
     await handleChannelChanged(data);
   } else if (type === "naiphone:thread:replyRewrite") {
     await handleReplyRewrite(data);
+  } else if (type.indexOf("naiphone:intimacy:") === 0) {
+    await handlePulseMessage(type, data);
+  } else if (type.indexOf("naiphone:outfit:") === 0 || type.indexOf("naiphone:provider:") === 0) {
+    await handleDressrMessage(type, data);
+  } else if (type === "naiphone:location:invalidated") {
+    await handleLocationInvalidated(data);
+  } else if (type.indexOf("naiphone:vibes:") === 0) {
+    await handleVibesMessage(type, data);
+  } else if (type.indexOf("naiphone:tether:") === 0) {
+    await handleTetherBusMessage(type, data, fromId);
   }
 });
 

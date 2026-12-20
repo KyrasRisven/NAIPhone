@@ -9,7 +9,7 @@ There are two lorebook forms:
 | **Inline character tags** (`## tether:` / `## pulse:`) | One character's profile defaults, limits, and safeword on their own lorebook entry. | Tether `1.0.0` and newer |
 | **Data block** (`<<<TETHER_DATA>>>`) | Settings, profiles, restraints, connections, and custom Quick Sets in one or more dedicated entries. | Tether `1.1.0` and newer (Phase 3) |
 
-> **Current status:** Tether `1.0.x` reads inline `## tether:` and `## pulse:` tags only. Manual **Save** / **Load** for `<<<TETHER_DATA>>>` arrives in Tether `1.1.0` (Phase 3). The format follows draft 11 of `docs/tether-spec.md` and may still be refined before `1.1.0`.
+> **Current status:** Tether `1.1.0` supports both inline `## tether:` / `## pulse:` tags and manual **Save** / **Load** for `<<<TETHER_DATA>>>`. The format follows draft 11 of `docs/tether-spec.md`.
 
 Tether enforces the 3-check adult gate on every wearer, keyholder, and active persona (adult content enabled, wearer/contact keyholder `isAdult === true`, and active persona `isAdult === true`). Tags and data blocks never bypass this check.
 

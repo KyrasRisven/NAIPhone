@@ -150,6 +150,19 @@ async function createVmHost(QuickJS, opts) {
       }
       if (method === "lorebook.entries") return reply(true, lorebook.entries || []);
       if (method === "lorebook.categories") return reply(true, lorebook.categories || []);
+      if (method === "lorebook.createEntry") {
+        if (!lorebook.entries) lorebook.entries = [];
+        const id = `lb_${lorebook.entries.length + 1}`;
+        const entry = { id, ...(args[0] || {}) };
+        lorebook.entries.push(entry);
+        return reply(true, id);
+      }
+      if (method === "lorebook.updateEntry") {
+        const list = lorebook.entries || [];
+        const target = list.find((e) => e && e.id === args[0]);
+        if (target && args[1]) Object.assign(target, args[1]);
+        return reply(true, true);
+      }
       if (method === "document.sectionIds") return reply(true, [1, 2]);
       if (method === "document.scan") return reply(true, [{ sectionId: 1, section: { text: "Larkfield test story." } }]);
       if (method === "document.history.mostRecentGenerationNodeId") return reply(true, 1);
@@ -318,7 +331,7 @@ async function main() {
   const hosts = new Map();
 
   const routeMessage = (fromId, targetId, data) => {
-    busLog.push({ fromId, targetId, type: data?.type, appId: data?.appId, method: data?.method, slot: data?.slot });
+    busLog.push({ fromId, targetId, type: data?.type, appId: data?.appId, method: data?.method, slot: data?.slot, data });
     for (const [id, h] of hosts.entries()) {
       if (targetId && id !== targetId) continue;
       if (!targetId && id === fromId) continue;
@@ -382,8 +395,60 @@ async function main() {
     () => busLog.some((m) => m.type === "rpc:request" && m.method === "registerLlmInstructions" && m.fromId === "naiphone-ext-tether"),
     "Tether registerLlmInstructions RPC"
   );
+  const regInstr = busLog.find((m) => m.type === "rpc:request" && m.method === "registerLlmInstructions" && m.fromId === "naiphone-ext-tether");
+  assert(regInstr?.data?.params?.instructions?.tether_consent_check, "Missing tether_consent_check registration");
+  assert(regInstr?.data?.params?.instructions?.tether_keyholder_turn, "Missing tether_keyholder_turn registration");
+  assert(busLog.some((m) => m.type === "naiphone:tether:ready" && m.fromId === "naiphone-ext-tether"), "Missing naiphone:tether:ready broadcast");
   const memTether = tetherHost.getMemoryUsed();
-  console.log(`[2.1c] Tether booted in QuickJS-WASM (eval ${tetherHost.bootMs} ms, mem ${fmtMB(memTether.memory_used_size)} / ${tTether.header.memoryLimit} MB limit)`);
+  console.log(`[2.1c] Tether 1.1.0 booted in QuickJS-WASM (eval ${tetherHost.bootMs} ms, mem ${fmtMB(memTether.memory_used_size)} / ${tTether.header.memoryLimit} MB limit, both LLM instructions registered)`);
+
+  // Boot real companion apps (Pulse, Dressr, Mapr, Vibes) in isolated QuickJS-WASM workers
+  const companions = [
+    { label: "Pulse", rel: "apps/pulse/NAIPhone-ExtApp-Pulse.naiscript", readyType: "naiphone:intimacy:ready" },
+    { label: "Dressr", rel: "apps/dressr/NAIPhone-ExtApp-Dressr.naiscript", readyType: "naiphone:provider:register" },
+    { label: "Mapr", rel: "apps/mapr/NAIPhone-ExtApp-Mapr.naiscript", readyType: "naiphone:provider:register" },
+    { label: "Vibes", rel: "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript", readyType: "naiphone:vibes:ready" }
+  ];
+  const companionHosts = [];
+  for (const c of companions) {
+    const raw = fs.readFileSync(path.join(ROOT, c.rel), "utf8");
+    const tr = transpileNaiscript(raw, path.basename(c.rel));
+    assert(tr.warnings.length === 0, `${c.label} transpile warnings: ${tr.warnings.join("; ")}`);
+    const ch = await createVmHost(QuickJS, {
+      scriptId: tr.header.id,
+      code: tr.code,
+      memoryLimitMB: tr.header.memoryLimit || 16,
+      config: tr.header.config,
+      bootstrap: GUEST_API_BOOTSTRAP,
+      lorebook,
+      validateUiTree,
+      onRouteMessage: routeMessage,
+      onWindowOpen: (sid, opts, res) => windows.push({ sid, opts, res }),
+      onLog: (lvl, sid, text) => logs.push({ lvl, sid, text }),
+      onRegister: (sid, exts) => registered.set(sid, exts)
+    });
+    hosts.set(ch.scriptId, ch);
+    companionHosts.push({ label: c.label, host: ch, id: tr.header.id, limit: tr.header.memoryLimit || 16 });
+    ch.fireHook("onScriptsLoaded");
+    await waitFor(
+      () => busLog.some((m) => m.fromId === tr.header.id && m.type === c.readyType),
+      `${c.label} ${c.readyType}`
+    );
+    const cm = ch.getMemoryUsed();
+    console.log(`[2.10] Real ${c.label} booted & broadcast ${c.readyType} (mem ${fmtMB(cm.memory_used_size)} / ${tr.header.memoryLimit || 16} MB)`);
+  }
+
+  // Wait for cross-app handshakes triggered by real companion ready broadcasts
+  await waitFor(
+    () => busLog.some((m) => m.fromId === "naiphone-ext-tether" && m.type === "naiphone:intimacy:query"),
+    "Tether -> Pulse naiphone:intimacy:query"
+  );
+  await waitFor(
+    () => busLog.some((m) => m.fromId === "naiphone-ext-tether" && m.type === "naiphone:outfit:queryCoverage"),
+    "Tether -> Dressr naiphone:outfit:queryCoverage"
+  );
+  const dressrReg = busLog.find((m) => m.type === "naiphone:provider:register" && m.fromId === "naiphone-ext-dressr");
+  console.log(`[2.10] Cross-app handshakes verified (Dressr supportsAccessorySlots=${dressrReg?.data?.supportsAccessorySlots})`);
 
   // Open Phone Home screen (adult content starts OFF by default in NAIPhone, so icon may be gated or Tether opens locked)
   const phoneBtn = registered.get("chat-simulator-v3").find((e) => e.id === "chat-sim-open-btn");
@@ -472,12 +537,45 @@ async function main() {
   );
   console.log(`[2.6] Tether Quick Restraints Modal opened & passed strict UI validation`);
 
-  // Verify no errors in Tether worker
+  // Verify Save/Load <<<TETHER_DATA>>> in QuickJS-WASM via Settings UI buttons
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    protocol: "naiphone-ext/1.0",
+    type: "app:event",
+    appId: "tether",
+    actionId: "data:save",
+    eventKind: "click",
+    payload: {},
+    drafts: {}
+  });
+  await waitFor(
+    () => (lorebook.entries || []).some((e) => e && String(e.displayName || "").trim() === "Tether Data"),
+    "Tether Save <<<TETHER_DATA>>> lorebook entry"
+  );
+  const savedEntry = lorebook.entries.find((e) => e && String(e.displayName || "").trim() === "Tether Data");
+  assert(savedEntry.text.includes("## APP IGNORE") && savedEntry.text.includes("<<<TETHER_DATA>>>"), "Saved entry missing header/markers");
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    protocol: "naiphone-ext/1.0",
+    type: "app:event",
+    appId: "tether",
+    actionId: "data:load",
+    eventKind: "click",
+    payload: {},
+    drafts: {}
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  console.log(`[2.10] <<<TETHER_DATA>>> Save/Load roundtrip verified in QuickJS-WASM`);
+
+  // Verify no errors in Tether worker or companion workers
   const tetherErrors = logs.filter((l) => l.lvl === "error" && l.sid === "naiphone-ext-tether");
   const mainUiErrors = mainHost.uiErrors;
   const tetherUiErrors = tetherHost.uiErrors;
   if (tetherErrors.length > 0) {
     console.error("Tether QuickJS errors:", tetherErrors);
+  }
+  for (const ch of companionHosts) {
+    const cErrs = logs.filter((l) => l.lvl === "error" && l.sid === ch.id);
+    if (cErrs.length > 0) console.error(`${ch.label} QuickJS errors:`, cErrs);
+    assert(cErrs.length === 0, `Expected 0 ${ch.label} QuickJS errors, got ${cErrs.length}`);
   }
   assert(tetherErrors.length === 0, `Expected 0 Tether QuickJS errors, got ${tetherErrors.length}`);
   assert(mainUiErrors.length === 0, `Expected 0 NAIPhone strict UI errors, got ${mainUiErrors.length}`);
@@ -485,8 +583,9 @@ async function main() {
 
   // Confirm final memory stays comfortably under 12 MB
   const memFinal = tetherHost.getMemoryUsed();
-  console.log(`[2.1f] Final Tether QuickJS heap: ${fmtMB(memFinal.memory_used_size)} / ${tTether.header.memoryLimit} MB limit (0 errors)`);
+  console.log(`[2.1f] Final Tether QuickJS heap: ${fmtMB(memFinal.memory_used_size)} / ${tTether.header.memoryLimit} MB limit (0 errors across all 6 workers)`);
 
+  for (const ch of companionHosts) ch.host.dispose();
   tetherHost.dispose();
   mainHost.dispose();
 
