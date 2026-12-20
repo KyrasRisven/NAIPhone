@@ -150,15 +150,14 @@ When you start a new branch, change the value of `NIGHTLY_BRANCH`. To stop the n
 
 ### 2. What a tester does
 
-1. Open the phone, and go to **Settings › Updates**.
-2. Set "Primary repo" to `https://kyrasrisven.github.io/NAIPhone/nightly`.
-3. Set "Secondary repo" to `https://kyrasrisven.github.io/NAIPhone`, and save.
-4. Tap **⬇ Latest release** in the User Scripts window, the same as for a release.
-5. If the list shows a newer bridge, click its install link.
+1. Install the nightly bridge from <https://kyrasrisven.github.io/NAIPhone/nightly/latest/NAIPhone-bridge.user.js>, or install a nightly NAIPhone build. Both use `https://kyrasrisven.github.io/NAIPhone/nightly` as the default primary repo and `https://kyrasrisven.github.io/NAIPhone` as the default secondary repo.
+2. If you saved custom repos before, open the phone, go to **Settings › Updates**, and tap **↺ Defaults** (or set "Primary repo" to `https://kyrasrisven.github.io/NAIPhone/nightly` and "Secondary repo" to `https://kyrasrisven.github.io/NAIPhone`, and save).
+3. Tap **⬇ Latest release** in the User Scripts window, the same as for a release.
+4. If the list shows a newer bridge, click its install link.
 
 A nightly build replaces the normal script and uses the same data. Test with a copy of your story, because a bug can damage the data.
 
-To go back to the releases, tap **↺ Defaults** in **Settings › Updates**. The next release is then a normal update. To go back earlier, tick the release by hand in the list. For the bridge, install the file from the normal site again.
+To go back to the releases, install the bridge from the normal site again, or save the normal repo address in **Settings › Updates**. The next release is then a normal update. To go back earlier, tick the release by hand in the list.
 
 ### 3. The version numbers
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.40
+// @version      8.4.41
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/*
 // @grant        none
@@ -1120,7 +1120,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.40';
+    const BRIDGE_VERSION = '8.4.41';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8562,32 +8562,77 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         // "repos:<address> <address> ...". The bridge tries them in this order and
         // uses the first one that answers. It remembers the last list in this
         // browser, because the phone can be closed while the window is open.
+        // A nightly version is the last release plus the time of the commit: 9.1.11.20261219.1432.
+        const isNightlyVersion = (v) => /^\d+\.\d+\.\d+\.\d{8}\.\d+$/.test(String(v || ''));
         const RELEASE_REPOS_KEY = 'naiphone_update_repos_v1';
+        const RELEASE_REPOS_CUSTOM_KEY = 'naiphone_update_repos_custom_v1';
         const RELEASE_REPO_DEFAULTS = ['https://mpotts93.github.io/NAIPhone', 'https://kyrasrisven.github.io/NAIPhone'];
+        // 8.4.41: tools/nightly-site.mjs writes '<PAGES>/nightly' here in the nightly bridge.
+        // Fallback reads @updateURL/@downloadURL via GM_info or detects a nightly BRIDGE_VERSION
+        // so nightly builds made before tools/nightly-site.mjs is updated on main still work.
+        const NIGHTLY_REPO = '';
+        const nightlyFromMeta = () => {
+            try {
+                const s = typeof GM_info !== 'undefined' && GM_info && GM_info.script;
+                const u = String((s && (s.updateURL || s.downloadURL)) || '').trim();
+                const m = /^(https:\/\/[^\s]+?\/nightly)\/latest\/[^/]+$/i.exec(u);
+                return m ? m[1] : '';
+            } catch (_) { return ''; }
+        };
+        const EFFECTIVE_NIGHTLY_REPO = NIGHTLY_REPO || nightlyFromMeta()
+            || (isNightlyVersion(BRIDGE_VERSION) ? 'https://kyrasrisven.github.io/NAIPhone/nightly' : '');
+        const BRIDGE_DEFAULT_REPOS = EFFECTIVE_NIGHTLY_REPO
+            ? Array.from(new Set([EFFECTIVE_NIGHTLY_REPO, EFFECTIVE_NIGHTLY_REPO.replace(/\/nightly$/i, '')]))
+            : RELEASE_REPO_DEFAULTS;
+        const TRUSTED_RELEASE_REPOS = Array.from(new Set([...RELEASE_REPO_DEFAULTS, ...BRIDGE_DEFAULT_REPOS]));
+        const sameRepoList = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((u, i) => u === b[i]);
+        const isBuiltinDefaultRepos = (list) => sameRepoList(list, RELEASE_REPO_DEFAULTS)
+            || sameRepoList(list, BRIDGE_DEFAULT_REPOS)
+            || (Array.isArray(list) && list.length === 2 && /\/nightly$/i.test(list[0])
+                && list[0].replace(/\/nightly$/i, '') === list[1] && RELEASE_REPO_DEFAULTS.includes(list[1]));
+        const resolveRepos = (list, custom) => {
+            if (EFFECTIVE_NIGHTLY_REPO && !custom && sameRepoList(list, RELEASE_REPO_DEFAULTS)) return BRIDGE_DEFAULT_REPOS;
+            return list;
+        };
         const parseRepoPart = (v) => {
             const m = /^repos:(.*)$/.exec(String(v || '').trim());
             if (!m) return null;
-            const list = m[1].split(' ').map(u => u.replace(/\/+$/, '')).filter(u => /^https:\/\/[^\s\/]+/i.test(u));
-            return Array.from(new Set(list)).slice(0, 3);
+            const parts = m[1].split(' ').filter(Boolean);
+            const custom = parts.includes('custom');
+            const list = parts.map(u => u.replace(/\/+$/, '')).filter(u => /^https:\/\/[^\s\/]+/i.test(u));
+            return { list: Array.from(new Set(list)).slice(0, 3), custom };
         };
         let _lastRepoPart = '';
         const readRepoPart = () => {
             const el = document.querySelector('[data-partid="nai-bridge-update-repos"]');
             const v = el ? String(el.textContent || '').trim() : '';
             if (!v || v === _lastRepoPart) return;
-            const list = parseRepoPart(v);
-            if (!list) return;
+            const parsed = parseRepoPart(v);
+            if (!parsed) return;
             _lastRepoPart = v;
-            try { localStorage.setItem(RELEASE_REPOS_KEY, JSON.stringify(list)); } catch (_) {}
+            try {
+                if (parsed.custom || !isBuiltinDefaultRepos(parsed.list)) {
+                    localStorage.setItem(RELEASE_REPOS_KEY, JSON.stringify(parsed.list));
+                    if (parsed.custom) localStorage.setItem(RELEASE_REPOS_CUSTOM_KEY, '1');
+                    else localStorage.removeItem(RELEASE_REPOS_CUSTOM_KEY);
+                } else {
+                    localStorage.removeItem(RELEASE_REPOS_KEY);
+                    localStorage.removeItem(RELEASE_REPOS_CUSTOM_KEY);
+                }
+            } catch (_) {}
         };
         const releaseRepos = () => {
             const now = parseRepoPart(_lastRepoPart);
-            if (now) return now;
+            if (now) return resolveRepos(now.list, now.custom);
             try {
                 const a = JSON.parse(localStorage.getItem(RELEASE_REPOS_KEY) || 'null');
-                if (Array.isArray(a)) return a.filter(u => typeof u === 'string' && /^https:\/\//i.test(u));
+                if (Array.isArray(a)) {
+                    const list = a.filter(u => typeof u === 'string' && /^https:\/\//i.test(u));
+                    const custom = localStorage.getItem(RELEASE_REPOS_CUSTOM_KEY) === '1';
+                    return resolveRepos(list, custom);
+                }
             } catch (_) {}
-            return RELEASE_REPO_DEFAULTS;
+            return BRIDGE_DEFAULT_REPOS;
         };
         const repoLabel = (u) => u.replace(/^https:\/\//i, '');
         const MAIN_SCRIPT_ID = 'chat-simulator-v3';
@@ -8816,8 +8861,6 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             try { const o = JSON.parse(localStorage.getItem(key) || 'null'); return o && typeof o === 'object' ? o : null; } catch (_) { return null; }
         };
         const writeStored = (key, o) => { try { localStorage.setItem(key, JSON.stringify(o)); } catch (_) {} };
-        // A nightly version is the last release plus the time of the commit: 9.1.11.20261219.1432.
-        const isNightlyVersion = (v) => /^\d+\.\d+\.\d+\.\d{8}\.\d+$/.test(String(v || ''));
         // The versions in this story, from the hidden part of the phone:
         // "versions:main=9.1.12 mapr=1.0.58" ("lite" in place of "main" in NAIPhone Lite).
         // null when the phone is closed, or older than 9.1.12.
@@ -8841,7 +8884,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             let c = readStored(UPDATE_CHECK_KEY);
             if (c && c.repos !== repos) c = null;
             if (c) {
-                const period = _seenNightly || c.nightly ? UPDATE_NIGHTLY_MS : UPDATE_CHECK_MS;
+                const period = !!EFFECTIVE_NIGHTLY_REPO || _seenNightly || c.nightly ? UPDATE_NIGHTLY_MS : UPDATE_CHECK_MS;
                 const age = Date.now() - c.at;
                 if (age >= 0 && age < (c.failed ? Math.min(period, UPDATE_RETRY_MS) : period)) return;
             }
@@ -8998,7 +9041,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         // bridge can install apps here, see installFromStore below).
         const STORE_KEEP_MS = 10 * 60 * 1000, STORE_RETRY_MS = 60 * 1000;
         const _storeSent = new WeakMap();
-        let _storeData = null, _storeNext = 0, _storeBusy = false;
+        let _storeData = null, _storeNext = 0, _storeBusy = false, _storeRepos = '';
         const findStoreInput = () => {
             const part = document.querySelector('[data-partid="nai-app-versions"]');
             return part && (part.matches('input,textarea') ? part : part.querySelector('input,textarea'));
@@ -9016,13 +9059,16 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             if (!input) return;
             _storeBusy = true;
             try {
-                if (Date.now() >= _storeNext) {
+                readRepoPart();
+                const reposNow = releaseRepos().join(' ');
+                if (Date.now() >= _storeNext || _storeRepos !== reposNow) {
                     _storeNext = Date.now() + STORE_RETRY_MS;
                     const rel = await loadRelease();
                     const apps = {};
                     for (const x of rel.scripts) if (x.app) apps[x.app] = { v: x.version, f: x.file, n: String(x.needsNaiphone || '') };
                     const main = rel.scripts.filter(x => x.id === MAIN_SCRIPT_ID).map(x => x.version).sort(cmpVer).pop() || '';
                     _storeData = { base: rel.base, apps, main };
+                    _storeRepos = reposNow;
                     _storeNext = Date.now() + STORE_KEEP_MS;
                 }
                 if (!_storeData || !input.isConnected) return;
@@ -9155,7 +9201,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 // Another script in the story can write the repo list, so an address that
                 // is not one of NAIPhone's own needs your OK.
                 const names = jobs.map(j => j.s.name + ' ' + j.s.version);
-                if (!RELEASE_REPO_DEFAULTS.includes(rel.repo)
+                if (!TRUSTED_RELEASE_REPOS.includes(rel.repo)
                     && !window.confirm('Import from ' + repoLabel(rel.repo) + '?\n\n' + names.join('\n'))) return;
                 const withFile = jobs.filter(j => !j.noFile);
                 const files = await Promise.all(withFile.map(j => downloadScript(rel.base, j.s)));

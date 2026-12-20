@@ -6,6 +6,16 @@ const UPDATE_REPO_LABELS = ["Primary", "Secondary", "Tertiary"];
 const UPDATE_REPO_DEFAULTS = ["https://mpotts93.github.io/NAIPhone", "https://kyrasrisven.github.io/NAIPhone", ""];
 const UPDATE_REPOS_PART_ID = "nai-bridge-update-repos";
 
+// 9.1.12: a nightly build uses the nightly site by default. tools/nightly-site.mjs
+// rewrites UPDATE_REPO_DEFAULTS for each site; the SCRIPT_VERSION check covers a
+// nightly build made before the workflow on main has the updated tool.
+function updateRepoDefaults(): string[] {
+    if (!/\/nightly$/i.test(UPDATE_REPO_DEFAULTS[0] || "") && /^\d+\.\d+\.\d+\.\d{8}\.\d+$/.test(SCRIPT_VERSION)) {
+        return ["https://kyrasrisven.github.io/NAIPhone/nightly", "https://kyrasrisven.github.io/NAIPhone", ""];
+    }
+    return UPDATE_REPO_DEFAULTS;
+}
+
 // Takes "owner/repo", a github.com link or a web address. Returns the GitHub Pages
 // address with no slash at the end, "" for an empty field, or null when it is no
 // valid address. Pages needs https, and a space would split the list for the bridge.
@@ -29,19 +39,21 @@ function normalizeUpdateRepo(raw: unknown): string | null {
 // A missing entry means the default. A stored "" means that the player cleared the field.
 function updateReposOf(prefs: any): string[] {
     const stored = Array.isArray(prefs?.updateRepos) ? prefs.updateRepos : [];
-    return UPDATE_REPO_DEFAULTS.map((d, i) => typeof stored[i] === "string" ? stored[i] : d);
+    return updateRepoDefaults().map((d, i) => typeof stored[i] === "string" ? stored[i] : d);
 }
 
 // "repos:" plus the addresses with a space between them. The bridge remembers the
 // last value it saw, because the User Scripts window also opens with no phone open.
-function updateReposPartText(repos: string[]): string {
-    return `repos:${repos.filter(Boolean).join(" ")}`;
+function updateReposPartText(repos: string[], custom: boolean = false): string {
+    const list = repos.filter(Boolean);
+    return `repos:${list.join(" ")}${custom ? (list.length ? " " : "") + "custom" : ""}`;
 }
 
 async function bridgeUpdateReposPart(): Promise<UIPart> {
+    const prefs = await getPrefs();
     return api.v1.ui.part.text({
         id: UPDATE_REPOS_PART_ID,
-        text: updateReposPartText(updateReposOf(await getPrefs())),
+        text: updateReposPartText(updateReposOf(prefs), Array.isArray(prefs?.updateRepos)),
         style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
     });
 }
@@ -85,7 +97,7 @@ async function openSettingsUpdates(refresh: () => void): Promise<void> {
     const save = async (repos: string[] | undefined, message: string) => {
         await savePrefs({ ...(await getPrefs()), updateRepos: repos });
         // The hidden part sits in the phone window behind this page.
-        try { await api.v1.ui.updateParts([{ id: UPDATE_REPOS_PART_ID, text: updateReposPartText(updateReposOf({ updateRepos: repos })) } as any]); } catch { }
+        try { await api.v1.ui.updateParts([{ id: UPDATE_REPOS_PART_ID, text: updateReposPartText(updateReposOf({ updateRepos: repos }), Array.isArray(repos)) } as any]); } catch { }
         api.v1.ui.toast(message, { type: "success" });
         try { await handle?.close(); } catch { }
         await openSettingsUpdates(refresh);

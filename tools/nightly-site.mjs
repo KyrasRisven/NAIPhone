@@ -134,6 +134,9 @@ function buildBranch(dir) {
 // The address in the bridge, and the app versions in the App Store list of NAIPhone.
 // Without this, each new app version would also be an update for NAIPhone.
 const URL_LINES = /^(\/\/ @(?:updateURL|downloadURL)[ \t]+).*$/gm;
+const NIGHTLY_REPO_LINE = /^([ \t]*const NIGHTLY_REPO = )['"][^'"]*['"];$/m;
+const BRIDGE_DEFAULTS_LINE = /^([ \t]*const RELEASE_REPO_DEFAULTS = )\[[^\]]*\];$/m;
+const MAIN_DEFAULTS = /\bUPDATE_REPO_DEFAULTS\s*=\s*\[[^\]]*\]/;
 const STORE_VERSIONS = /\bversion:"[\d.]+",file:"(apps\/[^"]+)"/g;
 const codeOf = (s, text) => s.id === BRIDGE.id ? text.replace(URL_LINES, "$1") : s.id === MAIN_ID ? text.replace(STORE_VERSIONS, 'version:"",file:"$1"') : text;
 
@@ -235,11 +238,13 @@ async function main() {
     // 3. needsNaiphone, as in stamp(), and the versions in the App Store list of NAIPhone.
     const mainReleased = stable.scripts.filter(s => s.id === MAIN_ID).map(s => s.version).sort(cmpVer).pop();
     const byFile = new Map([...chosen.values()].filter(s => s.app).map(a => [a.file, a]));
+    const nightlyRepo = `${PAGES}/nightly`;
     for (const s of chosen.values()) {
         if (s.needsNaiphone) s.needsNaiphone = cap(s.needsNaiphone, mainReleased);
         if (s.id !== MAIN_ID || s.release !== "nightly") continue;
         s.text = s.text.replace(/\bneedsNaiphone:"([\d.]+)"/g, (_, v) => `needsNaiphone:"${cap(v, mainReleased)}"`)
-            .replace(STORE_VERSIONS, (m, f) => { const a = byFile.get(path.posix.basename(f)); return a ? `version:"${a.version}",file:"${f}"` : m; });
+            .replace(STORE_VERSIONS, (m, f) => { const a = byFile.get(path.posix.basename(f)); return a ? `version:"${a.version}",file:"${f}"` : m; })
+            .replace(MAIN_DEFAULTS, `UPDATE_REPO_DEFAULTS=[${JSON.stringify(nightlyRepo)},${JSON.stringify(PAGES)},""]`);
     }
 
     // 4. The files and the list.
@@ -249,6 +254,11 @@ async function main() {
     const b = chosen.get(keyOf(BRIDGE)); chosen.delete(keyOf(BRIDGE));
     // Tampermonkey updates a bridge from this folder out of this folder.
     b.text = b.text.replace(URL_LINES, (_, k) => `${k}${PAGES}/nightly/latest/${BRIDGE_FILE}`);
+    if (NIGHTLY_REPO_LINE.test(b.text)) {
+        b.text = b.text.replace(NIGHTLY_REPO_LINE, (_, k) => `${k}${JSON.stringify(nightlyRepo)};`);
+    } else if (BRIDGE_DEFAULTS_LINE.test(b.text)) {
+        b.text = b.text.replace(BRIDGE_DEFAULTS_LINE, (_, k) => `${k}[${JSON.stringify(nightlyRepo)}, ${JSON.stringify(PAGES)}];`);
+    }
     fs.writeFileSync(path.join(dir, BRIDGE_FILE), b.text);
     const names = new Set([BRIDGE_FILE, "latest.json"]);
     const scripts = [...chosen.values()].sort((x, y) => (x.id === MAIN_ID ? 0 : 1) - (y.id === MAIN_ID ? 0 : 1) || x.name.localeCompare(y.name)).map(({ text, at, bytes, sha: _, ...s }) => {
