@@ -1,4 +1,4 @@
-// Headless test suite for Vibes 1.1.0 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
+// Headless test suite for Vibes 1.2.0 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
 // Run with: node apps/vibes/vibes-headless-test.mjs
 
 import fs from "fs";
@@ -444,7 +444,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.1.0");
+  assert.equal(h.hostState.manifest.version, "1.2.0");
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
   assert.ok(txt.includes("Set your persona's age to 18 or more"));
@@ -1229,6 +1229,122 @@ await test("33. Profile case-insensitive save, Auto-Edge controls, and single-pr
   const ae = h.getState().personas[ME].sessions[id].autoEdge;
   assert.equal(ae.targetEdges, 5);
   assert.equal(ae.resumePattern, "pulse");
+});
+
+const OWN_LORE = [
+  { id: "char_mira", displayName: "Mira", text: "## vibes:owns=egg,panty" },
+  { id: ME, displayName: "Alex", text: "## vibes:owns=plug" }
+];
+const chips = (node, actionId) => buttons(node).filter(b => b.actionId === actionId && (b.payload || {}).archetype).map(b => b.text);
+
+await test("34. Device form: the chosen wearer's toys and your toys are options", async () => {
+  const h = createVibesHarness({ loreEntries: OWN_LORE });
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "My Ring", dev_wearer: ME, dev_arch: "ring", dev_power_max: 60 });
+  const ringId = h.dev("My Ring").deviceId;
+  const form = () => h.hostState.lastRender.root;
+
+  await h.action("dev_new");
+  assert.equal(chips(form(), "dev_pick_toy").length, 2, "My Ring and my plug");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  const txt = collectText(form()).join("|");
+  assert.ok(txt.includes("Mira's toys") && txt.includes("Your toys"));
+  assert.equal(chips(form(), "dev_pick_toy").length, 4, "Mira's egg and panty, my ring and plug");
+  await h.action("dev_pick_wearer", { wearerId: "char_nora" });
+  assert.ok(!collectText(form()).join("|").includes("Nora's toys"));
+  assert.equal(chips(form(), "dev_pick_toy").length, 2);
+
+  // A stored toy of mine goes to Mira and stays mine.
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_pick_toy", { wearerId: "char_mira", ownerId: ME, deviceId: ringId, archetype: "ring" });
+  assert.equal(field(form(), "dev_name").initialValue, "My Ring");
+  assert.equal(field(form(), "dev_power_max").initialValue, 60);
+  await h.action("dev_save", {}, { dev_name: "My Ring", dev_power_max: 60 });
+  assert.equal(h.dev("My Ring").deviceId, ringId);
+  assert.equal(h.dev("My Ring").wearerId, "char_mira");
+  assert.equal(h.dev("My Ring").ownerId, ME);
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_nora" });
+  assert.ok(chips(form(), "dev_pick_toy").includes("My Ring"), "My toy is an option for the next wearer too");
+
+  // An owned type makes a toy with the right owner. A new wearer drops the toy of the last wearer.
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_pick_toy", { wearerId: "char_mira", ownerId: "char_mira", deviceId: "", archetype: "panty" });
+  await h.action("dev_pick_wearer", { wearerId: "char_nora" });
+  await h.action("dev_save", {}, { dev_name: "Nora Panty", dev_power_max: 100 });
+  assert.equal(h.dev("Nora Panty").ownerId, "char_nora");
+
+  // Edit shows its one toy only.
+  await h.action("dev_edit", { deviceId: ringId });
+  assert.equal(chips(form(), "dev_pick_toy").length, 0);
+});
+
+await test("35. Quick modal: give their toy or your toy, refusal, and the owner after a delete", async () => {
+  const h = createVibesHarness({ loreEntries: OWN_LORE });
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "My Ring", dev_wearer: ME, dev_arch: "ring", dev_power_max: 100 });
+  const ringId = h.dev("My Ring").deviceId;
+  const modal = () => ({ content: h.hostState.modals.vibes_quick.content });
+  const give = payload => h.action("modal_give_toy", { wearerId: "char_mira", ...payload }, {}, undefined, "vibes_quick");
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  assert.equal(chips(modal(), "modal_give_toy").length, 4);
+
+  h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: "No way." });
+  await give({ ownerId: ME, deviceId: ringId, archetype: "ring" });
+  assert.equal(h.dev("My Ring").wearerId, ME, "A refused toy stays with its owner");
+  assert.ok(collectText(modal()).join("|").includes("No way."));
+  const count = Object.keys(h.getState().personas[ME].devices).length;
+  await give({ ownerId: "char_mira", deviceId: "", archetype: "egg" });
+  assert.equal(Object.keys(h.getState().personas[ME].devices).length, count, "A refused type makes no toy");
+
+  h.hostState.budgetReply = JSON.stringify({ accepted: true, reply: "Okay." });
+  await give({ ownerId: ME, deviceId: ringId, archetype: "ring" });
+  assert.ok(h.dev("My Ring").equipped && h.dev("My Ring").wearerId === "char_mira" && h.dev("My Ring").ownerId === ME);
+  await give({ ownerId: "char_mira", deviceId: "", archetype: "egg" });
+  const worn = Object.values(h.getState().personas[ME].devices).filter(d => d.equipped);
+  assert.equal(worn.length, 2);
+  assert.equal(worn.find(d => d.archetype === "egg").ownerId, "char_mira");
+  assert.equal(chips(modal(), "modal_give_toy").length, 2, "Worn toys are no longer options");
+
+  // A toy that I wear is an option too. It moves only after a yes.
+  const eggId = await h.addToy("My Nipple", ME, { dev_arch: "nipple" }, 40);
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  await h.action("modal_wearer", { wearerId: "char_mira" }, {}, undefined, "vibes_quick");
+  assert.ok(chips(modal(), "modal_give_toy").includes("My Nipple (on you)"));
+  h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: "No." });
+  await give({ ownerId: ME, deviceId: eggId, archetype: "nipple" });
+  assert.ok(h.dev("My Nipple").equipped && h.dev("My Nipple").wearerId === ME && h.dev("My Nipple").intensity === 40);
+  h.hostState.budgetReply = JSON.stringify({ accepted: true, reply: "Okay." });
+  await give({ ownerId: ME, deviceId: eggId, archetype: "nipple" });
+  assert.ok(h.dev("My Nipple").equipped && h.dev("My Nipple").wearerId === "char_mira" && h.dev("My Nipple").intensity === 0);
+
+  // Group: a tab for each member.
+  await h.command("chat_status_bar", { contactId: "grp_adults", threadId: "grp_adults", isGroup: true, memberIds: [ME, "char_mira", "char_nora"] });
+  await h.action("modal_wearer", { wearerId: "char_nora" }, {}, undefined, "vibes_quick");
+  assert.ok(collectText(modal()).join("|").includes("Nora wears no toy yet."));
+  assert.deepEqual(chips(modal(), "modal_give_toy").sort(), ["My Nipple (on Mira)", "My Ring (on Mira)", "Vibrating Plug"]);
+
+  // The owner stays in the data block.
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("data_load");
+  assert.equal(h2.dev("My Ring").ownerId, ME);
+  assert.equal(h2.dev("My Ring").wearerId, "char_mira");
+
+  // Mira is deleted: my ring comes back, her egg goes.
+  h.hostState.contacts.find(c => c.lorebookId === "char_mira").inContacts = false;
+  await h.open();
+  assert.equal(h.dev("My Ring").wearerId, ME);
+  assert.equal(h.dev("My Ring").equipped, false);
+  assert.equal(Object.keys(h.getState().personas[ME].devices).length, 2);
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

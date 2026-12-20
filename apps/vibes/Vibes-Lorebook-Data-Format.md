@@ -35,7 +35,7 @@ The name is the same in a tag (`vibes:style=strict`) and in the data block (`sty
 
 | Field | Values | Default | Use |
 | --- | --- | --- | --- |
-| `owns` | Toy types from section 3 | none | Vibes offers these toys on the **Devices** screen. It never puts them on by itself. |
+| `owns` | Toy types from section 3 | none | Vibes offers these toys on the **Devices** screen. When you choose a wearer, Vibes offers the toys of the wearer and the toys of your own character (1.2.0). It never puts them on by itself. |
 | `style` | `tease`, `strict`, `playful`, `cruel`, `gentle` | `tease` | How the contact behaves with the remote |
 | `wear_attitude` | `enjoys`, `neutral`, `shy`, `reluctant` | `neutral` | How the contact feels about a toy |
 | `public_play` | `thrill`, `cautious`, `avoids` | `cautious` | How the contact feels about a toy in public |
@@ -108,6 +108,7 @@ One toy. The name of the toy is in the header.
 | `archetype` | A toy type from section 3 | `egg` |
 | `zone` | A zone from section 3 | The zone of the type |
 | `wearer_lorebook_id` | The character who wears it | Your character |
+| `owner_lorebook_id` | The character who owns it, when another character wears it (1.2.0) | The wearer |
 | `controller` | Who holds the remote: an ID, `__PROTAGONIST__`, or `stream` for the tips of a live stream | Your character |
 | `knows_controller` | `true`, `false`: the wearer knows who holds the remote | `true` |
 | `power_max` | `40` to `100` | `100` |

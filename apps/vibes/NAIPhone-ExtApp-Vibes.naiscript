@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797745200000
-version: 1.1.0
+updatedAt: 1797748944000
+version: 1.2.0
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.1.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.2.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -632,6 +632,9 @@ type VibesDevice = {
   name: string;
   archetype: VibesArchetype;
   wearerId: string;
+  // 1.2.0: a toy keeps its owner when another character wears it. Read it with getToyOwnerId,
+  // because toys from older versions do not have it.
+  ownerId?: string;
   zone: VibesZone;
   paired: boolean;
   equipped: boolean;
@@ -848,8 +851,13 @@ let adultCache: Record<string, boolean> = {};
 let contactsCache: HostContact[] = [];
 let editingDeviceId: string | null = null;
 let editingContactId: string | null = null;
+// 1.2.0: true for a form from New Device, which offers the owned toys. Edit keeps its one toy.
+let formOffersToys = false;
+let givingToy = false;
 let deviceForm: {
   wearerId: string;
+  ownerId: string;
+  name: string;
   controllerId: string | null;
   archetype: VibesArchetype;
   noiseProfile: VibesNoiseProfile;
@@ -871,6 +879,8 @@ let deviceForm: {
   gelMinutes: number;
 } = {
   wearerId: "",
+  ownerId: "",
+  name: "Rose Mini Egg",
   controllerId: null,
   archetype: "egg",
   noiseProfile: "whisper",
@@ -1186,7 +1196,18 @@ function pruneDeletedContacts(): boolean {
     const p = state.personas[pid];
     for (const devId of Object.keys(p.devices)) {
       const d = p.devices[devId];
-      if (!alive[d.wearerId] && d.wearerId !== pid) {
+      const ownerId = getToyOwnerId(d);
+      const ownerAlive = !!alive[ownerId] || ownerId === pid;
+      if (!ownerAlive) d.ownerId = d.wearerId;
+      if (!alive[d.wearerId] && d.wearerId !== pid && ownerAlive && ownerId !== d.wearerId) {
+        // 1.2.0: a toy of somebody else goes back to its owner.
+        d.equipped = false;
+        stopDeviceMotor(p, d, true, false, "unequip");
+        d.inOutfitApp = false;
+        d.outfitFallback = false;
+        moveToy(p, d, ownerId);
+        changed = true;
+      } else if (!alive[d.wearerId] && d.wearerId !== pid) {
         delete p.devices[devId];
         delete p.sessions[devId];
         changed = true;
@@ -1659,6 +1680,7 @@ function makeDeviceRecord(opts: {
   name: string;
   archetype: VibesArchetype;
   wearerId: string;
+  ownerId?: string;
   zone?: VibesZone;
   controllerId?: string | null;
   knowsController?: boolean;
@@ -1673,6 +1695,7 @@ function makeDeviceRecord(opts: {
     name: String(opts.name || def.label).trim().slice(0, 48),
     archetype: def.id,
     wearerId: opts.wearerId,
+    ownerId: opts.ownerId || opts.wearerId,
     zone: opts.zone && VALID_ZONES.indexOf(opts.zone) >= 0 ? opts.zone : def.defaultZone,
     paired: true,
     equipped: false,
@@ -1708,6 +1731,85 @@ function makeDeviceRecord(opts: {
     lastControlledAt: Date.now(),
     updatedAt: Date.now()
   };
+}
+
+function getToyOwnerId(d: VibesDevice): string {
+  return d.ownerId || d.wearerId;
+}
+
+function moveToy(p: VibesPersonaState, d: VibesDevice, wearerId: string): void {
+  if (d.wearerId === wearerId) return;
+  d.ownerId = getToyOwnerId(d);
+  // Two synced toys need two wearers.
+  const partner = d.syncWithDeviceId ? p.devices[d.syncWithDeviceId] : null;
+  if (partner && partner.wearerId === wearerId) unlinkDevice(p, d);
+  d.wearerId = wearerId;
+}
+
+type VibesToyOption = { label: string; deviceId: string; archetype: VibesArchetype; ownerId: string };
+
+// 1.2.0: the toys of one owner for wearerId, then the types from "owns" that have no toy yet.
+// A locked toy stays on its wearer, and a toy that wearerId wears already is no option.
+function getOwnedToyOptions(p: VibesPersonaState, ownerId: string, wearerId: string): VibesToyOption[] {
+  const out: VibesToyOption[] = [];
+  const have: Record<string, boolean> = {};
+  for (const k of Object.keys(p.devices)) {
+    const d = p.devices[k];
+    if (getToyOwnerId(d) !== ownerId) continue;
+    have[d.archetype] = true;
+    if (d.equipped && (d.lockedById || d.wearerId === wearerId)) continue;
+    const label = d.equipped ? `${d.name} (on ${d.wearerId === activePersonaId ? "you" : getContactName(d.wearerId)})` : d.name;
+    out.push({ label, deviceId: d.deviceId, archetype: d.archetype, ownerId });
+  }
+  const owns = getEffectiveProfile(ownerId).owns || [];
+  for (let i = 0; i < owns.length; i++) {
+    if (have[owns[i]] || !ARCHETYPE_MAP[owns[i]]) continue;
+    have[owns[i]] = true;
+    out.push({ label: ARCHETYPE_MAP[owns[i]].label, deviceId: "", archetype: owns[i], ownerId });
+  }
+  return out;
+}
+
+// Puts a toy on wearerId, with the adult, number, zone and consent checks. A refused toy stays where it was.
+async function equipDevice(p: VibesPersonaState, d: VibesDevice, wearerId: string): Promise<boolean> {
+  const tryOn: VibesDevice = { ...d, wearerId };
+  if (!isDeviceEligible(tryOn)) {
+    statusNotice = "Adult check failed for this device.";
+    return false;
+  }
+  const worn = getEquippedDevicesForWearer(p, wearerId);
+  const conflict = findZoneConflict(p, wearerId, d.zone, d.deviceId);
+  if (!conflict && worn.length >= MAX_EQUIPPED_PER_WEARER) {
+    statusNotice = `${getContactName(wearerId)} already has ${MAX_EQUIPPED_PER_WEARER} toys equipped.`;
+    return false;
+  }
+  const consent = await checkContactConsent(tryOn);
+  if (!consent.accepted) {
+    statusNotice = consent.reply;
+    return false;
+  }
+  if (conflict) {
+    conflict.equipped = false;
+    await syncHookAOnUnequip(conflict);
+    stopDeviceMotor(p, conflict, true, false, "unequip");
+  }
+  if (d.equipped && d.wearerId !== wearerId) {
+    // The last wearer loses the toy only after the new wearer agrees.
+    d.equipped = false;
+    await syncHookAOnUnequip(d);
+    stopDeviceMotor(p, d, true, false, "unequip");
+  }
+  p.devices[d.deviceId] = d;
+  ensureSession(p, d.deviceId);
+  moveToy(p, d, wearerId);
+  d.equipped = true;
+  d.paired = true;
+  d.updatedAt = Date.now();
+  await syncHookAOnEquip(d);
+  await syncDeviceModifiers(p, d, currentNowTs());
+  if (d.syncMode === "haptic_link") await syncHapticLinkToPulse(p, d);
+  statusNotice = consent.reply || `Equipped ${d.name}.`;
+  return true;
 }
 
 function matchesLimit(device: VibesDevice, limits: string[]): boolean {
@@ -3107,6 +3209,7 @@ function exportVibesLorebookData(): string {
     lines.push(`archetype: ${d.archetype}`);
     lines.push(`zone: ${d.zone}`);
     lines.push(`wearer_lorebook_id: ${toPortableId(d.wearerId)}`);
+    if (getToyOwnerId(d) !== d.wearerId) lines.push(`owner_lorebook_id: ${toPortableId(getToyOwnerId(d))}`);
     lines.push(`controller: ${toPortableId(d.controllerId)}`);
     lines.push(`knows_controller: ${d.knowsController}`);
     lines.push(`power_max: ${d.powerMax}`);
@@ -3230,6 +3333,8 @@ function importVibesLorebookData(entries: any[]): number {
         dev.archetype = arch;
         dev.zone = VALID_ZONES.indexOf(zoneRaw) >= 0 ? zoneRaw : ARCHETYPE_MAP[arch].defaultZone;
         dev.wearerId = wearerId;
+        const ownerId = curMap.owner_lorebook_id ? resolveChar(curMap.owner_lorebook_id, "") : wearerId;
+        dev.ownerId = isEntityAdult(ownerId) ? ownerId : wearerId;
         dev.controllerId = controllerId;
         dev.knowsController = curMap.knows_controller !== "false";
         dev.powerMax = clamp(Number(curMap.power_max || 100), 40, 100);
@@ -4380,6 +4485,7 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
     const extraParts: string[] = [d.connectionMode];
     if (d.syncWithDeviceId && d.syncMode !== "none") extraParts.push(d.syncMode);
     if (d.lockedById) extraParts.push(`locked:${getContactName(d.lockedById)}`);
+    if (getToyOwnerId(d) !== d.wearerId) extraParts.push(`owner:${getContactName(getToyOwnerId(d))}`);
     if (d.inOutfitApp) extraParts.push(d.outfitFallback ? "outfit:fallback" : "outfit:synced");
     const confirming = confirmDeleteDeviceId === d.deviceId;
     out.push({
@@ -4406,6 +4512,32 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
               ]
         }
       ]
+    });
+  }
+  return out;
+}
+
+// 1.2.0: the toys of the chosen wearer, then the toys of the player.
+function buildToyOptions(p: VibesPersonaState, wearerId: string, actionId: string, isPicked: (o: VibesToyOption) => boolean): ExtUiNode[] {
+  const out: ExtUiNode[] = [];
+  const owners = wearerId === activePersonaId ? [activePersonaId] : [wearerId, activePersonaId];
+  for (let i = 0; i < owners.length; i++) {
+    const options = getOwnedToyOptions(p, owners[i], wearerId);
+    if (!options.length) continue;
+    out.push(txt(owners[i] === activePersonaId ? "Your toys" : `${getContactName(owners[i])}'s toys`, { color: C.muted, fontSize: "11px" }));
+    out.push({
+      kind: "row",
+      style: { flexWrap: "wrap", gap: "4px" },
+      content: options.map(o => {
+        const on = isPicked(o);
+        return btn(o.label, actionId, { wearerId, ownerId: o.ownerId, deviceId: o.deviceId, archetype: o.archetype }, {
+          fontSize: "11px",
+          padding: "3px 6px",
+          background: on ? C.accent : C.surfaceAlt,
+          color: on ? "#ffffff" : C.text,
+          border: `1px solid ${on ? C.accent : C.border}`
+        });
+      })
     });
   }
   return out;
@@ -4524,17 +4656,27 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
     ] : [])
   ];
   const notice = noticeBanner();
+  const toyOptions = formOffersToys
+    ? buildToyOptions(p, deviceForm.wearerId || activePersonaId, "dev_pick_toy", o => o.deviceId
+      ? o.deviceId === editingDeviceId
+      : !editingDeviceId && deviceForm.ownerId === o.ownerId && deviceForm.archetype === o.archetype)
+    : [];
+  // A second tap would change the stored toy, so this chip starts a new one.
+  if (toyOptions.length && (editingDeviceId || deviceForm.ownerId)) {
+    toyOptions.push({ kind: "row", style: { gap: "4px" }, content: [btn("+ New toy instead", "dev_pick_toy", {}, pick(false))] });
+  }
   return [
     txt(existing ? `Edit ${existing.name}` : "New Device", { fontSize: "14px", fontWeight: "700" }),
     ...(notice ? [notice] : []),
     txt("Name", { color: C.muted, fontSize: "11px" }),
-    { kind: "textInput", fieldKey: "dev_name", initialValue: existing ? existing.name : "Rose Mini Egg", keepTyped: true, style: inputStyle() },
+    { kind: "textInput", fieldKey: "dev_name", initialValue: existing ? existing.name : deviceForm.name, keepTyped: true, style: inputStyle() },
     txt(`Wearer: ${getContactName(deviceForm.wearerId || activePersonaId)}`, { color: C.muted, fontSize: "11px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: adults.map(a => btn(a.name, "dev_pick_wearer", { wearerId: a.id }, pick(deviceForm.wearerId === a.id)))
     },
+    ...toyOptions,
     txt("Who holds the remote", { color: C.muted, fontSize: "11px" }),
     {
       kind: "row",
@@ -4926,11 +5068,18 @@ async function renderQuickModal(): Promise<void> {
   for (let i = 0; i < candidates.length; i++) {
     if (wearerIds.indexOf(candidates[i].wearerId) === -1) wearerIds.push(candidates[i].wearerId);
   }
+  // 1.2.0: each contact of this chat has a tab, so you can give a toy to somebody who wears none.
+  for (let i = 0; i < others.length; i++) {
+    const oid = others[i];
+    if (wearerIds.indexOf(oid) === -1 && isEntityAdult(oid) && contactsCache.some(c => c.lorebookId === oid && !c.isGroup)) wearerIds.push(oid);
+  }
   if (!modalActiveWearerId || wearerIds.indexOf(modalActiveWearerId) === -1) {
     modalActiveWearerId = wearerIds[0] || "";
   }
-  const shown = wearerIds.length > 1 ? candidates.filter(d => d.wearerId === modalActiveWearerId) : candidates;
+  const shown = candidates.filter(d => d.wearerId === modalActiveWearerId);
   const content: ExtUiNode[] = [];
+  const notice = noticeBanner();
+  if (notice) content.push(notice);
   if (isMuted) {
     content.push(txt("Vibes is muted for this chat.", { color: C.warn, fontSize: "11px" }));
   }
@@ -4947,11 +5096,15 @@ async function renderQuickModal(): Promise<void> {
     });
   }
   if (!shown.length) {
-    const labelName = isGroup ? "group" : getContactName(contactId);
-    content.push(txt("No equipped toy in this chat yet.", { color: C.muted }));
+    const labelName = modalActiveWearerId ? getContactName(modalActiveWearerId) : (isGroup ? "group" : getContactName(contactId));
+    content.push(txt(`${labelName} wears no toy yet.`, { color: C.muted }));
     content.push(btn(`+ Equip / Pair toy for ${labelName}`, "modal_open_app", { screen: "devices" }, { background: C.accent, color: "#ffffff", border: "none" }));
   } else {
     for (let i = 0; i < shown.length; i++) content.push(buildDeviceCard(p, shown[i], true));
+  }
+  if (modalActiveWearerId && !givingToy && getEquippedDevicesForWearer(p, modalActiveWearerId).length < MAX_EQUIPPED_PER_WEARER) {
+    const options = buildToyOptions(p, modalActiveWearerId, "modal_give_toy", () => false);
+    if (options.length) content.push(txt(`Put a toy on ${getContactName(modalActiveWearerId)}:`, { fontWeight: "600", fontSize: "11px" }), ...options);
   }
   content.push({
     kind: "row",
@@ -5206,12 +5359,33 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await renderApp();
     return;
   }
-  if (id === "dev_new" || id === "dev_edit") {
-    const d = id === "dev_edit" ? p.devices[String(pl.deviceId || "")] : null;
+  if (id === "dev_pick_toy" && !pl.deviceId && pl.archetype) {
+    // An owned type with no toy yet: it fills the new toy.
+    const def = ARCHETYPE_MAP[String(pl.archetype) as VibesArchetype];
+    if (def) {
+      keepFormValues(drafts);
+      if (editingDeviceId) editingDeviceId = null;
+      deviceForm.ownerId = String(pl.ownerId || "");
+      deviceForm.name = def.label;
+      deviceForm.archetype = def.id;
+      deviceForm.noiseProfile = def.defaultNoise;
+      if (!def.hookAAllowed) deviceForm.hookAEnabled = false;
+      if (def.id !== "plug" && def.id !== "chastity_vibe") deviceForm.lockedById = null;
+    }
+    await renderApp({ initialDrafts: { dev_wearer: deviceForm.wearerId } });
+    return;
+  }
+  if (id === "dev_new" || id === "dev_edit" || id === "dev_pick_toy") {
+    const d = id === "dev_new" ? null : p.devices[String(pl.deviceId || "")] || null;
+    // 1.2.0: a toy from the options keeps the wearer that the player chose in the form.
+    const chosenWearerId = id === "dev_pick_toy" ? (deviceForm.wearerId || activePersonaId) : "";
+    formOffersToys = id !== "dev_edit";
     editingDeviceId = d ? d.deviceId : null;
     deviceForm = d
       ? {
-          wearerId: d.wearerId,
+          wearerId: chosenWearerId || d.wearerId,
+          ownerId: getToyOwnerId(d),
+          name: d.name,
           controllerId: d.controllerId,
           archetype: d.archetype,
           noiseProfile: d.noiseProfile,
@@ -5233,7 +5407,9 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
           gelMinutes: 60
         }
       : {
-          wearerId: activePersonaId,
+          wearerId: chosenWearerId || activePersonaId,
+          ownerId: "",
+          name: "Rose Mini Egg",
           controllerId: activePersonaId,
           archetype: "egg",
           noiseProfile: "whisper",
@@ -5265,7 +5441,18 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     || id === "dev_pick_sync_climax" || id === "dev_pick_keyholder"
   ) {
     keepFormValues(drafts);
-    if (id === "dev_pick_wearer") deviceForm.wearerId = String(pl.wearerId || activePersonaId);
+    if (id === "dev_pick_wearer") {
+      deviceForm.wearerId = String(pl.wearerId || activePersonaId);
+      // 1.2.0: a picked toy of the last wearer is not an option for this wearer.
+      if (formOffersToys && deviceForm.ownerId && deviceForm.ownerId !== activePersonaId && deviceForm.ownerId !== deviceForm.wearerId) {
+        editingDeviceId = null;
+        deviceForm.ownerId = "";
+        deviceForm.name = "Rose Mini Egg";
+        deviceForm.lockedById = null;
+        deviceForm.syncWithDeviceId = null;
+        deviceForm.syncMode = "none";
+      }
+    }
     else if (id === "dev_pick_ctrl") deviceForm.controllerId = String(pl.controllerId || "") || null;
     else if (id === "dev_pick_arch") {
       const a = String(pl.archetype || "egg") as VibesArchetype;
@@ -5367,7 +5554,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         d.controlEpoch++;
       }
       d.name = name;
-      d.wearerId = wearerId;
+      moveToy(p, d, wearerId);
       d.archetype = arch;
       d.zone = ARCHETYPE_MAP[arch].defaultZone;
       d.noiseProfile = noise;
@@ -5386,7 +5573,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       d.updatedAt = Date.now();
       savedDev = d;
     } else {
-      const dev = makeDeviceRecord({ name, archetype: arch, wearerId, controllerId, noiseProfile: noise, powerMax, batteryDrainPerHour: drainHr, note, knowsController });
+      const dev = makeDeviceRecord({ name, archetype: arch, wearerId, ownerId: deviceForm.ownerId || wearerId, controllerId, noiseProfile: noise, powerMax, batteryDrainPerHour: drainHr, note, knowsController });
       dev.connectionMode = deviceForm.connectionMode;
       dev.controllerAiOverride = deviceForm.controllerAiOverride;
       dev.pushThroughRefractory = pushThroughRefractory;
@@ -5426,33 +5613,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         stopDeviceMotor(p, d, true, false, "unequip");
         statusNotice = `Unequipped ${d.name} (charging).`;
       } else {
-        if (!isDeviceEligible(d)) {
-          statusNotice = "Adult check failed for this device.";
-        } else {
-          const worn = getEquippedDevicesForWearer(p, d.wearerId);
-          const conflict = findZoneConflict(p, d.wearerId, d.zone, d.deviceId);
-          if (!conflict && worn.length >= MAX_EQUIPPED_PER_WEARER) {
-            statusNotice = `${getContactName(d.wearerId)} already has ${MAX_EQUIPPED_PER_WEARER} toys equipped.`;
-          } else {
-            const consent = await checkContactConsent(d);
-            if (!consent.accepted) {
-              statusNotice = consent.reply;
-            } else {
-              if (conflict) {
-                conflict.equipped = false;
-                await syncHookAOnUnequip(conflict);
-                stopDeviceMotor(p, conflict, true, false, "unequip");
-              }
-              d.equipped = true;
-              d.paired = true;
-              d.updatedAt = Date.now();
-              await syncHookAOnEquip(d);
-              await syncDeviceModifiers(p, d, currentNowTs());
-              if (d.syncMode === "haptic_link") await syncHapticLinkToPulse(p, d);
-              statusNotice = consent.reply || `Equipped ${d.name}.`;
-            }
-          }
-        }
+        await equipDevice(p, d, d.wearerId);
       }
     }
     await saveState();
@@ -5753,6 +5914,34 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await renderQuickModal();
     return;
   }
+  if (id === "modal_give_toy") {
+    const wearerId = String(pl.wearerId || "");
+    const ownerId = String(pl.ownerId || "");
+    const members = lastModalParams ? lastModalParams.memberIds : [];
+    const def = ARCHETYPE_MAP[String(pl.archetype || "") as VibesArchetype];
+    const d = pl.deviceId
+      ? p.devices[String(pl.deviceId)]
+      : (def ? makeDeviceRecord({ name: def.label, archetype: def.id, wearerId: ownerId, ownerId, controllerId: activePersonaId }) : null);
+    const ownerOk = ownerId === wearerId || ownerId === activePersonaId;
+    // The answer of a contact takes some seconds, so a second tap must not give a second toy.
+    if (!givingToy && d && !(d.equipped && (d.lockedById || d.wearerId === wearerId)) && ownerOk && (members.indexOf(wearerId) >= 0 || wearerId === modalActiveWearerId)) {
+      givingToy = true;
+      try {
+        if (state.settings.consentCheck && wearerId !== activePersonaId) {
+          statusNotice = `Asking ${getContactName(wearerId)} about ${d.name}...`;
+          await renderQuickModal();
+        }
+        await equipDevice(p, d, wearerId);
+      } finally {
+        givingToy = false;
+      }
+      await saveState();
+      await pushContext();
+      await syncChatButton();
+    }
+    await renderQuickModal();
+    return;
+  }
   if (id === "modal_toggle_mute") {
     const tid = String(pl.threadId || "");
     if (tid) {
@@ -5814,6 +6003,8 @@ extClient.onOpenSettings(async (_source, hostCtx) => {
 extClient.onCommand(async (command, params, hostCtx) => {
   await refreshHostContext(hostCtx);
   if (command === "chat_status_bar" && params) {
+    statusNotice = "";
+    if (!lastModalParams || lastModalParams.threadId !== String(params.threadId || "")) modalActiveWearerId = "";
     lastModalParams = {
       contactId: String(params.contactId || ""),
       threadId: String(params.threadId || ""),
