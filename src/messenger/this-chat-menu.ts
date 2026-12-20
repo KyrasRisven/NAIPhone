@@ -623,7 +623,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             }
                                             const sumLines: string[] = [];
                                             for (const m of sumHistory) {
-                                                if (m.senderId === SYSTEM_ID) { sumLines.push(getActiveMsgText(m) + "\n"); continue; }
+                                                if (m.senderId === SYSTEM_ID) { sumLines.push((callContextLine(m) || getActiveMsgText(m)) + "\n"); continue; }
                                                 const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
                                                 const t = (sumState.virtualClock.enabled && m.displayTime) ? " (" + m.displayTime + ")" : "";
                                                 sumLines.push(spk + t + ": " + getActiveMsgText(m) + "\n");

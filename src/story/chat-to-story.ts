@@ -99,7 +99,7 @@ async function openInsertTranscriptModal(contact: ChatContact): Promise<void> {
                                 if (_m.senderId === SYSTEM_ID) {
                                     // 8.74.0: narration, time skips and summaries are kept as
                                     // what they say; scene-shot prompts are left out.
-                                    const _bl = blurbContextLine(_m);
+                                    const _bl = callContextLine(_m) || blurbContextLine(_m);
                                     const _st = String(getActiveMsgText(_m) || "").trim();
                                     if (_bl) _lines += `${_bl}\n`;
                                     else if (_st && !/[\u2997\u27EC\u2E28]/.test(_st) && !/^\{/.test(_st)) _lines += `${_st}\n`;

@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.13";  // 9.1.12: 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.14";  // 9.1.12: 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;
@@ -60,6 +60,7 @@ type ExternalAppManifest = {
     skipCachedLaunchRender?: boolean;
     supportsHexHitNow?: boolean;
     handlesReplyRewrite?: boolean;  // 9.1.12 (API 1.13): see announceReplyRewrite
+    handlesChannelChange?: boolean;  // 9.1.12 (API 1.14): see noteChannelChange (messenger/calls.ts)
     version?: string;  // 9.1.9 (API 1.8): the app's own version, for Settings › Debug info
     registeredAt: number;
 };
@@ -236,47 +237,56 @@ async function broadcastThreadMessagesRemoved(
 // with handlesReplyRewrite hear of it first, push the context without that reply, and
 // answer. The message itself is still in the chat: "end" comes also when the reply fails.
 const REPLY_REWRITE_WAIT_MS = 1000;
-const _pendingReplyRewrites = new Map<string, { waiting: Set<string>; finish: () => void }>();
+const _pendingAppAnswers = new Map<string, { waiting: Set<string>; finish: () => void }>();
 
-async function _replyRewriteScripts(): Promise<string[]> {
-    const apps = Array.from(_externalApps.values()).filter(a => a.handlesReplyRewrite === true && !!a.ownerScriptId);
+async function _scriptsThatHandle(what: "handlesReplyRewrite" | "handlesChannelChange"): Promise<string[]> {
+    const apps = Array.from(_externalApps.values()).filter(a => a[what] === true && !!a.ownerScriptId);
     if (!apps.length) return [];
     const adult = await readAdultContentEnabled();
     return Array.from(new Set(apps.filter(a => !a.adultOnly || adult).map(a => a.ownerScriptId)));
+}
+
+// Calls send(), then waits until each of these scripts answers with this requestId, 1 second at most.
+async function askScriptsAndWait(scripts: string[], requestId: string, send: () => void): Promise<void> {
+    if (!scripts.length) { send(); return; }
+    await new Promise<void>((resolve) => {
+        const finish = () => {
+            const entry = _pendingAppAnswers.get(requestId);
+            if (!entry) return;
+            _pendingAppAnswers.delete(requestId);
+            clearPendingTimer(timerId);
+            resolve();
+        };
+        const timerId = api.v1.timers.setTimeout(finish, REPLY_REWRITE_WAIT_MS);
+        _pendingAppAnswers.set(requestId, { waiting: new Set(scripts), finish });
+        send();
+    });
 }
 
 // Returns the request to close with endReplyRewrite, or null when no app listens.
 async function announceReplyRewrite(contactId: string, threadId: string, msgIds: string[], reason: "redo" | "swipe"): Promise<Record<string, any> | null> {
     const ids = Array.from(new Set((msgIds || []).filter(Boolean))).slice(0, 200);
     if (!contactId || !threadId || !ids.length) return null;
-    const scripts = await _replyRewriteScripts();
+    const scripts = await _scriptsThatHandle("handlesReplyRewrite");
     if (!scripts.length) return null;
     const requestId = `rewrite_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
     const request = { type: "naiphone:thread:replyRewrite", requestId, contactId, threadId, msgIds: ids, reason };
-    await new Promise<void>((resolve) => {
-        const finish = () => {
-            const entry = _pendingReplyRewrites.get(requestId);
-            if (!entry) return;
-            _pendingReplyRewrites.delete(requestId);
-            clearPendingTimer(timerId);
-            resolve();
-        };
-        const timerId = api.v1.timers.setTimeout(finish, REPLY_REWRITE_WAIT_MS);
-        _pendingReplyRewrites.set(requestId, { waiting: new Set(scripts), finish });
+    await askScriptsAndWait(scripts, requestId, () => {
         for (const s of scripts) void _sendDirectHookMessage(s, { ...request, phase: "start", updatedAt: Date.now() });
     });
     return request;
 }
 
-function handleReplyRewriteReady(fromScriptId: string, data: any): void {
-    const entry = _pendingReplyRewrites.get(String(data?.requestId || ""));
+// The answer of an app: naiphone:thread:replyRewriteReady or naiphone:thread:channelChangedReady.
+function handleAppReady(fromScriptId: string, data: any): void {
+    const entry = _pendingAppAnswers.get(String(data?.requestId || ""));
     if (!entry) return;
     entry.waiting.delete(fromScriptId);
     if (!entry.waiting.size) entry.finish();
 }
 
 async function endReplyRewrite(request: Record<string, any>): Promise<void> {
-    for (const s of await _replyRewriteScripts()) await _sendDirectHookMessage(s, { ...request, phase: "end", updatedAt: Date.now() });
+    for (const s of await _scriptsThatHandle("handlesReplyRewrite")) await _sendDirectHookMessage(s, { ...request, phase: "end", updatedAt: Date.now() });
 }
 
 function formatExtHostError(err: unknown): string {

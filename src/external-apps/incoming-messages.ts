@@ -97,8 +97,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         handleLocationQueryResult(fromId, data);
         return;
     }
-    if (t === "naiphone:thread:replyRewriteReady") {
-        handleReplyRewriteReady(fromId, data);
+    if (t === "naiphone:thread:replyRewriteReady" || t === "naiphone:thread:channelChangedReady") {
+        handleAppReady(fromId, data);
         return;
     }
     if (t === "naiphone:clock:getState") {
@@ -138,6 +138,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             skipCachedLaunchRender: mf.skipCachedLaunchRender === true,
             supportsHexHitNow: mf.supportsHexHitNow === true,
             handlesReplyRewrite: mf.handlesReplyRewrite === true,
+            handlesChannelChange: mf.handlesChannelChange === true,
             version: typeof mf.version === "string" && mf.version.trim() ? mf.version.trim().slice(0, 24) : undefined,
             registeredAt: Date.now()
         };

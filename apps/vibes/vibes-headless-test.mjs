@@ -484,7 +484,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.3.1");
+  assert.equal(h.hostState.manifest.version, "1.4.0");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
@@ -1923,6 +1923,48 @@ await test("50. Quick Remote Modal roleplay message (preview, send, error retry,
   await h2.action("nav", { screen: "settings" });
   await h2.action("data_load");
   assert.equal(h2.getState().settings.modalAutoSendRp, true, "imported modal_auto_send_rp");
+});
+
+await test("51. A voice call: what the contact hears, from the remote or without it", async () => {
+  const ready = h => h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const body = (h, tid) => (h.getCtx()?.threadSections || []).find(s => s.threadId === tid)?.body || "";
+  const call = (h, channel, extra = {}) => h.deliver("naiphone-core", { type: "naiphone:thread:channelChanged", requestId: "ch1", contactId: "char_mira", threadId: TID, memberIds: ["char_mira", ME], nearbyIds: [], channel, callId: "k1", callState: channel === "call" ? "live" : "ended", ...extra });
+  const start = async () => { const h = createVibesHarness({ apiVersion: "1.14" }); await h.boot(); await h.open(); await ready(h); return h; };
+  const buzz = "[ On the call: a low buzz is audible on Alex's end. Mira does not know what it is. ]";
+  for (const [level, noise, risk] of [[20, "whisper", "silent"], [40, "standard", "quiet"], [80, "loud", "audible"]]) {
+    const h = await start();
+    await h.addToy("My Egg", ME, { dev_noise: noise }, level);
+    assert.equal(h.dev("My Egg").audibleRisk, risk);
+    await call(h, "call");
+    assert.equal(body(h, TID).includes(buzz), risk === "audible", risk);
+    assert.ok(!body(h, TID).includes("My Egg"), "the contact does not learn about the toy");
+    await call(h, "text");
+    assert.ok(!body(h, TID).includes("On the call"), "a text chat has no line about the call");
+  }
+  const c = await start();
+  await c.addToy("My Egg", ME, { dev_noise: "loud" }, 80, "char_mira");
+  await call(c, "call");
+  assert.ok(body(c, TID).includes("(audible buzz over the call)") && !body(c, TID).includes("does not know what it is"));
+  const q = await start();
+  await q.addToy("My Egg", ME, { dev_noise: "standard" }, 40, "char_mira");
+  await call(q, "call");
+  assert.ok(body(q, TID).includes("You control Alex's My Egg.") && !body(q, TID).includes("buzz nearby") && !body(q, TID).includes("over the call"));
+
+  const w = await start();
+  await w.addToy("Her Egg", "char_mira", {}, 60);
+  await call(w, "call");
+  assert.ok(body(w, TID).includes("On the call, Mira can hide it only as well as the voice allows."));
+  assert.ok(w.hostState.broadcasts.some(m => m.type === "naiphone:thread:channelChangedReady" && m.requestId === "ch1"), "the host gets its answer");
+  // The command of a spoken line counts. A sound between asterisks does not.
+  const say = text => w.passage({ source: "texting", text: "Alex: " + text, threadId: TID, contactId: "char_mira", msgIds: ["s" + text.length], memberIds: [ME, "char_mira"], inPerson: false, channel: "call", callId: "k1", messages: [{ msgId: "s" + text.length, senderId: ME, text }] });
+  const was = w.dev("Her Egg").intensity;
+  await say("*I turn it up* hello");
+  assert.equal(w.dev("Her Egg").intensity, was);
+  await say("I turn it up.");
+  assert.ok(w.dev("Her Egg").intensity > was);
+  // A host before API 1.14 sends no channel.
+  await w.passage({ source: "texting", text: "Alex: Hi.", threadId: TID, contactId: "char_mira", memberIds: [ME, "char_mira"], inPerson: false });
+  assert.ok(!body(w, TID).includes("On the call"));
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

@@ -3,19 +3,19 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-tether
 name: NAIPhone ExtApp — Tether
 description: Virtual bondage, restraints, and sensory deprivation tracker for NAIPhone (18+ adult-only).
-version: 1.0.0
+version: 1.0.1
 author: NAIPhone
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Tether 1.0.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Tether 1.0.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Standalone core (Phase 2). Falls back to story-only context / copy box
 // on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "tether";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.0.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -231,6 +231,7 @@ type ExtAppManifestInput = {
   backgroundWeight?: number;
   skipCachedLaunchRender?: boolean;
   handlesReplyRewrite?: boolean;
+  handlesChannelChange?: boolean;
   version?: string;
 };
 
@@ -369,6 +370,10 @@ class NAIPhoneExternalAppClient {
     if (typeof msgApi.broadcast === "function") {
       await msgApi.broadcast(envelope);
     }
+  }
+
+  async answerChannelChange(requestId: string): Promise<void> {
+    await this.sendToHost({ type: "naiphone:thread:channelChangedReady", requestId });
   }
 
   async answerReplyRewrite(requestId: string): Promise<void> {
@@ -673,6 +678,7 @@ const extClient = new NAIPhoneExternalAppClient({
   hasBackgroundActivity: false,
   skipCachedLaunchRender: true,
   handlesReplyRewrite: true,
+  handlesChannelChange: true,  // 1.0.1: voice calls (API 1.14)
   homePartId: "chat-sim-home-app-icon-ext-tether",
   iconBg: "linear-gradient(135deg, #4c0519, #9f1239, #be123c)",
   iconShadow: "0 4px 12px rgba(159,18,57,0.52)"
@@ -1119,7 +1125,17 @@ let loreTagsByChar: Record<string, ParsedLoreTags> = {};
 let lastStoryText = "";
 let lastPhoneClockTs: number | null = null;
 let lastPassagePeople: Record<string, string[]> = {};
-let lastPassageInPerson: Record<string, boolean> = {};
+// 1.0.1: how the people of a chat talk now. From naiphone:thread:channelChanged, the passages, and
+// getChatChannel at load. A host before API 1.14 sends only inPerson.
+type TetherChannel = "text" | "call" | "in_person";
+let channelByThread: Record<string, TetherChannel> = {};
+let ringingThreads: Record<string, boolean> = {};
+let nearbyByThread: Record<string, string[]> = {};
+let callWarnings: Record<string, boolean> = {};   // by callId and warning: each one shows once for each call
+function readChannel(data: any): TetherChannel | null {
+  if (data && (data.channel === "text" || data.channel === "call" || data.channel === "in_person")) return data.channel;
+  return data && typeof data.inPerson === "boolean" ? (data.inPerson ? "in_person" : "text") : null;
+}
 let realTimerHandle: any = null;
 let realTimerEpoch = 0;
 
@@ -3459,7 +3475,7 @@ async function applyQuickSet(
 // PART 4: Context Output, Safeword / safe_signal, Split Undo & replyRewrite
 // ============================================================================
 
-function formatWearerConstraintPhrases(ws: TetherWearerState, worn: TetherRestraint[], includePhoneCue: boolean): string[] {
+function formatWearerConstraintPhrases(ws: TetherWearerState, worn: TetherRestraint[], includePhoneCue: boolean, onCall = false): string[] {
   const cues: string[] = [];
   if (ws.handsState === "cuffed_unlinked") cues.push("wrists cuffed separately (hands still reach most things)");
   else if (ws.handsState === "bound_front") cues.push("hands bound in front (awkward reach and grip)");
@@ -3484,11 +3500,14 @@ function formatWearerConstraintPhrases(ws: TetherWearerState, worn: TetherRestra
   if (ws.sightState === "partial") cues.push("partially obscured vision");
   else if (ws.sightState === "blindfolded") cues.push("cannot see (blindfolded)");
 
-  if (ws.speechState === "slurred") cues.push("slurred speech");
-  else if (ws.speechState === "muffled") cues.push("muffled sounds only (cannot speak clearly)");
+  // On a call, buildCallPhrases says what speech and hearing mean there.
+  if (!onCall) {
+    if (ws.speechState === "slurred") cues.push("slurred speech");
+    else if (ws.speechState === "muffled") cues.push("muffled sounds only (cannot speak clearly)");
 
-  if (ws.hearingState === "muffled") cues.push("muffled hearing");
-  else if (ws.hearingState === "blocked") cues.push("hearing blocked");
+    if (ws.hearingState === "muffled") cues.push("muffled hearing");
+    else if (ws.hearingState === "blocked") cues.push("hearing blocked");
+  }
 
   if (ws.chastityState === "locked") cues.push("locked in chastity");
   else if (ws.chastityState === "unlocked") cues.push("wearing unlocked chastity");
@@ -3502,16 +3521,54 @@ function formatWearerConstraintPhrases(ws: TetherWearerState, worn: TetherRestra
   return cues;
 }
 
+// 1.0.1: a contact who wears the gear, on a voice call. While it rings, the hands and the ears matter.
+// When it is live, the voice and the ears matter.
+function buildCallPhrases(ws: TetherWearerState, ringing: boolean, includePhoneCue: boolean): string[] {
+  const cues: string[] = [];
+  if (ringing) {
+    if (includePhoneCue && ws.phoneAccess === "impossible") {
+      cues.push(ws.speechState === "clear"
+        ? "cannot pick up the phone by hand; the call connects only by voice control or with help, otherwise no answer"
+        : "cannot pick up the phone by hand or by voice; no answer unless someone helps");
+    } else if (includePhoneCue && ws.phoneAccess === "clumsy") cues.push("slow to pick up");
+    if (ws.hearingState === "muffled") cues.push("may not hear the ring");
+    else if (ws.hearingState === "blocked") cues.push("does not hear the ring");
+    return cues;
+  }
+  if (includePhoneCue && ws.phoneAccess === "impossible") cues.push("phone is on speaker; hands are not free");
+  if (ws.speechState === "slurred") cues.push("words come out slurred; the other person has to guess some of them");
+  else if (ws.speechState === "muffled") cues.push("only muffled sounds, no clear words; write the sounds, not sentences");
+  if (ws.hearingState === "muffled") cues.push("hears the caller faintly and mishears words");
+  else if (ws.hearingState === "blocked") cues.push("cannot hear the caller");
+  return cues;
+}
+
+// The player wears the gear. The contact hears the voice, but learns the cause only with the key.
+function buildCallVoiceNote(p: TetherPersonaState, contactId: string, knows: boolean): string {
+  const ws = deriveWearerState(p, activePersonaId);
+  if (ws.speechState === "clear" || getEquippedRestraints(p, activePersonaId).length === 0) return "";
+  // "You" is the name before the host tells the real one. The model would read it as itself.
+  const known = getCharacterName(activePersonaId);
+  const me = known !== "You" ? known : (getContact(activePersonaId)?.displayName || "The caller");
+  const name = getCharacterName(contactId);
+  const why = knows ? "" : ` ${name} does not know why.`;
+  return ws.speechState === "slurred"
+    ? `[ On the call: ${me}'s words are slurred.${why} ${name} understands only part of what ${me} says. ]`
+    : `[ On the call: ${me} makes only muffled sounds.${why} The lines of ${me} are what ${me} tried to say. ${name} does not understand the words. ]`;
+}
+
 function buildWearerContextBody(
   p: TetherPersonaState,
   wearerId: string,
   includePhoneCue: boolean,
-  opts?: { inPerson?: boolean; viewerIsKeyholder?: boolean; secretKeyholderId?: string | null }
+  opts?: { inPerson?: boolean; channel?: TetherChannel; callState?: "ringing" | "live"; viewerIsKeyholder?: boolean; secretKeyholderId?: string | null }
 ): string {
   const worn = getEquippedRestraints(p, wearerId);
   const ws = deriveWearerState(p, wearerId);
   const name = getCharacterName(wearerId);
-  const inPerson = opts ? opts.inPerson !== false : true;
+  const onCall = !!opts && opts.channel === "call";
+  const inPerson = !onCall && (opts ? opts.inPerson !== false : true);
+  const texting = !onCall && !inPerson;
   const viewerIsKh = opts ? opts.viewerIsKeyholder === true : false;
   const lines: string[] = [];
 
@@ -3588,8 +3645,9 @@ function buildWearerContextBody(
     }
   }
 
-  const cues = formatWearerConstraintPhrases(ws, worn, includePhoneCue && inPerson);
-  if (includePhoneCue && !inPerson) {
+  const cues = formatWearerConstraintPhrases(ws, worn, includePhoneCue && inPerson, onCall);
+  if (onCall) cues.push(...buildCallPhrases(ws, opts!.callState === "ringing", includePhoneCue));
+  if (includePhoneCue && texting) {
     if (ws.phoneAccess === "impossible") {
       if (ws.speechState !== "clear") {
         cues.push("cannot type or dictate; only very short, clumsy texts with many typos");
@@ -3625,8 +3683,8 @@ function buildWearerContextBody(
   if (ws.pendingCue) {
     lines.push(`Event: ${ws.pendingCue}`);
   }
-  let constraint = `Reply constraint: ${name}'s reply MUST match these active physical restraints right now; never claim free hands, normal typing, or unrestricted movement.`;
-  if (includePhoneCue && !inPerson) {
+  let constraint = `Reply constraint: ${name}'s reply MUST match these active physical restraints right now; never claim free hands${onCall ? " or" : ", normal typing, or"} unrestricted movement.`;
+  if (includePhoneCue && texting) {
     if (ws.phoneAccess === "impossible" && ws.speechState === "clear") {
       constraint += " Write as a voice-dictated message (no thumbs or normal typing).";
     } else if (ws.phoneAccess === "impossible" && ws.speechState !== "clear") {
@@ -3721,7 +3779,7 @@ function buildContextMessage(): {
   // Per-thread sections (chat) with Decision #14 apart vs in-person keyholder rule
   const threadSections: { threadId: string; body: string }[] = [];
   if (state.settings.chatContext && wearers.length > 0) {
-    const candidates: { tid: string; memberIds: string[]; nearbyIds?: string[]; inPerson: boolean }[] = [];
+    const candidates: { tid: string; memberIds: string[]; nearbyIds?: string[]; inPerson: boolean; channel: TetherChannel }[] = [];
     const seenTids: Record<string, boolean> = {};
 
     for (let i = 0; i < contactsCache.length; i++) {
@@ -3733,8 +3791,9 @@ function buildContextMessage(): {
       const members = c.isGroup
         ? (Array.isArray(c.memberIds) ? c.memberIds : [activePersonaId])
         : [activePersonaId, c.lorebookId];
-      const inPerson = lastPassageInPerson[tid] === true || c.lorebookId === LOCATION_CHAT_ID;
-      candidates.push({ tid, memberIds: members, nearbyIds: c.nearbyIds, inPerson });
+      const channel: TetherChannel = c.lorebookId === LOCATION_CHAT_ID ? "in_person" : (channelByThread[tid] || "text");
+      // On a call, the people in the room of the contact can overhear, so the age check counts them.
+      candidates.push({ tid, memberIds: members, nearbyIds: channel === "call" ? (c.nearbyIds || []).concat(nearbyByThread[tid] || []) : c.nearbyIds, inPerson: channel === "in_person", channel });
     }
 
     for (let i = 0; i < candidates.length; i++) {
@@ -3757,11 +3816,17 @@ function buildContextMessage(): {
             const remote = buildRemoteKeyholderNote(p, wid, khMember);
             if (remote) tBodies.push(remote);
           }
+          if (cand.channel === "call" && !ringingThreads[cand.tid] && otherMembers.length === 1) {
+            const voice = buildCallVoiceNote(p, otherMembers[0], !!khMember);
+            if (voice) tBodies.push(voice);
+          }
         } else {
           const otherMembers = cand.memberIds.filter(m => m !== activePersonaId && m !== PROTAGONIST_ID && m !== SYSTEM_ID);
           const khMember = otherMembers.find(m => isContactKeyholderForPersona(p, m));
           const b = buildWearerContextBody(p, wid, state.settings.enforcePhoneCue, {
             inPerson: cand.inPerson,
+            channel: cand.channel,
+            callState: ringingThreads[cand.tid] ? "ringing" : "live",
             viewerIsKeyholder: !!khMember,
             secretKeyholderId: khMember || null
           });
@@ -3976,9 +4041,12 @@ function removeChatEntries(threadId: string, msgIds: string[], dryRun = false): 
 async function handleNarrativePassage(data: any): Promise<void> {
   await loadState();
   const tid = String(data.threadId || "");
+  const oldChannel = channelByThread[tid] || "text";
   if (tid) {
     if (Array.isArray(data.memberIds)) lastPassagePeople[tid] = data.memberIds.map((x: any) => String(x));
-    if (typeof data.inPerson === "boolean") lastPassageInPerson[tid] = data.inPerson;
+    if (Array.isArray(data.nearbyIds)) nearbyByThread[tid] = data.nearbyIds.map((x: any) => String(x));
+    const channel = readChannel(data);
+    if (channel) channelByThread[tid] = channel;
   }
 
   // Always check safewords / safe_signal first (even in muted chats, Decision #13)
@@ -4054,6 +4122,8 @@ async function handleNarrativePassage(data: any): Promise<void> {
   if (deltas.length > 0 || !isChat) {
     await saveState();
     await pushContext();
+  } else if (tid && (channelByThread[tid] || "text") !== oldChannel) {
+    await pushContext();   // 1.0.1: a host before API 1.14 tells the change only with the passage
   }
 }
 
@@ -4068,6 +4138,65 @@ async function handleMessagesRemoved(data: any): Promise<void> {
     await pushContext();
     await syncChatButton();
   }
+}
+
+// 1.0.1: a chat changed between texting, a voice call and in person. While a call rings, the host
+// waits for the answer, so that the first words already fit the gear.
+async function handleChannelChanged(data: any): Promise<void> {
+  try {
+    await loadState();
+    const tid = String(data.threadId || "");
+    const channel = readChannel(data);
+    if (tid && channel) {
+      channelByThread[tid] = channel;
+      ringingThreads[tid] = data.callState === "ringing";
+      if (Array.isArray(data.nearbyIds)) nearbyByThread[tid] = data.nearbyIds.map((x: any) => String(x));
+      if (Array.isArray(data.memberIds)) lastPassagePeople[tid] = data.memberIds.map((x: any) => String(x));
+    }
+    await pushContext();
+  } catch {}
+  await extClient.answerChannelChange(String(data.requestId || ""));
+  try { await warnOnCall(data); } catch {}
+}
+
+async function warnOnCall(data: any): Promise<void> {
+  const callId = String(data.callId || "");
+  const contactId = String(data.contactId || "");
+  if (!callId || data.channel !== "call" || data.callState !== "live" || !passesAdultGate()) return;
+  if (!isThreadSafeForAdultContext([activePersonaId, contactId], Array.isArray(data.nearbyIds) ? data.nearbyIds.map(String) : undefined)) return;
+  const once = async (key: string, text: string): Promise<void> => {
+    if (callWarnings[`${callId}:${key}`]) return;
+    callWarnings[`${callId}:${key}`] = true;
+    await extClient.notifyBanner(text, "warn");
+  };
+  const p = ensurePersona(activePersonaId);
+  if (getEquippedRestraints(p, activePersonaId).length && deriveWearerState(p, activePersonaId).hearingState === "blocked") {
+    await once("hearing", `You cannot hear ${getCharacterName(contactId)} through the gear.`);
+  }
+  for (const wid of [activePersonaId, contactId]) {
+    if (!getEquippedRestraints(p, wid).length || deriveWearerState(p, wid).speechState === "clear") continue;
+    if (getEffectiveProfile(wid).safeSignal) continue;
+    await once(`signal:${wid}`, `${getCharacterName(wid)} cannot speak clearly on this call and has no safe signal. Release All works at all times.`);
+  }
+}
+
+// A call can be live, or two people together, before the first message after a reload.
+async function loadChannels(): Promise<void> {
+  if (compareSemver(extClient.hostApiVersion, "1.14") < 0) return;
+  let changed = false;
+  for (const c of contactsCache.slice(0, 60)) {
+    if (c.isGroup || !c.lorebookId || c.lorebookId === activePersonaId || c.lorebookId === LOCATION_CHAT_ID) continue;
+    try {
+      const now = await extClient.rpc<any>("getChatChannel", { contactId: c.lorebookId }, 4000);
+      const channel = readChannel(now);
+      if (!now || !now.threadId || !channel || channelByThread[now.threadId]) continue;
+      channelByThread[now.threadId] = channel;
+      ringingThreads[now.threadId] = now.callState === "ringing";
+      if (Array.isArray(now.nearbyIds)) nearbyByThread[now.threadId] = now.nearbyIds.map((x: any) => String(x));
+      if (channel !== "text") changed = true;
+    } catch {}
+  }
+  if (changed) await pushContext();
 }
 
 async function handleReplyRewrite(data: any): Promise<void> {
@@ -5524,6 +5653,7 @@ extClient.onHostConnected(async (hostCtx) => {
   await pushContext();
   await syncChatButton();
   scheduleRealTimer();
+  void loadChannels();
 });
 
 extClient.onOpen(async (_reason, hostCtx) => {
@@ -5607,6 +5737,8 @@ extClient.onHookMessage(async (type, data) => {
     await syncChatButton();
   } else if (type === "naiphone:thread:messagesRemoved") {
     await handleMessagesRemoved(data);
+  } else if (type === "naiphone:thread:channelChanged") {
+    await handleChannelChanged(data);
   } else if (type === "naiphone:thread:replyRewrite") {
     await handleReplyRewrite(data);
   }

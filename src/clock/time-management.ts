@@ -217,6 +217,9 @@ function onHistoryNavigatedHook(): void {
         .catch(e => api.v1.error("[Clickr] undo sync failed", e))
         .then(() => replaceLostCameraWidgets())
         .catch(e => api.v1.error("[Camera] undo sync failed", e))
+        // 9.1.12: an undo can start or end a voice call.
+        .then(() => noteAllChannels())
+        .catch(e => api.v1.error("[Calls] undo sync failed", e))
         // 9.1.11: always, not only when the clock moved. An open chat kept the undone messages.
         .then(async () => { try { await rerenderCurrentPhoneScreen(); } catch { } });
 }

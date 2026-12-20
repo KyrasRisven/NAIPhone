@@ -205,6 +205,7 @@ async function chatTranscriptForArc(contactId: string): Promise<string> {
     for (const m of msgs) {
         const t = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim();
         if (!t) continue;
+        if (m.call) { lines.push(callContextLine(m) || ""); continue; }
         const who = m.senderId === SYSTEM_ID ? "(scene)" : (m.senderNameFallback || (s.contacts.find(x => x.lorebookId === m.senderId) || {} as any).displayName || "Someone");
         lines.push(`${who}: ${t.slice(0, 400)}`);
     }

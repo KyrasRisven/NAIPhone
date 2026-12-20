@@ -1,6 +1,6 @@
-# Voice calls in Messenger (spec, draft 1)
+# Voice calls in Messenger (spec)
 
-Status: design only. Nothing here exists in code yet.
+Status: phases 1 and 2 of the [work list](#14-work-list) are in the code since NAIPhone 9.1.12 (external app API 1.14). Phase 3, incoming calls, is design only.
 
 A voice call is a third way to talk in a private chat, next to texting and in person. The two people speak out loud, but they are in different places. You read the call as text. No part of a call needs sound.
 
@@ -126,7 +126,7 @@ A bar above the input shows the state. It takes the place of the "left the chat"
 
 The bar text is the only ring signal. It is text, not a sound.
 
-On a live call, the input placeholder is "Say something…". The photo button, the attachment button and "Action only" are hidden. The chat list shows `📞 On a call` under the contact.
+On a live call, the input placeholder is "Say something…". The photo button, the attachment button and "Action only" are hidden. The chat list shows `📞 On a call` next to the name of the contact.
 
 ### 3.3 Lines in the chat
 
@@ -463,7 +463,7 @@ An app that adds context to a call must follow these rules:
 
 ## 11. Vibes
 
-Version: the next feature version of Vibes. It needs API 1.14, and it registers with `handlesChannelChange: true`.
+Version: Vibes 1.4.0. It needs API 1.14, and it registers with `handlesChannelChange: true`.
 
 State: replace `lastPassageInPersonByThread` with `channelByThread[threadId]`. Fill it from `channelChanged`, from the passage, and from `getChatChannel` at load. If `channel` is missing (older host), use `inPerson`.
 
@@ -492,7 +492,7 @@ More rules:
 
 ## 12. Pulse
 
-Version: the next feature version of Pulse. It needs API 1.14, and it registers with `handlesChannelChange: true`.
+Version: Pulse 1.3.0. It needs API 1.14, and it registers with `handlesChannelChange: true`.
 
 `PulseScene.mode` gets a fourth value: `"sexting" | "call" | "in_person" | "story"`. Old data needs no migration. A chat changes its mode when the channel changes. The meters, the pace lock and the stage stay, so a call can continue a text scene.
 
@@ -539,7 +539,7 @@ This is phase 3. A character can call you.
 
 ## 14. Work list
 
-### Phase 1: calls that you start
+### Phase 1: calls that you start (done)
 
 1. Add `src/messenger/calls.ts` to `src/order.txt`: types, `getChatChannel`, `readCall`, `extractCallMarker`, `callSeconds`, `callContextLine`, start and end.
 2. Move the length estimate out of `buildVoiceBubbleParts` into `speechSeconds`.
@@ -549,7 +549,7 @@ This is phase 3. A character can call you.
 6. Add the button, the bar and the lines of section 3.
 7. Add the rules for Delete, Rewind, End scene, time skip and persona of section 4.4.
 
-### Phase 2: apps
+### Phase 2: apps (done)
 
 1. API 1.14: `channel` and `callId` in passages, `channelChanged`, `getChatChannel`, `nearbyIds` on a call.
 2. Update `docs/external-apps.md`.
@@ -557,7 +557,7 @@ This is phase 3. A character can call you.
 
 Phases 1 and 2 should be in one release. Between the two, an app would still describe typing during a call.
 
-### Phase 3: incoming calls
+### Phase 3: incoming calls (not started)
 
 Section 13.
 
@@ -571,7 +571,7 @@ Section 13.
 
 ## 15. Tests
 
-The groups follow `docs/test-spec.md`. Add them to that file when the code exists. Every test runs with sound effects off, no bridge and no TTS.
+The groups follow [test-spec.md](test-spec.md), which points here. Every test runs with sound effects off, no bridge and no TTS.
 
 ### Headless
 

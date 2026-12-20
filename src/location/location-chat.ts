@@ -17,15 +17,16 @@ async function locationChatAvailable(): Promise<boolean> {
 }
 // 9.1.12: every contact in the player's room, also offline (mayShareRoom). The Location Chat
 // leaves out an offline contact, so an age check on its members alone missed a minor in the room.
-async function contactsInPersonaRoom(): Promise<string[]> {
+// 9.1.12: of = another person, for the far end of a voice call.
+async function contactsInPersonaRoom(of = ""): Promise<string[]> {
     if (!hasLocationProvider()) return [];
-    const place = await locationChatPlace();
+    const place = of ? await placeOfContact(of) : await locationChatPlace();
     if (!place.id) return [];
     const st = await getChatState();
     const out: string[] = [];
     for (const c of st.contacts) {
         const id = c.lorebookId;
-        if (c.isGroup || id === st.currentPersonaId || id === SYSTEM_ID || isDeletedContact(st, id)) continue;
+        if (c.isGroup || id === st.currentPersonaId || id === SYSTEM_ID || id === of || isDeletedContact(st, id)) continue;
         if (!(await hasOwnLocationSnapshot(id))) continue;
         const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
         if (mayShareRoom(place.loc, loc)) out.push(id);
@@ -33,13 +34,21 @@ async function contactsInPersonaRoom(): Promise<string[]> {
     return out;
 }
 // 9.1.12: the same list for one chat. Empty for a chat by text, where the place does not matter.
-async function contactsNearChat(contactId: string, threadId: string): Promise<string[]> {
+async function contactsNearChat(contactId: string, threadId: string, channel?: ChatChannel): Promise<string[]> {
     let inPerson = contactId === LOCATION_CHAT_ID;
     if (!inPerson) {
         const c = (await getChatState()).contacts.find(x => x.lorebookId === contactId);
         if (c && !c.isGroup && roleplayOn(c) && threadId) inPerson = (await getSceneCard(threadId)).together === true;
     }
-    return inPerson ? contactsInPersonaRoom() : [];
+    if (inPerson) return contactsInPersonaRoom();
+    // 9.1.12: on a voice call, the people on both ends can overhear.
+    if (!threadId || (channel || await getChatChannel(contactId, threadId)) !== "call") return [];
+    return Array.from(new Set([...await contactsInPersonaRoom(), ...await contactsInPersonaRoom(contactId)]));
+}
+async function placeOfContact(id: string): Promise<{ id: string; loc: ResolvedEffectiveLocation | null }> {
+    if (!(await hasOwnLocationSnapshot(id))) return { id: "", loc: null };
+    const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+    return loc.source === "provider" && loc.locationId && loc.locationId.indexOf("travel:") !== 0 ? { id: loc.locationId, loc } : { id: "", loc: null };
 }
 let _locChatSyncing = false;
 // 9.1.6: set when new places arrive or a sync was asked for while one ran. The running sync then

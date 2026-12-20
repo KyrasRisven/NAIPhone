@@ -37,12 +37,14 @@ async function archivedSceneImageIds(): Promise<Set<string>> {
     return out;
 }
 function sceneLineForSummary(m: ChatMessage, nameOf: (id: string) => string): string {
+    if (m.call) return callContextLine(m) || "";
     let t = String(getActiveMsgText(m) || "").replace(/\[?\s*⦗[\s\S]*?(?:⟭|⦘)\s*\]?/g, "[photo]").replace(/\s+/g, " ").trim();
     if (!t) return "";
     if (t.length > 500) t = t.slice(0, 500) + "…";
     return m.senderId === SYSTEM_ID ? `(${t})` : `${nameOf(m.senderId)}: ${t}`;
 }
 async function endScene(contactId: string, count: number): Promise<boolean> {
+    if (count >= 2 && await endOpenCall(contactId, "scene_end")) count++;   // 9.1.12: the new end line belongs to the scene
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact || contact.isGroup) return false;

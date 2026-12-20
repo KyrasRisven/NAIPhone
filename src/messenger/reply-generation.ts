@@ -67,6 +67,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 if (_lv === "quiet") skipAI = true;
             } catch { }
         }
+        // 9.1.12: a chat with an open voice call (messenger/calls.ts).
+        if (!isRetry && await callGate(contactId, userMessage, contextOptions?.replyAsPersona === true, contextOptions?.backgroundActivity === true || idleToken !== undefined) === "stop") {
+            isGeneratingChat = false;
+            return false;
+        }
     } catch (e) { isGeneratingChat = false; throw e; }
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;
@@ -103,6 +108,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         
         const currentPersonaId = tempState.currentPersonaId;
         const threadId = getThreadId(currentPersonaId, contactId, !!contact.isGroup);
+        // 9.1.12: the voice call that this message is a part of.
+        const _openCall = contact.isGroup ? null : readCall(tempState.threads[threadId] || [], contactId);
 
         // 8.56.0: narrate toggle: what you send is posted as a blurb, and the
         // character(s) then respond to it as something that happened.
@@ -184,13 +191,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // Player messages do not consume response delay; keep current phone clock value.
                     displayTime = formatClockTime(tempState.virtualClock);
                 }
-                phoneCue("out");
+                if (!_openCall) phoneCue("out");
                 const userMsgObj: ChatMessage = {
                     id: api.v1.uuid(),
                     senderId: currentPersonaId,
                     text: userMessage,
                     timestamp: Date.now(),
-                    displayTime: displayTime 
+                    displayTime: displayTime,
+                    ...(_openCall ? { callId: _openCall.id } : {})
                 };
                 _userMsgId = userMsgObj.id;
                 
@@ -245,7 +253,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         // Skip AI generation if: explicitly requested OR contact is offline (persona sim always runs)
         const _effectiveContactOnline = await getEffectiveOnlineState(contact);
-        if (!_replyAsPersona && (skipAI || _effectiveContactOnline.contactOffline || _reactivatedFromOffline)) {
+        // 9.1.12: somebody on a call is there, whatever the online state says.
+        if (!_replyAsPersona && (skipAI || (!_openCall && (_effectiveContactOnline.contactOffline || _reactivatedFromOffline)))) {
             if (!onSuccess) await renderChatWindow(contactId, false);
             return;
         }
@@ -292,8 +301,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             groupMembersInfo,
             currentPersonaName,
             contactName,
-            replyAsPersona
+            replyAsPersona,
+            call: _call
         } = ctx;
+        // 9.1.12: the player hung up during the generation, so nobody hears the reply.
+        const _callGone = async (): Promise<boolean> => !!_call && !_alt
+            && readCall(replyHistoryView((await getChatState()).threads[threadId] || [], _mergedContextOptions), contactId)?.id !== _call.id;
         // 9.1.12: the notes after the reply instruction (messenger/reply-notes.ts).
         const { text: _notes, inPerson: _inPersonTx, commits: _commits } = await replyNotesFor({
             contactId, contact, currentPersonaId, ctx, options: _mergedContextOptions, replaceMsgId: _replaceMsgId, userMessage,
@@ -482,6 +495,19 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     if (_lm.leave) { replyText = _lm.text; _leaveVar = true; }
                 }
             } catch (e) { /* never block a reply */ }
+            // 9.1.12: "CALL: declined", "CALL: no answer" and "CALL: ended". On a call, LEAVE means ended.
+            var _callAction: CallAction | null = null;
+            if (_call) {
+                const _cm = extractCallMarker(replyText);
+                replyText = _cm.text;
+                const _asked = _cm.action || (_leaveVar ? "ended" : null);
+                _leaveVar = false;
+                if (_asked && !replyAsPersona && !_alt) {
+                    if (_call.state === "live") _callAction = await getRpSwitch("rp_npc_leave") ? "ended" : null;
+                    else _callAction = _asked === "ended" && !spokenReplyText(replyText) ? "declined" : _asked;
+                }
+                if (_callAction === "no_answer") replyText = "";
+            }
             try {
                 const _mm = extractModeMarker(replyText);
                 if (_mm.text !== replyText) {
@@ -498,7 +524,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 const _hx = extractHexMarker(replyText);
                 if (_hx.text !== replyText) {
                     replyText = _hx.text;
-                    if (_hx.cast && !contact.isGroup && roleplayOn(contact) && !replyAsPersona
+                    if (_hx.cast && !contact.isGroup && roleplayOn(contact) && !replyAsPersona && !_call
                         && await getRpSwitch("rp_npc_hex") && !hexIsActive(await getHex(currentPersonaId))) {
                         const _durIdx = _hx.cast.lasts === null ? 0 : _hx.cast.lasts === 5 ? 1 : 2;
                         _pendingHexPatch = {
@@ -517,6 +543,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             } catch (e) { /* never let a hex break a reply */ }
             replyText = replyText.replace(/(^|\n)[ \t]*\[\s*Narration[^:\]\n]*:\s*([^\]\n]*?)\s*\]?[ \t]*(?=\n|$)/gi,
                 (m: string, lead: string, inner: string) => String(inner || "").trim() ? `${lead}\u27ea${String(inner).trim()}\u27eb` : m);
+            // 9.1.12: a text sent with a declined call is a normal text, without a photo.
+            if (_call) replyText = _callAction === "declined" ? stripImagePromptsForNoImages(replyText) : spokenReplyText(replyText);
+            if (_callAction && !replyText.trim()) break;   // the line alone is the answer: no second try
             const _preStripReply = replyText;
 
             if (isXialongModelCode(_chatModelCode)) {
@@ -745,8 +774,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             });
         }
 
+        if (await _callGone()) return;
         // 9.1.11: both tries were empty. A swipe and a refused Xialong reply have their own notice.
-        if (!_repliesToCommit.length && !_xialongChainRejected && !_alt && !_isBackgroundActivity && idleToken === undefined) {
+        if (!_repliesToCommit.length && !_callAction && !_xialongChainRejected && !_alt && !_isBackgroundActivity && idleToken === undefined) {
             api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : extractedThought ? "Character thought, but did not reply." : "No reply came. Try again.", { type: "warning" });
         }
 
@@ -789,7 +819,23 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
         };
 
+        // 9.1.12: they declined, did not answer or hung up without a word. The end line is the whole reply.
+        if (_call && _callAction && !_repliesToCommit.length) {
+            const _cs = await getChatState();
+            if (_replaceMsgId) { await takeOutReplacedMessage(_cs, threadId, _replaceMsgId, currentPersonaId, contactId, false); _replaceMsgId = ""; _redoMsgId = null; }
+            const _endLine = makeCallEndLine(_cs, contactId, _call, _callAction === "ended" ? "hangup" : _callAction, "them", { id: "", by: contactId });
+            _cs.threads[threadId] = [...(_cs.threads[threadId] || []), _endLine];
+            await saveChatState(_cs, { fastPath: true });
+            await runReplyCommits(_commits, _endLine.id);
+            await _applyReplyMarkers();
+            void noteChannelChange(contactId, threadId, { personaId: currentPersonaId });
+            return true;
+        }
+        // 9.1.12: the reply is heard, not read. A text sent with a declined call is read.
+        const _spokenNow = !!_call && _callAction !== "declined";
+
         for (let _replyIdx = 0; _replyIdx < _repliesToCommit.length; _replyIdx++) {
+            if (_replyIdx > 0 && await _callGone()) return _sentOne;
             if (isXialongModelCode(_chatModelCode)) {
                 _repliesToCommit[_replyIdx].text = stripLeadingBracketArtifact(
                     _repliesToCommit[_replyIdx].text,
@@ -816,7 +862,13 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             let aiTime = undefined;
             // 9.1.11: a swipe is a new version of an old message, so no time passes.
             if (freshState.virtualClock.enabled && !_alt) {
-                if (_replyIdx > 0) {
+                if (_spokenNow) {
+                    // 9.1.12: a call takes the time of its words. Time intervals of 0 stop this clock too.
+                    const _cs = await getChatState();
+                    const _min = isRetry || replyAsPersona || CLOCK_ADVANCE_POOL.every(v => v === 0) ? 0
+                        : callMinutesPassed(_cs.threads[threadId] || [], _call!.id, contactId, finalText);
+                    aiTime = _min > 0 ? await advanceClock(_min) : formatClockTime(_cs.virtualClock);
+                } else if (_replyIdx > 0) {
                     aiTime = await advanceClock(CLOCK_ADVANCE_POOL[api.v1.random.int(0, CLOCK_ADVANCE_POOL.length - 1)]);
                 } else if (!isRetry) {
                     aiTime = await advanceClock(CLOCK_ADVANCE_POOL[api.v1.random.int(0, CLOCK_ADVANCE_POOL.length - 1)]);
@@ -1051,7 +1103,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // 8.71.0: taken out BEFORE the texting rules, so lowercase or
                     // "no full stop" rules are not applied to story narration; and
                     // unmarked narration is only guessed at with "Actions as blurbs" on.
-                    if (!replyAsPersona) {
+                    // 9.1.12: not on a call. Nobody sees the other end.
+                    if (!replyAsPersona && !_call) {
                         const _actOnly = _actOnlyFor === contactId;
                         const _guess = _actOnly || contactId === LOCATION_CHAT_ID || (_spC.narrateActions === true && roleplayOn(_spC));
                         const _xb = extractReplyBlurb(finalText, [String(_spC.displayName || ""), String(_spC.fullName || "").split(",")[0]], _guess);
@@ -1071,10 +1124,10 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     }
                     // 9.1.10: the Location Chat is speech out loud, so no emoji, whatever the speaker's rules say.
                     // 9.1.12: the same in person, and speech gets no other texting rule (lowercase, no full stop).
-                    const _rules: TextRules = _inPersonTx ? { emoji: "never" } : effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
+                    const _rules: TextRules = _inPersonTx || _spokenNow ? { emoji: "never" } : effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
                     const _before = finalText;
                     finalText = enforceTextRules(finalText, _rules);
-                    if (_before !== finalText) api.v1.log(_inPersonTx ? "[Texting] took emoji out of speech" : `[Texting] applied ${_spC.displayName}'s rules to the reply`);
+                    if (_before !== finalText) api.v1.log(_inPersonTx || _spokenNow ? "[Texting] took emoji out of speech" : `[Texting] applied ${_spC.displayName}'s rules to the reply`);
                     finalText = finalText.replace(/[\u27ea\u27eb]/g, "");
                 }
             } catch (e) { /* never block a reply */ }
@@ -1262,7 +1315,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 senderNameFallback: finalSenderNameFallback,
                 text: markedText,
                 timestamp: Date.now(),
-                displayTime: aiTime
+                displayTime: aiTime,
+                ...(_spokenNow ? { callId: _call!.id } : {})
             };
             
             let finalState = await getChatState();
@@ -1288,10 +1342,17 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // 8.56.0: their narration goes in as a blurb, before or after the text.
             const _blurbMsg: ChatMessage | null = _replyBlurbVar ? { id: api.v1.uuid(), senderId: SYSTEM_ID, text: _replyBlurbVar.text, timestamp: Date.now(), displayTime: aiTime, blurb: { source: _replyBlurbVar.source }, replyId: aiMsgObj.id, replyBy: finalSenderId } : null;
             if (_blurbMsg && _replyBlurbVar && _replyBlurbVar.before) finalHistory.push(_blurbMsg);
+            // 9.1.12: declined = the end line, then the text. Hung up = the last words, then the end line.
+            const _endCall = (reason: CallEndReason) => {
+                const _now = readCall(finalHistory, contactId);
+                if (_now) finalHistory.push(makeCallEndLine(finalState, contactId, _now, reason, "them", { id: aiMsgObj.id, by: finalSenderId }));
+            };
+            if (_callAction === "declined" && _replyIdx === 0) _endCall("declined");
             finalHistory.push(aiMsgObj);
+            if (_callAction === "ended" && _replyIdx === _repliesToCommit.length - 1) _endCall("hangup");
             if (_blurbMsg && _replyBlurbVar && !_replyBlurbVar.before) finalHistory.push(_blurbMsg);
             if (_hexCastVar) finalHistory.push({ id: api.v1.uuid(), senderId: SYSTEM_ID, text: _hexCastVar.text, timestamp: Date.now(), displayTime: aiTime, blurb: { source: _hexCastVar.source, hex: true }, replyId: aiMsgObj.id, replyBy: finalSenderId });
-            phoneCue("in");
+            if (!_spokenNow) phoneCue("in");
             finalState.threads[threadId] = finalHistory;
 
             const _finalContact = finalState.contacts.find(c => c.lorebookId === contactId);
@@ -1346,6 +1407,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             await saveChatState(finalState, { fastPath: true });
             _sentOne = true;
             await runReplyCommits(_commits, aiMsgObj.id);
+            if (_call) void noteChannelChange(contactId, threadId, { personaId: currentPersonaId });
             // 9.1.7: the reply (and its narration) reaches a live stream in the room.
             void emitLocationChatToStreamr(contactId, [_blurbMsg && _replyBlurbVar && _replyBlurbVar.before ? _blurbMsg : null, aiMsgObj, _blurbMsg && _replyBlurbVar && !_replyBlurbVar.before ? _blurbMsg : null]);
             if (_streamEndAsked) void emitStreamSignOff(finalSenderId, markedText);

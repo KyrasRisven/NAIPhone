@@ -69,6 +69,7 @@ async function switchPersonaModal() {
                 textAlign: "left", display: "flex", alignItems: "center"
             },
             callback: async () => {
+                if (!isCurrent) await endAllOpenCalls("persona");   // 9.1.12: it is another person's phone now
                 // 9.1.11: read it now. The state from when the window opened put
                 // back older messages and an older clock.
                 const fresh = await getChatState();
@@ -80,6 +81,7 @@ async function switchPersonaModal() {
                 migrateLegacyContactRealism(fresh);
                 pruneAllEmptyThreadRealism(fresh);
                 await saveChatState(fresh);
+                void noteAllChannels();
                 await renderChatWindow(null, false);
                 modalHandle?.close();
             }
@@ -163,7 +165,9 @@ async function deleteLastMessage(contactId: string) {
         const removed = state.threads[threadId].pop();
         if (removed) {
             void emitInRoomRevert(contactId, [removed.id]);
-            void broadcastThreadMessagesRemoved(contactId, threadId, [removed.id], "delete");
+            const _gone = withoutCallPartner(state.threads[threadId], removed);   // 9.1.12
+            state.threads[threadId] = _gone.thread;
+            void broadcastThreadMessagesRemoved(contactId, threadId, _gone.ids, "delete");
         }
         // Only consume realismAttempt if message is from AI (not from player and not from system)
         if (removed && removed.senderId !== state.currentPersonaId && removed.senderId !== SYSTEM_ID) {
@@ -174,6 +178,7 @@ async function deleteLastMessage(contactId: string) {
         }
         if (removed) await rollbackClockToMessage(removed.displayTime, state, removed.timestamp);
         await saveChatState(state, { fastPath: true });
+        void noteChannelChange(contactId, threadId);
         await pruneStaleMessengerImageRequests(state);
     } else {
         api.v1.ui.toast("No messages to delete.");

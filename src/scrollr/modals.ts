@@ -208,7 +208,7 @@ async function triggerScrollrInboxDM(
     const thread   = (chatState.threads[threadId] || []).slice(-20);
     let transcript = "";
     for (const m of thread) {
-        if (m.senderId === SYSTEM_ID) { transcript += `${getActiveMsgText(m)}\n`; continue; }
+        if (m.senderId === SYSTEM_ID) { transcript += `${callContextLine(m) || getActiveMsgText(m)}\n`; continue; }
         const nm = m.senderNameFallback || await resolveDisplayName(m.senderId);
         transcript += `${nm}: ${getActiveMsgText(m)}\n`;
     }

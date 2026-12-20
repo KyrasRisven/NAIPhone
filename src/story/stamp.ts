@@ -68,7 +68,7 @@ async function buildThreadTranscript(state: ChatStorage, msgs: ChatMessage[]): P
     for (const m of msgs) {
         const clean = stampMessageText(m);
         if (!clean) continue;
-        if (m.senderId === SYSTEM_ID) { out += clean + "\n"; continue; }
+        if (m.senderId === SYSTEM_ID) { out += (callContextLine(m) || clean) + "\n"; continue; }
         const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
         const t = (state.virtualClock.enabled && m.displayTime) ? " (" + m.displayTime + ")" : "";
         out += spk + t + ": " + clean + "\n";

@@ -3,6 +3,10 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.12
+- New: Messenger › 📞 voice calls. In a private chat, tap the phone button at the top to call the character. They can answer, decline or not pick up. On a call, both of you speak: the replies are spoken words, not texts, and the character hears you but does not see you. Tap Hang up to end the call. The character can hang up too. You read the call as text, so it needs no sound.
+- New: Messenger › 📞 a call ends by itself when the two of you meet, when you skip time, when you end the scene, or when you switch to another persona. Undo, Redo, Swipe and Rewind work on calls too.
+- New: Vibes › voice calls. A loud toy can be heard on a call, and a quiet one cannot (Vibes 1.4.0, needs NAIPhone 9.1.12 or newer for calls).
+- New: Pulse › voice calls. On a call, the mood of a character shows in the voice and the words (Pulse 1.3.0, needs NAIPhone 9.1.12 or newer for calls).
 - New: Messenger › Story › Write as prose and Messenger › Director › Picture and summary › Summarize Chat can start from the oldest messages. Set "Start from" or "Summarize from" to Oldest messages. A long chat then goes part by part: the stamp or the summary goes into the chat where the part ends, and the next run goes on from there. For Write as prose, use the range "Since last stamp" to go on.
 - New: Home screen › 🔄 update notification. When NAIPhone, one of your apps or the bridge has a newer version, a small notification shows it. Tap Update to install the updates, or ✕ to hide it until the next version. The check runs every 4 hours, or every 5 minutes with a nightly build. It needs the bridge 8.4.37 or newer.
 - New: Settings › Updates › 🔄 Check now. One tap looks for new versions of NAIPhone, your apps and the bridge at once, and a message shows the result. Updates that you hid with ✕ show again. It needs the bridge 8.4.38 or newer.

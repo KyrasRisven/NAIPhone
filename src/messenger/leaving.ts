@@ -35,6 +35,7 @@ async function chatLeftFor(contactId: string): Promise<{ threadId: string; left:
 async function leaveChatAsYou(contactId: string): Promise<void> {
     const { threadId, contact } = await chatLeftFor(contactId);
     if (!contact || !threadId) return;
+    await endOpenCall(contactId, "hangup");   // 9.1.12
     const me = await resolveDisplayName((await getChatState()).currentPersonaId);
     await setChatLeft(threadId, { by: "you", at: Date.now() });
     await insertSystemMessage(contactId, `\u{1F6AA} ${me} left the chat.`);

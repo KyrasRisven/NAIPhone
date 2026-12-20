@@ -1,4 +1,4 @@
-// Headless test suite for Tether 1.0.0 (apps/tether/NAIPhone-ExtApp-Tether.naiscript)
+// Headless test suite for Tether 1.0.1 (apps/tether/NAIPhone-ExtApp-Tether.naiscript)
 // Run with: node apps/tether/tether-headless-test.mjs
 
 import fs from "fs";
@@ -110,6 +110,7 @@ function createHarness(opts = {}) {
     modals: {},
     banners: [],
     rewriteReady: [],
+    channelReady: [],
     broadcasts: [],
     activeTimers: new Map(),
     clearedTimerIds: []
@@ -178,6 +179,8 @@ function createHarness(opts = {}) {
       if (Array.isArray(msg.content)) msg.content.forEach(checkUi);
     } else if (msg.type === "app:close-modal") {
       delete host.modals[msg.modalId || "default"];
+    } else if (msg.type === "naiphone:thread:channelChangedReady") {
+      host.channelReady.push(msg.requestId);
     } else if (msg.type === "naiphone:thread:replyRewriteReady") {
       host.rewriteReady.push(msg.requestId);
     } else if (msg.type === "rpc:request") {
@@ -354,7 +357,7 @@ async function test(name, fn) {
   console.log(`  PASS: ${name}`);
 }
 
-console.log("Running Tether 1.0.0 headless test suite...");
+console.log("Running Tether 1.0.1 headless test suite...");
 
 // ----------------------------------------------------------------------------
 // 1.1 Adult gate, multi-partner safety, deleted contacts & persona switch
@@ -1005,6 +1008,83 @@ await test("1.9c Distant keyholder remote note, knowsKeyholder:false, Lock reset
   // 1.10: Tether 1.0 sends zero Pulse/Dressr/Mapr/Vibes broadcasts
   const extMsgs = h.host.broadcasts.filter(b => b && typeof b.type === "string" && /^naiphone:(intimacy|outfit|location|vibes):/.test(b.type));
   assert.equal(extMsgs.length, 0, "v1.0 must not broadcast to Pulse/Dressr/Mapr/Vibes");
+});
+
+// ---- 1.0.1: voice calls ----
+const CALL_TID = threadIdFor("__PROTAGONIST__", "char_mira", false);
+const callHook = (h, callState, extra = {}) => h.hook("naiphone:thread:channelChanged", { requestId: "ch_" + callState, contactId: "char_mira", threadId: CALL_TID, memberIds: ["char_mira", "__PROTAGONIST__"], nearbyIds: [], channel: callState === "ended" ? "text" : "call", callId: "k1", callState, ...extra });
+const callBody = h => (h.host.contextSlots.tether_live.threadSections || []).find(s => s.threadId === CALL_TID)?.body || "";
+const wear = async (h, wearer, spec) => {
+  const r = await h.eval(`equipNewRestraint("${wearer}", ${JSON.stringify(spec)}, true)`);
+  assert.equal(r.ok, true, r.reason);
+  await h.eval("saveState()");
+};
+
+await test("1.0 call: the phrases of each state, while it rings and when it is live", async () => {
+  const h = createHarness({ apiVersion: "1.14" });
+  await h.connect();
+  const say = (ws, ringing) => h.eval(`buildCallPhrases(${JSON.stringify({ phoneAccess: "free", speechState: "clear", hearingState: "clear", ...ws })}, ${ringing}, true).join(" | ")`);
+  assert.equal(say({}, true), ""); assert.equal(say({}, false), "");
+  assert.match(say({ phoneAccess: "impossible" }, true), /only by voice control or with help, otherwise no answer/);
+  assert.match(say({ phoneAccess: "impossible", speechState: "muffled" }, true), /by hand or by voice; no answer unless someone helps/);
+  assert.equal(say({ phoneAccess: "impossible" }, false), "phone is on speaker; hands are not free");
+  assert.equal(say({ phoneAccess: "clumsy" }, true), "slow to pick up"); assert.equal(say({ phoneAccess: "clumsy" }, false), "");
+  assert.match(say({ speechState: "slurred" }, false), /has to guess some/); assert.match(say({ speechState: "muffled" }, false), /write the sounds, not sentences/);
+  assert.equal(say({ hearingState: "muffled" }, true), "may not hear the ring"); assert.match(say({ hearingState: "muffled" }, false), /mishears words/);
+  assert.equal(say({ hearingState: "blocked" }, true), "does not hear the ring"); assert.equal(say({ hearingState: "blocked" }, false), "cannot hear the caller");
+});
+
+await test("1.0 call: a contact in gear, and no typing phrases", async () => {
+  const h = createHarness({ apiVersion: "1.14" });
+  await h.connect();
+  await wear(h, "char_mira", { archetype: "gag", gagStyle: "ball" });
+  await wear(h, "char_mira", { archetype: "wrist_cuffs", tightness: "tight", handPosition: "behind_back", selfLink: "short" });
+  await callHook(h, "ringing");
+  assert.equal(h.host.channelReady[0], "ch_ringing", "the host gets its answer");
+  const ring = callBody(h);
+  assert.ok(ring && !/typing|texts|muffled sounds/i.test(ring), ring);
+  await callHook(h, "live");
+  const live = callBody(h);
+  assert.match(live, /write the sounds, not sentences/); assert.match(live, /never claim free hands or unrestricted movement/); assert.ok(!/typing|texts/i.test(live), live);
+  await callHook(h, "ended");
+  assert.ok(!/other person has to guess|write the sounds/.test(callBody(h)));
+});
+
+await test("1.0 call: the player in gear, with and without the keyholder", async () => {
+  const h = createHarness({ apiVersion: "1.14" });
+  await h.connect();
+  await wear(h, "__PROTAGONIST__", { archetype: "gag", gagStyle: "ball" });
+  await callHook(h, "ringing");
+  assert.ok(!/On the call/.test(callBody(h)), "no words yet while it rings");
+  await callHook(h, "live");
+  const b = callBody(h);
+  assert.match(b, /On the call: Alex('s words are slurred| makes only muffled sounds)\. Mira does not know why\./);
+  assert.ok(!/gag/i.test(b), "the contact does not learn the cause");
+  await callHook(h, "live"); await callHook(h, "live");
+  assert.equal(h.host.banners.filter(x => /no safe signal/.test(x.label)).length, 1, "one warning for each call");
+  await callHook(h, "ended");
+  assert.equal(callBody(h), "");
+  const k = createHarness({ apiVersion: "1.14" });
+  await k.connect();
+  await wear(k, "__PROTAGONIST__", { archetype: "gag", gagStyle: "ball", lockMode: "keyholder", keyholderId: "char_mira" });
+  await callHook(k, "live");
+  assert.ok(callBody(k).indexOf("remote") >= 0 && callBody(k).indexOf("remote") < callBody(k).indexOf("[ On the call: Alex"), callBody(k));
+  assert.ok(!/does not know why/.test(callBody(k)));
+});
+
+await test("1.0 call: a minor near the call, and a host before API 1.14", async () => {
+  const h = createHarness({ apiVersion: "1.14" });
+  await h.connect();
+  await wear(h, "__PROTAGONIST__", { archetype: "gag", gagStyle: "ball" });
+  await callHook(h, "live", { nearbyIds: ["char_kid"] });
+  assert.equal(callBody(h), "");
+  assert.equal(h.host.banners.length, 0);
+  const o = createHarness();
+  await o.connect();
+  await wear(o, "char_mira", { archetype: "gag", gagStyle: "ball" });
+  await o.eval("pushContext()");
+  await o.hook("naiphone:narrative:passage", { source: "texting", threadId: CALL_TID, inPerson: false, memberIds: ["__PROTAGONIST__", "char_mira"], messages: [] });
+  assert.ok(callBody(o) && !/other person has to guess|write the sounds/.test(callBody(o)));
 });
 
 console.log(`\nALL ${passed} TETHER HEADLESS TESTS PASSED!`);

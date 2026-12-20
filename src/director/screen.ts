@@ -277,6 +277,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
             content.push(head("PLAY AS"));
             content.push(note(`Take over ${contact.displayName}'s phone: you text as them from now on. Switch back from the persona menu.`));
             content.push(btn(`Play as ${contact.displayName}`, async () => {
+                await endAllOpenCalls("persona");   // 9.1.12
                 const st = await getChatState();
                 const prev = st.currentPersonaId;
                 st.currentPersonaId = contactId;
@@ -284,6 +285,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
                 migrateLegacyContactRealism(st);
                 pruneAllEmptyThreadRealism(st);
                 await saveChatState(st);
+                void noteAllChannels();
                 await close();
                 api.v1.ui.toast(`You are now ${contact.displayName}`, { type: "info" });
                 await renderChatWindow(null, false);

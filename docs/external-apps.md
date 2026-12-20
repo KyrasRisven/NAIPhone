@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.13`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.8`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.14`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.8`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -29,6 +29,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `skipCachedLaunchRender` | Do not redraw the last screen while waiting for the app. |
 | `supportsHexHitNow` | The app handles the Hex screen's "hit now" itself. |
 | `handlesReplyRewrite` | Since 1.13. The app gets `naiphone:thread:replyRewrite` before a Redo or Swipe, and answers it. |
+| `handlesChannelChange` | Since 1.14. Before the first words of a voice call, NAIPhone waits for the app's answer to `naiphone:thread:channelChanged`. |
 | `version` | The app's own version, such as `"1.0.42"` (since 1.8). Settings › Debug info lists it. |
 
 ## App to host
@@ -181,13 +182,23 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 
 ### Story passages
 
-`naiphone:narrative:passage` (Core → Broadcast, since 9.1.5): `{ source ("story" \| "rp" \| "texting"), text, priorText, characterIds, personaId, updatedAt, msgIds?, contactId?, threadId?, isGroup?, memberIds?, inPerson?, nearbyIds?, messages? }`. `nearbyIds` (since 1.13, for a chat in person and for `"story"`) lists the contacts in the player's room who are not in `memberIds`, such as an offline one. When a room is not known, everybody at the place counts. An app with an age check must check them too. Core sends one after each story generation (the new text) and after each chat batch (the player's line and the reply, each line labelled `Name: text`). `characterIds` lists the chat's active speakers (empty for story text). Since API 1.13, chat batches also include `msgIds`, `contactId`, `threadId`, `isGroup`, `memberIds` (for `location-chat`, the live co-located members), `inPerson`, and `messages` (all omitted for `"story"`). `messages` is `[{ msgId, senderId, text }]`, the same batch split by message, without the name labels. `senderId` is empty for narration that the player caused. `priorText` is the lines just before, for context only. Image prompt blocks are removed. It is sent whatever the outfit sync settings are.
+`naiphone:narrative:passage` (Core → Broadcast, since 9.1.5): `{ source ("story" \| "rp" \| "texting"), text, priorText, characterIds, personaId, updatedAt, msgIds?, contactId?, threadId?, isGroup?, memberIds?, inPerson?, channel?, callId?, nearbyIds?, messages? }`. `nearbyIds` (since 1.13, for a chat in person and for `"story"`) lists the contacts in the player's room who are not in `memberIds`, such as an offline one. Since 1.14 it is also there for a voice call, and lists the people in the room of the player and in the room of the contact, because they can overhear. When a room is not known, everybody at the place counts. An app with an age check must check them too. Core sends one after each story generation (the new text) and after each chat batch (the player's line and the reply, each line labelled `Name: text`). `characterIds` lists the chat's active speakers (empty for story text). Since API 1.13, chat batches also include `msgIds`, `contactId`, `threadId`, `isGroup`, `memberIds` (for `location-chat`, the live co-located members), `inPerson`, and `messages` (all omitted for `"story"`). `messages` is `[{ msgId, senderId, text }]`, the same batch split by message, without the name labels. `senderId` is empty for narration that the player caused. `priorText` is the lines just before, for context only. Image prompt blocks are removed. It is sent whatever the outfit sync settings are. Since API 1.14, chat batches have `channel` (`"text"`, `"call"` or `"in_person"`), and `callId` on a voice call. See [Voice calls](#voice-calls-since-api-114).
 
 `naiphone:thread:messagesRemoved` (Core → Broadcast, since API 1.13): `{ contactId, threadId, personaId, msgIds, reason ("delete" \| "rewind" \| "redo" \| "swipe" \| "wipe"), updatedAt }`. Core sends this whenever chat messages are deleted, rewound, replaced by redo or swipe, or wiped. For redo and swipe, it comes after the new reply exists.
 
 `naiphone:thread:replyRewrite` (Core → App, since API 1.13): `{ requestId, phase ("start" \| "end"), contactId, threadId, msgIds, reason ("redo" \| "swipe"), updatedAt }`. Core sends it only to apps that register with `handlesReplyRewrite: true`. On `"start"`, push your chat context as if `msgIds` were gone, then send `naiphone:thread:replyRewriteReady` with `{ requestId }`. Core waits for the answer, 1 second at most, and then builds the prompt. Do not change your saved state yet, because the old reply stays when the generation fails. On `"end"`, push the context of your real state again. When the new reply exists, `messagesRemoved` arrives as well.
 
 `naiphone:contacts:changed` (Core → Broadcast, since API 1.13): `{ updatedAt }`. Core sends it after a save that adds, removes or renames a contact or group, or changes the members of a group. An app that keeps a copy of `getContacts` should read it again.
+
+### Voice calls (since API 1.14)
+
+On a voice call, two people in different places speak with each other in their private chat. `inPerson` is `false` on a call, so an app that does not know calls behaves as it does for a text chat. The player reads the call as text, and NAIPhone plays no sound. So describe a voice or a noise in words, and never assume that the player hears something.
+
+`naiphone:thread:channelChanged` (Core → Broadcast): `{ requestId, contactId, threadId, personaId, memberIds, nearbyIds, previousChannel, channel, callId?, callState? ("ringing" \| "live" \| "ended"), reason?, updatedAt }`. Core sends it when a call rings, becomes live or ends, and when a private chat changes between texting and in person. Undo, Rewind and Delete can cause it too. `reason` comes with the end of a call: `"hangup"`, `"declined"`, `"no_answer"`, `"cancelled"`, `"together"` (the two met), `"time"`, `"skip"`, `"scene_end"` or `"persona"`.
+
+While a call rings, Core waits for each app that registers with `handlesChannelChange: true`. Push your chat context for the call, then send `naiphone:thread:channelChangedReady` with `{ requestId }`. Core waits 1 second at most, and then builds the prompt for the first words. In all other cases Core does not wait, but an answer does no harm. So answer each message.
+
+A call can be live when the app starts. Ask with `getChatChannel` after `host:ready`.
 
 ### Scene switches (since 9.1.11, hooks 1.8)
 
@@ -214,7 +225,8 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot. `advanceClock` moves 366 days at most per call, and refuses a number that is not finite |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits. A change by an app stays after an undo in the story, so an app that undoes a purchase gives the credits back itself |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
-| `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages |
+| `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages. Since 1.14, a message spoken on a voice call has `callId`, and the line for the start or the end of a call has `call` |
+| `getChatChannel` | `contactId` | `{ channel, threadId, callId?, callState?, callSeconds?, nearbyIds }` (since 1.14). `channel` is `"text"`, `"call"` or `"in_person"`. A group gives `"text"`, and the Location Chat gives `"in_person"` |
 | `syncStreamToLocationChat` | `streamId`, `beatId`, `streamerId`, `streamerName`, `vtuberName`, `kayfabe`, `systemNotice?`, `action?`, `speech?`, `guestSpeakers?: [{ id, text }]`, `blurbs?: [{ source, text }]` (since 1.6: more narration cards, such as a guest's action), `chatHighlight?`, `closingNotice?` | `{ synced, reason?, added? }`. Writes one stream beat into the Location Chat (`action` as a narration card, `speech` as the streamer's line). The same `beatId` replaces its old lines. No reply, no outfit sync, no clock move. `reason: "not_colocated"` when the streamer is not at the player's place (since 1.5) |
 | `removeSyncedThreadMessages` | `contactId` (default `location-chat`), `beatId` or `streamId` | `{ removed }`. Removes the lines that `syncStreamToLocationChat` wrote (since 1.5) |
 | `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5). For the persona's own stream also `locationId`, `placeTags` and `roomMembers` (since 1.6) |

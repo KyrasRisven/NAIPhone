@@ -58,7 +58,7 @@ async function buildGroupPrivateThreadsBlock(
             const m = rawMsgs[i];
             let line: string;
             if (m.senderId === SYSTEM_ID) {
-                line = getActiveMsgText(m);
+                line = callContextLine(m) || getActiveMsgText(m);
             } else {
                 const mname = m.senderNameFallback ? cleanNameForContext(m.senderNameFallback) || m.senderNameFallback : await resolveContextName(m.senderId);
                 const timeInfo = (showTimeInContext && state.virtualClock.enabled && m.displayTime) ? ` (${m.displayTime})` : "";
@@ -70,6 +70,8 @@ async function buildGroupPrivateThreadsBlock(
             usedTokens += t;
         }
         if (selectedLines.length === 0) continue;
+        const _lead = callLeadLine(rawMsgs[rawMsgs.length - selectedLines.length]);
+        if (_lead) selectedLines.unshift(_lead);
 
         block += `\n[ Private SMS Thread: ${protagName} & ${memberName} ]\n`;
         for (const line of selectedLines) {

@@ -53,6 +53,7 @@ async function confirmDeleteContact(contactId: string) {
                         }
                         resetThreadRealismDefaults(latestState, threadId);
                         await saveChatState(latestState);
+                        void noteChannelChange(contactId, threadId);   // 9.1.12
                         await dropSceneArchive(threadId);
                         await pruneStaleMessengerImageRequests(latestState);
                         await renderChatWindow(null, false);
@@ -94,6 +95,7 @@ async function confirmDeleteContact(contactId: string) {
                             delete latestState.threadThoughts[threadId];
                         }
                         await saveChatState(latestState);
+                        void noteChannelChange(contactId, threadId);   // 9.1.12
                         await dropSceneArchive(threadId);
                         await pruneStaleMessengerImageRequests(latestState);
                         await renderChatWindow(null, false);

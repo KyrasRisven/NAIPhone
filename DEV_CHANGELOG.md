@@ -4,6 +4,19 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### Voice calls
+- The design is in `docs/voice-calls-spec.md`. Phases 1 and 2 are done. The code is in `src/messenger/calls.ts`.
+- The call state is not stored by itself. `readCall` reads it from the chat: a start line and an end line (`ChatMessage.call`), and `callId` on each spoken message. So Undo, Redo and Rewind need no extra code.
+- `getChatChannel` gives `text`, `call` or `in_person`. The prompt, the reply notes, the reply steps and the passages all use it. For a Redo or a Swipe, pass the history that the model sees.
+- Each place that writes chat lines into a prompt must use `callContextLine` for a message with `call`.
+- `withoutCallPartner` removes both lines of a call when one of them goes. Without it, a deleted end line starts the old call again.
+- The prompts of text chats and of chats in person did not change.
+
+### External apps API 1.14: voice calls
+- `naiphone:narrative:passage` has `channel` and `callId`. `naiphone:thread:channelChanged` tells each change of the channel. While a call rings, `askScriptsAndWait` waits 1 second at most for apps with `handlesChannelChange`. The wait for `replyRewrite` uses the same code now.
+- New RPC `getChatChannel`. `getRecentThreadMessages` gives `callId` and `call`. `nearbyIds` and the age check for `adultOnly` context count the people on both ends of a call.
+- Vibes 1.4.0 and Pulse 1.3.0 use it, and both still work with API 1.13. In Pulse, use `isApartMode(mode)` and not `mode === "sexting"` to ask if two people are apart.
+
 ### Test specification and test lorebook
 - `docs/test-spec.md` lists the tests for the main script in four layers: headless, offline sandbox, online with no AI calls, and online with AI calls.
 - `Sampleton.lorebook` has made-up test data for the phone and the external apps. The sandbox and `sandbox/test-smoke.mjs` load it by default. Before, they needed `Larkfield.lorebook`, which is not in the repo.

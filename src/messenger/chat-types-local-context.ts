@@ -1,5 +1,16 @@
 // ── Messenger: chat types & local context ───────────────────────────────────
 type ChatMessageAttempt = { id: string; text: string; };
+type CallEndReason =
+    | "hangup" | "declined" | "no_answer" | "cancelled" | "missed"   // a person did it
+    | "together" | "skip" | "time" | "persona" | "scene_end";        // the phone did it
+type CallLine = {
+    id: string;                 // the call
+    phase: "start" | "end";
+    by: "you" | "them";         // start: who called. end: who ended it
+    answered?: boolean;         // start line of an incoming call: the player answered
+    reason?: CallEndReason;     // end line only
+    seconds?: number;           // end line of an answered call only: the length
+};
 type ChatMessage = {
     id: string;
     senderId: string;
@@ -21,6 +32,10 @@ type ChatMessage = {
     syncMeta?: { origin: string; streamId: number; beatId: string };
     // 9.1.12: a summary made from the oldest messages. The next one starts after the last of these.
     sumMark?: boolean;
+    // 9.1.12: voice calls (messenger/calls.ts). callId = this message was spoken, and the call it
+    // belongs to. call = a system line that starts or ends a call.
+    callId?: string;
+    call?: CallLine;
 };
 
 type ChatContact = {

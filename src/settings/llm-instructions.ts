@@ -161,6 +161,43 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: "[ PRIVATE CHAT MODE ]\nThis is a private chat between ${CONTACT_NAME} and ${PERSONA_NAME} (user).\n${REPLY_AS}${STYLE_LINE}${VERBOSITY}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nWrite only the raw message (plus any protocol blocks explicitly requested below, such as thoughts or image prompts).${LANGUAGE_OVERRIDE}"
         },
+        // 9.1.12: a voice call (messenger/calls.ts). These take the place of the texting ones above and below.
+        messenger_call_persona: {
+            description: "Voice call: roleplay voice, in place of the messaging style",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Style: Voice call ]\n[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud on the phone, based on their age, traits, habits and mood. Important: Generate ONE turn ONLY. Exclude name, timestamp, emotion and any other addendum from your reply. ]"
+        },
+        messenger_call_context: {
+            description: "Voice call: context line for persona block",
+            filter: ["messenger"],
+            user: "",
+            default: "Context: Voice call on a smartphone."
+        },
+        messenger_call_constraint: {
+            description: "Voice call: reply length constraint",
+            filter: ["messenger"],
+            user: "",
+            default: "Constraint: One turn of speech: one to three short sentences."
+        },
+        messenger_call_mode: {
+            description: "Voice call mode header block",
+            filter: ["messenger"],
+            user: "",
+            default: "[ VOICE CALL ]\n${CONTACT_NAME} and ${PERSONA_NAME} (user) are on a phone call. They are in different places and hear each other live.\n${REPLY_AS}Write only what is said out loud. The words must show the mood, because the reader gets only text.\nA sound that the other person can hear may go between asterisks, in four words or fewer, such as *laughs softly* or *a door closes*. Use one at most, and only when it adds something. Never describe a look, a gesture, clothes or anything else that can only be seen.\n${CONTACT_NAME} knows only what can be heard on the call. ${CONTACT_NAME} does not see ${PERSONA_NAME}.\nNo texting shorthand, no emoji, no emoticons, no links, no photos.${LANGUAGE_OVERRIDE}"
+        },
+        messenger_call_reply_npc: {
+            description: "Voice call: reply instruction when NPC speaks",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Instruction: Write what ${CONTACT_NAME} says next on the call to ${PERSONA_NAME}.${REACTION_NOTE}${OTHER_CHATS_NOTE} ]"
+        },
+        messenger_call_reply_persona: {
+            description: "Voice call: reply instruction when player persona speaks",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Instruction:${COT_LEAD} Write what ${PERSONA_NAME} says next on the call to ${CONTACT_NAME}.${OTHER_CHATS_NOTE} ]"
+        },
         messenger_group_mode: {
             description: "Group chat mode header block",
             filter: ["messenger", "group"],

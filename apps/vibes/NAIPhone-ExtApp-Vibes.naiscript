@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797785000000
-version: 1.3.1
+updatedAt: 1797793298000
+version: 1.4.0
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.3.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.4.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.4.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -145,6 +145,7 @@ type ExtAppManifestInput = {
   backgroundWeight?: number;
   skipCachedLaunchRender?: boolean;
   handlesReplyRewrite?: boolean;
+  handlesChannelChange?: boolean;
   version?: string;
 };
 
@@ -262,6 +263,10 @@ class NAIPhoneExternalAppClient {
     if (typeof msgApi.broadcast === "function") {
       await msgApi.broadcast(envelope);
     }
+  }
+
+  async answerChannelChange(requestId: string): Promise<void> {
+    await this.sendToHost({ type: "naiphone:thread:channelChangedReady", requestId });
   }
 
   async answerReplyRewrite(requestId: string): Promise<void> {
@@ -604,6 +609,7 @@ const extClient = new NAIPhoneExternalAppClient({
   backgroundWeight: 18,
   skipCachedLaunchRender: true,
   handlesReplyRewrite: true,
+  handlesChannelChange: true,  // 1.4.0: voice calls (API 1.14)
   homePartId: "chat-sim-home-app-icon-ext-vibes",
   iconBg: "linear-gradient(135deg, #be185d, #ec4899, #8b5cf6)",
   iconShadow: "0 4px 12px rgba(236,72,153,0.48)"
@@ -952,7 +958,14 @@ let statusNoticeKind: "info" | "ok" | "warn" | "error" = "info";
 let lastModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] } | null = null;
 let pendingModalRp: { threadId: string; contactId: string; deviceId?: string; text: string } | null = null;
 let modalActiveWearerId = "";
-let lastPassageInPersonByThread: Record<string, boolean> = {};
+// 1.4.0: how the people of a chat talk now. From naiphone:thread:channelChanged, the passages, and
+// getChatChannel at load. A host before API 1.14 sends only inPerson.
+type VibesChannel = "text" | "call" | "in_person";
+let channelByThread: Record<string, VibesChannel> = {};
+function readChannel(data: any): VibesChannel | null {
+  if (data && (data.channel === "text" || data.channel === "call" || data.channel === "in_person")) return data.channel;
+  return data && typeof data.inPerson === "boolean" ? (data.inPerson ? "in_person" : "text") : null;
+}
 // Everybody in the chat or near it at its last passage, for the age check of a swiped reply.
 let lastPassagePeople: Record<string, string[]> = {};
 
@@ -3637,19 +3650,28 @@ function buildEquippedOffNote(d: VibesDevice): string {
   return `${wearerName} is wearing a paired ${d.name} (currently off, battery ${batt}).`;
 }
 
-function buildContactControllerNote(d: VibesDevice, inPerson: boolean): string {
+function buildContactControllerNote(d: VibesDevice, channel: VibesChannel): string {
   const wearerName = getContactName(d.wearerId);
   if (d.intensity <= 0) {
     return `[ Remote control: You control ${wearerName}'s ${d.name}. Current setting: currently off. ]`;
   }
   const capText = d.edgingCap ? ", edge cap on" : "";
-  const audiblePart = inPerson && d.audibleRisk !== "silent" ? ` (${d.audibleRisk} buzz nearby)` : "";
+  // 1.4.0: a phone microphone hears only an audible device.
+  const audiblePart = channel === "in_person" && d.audibleRisk !== "silent" ? ` (${d.audibleRisk} buzz nearby)`
+    : channel === "call" && d.audibleRisk === "audible" ? " (audible buzz over the call)" : "";
   return `[ Remote control: You control ${wearerName}'s ${d.name}. Current setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audiblePart}. ]`;
+}
+
+// 1.4.0: the contact hears the player's toy over the phone, but does not learn what it is.
+function buildCallBuzzNote(d: VibesDevice, contactId: string): string {
+  if (d.intensity <= 0 || d.audibleRisk !== "audible") return "";
+  return `[ On the call: a low buzz is audible on ${getContactName(d.wearerId)}'s end. ${getContactName(contactId)} does not know what it is. ]`;
 }
 
 // Are the other members of this chat in the player's place? The places from Mapr decide. If Vibes does
 // not know each place, the last message decides.
 function isPlayerWithMembers(threadId: string, members: string[]): boolean {
+  if (channelByThread[threadId] === "call") return false;
   if (state.settings.integrations.mapr) {
     const mine = locationCache[activePersonaId];
     const others = members.filter(id => id !== activePersonaId).map(id => locationCache[id]);
@@ -3657,7 +3679,7 @@ function isPlayerWithMembers(threadId: string, members: string[]): boolean {
       return others.every(l => l.locationId === mine.locationId && String(l.areaName || "") === String(mine.areaName || ""));
     }
   }
-  return lastPassageInPersonByThread[threadId] === true;
+  return channelByThread[threadId] === "in_person";
 }
 
 function buildContextPayload(): {
@@ -3691,11 +3713,11 @@ function buildContextPayload(): {
     const contactHolds = !!d.controllerId && d.controllerId !== "stream" && d.controllerId !== d.wearerId && d.controllerId !== activePersonaId;
     if (usingPulse) {
       // Pulse owns running stimulus context. Emit only contact-controller notes and equipped-but-off anticipation notes.
-      if (contactHolds) addSection(d.controllerId!, buildContactControllerNote(d, true));
+      if (contactHolds) addSection(d.controllerId!, buildContactControllerNote(d, "in_person"));
       if (d.intensity === 0) addSection(d.wearerId, buildEquippedOffNote(d));
     } else {
       addSection(d.wearerId, buildStandaloneWearerBlock(p, d));
-      if (contactHolds) addSection(d.controllerId!, buildContactControllerNote(d, true));
+      if (contactHolds) addSection(d.controllerId!, buildContactControllerNote(d, "in_person"));
     }
   }
   const sections = Object.keys(sectionsMap).map(cid => ({
@@ -3715,7 +3737,8 @@ function buildContextPayload(): {
       if (!allMembersAdult(members)) continue;
 
       const isLocChat = c.lorebookId === LOCATION_CHAT_ID;
-      const inPerson = isLocChat ? true : (lastPassageInPersonByThread[tid] === true);
+      const channel: VibesChannel = isLocChat ? "in_person" : (channelByThread[tid] || "text");
+      let buzzNoted = false;
       const pulseMutedHere = usingPulse && pulseMutedThreads.indexOf(tid) >= 0;
       const blocks: string[] = [];
       const coveredByController: Record<string, boolean> = {};
@@ -3726,10 +3749,15 @@ function buildContextPayload(): {
         if (!wearerIn && !ctrlIn) continue;
         // 1.2.1: a contact who is apart does not know about the player's toy, on or off, unless the
         // contact controls it. Pulse has the same rule for a running toy.
-        if (d.wearerId === activePersonaId && !ctrlIn && !isLocChat && !isPlayerWithMembers(tid, members)) continue;
+        if (d.wearerId === activePersonaId && !ctrlIn && !isLocChat && !isPlayerWithMembers(tid, members)) {
+          // Vibes writes this line also with Pulse, which has none.
+          const buzz = channel === "call" && !buzzNoted ? buildCallBuzzNote(d, c.lorebookId) : "";
+          if (buzz) { blocks.push(buzz); buzzNoted = true; }
+          continue;
+        }
         if (usingPulse && !pulseMutedHere) {
           if (ctrlIn && d.controllerId !== activePersonaId) {
-            blocks.push(buildContactControllerNote(d, inPerson));
+            blocks.push(buildContactControllerNote(d, channel));
             coveredByController[d.deviceId] = true;
           }
           if (wearerIn && d.intensity === 0 && !coveredByController[d.deviceId]) {
@@ -3738,8 +3766,11 @@ function buildContextPayload(): {
         } else {
           if (wearerIn) blocks.push(buildStandaloneWearerBlock(p, d));
           if (ctrlIn && d.controllerId !== activePersonaId) {
-            blocks.push(buildContactControllerNote(d, inPerson));
+            blocks.push(buildContactControllerNote(d, channel));
           }
+        }
+        if (channel === "call" && d.wearerId !== activePersonaId && wearerIn && d.intensity > 0) {
+          blocks.push(`On the call, ${getContactName(d.wearerId)} can hide it only as well as the voice allows.`);
         }
       }
       if (blocks.length) {
@@ -3752,7 +3783,7 @@ function buildContextPayload(): {
     ? equipped
         .filter(d => d.intensity === 0 || (d.controllerId && d.controllerId !== "stream" && d.controllerId !== d.wearerId && d.controllerId !== activePersonaId))
         .map(d => (d.controllerId && d.controllerId !== "stream" && d.controllerId !== d.wearerId && d.controllerId !== activePersonaId)
-          ? buildContactControllerNote(d, true)
+          ? buildContactControllerNote(d, "in_person")
           : buildEquippedOffNote(d))
         .join("\n\n")
     : equipped.map(d => buildStandaloneWearerBlock(p, d)).join("\n\n");
@@ -4411,6 +4442,8 @@ function applyPassageStep(p: VibesPersonaState, deltas: VibesUndoDelta[]): void 
 }
 
 async function handleNarrativePassage(data: any): Promise<void> {
+  // 1.4.0: on a call, text between asterisks is a sound, not a command.
+  const spokenOnly = (t: string) => data.channel === "call" ? t.replace(/\*[^*\n]*\*/g, " ") : t;
   await loadState();
   if (!adultContentEnabled || !isEntityAdult(activePersonaId)) return;
   const source = String(data.source || "story");
@@ -4418,9 +4451,8 @@ async function handleNarrativePassage(data: any): Promise<void> {
   if (!text.trim()) return;
   const p = ensurePersona(activePersonaId);
   const tid = String(data.threadId || "");
-  if (tid && typeof data.inPerson === "boolean") {
-    lastPassageInPersonByThread[tid] = data.inPerson;
-  }
+  const channel = readChannel(data);
+  if (tid && channel) channelByThread[tid] = channel;
   if (source !== "story" && tid && p.mutedThreads.indexOf(tid) >= 0) return;
   // 1.2.2: a chat that Vibes does not know yet, from a host without naiphone:contacts:changed.
   if (source !== "story" && data.contactId && !contactsCache.some(c => c.lorebookId === String(data.contactId))) await refreshContacts();
@@ -4469,7 +4501,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
   };
   // 1.0.1: one entry for each message, so a Redo of the reply keeps the player's own cue.
   const lines: { msgId: string; senderId: string; text: string }[] = source !== "story" && tid && Array.isArray(data.messages)
-    ? data.messages.map((m: any) => ({ msgId: String((m && m.msgId) || ""), senderId: String((m && m.senderId) || ""), text: String((m && m.text) || "") }))
+    ? data.messages.map((m: any) => ({ msgId: String((m && m.msgId) || ""), senderId: String((m && m.senderId) || ""), text: spokenOnly(String((m && m.text) || "")) }))
     : [];
   if (lines.length) {
     let replyIdx = lines.length - 1;
@@ -4563,6 +4595,40 @@ async function readSwipedReply(contactId: string, tid: string, removed: string[]
       messages: [{ msgId: String(last.id), senderId: String(last.senderId || ""), text }]
     });
   } catch {}
+}
+
+// 1.4.0: a chat changed between texting, a voice call and in person. While a call rings, the host
+// waits for the answer, so that the first words already know the state.
+async function handleChannelChanged(data: any): Promise<void> {
+  try {
+    await loadState();
+    const tid = String(data.threadId || "");
+    const channel = readChannel(data);
+    if (tid && channel) {
+      channelByThread[tid] = channel;
+      const ids = (Array.isArray(data.memberIds) ? data.memberIds : []).concat(Array.isArray(data.nearbyIds) ? data.nearbyIds : []);
+      if (ids.length) lastPassagePeople[tid] = ids.map((x: any) => String(x));
+    }
+    await pushContext();
+  } catch {}
+  await extClient.answerChannelChange(String(data.requestId || ""));
+}
+
+// A call can be live, or two people together, before the first message after a reload.
+async function loadChannels(): Promise<void> {
+  if (compareSemver(extClient.hostApiVersion, "1.14") < 0) return;
+  let changed = false;
+  for (const c of contactsCache.slice(0, 60)) {
+    if (c.isGroup || c.lorebookId === activePersonaId) continue;
+    try {
+      const now = await extClient.rpc<any>("getChatChannel", { contactId: c.lorebookId }, 4000);
+      const channel = readChannel(now);
+      if (!now || !now.threadId || !channel || channelByThread[now.threadId]) continue;
+      channelByThread[now.threadId] = channel;
+      if (channel !== "text") changed = true;
+    } catch {}
+  }
+  if (changed) await pushContext();
 }
 
 // 1.0.1: the prompt of a Redo or Swipe must not count the old reply. The old reply stays
@@ -6665,6 +6731,7 @@ extClient.onHostConnected(async (data) => {
   }
   await pushContext();
   await syncChatButton();
+  void loadChannels();
 });
 
 extClient.onOpen(async (reason, hostCtx, params) => {
@@ -6740,6 +6807,8 @@ extClient.onHookMessage(async (type, data, fromId) => {
     await pushContext();
   } else if (type === "naiphone:thread:messagesRemoved") {
     await handleMessagesRemoved(data);
+  } else if (type === "naiphone:thread:channelChanged") {
+    await handleChannelChanged(data);
   } else if (type === "naiphone:thread:replyRewrite") {
     await handleReplyRewrite(data);
   } else if (type.indexOf("naiphone:intimacy:") === 0) {

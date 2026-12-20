@@ -25,7 +25,7 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const formatMessageEntry = async (msg: ChatMessage): Promise<string> => {
         // 9.1.11: a system block goes in as its text alone. The old
         // "[ system block ]" header line only cost tokens.
-        if (msg.senderId === SYSTEM_ID) return getActiveMsgText(msg).trim();
+        if (msg.senderId === SYSTEM_ID) return callContextLine(msg) || getActiveMsgText(msg).trim();
 
         const speakerName = msg.senderNameFallback
             ? cleanNameForContext(msg.senderNameFallback) || msg.senderNameFallback
@@ -48,6 +48,7 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const selectMessagesForThread = async (messages: ChatMessage[], maxTokens: number): Promise<string[]> => {
         const selected: string[] = [];
         let usedTokens = 0;
+        let first: ChatMessage | undefined;
 
         for (let i = messages.length - 1; i >= 0; i--) {
             const entry = await formatMessageEntry(messages[i]);
@@ -56,9 +57,11 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
             if (usedTokens + entryTokens > maxTokens && selected.length > 0) break;
             selected.unshift(entry);
             usedTokens += entryTokens;
+            first = messages[i];
         }
+        const lead = callLeadLine(first);
 
-        return selected;
+        return lead ? [lead, ...selected] : selected;
     };
 
     const candidateThreads = state.contacts
@@ -111,7 +114,8 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
 
         threadBlocks.push([
             header,
-            `(Context: The following is an objective transcript of recent text messages. Use this to inform the narrative.)`,
+            // 9.1.12: "and phone calls" only when the lines have a call, so a chat without one keeps its text.
+            `(Context: The following is an objective transcript of recent text messages${messages.some(m => !!m.call || !!m.callId) ? " and phone calls" : ""}. Use this to inform the narrative.)`,
             ...lines,
             `[ End of the thread ]`
         ].join("\n"));

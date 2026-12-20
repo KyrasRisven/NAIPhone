@@ -470,10 +470,18 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     senderId: msg.senderId,
                     senderName: msg.senderId === SYSTEM_ID ? "System" : await resolveDisplayName(msg.senderId),
                     text: getActiveMsgText(msg),
-                    timestamp: msg.timestamp || 0
+                    timestamp: msg.timestamp || 0,
+                    ...(msg.callId ? { callId: msg.callId } : {}),
+                    ...(msg.call ? { call: msg.call } : {})
                 });
             }
             await reply(true, { threadId: tid, messages: out });
+            return;
+        }
+        // 9.1.12 (API 1.14): texting, a voice call or in person. An app asks this after host:ready.
+        if (method === "getChatChannel") {
+            const now = await chatChannelForApp(String(params.contactId || ""));
+            if (now) await reply(true, now); else await reply(false, undefined, "Unknown contact");
             return;
         }
         // 9.1.6: lets an app record a talk that happened in the app (a Mapr invite and its answer)

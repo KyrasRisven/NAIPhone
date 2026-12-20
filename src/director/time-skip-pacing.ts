@@ -66,6 +66,7 @@ async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "pa
     if (_isSkippingTime) return;
     let openingLine: string | null = null;
     _isSkippingTime = true;
+    try { await endOpenCall(contactId, "skip"); } catch (e) { api.v1.error("[Calls] could not end a call", e); }
     try { openingLine = await writeChatTimeSkip(contactId, spanIdx, mode, customText, opener); }
     finally { _isSkippingTime = false; await refreshUiAfterGenerationEnded(); }
     if (openingLine) await generateChatReply(contactId, null, false, false, undefined, undefined, openingLine);
@@ -87,6 +88,7 @@ async function writeChatTimeSkip(contactId: string, spanIdx: number, mode: "pass
     for (const m of recent) {
         const txt = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim();
         if (!txt) continue;
+        if (m.call) { lines.push(callContextLine(m) || ""); continue; }
         const who = m.senderId === SYSTEM_ID ? "(scene)"
             : (m.senderNameFallback || (state.contacts.find(c => c.lorebookId === m.senderId) || {} as any).displayName || (m.senderId === state.currentPersonaId ? me : "Someone"));
         lines.push(`${who}: ${txt.slice(0, 400)}`);

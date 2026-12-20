@@ -78,6 +78,8 @@ type NarrativePassageMeta = {
     isGroup?: boolean;
     memberIds?: string[];
     inPerson?: boolean;
+    channel?: ChatChannel;   // 9.1.12 (API 1.14): "text", "call" or "in_person"
+    callId?: string;
     nearbyIds?: string[];
     messages?: { msgId: string; senderId: string; text: string }[];
 };
@@ -100,6 +102,8 @@ async function broadcastNarrativePassage(text: string, priorText: string, source
         ...(meta && typeof meta.isGroup === "boolean" ? { isGroup: meta.isGroup } : {}),
         ...(meta && Array.isArray(meta.memberIds) ? { memberIds: meta.memberIds.slice(0, 40) } : {}),
         ...(meta && typeof meta.inPerson === "boolean" ? { inPerson: meta.inPerson } : {}),
+        ...(meta && meta.channel ? { channel: meta.channel } : {}),
+        ...(meta && meta.callId ? { callId: meta.callId } : {}),
         ...(meta && Array.isArray(meta.nearbyIds) ? { nearbyIds: meta.nearbyIds.slice(0, 200) } : {}),
         ...(meta && Array.isArray(meta.messages) ? {
             messages: meta.messages.slice(0, 40)
@@ -464,17 +468,23 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
             meta.inPerson = false;
         } else {
             meta.memberIds = Array.from(new Set([contactId, state.currentPersonaId].filter(id => id && id !== SYSTEM_ID)));
-            let inPerson = false;
-            try {
-                if (contact && roleplayOn(contact) && threadId) {
-                    inPerson = (await getSceneCard(threadId)).together === true;
-                }
-            } catch { }
-            meta.inPerson = inPerson;
+            // 9.1.12: what the messages say counts first, because a call can start or end before this runs.
+            meta.callId = (state.threads[threadId] || []).find(m => !!m.callId && msgIds.indexOf(m.id) !== -1)?.callId;
+            let channel: ChatChannel = "text";
+            try { if (threadId) channel = meta.callId ? "call" : await getChatChannel(contactId, threadId); } catch { }
+            if (channel === "call" && !meta.callId) {
+                // Only narration on a call has no callId. A text from before the call stays a text.
+                const inBatch = (state.threads[threadId] || []).filter(m => msgIds.indexOf(m.id) !== -1);
+                if (inBatch.length && inBatch.every(m => m.senderId === SYSTEM_ID)) meta.callId = readCall(state.threads[threadId] || [], contactId)?.id;
+                else channel = "text";
+            }
+            meta.channel = channel;
+            meta.inPerson = channel === "in_person";
         }
-        if (meta.inPerson) {
+        if (!meta.channel) meta.channel = meta.inPerson ? "in_person" : "text";
+        if (meta.channel !== "text") {
             const members = meta.memberIds || [];
-            meta.nearbyIds = (await contactsNearChat(contactId, threadId)).filter(id => members.indexOf(id) === -1);
+            meta.nearbyIds = (await contactsNearChat(contactId, threadId, meta.channel)).filter(id => members.indexOf(id) === -1);
         }
         const meName = state.contacts.find(c => c.lorebookId === state.currentPersonaId)?.displayName || String((await getPrefs()).protagonistName || "Player");
         const nameOf = (id: string): string => {

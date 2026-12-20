@@ -1,4 +1,4 @@
-// Offline QuickJS-WASM sandbox integration test for Tether 1.0.0
+// Offline QuickJS-WASM sandbox integration test for Tether 1.0.1
 // Uses real NAIPhone.full.naiscript + real NAIPhone-ExtApp-Tether.naiscript + real strict UI validator.
 // Run with: node apps/tether/tether-sandbox-test.mjs
 

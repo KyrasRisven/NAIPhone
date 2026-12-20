@@ -548,13 +548,15 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                             if (s.threads[tid]) {
                                 const thread = s.threads[tid];
                                 const isLast = thread[thread.length - 1]?.id === delMsgId;
-                                s.threads[tid] = thread.filter(m => m.id !== delMsgId);
-                                void broadcastThreadMessagesRemoved(contactId, tid, [delMsgId], "delete");
+                                const _gone = withoutCallPartner(thread.filter(m => m.id !== delMsgId), thread.find(m => m.id === delMsgId));
+                                s.threads[tid] = _gone.thread;
+                                void broadcastThreadMessagesRemoved(contactId, tid, _gone.ids, "delete");
                                 if (isLast) {
                                     const newLast = s.threads[tid][s.threads[tid].length - 1];
                                     await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
                                 }
                                 await saveChatState(s);
+                                void noteChannelChange(contactId, tid);
                                 await pruneStaleMessengerImageRequests(s);
                                 await renderChatWindow(contactId, false);
                             }
@@ -739,6 +741,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             ? state.contacts.find(c => c.lorebookId === msg.senderId)
             : _freshContactForVoice;
         const _groupVoiceOverride = contact.isGroup ? !!_groupVoiceOverrides[contactId] : false;
+        const _timeLabel = `${msg.callId ? CALL_MARK + " " : ""}${msg.displayTime || ""}`.trim();
         const _useVoice = !isMe && (
             _groupVoiceOverride ||
             (contact.isGroup ? !!_senderContactForVoice?.enableVoice : !!_freshContactForVoice.enableVoice)
@@ -1167,13 +1170,15 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     if (_attAfter) msgContent.push(api.v1.ui.part.text({ text: _attAfter, style: { margin: _msgTextMargin, fontSize: _chatFontSizePx, textAlign: _chatJustifyText ? "justify" : "left", lineHeight: _compactMode ? COMPACT_CHAT_LAYOUT.lineHeight : "1.5" } }));
                 } else {
             // ── Plain text message — voice bubble or raw text ─────────────
+            // 9.1.12: on a call, the words stay in view above the play button, because sound can be off.
+            if (_useVoice && msg.callId) msgContent.push(api.v1.ui.part.text({ text: _msgText, style: { margin: _msgTextMargin, fontSize: _chatFontSizePx, whiteSpace: "pre-wrap" } }));
             if (_useVoice) {
                 const _voicePlaySimple = async () => {
                     try {
                                 await speakVoiceText(_msgText, _senderContactForVoice);
                             } catch(e) { api.v1.ui.toast("TTS unavailable.", { type: "warning" }); }
                 };
-                for (const _vp of buildVoiceBubbleParts(_msgText, _voicePlaySimple)) {
+                for (const _vp of buildVoiceBubbleParts(_msgText, _voicePlaySimple, !msg.callId)) {
                     msgContent.push(_vp);
                 }
             } else {
@@ -1303,6 +1308,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                     await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
                                                 }
                                                 await saveChatState(s);
+                                                void noteChannelChange(contactId, tid);
                                                 await pruneStaleMessengerImageRequests(s);
                                             }
                                             if (editModalHandle) editModalHandle.close();
@@ -1344,6 +1350,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                                             const newLast = s.threads[tid][s.threads[tid].length - 1];
                                                                             await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
                                                                             await saveChatState(s);
+                                                                            void noteChannelChange(contactId, tid);   // 9.1.12: a call can be open again
                                                                             await pruneStaleMessengerImageRequests(s);
                                                                         }
                                                                     }
@@ -1734,9 +1741,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     _compactSwipeBar = _altBar;
                 } else {
                     // Merge alt bar into the timestamp row (left side) instead of separate row
-                    const _timeText2 = msg.displayTime
+                    const _timeText2 = _timeLabel
                         ? api.v1.ui.part.button({
-                            text: msg.displayTime,
+                            text: _timeLabel,
                             style: {
                                 fontSize: "0.7em",
                                 opacity: 0.5,
@@ -1772,9 +1779,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         } else {
             // No swipe bar — normal timestamp row (isMe, or swipe disabled)
             if (!_compactMode) {
-                const _timeTextN = msg.displayTime
+                const _timeTextN = _timeLabel
                     ? api.v1.ui.part.button({
-                        text: msg.displayTime,
+                        text: _timeLabel,
                         style: {
                             fontSize: "0.7em",
                             opacity: 0.5,
@@ -1894,9 +1901,11 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     callback: async () => {
                         const st = await getChatState();
                         if (Array.isArray(st.threads[threadId])) {
-                            st.threads[threadId] = st.threads[threadId].filter(m => m && m.id !== _badId);
-                            if (_badId) void broadcastThreadMessagesRemoved(contactId, threadId, [_badId], "delete");
+                            const _gone = withoutCallPartner(st.threads[threadId].filter(m => m && m.id !== _badId), st.threads[threadId].find(m => m && m.id === _badId));
+                            st.threads[threadId] = _gone.thread;
+                            if (_badId) void broadcastThreadMessagesRemoved(contactId, threadId, _gone.ids, "delete");
                             await saveChatState(st);
+                            void noteChannelChange(contactId, threadId);
                         }
                         await renderChatWindow(contactId, false);
                     }
@@ -2366,6 +2375,13 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             await renderChatWindow(contactId, isTyping);
         }
     })] : [];
+    // 9.1.12: a voice call (messenger/calls.ts). Gray in person, green on a call.
+    const _openCall = _canScene ? readCall(state.threads[threadId] || [], contactId) : null;
+    const _callBtn: UIPart[] = _canScene && contactId !== state.currentPersonaId ? [api.v1.ui.part.button({
+        id: "chat-sim-call-btn", iconId: "phone", text: "",
+        style: { ...gridBtnStyle, color: _openCall ? "#2ea043" : "inherit", opacity: _sceneInPerson ? "0.4" : "1" },
+        callback: async () => { await startCall(contactId); }
+    })] : [];
     // Photos: feather = normal, camera = a photo with the next reply (this
     // chat), camera-off = no photos in this story. As before 9.0.
     // (_imagesBlocked and _forceImageActive are worked out further up.)
@@ -2394,12 +2410,14 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     });
     // 9.1.12: the width fits the 32px buttons and the 6px gaps. "flex-start" is necessary: the
     // badge has a negative margin, and the default layout then moves the bookmark past the edge.
-    const _quickW = 32 + 38 * (1 + _sceneBtn.length);
+    const _photoBtns: UIPart[] = _openCall ? [] : [_photoBtn];
+    const _quickW = 32 + 38 * (_photoBtns.length + _sceneBtn.length + _callBtn.length);
     const rightGrid = api.v1.ui.part.row({
         style: { position: "relative", alignItems: "center", justifyContent: "flex-start", flexShrink: 0, width: `${_quickW}px`, minWidth: `${_quickW}px`, margin: "0", gap: "6px" },
         content: [
+                    ..._callBtn,
                     ..._sceneBtn,
-                    _photoBtn,
+                    ..._photoBtns,
                     ...(_hardcoreEnabled ? [api.v1.ui.part.row({
                         style: {
                             position: "absolute", right: "0", top: "-12px",
@@ -2592,12 +2610,12 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
 
     const footerRowContent: UIPart[] = [];
     const _isEaves = isEavesdropThread(contact);
-    const _inputPlaceholder = _isEaves ? "Direct the next message, or write a line and tap a name\u2026" : "Type a message...";
+    const _inputPlaceholder = _isEaves ? "Direct the next message, or write a line and tap a name\u2026" : _openCall ? "Say something\u2026" : "Type a message...";
     // Scene bar: a listen-in thread is run from here. The player is not in it.
     const _eavesBar: UIPart[] = [];
     // 9.1.10: someone left this chat: who, and how to pick it up later.
     let _leftBar: UIPart | null = null;
-    try { if (contactId) _leftBar = await buildChatLeftBar(contactId, isTyping); } catch { }
+    try { if (contactId) _leftBar = _openCall ? await buildCallBar(contactId) : await buildChatLeftBar(contactId, isTyping); } catch { }
     if (_isEaves) {
         const _evState = await getChatState();
         const _evBtn = (text: string, cb: () => Promise<void>) => api.v1.ui.part.button({
@@ -2666,7 +2684,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _overlayBtnStyle = { border: "none", background: "transparent", opacity: 0.72, color: _chatHasCustomBg ? _chatMutedText : undefined, width: "24px", minWidth: "24px", height: "24px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginBottom: "0", position: "relative", zIndex: "2", borderRadius: "4px" };
     const emojiOverlayBtn = api.v1.ui.part.button({
         iconId: "smile", text: "",
-        style: { ..._overlayBtnStyle, marginLeft: "-60px", marginRight: "4px", marginBottom: "6px" },
+        // 9.1.12: a call has no paperclip, so the emoji button takes its place and its margins.
+        style: { ..._overlayBtnStyle, marginLeft: _openCall ? "-39px" : "-60px", marginRight: _openCall ? "6px" : "4px", marginBottom: "6px" },
         callback: async () => { await showEmojiPicker(contactId); }
     });
     const paperclipBtn = api.v1.ui.part.button({
@@ -2677,11 +2696,11 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     if (renderPrefs.useMultilineInput) {
         footerRowContent.push(api.v1.ui.part.multilineTextInput({ initialValue: draftText, placeholder: _inputPlaceholder, onChange: onChangeHandler, style: { ...inputStyle, boxShadow: "inset 0 0 6px rgba(0,0,0,0.6)", minHeight: "36px", resize: "none", paddingRight: "52px" }, onSubmit: onSubmitHandler }));
         footerRowContent.push(emojiOverlayBtn);
-        footerRowContent.push(paperclipBtn);
+        if (!_openCall) footerRowContent.push(paperclipBtn);
     } else {
         footerRowContent.push(api.v1.ui.part.textInput({ initialValue: draftText, placeholder: _inputPlaceholder, onChange: onChangeHandler, style: { ...inputStyle, boxShadow: "inset 0 0 6px rgba(0,0,0,0.6)", paddingRight: "52px" }, onSubmit: onSubmitHandler }));
         footerRowContent.push(emojiOverlayBtn);
-        footerRowContent.push(paperclipBtn);
+        if (!_openCall) footerRowContent.push(paperclipBtn);
     }
 
     // ↩️ / 🔄 / ▶️ — round action buttons right of input
@@ -2711,7 +2730,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const _allGroupMembersOffline = contact.isGroup && _groupMemberIds.length > 0 && _groupMemberIds.every(id => {
         return _groupOfflineStates[id] === true;
     });
-    const _chatOffline = _effectiveContactOffline || _allGroupMembersOffline;
+    const _chatOffline = !_openCall && (_effectiveContactOffline || _allGroupMembersOffline);
     const _sendDisabled = !!_altGenMsgId || anyGenerationInProgress() || _isProceduralBusy || (_chatOffline && !_draftHasText) || _actionPendingHere;
     footerRowContent.push(api.v1.ui.part.button({
         iconId: "rewind", text: "",
@@ -2871,12 +2890,12 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         callback: async () => {
             const next: ComposeMode = _cm === "say" ? "do" : _cm === "do" ? "narrate" : "say";
             if (next === "say") _composeMode.delete(contactId); else _composeMode.set(contactId, next);
-            api.v1.ui.toast(next === "do" ? "Do: type what you do (\"runs away\") and it becomes a line of story." : next === "narrate" ? "Narrate: what you send becomes a story blurb, word for word." : "Say: back to texting.", { type: "info" });
+            api.v1.ui.toast(next === "do" ? "Do: type what you do (\"runs away\") and it becomes a line of story." : next === "narrate" ? "Narrate: what you send becomes a story blurb, word for word." : _openCall ? "Say: back to talking." : "Say: back to texting.", { type: "info" });
             await renderChatWindow(contactId, false);
         }
     }));
     // 9.0.1: "Act": one reply where the character does something instead of texting.
-    if (!contact.isGroup && roleplayOn(contact) && contact.lorebookId !== PROTAGONIST_ID && !isEavesdropThread(contact) && await getRpSwitch("rp_act_button")) {
+    if (!contact.isGroup && !_openCall && roleplayOn(contact) && contact.lorebookId !== PROTAGONIST_ID && !isEavesdropThread(contact) && await getRpSwitch("rp_act_button")) {
         footerRowContent.push(api.v1.ui.part.button({
             text: "Act",
             id: "chat-sim-act-only-btn",

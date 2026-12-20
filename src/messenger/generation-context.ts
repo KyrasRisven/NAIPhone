@@ -44,6 +44,7 @@ interface ChatGenerationContext {
     contactName: string;
     replyAsPersona: boolean;
     inPerson: boolean;                // 9.1.12: they speak face to face (in person or the Location Chat)
+    call: CallState | null;           // 9.1.12: this reply is spoken on a voice call (messenger/calls.ts)
 }
 
 type ChatContextBuildOptions = {
@@ -104,7 +105,32 @@ function redoTargetOf(thread: ChatMessage[], personaId: string): { msgId: string
     return msgId && senderId && senderId !== personaId ? { msgId, senderId } : null;
 }
 
+// 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
+// prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
+// the location". Replies read like texts. Now an in-person scene overrides those parts.
+// 9.1.6: the card syncs from the location app first, so the place lines can see it. With
+// local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
+// 9.1.6: the location chat is always in person (everyone in it is at the player's place).
+// 9.1.12: this runs before the chat is read, because a sync that puts the two together ends a voice call.
+async function sceneForReply(contactId: string): Promise<{ card: SceneCard | null; inPerson: boolean }> {
+    const state = await getChatState();
+    const contact = state.contacts.find(c => c.lorebookId === contactId);
+    let card: SceneCard | null = null;
+    let inPerson = contactId === LOCATION_CHAT_ID;
+    if (contact && !contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
+        try {
+            const threadId = getThreadId(state.currentPersonaId, contactId, false);
+            card = getContactLocalContext(contact)
+                ? await getSceneCard(threadId)
+                : await syncSceneCardFromLocation(threadId, contactId, state.currentPersonaId);
+            inPerson = sceneCardIsInPerson(contact, card);
+        } catch {}
+    }
+    return { card, inPerson };
+}
+
 async function buildChatGenerationContext(contactId: string, forceDisableCoT: boolean = false, forceDisableImagePrompt: boolean = false, forceRequireImagePrompt: boolean = false, options?: ChatContextBuildOptions): Promise<ChatGenerationContext | null> {
+    const { card: _scCard, inPerson: _sceneInPerson } = await sceneForReply(contactId);
     // 9.1.11: a copy without deleted contacts. Do not save it.
     const state = await withoutDeletedContacts(await getChatState(), contactId);
     const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -121,6 +147,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     state.threads[threadId] = _viewHistory;
     const _skipCutIdx = _skipCut ? _viewHistory.findIndex(m => m.id === _skipCut.msgId) : -1;
     const history = _skipCutIdx >= 0 ? _viewHistory.slice(_skipCutIdx) : _viewHistory;
+    // 9.1.12: a Redo or a Swipe of a spoken line is spoken too, also when the two are together by now.
+    const _isRewrite = !!(options?.altReply || options?.replaceMsgId);
+    const _call = !contact.isGroup && (_isRewrite || !_sceneInPerson) ? readCall(_viewHistory, contactId) : null;
+    const _inPerson = _sceneInPerson && !_call;
+    const localCtx = getContactLocalContext(contact);
 
     const personaInstructionTemplate = await getLlmInstructionText("online_persona_prompt");
     const messengerContextLine = await getLlmInstructionText("messenger_context");
@@ -139,7 +170,12 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // actions there go in their own bubble.
     const _isLocChat = contactId === LOCATION_CHAT_ID;
     const _noEmojiForPersona = _isLocChat || (contact.emojiFrequency ?? -1) === 0 || !_casualEmoji && !contact.isGroup && (contact.emojiType ?? null) === null;
-    const personaInstruction = buildMessagingPersonaInstruction(
+    // 9.1.12: on a call, the texting instructions are replaced, not overridden by a later block.
+    const personaInstruction = _call ? [
+        await getLlmInstructionText("messenger_call_context"),
+        await getLlmInstructionText("messenger_call_persona"),
+        await getLlmInstructionText("messenger_call_constraint")
+    ].map(x => String(x || "").trim()).filter(Boolean).join("\n") : buildMessagingPersonaInstruction(
         _noEmojiForPersona
             ? dropEmojiSentences(String(personaInstructionTemplate || "").replace(/\{, expressive emojis\/kaomojis\}/g, ""))
             : (personaInstructionTemplate || ""),
@@ -158,7 +194,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const forceImgReq = (appCache.chat_sim_force_image || {})[contactId] === true;
     const _mustIncludeImage = forceImgReq || forceRequireImagePrompt === true;
     // enableChatImages === false is the hard "no images" block: it wins over force.
-    const allowImagePromptInReply = !enableChatImages ? false : (forceRequireImagePrompt ? true : (forceDisableImagePrompt ? false : (forceImgReq || enableChatImages)));
+    // 9.1.12: no photo on a call. "The next reply will include a photo" waits for the first text after it.
+    const allowImagePromptInReply = !enableChatImages || _call ? false : (forceRequireImagePrompt ? true : (forceDisableImagePrompt ? false : (forceImgReq || enableChatImages)));
     const imageGenInstructionRaw = await getLlmInstructionText("image_gen_prompt");
     let imageGenInstruction = "";
     if (allowImagePromptInReply) {
@@ -487,7 +524,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 if (_gm.senderId !== SYSTEM_ID && !_gm.senderNameFallback && !_gNames.has(_gm.senderId))
                     _gNames.set(_gm.senderId, await resolveContextName(_gm.senderId));
                 if (_gm.senderId === SYSTEM_ID) {
-                    _related.lines.push(_gm.text);
+                    _related.lines.push(callContextLine(_gm) || _gm.text);
                 } else {
                     const _gSpk = _gm.senderNameFallback ? cleanNameForContext(_gm.senderNameFallback) || _gm.senderNameFallback : _gNames.get(_gm.senderId);
                     const _gTime = (showTimeInContext && state.virtualClock.enabled && _gm.displayTime) ? ` (${_gm.displayTime})` : "";
@@ -512,7 +549,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _privateLangOverride = _privateChatLanguage
             ? `\nYou must use the following language, including its grammar features, pronunciation style, and overall cultural flavour: ${_privateChatLanguage}.\n`
             : "";
-        const _privateModeTemplate = (_privateStyleContact.emojiFrequency ?? -1) === 0
+        const _privateModeTemplate = _call ? await getLlmInstructionText("messenger_call_mode") : (_privateStyleContact.emojiFrequency ?? -1) === 0
             ? dropEmojiSentences(await getLlmInstructionText("messenger_private_mode"))
             : await getLlmInstructionText("messenger_private_mode");
         chatModeInstruction = applyLlmInstructionVars(_privateModeTemplate, {
@@ -538,40 +575,21 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         _ctxNameMemo.set(id, nm);
         return nm;
     };
-    const localCtx = getContactLocalContext(contact);
-    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
-    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
-    // the location". Replies read like texts. Now an in-person scene overrides those parts.
-    // 9.1.6: the card syncs from the location app first, so the place lines below can see it. With
-    // local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
-    // 9.1.6: the location chat is always in person (everyone in it is at the player's place).
-    let _inPerson = contactId === LOCATION_CHAT_ID;
-    let _scCard: SceneCard | null = null;
-    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
-        try {
-            if (localCtx) {
-                _scCard = await getSceneCard(threadId);
-                _inPerson = _scCard.auto === false && _scCard.together === true;
-            } else {
-                _scCard = await syncSceneCardFromLocation(threadId, contactId, currentPersonaId);
-                _inPerson = _scCard.together === true;
-            }
-        } catch {}
-    }
     const _transcriptLineMemo = new Map<ChatMessage, string>();
     const _txRulesMemo = new Map<string, TextRules>();
-    // 9.1.12: spoken = a line of this chat while they talk in person. A line of another chat (Add Chat) is
+    // 9.1.12: inPerson = a line of this chat while they talk in person. A line of another chat (Add Chat) is
     // always a text, so it keeps the texting rules.
-    const _buildTranscriptLine = async (msg: ChatMessage, spoken = false): Promise<string> => {
+    const _buildTranscriptLine = async (msg: ChatMessage, inPerson = false): Promise<string> => {
         const _memoLine = _transcriptLineMemo.get(msg);
         if (_memoLine !== undefined) return _memoLine;
-        const _line = await _buildTranscriptLineRaw(msg, spoken);
+        const _line = await _buildTranscriptLineRaw(msg, inPerson);
         _transcriptLineMemo.set(msg, _line);
         return _line;
     };
-    const _buildTranscriptLineRaw = async (msg: ChatMessage, spoken: boolean): Promise<string> => {
+    const _buildTranscriptLineRaw = async (msg: ChatMessage, inPerson: boolean): Promise<string> => {
+        const spoken = inPerson || !!msg.callId;   // 9.1.12: a line of a voice call, in every chat
         if (msg.senderId === SYSTEM_ID) {
-            return blurbContextLine(msg) || toSceneShotContextLine(getActiveMsgText(msg));
+            return callContextLine(msg) || blurbContextLine(msg) || toSceneShotContextLine(getActiveMsgText(msg));
         }
         const speakerName = msg.senderNameFallback
             ? cleanNameForContext(msg.senderNameFallback) || msg.senderNameFallback
@@ -661,6 +679,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             }
         }
 
+        const _awareLead = callLeadLine(visibleAwareMessages[0]);
+        if (_awareLead) _aware.lines.push(_awareLead);
         for (const awareMsg of visibleAwareMessages) {
             _aware.lines.push(await _buildTranscriptLine(awareMsg));
         }
@@ -779,7 +799,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                     // place is then the one they left, so neither that place nor "together" goes in.
                     const _sameSpot = areLocationsCoLocated(_me, _rl) && await hasOwnLocationSnapshot(contactId);
                     const _justLeft = _sameSpot && !!_scCard && _scCard.together === false;
-                    const _together = _sameSpot && !_justLeft;
+                    const _together = _sameSpot && !_justLeft && !_call;   // 9.1.12: nobody calls a person next to them
                     if (_rl.source === "provider" && !_justLeft) {
                         const _sum = formatLocationContextSummary(_rl);
                         if (_sum) {
@@ -855,7 +875,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const _combinedSystem = [_narrativeBlock, systemBlock].filter(Boolean).join("\n\n");
     messages.push({ role: 'system', content: _combinedSystem });
     const userBanWords = (contact.banWords || "").trim();
-    const _emojiBannedNow = _isLocChat || _inPerson || (contact.emojiFrequency ?? -1) === 0;
+    const _emojiBannedNow = _isLocChat || _inPerson || !!_call || (contact.emojiFrequency ?? -1) === 0;
     const autoEmoBans = (!_emojiBannedNow && genPrefs.filterSameEmos !== false)
         ? collectRecentNpcEmoticonBans(history, replyAsPersona ? contactId : currentPersonaId).join(", ").trim()
         : "";
@@ -914,7 +934,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             _transcriptAnchor.set(_key, String(relevantHistory[_firstIdx].id));
         }
     }
-    const transcript = transcriptLines.join("\n");
+    const _leadLine = transcriptLines.length ? callLeadLine(relevantHistory[relevantHistory.length - transcriptLines.length]) : "";
+    const transcript = (_leadLine ? [_leadLine, ...transcriptLines] : transcriptLines).join("\n");
 
     // Build userContent: avatar → relationships → bloomr profile → scrollr → related chats/threads → transcript
     const _parts: string[] = [];
@@ -973,6 +994,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (!contact.isGroup) {
         _parts.push(_inPerson
             ? `[ In-person conversation: ${currentPersonaName} & ${contactName} (earlier lines may be texts from before they met) ]`
+            : _call
+            ? `[ Voice call: ${currentPersonaName} & ${contactName} (earlier lines may be texts) ]`
             : `[ Private SMS Thread: ${currentPersonaName} & ${contactName} ]`);
     }
     const _appendedTranscriptEntry = (options?.appendTranscriptEntry || "").trim();
@@ -1031,12 +1054,12 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             nextReplyInstruction = await getLlmInstructionText("messenger_group_reply_persona", undefined, _replyVars);
             if (_isLocChat) nextReplyInstruction = dropEmojiSentences(nextReplyInstruction);
         } else {
-            nextReplyInstruction = await getLlmInstructionText("messenger_dm_reply_persona", undefined, _replyVars);
+            nextReplyInstruction = await getLlmInstructionText(_call ? "messenger_call_reply_persona" : "messenger_dm_reply_persona", undefined, _replyVars);
         }
     } else if (contact.isGroup) {
         nextReplyInstruction = groupChatReplyInstruction;
     } else {
-        nextReplyInstruction = await getLlmInstructionText("messenger_dm_reply_npc", undefined, _replyVars);
+        nextReplyInstruction = await getLlmInstructionText(_call ? "messenger_call_reply_npc" : "messenger_dm_reply_npc", undefined, _replyVars);
     }
     if (_emojiBannedNow) nextReplyInstruction = dropEmojiSentences(nextReplyInstruction);
     // The phone clock changes every reply, so it goes here at the end (8.51.0)
@@ -1115,7 +1138,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         currentPersonaName,
         contactName,
         replyAsPersona,
-        inPerson: _inPerson
+        inPerson: _inPerson,
+        call: _call
     };
 }
 

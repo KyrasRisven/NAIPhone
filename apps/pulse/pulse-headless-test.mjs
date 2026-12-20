@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.2.0 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.3.0 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -158,6 +158,7 @@ function createPulseHarness(opts = {}) {
       hostState.clockRequests = (hostState.clockRequests || 0) + 1;
       return;
     }
+    if (t === "naiphone:thread:channelChangedReady") hostState.channelReady = msg.requestId;
     if (t === "naiphone:thread:replyRewriteReady") {
       hostState.rewriteReady = { requestId: msg.requestId, slots: JSON.parse(JSON.stringify(hostState.contextSlots)) };
       return;
@@ -565,7 +566,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.2.0");
+    assert.equal(h.host.manifest.version, "1.3.0");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -2869,7 +2870,7 @@ test("55. The undo of a passage takes back the release of a link from Needr", as
 });
 
 // ============================================================================
-// Phase 4 Tests (Pulse 1.2.0)
+// Phase 4 Tests (Pulse 1.3.0)
 // ============================================================================
 
 test("56. Visual tags lifecycle, adult gating, setting toggle, and 1.12 guard", async () => {
@@ -3172,6 +3173,58 @@ test("60. pulse_checkin registration and <<<PULSE_DATA>>> round-trip for Phase 4
   } finally {
     h.dispose();
   }
+});
+
+// ---- 1.3.0: voice calls ----
+
+test("61. A voice call is apart, with cues for the words and not for typing", async () => {
+  const h = await started();
+  const turn = (channel, extra = {}) => ({
+    type: "naiphone:narrative:passage", source: "texting", contactId: "char_mira", threadId: DM, isGroup: false, personaId: ME,
+    memberIds: ["char_mira", ME], inPerson: channel === "in_person", channel, msgIds: ["c" + Math.random()],
+    text: "Mira: Kiss me, I am so turned on, I want you, moan softly.", ...extra
+  });
+  const change = (channel, callState = "") => ({ type: "naiphone:thread:channelChanged", requestId: "ch_" + channel, contactId: "char_mira", threadId: DM, personaId: ME, memberIds: ["char_mira", ME], nearbyIds: [], channel, callId: "k1", callState });
+  const scene = () => h.getState().personas[ME].scenes[DM];
+  try {
+    await h.sendHook(turn("text"));
+    assert.equal(scene().mode, "sexting");
+    const heat = h.getState().personas[ME].physiology.char_mira.arousal, stage = scene().stage;
+    await h.sendHook(change("call", "live"));
+    assert.equal(h.host.channelReady, "ch_call", "the host gets its answer");
+    assert.equal(scene().mode, "call");
+    assert.equal(scene().stage, stage, "the stage stays");
+    assert.equal(h.getState().personas[ME].physiology.char_mira.arousal, heat, "the meters stay");
+    await h.sendHook(turn("call", { callId: "k1" }));
+    assert.equal(scene().mode, "call");
+    assert.ok(["banter", "flirting", "suggestive", "explicit_tease", "mutual_play", "wind_down"].includes(scene().stage), scene().stage);
+    assert.match(bodyOf(h, DM), /Intimate state: Mira \(voice call, apart\)/);
+    assert.doesNotMatch(bodyOf(h, DM), /typing|Sexting:|Position:|Displaced:/);
+    assert.doesNotMatch(staticOf(h, DM), /sexting:/);
+    assert.match(staticOf(h, DM), /voice: /);
+    // The host sends this one too when the scene card changes. Both must agree.
+    await h.sendHook({ type: "naiphone:scene:switched", characterId: "char_mira", threadId: DM, inPerson: false, personaId: ME });
+    assert.equal(scene().mode, "call");
+    await h.sendHook(change("text", "ended"));
+    assert.equal(scene().mode, "sexting");
+    assert.match(bodyOf(h, DM), /sexting, apart/);
+  } finally { h.dispose(); }
+});
+
+test("62. The cues of a call, and a running toy of the player", async () => {
+  const st0 = (await (async () => { const a = await started(); await a.sendHook({ type: "naiphone:narrative:passage", source: "texting", contactId: "char_mira", threadId: DM, isGroup: false, personaId: ME, memberIds: ["char_mira", ME], inPerson: false, channel: "call", msgIds: ["z1"], text: "Mira: Kiss me, I want you, moan softly." }); const s = a.getState(); a.dispose(); return s; })());
+  const bp = st0.personas[ME].scenes[DM].byParticipant.char_mira;
+  bp.selfTouch = "hidden"; bp.privacy = "semi_private"; bp.position = "on the bed";
+  st0.personas[ME].physiology.char_mira.composure = 20;
+  st0.personas[ME].physiology.char_mira.marks = [{ id: "mk", text: "a bite on the neck", source: "x", createdTs: 1000, expiresAtTs: null }];
+  const h = await started({ initialState: st0 });
+  try {
+    await h.sendHook({ type: "naiphone:thread:channelChanged", requestId: "r", contactId: "char_mira", threadId: DM, personaId: ME, channel: "call", callId: "k", callState: "live" });
+    await h.sendHook(vibe(ME));
+    const b = bodyOf(h, DM);
+    assert.match(b, /On the call: touching self secretly \(uneven breath, short answers\); keeps the voice low, afraid that someone hears; voice unsteady, loses the thread\./);
+    assert.doesNotMatch(b, /on the bed|bite on the neck|Intimate state: Alex|Device:/);
+  } finally { h.dispose(); }
 });
 
 // ============================================================================

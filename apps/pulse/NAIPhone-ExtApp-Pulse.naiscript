@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797782931492
-version: 1.2.0
+updatedAt: 1797793298000
+version: 1.3.0
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.2.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.3.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -194,6 +194,7 @@ type ExtAppManifestInput = {
   backgroundWeight?: number;
   skipCachedLaunchRender?: boolean;
   handlesReplyRewrite?: boolean;
+  handlesChannelChange?: boolean;
   version?: string;
 };
 
@@ -419,6 +420,10 @@ class NAIPhoneExternalAppClient {
     await this.sendToHost({ type: "naiphone:clock:getState" });
   }
 
+  async channelChangedReady(requestId: string): Promise<void> {
+    await this.sendToHost({ type: "naiphone:thread:channelChangedReady", requestId });
+  }
+
   async replyRewriteReady(requestId: string): Promise<void> {
     await this.sendToHost({ type: "naiphone:thread:replyRewriteReady", requestId });
   }
@@ -634,7 +639,8 @@ const extClient = new NAIPhoneExternalAppClient({
   hasBackgroundActivity: true,
   backgroundWeight: 12,
   skipCachedLaunchRender: true,
-  handlesReplyRewrite: true
+  handlesReplyRewrite: true,
+  handlesChannelChange: true  // 1.3.0: voice calls (API 1.14)
 });
 
 let _vuiActionSeq = 0;
@@ -880,7 +886,7 @@ type PulseScene = {
   contactId: string;
   isGroup: boolean;
   participantIds: string[];
-  mode: "sexting" | "in_person" | "story";
+  mode: "sexting" | "call" | "in_person" | "story";
   stage: string;
   paceLock: "build_slow" | "natural" | "let_peak";
   nudge: string;
@@ -955,7 +961,7 @@ type PulseAppliedChat = {
   deltas: PulseDeltaItem[];
   parts?: PulseChatPart[];
   // speakers: the contacts who wrote in this batch, also after a Redo took the reply out.
-  source?: { contactId: string; isGroup: boolean; memberIds: string[]; mode: "sexting" | "in_person"; speakers: string[] };
+  source?: { contactId: string; isGroup: boolean; memberIds: string[]; mode: "sexting" | "call" | "in_person"; speakers: string[] };
   awaitsReply?: boolean;  // 1.0.1: a Redo took the reply out; deltas hold the rest of the batch
   swipedId?: string;      // 1.0.1: a Swipe replaced the text of this reply
 };
@@ -1958,7 +1964,7 @@ function endScene(state: PulseState, personaId: string, sceneKey: string, nowTs:
       const pair = ensurePair(state, eid, personaId);
       if (bp.sceneClimaxCount === 0) {
         pair.tension = clamp(pair.tension + Math.round((bp.peakArousal - 30) * 0.5), 0, 100);
-      } else if (sc.mode === "sexting") {
+      } else if (isApartMode(sc.mode)) {
         pair.tension = clamp(pair.tension + Math.round((bp.peakArousal - 30) * 0.25), 0, 100);
       }
     }
@@ -2207,8 +2213,18 @@ function wholeWordMatch(haystackLower: string, word: string): boolean {
   return re.test(haystackLower);
 }
 
+// 1.3.0: "call" is a voice call: apart, as with texts, but they hear each other.
+function isApartMode(mode: PulseScene["mode"]): boolean {
+  return mode === "sexting" || mode === "call";
+}
+// How the two talk in each private chat, from the host (API 1.14). Empty with an older host.
+const _channelByThread: Record<string, "text" | "call" | "in_person"> = {};
+function apartModeOf(sceneKey: string): "sexting" | "call" {
+  return _channelByThread[sceneKey] === "call" ? "call" : "sexting";
+}
+
 function resolveTier1Stage(
-  mode: "sexting" | "in_person" | "story",
+  mode: "sexting" | "call" | "in_person" | "story",
   arousal: number,
   phy: PulsePhysiology,
   nowTs: number,
@@ -2219,7 +2235,7 @@ function resolveTier1Stage(
   hasClimax: boolean
 ): string {
   const inAfterglow = phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs;
-  if (mode === "sexting") {
+  if (isApartMode(mode)) {
     if ((inAfterglow && arousal < 50) || (hasWinddown && arousal < 60)) return "wind_down";
     if (arousal >= 75 || selfTouch === "open") return "mutual_play";
     if (arousal >= 55 || hasExplicit) return "explicit_tease";
@@ -2238,7 +2254,7 @@ function ensureScene(
   state: PulseState,
   personaId: string,
   sceneKey: string,
-  mode: "sexting" | "in_person" | "story",
+  mode: "sexting" | "call" | "in_person" | "story",
   contactId: string,
   isGroup: boolean,
   nowTs: number
@@ -2250,7 +2266,7 @@ function ensureScene(
       isGroup,
       participantIds: [],
       mode,
-      stage: mode === "sexting" ? "banter" : "tension",
+      stage: isApartMode(mode) ? "banter" : "tension",
       paceLock: "natural",
       nudge: "",
       lastPassageTs: nowTs,
@@ -2298,7 +2314,7 @@ function scanTextForCues(
   text: string,
   prof: ReturnType<typeof getEffectiveProfile>,
   traits: string[],
-  mode: "sexting" | "in_person" | "story",
+  mode: "sexting" | "call" | "in_person" | "story",
   extraTriggers: string[] = []
 ): {
   rawExc: number;
@@ -2393,7 +2409,7 @@ function scanTextForCues(
   if (hasReleaseFocus) focusDelta -= 25;
   if (hasReleaseRisk) riskDelta -= 30;
 
-  if (mode === "sexting" && rawExc > 0 && traits.indexOf("remote_sensitive") !== -1) {
+  if (isApartMode(mode) && rawExc > 0 && traits.indexOf("remote_sensitive") !== -1) {
     rawExc = Math.round(rawExc * 1.25);
   }
   if (rawExc > 0 && traits.indexOf("fabric_sensitive") !== -1) {
@@ -2728,6 +2744,54 @@ function handleReplyRewrite(data: any): Promise<void> {
   return _eventQueue;
 }
 
+// 1.3.0: a chat changed between texting, a voice call and in person. The meters, the pace lock and
+// the stage stay, so a call can continue a text scene. While a call rings, the host waits for the
+// answer, so that the first words already know the state.
+function handleChannelChanged(data: any): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    try {
+      const threadId = String(data.threadId || "");
+      const channel = data.channel;
+      if (!threadId || (channel !== "text" && channel !== "call" && channel !== "in_person")) return;
+      _channelByThread[threadId] = channel;
+      const state = await loadState();
+      const personaId = String(data.personaId || _persona.personaId);
+      const sc = ensurePersonaData(state, personaId).scenes[threadId];
+      if (sc && sc.active && !sc.isGroup) {
+        if (sc.mode === "in_person" && channel !== "in_person") {
+          for (const id of Object.keys(sc.byParticipant || {})) {
+            sc.byParticipant[id].position = "";
+            sc.byParticipant[id].selfTouch = "none";
+          }
+        }
+        sc.mode = channel === "text" ? "sexting" : channel;
+        await saveState(state);
+      }
+      await pushAllContexts(state);
+      if (_isOpen && !_modalOpen) await renderActiveScreen();
+    } finally {
+      await extClient.channelChangedReady(String(data.requestId || ""));
+    }
+  });
+  return _eventQueue;
+}
+
+// A call can be live, or two people together, before the first message after a reload.
+async function loadChannels(): Promise<void> {
+  if (compareSemver(extClient.hostApiVersion, "1.14") < 0) return;
+  let changed = false;
+  for (const c of _contacts.slice(0, 60)) {
+    if (!c || c.isGroup || !c.lorebookId || c.lorebookId === SYSTEM_ID || c.lorebookId === _persona.personaId) continue;
+    try {
+      const now = await extClient.rpc<any>("getChatChannel", { contactId: c.lorebookId }, 4000);
+      if (!now || !now.threadId || _channelByThread[now.threadId]) continue;
+      _channelByThread[now.threadId] = now.channel;
+      if (now.channel !== "text") changed = true;
+    } catch {}
+  }
+  if (changed) await enqueue(async () => pushAllContexts(await loadState()));
+}
+
 function handleSceneSwitched(data: any): Promise<void> {
   _eventQueue = _eventQueue.catch(() => {}).then(async () => {
     await refreshHostData(false);
@@ -2745,9 +2809,9 @@ function handleSceneSwitched(data: any): Promise<void> {
     }
     if (!targetKey) targetKey = getThreadId(personaId, charId, false);
     if (pData.mutedThreads.indexOf(targetKey) !== -1) return;
-    const sc = ensureScene(state, personaId, targetKey, inPerson ? "in_person" : "sexting", charId, false, nowTs);
+    const sc = ensureScene(state, personaId, targetKey, inPerson ? "in_person" : apartModeOf(targetKey), charId, false, nowTs);
     if (!sc.active) return;
-    sc.mode = inPerson ? "in_person" : "sexting";
+    sc.mode = inPerson ? "in_person" : apartModeOf(targetKey);
     sc.lastPassageTs = nowTs;
     const bp = ensureParticipant(state, personaId, sc, charId);
     if (!inPerson) {
@@ -2774,7 +2838,7 @@ type PulseChatPassage = {
   contactId: string;
   isGroup: boolean;
   memberIds: string[];
-  mode: "sexting" | "in_person";
+  mode: "sexting" | "call" | "in_person";
   speakers: string[];
   text: string;
   parts: PulseChatPart[];
@@ -2903,7 +2967,7 @@ function emitMeterChanges(state: PulseState, marks: MeterMark[], climaxIds: stri
 type PulsePassage = {
   personaId: string;
   sceneKey: string;
-  mode: "sexting" | "in_person" | "story";
+  mode: "sexting" | "call" | "in_person" | "story";
   text: string;
   weights: Record<string, number>;  // who the passage is about, and how much (0 to 1)
   leads: (eid: string, sc: PulseScene) => boolean;  // whose meters set the stage of the scene
@@ -3031,7 +3095,7 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
         if (!bp.counted && bp.peakArousal >= 40 && (bp.heatedTurns >= 2 || bp.sceneClimaxCount >= 1)) {
           bp.counted = true;
           read.base.push({ target: famKey, kind: "delta", delta: Math.min(8, 100 - pair.familiarity) });
-          if (mode === "sexting") pair.totals.sextingSessions += 1;
+          if (isApartMode(mode)) pair.totals.sextingSessions += 1;
           else pair.totals.encounters += 1;
           pair.totals.lastIntimateTs = nowTs;
           pair.familiarity = clamp(pair.familiarity + 8, 0, 100);
@@ -3245,7 +3309,8 @@ function handleNarrativePassage(data: any): Promise<void> {
       ? data.memberIds.map(String)
       : (isGroup ? [] : [contactId, personaId]);
     if (!isThreadAdultSafe(memberIds.concat(nearbyIds))) return;
-    const mode: "sexting" | "in_person" = data.inPerson === true ? "in_person" : "sexting";
+    if (data.channel === "text" || data.channel === "call" || data.channel === "in_person") _channelByThread[threadId] = data.channel;
+    const mode: "sexting" | "call" | "in_person" = data.inPerson === true ? "in_person" : data.channel === "call" ? "call" : "sexting";
     const parts: PulseChatPart[] = (Array.isArray(data.messages) ? data.messages : [])
       .map((m: any) => ({ msgId: String(m?.msgId || ""), senderId: String(m?.senderId || ""), text: String(m?.text || "").trim() }))
       .filter((m: PulseChatPart) => m.text);
@@ -3334,18 +3399,18 @@ function formatDriveBrakeLine(phy: PulsePhysiology, privacy: string): string {
   return `Drive & brakes: ${driveWord}.`;
 }
 
-function antiClicheLine(vocab: string, voice: string): string {
+function antiClicheLine(vocab: string, voice: string, onCall = false): string {
   const tone = vocab === "crude" ? "direct, raw wording" : vocab === "sensual" ? "warm, sensory phrasing" : "grounded, natural phrasing";
-  return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (breath, weight, grip, eye contact, pauses) and avoid repetitive stock phrases.`;
+  return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (${onCall ? "breath, pauses, tone, words" : "breath, weight, grip, eye contact, pauses"}) and avoid repetitive stock phrases.`;
 }
 
-function buildStaticBlockForContact(state: PulseState, personaId: string, contactId: string, isChat: boolean): string {
+function buildStaticBlockForContact(state: PulseState, personaId: string, contactId: string, isTexting: boolean): string {
   const prof = getEffectiveProfile(state, contactId, false);
   const pair = ensurePair(state, contactId, personaId);
   const name = getContactName(contactId);
   const lines: string[] = [`[ Intimate profile: ${name} ]`];
   const core: string[] = [`Dynamic: ${prof.dynamic}`, `pacing: ${prof.pacing}`, `poise: ${prof.poise}`, `voice: ${prof.voice}`];
-  if (isChat) core.push(`sexting: ${prof.sexting}`);
+  if (isTexting) core.push(`sexting: ${prof.sexting}`);   // 1.3.0: not on a call. "voice" is there already
   lines.push(core.join(", ") + ".");
   lines.push(`Tendencies: drive ${prof.drive}, focus brake ${prof.focusBrakeSens}, risk brake ${prof.riskBrakeSens}${prof.riskThrill ? " (thrill from risk)" : ""}, afterglow ${prof.afterglow}.`);
   if (prof.turnOns.length) lines.push(`Turn-ons: ${prof.turnOns.join(", ")}.`);
@@ -3373,7 +3438,7 @@ function buildDynamicBlockForEntity(
   const prof = getEffectiveProfile(state, entityId, entityId === personaId);
   const bp = ensureParticipant(state, personaId, scene, entityId);
   const name = getContactName(entityId);
-  const modeLabel = scene.mode === "sexting" ? "sexting, apart" : (scene.mode === "story" ? "story scene" : "in person");
+  const modeLabel = scene.mode === "call" ? "voice call, apart" : scene.mode === "sexting" ? "sexting, apart" : (scene.mode === "story" ? "story scene" : "in person");
   const lines: string[] = [`[ Intimate state: ${name} (${modeLabel}) ]`];
   let mood = `${formatBandLabel(phy.arousal)}, ${formatComposureLabel(phy.composure)}`;
   if (phy.sensitivity >= 70) mood += ", sensitive";
@@ -3385,7 +3450,15 @@ function buildDynamicBlockForEntity(
   lines.push(`Mood: ${mood}. Stage: ${stageTxt}.`);
   if (scene.nudge && entityId !== personaId) lines.push(`Beat: ${scene.nudge}.`);
   lines.push(formatDriveBrakeLine(phy, bp.privacy));
-  if (scene.mode === "sexting") {
+  if (scene.mode === "call") {
+    // 1.3.0: cues for the words. The player reads the call, so a sound alone tells nothing.
+    const cs: string[] = [];
+    if (bp.selfTouch === "hidden") cs.push("touching self secretly (uneven breath, short answers)");
+    else if (bp.selfTouch === "open") cs.push("touching self openly (breath and voice show it)");
+    if (bp.privacy !== "private") cs.push("keeps the voice low, afraid that someone hears");
+    if (phy.composure <= 40) cs.push("voice unsteady, loses the thread");
+    if (cs.length) lines.push(`On the call: ${cs.join("; ")}.`);
+  } else if (scene.mode === "sexting") {
     const sx: string[] = [];
     if (bp.selfTouch === "hidden") sx.push("touching self secretly (one-hand typing, distracted bursts)");
     else if (bp.selfTouch === "open") sx.push("touching self openly (one-hand typing)");
@@ -3406,7 +3479,7 @@ function buildDynamicBlockForEntity(
   }
   if (state.settings.antiCliche && entityId !== personaId) {
     const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
-    lines.push(antiClicheLine(v, prof.voice));
+    lines.push(antiClicheLine(v, prof.voice, scene.mode === "call"));
   }
   if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
   // Phase 3: merge active stimuli, external modifier notes, chastity, recent link echo, and off-screen link hits.
@@ -3480,10 +3553,10 @@ function sceneForStimulus(state: PulseState, personaId: string, sceneKey: string
   const ids = Array.from(new Set(wearerIds.concat(contactsHere(personaId, sceneKey))));
   const together = isGroup || !ids.length ? null : isSamePlace(personaId, ids[0]);
   const mode: PulseScene["mode"] = sceneKey === "story" ? "story"
-    : (sceneKey === LOCATION_CHAT_ID || together === true ? "in_person" : (together === false || !sc ? "sexting" : sc.mode));
+    : (sceneKey === LOCATION_CHAT_ID || (together === true && _channelByThread[sceneKey] !== "call") ? "in_person" : (_channelByThread[sceneKey] === "call" || together === false || !sc ? apartModeOf(sceneKey) : sc.mode));
   if (sc) return { ...sc, mode, byParticipant: { ...sc.byParticipant } };
   return {
-    contactId: isGroup ? "" : (ids[0] || ""), isGroup, participantIds: ids, mode, stage: mode === "sexting" ? "banter" : "tension",
+    contactId: isGroup ? "" : (ids[0] || ""), isGroup, participantIds: ids, mode, stage: isApartMode(mode) ? "banter" : "tension",
     paceLock: "natural", nudge: "", lastPassageTs: nowTs, active: false, byParticipant: {}
   };
 }
@@ -3520,13 +3593,13 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
   const activeIds = ids.filter(id => !isDeletedContact(id)).slice(0, MAX_ACTIVE_PARTICIPANTS);
   if (!activeIds.length) return { status: "silent", staticBody: "", dynamicBody: "" };
   const heatedIds = activeIds.filter(id => isEntityHeated(ensurePhysiology(state, personaId, id), sc.byParticipant[id] || null, sc, nowTs));
-  const includeMarks = sc.mode !== "sexting";
+  const includeMarks = !isApartMode(sc.mode);
 
   // The player has no profile block. The device (1.1.2) and a running stimulus (1.1.3) of the player
   // get a block here. Only for a scene in the same place: a contact who is apart does not see them.
-  const together = sc.mode !== "sexting" && !sc.personaAbsent;
+  const together = !isApartMode(sc.mode) && !sc.personaAbsent;
   if (heatedIds.length > 0 || (ownStimulus && together)) {
-    const statics = heatedIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story"));
+    const statics = heatedIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story" && sc.mode !== "call"));
     const dynamics = heatedIds.map(id => buildDynamicBlockForEntity(state, personaId, id, sc, nowTs, includeMarks));
     if (together) {
       const own = ownStimulus ? buildDynamicBlockForEntity(state, personaId, personaId, sc, nowTs, false)
@@ -3538,7 +3611,7 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
   }
 
   if (state.settings.staticProfileTiming === "always") {
-    const statics = activeIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story"));
+    const statics = activeIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story" && sc.mode !== "call"));
     return { status: "ambient", staticBody: statics.join("\n\n"), dynamicBody: "" };
   }
 
@@ -4235,7 +4308,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
                 style: chipStyle(true, "#ec4899"),
                 callback: async () => {
                   const tid = getThreadId(personaId, c.lorebookId, false);
-                  const sc = ensureScene(state, personaId, tid, "sexting", c.lorebookId, false, nowTs);
+                  const sc = ensureScene(state, personaId, tid, apartModeOf(tid), c.lorebookId, false, nowTs);
                   wakeScene(state, sc);
                   if (sc.participantIds.indexOf(c.lorebookId) === -1) sc.participantIds.push(c.lorebookId);
                   ensureParticipant(state, personaId, sc, c.lorebookId);
@@ -4697,7 +4770,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
   if (sup) content.push(sup);
 
   if (isSafe && !isMuted) {
-    const sc = ensureScene(state, personaId, threadId, params.contactId === LOCATION_CHAT_ID ? "in_person" : "sexting", params.isGroup ? "" : params.contactId, params.isGroup, nowTs);
+    const sc = ensureScene(state, personaId, threadId, params.contactId === LOCATION_CHAT_ID ? "in_person" : apartModeOf(threadId), params.isGroup ? "" : params.contactId, params.isGroup, nowTs);
     const activeContacts = memberIds.filter(id => id && id !== personaId && id !== SYSTEM_ID);
     const primaryId = activeContacts[0] || personaId;
     const phy = ensurePhysiology(state, personaId, primaryId);
@@ -5442,7 +5515,7 @@ async function handleCoverageUpdated(data: any): Promise<void> {
     const pData = ensurePersonaData(state, personaId);
     for (const scKey of Object.keys(pData.scenes)) {
       const sc = pData.scenes[scKey];
-      if (!sc.active || sc.mode === "sexting") continue;
+      if (!sc.active || isApartMode(sc.mode)) continue;
       for (const pid of sc.participantIds) {
         if (pid !== personaId && isEntityAdult(pid)) {
           applyExcitationDelta(state, personaId, pid, gain, 0, 0, 0, sc, nowTs);
@@ -5937,7 +6010,7 @@ async function runTier2Analyze(
     if (tier1Deltas.length) applyUndoDeltas(state, personaId, sceneKey, tier1Deltas);
     const pData = ensurePersonaData(state, personaId);
     const sc = pData.scenes[sceneKey];
-    if (sc && PULSE_STAGES[sc.mode === "sexting" ? "sexting" : "scene"].indexOf(parsed.stage) !== -1) {
+    if (sc && PULSE_STAGES[isApartMode(sc.mode) ? "sexting" : "scene"].indexOf(parsed.stage) !== -1) {
       outDeltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: sc.stage });
       sc.stage = parsed.stage;
     }
@@ -6417,6 +6490,8 @@ function buildVisualTagsForEntity(state: PulseState, personaId: string, entityId
   const pData = ensurePersonaData(state, personaId);
   const phy = pData.physiology[entityId];
   if (!phy) return "";
+  // 1.3.0: a voice call has no pictures.
+  if (Object.keys(pData.scenes).some(k => pData.scenes[k].active && pData.scenes[k].mode === "call" && pData.scenes[k].contactId === entityId)) return "";
   const prof = getEffectiveProfile(state, entityId, entityId === personaId);
   const traits = effectiveTraits(prof, phy);
 
@@ -6489,7 +6564,7 @@ function buildVisualTagsForEntity(state: PulseState, personaId: string, entityId
   for (const scKey of Object.keys(pData.scenes || {})) {
     if (pData.mutedThreads.indexOf(scKey) !== -1) continue;
     const sc = pData.scenes[scKey];
-    if (!sc || !sc.active || sc.mode === "sexting") continue;
+    if (!sc || !sc.active || isApartMode(sc.mode)) continue;
     const inScene = sc.contactId === entityId || (sc.participantIds || []).indexOf(entityId) !== -1 || !!sc.byParticipant[entityId];
     if (!inScene) continue;
     const members = Array.from(new Set([...(sc.memberIds || []), ...(sc.participantIds || []), ...(sc.contactId ? [sc.contactId] : []), personaId])).filter(id => id && id !== SYSTEM_ID);
@@ -6715,6 +6790,7 @@ extClient.onHostConnected(async () => {
   await broadcastIntimacyMessage({ type: "naiphone:intimacy:ready", providerId: APP_ID, apiVersion: "1.0" });
   const state = await loadState();
   await pushAllContexts(state);
+  void loadChannels();
 });
 
 extClient.onAdultChanged(async (enabled) => {
@@ -6782,6 +6858,8 @@ extClient.onHookMessage(async (type, data, fromId) => {
     await handleNarrativePassage(data);
   } else if (type === "naiphone:thread:messagesRemoved") {
     await handleThreadMessagesRemoved(data);
+  } else if (type === "naiphone:thread:channelChanged") {
+    await handleChannelChanged(data);
   } else if (type === "naiphone:thread:replyRewrite") {
     await handleReplyRewrite(data);
   } else if (type === "naiphone:contacts:changed") {

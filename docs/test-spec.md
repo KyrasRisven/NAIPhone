@@ -403,6 +403,10 @@ Call `handleExternalRpcRequest("ext-test", {requestId, method, params})`. Replac
 | H-RPC-14 | P2 | `noSuchMethod` | `ok: false`, `Unknown RPC method: noSuchMethod` |
 | H-RPC-15 | P2 | Each other method in `src/external-apps/rpc-requests.ts`, with correct params and with empty params | One answer for each request. No error in the console. |
 
+### H-CALL: voice calls
+
+The cases H-CALL-01 to H-CALL-16 are in [voice-calls-spec.md](voice-calls-spec.md#15-tests). They are P1, because a wrong call state changes each reply of the chat. Use `startCall(contactId)`, `generateChatReply(contactId, text)` and `hangUpCall(contactId)` with scripted replies. A reply can end with the line `CALL: ended`, `CALL: declined` or `CALL: no answer`.
+
 ### H-DATA: lorebook data of the phone and the apps
 
 Start the main script and the apps in one message bus, as in `sandbox/test-smoke.mjs`. Run the `onScriptsLoaded` hook of each app, because Pulse and Vibes use it to find the phone. Then open each app one time with `launchExternalPhoneApp(appId,"launch")`. Run all cases with adult content on, unless the case says something different.
@@ -517,6 +521,10 @@ The sandbox does not have some parts of NovelAI. Do not test these features here
 | S-CHAT-10 | P2 | Add, move and delete a contact. | The list shows each change at once and after a reload. |
 | S-CHAT-11 | P1 | Switch the persona, send a message, and switch back. | Each persona has its own thread. No message is lost. |
 | S-CHAT-12 | P2 | Click "Load Older Messages" in a long thread. | Older messages show in the correct order. |
+
+### S-CALL: voice calls
+
+The cases S-CALL-01 to S-CALL-08 are in [voice-calls-spec.md](voice-calls-spec.md#15-tests). Use `chat-sim-call-btn` to call and `chat-sim-call-end` to hang up.
 
 ### S-SET: settings
 
@@ -696,6 +704,10 @@ If a reply fails only statement 4, repeat the case one time. Two failures are a 
 | A-CHAT-09 | P2 | Use "Steer the next reply" in the Director. Send a message. | The reply follows the direction. The direction text is not in the bubble. | 1 |
 | A-CHAT-10 | P2 | Put a visible hex on Nina. Send a message. | The reply shows the effect of the hex. | 1 |
 | A-CHAT-11 | P1 | Send a message. Reload the page before the reply comes. | The player message stays. Send works again. | 2 |
+
+### A-CALL: voice calls
+
+The cases A-CALL-01 to A-CALL-06 are in [voice-calls-spec.md](voice-calls-spec.md#15-tests). Each spoken reply and each answer to a ring is one AI call. The limit for all cases together is 20 calls.
 
 ### A-STORY: story and phone together
 

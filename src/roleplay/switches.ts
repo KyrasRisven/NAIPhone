@@ -130,7 +130,8 @@ async function doContext(state: ChatStorage, threadId: string, contactId: string
     for (const id of others) people.push(`[ OTHER CHARACTER IN THIS CHAT: ${nameOf(id)} ]\n${await about(id, room)}`.trim());
     const card = contact?.isGroup ? emptySceneCard() : await getSceneCard(threadId);
     const place = contactId === LOCATION_CHAT_ID ? scenePlaceText(await resolveEffectiveLocation(personaId, { appId: "messenger", allowLiveQuery: false })) : card.place.trim();
-    const together = contactId === LOCATION_CHAT_ID || card.together === true ? "They are all together in person." : card.together === false ? "They are in different places and only text each other." : "";
+    const _onCall = !contact?.isGroup && await getChatChannel(contactId, threadId) === "call";   // 9.1.12
+    const together = _onCall ? "They are on a voice call: they hear each other, but do not see each other." : contactId === LOCATION_CHAT_ID || card.together === true ? "They are all together in person." : card.together === false ? "They are in different places and only text each other." : "";
     const scene = [place && `Place: ${place}`, card.present.trim() && `Present: ${card.present.trim()}`, card.also.trim() && `Also true: ${card.also.trim()}`, together].filter(Boolean);
     const mine: Record<string, string> = (await getCharacterSheet(personaId))?.fields || {};
     const recent = (state.threads[threadId] || []).slice(-6).map(m => sceneLineForSummary(m, nameOf)).filter(Boolean);

@@ -349,6 +349,8 @@ async function getContactListView(): Promise<UIPart[]> {
             });
         }
 
+        // 9.1.12: a live call stays open when you leave the chat.
+        const _onCall = !contact.isGroup && readCall(state.threads[getThreadId(state.currentPersonaId, contact.lorebookId, false)] || [], contact.lorebookId)?.state === "live";
         const idx = visibleContacts.indexOf(contact);
         const isFirst = idx === 0;
         const isLast  = idx === visibleContacts.length - 1;
@@ -370,7 +372,7 @@ async function getContactListView(): Promise<UIPart[]> {
             content: [
                 avatarControl,
                 api.v1.ui.part.button({
-                    text: contact.displayName,
+                    text: _onCall ? `${contact.displayName} \u00b7 ${CALL_MARK} On a call` : contact.displayName,
                     callback: async () => {
                         const _c = await getAppCache();
                         if (!_c.chat_sim_force_scroll_bottom) _c.chat_sim_force_scroll_bottom = {};
