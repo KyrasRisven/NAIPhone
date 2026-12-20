@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797811200000
-version: 1.0.62
+updatedAt: 1797897600000
+version: 1.0.63
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.62";
+const APP_VERSION = "1.0.63";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -7306,6 +7306,9 @@ function getScheduleSegments(state, cid, fromOff, toOff) {
 // of the schedule, and the tick removes it when its time is over.
 // 1.0.50: an entry of a host of the plan (hostIds, Planr 1.5.0) also has
 // host: true. A host is there for certain, so that plan wins over a sick day.
+// 1.0.63: an entry with local: true is a "later" meet-up that Mapr keeps itself,
+// because no Planr plan came for it (keepLaterMeetup). A plan list of Planr and
+// the switch "Follow plans from Planr" leave such an entry alone.
 
 function normalizePlanOverrides(list, locations) {
     if (!Array.isArray(list)) return [];
@@ -7333,6 +7336,7 @@ function normalizePlanOverrides(list, locations) {
         };
         // 1.0.50: only a host has the key, so the saved plans of other characters keep their shape.
         if (p.host === true) entry.host = true;
+        if (p.local === true) entry.local = true;
         out.push(entry);
     }
     out.sort(function (a, b) { return a.startTs - b.startTs; });
@@ -7341,8 +7345,10 @@ function normalizePlanOverrides(list, locations) {
 
 // The saved plans by character id, or {} with the setting off.
 function planOverridesInUse(state) {
-    if (!state || !state.planOverrides || (state.settings && state.settings.followPlanrPlans === false)) return {};
-    return state.planOverrides;
+    if (!state || !state.planOverrides) return {};
+    if (!(state.settings && state.settings.followPlanrPlans === false)) return state.planOverrides;
+    // 1.0.63: with the switch off, only the meet-ups that Mapr keeps itself.
+    return localPlanOverrides(state.planOverrides);
 }
 
 function planClockMinute(clockObj) {
@@ -7569,6 +7575,50 @@ function addPlanrPlan(plan) {
     });
 }
 
+// 1.0.63: only the entries with local: true, by character id.
+function localPlanOverrides(map) {
+    const out = {};
+    Object.keys(map || {}).forEach(function (cid) {
+        const list = (Array.isArray(map[cid]) ? map[cid] : []).filter(function (p) { return p && p.local === true; });
+        if (list.length > 0) out[cid] = list;
+    });
+    return out;
+}
+
+// 1.0.63: keeps a "later" meet-up as a one-time timed override, when no Planr
+// plan came for it. The character leaves in time (the walk), stays for
+// LATER_PLAN_MINUTES, and the tick removes the entry at its end. A new
+// meet-up of the same character that overlaps an older one replaces it.
+// Returns the entry, or null when Mapr cannot keep it.
+function keepLaterMeetup(state, cid, dest, subZoneId, startTs, activity) {
+    if (!state || !dest || !state.locations[dest.id] || !state.presence[cid]) return null;
+    const endTs = startTs + LATER_PLAN_MINUTES;
+    const sz = subZoneId && Array.isArray(dest.subZones) && dest.subZones.some(function (s) { return s.id === subZoneId; }) ? subZoneId : null;
+    const entry = {
+        id: "later_" + cid + "_" + startTs,
+        planId: "",
+        kind: "meetup",
+        title: ("Meet-up at " + dest.name).slice(0, 80),
+        startTs: startTs,
+        endTs: endTs,
+        leaveTs: startTs - planLeadMinutes(state, cid, dest, startTs),
+        locationId: dest.id,
+        subZoneId: sz,
+        activity: String(activity || ("Meeting " + (_personaInfo.displayName || "you") + " at " + dest.name)).slice(0, 140),
+        placeText: dest.name,
+        local: true
+    };
+    if (!state.planOverrides || typeof state.planOverrides !== "object") state.planOverrides = {};
+    const old = Array.isArray(state.planOverrides[cid]) ? state.planOverrides[cid] : [];
+    const kept = old.filter(function (p) { return !(p.local === true && p.startTs < endTs && p.endTs > startTs); });
+    const list = normalizePlanOverrides(kept.concat([entry]), state.locations);
+    if (!list.some(function (p) { return p.id === entry.id; })) return null;
+    state.planOverrides[cid] = list;
+    // The next tick checks the schedules at once.
+    state.lastScheduleEvalTs = null;
+    return entry;
+}
+
 // Saves the plans of an answer or of a plan list from Planr as temporary
 // overrides. The new set replaces the old one, so a plan that Planr no longer
 // lists (cancelled, moved) goes at once.
@@ -7636,6 +7686,9 @@ async function applyPlanrPlans(data) {
             });
         }
     }
+    // 1.0.63: the meet-ups that Mapr keeps itself stay. Planr does not know them.
+    const locals = localPlanOverrides(state.planOverrides);
+    Object.keys(locals).forEach(function (cid) { raw[cid] = (raw[cid] || []).concat(locals[cid]); });
     const next = {};
     Object.keys(raw).forEach(function (cid) {
         const list = normalizePlanOverrides(raw[cid], state.locations);
@@ -12497,6 +12550,7 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                     // puts a second "later" at the same place and time into the same plan.
                     // 1.0.62: the plan is a suggestion (askPlayer). It waits in Planr until
                     // the player says yes, so the character comes only after a yes.
+                    // 1.0.63: with no Planr plan, Mapr keeps the meet-up itself.
                     const later = inviteLaterTs(parsed && parsed.laterTime, upcomingInfo.freeAfterTs, eta);
                     let planNote = "";
                     if (state.settings.laterInvitePlans !== false) {
@@ -12518,7 +12572,13 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                         });
                         // Planr 1.8.0 has no question, so its plan is confirmed at once.
                         if (added && added.ok) planNote = added.status === "proposed" ? ", 📅 say yes or no in Planr" : ", 📅 in Planr";
-                        else if (added && added.error === "sharing_off") planNote = ", not in Planr: plan sharing is off there";
+                        else {
+                            // 1.0.63: no Planr plan (no Planr, or Planr said no to the
+                            // message), so Mapr keeps the meet-up itself, with no question.
+                            const kept = keepLaterMeetup(state, cid, dest, destSubZoneId, later.ts, arrivalAct);
+                            if (kept) planNote = ", Mapr keeps the meet-up" + (added && added.error === "sharing_off" ? " (plan sharing is off in Planr)" : "");
+                            else if (added && added.error === "sharing_off") planNote = ", not in Planr: plan sharing is off there";
+                        }
                     }
                     results.push("🕒 " + cname + " (later, " + laterTimeText(later.ts) + planNote + "): \"" + reply + "\"");
                 } else {
@@ -15688,7 +15748,8 @@ function buildRadarScreen(state) {
             }
             // 1.0.47: plans from Planr that override the schedule for a time.
             (planOverridesInUse(state)[cid] || []).forEach(function (p) {
-                slotRows.push(uiText("📅 Plan " + describePlanOverride(state, p), {
+                // 1.0.63: a "later" meet-up that Mapr keeps itself.
+                slotRows.push(uiText((p.local ? "📅 Later meet-up " : "📅 Plan ") + describePlanOverride(state, p), {
                     fontSize: "0.65em", color: "#f9a8d4", margin: "0 0 4px", lineHeight: "1.3"
                 }));
             });
@@ -16282,7 +16343,7 @@ function buildOptsScreen(state) {
             // 1.0.47
             chk("Follow plans from Planr (a character goes to the place of a plan, and leaves when the plan is over)", "followPlanrPlans", s.followPlanrPlans !== false),
             // 1.0.61
-            chk("Suggest a plan in Planr when a character answers \"later\" to an invite (you say yes or no there)", "laterInvitePlans", s.laterInvitePlans !== false),
+            chk("Keep a \"later\" answer to an invite as a meet-up (with Planr: a plan that you say yes or no to there; without Planr: Mapr moves the character at that time)", "laterInvitePlans", s.laterInvitePlans !== false),
             ...buildPlanrNoteRows(state),
             uiRow([
                 uiText("Schedule Check Interval (5-240 min)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
@@ -19819,7 +19880,8 @@ async function handleUiEvent(data) {
                 if (value === true) {
                     await requestPlanrPlans(state);
                 } else {
-                    state.planOverrides = {};
+                    // 1.0.63: the meet-ups that Mapr keeps itself stay.
+                    state.planOverrides = localPlanOverrides(state.planOverrides);
                     _planInfo.unplaced = [];
                 }
             }
