@@ -43,6 +43,7 @@ on:
           - planr
           - pulse
           - vibes
+          - tether
           - helper
 
 permissions:
