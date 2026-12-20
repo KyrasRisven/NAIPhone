@@ -194,9 +194,20 @@ async function upsertImgRequest(
 
         const _nsfwMatch    = sceneWithNameReplaced.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
         const _nsfwPrefix   = _nsfwMatch ? _nsfwMatch[1] : "";
-        const _sceneBody    = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
+        let _sceneBody      = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
+        // 9.1.12: hoist V5 dataset routing tags ahead of quality/style prefixes so they stay at the start.
+        const _datasetParts: string[] = [];
+        _sceneBody = _sceneBody.split(",").filter((seg: string) => {
+            const t = seg.trim().toLowerCase();
+            if (t === "background dataset" || t === "fur dataset") {
+                if (!_datasetParts.includes(t)) _datasetParts.push(t);
+                return false;
+            }
+            return true;
+        }).join(",");
+        const _datasetPrefix = _datasetParts.length ? _datasetParts.join(", ") + ", " : "";
         const sceneFixed    = fixUtf8Mojibake(trimPromptTagCommas(_sceneBody));
-        _capPfx = _nsfwPrefix + (prefix ? prefix + ", " : "");
+        _capPfx = _datasetPrefix + _nsfwPrefix + (prefix ? prefix + ", " : "");
         _capBody = sceneFixed;
         baseCaption = fixUtf8Mojibake(trimPromptTagCommas(_capPfx + _capBody));
 
