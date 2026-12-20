@@ -4,19 +4,19 @@ id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
 updatedAt: 1797782931492
-version: 1.1.6
+version: 1.2.0
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.1.6 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.2.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.1.6";
+const APP_VERSION = "1.2.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -281,6 +281,7 @@ class NAIPhoneExternalAppClient {
   private adultChangedHandler: ((enabled: boolean) => Promise<void>) | null = null;
   private hostReadyHandler: ((hostCtx: any) => Promise<void>) | null = null;
   private hookHandler: ((type: string, data: any, fromId: string) => Promise<void>) | null = null;
+  private bgTickHandler: ((probabilityFactor: number, hostCtx: any) => Promise<void>) | null = null;
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
 
   constructor(manifest: ExtAppManifestInput) {
@@ -294,6 +295,7 @@ class NAIPhoneExternalAppClient {
   onCommand(fn: (command: string, params: any, hostCtx: any) => Promise<void>): void { this.commandHandler = fn; }
   onAdultChanged(fn: (enabled: boolean) => Promise<void>): void { this.adultChangedHandler = fn; }
   onHookMessage(fn: (type: string, data: any, fromId: string) => Promise<void>): void { this.hookHandler = fn; }
+  onBackgroundTick(fn: (probabilityFactor: number, hostCtx: any) => Promise<void>): void { this.bgTickHandler = fn; }
   onAnyAction(fn: (ctx: ExtActionContext) => Promise<void>): void { this.fallbackActionHandler = fn; }
 
   private async sendToHost(payload: Record<string, any>): Promise<void> {
@@ -473,6 +475,18 @@ class NAIPhoneExternalAppClient {
     });
   }
 
+  async setCharacterVisualTags(opts: {
+    adultOnly?: boolean;
+    tagsByCharacterId: Record<string, { tags: string; updatedAt: number }>;
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:set-character-visual-tags",
+      appId: this.manifest.appId,
+      adultOnly: opts.adultOnly !== false,
+      tagsByCharacterId: opts.tagsByCharacterId
+    });
+  }
+
   async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
     const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
@@ -588,6 +602,11 @@ class NAIPhoneExternalAppClient {
       await this.commandHandler(String(data.command || ""), data.params || {}, data.context || {});
       return;
     }
+    if (t === "app:background-tick" && this.bgTickHandler) {
+      if (typeof data.adultContentEnabled === "boolean") _adultContent = data.adultContentEnabled;
+      await this.bgTickHandler(Number(data.probabilityFactor) || 2, data.context || {});
+      return;
+    }
     if (t === "app:event" && this.fallbackActionHandler) {
       await this.fallbackActionHandler({
         actionId: String(data.actionId || ""),
@@ -611,8 +630,9 @@ const extClient = new NAIPhoneExternalAppClient({
   iconShadow: "0 4px 10px rgba(236,72,153,0.45)",
   adultOnly: true,
   hasSettings: true,
-  settingsSummary: "vocabulary, speed, context, and chat button",
-  hasBackgroundActivity: false,
+  settingsSummary: "vocabulary, speed, context, visual tags, check-ins, and chat button",
+  hasBackgroundActivity: true,
+  backgroundWeight: 12,
   skipCachedLaunchRender: true,
   handlesReplyRewrite: true
 });
@@ -780,6 +800,8 @@ type PulseSettings = {
   antiCliche: boolean;
   storyContext: boolean;
   chatContext: boolean;
+  visualTags: boolean;
+  backgroundCheckIns: boolean;
   chatStatusBarButton: "off" | "modal" | "app";
   integrations: { dressr: boolean; mapr: boolean; needr: boolean; streamr: boolean; hex: boolean; chastity: boolean };
 };
@@ -874,6 +896,7 @@ type PulsePair = {
   dailyFamGain: { dayKey: number; gained: number };
   tension: number;
   lastTensionCueTs: number | null;
+  lastCheckInTs?: number | null;
   learned: string[];
   totals: { encounters: number; sextingSessions: number; lastIntimateTs: number | null };
 };
@@ -898,6 +921,7 @@ type PulsePersonaData = {
   links: any[];
   pendingLinkEchoes: any[];
   dismissedLoreLinks: string[];
+  lastCheckInTs?: number | null;
   scenes: Record<string, PulseScene>;
 };
 
@@ -958,6 +982,8 @@ function defaultSettings(): PulseSettings {
     antiCliche: true,
     storyContext: true,
     chatContext: true,
+    visualTags: true,
+    backgroundCheckIns: false,
     chatStatusBarButton: "off",
     integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true }
   };
@@ -984,6 +1010,7 @@ function defaultPersonaData(): PulsePersonaData {
     links: [],
     pendingLinkEchoes: [],
     dismissedLoreLinks: [],
+    lastCheckInTs: null,
     scenes: {}
   };
 }
@@ -1025,6 +1052,7 @@ function defaultPair(): PulsePair {
     dailyFamGain: { dayKey: 0, gained: 0 },
     tension: 0,
     lastTensionCueTs: null,
+    lastCheckInTs: null,
     learned: [],
     totals: { encounters: 0, sextingSessions: 0, lastIntimateTs: null }
   };
@@ -1056,6 +1084,8 @@ function normalizeState(raw: any): PulseState {
     antiCliche: rs.antiCliche !== false,
     storyContext: rs.storyContext !== false,
     chatContext: rs.chatContext !== false,
+    visualTags: rs.visualTags !== false,
+    backgroundCheckIns: rs.backgroundCheckIns === true,
     chatStatusBarButton: (rs.chatStatusBarButton === "modal" || rs.chatStatusBarButton === "app") ? rs.chatStatusBarButton : "off",
     integrations: { ...defS.integrations, ...(rs.integrations && typeof rs.integrations === "object" ? rs.integrations : {}) }
   };
@@ -1430,10 +1460,16 @@ function syncClockMode(state: PulseState, clockEnabled: boolean, newNowTs: numbe
       if (typeof ech.deliverAtTs === "number") ech.deliverAtTs = shiftTimestamp(ech.deliverAtTs, oldNow, newNowTs);
       ech.createdAtTs = shiftTimestamp(ech.createdAtTs, oldNow, newNowTs) ?? newNowTs;
     }
+    if (typeof pData.lastCheckInTs === "number") {
+      pData.lastCheckInTs = shiftTimestamp(pData.lastCheckInTs, oldNow, newNowTs);
+    }
   }
   for (const pk of Object.keys(state.pairs)) {
     const pair = state.pairs[pk];
     pair.lastTensionCueTs = shiftTimestamp(pair.lastTensionCueTs, oldNow, newNowTs);
+    if (typeof pair.lastCheckInTs === "number") {
+      pair.lastCheckInTs = shiftTimestamp(pair.lastCheckInTs, oldNow, newNowTs);
+    }
     if (pair.totals) pair.totals.lastIntimateTs = shiftTimestamp(pair.totals.lastIntimateTs, oldNow, newNowTs);
   }
   state.clockMode = nextMode;
@@ -2002,10 +2038,13 @@ function handleClockTick(data: any): Promise<void> {
         for (const scKey of Object.keys(pData.scenes)) {
           pData.scenes[scKey].lastPassageTs = Math.min(pData.scenes[scKey].lastPassageTs, currTs);
         }
+        if (typeof pData.lastCheckInTs === "number" && pData.lastCheckInTs > currTs) pData.lastCheckInTs = null;
       }
       for (const pk of Object.keys(state.pairs)) {
         const cueTs = state.pairs[pk].lastTensionCueTs;
         if (cueTs !== null && cueTs > currTs) state.pairs[pk].lastTensionCueTs = currTs;
+        const ciTs = state.pairs[pk].lastCheckInTs;
+        if (typeof ciTs === "number" && ciTs > currTs) state.pairs[pk].lastCheckInTs = null;
       }
       await saveState(state);
       await pushAllContexts(state);
@@ -2680,7 +2719,7 @@ function handleReplyRewrite(data: any): Promise<void> {
       // Always "redo": the new version gets the nudge of the old one, also for a Swipe.
       if (removeChatMessages(copy, String(data.threadId || ""), msgIds, "redo", nowMinutes(state))) {
         _replyRewriteShown = true;
-        await pushAllContexts(copy);
+        await pushAllContexts(copy, true);
       }
     } finally {
       await extClient.replyRewriteReady(String(data.requestId || ""));
@@ -3561,7 +3600,7 @@ async function syncChatButton(state: PulseState): Promise<void> {
   });
 }
 
-async function pushAllContexts(state: PulseState): Promise<void> {
+async function pushAllContexts(state: PulseState, skipVisualTags: boolean = false): Promise<void> {
   const supportsV113 = compareSemver(extClient.hostApiVersion, "1.13") >= 0;
   const personaId = _persona.personaId;
   const nowTs = nowMinutes(state);
@@ -3574,6 +3613,7 @@ async function pushAllContexts(state: PulseState): Promise<void> {
     if (supportsV113) {
       await extClient.setContext({ slot: "chat_static", target: "chat", chatPlacement: "system", enabled: false, body: "" });
       await extClient.setContext({ slot: "chat_dynamic", target: "chat", chatPlacement: "reply_note", enabled: false, body: "" });
+      if (!skipVisualTags) await syncVisualTags(state);
     }
     return;
   }
@@ -3636,6 +3676,7 @@ async function pushAllContexts(state: PulseState): Promise<void> {
     priority: CONTEXT_PRIORITY,
     adultOnly: true
   });
+  if (!skipVisualTags) await syncVisualTags(state);
 }
 
 // ============================================================================
@@ -4553,6 +4594,18 @@ function buildSettingsScreen(state: PulseState): ExtUiNode {
           label: "Inject Messenger / RP chat context (API 1.13+)",
           initialValue: s.chatContext,
           onChange: async (v) => { s.chatContext = v; await saveAndDraw(); }
+        }),
+        vui.part.checkboxInput({
+          fieldKey: "set_visualtags",
+          label: "Push live-scene visual cue tags (API 1.13+)",
+          initialValue: s.visualTags,
+          onChange: async (v) => { s.visualTags = v; await saveAndDraw(); }
+        }),
+        vui.part.checkboxInput({
+          fieldKey: "set_bgcheckins",
+          label: "Background lingering-tension check-in texts",
+          initialValue: s.backgroundCheckIns,
+          onChange: async (v) => { s.backgroundCheckIns = v; await saveState(state); }
         }),
         vui.part.collapsibleSection({
           title: "Integrations",
@@ -6046,6 +6099,8 @@ function exportPulseLorebookData(state: PulseState): string {
   lines.push(`speed: ${state.settings.speed}`);
   lines.push(`static_profile_timing: ${state.settings.staticProfileTiming}`);
   lines.push(`analyzer: ${state.settings.analyzer}`);
+  lines.push(`visual_tags: ${state.settings.visualTags}`);
+  lines.push(`background_check_ins: ${state.settings.backgroundCheckIns}`);
   for (const cid of Object.keys(state.profiles)) {
     const ov = state.profiles[cid]?.overrides;
     if (!ov || !Object.keys(ov).length) continue;
@@ -6112,6 +6167,8 @@ function importPulseLorebookData(state: PulseState, entries: any[]): number {
         if (curMap.speed) state.settings.speed = clamp(Number(curMap.speed) || 1.0, 0.5, 2.0);
         if (curMap.static_profile_timing) state.settings.staticProfileTiming = curMap.static_profile_timing === "always" ? "always" : "when_heated";
         if (curMap.analyzer) state.settings.analyzer = (pickOne(curMap.analyzer, ["off", "heated", "always"], state.settings.analyzer) as any);
+        if (curMap.visual_tags === "true" || curMap.visual_tags === "false") state.settings.visualTags = curMap.visual_tags === "true";
+        if (curMap.background_check_ins === "true" || curMap.background_check_ins === "false") state.settings.backgroundCheckIns = curMap.background_check_ins === "true";
         loaded++;
       } else if (sec === "PERSONA") {
         const pid = resolveChar(curMap.lorebook_id || "", secArg) || _persona.personaId;
@@ -6334,10 +6391,315 @@ async function openLinksModal(defaultTargetId: string): Promise<void> {
 }
 
 // ============================================================================
+// PART 9: Phase 4 — Live-Scene Visual Cue Tags & Background Check-In Texts
+// ============================================================================
+
+const PULSE_CHECKIN_DEFAULT = [
+  "Write one brief, in-character private text message that the character sends spontaneously after unresolved tension or a strange sensation.",
+  "Output ONLY the message text: no name prefix, no quotation marks, no narration.",
+  "Keep it 1 to 2 short sentences, natural and grounded, respecting consent and the character's voice and limits."
+].join(" ");
+
+let _lastVisualTagsSig = "";
+
+function sanitizeVisualTag(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 36);
+}
+
+function buildVisualTagsForEntity(state: PulseState, personaId: string, entityId: string, nowTs: number): string {
+  if (!isEntityAdult(entityId) || isDeletedContact(entityId)) return "";
+  if (state.settings.integrations.streamr && _streamrOwners.has(entityId)) return "";
+  const pData = ensurePersonaData(state, personaId);
+  const phy = pData.physiology[entityId];
+  if (!phy) return "";
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const traits = effectiveTraits(prof, phy);
+
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const addTag = (raw: string) => {
+    const t = sanitizeVisualTag(raw);
+    if (!t || seen.has(t)) return;
+    seen.add(t);
+    tags.push(t);
+  };
+
+  if (phy.arousal >= 85) {
+    addTag("full-face blush");
+    addTag("heavy breathing");
+    addTag("sweat");
+    addTag("half-closed eyes");
+  } else if (phy.arousal >= 65) {
+    addTag("heavy blush");
+    addTag("parted lips");
+    addTag("heavy breathing");
+    if (phy.arousal >= 75 || phy.stamina < 65) addTag("sweat");
+  } else if (phy.arousal >= 40) {
+    addTag("blush");
+    addTag("parted lips");
+  } else if (phy.arousal >= 20) {
+    addTag("light blush");
+  }
+
+  if (phy.composure <= 35 && phy.arousal >= 40) {
+    addTag("flustered");
+    addTag("glistening eyes");
+    if (phy.composure <= 20) addTag("trembling");
+  }
+  if (phy.justPeaked || (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs)) {
+    addTag("flushed");
+    addTag("messy hair");
+    addTag("heavy breathing");
+  }
+  if (phy.overstimulated) {
+    addTag("trembling");
+    addTag("tearful eyes");
+  }
+  const maxStim = (phy.stimuli || []).reduce((m: number, s: any) => Math.max(m, Number(s?.intensity) || 0), 0);
+  if (maxStim >= 30 && phy.arousal < 40) {
+    addTag("light blush");
+    addTag(maxStim >= 60 ? "flustered" : "biting lip");
+  }
+  if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15 && phy.arousal < 65) {
+    addTag("sudden blush");
+    addTag("startled");
+  }
+  if (traits.indexOf("visible_tell") !== -1 && phy.arousal >= 25) {
+    addTag("deep blush");
+  }
+
+  for (const mk of phy.marks || []) {
+    if (!mk || nowTs >= mk.expiresAtTs) continue;
+    const mt = String(mk.text || "");
+    if (/hickey|bite|love\s*bite/i.test(mt)) addTag("hickey");
+    else if (/flush|sweat|breathless/i.test(mt)) { addTag("flushed"); addTag("sweat"); }
+    else if (/scratch|claw/i.test(mt)) addTag("scratch marks");
+    else if (/messy|mussed|disheveled/i.test(mt)) addTag("messy hair");
+    else addTag(mt);
+  }
+
+  // Pull continuity tags from the most recent active, unmuted in-person or story scene.
+  let bestScene: PulseScene | null = null;
+  let bestTs = -1;
+  for (const scKey of Object.keys(pData.scenes || {})) {
+    if (pData.mutedThreads.indexOf(scKey) !== -1) continue;
+    const sc = pData.scenes[scKey];
+    if (!sc || !sc.active || sc.mode === "sexting") continue;
+    const inScene = sc.contactId === entityId || (sc.participantIds || []).indexOf(entityId) !== -1 || !!sc.byParticipant[entityId];
+    if (!inScene) continue;
+    const members = Array.from(new Set([...(sc.memberIds || []), ...(sc.participantIds || []), ...(sc.contactId ? [sc.contactId] : []), personaId])).filter(id => id && id !== SYSTEM_ID);
+    if (!isThreadAdultSafe(members)) continue;
+    if ((sc.lastPassageTs || 0) >= bestTs) {
+      bestTs = sc.lastPassageTs || 0;
+      bestScene = sc;
+    }
+  }
+  if (bestScene && bestScene.byParticipant && bestScene.byParticipant[entityId]) {
+    const bp = bestScene.byParticipant[entityId];
+    for (const cue of (bp.bodyCues || []).slice(0, 2)) addTag(cue);
+    if (Array.isArray(bp.displaced) && bp.displaced.length > 0) {
+      addTag("disheveled clothes");
+      let addedDisp = 0;
+      for (const item of bp.displaced) {
+        if (addedDisp >= 2) break;
+        const clean = sanitizeVisualTag(item);
+        if (clean && clean.length <= 28) {
+          addTag(clean);
+          addedDisp++;
+        }
+      }
+    }
+  }
+
+  if (!tags.length) return "";
+  let out = "";
+  for (const t of tags) {
+    const next = out ? `${out}, ${t}` : t;
+    if (next.length > 240) break;
+    out = next;
+  }
+  return out;
+}
+
+async function syncVisualTags(state: PulseState): Promise<void> {
+  if (compareSemver(extClient.hostApiVersion, "1.13") < 0) return;
+  const personaId = _persona.personaId;
+  const nowTs = nowMinutes(state);
+  const canEmit = _adultContent && isPersonaAdult() && state.settings.visualTags;
+  const tagsByCharacterId: Record<string, { tags: string; updatedAt: number }> = {};
+  if (canEmit) {
+    const pData = ensurePersonaData(state, personaId);
+    const ids = Object.keys(pData.physiology || {});
+    let count = 0;
+    for (const eid of ids) {
+      if (count >= 200) break;
+      const tags = buildVisualTagsForEntity(state, personaId, eid, nowTs);
+      if (tags) {
+        tagsByCharacterId[eid] = { tags, updatedAt: Date.now() };
+        count++;
+      }
+    }
+  }
+  const sig = JSON.stringify(Object.keys(tagsByCharacterId).sort().map(k => [k, tagsByCharacterId[k].tags]));
+  if (sig === _lastVisualTagsSig) return;
+  _lastVisualTagsSig = sig;
+  await extClient.setCharacterVisualTags({ adultOnly: true, tagsByCharacterId });
+}
+
+function cleanCheckInText(raw: string, name: string): string {
+  let t = String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<think>[\s\S]*$/i, "").trim();
+  t = t.split(/\n\s*\n/)[0].replace(/\s*\n\s*/g, " ").trim();
+  const first = String(name || "").trim().split(/\s+/)[0] || "";
+  for (const n of [name, first]) {
+    if (n && t.toLowerCase().indexOf(`${n.toLowerCase()}:`) === 0) t = t.slice(n.length + 1).trim();
+  }
+  t = t.replace(/^["“”']+|["“”']+$/g, "").trim();
+  return t.length > 280 ? `${t.slice(0, 277)}...` : t;
+}
+
+async function handleBackgroundTick(probabilityFactor: number, hostCtx: any): Promise<void> {
+  if (hostCtx && typeof hostCtx.adultContentEnabled === "boolean") {
+    _adultContent = hostCtx.adultContentEnabled;
+  }
+  if (!_adultContent || !isPersonaAdult()) return;
+  await enqueue(async () => {
+    const state = await loadState();
+    if (!state.settings.backgroundCheckIns) return;
+    await refreshHostData(false);
+    if (!_adultContent || !isPersonaAdult()) return;
+    const personaId = _persona.personaId;
+    const pData = ensurePersonaData(state, personaId);
+    const nowTs = nowMinutes(state);
+    if (typeof pData.lastCheckInTs === "number" && nowTs - pData.lastCheckInTs < 180) return;
+    const chance = clamp(Math.round(25 * Math.max(0.5, probabilityFactor || 1)), 15, 85);
+    if (randInt(1, 100) > chance) return;
+
+    let best: { cid: string; reason: "link_hit" | "tension"; score: number; detail: string } | null = null;
+    for (const c of _contacts) {
+      if (!c || c.isGroup || !c.lorebookId || c.lorebookId === SYSTEM_ID || c.lorebookId === personaId) continue;
+      const cid = String(c.lorebookId);
+      if (isDeletedContact(cid) || !isEntityAdult(cid)) continue;
+      const tid = getThreadId(personaId, cid, false);
+      if (pData.mutedThreads.indexOf(tid) !== -1) continue;
+      const inActiveScene = Object.keys(pData.scenes).some(scKey => {
+        const sc = pData.scenes[scKey];
+        return sc && sc.active && (sc.contactId === cid || (sc.participantIds || []).indexOf(cid) !== -1);
+      });
+      if (inActiveScene) continue;
+      if (state.settings.integrations.streamr && _streamrOwners.has(cid)) continue;
+      if (_needrCache[cid]?.asleep === true) continue;
+      const locA = _locationCache[cid];
+      const locP = _locationCache[personaId];
+      if (locA && locP && locA.locationId && locA.locationId === locP.locationId) continue;
+      const pair = state.pairs[getPairKey(cid, personaId)];
+      if (pair && typeof pair.lastCheckInTs === "number" && nowTs - pair.lastCheckInTs < 240) continue;
+
+      const phy = pData.physiology[cid];
+      const unseen = (phy?.offscreenLinkHits || []).filter((h: any) => !h.seen);
+      if (unseen.length > 0) {
+        const score = 80 + unseen.length * 5;
+        if (!best || score > best.score) {
+          best = {
+            cid,
+            reason: "link_hit",
+            score,
+            detail: `Recently felt unexplained linked sensations off-screen (${unseen.slice(-2).map((h: any) => formatOffscreenHit(h)).join("; ")}).`
+          };
+        }
+      } else if (pair && pair.tension >= 45) {
+        if (!best || pair.tension > best.score) {
+          best = {
+            cid,
+            reason: "tension",
+            score: pair.tension,
+            detail: `Still thinking about unresolved tension from earlier (${Math.round(pair.tension)}%).`
+          };
+        }
+      }
+    }
+    if (!best) return;
+
+    try {
+      const busyRes = await extClient.rpc<any>("isGenerationBusy", {}, 4000);
+      if (busyRes && busyRes.busy === true) return;
+    } catch {}
+
+    const name = getContactName(best.cid);
+    const prof = getEffectiveProfile(state, best.cid, false);
+    let recent = "";
+    try {
+      const rRes = await extClient.rpc<any>("getRecentThreadMessages", { contactId: best.cid, limit: 6 }, 8000);
+      const msgs = Array.isArray(rRes?.messages) ? rRes.messages : [];
+      recent = msgs.map((m: any) => `${String(m?.senderName || "")}: ${String(m?.text || "").slice(0, 200)}`).join("\n");
+    } catch {}
+
+    let sysText = PULSE_CHECKIN_DEFAULT;
+    try {
+      const pr = await extClient.rpc<any>("getLlmInstruction", { key: "pulse_checkin" }, 6000);
+      if (pr && typeof pr.text === "string" && pr.text.trim()) sysText = pr.text.trim();
+    } catch {}
+
+    const userLines = [
+      `Character: ${name}`,
+      `Profile: dynamic ${prof.dynamic}, sexting ${prof.sexting}, voice ${prof.voice}, vocab ${prof.vocab === "inherit" ? state.settings.vocab : prof.vocab}.`,
+      ...(prof.turnOns.length ? [`Turn-ons: ${prof.turnOns.join(", ")}.`] : []),
+      ...(prof.limits.length ? [`Hard limits: ${prof.limits.join(", ")}.`] : []),
+      AGENCY_RULE,
+      `Situation: ${best.detail}`,
+      ...(recent ? [`Recent texts:\n${recent}`] : []),
+      `Write the short message ${name} sends to ${_persona.displayName || "the player"} now.`
+    ];
+
+    let text = "";
+    try {
+      const gRes = await extClient.rpc<any>("budgetGenerate", {
+        messages: [
+          { role: "system", content: sysText },
+          { role: "user", content: userLines.join("\n") }
+        ],
+        params: { temperature: 0.75, max_tokens: 140 },
+        waitForIdle: true,
+        logSource: "Pulse check-in"
+      }, 30000);
+      text = cleanCheckInText(String(gRes?.cleanedText || gRes?.text || ""), name);
+    } catch {}
+    if (!text) return;
+
+    // Re-check gates right before delivery in case state flipped during generation.
+    const latest = await loadState();
+    if (!_adultContent || !isPersonaAdult() || !isEntityAdult(best.cid) || !latest.settings.backgroundCheckIns) return;
+    let added = 0;
+    try {
+      const aRes = await extClient.rpc<any>("appendThreadMessages", { contactId: best.cid, messages: [{ from: "contact", text }] }, 15000);
+      added = Number(aRes?.added) || 0;
+    } catch {}
+    if (added <= 0) return;
+
+    const lpData = ensurePersonaData(latest, personaId);
+    const pair = ensurePair(latest, best.cid, personaId);
+    pair.lastCheckInTs = nowTs;
+    pair.lastTensionCueTs = nowTs;
+    if (best.reason === "tension") pair.tension = clamp(pair.tension - 8, 0, 100);
+    lpData.lastCheckInTs = nowTs;
+    await saveState(latest);
+    await pushAllContexts(latest);
+    try {
+      await extClient.rpc("notifyBanner", { title: `💓 ${name}`, message: text.slice(0, 90), target: `chat:${best.cid}` }, 4000);
+    } catch {}
+  });
+}
+
+// ============================================================================
 // Lifecycle & Event Wiring
 // ============================================================================
 
 extClient.onHostConnected(async () => {
+  _lastVisualTagsSig = "";
   await refreshHostData(true);
   await extClient.requestClockState();
   try {
@@ -6345,7 +6707,8 @@ extClient.onHostConnected(async () => {
       categoryFilters: [{ id: "pulse", emoji: "💓" }],
       instructions: {
         pulse_analyze: { description: "Pulse Tier 2 scene analyzer JSON", filter: ["pulse"], user: "", default: PULSE_ANALYZE_DEFAULT },
-        pulse_profile_suggest: { description: "Pulse lorebook profile suggestion JSON", filter: ["pulse"], user: "", default: PULSE_PROFILE_SUGGEST_DEFAULT }
+        pulse_profile_suggest: { description: "Pulse lorebook profile suggestion JSON", filter: ["pulse"], user: "", default: PULSE_PROFILE_SUGGEST_DEFAULT },
+        pulse_checkin: { description: "Pulse background lingering-tension check-in text", filter: ["pulse"], user: "", default: PULSE_CHECKIN_DEFAULT }
       }
     }, 8000);
   } catch {}
@@ -6408,6 +6771,10 @@ extClient.onCommand(async (command, params) => {
   }
 });
 
+extClient.onBackgroundTick(async (probFactor, hostCtx) => {
+  await handleBackgroundTick(probFactor, hostCtx);
+});
+
 extClient.onHookMessage(async (type, data, fromId) => {
   if (type === "naiphone:clock:tick") {
     await handleClockTick(data);
@@ -6435,11 +6802,18 @@ extClient.onHookMessage(async (type, data, fromId) => {
   } else if (type === "naiphone:stream:pushState") {
     // 1.1.1: there is only one stream at a time, so each state replaces the last one. Only an adult
     // stream sends the arousal of the streamer. Any other stream leaves the meters to Pulse.
+    const prevOwners = Array.from(_streamrOwners).sort().join(",");
     _streamrOwners.clear();
     const arousal = data?.mood?.arousal;
     if (data?.streamerId && data.endedByStreamer !== true && typeof arousal === "number") _streamrOwners.add(String(data.streamerId));
+    if (Array.from(_streamrOwners).sort().join(",") !== prevOwners) {
+      void enqueue(async () => syncVisualTags(await loadState()));
+    }
   } else if (type === "naiphone:stream:clear") {
-    _streamrOwners.clear();
+    if (_streamrOwners.size > 0) {
+      _streamrOwners.clear();
+      void enqueue(async () => syncVisualTags(await loadState()));
+    }
   } else if (type.indexOf("naiphone:intimacy:") === 0) {
     // A query changes nothing, so it does not wait.
     if (type === "naiphone:intimacy:query") await handleIntimacyMessage(type, data, fromId);

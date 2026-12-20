@@ -142,6 +142,8 @@ The Pulse settings have a button to save and a button to load:
 | `speed` | A number from `0.5` to `2.0` |
 | `static_profile_timing` | `when_heated`, `always` |
 | `analyzer` | `off`, `heated`, `always` |
+| `visual_tags` | `true`, `false` |
+| `background_check_ins` | `true`, `false` |
 
 ### `[PROFILE: Name]`
 

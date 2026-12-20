@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.1.6 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.2.0 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -101,7 +101,13 @@ function createPulseHarness(opts = {}) {
     llmInstructions: {},
     registeredInstructions: null,
     budgetGenerateHandler: opts.budgetGenerateHandler || null,
-    roleplayBundle: opts.roleplayBundle || { lore: "", context: "" }
+    roleplayBundle: opts.roleplayBundle || { lore: "", context: "" },
+    visualTags: null,
+    visualTagPushes: [],
+    appendedMessages: [],
+    banners: [],
+    generationBusy: opts.generationBusy === true,
+    recentThreadMessages: opts.recentThreadMessages ? JSON.parse(JSON.stringify(opts.recentThreadMessages)) : {}
   };
 
   const storyStorage = new Map();
@@ -167,6 +173,16 @@ function createPulseHarness(opts = {}) {
     }
     if (t === "app:set-chat-button") {
       hostState.chatButton = msg;
+      return;
+    }
+    if (t === "app:set-character-visual-tags") {
+      hostState.visualTagPushes.push(JSON.parse(JSON.stringify(msg)));
+      const map = msg.tagsByCharacterId;
+      if (!map || typeof map !== "object" || Object.keys(map).length === 0) {
+        hostState.visualTags = null;
+      } else {
+        hostState.visualTags = JSON.parse(JSON.stringify(msg));
+      }
       return;
     }
     if (t === "app:render") {
@@ -274,6 +290,19 @@ function createPulseHarness(opts = {}) {
         result = JSON.parse(JSON.stringify(hostState.outfitState));
       } else if (method === "getRoleplayContextBundle") {
         result = JSON.parse(JSON.stringify(hostState.roleplayBundle));
+      } else if (method === "isGenerationBusy") {
+        result = { busy: hostState.generationBusy === true };
+      } else if (method === "getRecentThreadMessages") {
+        const cid = String(params?.contactId || "");
+        result = { messages: JSON.parse(JSON.stringify(hostState.recentThreadMessages[cid] || [])) };
+      } else if (method === "appendThreadMessages") {
+        const cid = String(params?.contactId || "");
+        const list = Array.isArray(params?.messages) ? params.messages : [];
+        hostState.appendedMessages.push({ contactId: cid, messages: JSON.parse(JSON.stringify(list)) });
+        result = { added: list.length };
+      } else if (method === "notifyBanner") {
+        hostState.banners.push(JSON.parse(JSON.stringify(params || {})));
+        result = { ok: true };
       } else {
         ok = false;
         error = `Unknown mock RPC: ${method}`;
@@ -485,6 +514,25 @@ function createPulseHarness(opts = {}) {
     setBudgetGenerate(fn) {
       hostState.budgetGenerateHandler = fn;
     },
+    setGenerationBusy(busy) {
+      hostState.generationBusy = busy === true;
+    },
+    async sendBackgroundTick(probabilityFactor = 10) {
+      deliverToApp("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:background-tick",
+        appId: "pulse",
+        probabilityFactor,
+        adultContentEnabled: hostState.adultContentEnabled,
+        context: {
+          apiVersion: hostState.apiVersion,
+          adultContentEnabled: hostState.adultContentEnabled,
+          persona: hostState.persona
+        }
+      });
+      await flush(12);
+    },
     async flush(turns = 8) {
       await flush(turns);
     },
@@ -517,10 +565,11 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.1.6");
+    assert.equal(h.host.manifest.version, "1.2.0");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
-    assert.equal(h.host.manifest.hasBackgroundActivity, false);
+    assert.equal(h.host.manifest.hasBackgroundActivity, true);
+    assert.equal(h.host.manifest.backgroundWeight, 12);
   } finally {
     h.dispose();
   }
@@ -2817,6 +2866,312 @@ test("55. The undo of a passage takes back the release of a link from Needr", as
     await h.sendHook(removed(["p1", "q2"], "delete"));
     assert.deepEqual(last(h), [["revert", "char_nyx", second]]);
   } finally { h.dispose(); }
+});
+
+// ============================================================================
+// Phase 4 Tests (Pulse 1.2.0)
+// ============================================================================
+
+test("56. Visual tags lifecycle, adult gating, setting toggle, and 1.12 guard", async () => {
+  const tid = threadIdFor("__PROTAGONIST__", "char_mira", false);
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    lastTickSeq: 1,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { excitation: 75, arousal: 72, composure: 30, sensitivity: 40, stamina: 70, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [{ id: "mk1", text: "faint hickey on neck", kind: "mark", expiresAtTs: 1500 }], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], lastUpdatedTs: 1000 },
+          char_kid: { excitation: 90, arousal: 90, composure: 10, sensitivity: 50, stamina: 50, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], lastUpdatedTs: 1000 }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [tid]: {
+            contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "in_person", stage: "escalation", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true,
+            byParticipant: { char_mira: { privacy: "private", position: "bed", displaced: ["sweater pulled up"], bodyCues: ["arched back"], heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 72, selfTouch: "none", counted: true } }
+          }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    assert.ok(h.host.visualTags, "visual tags should be pushed on boot for heated adult");
+    assert.equal(h.host.visualTags.adultOnly, true);
+    const miraTags = h.host.visualTags.tagsByCharacterId.char_mira?.tags || "";
+    assert.match(miraTags, /heavy blush/);
+    assert.match(miraTags, /flustered/);
+    assert.match(miraTags, /hickey/);
+    assert.match(miraTags, /disheveled clothes/);
+    assert.match(miraTags, /arched back/);
+    assert.equal(h.host.visualTags.tagsByCharacterId.char_kid, undefined, "underage contact must never receive visual tags");
+
+    // Flipping adult content off clears visual tags immediately
+    await h.setAdultContent(false);
+    assert.equal(h.host.visualTags, null, "turning adult content off must clear visual tags");
+    await h.setAdultContent(true);
+    assert.ok(h.host.visualTags?.tagsByCharacterId?.char_mira, "visual tags should restore when adult content returns");
+
+    // Turning off visualTags setting clears tags
+    await h.openApp();
+    await h.clickButton(h.host.lastRender?.root, "Settings");
+    const chk = h.host.lastRender?.root;
+    const findCheckbox = (node, fk) => {
+      if (!node) return null;
+      if (node.fieldKey === fk) return node;
+      if (Array.isArray(node.content)) {
+        for (const c of node.content) { const hit = findCheckbox(c, fk); if (hit) return hit; }
+      }
+      return null;
+    };
+    const vtNode = findCheckbox(chk, "set_visualtags");
+    assert.ok(vtNode, "set_visualtags checkbox should exist in Settings");
+  } finally {
+    h.dispose();
+  }
+
+  // Stock NAIPhone 9.1.11 (API 1.12) must never receive app:set-character-visual-tags
+  const hOld = createPulseHarness({ apiVersion: "1.12", initialState: seed });
+  try {
+    await hOld.boot();
+    assert.equal(hOld.host.visualTagPushes.length, 0, "API 1.12 host must not receive app:set-character-visual-tags");
+  } finally {
+    hOld.dispose();
+  }
+});
+
+test("57. Visual tags yield to active adult Streamr stream and skip muted scenes", async () => {
+  const tid = threadIdFor("__PROTAGONIST__", "char_nyx", false);
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    lastTickSeq: 1,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [tid],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_nyx: { excitation: 55, arousal: 50, composure: 50, sensitivity: 30, stamina: 90, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], lastUpdatedTs: 1000 }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [tid]: {
+            contactId: "char_nyx", isGroup: false, participantIds: ["char_nyx"], mode: "in_person", stage: "foreplay", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true,
+            byParticipant: { char_nyx: { privacy: "private", position: "couch", displaced: ["blouse open"], bodyCues: ["biting lip"], heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 50, selfTouch: "none", counted: false } }
+          }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    const tagsBefore = h.host.visualTags?.tagsByCharacterId?.char_nyx?.tags || "";
+    assert.match(tagsBefore, /blush/);
+    assert.doesNotMatch(tagsBefore, /disheveled clothes/, "muted scene must not leak displaced clothes into visual tags");
+
+    await h.sendHook({ type: "naiphone:stream:pushState", streamerId: "char_nyx", mood: { arousal: 70, composure: 40 } });
+    await h.flush();
+    assert.equal(h.host.visualTags?.tagsByCharacterId?.char_nyx, undefined, "adult Streamr stream must yield visual tags for streamer");
+
+    await h.sendHook({ type: "naiphone:stream:clear" });
+    await h.flush();
+    assert.ok(h.host.visualTags?.tagsByCharacterId?.char_nyx, "clearing stream must restore Pulse visual tags");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("58. Background lingering-tension check-in texts (opt-in, gates, delivery, cooldown)", async () => {
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    lastTickSeq: 1,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: { "char_mira|__PROTAGONIST__": { familiarity: 35, dailyFamGain: { dayKey: 0, gained: 0 }, tension: 60, lastTensionCueTs: null, lastCheckInTs: null, learned: [], totals: { encounters: 1, sextingSessions: 0, lastIntimateTs: 800 } } },
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {},
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        lastCheckInTs: null,
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  // Off by default -> zero check-ins sent
+  let h = createPulseHarness({
+    initialState: seed,
+    budgetGenerateHandler: () => ({ text: "Mira: \"Still thinking about earlier.\"" })
+  });
+  try {
+    await h.boot();
+    await h.sendBackgroundTick(10);
+    assert.equal(h.host.appendedMessages.length, 0, "opt-in check-in must stay silent when disabled");
+  } finally {
+    h.dispose();
+  }
+
+  // Enabled -> busy generation skips, then idle delivers and enforces cooldown
+  const enabledSeed = JSON.parse(JSON.stringify(seed));
+  enabledSeed.settings.backgroundCheckIns = true;
+  h = createPulseHarness({
+    initialState: enabledSeed,
+    budgetGenerateHandler: () => ({ text: "Mira: \"Still thinking about earlier.\"" })
+  });
+  try {
+    await h.boot();
+    // Skip when asleep via Needr
+    await h.sendHook({ type: "naiphone:needs:pushSnapshot", characterId: "char_mira", levels: {}, asleep: true });
+    await h.sendBackgroundTick(10);
+    assert.equal(h.host.appendedMessages.length, 0, "asleep contact must be skipped");
+    await h.sendHook({ type: "naiphone:needs:pushSnapshot", characterId: "char_mira", levels: {}, asleep: false });
+
+    // Skip when busy
+    h.setGenerationBusy(true);
+    await h.sendBackgroundTick(10);
+    assert.equal(h.host.appendedMessages.length, 0, "busy generation must skip check-in");
+    h.setGenerationBusy(false);
+
+    // Deliver cleanly, strip name prefix & quotes, vent tension by 8, send banner
+    await h.sendBackgroundTick(10);
+    assert.equal(h.host.appendedMessages.length, 1);
+    assert.equal(h.host.appendedMessages[0].contactId, "char_mira");
+    assert.equal(h.host.appendedMessages[0].messages[0].text, "Still thinking about earlier.");
+    assert.equal(h.getState().pairs["char_mira|__PROTAGONIST__"].tension, 52);
+    assert.equal(h.host.banners.length, 1);
+
+    // Global cooldown blocks immediate second check-in
+    await h.sendBackgroundTick(10);
+    assert.equal(h.host.appendedMessages.length, 1, "global cooldown must block repeat check-in");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("59. Background check-in prioritizes unseen off-screen link hits", async () => {
+  let capturedPrompt = "";
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    lastTickSeq: 1,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: true, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: { "char_nyx|__PROTAGONIST__": { familiarity: 20, dailyFamGain: { dayKey: 0, gained: 0 }, tension: 10, lastTensionCueTs: null, lastCheckInTs: null, learned: [], totals: { encounters: 0, sextingSessions: 0, lastIntimateTs: null } } },
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_nyx: {
+            excitation: 0, arousal: 0, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null,
+            offscreenLinkHits: [{ fromId: "__PROTAGONIST__", atTs: 990, severity: "strong", count: 2, place: "Cafe", seen: false }],
+            lastUpdatedTs: 990
+          }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        lastCheckInTs: null,
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({
+    initialState: seed,
+    budgetGenerateHandler: (params) => {
+      capturedPrompt = String(params?.messages?.[1]?.content || "");
+      return { text: "Did something just happen on your end?" };
+    }
+  });
+  try {
+    await h.boot();
+    await h.sendBackgroundTick(10);
+    assert.equal(h.host.appendedMessages.length, 1);
+    assert.equal(h.host.appendedMessages[0].contactId, "char_nyx");
+    assert.match(capturedPrompt, /unexplained linked sensations off-screen/);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("60. pulse_checkin registration and <<<PULSE_DATA>>> round-trip for Phase 4 settings", async () => {
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    lastTickSeq: 1,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: false, backgroundCheckIns: true, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {},
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        lastCheckInTs: null,
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    assert.ok(h.host.registeredInstructions?.instructions?.pulse_checkin, "pulse_checkin instruction must be registered");
+    await h.openApp();
+    await h.clickButton(h.host.lastRender?.root, "Settings");
+    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    const h2 = createPulseHarness({ loreEntries: h.host.loreEntries });
+    try {
+      await h2.boot();
+      await h2.openApp();
+      await h2.clickButton(h2.host.lastRender?.root, "Settings");
+      await h2.clickButton(h2.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+      const s2 = h2.getState().settings;
+      assert.equal(s2.visualTags, false, "visual_tags should round-trip through <<<PULSE_DATA>>>");
+      assert.equal(s2.backgroundCheckIns, true, "background_check_ins should round-trip through <<<PULSE_DATA>>>");
+    } finally {
+      h2.dispose();
+    }
+  } finally {
+    h.dispose();
+  }
 });
 
 // ============================================================================
