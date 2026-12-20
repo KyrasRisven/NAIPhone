@@ -9,9 +9,11 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const _storyPrefs = await getPrefs();
     if (_storyPrefs.autoStoryInjection === false) return;
     // 9.1.0: external apps can add their own context blocks.
-    const _extCtxBlocks = await getActiveExternalContextBlocks();
-    const _extOnly = () => _extCtxBlocks.length === 0 ? undefined : {
-        temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: _extCtxBlocks.join("\n\n"), appearWithPermanent: true, active: true }]
+    const _extOnly = async () => {
+        const blocks = await getActiveExternalContextBlocks();
+        return blocks.length === 0 ? undefined : {
+            temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: blocks.join("\n\n"), appearWithPermanent: true, active: true }]
+        };
     };
     // 9.1.11: a copy without deleted contacts (group member names). Do not save it.
     const state = await withoutDeletedContacts(await getChatState());
@@ -114,7 +116,7 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
             `[ End of the thread ]`
         ].join("\n"));
     }
-    for (const _eb of _extCtxBlocks) threadBlocks.push(_eb);
+    for (const _eb of await getActiveExternalContextBlocks(threadBlocks.join("\n\n"))) threadBlocks.push(_eb);
 
     if (threadBlocks.length === 0) return;
 

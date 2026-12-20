@@ -4,6 +4,9 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### Adult-only story blocks
+- `getActiveExternalContextBlocks` takes the phone history text of the same context build. The age check (`storyHasNonAdultInScene`) reads its last 3000 characters together with the story tail. Before, a character under 18 who was named only in a recent chat did not stop the block.
+
 ### External apps API 1.13: Redo and Swipe
 - `takeOutReplacedMessage` and `generateAltReply` send `naiphone:thread:messagesRemoved` only after the new reply exists, so app context in the Redo or Swipe prompt still counted the old reply. `announceReplyRewrite` now sends `naiphone:thread:replyRewrite` (`phase: "start"`) to apps with `handlesReplyRewrite` in the manifest, and waits 1 second at most for `naiphone:thread:replyRewriteReady`. `endReplyRewrite` sends `phase: "end"` in the `finally` of `generateChatReply`. Without such an app there is no wait.
 - Chat batches in `naiphone:narrative:passage` carry `messages` (`msgId`, `senderId`, `text`), so an app can keep the part of the player's message when a Redo replaces the reply.

@@ -425,7 +425,9 @@ async function isExternalChatAllAdult(contactId: string, threadId: string, membe
     } catch { return false; }
 }
 
-async function getActiveExternalContextBlocks(): Promise<string[]> {
+// phoneText: the phone history that goes into the same story context. 9.1.12: the age check reads
+// its end too. Before, a character under 18 in a recent chat did not count when the story text had no mention.
+async function getActiveExternalContextBlocks(phoneText: string = ""): Promise<string[]> {
     const adultOn = await readAdultContentEnabled();
     let list = Array.from(_externalContextBlocks.values())
         .filter(entry => entry.enabled && (entry.target === "story" || entry.target === "both") && (!!entry.body.trim() || !!entry.sections?.length) && _externalApps.has(entry.appId))
@@ -443,7 +445,7 @@ async function getActiveExternalContextBlocks(): Promise<string[]> {
         const tail = await getStoryTailText(SCENE_SCAN_CHARS);
         let entries: any[] = [];
         try { entries = (await api.v1.lorebook.entries()) || []; } catch { }
-        skipAdult = await storyHasNonAdultInScene(adultSources, tail, entries);
+        skipAdult = await storyHasNonAdultInScene(adultSources, `${phoneText.slice(-SCENE_SCAN_CHARS)}\n${tail}`, entries);
     }
     const scene = needScene ? await sceneCharacterIds() : null;
     const out: string[] = [];
