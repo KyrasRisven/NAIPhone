@@ -224,6 +224,8 @@ When `sheet.replace` is `true`, NAIPhone builds the text for the AI from the fie
 | `sheet.vices` | Vices and quirks. | `sugar, doomscrolling` | "Vices and quirks:" |
 | `sheet.kinks` | Kinks. The phone shows and uses this field only with adult content on. | | "Kinks:" |
 | `sheet.abilities` | Skills and special abilities. | `knows every plant by its Latin name` | "Abilities:" |
+| `sheet.good_at` | What the character is good at, as a comma list. When you play this character, an action that fits is one step easier in Do rolls (with the AI rating on). | `picking locks, climbing` | "Good at:" |
+| `sheet.bad_at` | What the character is bad at, as a comma list. An action that fits is one step harder in Do rolls. | `lying, swimming` | "Bad at:" |
 | `sheet.fears` | Fears. | `deep water` | "Fears:" |
 | `sheet.motivations` | What drives the character. | `wants her shop to outlast her` | "Motivations:" |
 | `sheet.goals` | Concrete goals. | `open a second shop` | "Goals:" |

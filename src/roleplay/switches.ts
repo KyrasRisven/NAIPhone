@@ -72,8 +72,25 @@ function parseActionDifficulty(answer: string): ActionDifficulty | null {
     const w = m[1].toLowerCase();
     return (w.indexOf("very") === 0 ? "very hard" : w) as ActionDifficulty;
 }
+// 9.1.12: "Good at" and "Bad at" on the character sheet. The AI only says which list fits the action.
+// The script moves the difficulty one step, so the effect is the same each time. It stays between easy
+// and very hard: a strength does not remove the roll, and a weakness does not make an action impossible.
+type ActionFit = "good" | "bad" | null;
+const ACTION_DIFFICULTY_STEPS: ActionDifficulty[] = ["easy", "normal", "hard", "very hard"];
+function difficultyForFit(difficulty: ActionDifficulty, fit: ActionFit): ActionDifficulty {
+    const i = ACTION_DIFFICULTY_STEPS.indexOf(difficulty);
+    if (i === -1 || !fit) return difficulty;
+    return ACTION_DIFFICULTY_STEPS[Math.max(0, Math.min(ACTION_DIFFICULTY_STEPS.length - 1, i + (fit === "good" ? -1 : 1)))];
+}
+// An answer that names an empty list does not count.
+function parseActionFit(answer: string, hasGood: boolean, hasBad: boolean): ActionFit {
+    const m = stripReasoningArtifacts(answer).match(/\b(good|bad|neither)\b/i);
+    const w = m ? m[1].toLowerCase() : "";
+    return w === "good" && hasGood ? "good" : w === "bad" && hasBad ? "bad" : null;
+}
 // 9.1.12: what the prompts of a Do action know: who acts, the other characters of the chat, and the scene.
-type DoContext = { people: string; scene: string; recent: string };
+// goodAt and badAt are the lists of the one who acts.
+type DoContext = { people: string; scene: string; recent: string; goodAt: string; badAt: string };
 async function doContext(state: ChatStorage, threadId: string, contactId: string, personaId: string, personaName: string, action: string): Promise<DoContext> {
     const nameOf = (id: string) => id === personaId ? personaName : state.contacts.find(c => c.lorebookId === id)?.displayName || "Someone";
     const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -93,8 +110,14 @@ async function doContext(state: ChatStorage, threadId: string, contactId: string
         if ((c?.gender === "male" || c?.gender === "female") && !/\bgender[ \t]*:/i.test(text)) out.push(`Gender: ${c.gender}`);
         if (text) out.push(text);
         // A sheet that does not stand in for the entry still says what they can do.
-        const abilities = String((await getCharacterSheet(id))?.fields?.abilities || "").trim().slice(0, 500);
+        const fields: Record<string, string> = (await getCharacterSheet(id))?.fields || {};
+        const abilities = String(fields.abilities || "").trim().slice(0, 500);
         if (abilities && text.indexOf(abilities) === -1) out.push(`Abilities: ${abilities}`);
+        // The lists of the one who acts go into the difficulty question by themselves.
+        if (id !== personaId) for (const [label, key] of [["Good at", "goodAt"], ["Bad at", "badAt"]]) {
+            const line = `${label}: ${String(fields[key] || "").trim().slice(0, 500)}`;
+            if (line.length > label.length + 2 && text.indexOf(line) === -1) out.push(line);
+        }
         const now = (await liveConditions(id, null)).map(x => x.name.trim());
         const hex = await getHex(id);
         if (hexIsActive(hex)) now.push(...hexFactLines(hex));
@@ -109,20 +132,27 @@ async function doContext(state: ChatStorage, threadId: string, contactId: string
     const place = contactId === LOCATION_CHAT_ID ? scenePlaceText(await resolveEffectiveLocation(personaId, { appId: "messenger", allowLiveQuery: false })) : card.place.trim();
     const together = contactId === LOCATION_CHAT_ID || card.together === true ? "They are all together in person." : card.together === false ? "They are in different places and only text each other." : "";
     const scene = [place && `Place: ${place}`, card.present.trim() && `Present: ${card.present.trim()}`, card.also.trim() && `Also true: ${card.also.trim()}`, together].filter(Boolean);
+    const mine: Record<string, string> = (await getCharacterSheet(personaId))?.fields || {};
     const recent = (state.threads[threadId] || []).slice(-6).map(m => sceneLineForSummary(m, nameOf)).filter(Boolean);
     return {
         people: people.join("\n\n"),
         scene: scene.length ? `[ SCENE ]\n${scene.join("\n")}` : "",
-        recent: recent.length ? `[ WHAT JUST HAPPENED ]\n${recent.join("\n")}` : ""
+        recent: recent.length ? `[ WHAT JUST HAPPENED ]\n${recent.join("\n")}` : "",
+        goodAt: String(mine.goodAt || "").trim().slice(0, 500),
+        badAt: String(mine.badAt || "").trim().slice(0, 500)
     };
 }
 // 9.1.12: one short question to the AI: how hard is this action for this character, here and now?
 // null when there is no usable answer. The roll then uses the "normal" odds.
-async function rateActionDifficulty(ctx: DoContext | null, personaName: string, action: string): Promise<ActionDifficulty | null> {
+// With a "Good at" or "Bad at" list, the same question also asks which list fits. The difficulty that
+// comes back already has the step for it.
+async function rateActionDifficulty(ctx: DoContext | null, personaName: string, action: string): Promise<{ difficulty: ActionDifficulty; fit: ActionFit } | null> {
     try {
+        const good = ctx?.goodAt || "", bad = ctx?.badAt || "", lists = !!(good || bad);
         const prompt = [
             `Rate how hard an action is for ${personaName} in this roleplay scene.`,
             ctx?.people || "", ctx?.scene || "", ctx?.recent || "",
+            lists ? `[ SKILLS OF ${personaName} ]\n${[good && `Good at: ${good}`, bad && `Bad at: ${bad}`].filter(Boolean).join("\n")}` : "",
             `[ ACTION ]\n${personaName}: ${action.trim().slice(0, 600)}`,
             `[ TASK ]\nPick the ONE difficulty that fits, for ${personaName}'s own abilities, the other characters, and what stands in the way here:\n`
             + `TRIVIAL: cannot reasonably fail (smiling, sitting down, speaking)\n`
@@ -131,13 +161,18 @@ async function rateActionDifficulty(ctx: DoContext | null, personaName: string, 
             + `HARD: needs skill, strength or luck, or someone resists it\n`
             + `VERY HARD: an expert would often fail\n`
             + `IMPOSSIBLE: cannot work in this world\n`
-            + `Do not write the action or its result. Answer with the difficulty only.`
+            + (lists
+                ? `Leave the SKILLS block out of the difficulty. The game adds its effect later.\n`
+                + `Then say if the action clearly uses something from the SKILLS block: GOOD (from "Good at"), BAD (from "Bad at"), or NEITHER (nothing fits, or both fit).\n`
+                + `Do not write the action or its result. Answer with the difficulty and this word only, for example: NORMAL, NEITHER`
+                : `Do not write the action or its result. Answer with the difficulty only.`)
         ].filter(Boolean).join("\n\n");
         const gp = await getEffectiveGenParams();
         const answer = await generateShortAnswer([{ role: "user", content: prompt }], { ...gp, temperature: 0.2 }, 60, "Action difficulty");
         const d = parseActionDifficulty(answer);
-        api.v1.log(d ? `[Do] difficulty: ${d}` : `[Do] no difficulty in the answer, so the normal odds: ${answer.slice(0, 200)}`);
-        return d;
+        const fit = lists ? parseActionFit(answer, !!good, !!bad) : null;
+        api.v1.log(d ? `[Do] difficulty: ${d}${fit ? `, ${fit} at this: ${difficultyForFit(d, fit)}` : ""}` : `[Do] no difficulty in the answer, so the normal odds: ${answer.slice(0, 200)}`);
+        return d ? { difficulty: difficultyForFit(d, fit), fit } : null;
     } catch (e) { api.v1.log(`[Do] the difficulty question failed, so the normal odds: ${String((e as any)?.message || e)}`); return null; }
 }
 

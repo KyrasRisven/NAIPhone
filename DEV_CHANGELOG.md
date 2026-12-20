@@ -50,6 +50,8 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - No usable answer gives the `normal` breakpoints, which are the odds without the switch. `trivial` has no roll and no outcome note.
 - `actionToProse` has a new `rated` argument. With a rated action, the text model can no longer ignore the outcome.
 - `rp_base_difficulty` (app cache, -2 to 2, 0 = standard) multiplies the odds of each breakpoint in `actionRollsFor` by 0.4, 0.65, 1, 1.6 or 2.5. The breakpoints 0 and 100 do not move.
+- Sheet fields `goodAt` and `badAt` (lorebook: `sheet.good_at`, `sheet.bad_at`). With one of them filled in, the same question also asks for GOOD, BAD or NEITHER (`parseActionFit`), so there is no extra generation. The script moves the difficulty one step (`difficultyForFit`), between `easy` and `very hard`. `trivial` and `impossible` do not move. `rateActionDifficulty` now returns `{ difficulty, fit }`.
+- The two fields do not count in `sheetCanReplaceEntry`.
 - `setRpSwitch` saves one switch at a time (`_rpSwitchQueue`). Two quick ticks both read the old cache before, so the second save removed the first tick.
 
 ### Discard 1.1.3 and OurSpace 1.12.2: RPC timers

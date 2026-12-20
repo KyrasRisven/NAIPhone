@@ -112,15 +112,20 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 // 9.1.12: with the AI rating on, the difficulty sets the odds. A trivial action has no roll.
                 let _outNote = "";
                 let _difficulty: ActionDifficulty | null = null;
+                let _fit: ActionFit = null;
                 let _doCtx: DoContext | null = null;
                 try { _doCtx = await doContext(tempState, threadId, contactId, currentPersonaId, _pn, userMessage); }
                 catch (e) { api.v1.log(`[Do] no notes about the characters: ${String((e as any)?.message || e)}`); }
                 if (await getRpSwitch("rp_uncertain")) {
-                    if (await getRpSwitch("rp_ai_difficulty")) _difficulty = await rateActionDifficulty(_doCtx, _pn, userMessage);
+                    if (await getRpSwitch("rp_ai_difficulty")) {
+                        const _rated = await rateActionDifficulty(_doCtx, _pn, userMessage);
+                        _difficulty = _rated?.difficulty || null;
+                        _fit = _rated?.fit || null;
+                    }
                     if (_difficulty !== "trivial") {
                         const _roll = rollActionOutcome(_difficulty || "normal", await getBaseDifficulty());
                         _outNote = _roll.note;
-                        api.v1.ui.toast(`\u{1F3B2} ${_difficulty ? `${_difficulty[0].toUpperCase()}${_difficulty.slice(1)}: ${_roll.label.toLowerCase()}` : _roll.label}`, { type: "info" });
+                        api.v1.ui.toast(`\u{1F3B2} ${_difficulty ? `${_difficulty[0].toUpperCase()}${_difficulty.slice(1)}${_fit ? ` (${_fit} at this)` : ""}: ${_roll.label.toLowerCase()}` : _roll.label}`, { type: "info" });
                     }
                 }
                 const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote, _difficulty !== null, _doCtx);

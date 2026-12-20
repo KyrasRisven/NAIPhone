@@ -139,7 +139,7 @@ async function _settingsDoRollsPart(): Promise<UIPart> {
                 style: { background: "transparent", border: "none" },
                 onChange: async (val) => { aiRates = !!val; await setRpSwitch("rp_ai_difficulty", aiRates); await showOdds(); }
             }),
-            api.v1.ui.part.text({ text: "Each Do action then uses one more short generation. An action that cannot fail, such as a smile, has no roll.", style: small }),
+            api.v1.ui.part.text({ text: "Each Do action then uses one more short generation. An action that cannot fail, such as a smile, has no roll. \"Good at\" and \"Bad at\" on your character sheet make an action one step easier or harder.", style: small }),
             api.v1.ui.part.sliderInput({
                 label: "Base difficulty",
                 initialValue: base,
