@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797793298000
-version: 1.4.0
+updatedAt: 1797806438000
+version: 1.4.1
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.4.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.4.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -950,16 +950,24 @@ let profileForm: { style: string; wearAttitude: string; publicPlay: string; reac
   owns: []
 };
 let profileDirty = false;
+// 1.4.1: unsaved profile changes, per contact. Before, a tap on another contact or another tab
+// dropped them without a word. They stay until Save profile or Discard.
+type ProfileDraft = { form: typeof profileForm; limits: string; note: string };
+let profileDrafts: Record<string, ProfileDraft> = {};
 let editingProgramId: string | null = null;
 let confirmDeleteDeviceId: string | null = null;
 let confirmDeleteProgramId: string | null = null;
+let confirmDataLoad = false;
+let ctrlPickerOpen = false;
+let tipSectionOpen = false;
 let tipTierEditOpen = false;
 let goalForm = { intensity: 100, duration: 5, pattern: "burst" };
 let sliderSeq = 0;
 let statusNotice = "";
 let statusNoticeKind: "info" | "ok" | "warn" | "error" = "info";
 let lastModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] } | null = null;
-let pendingModalRp: { threadId: string; contactId: string; deviceId?: string; text: string; parts: { key: string; text: string }[] } | null = null;
+// 1.4.1: startInt is the intensity before the first change in this draft, for the "state" part.
+let pendingModalRp: { threadId: string; contactId: string; deviceId?: string; text: string; parts: { key: string; text: string; startInt?: number }[] } | null = null;
 let modalActiveWearerId = "";
 // 1.4.0: how the people of a chat talk now. From naiphone:thread:channelChanged, the passages, and
 // getChatChannel at load. A host before API 1.14 sends only inPerson.
@@ -4783,8 +4791,8 @@ function formatProgramSummary(prog: { repeat: boolean; steps: { intensity: numbe
       parts.push(`${st.intensity}% ${pat} ${st.durationMinutes}m${flags.length ? ` (${flags.join(", ")})` : ""}`);
     }
   }
-  parts.push(prog.repeat ? "Repeat" : "Off");
-  return parts.join(" → ");
+  // 1.4.1: "→ Off" after a last "Off 1m" step read like a second step.
+  return `${parts.join(" → ")} · ${prog.repeat ? "then repeats" : "then stops"}`;
 }
 
 function setNotice(text: string, kind: "info" | "ok" | "warn" | "error" = "info"): void {
@@ -4816,7 +4824,7 @@ function noticeBanner(): ExtUiNode | null {
       background: bg,
       border: `1px solid ${fg}`
     },
-    content: [txt(statusNotice, { color: fg, fontSize: "11px" })]
+    content: [txt(statusNotice, { color: fg, fontSize: "12px" })]
   };
 }
 
@@ -4856,6 +4864,8 @@ function btn(text: string, actionId: string, payload: any = {}, style: Record<st
     background: C.surfaceAlt,
     color: C.text,
     fontSize: "12px",
+    // 1.4.1: a tap target of 28 px at least, also for the small chips.
+    minHeight: "28px",
     ...style
   };
   if (disabled) {
@@ -4874,8 +4884,21 @@ function btn(text: string, actionId: string, payload: any = {}, style: Record<st
   };
 }
 
+// 1.4.1: one look for a chosen value in a row of choices: pink. Green marks a switch that is on,
+// and purple a secondary action button.
+function choiceStyle(on: boolean, extra: Record<string, any> = {}): Record<string, any> {
+  return {
+    fontSize: "12px",
+    padding: "4px 8px",
+    background: on ? C.accent : C.surfaceAlt,
+    color: on ? "#ffffff" : C.text,
+    border: `1px solid ${on ? C.accent : C.border}`,
+    ...extra
+  };
+}
+
 function txt(text: string, style: Record<string, any> = {}): ExtUiNode {
-  return { kind: "text", text, style: { color: C.text, fontSize: "12px", ...style } };
+  return { kind: "text", text, style: { color: C.text, fontSize: "13px", ...style } };
 }
 
 function foldSection(title: string, open: boolean, actionId: string, content: ExtUiNode[]): ExtUiNode {
@@ -4907,12 +4930,12 @@ function navBar(): ExtUiNode {
       {
         flex: "1",
         padding: "7px 2px",
-        fontSize: "11px",
+        fontSize: "12px",
         whiteSpace: "nowrap",
-        background: currentScreen === t.id ? C.accent : C.surfaceAlt,
+        background: currentScreen === t.id || (t.id === "devices" && currentScreen === "device_form") ? C.accent : C.surfaceAlt,
         color: "#ffffff",
         border: "none",
-        fontWeight: currentScreen === t.id ? "600" : "400"
+        fontWeight: currentScreen === t.id || (t.id === "devices" && currentScreen === "device_form") ? "600" : "400"
       }
     ))
   };
@@ -4981,8 +5004,8 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
           kind: "row",
           style: { gap: "6px", alignItems: "center" },
           content: [
-            txt(titleWord(d.audibleRisk), { fontSize: "11px", color: riskColor, fontWeight: "600" }),
-            txt(batt, { fontSize: "11px", color: battColor })
+            txt(`Noise: ${titleWord(d.audibleRisk)}`, { fontSize: "12px", color: riskColor, fontWeight: "600" }),
+            txt(batt, { fontSize: "12px", color: battColor })
           ]
         }
       ]
@@ -4998,17 +5021,17 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
           { color: d.intensity > 0 ? C.text : C.muted, fontSize: "13px", fontWeight: "700" }
         ),
         ...(d.powerMax < 100
-          ? [txt(`Cap ${d.powerMax}%`, { color: C.warn, fontSize: "10.5px", fontWeight: "600" })]
+          ? [txt(`Cap ${d.powerMax}%`, { color: C.warn, fontSize: "11.5px", fontWeight: "600" })]
           : [])
       ]
     },
-    txt(`${titleWord(d.zone)} · ${ctrl}${d.edgingCap ? " · Edge cap" : ""}${s.pendingZap ? " · Zap!" : ""}`, { color: C.muted, fontSize: "11px" })
+    txt(`${titleWord(d.zone)} · Remote: ${ctrl}${d.edgingCap ? " · Edge cap" : ""}${s.pendingZap ? " · Zap!" : ""}`, { color: C.muted, fontSize: "12px" })
   ];
   if (warnBadges.length) {
-    rows.push(txt(warnBadges.join(" · "), { color: C.dangerText, fontSize: "11px", fontWeight: "600" }));
+    rows.push(txt(warnBadges.join(" · "), { color: C.dangerText, fontSize: "12px", fontWeight: "600" }));
   }
   if (infoBadges.length) {
-    rows.push(txt(infoBadges.join(" · "), { color: C.info, fontSize: "10.5px" }));
+    rows.push(txt(infoBadges.join(" · "), { color: C.info, fontSize: "11.5px" }));
   }
   if (snap) {
     const ps = snap.profileSummary || {};
@@ -5022,22 +5045,22 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
     if (Array.isArray(snap.brakeReasons) && snap.brakeReasons.length) {
       pParts.push(`Brakes: ${snap.brakeReasons.map((r: string) => titleWord(r)).join(", ")}`);
     }
-    rows.push(txt(pParts.join(" · "), { color: C.info, fontSize: "11px" }));
+    rows.push(txt(pParts.join(" · "), { color: C.info, fontSize: "12px" }));
   }
   const controlButtons: ExtUiNode[] = [
     ...(contactControls && aiMode !== "off"
-      ? [btn("Let contact act now", "dev_contact_act", { deviceId: d.deviceId }, { background: C.accentAlt, color: "#ffffff", padding: "4px 8px", fontSize: "11px" })]
+      ? [btn("Let contact act now", "dev_contact_act", { deviceId: d.deviceId }, { background: C.accentAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" })]
       : []),
     ...(!compact && d.controllerId && d.controllerId !== activePersonaId && d.controllerId !== d.wearerId
-      ? [btn("Disconnect", "dev_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "11px" })]
+      ? [btn("Disconnect", "dev_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "12px" })]
       : []),
     ...(compact && d.controllerId && d.controllerId !== activePersonaId && d.controllerId !== d.wearerId
-      ? [btn("Disconnect", "modal_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "11px" })]
+      ? [btn("Disconnect", "modal_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "12px" })]
       : []),
-    ...(d.controllerId !== activePersonaId ? [btn("Take remote", "dev_take", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "11px" })] : []),
+    ...(d.controllerId !== activePersonaId ? [btn("Take remote", "dev_take", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" })] : []),
     ...(!compact ? [
-      btn("Edit", "dev_edit", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "11px" }),
-      btn("Unequip", "dev_toggle_equip", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "11px" })
+      btn("Edit", "dev_edit", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" }),
+      btn("Unequip", "dev_toggle_equip", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" })
     ] : [])
   ];
   rows.push(
@@ -5068,7 +5091,7 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
           color: activePresetLabel === pr.label ? "#ffffff" : C.text,
           border: activePresetLabel === pr.label ? `1px solid ${C.accent}` : `1px solid ${C.border}`,
           padding: "4px 8px",
-          fontSize: "11px"
+          fontSize: "12px"
         },
         motorLocked
       ))
@@ -5081,11 +5104,11 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
         "dev_pattern",
         { deviceId: d.deviceId, pattern: pat },
         {
-          background: d.pattern === pat ? C.accentAlt : C.surfaceAlt,
+          background: d.pattern === pat ? C.accent : C.surfaceAlt,
           color: d.pattern === pat ? "#ffffff" : C.text,
-          border: d.pattern === pat ? `1px solid ${C.accentAlt}` : `1px solid ${C.border}`,
+          border: d.pattern === pat ? `1px solid ${C.accent}` : `1px solid ${C.border}`,
           padding: "4px 7px",
-          fontSize: "11px"
+          fontSize: "12px"
         },
         motorLocked
       ))
@@ -5094,10 +5117,10 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: [
-        btn("Zap", "dev_zap", { deviceId: d.deviceId }, { border: `1px solid ${C.warn}`, padding: "4px 8px", fontSize: "11px" }, !canZap),
-        btn("Tease Cut", "dev_cut", { deviceId: d.deviceId }, { border: `1px solid ${C.accentAlt}`, padding: "4px 8px", fontSize: "11px" }, !canCut),
-        btn(d.edgingCap ? "Edge Cap: On" : "Edge Cap: Off", "dev_edge", { deviceId: d.deviceId }, { background: d.edgingCap ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "11px" }),
-        btn(s.publicStealth ? "Stealth: On" : "Stealth: Off", "dev_stealth", { deviceId: d.deviceId }, { background: s.publicStealth ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "11px" })
+        btn("Zap", "dev_zap", { deviceId: d.deviceId }, { border: `1px solid ${C.warn}`, padding: "4px 8px", fontSize: "12px" }, !canZap),
+        btn("Tease Cut", "dev_cut", { deviceId: d.deviceId }, { border: `1px solid ${C.accentAlt}`, padding: "4px 8px", fontSize: "12px" }, !canCut),
+        btn(d.edgingCap ? "Edge Cap: On" : "Edge Cap: Off", "dev_edge", { deviceId: d.deviceId }, { background: d.edgingCap ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" }),
+        btn(s.publicStealth ? "Stealth: On" : "Stealth: Off", "dev_stealth", { deviceId: d.deviceId }, { background: s.publicStealth ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" })
       ]
     },
     ...(controlButtons.length ? [{
@@ -5111,9 +5134,9 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: [
-        btn("Small tip", "dev_tip", { deviceId: d.deviceId, kind: "small" }, { fontSize: "11px", padding: "3px 6px" }),
-        btn("Big tip", "dev_tip", { deviceId: d.deviceId, kind: "big" }, { fontSize: "11px", padding: "3px 6px" }),
-        btn("Goal burst", "dev_tip", { deviceId: d.deviceId, kind: "goal" }, { fontSize: "11px", padding: "3px 6px", background: C.accent, color: "#ffffff", border: "none" })
+        btn("Small tip", "dev_tip", { deviceId: d.deviceId, kind: "small" }, { fontSize: "12px", padding: "3px 6px" }),
+        btn("Big tip", "dev_tip", { deviceId: d.deviceId, kind: "big" }, { fontSize: "12px", padding: "3px 6px" }),
+        btn("Goal burst", "dev_tip", { deviceId: d.deviceId, kind: "goal" }, { fontSize: "12px", padding: "3px 6px", background: C.accent, color: "#ffffff", border: "none" })
       ]
     });
   }
@@ -5134,13 +5157,15 @@ function buildRemoteScreen(p: VibesPersonaState): ExtUiNode[] {
       style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
       content: [
         txt("Active Toys", { fontSize: "14px", fontWeight: "700" }),
-        btn("STOP ALL", "stop_all", {}, { background: C.danger, color: "#ffffff", fontWeight: "700", border: "none" })
+        // 1.4.1: grayed out while no toy runs and nobody else holds a remote.
+        btn("STOP ALL", "stop_all", {}, { background: C.danger, color: "#ffffff", fontWeight: "700", border: "none" },
+          !Object.keys(p.devices).some(k => p.devices[k].intensity > 0 || (!!p.devices[k].controllerId && p.devices[k].controllerId !== activePersonaId)))
       ]
     }
   ];
   if (!isModernHost()) {
     const payload = buildContextPayload();
-    out.push(txt("Main story context active; chat context, status bar button, and full undo require NAIPhone API 1.13.", { color: C.muted, fontSize: "11px" }));
+    out.push(txt("Main story context active; chat context, status bar button, and full undo require NAIPhone API 1.13.", { color: C.muted, fontSize: "12px" }));
     if (payload.body) {
       out.push({ kind: "multilineTextInput", fieldKey: "copy_note", initialValue: payload.body, placeholder: "Copy remote note", style: inputStyle() });
     }
@@ -5153,7 +5178,7 @@ function buildRemoteScreen(p: VibesPersonaState): ExtUiNode[] {
       out.push({
         kind: "row",
         style: { flexWrap: "wrap", gap: "4px" },
-        content: stored.map(d => btn(`Equip ${d.name}`, "dev_toggle_equip", { deviceId: d.deviceId }, { fontSize: "11px" }, givingToy))
+        content: stored.map(d => btn(`Equip ${d.name}`, "dev_toggle_equip", { deviceId: d.deviceId }, { fontSize: "12px" }, givingToy))
       });
     }
   } else {
@@ -5164,8 +5189,8 @@ function buildRemoteScreen(p: VibesPersonaState): ExtUiNode[] {
       kind: "box",
       style: { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" },
       content: [
-        txt("Tip: Add a 📳 Quick Remote button to the Messenger status bar so you can adjust toys without leaving a chat.", { color: C.muted, fontSize: "11px" }),
-        btn("Enable Quick Modal", "set_chat_btn", { mode: "modal" }, { alignSelf: "flex-start", fontSize: "11px", background: C.accentAlt, color: "#ffffff", border: "none" })
+        txt("Tip: Add a 📳 Quick Remote button to the Messenger status bar so you can adjust toys without leaving a chat.", { color: C.muted, fontSize: "12px" }),
+        btn("Enable Quick Modal", "set_chat_btn", { mode: "modal" }, { alignSelf: "flex-start", fontSize: "12px", background: C.accentAlt, color: "#ffffff", border: "none" })
       ]
     });
   }
@@ -5193,7 +5218,7 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
         `+ ${adults[i].name}: ${titleWord(owns[j])}`,
         "dev_quick_add",
         { wearerId: adults[i].id, archetype: owns[j] },
-        { fontSize: "10.5px", padding: "3px 7px" }
+        { fontSize: "11.5px", padding: "3px 7px" }
       ));
     }
   }
@@ -5228,7 +5253,7 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
       style: boxStyle,
       content: [
         txt(`${d.name} (${titleWord(d.archetype)}, ${titleWord(d.zone)}) — ${getContactName(d.wearerId)}`, { fontWeight: "600" }),
-        txt(`${d.equipped ? (d.intensity > 0 ? `Equipped · ${d.intensity}%` : "Equipped") : "Stored"} · ${d.paired ? "Paired" : "Unpaired"} · Battery ${state.settings.batterySim ? `${Math.round(d.battery)}%` : "∞"} · Max ${d.powerMax}% · ${extraParts.join(" · ")}`, { color: C.muted, fontSize: "11px" }),
+        txt(`${d.equipped ? (d.intensity > 0 ? `Equipped · ${d.intensity}%` : "Equipped") : "Stored"} · ${d.paired ? "Paired" : "Unpaired"} · Battery ${state.settings.batterySim ? `${Math.round(d.battery)}%` : "∞"} · Max ${d.powerMax}% · ${extraParts.join(" · ")}`, { color: C.muted, fontSize: "12px" }),
         {
           kind: "row",
           style: { flexWrap: "wrap", gap: "4px" },
@@ -5269,14 +5294,14 @@ function buildToyOptions(p: VibesPersonaState, wearerId: string, actionId: strin
   for (let i = 0; i < owners.length; i++) {
     const options = getOwnedToyOptions(p, owners[i], wearerId);
     if (!options.length) continue;
-    out.push(txt(owners[i] === activePersonaId ? "Your toys" : `${getContactName(owners[i])}'s toys`, { color: C.muted, fontSize: "11px" }));
+    out.push(txt(owners[i] === activePersonaId ? "Your toys" : `${getContactName(owners[i])}'s toys`, { color: C.muted, fontSize: "12px" }));
     out.push({
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: options.map(o => {
         const on = isPicked(o);
         return btn(o.label, actionId, { wearerId, ownerId: o.ownerId, deviceId: o.deviceId, archetype: o.archetype }, {
-          fontSize: "11px",
+          fontSize: "12px",
           padding: "3px 6px",
           background: on ? C.accent : C.surfaceAlt,
           color: on ? "#ffffff" : C.text,
@@ -5292,7 +5317,7 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
   const existing = editingDeviceId ? p.devices[editingDeviceId] : null;
   const adults = adultCharacters();
   const pick = (selected: boolean) => ({
-    fontSize: "11px",
+    fontSize: "12px",
     padding: "3px 6px",
     background: selected ? C.accent : C.surfaceAlt,
     color: selected ? "#ffffff" : C.text,
@@ -5304,22 +5329,22 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
     .map(k => p.devices[k])
     .filter(d => (!existing || d.deviceId !== existing.deviceId) && d.wearerId !== deviceForm.wearerId && isEntityAdult(d.wearerId));
   const advancedContent: ExtUiNode[] = [
-    txt("Battery drain % per hour (1-60)", { color: C.muted, fontSize: "11px" }),
+    txt("Battery drain % per hour (1-60)", { color: C.muted, fontSize: "12px" }),
     { kind: "numberInput", fieldKey: "dev_drain_hr", initialValue: deviceForm.batteryDrainPerHour, style: inputStyle({ width: "100px" }) },
-    txt("Connection mode", { color: C.muted, fontSize: "11px" }),
+    txt("Connection mode", { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { gap: "4px" },
       content: (["wifi", "bluetooth"] as const).map(cm => btn(CONN_LABEL[cm], "dev_pick_conn", { mode: cm }, pick(deviceForm.connectionMode === cm)))
     },
-    txt("Controller AI override", { color: C.muted, fontSize: "11px" }),
+    txt("AI control of the remote (when a contact holds it)", { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
-      content: (["inherit", "off", "manual", "auto"] as const).map(am => btn(AI_MODE_LABEL[am], "dev_pick_ai", { mode: am }, pick(deviceForm.controllerAiOverride === am)))
+      content: (["inherit", "off", "manual", "auto"] as const).map(am => btn(am === "inherit" ? "Use setting" : AI_MODE_LABEL[am], "dev_pick_ai", { mode: am }, pick(deviceForm.controllerAiOverride === am)))
     },
     ...(partnerCandidates.length ? [
-      txt("Sync twin toy", { color: C.muted, fontSize: "11px" }),
+      txt("Sync twin toy", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { flexWrap: "wrap", gap: "4px" },
@@ -5335,13 +5360,13 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
           content: (["mirror", "haptic_link"] as const).map(sm => btn(SYNC_MODE_LABEL[sm], "dev_pick_sync_mode", { mode: sm }, pick(deviceForm.syncMode === sm)))
         },
         ...(deviceForm.syncMode === "haptic_link" ? [
-          txt(`Haptic link strength: ${deviceForm.syncStrength.toFixed(1)}x`, { color: C.muted, fontSize: "11px" }),
+          txt(`Haptic link strength: ${deviceForm.syncStrength.toFixed(1)}x`, { color: C.muted, fontSize: "12px" }),
           {
             kind: "row",
             style: { flexWrap: "wrap", gap: "4px" },
             content: [0.5, 0.8, 1.0, 1.2, 1.5].map(st => btn(`${st}x`, "dev_pick_sync_str", { strength: st }, pick(Math.abs(deviceForm.syncStrength - st) < 0.05)))
           },
-          txt("Link scope", { color: C.muted, fontSize: "11px" }),
+          txt("Link scope", { color: C.muted, fontSize: "12px" }),
           {
             kind: "row",
             style: { flexWrap: "wrap", gap: "4px" },
@@ -5350,7 +5375,7 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
               btn("Custom zones", "dev_pick_sync_scope", { scope: "custom" }, pick(deviceForm.syncScope === "custom"))
             ]
           },
-          txt("Anatomy mapping", { color: C.muted, fontSize: "11px" }),
+          txt("Anatomy mapping", { color: C.muted, fontSize: "12px" }),
           {
             kind: "row",
             style: { flexWrap: "wrap", gap: "4px" },
@@ -5360,7 +5385,7 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
               btn("Actual", "dev_pick_sync_map", { map: "actual" }, pick(deviceForm.syncAnatomyMap === "actual"))
             ]
           },
-          txt("Climax rule", { color: C.muted, fontSize: "11px" }),
+          txt("Climax rule", { color: C.muted, fontSize: "12px" }),
           {
             kind: "row",
             style: { flexWrap: "wrap", gap: "4px" },
@@ -5372,17 +5397,19 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
         ] : [])
       ] : [])
     ] : []),
-    txt("Note", { color: C.muted, fontSize: "11px" }),
+    txt("Note", { color: C.muted, fontSize: "12px" }),
     { kind: "textInput", fieldKey: "dev_note", initialValue: deviceForm.note, keepTyped: true, style: inputStyle() },
     { kind: "checkboxInput", fieldKey: "dev_knows_ctrl", label: "Wearer knows who holds the remote", initialValue: deviceForm.knowsController, style: checkboxStyle() },
-    { kind: "checkboxInput", fieldKey: "dev_push_ref", label: "Push through refractory (disables Overstim Guard)", initialValue: deviceForm.pushThroughRefractory, style: checkboxStyle() },
-    { kind: "checkboxInput", fieldKey: "dev_lock_mod", label: "Send Pulse orgasm_lock modifier while locked", initialValue: deviceForm.chastityLockModifier, style: checkboxStyle() },
+    { kind: "checkboxInput", fieldKey: "dev_push_ref", label: "Keep going after a climax (Overstim Guard does not stop this toy)", initialValue: deviceForm.pushThroughRefractory, style: checkboxStyle() },
     ...(archDef.hookAAllowed ? [
-      txt("Note: Hook A outfit sync adds this item's name/tags to outfits and images.", { color: C.warn, fontSize: "10.5px" }),
-      { kind: "checkboxInput", fieldKey: "dev_hook_a", label: "Sync exposed/lockable item to Dressr outfit (Hook A)", initialValue: deviceForm.hookAEnabled, style: checkboxStyle() }
+      // 1.4.1: plain words. The field key stays dev_hook_a (Hook A is the outfit hook of the host).
+      { kind: "checkboxInput", fieldKey: "dev_hook_a", label: "Show the toy in the outfit (Dressr)", initialValue: deviceForm.hookAEnabled, style: checkboxStyle() },
+      txt("The name of the toy then shows in the outfit and in pictures.", { color: C.warn, fontSize: "12px" })
     ] : []),
     ...(selectedArch === "plug" || selectedArch === "chastity_vibe" ? [
-      txt("Keyholder (lockable toy)", { color: C.muted, fontSize: "11px" }),
+      // 1.4.1: only a lockable toy offers the lock options.
+      { kind: "checkboxInput", fieldKey: "dev_lock_mod", label: "While locked, the wearer cannot climax (Pulse)", initialValue: deviceForm.chastityLockModifier, style: checkboxStyle() },
+      txt("Keyholder", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { flexWrap: "wrap", gap: "4px" },
@@ -5393,7 +5420,7 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
       }
     ] : []),
     ...(existing ? [
-      txt("Warming gel duration (15-120 min)", { color: C.muted, fontSize: "11px" }),
+      txt("Warming gel duration (15-120 min)", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
@@ -5414,42 +5441,54 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
   if (toyOptions.length && (editingDeviceId || deviceForm.ownerId)) {
     toyOptions.push({ kind: "row", style: { gap: "4px" }, content: [btn("+ New toy instead", "dev_pick_toy", {}, pick(false))] });
   }
+  // 1.4.1: the remote list shows the likely holders. "Someone else" opens the full list.
+  const wearerNow = deviceForm.wearerId || activePersonaId;
+  const ctrlShort = adults.filter(a => a.id === activePersonaId || a.id === wearerNow || a.id === deviceForm.controllerId);
+  const ctrlList = ctrlPickerOpen || adults.length <= 3 ? adults : ctrlShort;
   return [
-    txt(existing ? `Edit ${existing.name}` : "New Device", { fontSize: "14px", fontWeight: "700" }),
-    txt("Name", { color: C.muted, fontSize: "11px" }),
+    {
+      kind: "row",
+      style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
+      content: [
+        txt(existing ? `Edit ${existing.name}` : "New toy", { fontSize: "14px", fontWeight: "700" }),
+        btn("‹ Back", "nav", { screen: "devices" }, { fontSize: "12px" })
+      ]
+    },
+    txt("Name", { color: C.muted, fontSize: "12px" }),
     { kind: "textInput", fieldKey: "dev_name", initialValue: existing ? existing.name : deviceForm.name, keepTyped: true, style: inputStyle() },
-    txt(`Wearer: ${getContactName(deviceForm.wearerId || activePersonaId)}`, { color: C.muted, fontSize: "11px" }),
+    txt("Who wears it", { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: adults.map(a => btn(a.name, "dev_pick_wearer", { wearerId: a.id }, pick(deviceForm.wearerId === a.id)))
     },
     ...toyOptions,
-    txt("Who holds the remote", { color: C.muted, fontSize: "11px" }),
+    txt("Who holds the remote", { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: [
-        ...adults.map(a => btn(a.name, "dev_pick_ctrl", { controllerId: a.id }, pick(deviceForm.controllerId === a.id))),
+        ...ctrlList.map(a => btn(a.name, "dev_pick_ctrl", { controllerId: a.id }, pick(deviceForm.controllerId === a.id))),
         btn("Stream", "dev_pick_ctrl", { controllerId: "stream" }, pick(deviceForm.controllerId === "stream")),
-        btn("Nobody", "dev_pick_ctrl", { controllerId: "" }, pick(deviceForm.controllerId === null))
+        btn("Nobody", "dev_pick_ctrl", { controllerId: "" }, pick(deviceForm.controllerId === null)),
+        ...(ctrlList.length < adults.length ? [btn("Someone else ▸", "dev_ctrl_more", {}, pick(false))] : [])
       ]
     },
-    txt(`Archetype (${titleWord(archDef.defaultZone)})`, { color: C.muted, fontSize: "11px" }),
+    txt(`Toy type · worn: ${titleWord(archDef.defaultZone)}`, { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: ARCHETYPE_DEFS.map(ad => btn(ad.label, "dev_pick_arch", { archetype: ad.id }, pick(selectedArch === ad.id)))
     },
-    txt("Noise profile", { color: C.muted, fontSize: "11px" }),
+    txt("Noise profile", { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { gap: "4px" },
       content: VALID_NOISE.map(np => btn(NOISE_LABEL[np] || titleWord(np), "dev_pick_noise", { noise: np }, pick(deviceForm.noiseProfile === np)))
     },
-    txt("Max Power (40-100)", { color: C.muted, fontSize: "11px" }),
+    txt("Highest power, in % (40-100)", { color: C.muted, fontSize: "12px" }),
     { kind: "numberInput", fieldKey: "dev_power_max", initialValue: deviceForm.powerMax, style: inputStyle({ width: "100px" }) },
-    foldSection("Advanced & Integrations", advancedOpen, "dev_fold_adv", advancedContent),
+    foldSection("More options", advancedOpen, "dev_fold_adv", advancedContent),
     {
       kind: "row",
       style: { gap: "6px", flexWrap: "wrap" },
@@ -5475,16 +5514,17 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
   const activeDev = selectedProgramDeviceId ? p.devices[selectedProgramDeviceId] : null;
   const s = activeDev ? ensureSession(p, activeDev.deviceId) : null;
   const out: ExtUiNode[] = [
-    txt("Programs & Auto-Modes", { fontSize: "14px", fontWeight: "700" })
+    txt("Modes", { fontSize: "14px", fontWeight: "700" })
   ];
   if (devs.length) {
+    out.push(txt("Programs and Auto-Edge run on this toy:", { color: C.muted, fontSize: "12px" }));
     out.push({
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
-      content: devs.map(d => btn(d.name, "prog_pick_dev", { deviceId: d.deviceId }, { background: selectedProgramDeviceId === d.deviceId ? C.accent : C.surfaceAlt, color: selectedProgramDeviceId === d.deviceId ? "#ffffff" : C.text, fontSize: "11px" }))
+      content: devs.map(d => btn(d.name, "prog_pick_dev", { deviceId: d.deviceId }, { background: selectedProgramDeviceId === d.deviceId ? C.accent : C.surfaceAlt, color: selectedProgramDeviceId === d.deviceId ? "#ffffff" : C.text, fontSize: "12px" }))
     });
   } else {
-    out.push(txt("Equip a toy in Devices to run programs or Auto-Edge.", { color: C.muted, fontSize: "11px" }));
+    out.push(txt("Equip a toy in Devices to run programs or Auto-Edge.", { color: C.muted, fontSize: "12px" }));
   }
 
   out.push(txt("Timed Programs", { fontSize: "12px", fontWeight: "600" }));
@@ -5501,10 +5541,10 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
           style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" },
           content: [
             txt(`${prog.name}${prog.repeat ? " (repeat)" : ""} — ${prog.steps.length} steps`, { fontWeight: "600", fontSize: "12px" }),
-            ...(runningHere && s ? [txt(`Active · Step ${Math.min(s.stepIndex + 1, prog.steps.length)}/${prog.steps.length}`, { color: C.ok, fontSize: "10.5px", fontWeight: "600" })] : [])
+            ...(runningHere && s ? [txt(`Active · Step ${Math.min(s.stepIndex + 1, prog.steps.length)}/${prog.steps.length}`, { color: C.ok, fontSize: "11.5px", fontWeight: "600" })] : [])
           ]
         },
-        txt(formatProgramSummary(prog), { color: C.muted, fontSize: "11px" }),
+        txt(formatProgramSummary(prog), { color: C.muted, fontSize: "12px" }),
         {
           kind: "row",
           style: { gap: "4px", flexWrap: "wrap" },
@@ -5532,10 +5572,10 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
       style: { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" },
       content: [
         txt(editingProgramId ? "Edit custom program" : "New custom program", { fontWeight: "600", fontSize: "12px" }),
-        txt("Program name", { color: C.muted, fontSize: "11px" }),
+        txt("Program name", { color: C.muted, fontSize: "12px" }),
         { kind: "textInput", fieldKey: "prog_name", initialValue: customProgramForm.name, keepTyped: true, style: inputStyle() },
-        txt("Steps (e.g. 25 steady 5m, 60 pulse 5m edge_cap)", { color: C.muted, fontSize: "11px" }),
-        txt("Patterns: steady, pulse, wave, random, escalate, burst · Flags: edge_cap, stealth_cap", { color: C.muted, fontSize: "10.5px" }),
+        txt("Steps (e.g. 25 steady 5m, 60 pulse 5m edge_cap)", { color: C.muted, fontSize: "12px" }),
+        txt("Patterns: steady, pulse, wave, random, escalate, burst · Flags: edge_cap, stealth_cap", { color: C.muted, fontSize: "11.5px" }),
         { kind: "textInput", fieldKey: "prog_steps", initialValue: customProgramForm.steps, keepTyped: true, style: inputStyle() },
         { kind: "checkboxInput", fieldKey: "prog_repeat", label: "Repeat program", initialValue: customProgramForm.repeat, style: checkboxStyle() },
         btn("Save custom program", "prog_save_custom", {}, { background: C.accent, color: "#ffffff", border: "none" })
@@ -5543,32 +5583,49 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
     });
   }
 
-  out.push(txt("Auto-Edge (Requires Pulse)", { fontSize: "12px", fontWeight: "600" }));
+  out.push(txt("Auto-Edge", { fontSize: "12px", fontWeight: "600" }));
   if (!pulseConnected || !state.settings.integrations.pulse) {
-    out.push(txt("Requires Pulse", { color: C.muted, fontSize: "11px" }));
+    out.push(txt("Auto-Edge needs the Pulse app in this story, with Pulse on in Settings.", { color: C.muted, fontSize: "12px" }));
   } else if (!activeDev || !s) {
-    out.push(txt("Equip a toy in Devices to configure Auto-Edge.", { color: C.muted, fontSize: "11px" }));
+    out.push(txt("Equip a toy in Devices to configure Auto-Edge.", { color: C.muted, fontSize: "12px" }));
   } else {
     const ae = s.autoEdge || { enabled: false, targetEdges: 3, edgesHit: 0, pauseMode: "turns" as const, pauseValue: 2, resumeIntensity: 65, resumePattern: "escalate" as const, pausedUntilTs: null, pausedTurnsLeft: 0, finishAfterTarget: false };
     out.push({
       kind: "box",
       style: { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" },
       content: [
-        ...(ae.enabled ? [txt(`Active · Edges ${ae.edgesHit}/${ae.targetEdges}${ae.pausedUntilTs !== null || ae.pausedTurnsLeft > 0 ? " · Paused" : ""}`, { color: C.ok, fontSize: "11px", fontWeight: "600" })] : []),
+        ...(ae.enabled ? [txt(`Active · Edges ${ae.edgesHit}/${ae.targetEdges}${ae.pausedUntilTs !== null || ae.pausedTurnsLeft > 0 ? " · Paused" : ""}`, { color: C.ok, fontSize: "12px", fontWeight: "600" })] : []),
         {
           kind: "row",
           style: { gap: "4px", flexWrap: "wrap" },
           content: [
             btn(ae.enabled ? "Disable Auto-Edge" : "Enable Auto-Edge", "ae_toggle", { deviceId: activeDev.deviceId }, { background: ae.enabled ? C.danger : C.okBg, color: "#ffffff", border: "none" }),
-            btn(ae.finishAfterTarget ? "Final: Peak" : "Final: Cut", "ae_final", { deviceId: activeDev.deviceId }),
-            btn(`Pause unit: ${ae.pauseMode === "minutes" ? "Minutes" : "Turns"}`, "ae_mode", { deviceId: activeDev.deviceId })
+          ]
+        },
+        // 1.4.1: two plain choices each, in place of the toggles "Final: Cut" and "Pause unit: Turns".
+        txt("After the last edge", { color: C.muted, fontSize: "12px" }),
+        {
+          kind: "row",
+          style: { gap: "4px", flexWrap: "wrap" },
+          content: [
+            btn("Stop the toy", "ae_final", { deviceId: activeDev.deviceId, value: false }, choiceStyle(!ae.finishAfterTarget)),
+            btn("Let them finish", "ae_final", { deviceId: activeDev.deviceId, value: true }, choiceStyle(ae.finishAfterTarget))
+          ]
+        },
+        txt("Count the pause in", { color: C.muted, fontSize: "12px" }),
+        {
+          kind: "row",
+          style: { gap: "4px", flexWrap: "wrap" },
+          content: [
+            btn("Story turns", "ae_mode", { deviceId: activeDev.deviceId, value: "turns" }, choiceStyle(ae.pauseMode !== "minutes")),
+            btn("Phone minutes", "ae_mode", { deviceId: activeDev.deviceId, value: "minutes" }, choiceStyle(ae.pauseMode === "minutes"))
           ]
         },
         {
           kind: "row",
           style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
           content: [
-            txt(`Target edges: ${ae.targetEdges}`, { color: C.muted, fontSize: "11px" }),
+            txt(`Target edges: ${ae.targetEdges}`, { color: C.muted, fontSize: "12px" }),
             btn("-", "ae_adj", { deviceId: activeDev.deviceId, field: "targetEdges", delta: -1 }, { padding: "3px 8px" }),
             btn("+", "ae_adj", { deviceId: activeDev.deviceId, field: "targetEdges", delta: 1 }, { padding: "3px 8px" })
           ]
@@ -5577,7 +5634,7 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
           kind: "row",
           style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
           content: [
-            txt(`Pause length: ${ae.pauseValue} ${ae.pauseMode === "minutes" ? "min" : (ae.pauseValue === 1 ? "turn" : "turns")}`, { color: C.muted, fontSize: "11px" }),
+            txt(`Pause length: ${ae.pauseValue} ${ae.pauseMode === "minutes" ? "min" : (ae.pauseValue === 1 ? "turn" : "turns")}`, { color: C.muted, fontSize: "12px" }),
             btn("-", "ae_adj", { deviceId: activeDev.deviceId, field: "pauseValue", delta: -1 }, { padding: "3px 8px" }),
             btn("+", "ae_adj", { deviceId: activeDev.deviceId, field: "pauseValue", delta: 1 }, { padding: "3px 8px" })
           ]
@@ -5586,14 +5643,14 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
           kind: "row",
           style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
           content: [
-            txt(`Resume: ${ae.resumeIntensity}%`, { color: C.muted, fontSize: "11px" }),
+            txt(`Resume: ${ae.resumeIntensity}%`, { color: C.muted, fontSize: "12px" }),
             btn("-5", "ae_adj", { deviceId: activeDev.deviceId, field: "resumeIntensity", delta: -5 }, { padding: "3px 8px" }),
             btn("+5", "ae_adj", { deviceId: activeDev.deviceId, field: "resumeIntensity", delta: 5 }, { padding: "3px 8px" }),
             ...(["wave", "escalate", "pulse"] as const).map(rp => btn(
               PATTERN_LABEL[rp] || titleWord(rp),
               "ae_pattern",
               { deviceId: activeDev.deviceId, pattern: rp },
-              { fontSize: "11px", padding: "3px 7px", background: ae.resumePattern === rp ? C.accentAlt : C.surfaceAlt, color: "#ffffff" }
+              { fontSize: "12px", padding: "3px 7px", background: ae.resumePattern === rp ? C.accent : C.surfaceAlt, color: "#ffffff" }
             ))
           ]
         }
@@ -5601,14 +5658,18 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
     });
   }
 
-  out.push(txt("Streamr Tip-Vibe Tiers & Goal Burst", { fontSize: "12px", fontWeight: "600" }));
-  out.push(txt("Default tip tiers (edit Goal burst below)", { color: C.muted, fontSize: "10.5px" }));
+  // 1.4.1: closed by default, and open by itself when a toy has the stream as its remote.
+  const streamUsed = Object.keys(p.devices).some(k => p.devices[k].controllerId === "stream");
+  const tipOpen = tipSectionOpen || streamUsed || tipTierEditOpen;
+  out.push(btn(`${tipOpen ? "▾" : "▸"} Stream tips (Streamr)`, "tip_toggle_section", {}, { width: "100%", textAlign: "left", justifyContent: "flex-start", fontWeight: "600" }));
+  if (!tipOpen) return out;
+  out.push(txt("A tip in a live stream runs the toy whose remote is set to Stream. Change the tip levels in the Vibes Data lorebook entry ([TIP_TIERS]).", { color: C.muted, fontSize: "12px" }));
   for (let i = 0; i < p.tipTiers.length; i++) {
     const t = p.tipTiers[i];
-    out.push(txt(`${t.label}: ${t.minCredits}+ credits → ${t.intensity}% ${PATTERN_LABEL[t.pattern] || titleWord(t.pattern)} (${t.durationMinutes}m)`, { color: C.muted, fontSize: "11px" }));
+    out.push(txt(`${t.label}: ${t.minCredits}+ credits → ${t.intensity}% ${PATTERN_LABEL[t.pattern] || titleWord(t.pattern)} (${t.durationMinutes}m)`, { color: C.muted, fontSize: "12px" }));
   }
-  out.push(txt(`Goal burst: ${p.goalBurst.intensity}% ${PATTERN_LABEL[p.goalBurst.pattern] || titleWord(p.goalBurst.pattern)} (${p.goalBurst.durationMinutes}m)`, { color: C.muted, fontSize: "11px" }));
-  out.push(btn(tipTierEditOpen ? "Hide goal burst editor" : "Edit goal burst", "tip_toggle_editor", {}, { fontSize: "11px", alignSelf: "flex-start" }));
+  out.push(txt(`Goal burst: ${p.goalBurst.intensity}% ${PATTERN_LABEL[p.goalBurst.pattern] || titleWord(p.goalBurst.pattern)} (${p.goalBurst.durationMinutes}m)`, { color: C.muted, fontSize: "12px" }));
+  out.push(btn(tipTierEditOpen ? "Hide goal burst editor" : "Edit goal burst", "tip_toggle_editor", {}, { fontSize: "12px", alignSelf: "flex-start" }));
   if (tipTierEditOpen) {
     out.push({
       kind: "box",
@@ -5622,7 +5683,7 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
               kind: "column",
               style: { gap: "3px" },
               content: [
-                txt("Intensity (0-100)", { color: C.muted, fontSize: "11px" }),
+                txt("Intensity (0-100)", { color: C.muted, fontSize: "12px" }),
                 { kind: "numberInput", fieldKey: "goal_intensity", initialValue: goalForm.intensity, style: inputStyle({ width: "90px" }) }
               ]
             },
@@ -5630,17 +5691,17 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
               kind: "column",
               style: { gap: "3px" },
               content: [
-                txt("Duration (1-60 min)", { color: C.muted, fontSize: "11px" }),
+                txt("Duration (1-60 min)", { color: C.muted, fontSize: "12px" }),
                 { kind: "numberInput", fieldKey: "goal_duration", initialValue: goalForm.duration, style: inputStyle({ width: "90px" }) }
               ]
             }
           ]
         },
-        txt("Pattern", { color: C.muted, fontSize: "11px" }),
+        txt("Pattern", { color: C.muted, fontSize: "12px" }),
         {
           kind: "row",
           style: { flexWrap: "wrap", gap: "4px" },
-          content: VALID_PATTERNS.map(pat => btn(PATTERN_LABEL[pat] || titleWord(pat), "goal_pick_pat", { pattern: pat }, { fontSize: "11px", padding: "3px 7px", background: goalForm.pattern === pat ? C.accentAlt : C.surfaceAlt, color: "#ffffff" }))
+          content: VALID_PATTERNS.map(pat => btn(PATTERN_LABEL[pat] || titleWord(pat), "goal_pick_pat", { pattern: pat }, { fontSize: "12px", padding: "3px 7px", background: goalForm.pattern === pat ? C.accent : C.surfaceAlt, color: "#ffffff" }))
         },
         btn("Save goal burst", "goal_save", {}, { background: C.accent, color: "#ffffff", border: "none" })
       ]
@@ -5649,23 +5710,56 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
   return out;
 }
 
+function savedProfileText(id: string): { limits: string; note: string } {
+  const ov = ensureProfile(id).overrides;
+  return { limits: Array.isArray(ov.limits) ? ov.limits.join(", ") : "", note: ov.note || "" };
+}
+
+// 1.4.1: shows the contact with its unsaved draft, or with its saved profile.
+function openProfileFor(id: string): void {
+  editingContactId = id;
+  const dr = profileDrafts[id];
+  if (dr) {
+    profileForm = { ...dr.form, owns: [...dr.form.owns] };
+    profileDirty = true;
+    return;
+  }
+  const ov = ensureProfile(id).overrides;
+  profileForm = {
+    style: ov.style || "",
+    wearAttitude: ov.wearAttitude || "",
+    publicPlay: ov.publicPlay || "",
+    reaction: ov.reaction || "",
+    owns: Array.isArray(ov.owns) ? [...ov.owns] : []
+  };
+  profileDirty = false;
+}
+
+// 1.4.1: keeps the changes of the open contact before the screen shows another contact or tab.
+function stashProfileDraft(drafts: Record<string, any>): void {
+  if (!editingContactId) return;
+  const saved = savedProfileText(editingContactId);
+  const old = profileDrafts[editingContactId];
+  const limits = typeof drafts.prof_limits === "string" ? drafts.prof_limits : (old ? old.limits : saved.limits);
+  const note = typeof drafts.prof_note === "string" ? drafts.prof_note : (old ? old.note : saved.note);
+  if (profileDirty || limits.trim() !== saved.limits.trim() || note.trim() !== saved.note.trim()) {
+    profileDrafts[editingContactId] = { form: { ...profileForm, owns: [...profileForm.owns] }, limits, note };
+  } else {
+    delete profileDrafts[editingContactId];
+  }
+}
+
 function buildProfileScreen(): ExtUiNode[] {
   const adults = adultCharacters();
   if (!adults.length) {
     return [txt("No adult contacts available.", { color: C.muted })];
   }
   if (!editingContactId || !adults.some(a => a.id === editingContactId)) {
-    editingContactId = adults[0].id;
-    const initOv = ensureProfile(editingContactId).overrides;
-    profileForm = {
-      style: initOv.style || "",
-      wearAttitude: initOv.wearAttitude || "",
-      publicPlay: initOv.publicPlay || "",
-      reaction: initOv.reaction || "",
-      owns: Array.isArray(initOv.owns) ? [...initOv.owns] : []
-    };
-    profileDirty = false;
+    openProfileFor(adults[0].id);
   }
+  const draft = profileDrafts[editingContactId] || null;
+  const unsaved = profileDirty || !!draft;
+  const savedText = savedProfileText(editingContactId);
   const ov = ensureProfile(editingContactId).overrides;
   const eff = getEffectiveProfile(editingContactId);
   const loreOwns = (loreTagsByChar[editingContactId] && Array.isArray(loreTagsByChar[editingContactId].owns))
@@ -5677,13 +5771,13 @@ function buildProfileScreen(): ExtUiNode[] {
     style: { flexWrap: "wrap", gap: "4px" },
     content: [
       btn("Default", "prof_pick_field", { field, value: "" }, {
-        fontSize: "11px",
+        fontSize: "12px",
         padding: "3px 7px",
-        background: !profileForm[field] ? C.accentAlt : C.surfaceAlt,
+        background: !profileForm[field] ? C.accent : C.surfaceAlt,
         color: !profileForm[field] ? "#ffffff" : C.text
       }),
       ...values.map(v => btn(titleWord(v), "prof_pick_field", { field, value: v }, {
-        fontSize: "11px",
+        fontSize: "12px",
         padding: "3px 7px",
         background: profileForm[field] === v ? C.accent : C.surfaceAlt,
         color: profileForm[field] === v ? "#ffffff" : C.text
@@ -5691,34 +5785,37 @@ function buildProfileScreen(): ExtUiNode[] {
     ]
   });
   return [
-    txt("Contact Profile", { fontSize: "14px", fontWeight: "700" }),
+    txt("Profiles", { fontSize: "14px", fontWeight: "700" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: adults.map(a => btn(
-        a.name,
+        `${a.name}${profileDrafts[a.id] && a.id !== editingContactId ? " •" : ""}`,
         "prof_pick",
         { contactId: a.id },
-        { background: editingContactId === a.id ? C.accent : C.surfaceAlt, color: editingContactId === a.id ? "#ffffff" : C.text, fontSize: "11px" }
+        { background: editingContactId === a.id ? C.accent : C.surfaceAlt, color: editingContactId === a.id ? "#ffffff" : C.text, fontSize: "12px" }
       ))
     },
-    ...(conflict ? [txt(conflict, { color: C.warn, fontSize: "11px" })] : []),
-    txt(`Style (current: ${titleWord(eff.style || "tease")})`, { color: C.muted, fontSize: "11px" }),
+    ...(Object.keys(profileDrafts).some(k => k !== editingContactId && adults.some(a => a.id === k))
+      ? [txt("• has unsaved changes", { color: C.warn, fontSize: "12px" })]
+      : []),
+    ...(conflict ? [txt(conflict, { color: C.warn, fontSize: "12px" })] : []),
+    txt(`Style (current: ${titleWord(eff.style || "tease")})`, { color: C.muted, fontSize: "12px" }),
     chipRow("style", VALID_STYLES),
-    txt(`Wear attitude (current: ${titleWord(eff.wearAttitude || "neutral")})`, { color: C.muted, fontSize: "11px" }),
+    txt(`Wear attitude (current: ${titleWord(eff.wearAttitude || "neutral")})`, { color: C.muted, fontSize: "12px" }),
     chipRow("wearAttitude", VALID_ATTITUDES),
-    txt(`Public play (current: ${titleWord(eff.publicPlay || "cautious")})`, { color: C.muted, fontSize: "11px" }),
+    txt(`Public play (current: ${titleWord(eff.publicPlay || "cautious")})`, { color: C.muted, fontSize: "12px" }),
     chipRow("publicPlay", VALID_PUBLIC_PLAY),
-    txt(`Reaction (current: ${titleWord(eff.reaction || "quiet")})`, { color: C.muted, fontSize: "11px" }),
+    txt(`Reaction (current: ${titleWord(eff.reaction || "quiet")})`, { color: C.muted, fontSize: "12px" }),
     chipRow("reaction", VALID_REACTIONS),
-    txt(`Owned toys${loreOwns.length ? ` (lorebook: ${loreOwns.map(x => titleWord(x)).join(", ")})` : ""}`, { color: C.muted, fontSize: "11px" }),
+    txt(`Owned toys${loreOwns.length ? ` (lorebook: ${loreOwns.map(x => titleWord(x)).join(", ")})` : ""}`, { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: ARCHETYPE_DEFS.map(ad => {
         const selected = profileForm.owns.indexOf(ad.id) >= 0;
         return btn(ad.label, "prof_toggle_own", { archetype: ad.id }, {
-          fontSize: "11px",
+          fontSize: "12px",
           padding: "3px 7px",
           background: selected ? C.accent : C.surfaceAlt,
           color: selected ? "#ffffff" : C.text,
@@ -5726,11 +5823,18 @@ function buildProfileScreen(): ExtUiNode[] {
         });
       })
     },
-    txt("Hard limits (comma-separated)", { color: C.muted, fontSize: "11px" }),
-    { kind: "textInput", fieldKey: "prof_limits", initialValue: Array.isArray(ov.limits) ? ov.limits.join(", ") : "", keepTyped: true, style: inputStyle() },
-    txt("Note", { color: C.muted, fontSize: "11px" }),
-    { kind: "textInput", fieldKey: "prof_note", initialValue: ov.note || "", keepTyped: true, style: inputStyle() },
-    btn(profileDirty ? "Save profile (unsaved changes)" : "Save profile", "prof_save", {}, { background: profileDirty ? C.accentAlt : C.accent, color: "#ffffff", border: "none", fontWeight: "600" })
+    txt("Hard limits (comma-separated)", { color: C.muted, fontSize: "12px" }),
+    { kind: "textInput", fieldKey: "prof_limits", initialValue: draft ? draft.limits : savedText.limits, keepTyped: true, style: inputStyle() },
+    txt("Note", { color: C.muted, fontSize: "12px" }),
+    { kind: "textInput", fieldKey: "prof_note", initialValue: draft ? draft.note : savedText.note, keepTyped: true, style: inputStyle() },
+    {
+      kind: "row",
+      style: { gap: "6px", flexWrap: "wrap" },
+      content: [
+        btn(unsaved ? "Save profile (unsaved changes)" : "Save profile", "prof_save", {}, { background: C.accent, color: "#ffffff", border: "none", fontWeight: "600", flex: "1" }),
+        ...(unsaved ? [btn("Discard changes", "prof_discard", {}, { flex: "1" })] : [])
+      ]
+    }
   ];
 }
 
@@ -5747,11 +5851,11 @@ function buildSettingsScreen(): ExtUiNode[] {
   });
   return [
     txt("Settings", { fontSize: "14px", fontWeight: "700" }),
-    txt(`Vibes v${APP_VERSION} · Host API ${extClient.hostApiVersion} · Pulse: ${pulseConnected ? "connected" : "standalone"}`, { color: C.muted, fontSize: "10.5px" }),
+    txt(`Vibes v${APP_VERSION} · Host API ${extClient.hostApiVersion} · Pulse: ${pulseConnected ? "connected" : "standalone"}`, { color: C.muted, fontSize: "11.5px" }),
     card("Play & Safety", [
       { kind: "checkboxInput", fieldKey: "set_consent", label: "Contact consent check (accept/refuse on equip)", initialValue: s.consentCheck, changeActionId: "set_toggle", style: checkboxStyle() },
       { kind: "checkboxInput", fieldKey: "set_battery", label: "Battery simulation", initialValue: s.batterySim, changeActionId: "set_toggle", style: checkboxStyle() },
-      { kind: "checkboxInput", fieldKey: "set_overstim", label: "Overstim Guard", initialValue: s.overstimGuard, changeActionId: "set_toggle", style: checkboxStyle() },
+      { kind: "checkboxInput", fieldKey: "set_overstim", label: "Overstim Guard: stop or soften a toy after a climax (needs Pulse)", initialValue: s.overstimGuard, changeActionId: "set_toggle", style: checkboxStyle() },
       {
         kind: "row",
         style: { gap: "4px" },
@@ -5759,14 +5863,14 @@ function buildSettingsScreen(): ExtUiNode[] {
           hm === "stop" ? "On climax: Stop (0)" : "On climax: Gentle (10)",
           "set_hold_mode",
           { mode: hm },
-          { flex: "1", fontSize: "11px", background: s.overstimHoldMode === hm ? C.accent : C.surfaceAlt, color: s.overstimHoldMode === hm ? "#ffffff" : C.text },
+          { flex: "1", fontSize: "12px", background: s.overstimHoldMode === hm ? C.accent : C.surfaceAlt, color: s.overstimHoldMode === hm ? "#ffffff" : C.text },
           !s.overstimGuard
         ))
       },
       { kind: "checkboxInput", fieldKey: "set_panty_auto", label: "Auto-unequip panty when underwear removed", initialValue: s.pantyAutoUnequip, changeActionId: "set_toggle", style: checkboxStyle() }
     ]),
     card("Remote & Messenger", [
-      txt("AI contact controller", { color: C.muted, fontSize: "11px" }),
+      txt("AI contact controller", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { gap: "4px" },
@@ -5778,7 +5882,7 @@ function buildSettingsScreen(): ExtUiNode[] {
         ))
       },
       { kind: "checkboxInput", fieldKey: "set_bg_mischief", label: "Background contact mischief (contact can text and adjust toy)", initialValue: s.backgroundMischief, changeActionId: "set_toggle", style: checkboxStyle() },
-      txt("Messenger status bar button", { color: C.muted, fontSize: "11px" }),
+      txt("Messenger status bar button", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { gap: "4px" },
@@ -5790,14 +5894,14 @@ function buildSettingsScreen(): ExtUiNode[] {
         ))
       },
       { kind: "checkboxInput", fieldKey: "set_modal_auto_rp", label: "Auto-send Quick Remote changes as Messenger roleplay", initialValue: s.modalAutoSendRp, changeActionId: "set_toggle", style: checkboxStyle() },
-      txt("Sends and closes Quick Remote on each tap.", { color: C.muted, fontSize: "10.5px" })
+      txt("Sends and closes Quick Remote on each tap.", { color: C.muted, fontSize: "11.5px" })
     ]),
     card("Context & Integrations", [
       { kind: "checkboxInput", fieldKey: "set_story_ctx", label: "Story context output", initialValue: s.storyContext, changeActionId: "set_toggle", style: checkboxStyle() },
       { kind: "checkboxInput", fieldKey: "set_chat_ctx", label: "Chat context output", initialValue: s.chatContext, changeActionId: "set_toggle", style: checkboxStyle() },
       { kind: "checkboxInput", fieldKey: "set_visual_tags", label: "Live-scene visual cue tags", initialValue: s.visualTags, changeActionId: "set_toggle", style: checkboxStyle() },
       { kind: "checkboxInput", fieldKey: "set_ext_cmd", label: "Allow other apps to control toys", initialValue: s.allowExternalCommands, changeActionId: "set_toggle", style: checkboxStyle() },
-      txt("Integrations", { color: C.muted, fontSize: "11px" }),
+      txt("Integrations", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { flexWrap: "wrap", gap: "4px" },
@@ -5805,9 +5909,11 @@ function buildSettingsScreen(): ExtUiNode[] {
           `${INTEGRATION_LABEL[ik]}: ${s.integrations[ik] ? "On" : "Off"}`,
           "set_integ_toggle",
           { key: ik },
-          { fontSize: "11px", background: s.integrations[ik] ? C.okBg : C.surfaceAlt, color: s.integrations[ik] ? "#ffffff" : C.muted }
+          { fontSize: "12px", background: s.integrations[ik] ? C.okBg : C.surfaceAlt, color: s.integrations[ik] ? "#ffffff" : C.muted }
         ))
-      }
+      },
+      // 1.4.1: Vibes sees Pulse, but not whether Dressr, Mapr or Streamr are in the story.
+      txt(`Pulse ${pulseConnected ? "is in this story." : "is not in this story."} A switch has an effect only when its app is in the story.`, { color: C.muted, fontSize: "12px" })
     ]),
     card("Data & Diagnostics", [
       {
@@ -5815,10 +5921,26 @@ function buildSettingsScreen(): ExtUiNode[] {
         style: { gap: "4px" },
         content: [
           btn("Save to Lorebook", "data_save", {}, { flex: "1", background: C.accentAlt, color: "#ffffff", border: "none" }),
-          btn("Load from Lorebook", "data_load", {}, { flex: "1" })
+          btn("Load from Lorebook", "data_load_ask", {}, { flex: "1" })
         ]
       },
-      foldSection("Preview context", previewOpen, "set_fold_preview", [txt(preview, { fontSize: "11px", color: C.muted })])
+      // 1.4.1: Load replaces the data in Vibes, so it asks first.
+      ...(confirmDataLoad ? [{
+        kind: "column" as const,
+        style: { gap: "4px", padding: "6px", borderRadius: "6px", border: `1px solid ${C.warn}` },
+        content: [
+          txt("Load writes the Vibes Data lorebook entry over the settings, and over toys and profiles with the same name. Your other toys stay.", { color: C.warn, fontSize: "12px" }),
+          {
+            kind: "row" as const,
+            style: { gap: "4px" },
+            content: [
+              btn("Load now", "data_load", {}, { flex: "1", background: C.danger, color: "#ffffff", border: "none", fontWeight: "600" }),
+              btn("Cancel", "data_load_cancel", {}, { flex: "1" })
+            ]
+          }
+        ]
+      }] : []),
+      foldSection("Preview context", previewOpen, "set_fold_preview", [txt(preview, { fontSize: "12px", color: C.muted })])
     ])
   ];
 }
@@ -5881,8 +6003,8 @@ async function renderApp(opts: { resetDrafts?: boolean; initialDrafts?: Record<s
         borderTop: "1px solid rgba(248,113,113,0.35)"
       },
       content: [
-        txt(`${runningCount} active ${runningCount === 1 ? "toy" : "toys"} running`, { color: C.dangerText, fontSize: "11px", fontWeight: "600" }),
-        btn("STOP ALL", "stop_all", {}, { background: C.danger, color: "#ffffff", border: "none", fontWeight: "700", padding: "3px 8px", fontSize: "11px" })
+        txt(`${runningCount} active ${runningCount === 1 ? "toy" : "toys"} running`, { color: C.dangerText, fontSize: "12px", fontWeight: "600" }),
+        btn("STOP ALL", "stop_all", {}, { background: C.danger, color: "#ffffff", border: "none", fontWeight: "700", padding: "3px 8px", fontSize: "12px" })
       ]
     });
   }
@@ -5988,9 +6110,20 @@ async function sendPendingModalRp(): Promise<boolean> {
   }
 }
 
-async function recordModalRpChange(p: VibesPersonaState, text: string, deviceId?: string, actionKey?: string): Promise<boolean> {
+async function recordModalRpChange(p: VibesPersonaState, text: string, deviceId?: string, actionKey?: string, startInt?: number): Promise<boolean> {
   if (!lastModalParams || !lastModalParams.contactId) return false;
-  const key = `${deviceId || "all"}:${actionKey || "change"}`;
+  // 1.4.1: intensity and pattern of one toy share one part, which describes the end state.
+  // Before, High then Wave gave "up to 85% steady" and then "to the wave pattern at 85%".
+  const isState = actionKey === "set" || actionKey === "pattern";
+  const key = `${deviceId || "all"}:${isState ? "state" : (actionKey || "change")}`;
+  const sameDraft = !!pendingModalRp && pendingModalRp.threadId === lastModalParams.threadId;
+  if (isState && deviceId && p.devices[deviceId] && !state.settings.modalAutoSendRp) {
+    const d = p.devices[deviceId];
+    const prevPart = sameDraft ? pendingModalRp!.parts.find(x => x.key === key) : undefined;
+    const from = prevPart && typeof prevPart.startInt === "number" ? prevPart.startInt : (typeof startInt === "number" ? startInt : d.intensity);
+    text = d.intensity !== from ? describeModalRpChange(p, d, "set", from) : describeModalRpChange(p, d, "pattern");
+    startInt = from;
+  }
   if (state.settings.modalAutoSendRp && p.mutedThreads.indexOf(lastModalParams.threadId) < 0) {
     pendingModalRp = {
       threadId: lastModalParams.threadId,
@@ -6001,9 +6134,8 @@ async function recordModalRpChange(p: VibesPersonaState, text: string, deviceId?
     };
     return await sendPendingModalRp();
   }
-  const sameThread = pendingModalRp && pendingModalRp.threadId === lastModalParams.threadId;
-  const parts = sameThread ? pendingModalRp!.parts.filter(x => x.key !== key) : [];
-  parts.push({ key, text });
+  const parts = sameDraft ? pendingModalRp!.parts.filter(x => x.key !== key) : [];
+  parts.push({ key, text, ...(typeof startInt === "number" ? { startInt } : {}) });
   pendingModalRp = {
     threadId: lastModalParams.threadId,
     contactId: lastModalParams.contactId,
@@ -6051,7 +6183,7 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
   const notice = noticeBanner();
   if (notice) content.push(notice);
   if (isMuted) {
-    content.push(txt("Vibes is muted for this chat.", { color: C.warn, fontSize: "11px" }));
+    content.push(txt("Vibes is muted for this chat.", { color: C.warn, fontSize: "12px" }));
   }
   if (wearerIds.length > 1) {
     content.push({
@@ -6061,7 +6193,7 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
         wid === activePersonaId ? `${activePersonaName} (You)` : getContactName(wid),
         "modal_wearer",
         { wearerId: wid },
-        { background: modalActiveWearerId === wid ? C.accent : C.surfaceAlt, color: modalActiveWearerId === wid ? "#ffffff" : C.text, fontSize: "11px" }
+        { background: modalActiveWearerId === wid ? C.accent : C.surfaceAlt, color: modalActiveWearerId === wid ? "#ffffff" : C.text, fontSize: "12px" }
       ))
     });
   }
@@ -6081,13 +6213,13 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
         flexDirection: "column"
       },
       content: [
-        txt(`RP: ${pendingModalRp.text}`, { color: C.info, fontSize: "11px" }),
+        txt(`RP: ${pendingModalRp.text}`, { color: C.info, fontSize: "12px" }),
         {
           kind: "row",
           style: { gap: "4px", flexWrap: "wrap" },
           content: [
-            btn("Send to chat & react", "modal_send_rp", {}, { background: C.accent, color: "#ffffff", border: "none", fontWeight: "600", fontSize: "11px" }),
-            btn("Discard", "modal_clear_rp", {}, { fontSize: "11px" })
+            btn("Send to chat & react", "modal_send_rp", {}, { background: C.accent, color: "#ffffff", border: "none", fontWeight: "600", fontSize: "12px" }),
+            btn("Discard", "modal_clear_rp", {}, { fontSize: "12px" })
           ]
         }
       ]
@@ -6099,25 +6231,25 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     const labelName = modalActiveWearerId ? getContactName(modalActiveWearerId) : (isGroup ? "group" : getContactName(contactId));
     content.push(txt(`${labelName} wears no toy yet.`, { color: C.muted }));
     if (giveOptions.length) {
-      content.push(txt(`Put a toy on ${labelName}:`, { fontWeight: "600", fontSize: "11px" }), ...giveOptions);
+      content.push(txt(`Put a toy on ${labelName}:`, { fontWeight: "600", fontSize: "12px" }), ...giveOptions);
     }
     content.push(btn(
       `+ Equip / Pair toy for ${labelName}`,
       "modal_open_app",
       { screen: "devices" },
       giveOptions.length
-        ? { fontSize: "11px", alignSelf: "flex-start" }
+        ? { fontSize: "12px", alignSelf: "flex-start" }
         : { background: C.accent, color: "#ffffff", border: "none", alignSelf: "flex-start" }
     ));
   } else if (giveOptions.length) {
-    content.push(txt(`Put a toy on ${getContactName(modalActiveWearerId)}:`, { fontWeight: "600", fontSize: "11px" }), ...giveOptions);
+    content.push(txt(`Put a toy on ${getContactName(modalActiveWearerId)}:`, { fontWeight: "600", fontSize: "12px" }), ...giveOptions);
   }
   content.push({
     kind: "row",
     style: { gap: "4px", marginTop: "4px", flexWrap: "wrap" },
     content: [
       btn("STOP ALL", "modal_stop_all", {}, { background: C.danger, color: "#ffffff", border: "none", fontWeight: "700" }),
-      btn(state.settings.modalAutoSendRp ? "Auto-RP: On" : "Auto-RP: Off", "modal_toggle_autorp", {}, { background: state.settings.modalAutoSendRp ? C.okBg : C.surfaceAlt, color: "#ffffff", fontSize: "11px" }),
+      btn(state.settings.modalAutoSendRp ? "Auto-RP: On" : "Auto-RP: Off", "modal_toggle_autorp", {}, { background: state.settings.modalAutoSendRp ? C.okBg : C.surfaceAlt, color: "#ffffff", fontSize: "12px" }),
       btn(isMuted ? "Unmute chat" : "Mute chat", "modal_toggle_mute", { threadId }),
       btn("Open full Vibes app ›", "modal_open_app", { screen: "remote" })
     ]
@@ -6189,24 +6321,18 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "nav") {
     confirmDeleteDeviceId = null;
-    confirmDeleteProgramId = null;
+    confirmDataLoad = false;
+    // 1.4.1: a tab change keeps the unsaved profile changes as a draft.
+    if (currentScreen === "profile") stashProfileDraft(drafts);
     currentScreen = pl.screen || "remote";
     if (currentScreen === "profile") {
       const adults = adultCharacters();
       if (adults.length && (!editingContactId || !adults.some(a => a.id === editingContactId))) {
         editingContactId = adults[0].id;
       }
-      if (editingContactId) {
-        const initOv = ensureProfile(editingContactId).overrides;
-        profileForm = {
-          style: initOv.style || "",
-          wearAttitude: initOv.wearAttitude || "",
-          publicPlay: initOv.publicPlay || "",
-          reaction: initOv.reaction || "",
-          owns: Array.isArray(initOv.owns) ? [...initOv.owns] : []
-        };
-        profileDirty = false;
-      }
+      if (editingContactId) openProfileFor(editingContactId);
+      await renderApp({ resetDrafts: true });
+      return;
     }
     await renderApp();
     return;
@@ -6269,7 +6395,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await saveState();
     await pushContext();
     await syncChatButton();
-    if (ctx.modalId === "vibes_quick" && d && d.intensity !== prevInt && await recordModalRpChange(p, describeModalRpChange(p, d, "set", prevInt), d.deviceId, "set")) return;
+    if (ctx.modalId === "vibes_quick" && d && d.intensity !== prevInt && await recordModalRpChange(p, describeModalRpChange(p, d, "set", prevInt), d.deviceId, "set", prevInt)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal(true);
     else await renderApp();
     return;
@@ -6288,7 +6414,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await saveState();
     await pushContext();
-    if (ctx.modalId === "vibes_quick" && d && d.pattern !== prevPat && await recordModalRpChange(p, describeModalRpChange(p, d, "pattern"), d.deviceId, "pattern")) return;
+    if (ctx.modalId === "vibes_quick" && d && d.pattern !== prevPat && await recordModalRpChange(p, describeModalRpChange(p, d, "pattern"), d.deviceId, "pattern", d.intensity)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal(true);
     else await renderApp();
     return;
@@ -6424,6 +6550,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     // 1.2.0: a toy from the options keeps the wearer that the player chose in the form.
     const chosenWearerId = id === "dev_pick_toy" ? (deviceForm.wearerId || activePersonaId) : "";
     formOffersToys = id !== "dev_edit";
+    ctrlPickerOpen = false;
     editingDeviceId = d ? d.deviceId : null;
     deviceForm = d
       ? {
@@ -6492,6 +6619,12 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await renderApp();
     return;
   }
+  if (id === "dev_ctrl_more") {
+    keepFormValues(drafts);
+    ctrlPickerOpen = true;
+    await renderApp();
+    return;
+  }
   if (
     id === "dev_pick_wearer" || id === "dev_pick_ctrl" || id === "dev_pick_arch" || id === "dev_pick_noise"
     || id === "dev_pick_conn" || id === "dev_pick_ai" || id === "dev_pick_sync" || id === "dev_pick_sync_mode"
@@ -6519,7 +6652,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         deviceForm.archetype = a;
         deviceForm.noiseProfile = ARCHETYPE_MAP[a].defaultNoise;
         if (!ARCHETYPE_MAP[a].hookAAllowed) deviceForm.hookAEnabled = false;
-        if (a !== "plug" && a !== "chastity_vibe") deviceForm.lockedById = null;
+        if (a !== "plug" && a !== "chastity_vibe") { deviceForm.lockedById = null; deviceForm.chastityLockModifier = false; }
       }
     } else if (id === "dev_pick_noise") {
       const n = String(pl.noise || "whisper") as VibesNoiseProfile;
@@ -6624,7 +6757,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       d.connectionMode = deviceForm.connectionMode;
       d.controllerAiOverride = deviceForm.controllerAiOverride;
       d.pushThroughRefractory = pushThroughRefractory;
-      d.chastityLockModifier = chastityLockModifier;
+      d.chastityLockModifier = (arch === "plug" || arch === "chastity_vibe") && chastityLockModifier;
       d.hookAEnabled = hookAEnabled;
       d.lockedById = (arch === "plug" || arch === "chastity_vibe") ? deviceForm.lockedById : null;
       d.intensity = Math.min(d.intensity, powerMax);
@@ -6638,7 +6771,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       dev.connectionMode = deviceForm.connectionMode;
       dev.controllerAiOverride = deviceForm.controllerAiOverride;
       dev.pushThroughRefractory = pushThroughRefractory;
-      dev.chastityLockModifier = chastityLockModifier;
+      dev.chastityLockModifier = (arch === "plug" || arch === "chastity_vibe") && chastityLockModifier;
       dev.hookAEnabled = hookAEnabled;
       dev.lockedById = (arch === "plug" || arch === "chastity_vibe") ? deviceForm.lockedById : null;
       p.devices[dev.deviceId] = dev;
@@ -6873,9 +7006,9 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
           setDeviceIntensity(p, d, s.autoEdge.resumeIntensity, false, { keepProgram: true });
         }
       } else if (id === "ae_final") {
-        s.autoEdge.finishAfterTarget = !s.autoEdge.finishAfterTarget;
+        s.autoEdge.finishAfterTarget = typeof pl.value === "boolean" ? pl.value : !s.autoEdge.finishAfterTarget;
       } else if (id === "ae_mode") {
-        s.autoEdge.pauseMode = s.autoEdge.pauseMode === "turns" ? "minutes" : "turns";
+        s.autoEdge.pauseMode = pl.value === "turns" || pl.value === "minutes" ? pl.value : (s.autoEdge.pauseMode === "turns" ? "minutes" : "turns");
         s.autoEdge.pauseValue = s.autoEdge.pauseMode === "turns"
           ? clamp(s.autoEdge.pauseValue, 1, 3)
           : clamp(s.autoEdge.pauseValue, 2, 15);
@@ -6897,6 +7030,11 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await saveState();
     await pushContext();
+    await renderApp();
+    return;
+  }
+  if (id === "tip_toggle_section") {
+    tipSectionOpen = !tipSectionOpen;
     await renderApp();
     return;
   }
@@ -6926,17 +7064,20 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "prof_pick") {
-    editingContactId = String(pl.contactId || "");
-    const initOv = editingContactId ? ensureProfile(editingContactId).overrides : {};
-    profileForm = {
-      style: initOv.style || "",
-      wearAttitude: initOv.wearAttitude || "",
-      publicPlay: initOv.publicPlay || "",
-      reaction: initOv.reaction || "",
-      owns: Array.isArray(initOv.owns) ? [...initOv.owns] : []
-    };
-    profileDirty = false;
+    // 1.4.1: the changes of the contact you leave stay as a draft (marked with •).
+    stashProfileDraft(drafts);
+    const next = String(pl.contactId || "");
+    if (next) openProfileFor(next);
     // Without the reset, text typed for one contact shows up at the next one.
+    await renderApp({ resetDrafts: true });
+    return;
+  }
+  if (id === "prof_discard") {
+    if (editingContactId) {
+      delete profileDrafts[editingContactId];
+      openProfileFor(editingContactId);
+      setNotice("Changes discarded.", "info");
+    }
     await renderApp({ resetDrafts: true });
     return;
   }
@@ -6968,15 +7109,21 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     const att = pickDraftOrForm(drafts.prof_attitude, profileForm.wearAttitude);
     const pub = pickDraftOrForm(drafts.prof_public, profileForm.publicPlay);
     const rea = pickDraftOrForm(drafts.prof_reaction, profileForm.reaction);
-    const lims = String(drafts.prof_limits || "").split(",").map(x => x.trim()).filter(x => x && x !== "none" && x !== "n/a" && x !== "-").slice(0, 6);
+    // 1.4.1: without a typed value, the draft or the saved text counts, not an empty field.
+    const keptDraft = profileDrafts[editingContactId];
+    const keptText = savedProfileText(editingContactId);
+    const limitsText = typeof drafts.prof_limits === "string" ? drafts.prof_limits : (keptDraft ? keptDraft.limits : keptText.limits);
+    const noteText = typeof drafts.prof_note === "string" ? drafts.prof_note : (keptDraft ? keptDraft.note : keptText.note);
+    const lims = limitsText.split(",").map(x => x.trim()).filter(x => x && x !== "none" && x !== "n/a" && x !== "-").slice(0, 6);
     ov.style = VALID_STYLES.indexOf(st) >= 0 ? st : undefined;
     ov.wearAttitude = VALID_ATTITUDES.indexOf(att) >= 0 ? att : undefined;
     ov.publicPlay = VALID_PUBLIC_PLAY.indexOf(pub) >= 0 ? pub : undefined;
     ov.reaction = VALID_REACTIONS.indexOf(rea) >= 0 ? rea : undefined;
     ov.owns = profileForm.owns.length ? [...profileForm.owns] : undefined;
     ov.limits = lims;
-    ov.note = String(drafts.prof_note || "").trim().slice(0, 120) || undefined;
+    ov.note = noteText.trim().slice(0, 120) || undefined;
     profileDirty = false;
+    delete profileDrafts[editingContactId];
     setNotice("Profile saved.", "ok");
     await saveState();
     await pushContext();
@@ -7030,7 +7177,13 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await renderApp();
     return;
   }
+  if (id === "data_load_ask" || id === "data_load_cancel") {
+    confirmDataLoad = id === "data_load_ask";
+    await renderApp();
+    return;
+  }
   if (id === "data_load") {
+    confirmDataLoad = false;
     await loadVibesDataFromLorebook();
     await saveState();
     await pushContext();

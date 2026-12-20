@@ -484,7 +484,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.4.0");
+  assert.equal(h.hostState.manifest.version, "1.4.1");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
@@ -1222,7 +1222,7 @@ await test("32. Live archetype picker, haptic_link config controls, and 2-step d
   await h.action("dev_fold_adv");
   await h.action("dev_pick_arch", { archetype: "chastity_vibe" });
   const formText = collectText(h.hostState.lastRender.root).join(" ");
-  assert.ok(formText.includes("Hook A outfit sync") && formText.includes("Keyholder"), "Hook A and Keyholder should show before saving new chastity_vibe");
+  assert.ok(formText.includes("Show the toy in the outfit") && formText.includes("Keyholder"), "The outfit option and Keyholder should show before saving new chastity_vibe");
   await h.action("dev_pick_sync", { deviceId: idA });
   await h.action("dev_pick_sync_mode", { mode: "haptic_link" });
   await h.action("dev_pick_sync_str", { strength: 1.5 });
@@ -1989,8 +1989,10 @@ await test("52. Quick Remote Modal updates in place via app:update-modal and exp
   assert.equal(h.hostState.modalUpdates.length - prevUpdates, 6, "all in-modal actions must use app:update-modal");
 
   // Pending RP accumulates multiple changes instead of overwriting the prior change.
+  // 1.4.1: intensity and pattern of one toy make one sentence about the end state.
   const mTxt = collectText({ content: h.hostState.modals.vibes_quick.content }).join(" ");
-  assert.ok(mTxt.includes("65%") && mTxt.includes("pulse pattern") && mTxt.includes("edge cap on"), "combined RP preview should include preset, pattern, and edge cap");
+  assert.ok(mTxt.includes("on to 65% pulse") && mTxt.includes("edge cap on"), "combined RP preview should include the end state and edge cap");
+  assert.ok(!mTxt.includes("steady") && !mTxt.includes("pulse pattern"), "no second sentence with the old pattern");
 
   // modal_disconnect records RP when disconnecting.
   await h.action("modal_disconnect", { deviceId: id }, {}, undefined, "vibes_quick");
@@ -2080,6 +2082,59 @@ await test("55. Profiles owned-toy toggle and Device Save & Equip flow", async (
   assert.ok(saved && saved.equipped === true, "Save & Equip equips new toy");
   assert.ok(collectText(h.hostState.lastRender.root).join(" ").includes("Active Toys"), "Save & Equip opens Remote tab");
   assert.ok(collectText(h.hostState.lastRender.root).join(" ").includes("Cap 80%"), "Remote card shows powerMax cap when below 100");
+});
+
+await test("56. UI review 1.4.1: profile drafts, one RP sentence, lock options, Load asks, STOP ALL", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const text = () => collectText(h.hostState.lastRender.root).join(" ");
+
+  // Empty Remote: STOP ALL has nothing to stop.
+  assert.ok(buttons(h.hostState.lastRender.root).find(b => b.text === "STOP ALL").disabled === true, "STOP ALL is gray with nothing to stop");
+
+  // A chosen style stays as a draft when you look at another contact, and Discard drops it.
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  await h.action("prof_pick_field", { field: "style", value: "playful" });
+  await h.action("prof_pick", { contactId: ME }, { prof_limits: "pain", prof_note: "" });
+  assert.ok(buttons(h.hostState.lastRender.root).some(b => b.actionId === "prof_pick" && b.text.endsWith(" •")), "the contact with a draft has a dot");
+  await h.action("nav", { screen: "remote" });
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  assert.ok(text().includes("Save profile (unsaved changes)"), "the draft is back");
+  assert.equal(field(h.hostState.lastRender.root, "prof_limits").initialValue, "pain", "typed limits are back");
+  await h.action("prof_save", {}, {});
+  assert.equal(h.getState().profiles.char_mira.overrides.style, "playful");
+  assert.deepEqual(h.getState().profiles.char_mira.overrides.limits, ["pain"]);
+  await h.action("prof_pick_field", { field: "style", value: "cruel" });
+  await h.action("prof_discard");
+  assert.equal(h.getState().profiles.char_mira.overrides.style, "playful", "Discard keeps the saved value");
+  assert.ok(!text().includes("unsaved changes"));
+
+  // The lock options show only for a lockable toy.
+  await h.action("dev_new");
+  await h.action("dev_fold_adv");
+  assert.ok(!text().includes("cannot climax") && !text().includes("Keyholder"), "an egg has no lock options");
+  await h.action("dev_pick_arch", { archetype: "plug" });
+  assert.ok(text().includes("cannot climax") && text().includes("Keyholder"), "a plug has the lock options");
+  assert.ok(!text().includes("Hook A") && !text().includes("orgasm_lock"), "no internal names");
+
+  // Quick Remote: High, then Wave, gives one sentence about the end state.
+  const id = await h.addToy("ReviewEgg", "char_mira", {}, 0, ME);
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  await h.action("dev_preset", { deviceId: id, value: 85 }, {}, undefined, "vibes_quick");
+  await h.action("dev_pattern", { deviceId: id, pattern: "wave" }, {}, undefined, "vibes_quick");
+  const rp = collectText({ content: h.hostState.modals.vibes_quick.content }).find(x => x.indexOf("RP: ") === 0) || "";
+  assert.ok(rp.includes("on to 85% wave"), rp);
+  assert.ok(!rp.includes("steady") && rp.split(".").filter(s => s.trim()).length === 1, "one sentence: " + rp);
+
+  // Load asks first.
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_load_ask");
+  assert.ok(buttons(h.hostState.lastRender.root).some(b => b.actionId === "data_load" && b.text === "Load now"));
+  await h.action("data_load_cancel");
+  assert.ok(!buttons(h.hostState.lastRender.root).some(b => b.actionId === "data_load"));
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);
