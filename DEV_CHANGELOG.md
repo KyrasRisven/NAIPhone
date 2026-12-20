@@ -55,6 +55,7 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `latest.json` holds `code` (a hash of the code without the version stamp). The same code keeps its version, and other code always gets a higher one.
 - `.github/workflows/nightly-on-push.yml` starts `backup-site.yml` on the default branch after a push to `NIGHTLY_BRANCH`. A `push` trigger in `backup-site.yml` itself would run on the pushed branch, and the `github-pages` environment blocks its deploy.
 - With the same commit, release and tool as on the live site, there is no build. With a failed build, the live nightly files stay, and the normal site is still published.
+- `from` in `latest.json` holds the version in the source of a nightly build. The page shows it next to the nightly version: `0.0.0.20261220.528 (from 1.1.0)`.
 - The bridge and the phone needed no change: `Settings › Updates` already takes `https://<owner>.github.io/NAIPhone/nightly`.
 
 ### Chat prompt: outfits with the tier "intimate"

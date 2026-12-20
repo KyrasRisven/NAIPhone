@@ -217,7 +217,8 @@ async function main() {
             }
             // 0.0.0 for a script with no release yet, so each first version is higher.
             const v = nightlyVersion(r ? r.version : "0.0.0", b.at, hash, liveOf.get(k));
-            chosen.set(k, { ...b, version: v, release: "nightly", code: hash, text: stamp(b, v, stable.bridgeVersion) });
+            // from: the version in the source, which the page shows next to the nightly version.
+            chosen.set(k, { ...b, version: v, from: b.version, release: "nightly", code: hash, text: stamp(b, v, stable.bridgeVersion) });
         }
     } catch (e) {
         failed = e.message;
@@ -258,16 +259,17 @@ async function main() {
     });
     const list = {
         source: stable.source, branch: BRANCH, commit, stable: stable.digest, tool: me, ...(failed ? { failed: true } : {}), tag: stable.tag, name: `${stable.name} (nightly builds)`,
-        publishedAt: stable.publishedAt, bridgeVersion: b.version, bridge: { version: b.version, release: b.release, ...(b.code ? { code: b.code } : {}), sha: sha(b.text) }, scripts
+        publishedAt: stable.publishedAt, bridgeVersion: b.version, bridge: { version: b.version, release: b.release, ...(b.from ? { from: b.from } : {}), ...(b.code ? { code: b.code } : {}), sha: sha(b.text) }, scripts
     };
     // backup-site.yml compares the digest with the live site.
     fs.writeFileSync(path.join(dir, "latest.json"), JSON.stringify({ digest: sha(JSON.stringify(list)), ...list }, null, 1) + "\n");
     const index = path.join(SITE, "index.html");
     if (fs.existsSync(index)) {
         const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        const from = (s) => s.release === "nightly" && s.from ? ` (from ${esc(s.from)})` : "";
         fs.appendFileSync(index, `<h2>Nightly builds</h2>
-<p>For testers. These builds are not released and can have bugs. <a href="nightly/latest/${BRIDGE_FILE}">bridge ${esc(b.version)}</a></p>
-<ul>${scripts.map(s => `<li><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}</li>`).join("")}</ul>
+<p>For testers. These builds are not released and can have bugs. <a href="nightly/latest/${BRIDGE_FILE}">bridge ${esc(b.version)}</a>${from(b)}</p>
+<ul>${scripts.map(s => `<li><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${from(s)}</li>`).join("")}</ul>
 `);
     }
     console.log(`\nNightly builds of ${BRANCH} at ${commit.slice(0, 7) || "no commit"}`);

@@ -171,6 +171,8 @@ The workflow makes the version from the last release and the time (UTC) of the l
 | `9.1.12` | the next release, which replaces each nightly build of 9.1.11 |
 
 - The nightly build uses the version of the last release, also when the source already says 9.1.12.
+- A script with no release yet starts with `0.0.0`, for example `0.0.0.20261220.528`.
+- The Pages site shows the version in the source next to the nightly version, for example `0.0.0.20261220.528 (from 1.1.0)`.
 - An app with no change since its last release keeps its normal version.
 - Two builds with different code never have the same version. If the new commit has an older time, the version goes up by one minute.
 - If the build or its check fails, the last nightly builds stay. The run shows a warning, and the normal site is not affected.
