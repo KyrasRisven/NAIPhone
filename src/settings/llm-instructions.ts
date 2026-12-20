@@ -652,7 +652,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
                 "Generate an adult paid-subscription post for ${AUTHOR_LABEL} as an adult content creator.",
                 "This post includes visual content (photo or video preview — from a candid selfie to a staged shoot).",
                 "The post must include ${OPENNESS}${FETISH_PART}${COLLAB_PART}${TRIVIA_PART}",
-                "Write a brief, intriguing caption (1-24 words), followed on new lines by an image prompt using the IMAGE SENDING PROTOCOL above (with rating, ⦗...⦘, and ⟬⟨Name⟩, ⦇appearance⦈, ...⟭).",
+                "Write a brief, intriguing caption (1-24 words), followed on new lines by an image prompt using the IMAGE SENDING PROTOCOL above (with rating, ⦗...⦘, and ⟬⟨Real Name⟩, ⦇appearance⦈, ...⟭ — always use each known character's real name inside ⟨⟩, never their Lustron alias/pseudonym).",
                 "Output ONLY the caption and image prompt block.",
                 "Example:",
                 "",

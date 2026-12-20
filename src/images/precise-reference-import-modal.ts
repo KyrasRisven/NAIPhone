@@ -132,13 +132,14 @@ function collectPreciseReferenceContactIds(
     promptForParse: string,
     allContacts: ChatContact[],
     loreKeysById: Map<string, string[]>,
-    senderContact?: ChatContact | null
+    senderContact?: ChatContact | null,
+    nameAliases?: Record<string, string>
 ): string[] {
     if (!promptForParse.includes("\u2997") && !promptForParse.includes("\u27ec")) return [];
     const ordered: string[] = [];
     const seen = new Set<string>();
     const pushId = (namePart: string, fallback?: ChatContact | null) => {
-        const c = findContactByAngleName(namePart, allContacts, loreKeysById, fallback);
+        const c = findContactByAngleName(namePart, allContacts, loreKeysById, fallback, nameAliases);
         if (!c?.lorebookId || seen.has(c.lorebookId)) return;
         seen.add(c.lorebookId);
         ordered.push(c.lorebookId);

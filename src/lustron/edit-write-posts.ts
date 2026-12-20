@@ -49,7 +49,11 @@ async function openLustronEditPostModal(creatorId: string, postId: string): Prom
                                         const _curReq = ((await getImageRequests() as Record<string, any>) || {})[fp.id] || {};
                                         const _curAspect = getImageRequestDimensions(_curReq, lustronAspectToGen(fp.aspect)).aspect;
                                         // 8.71.0: a new prompt gets a new seed, so the old cached photo is replaced.
-                                        await upsertImgRequest(fp.id, fp.content, _curAspect, true, false, _snd, { sourceApp: "lustron" });
+                                        await upsertImgRequest(fp.id, fp.content, _curAspect, true, false, _snd, {
+                                            sourceApp: "lustron",
+                                            skipLocation: true,
+                                            nameAliases: lustronBuildNameAliasMap(fresh, _st)
+                                        });
                                     } catch (e) { api.v1.error("[Lustron] could not update the photo prompt", e); }
                                 }
                                 if (pollKeys.length && fp.content && typeof fp.content === "object") {
