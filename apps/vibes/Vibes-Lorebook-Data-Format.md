@@ -95,6 +95,7 @@ You save and load the block by hand, with buttons in the Vibes settings (1.1.0).
 | `panty_auto_unequip` | `true`, `false`: a `panty` toy comes off with the underwear | `false` |
 | `visual_tags` | `true`, `false`: add subtle live-scene expression cue tags to generated images (API 1.13, `1.3.0+`) | `true` |
 | `background_mischief` | `true`, `false`: let an adult contact holding your remote text you and turn the toy on during background ticks (`1.3.0+`) | `false` |
+| `modal_auto_send_rp` | `true`, `false`: automatically send Quick Remote Modal setting changes to Messenger as roleplay narration (`1.3.1+`) | `false` |
 
 ### `[PROFILE: Name]`
 

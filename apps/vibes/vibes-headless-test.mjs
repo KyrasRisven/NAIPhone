@@ -106,7 +106,9 @@ function createVibesHarness(opts = {}) {
     visualTagsLog: [],
     generationBusy: false,
     appendedMessages: [],
-    appendAdded: 1
+    appendAdded: 1,
+    roleplaySent: [],
+    roleplayError: null
   };
 
   const storyStorage = new Map();
@@ -249,6 +251,13 @@ function createVibesHarness(opts = {}) {
       } else if (m === "appendThreadMessages") {
         hostState.appendedMessages.push(p);
         reply(true, { added: hostState.appendAdded });
+      } else if (m === "sendThreadRoleplay") {
+        if (hostState.roleplayError) {
+          reply(false, null, hostState.roleplayError);
+        } else {
+          hostState.roleplaySent.push(p);
+          reply(true, { msgId: "rp_" + hostState.roleplaySent.length, triggered: p.triggerReply !== false });
+        }
       } else {
         reply(true, { ok: true });
       }
@@ -475,7 +484,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.3.0");
+  assert.equal(h.hostState.manifest.version, "1.3.1");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
@@ -1845,6 +1854,75 @@ await test("49. Let contact act now redraws on success, hold, invalid JSON, erro
   assert.equal(h.hostState.modalUpdates[h.hostState.modalUpdates.length - 1].type, "app:update-modal");
   const modalTxt = collectText(h.hostState.modalUpdates[h.hostState.modalUpdates.length - 1]).join(" ");
   assert.ok(modalTxt.includes("Mira kept ActEgg at 60% (wave)."), "modal shows updated notice");
+});
+
+await test("50. Quick Remote Modal roleplay message (preview, send, error retry, Auto-RP, mute, round-trip)", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("ModalEgg", "char_mira", { dev_noise: "whisper" }, 0, "__PROTAGONIST__");
+
+  // Open Quick Remote Modal for Mira.
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  assert.ok(h.hostState.modals.vibes_quick, "modal opened");
+
+  // Preset, pattern, and edge changes inside vibes_quick show RP preview without auto-sending.
+  await h.action("dev_preset", { deviceId: id, value: 65 }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 0, "Auto-RP is off by default");
+  let mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
+  assert.ok(mTxt.includes("RP:") && mTxt.includes("Send to chat & react"), "shows RP preview and send button");
+  assert.ok(mTxt.includes("65%"), "preview includes intensity");
+
+  await h.action("dev_pattern", { deviceId: id, pattern: "pulse" }, {}, undefined, "vibes_quick");
+  await h.action("dev_edge", { deviceId: id }, {}, undefined, "vibes_quick");
+  mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
+  assert.ok(mTxt.includes("edge cap on"), "edge toggle updates RP preview");
+
+  // Host error preserves pending RP and keeps modal open with warning.
+  h.hostState.roleplayError = "A reply is already generating";
+  await h.action("modal_send_rp", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 0, "error prevents send");
+  assert.ok(h.hostState.modals.vibes_quick, "modal stays open on error");
+  mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
+  assert.ok(mTxt.includes("A reply is already generating") && mTxt.includes("Send to chat & react"), "keeps RP ready for retry");
+
+  // Retry succeeds, sends roleplay with source Vibes and triggerReply true, and closes modal.
+  h.hostState.roleplayError = null;
+  await h.action("modal_send_rp", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 1);
+  assert.equal(h.hostState.roleplaySent[0].contactId, "char_mira");
+  assert.equal(h.hostState.roleplaySent[0].source, "Vibes");
+  assert.equal(h.hostState.roleplaySent[0].triggerReply, true);
+  assert.equal(h.hostState.modals.vibes_quick, undefined, "closes modal after send");
+
+  // Reopen, toggle Auto-RP On, and verify dev_zap sends immediately and closes modal.
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  await h.action("modal_toggle_autorp", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.getState().settings.modalAutoSendRp, true);
+  await h.action("dev_zap", { deviceId: id }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 2, "Auto-RP sends zap immediately");
+  assert.ok(h.hostState.roleplaySent[1].text.includes("zap"), "zap RP text mentions zap");
+  assert.equal(h.hostState.modals.vibes_quick, undefined, "Auto-RP closes modal");
+
+  // Muted thread suppresses Auto-RP even when Auto-RP is On.
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  await h.action("modal_toggle_mute", { threadId: TID }, {}, undefined, "vibes_quick");
+  await h.action("dev_preset", { deviceId: id, value: 40 }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 2, "muted thread skips Auto-RP");
+  assert.ok(h.hostState.modals.vibes_quick, "modal stays open when muted");
+
+  // <<<VIBES_DATA>>> round-trip preserves modal_auto_send_rp.
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  assert.ok(saved && saved.text.includes("modal_auto_send_rp: true"), "exported modal_auto_send_rp");
+
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("nav", { screen: "settings" });
+  await h2.action("data_load");
+  assert.equal(h2.getState().settings.modalAutoSendRp, true, "imported modal_auto_send_rp");
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

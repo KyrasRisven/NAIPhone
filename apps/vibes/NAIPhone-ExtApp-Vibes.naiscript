@@ -4,19 +4,19 @@ id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
 updatedAt: 1797785000000
-version: 1.3.0
+version: 1.3.1
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.3.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.3.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -626,6 +626,7 @@ type VibesSettings = {
   chatContext: boolean;
   visualTags: boolean;
   backgroundMischief: boolean;
+  modalAutoSendRp: boolean;
   integrations: { pulse: boolean; dressr: boolean; mapr: boolean; streamr: boolean };
 };
 
@@ -814,6 +815,7 @@ function defaultSettings(): VibesSettings {
     chatContext: true,
     visualTags: true,
     backgroundMischief: false,
+    modalAutoSendRp: false,
     integrations: { pulse: true, dressr: true, mapr: true, streamr: true }
   };
 }
@@ -948,6 +950,7 @@ let sliderSeq = 0;
 let statusNotice = "";
 let statusNoticeKind: "info" | "ok" | "warn" | "error" = "info";
 let lastModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] } | null = null;
+let pendingModalRp: { threadId: string; contactId: string; deviceId?: string; text: string } | null = null;
 let modalActiveWearerId = "";
 let lastPassageInPersonByThread: Record<string, boolean> = {};
 // Everybody in the chat or near it at its last passage, for the age check of a swiped reply.
@@ -1039,6 +1042,7 @@ async function loadState(): Promise<void> {
           ...(parsed.settings || {}),
           visualTags: !(parsed.settings && parsed.settings.visualTags === false),
           backgroundMischief: !!(parsed.settings && parsed.settings.backgroundMischief === true),
+          modalAutoSendRp: !!(parsed.settings && parsed.settings.modalAutoSendRp === true),
           integrations: { ...base.settings.integrations, ...((parsed.settings && parsed.settings.integrations) || {}) }
         },
         profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
@@ -3298,7 +3302,8 @@ function exportVibesLorebookData(): string {
     `allow_external_commands: ${s.allowExternalCommands}`,
     `panty_auto_unequip: ${s.pantyAutoUnequip}`,
     `visual_tags: ${s.visualTags}`,
-    `background_mischief: ${s.backgroundMischief}`
+    `background_mischief: ${s.backgroundMischief}`,
+    `modal_auto_send_rp: ${s.modalAutoSendRp}`
   ];
   for (const cid of Object.keys(state.profiles)) {
     const ov = state.profiles[cid] && state.profiles[cid].overrides;
@@ -3410,6 +3415,7 @@ function importVibesLorebookData(entries: any[]): number {
         if (curMap.panty_auto_unequip !== undefined) state.settings.pantyAutoUnequip = curMap.panty_auto_unequip === "true";
         if (curMap.visual_tags !== undefined) state.settings.visualTags = curMap.visual_tags === "true";
         if (curMap.background_mischief !== undefined) state.settings.backgroundMischief = curMap.background_mischief === "true";
+        if (curMap.modal_auto_send_rp !== undefined) state.settings.modalAutoSendRp = curMap.modal_auto_send_rp === "true";
         loaded++;
       } else if (sec === "PROFILE") {
         const cid = resolveChar(curMap.lorebook_id || "", secArg);
@@ -5462,6 +5468,7 @@ function buildSettingsScreen(): ExtUiNode[] {
     { kind: "checkboxInput", fieldKey: "set_chat_ctx", label: "Chat context output (API 1.13)", initialValue: s.chatContext, changeActionId: "set_toggle", style: checkboxStyle() },
     { kind: "checkboxInput", fieldKey: "set_visual_tags", label: "Live-scene visual cue tags (API 1.13)", initialValue: s.visualTags, changeActionId: "set_toggle", style: checkboxStyle() },
     { kind: "checkboxInput", fieldKey: "set_bg_mischief", label: "Background contact mischief (contact can text and turn toy on)", initialValue: s.backgroundMischief, changeActionId: "set_toggle", style: checkboxStyle() },
+    { kind: "checkboxInput", fieldKey: "set_modal_auto_rp", label: "Auto-send Quick Remote changes as Messenger roleplay", initialValue: s.modalAutoSendRp, changeActionId: "set_toggle", style: checkboxStyle() },
     txt("Messenger status bar button", { color: C.muted, fontSize: "11px" }),
     {
       kind: "row",
@@ -5542,6 +5549,96 @@ async function renderApp(opts: { resetDrafts?: boolean; initialDrafts?: Record<s
   });
 }
 
+function feelForIntensity(intensity: number): string {
+  if (intensity <= 0) return "off";
+  if (intensity <= 25) return "light fluttering hum";
+  if (intensity <= 45) return "steady gentle buzz";
+  if (intensity <= 70) return "strong insistent thrum";
+  if (intensity <= 90) return "heavy intense vibration";
+  return "relentless full power";
+}
+
+function describeModalRpChange(
+  p: VibesPersonaState,
+  d: VibesDevice | null,
+  kind: "set" | "pattern" | "edge" | "stealth" | "zap" | "cut" | "take" | "stop_all" | "equip",
+  prevIntensity?: number
+): string {
+  const actor = activePersonaName || "You";
+  if (kind === "stop_all" || !d) {
+    return `${actor} hits Stop All, shutting every active toy off at once.`;
+  }
+  const wearerName = getContactName(d.wearerId);
+  const ref = d.wearerId === activePersonaId ? "their" : `${wearerName}'s`;
+  const s = ensureSession(p, d.deviceId);
+  const feel = feelForIntensity(d.intensity);
+  const caps: string[] = [];
+  if (d.edgingCap) caps.push("edge cap on");
+  if (s.publicStealth) caps.push("stealth cap on");
+  const capText = caps.length ? ` (${caps.join(", ")})` : "";
+  if (kind === "set") {
+    const prev = typeof prevIntensity === "number" ? prevIntensity : d.intensity;
+    if (d.intensity <= 0) return `${actor} switches ${ref} ${d.name} off.`;
+    if (prev <= 0) return `${actor} turns ${ref} ${d.name} on to ${d.intensity}% ${d.pattern} (${feel})${capText}.`;
+    if (d.intensity > prev) return `${actor} turns ${ref} ${d.name} up to ${d.intensity}% ${d.pattern} (${feel})${capText}.`;
+    if (d.intensity < prev) return `${actor} turns ${ref} ${d.name} down to ${d.intensity}% ${d.pattern} (${feel})${capText}.`;
+    return `${actor} adjusts ${ref} ${d.name} to ${d.intensity}% ${d.pattern} (${feel})${capText}.`;
+  }
+  if (kind === "pattern") {
+    return d.intensity > 0
+      ? `${actor} switches ${ref} ${d.name} to the ${d.pattern} pattern at ${d.intensity}% (${feel})${capText}.`
+      : `${actor} switches ${ref} ${d.name} to the ${d.pattern} pattern (currently off).`;
+  }
+  if (kind === "edge") return `${actor} turns edge cap ${d.edgingCap ? "on" : "off"} on ${ref} ${d.name}.`;
+  if (kind === "stealth") return `${actor} turns public stealth ${s.publicStealth ? "on" : "off"} on ${ref} ${d.name}.`;
+  if (kind === "zap") return `${actor} triggers a sudden sharp zap on ${ref} ${d.name}.`;
+  if (kind === "cut") return `${actor} abruptly cuts ${ref} ${d.name} off to tease.`;
+  if (kind === "take") return `${actor} takes remote control of ${ref} ${d.name}.`;
+  return `${actor} equips ${d.name} on ${wearerName}.`;
+}
+
+async function sendPendingModalRp(): Promise<boolean> {
+  if (!pendingModalRp) return false;
+  const payload = pendingModalRp;
+  try {
+    const res = await extClient.rpc<any>("sendThreadRoleplay", {
+      contactId: payload.contactId,
+      text: payload.text,
+      source: "Vibes",
+      triggerReply: true
+    }, 10000);
+    if (res && res.msgId) {
+      pendingModalRp = null;
+      await extClient.closeModal("vibes_quick");
+      return true;
+    }
+    statusNotice = "Could not send roleplay message to Messenger.";
+    statusNoticeKind = "warn";
+    return false;
+  } catch (e: any) {
+    const msg = String((e && e.message) || e || "");
+    statusNotice = msg.indexOf("Unknown RPC method") >= 0
+      ? "Update NAIPhone to send Quick Remote roleplay messages."
+      : (msg || "Could not send roleplay message to Messenger.");
+    statusNoticeKind = "warn";
+    return false;
+  }
+}
+
+async function recordModalRpChange(p: VibesPersonaState, text: string, deviceId?: string): Promise<boolean> {
+  if (!lastModalParams || !lastModalParams.contactId) return false;
+  pendingModalRp = {
+    threadId: lastModalParams.threadId,
+    contactId: lastModalParams.contactId,
+    deviceId,
+    text
+  };
+  if (state.settings.modalAutoSendRp && p.mutedThreads.indexOf(lastModalParams.threadId) < 0) {
+    return await sendPendingModalRp();
+  }
+  return false;
+}
+
 async function renderQuickModal(updateOnly = false): Promise<void> {
   if (!lastModalParams) return;
   const { contactId, threadId, isGroup, memberIds } = lastModalParams;
@@ -5600,11 +5697,37 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     const options = buildToyOptions(p, modalActiveWearerId, "modal_give_toy", () => false);
     if (options.length) content.push(txt(`Put a toy on ${getContactName(modalActiveWearerId)}:`, { fontWeight: "600", fontSize: "11px" }), ...options);
   }
+  if (pendingModalRp && pendingModalRp.threadId === threadId) {
+    content.push({
+      kind: "column",
+      style: {
+        background: C.surfaceAlt,
+        border: `1px solid ${C.border}`,
+        borderRadius: "6px",
+        padding: "6px",
+        gap: "4px",
+        display: "flex",
+        flexDirection: "column"
+      },
+      content: [
+        txt(`RP: ${pendingModalRp.text}`, { color: C.info, fontSize: "11px" }),
+        {
+          kind: "row",
+          style: { gap: "4px", flexWrap: "wrap" },
+          content: [
+            btn("Send to chat & react", "modal_send_rp", {}, { background: C.accent, color: "#ffffff", border: "none", fontWeight: "600", fontSize: "11px" }),
+            btn("Discard", "modal_clear_rp", {}, { fontSize: "11px" })
+          ]
+        }
+      ]
+    });
+  }
   content.push({
     kind: "row",
     style: { gap: "4px", marginTop: "4px", flexWrap: "wrap" },
     content: [
       btn("STOP ALL", "modal_stop_all", {}, { background: C.danger, color: "#ffffff", border: "none", fontWeight: "700" }),
+      btn(state.settings.modalAutoSendRp ? "Auto-RP: On" : "Auto-RP: Off", "modal_toggle_autorp", {}, { background: state.settings.modalAutoSendRp ? C.okBg : C.surfaceAlt, color: "#ffffff", fontSize: "11px" }),
       btn(isMuted ? "Unmute chat" : "Mute chat", "modal_toggle_mute", { threadId }),
       btn("Open full Vibes app ›", "modal_open_app", { screen: "remote" })
     ]
@@ -5697,11 +5820,13 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "stop_all" || id === "modal_stop_all") {
+    const hadActiveOrCtrl = Object.keys(p.devices).some(k => p.devices[k].intensity > 0 || !!p.devices[k].controllerId);
     stopAllDevicesInPersona(activePersonaId, true, "manual_stop");
     statusNotice = "Stopped all devices and revoked remote controllers.";
     await saveState();
     await pushContext();
     await syncChatButton();
+    if (isModal && hadActiveOrCtrl && await recordModalRpChange(p, describeModalRpChange(p, null, "stop_all"))) return;
     if (isModal) await renderQuickModal();
     else await renderApp();
     return;
@@ -5736,12 +5861,14 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await saveState();
     await pushContext();
+    if (ctx.modalId === "vibes_quick" && d && await recordModalRpChange(p, describeModalRpChange(p, d, "take"), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
   }
   if (id === "dev_slider" || id === "dev_preset") {
     const d = p.devices[String(pl.deviceId || "")];
+    const prevInt = d ? d.intensity : 0;
     if (d) {
       const val = id === "dev_preset" ? Number(pl.value) : Number(ctx.value);
       setDeviceIntensity(p, d, val, true);
@@ -5749,12 +5876,14 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await saveState();
     await pushContext();
     await syncChatButton();
+    if (ctx.modalId === "vibes_quick" && d && d.intensity !== prevInt && await recordModalRpChange(p, describeModalRpChange(p, d, "set", prevInt), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
   }
   if (id === "dev_pattern") {
     const d = p.devices[String(pl.deviceId || "")];
+    const prevPat = d ? d.pattern : "";
     const pat = String(pl.pattern || "");
     if (d && VALID_PATTERNS.indexOf(pat as VibesPattern) >= 0) {
       d.pattern = pat as VibesPattern;
@@ -5766,6 +5895,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await saveState();
     await pushContext();
+    if (ctx.modalId === "vibes_quick" && d && d.pattern !== prevPat && await recordModalRpChange(p, describeModalRpChange(p, d, "pattern"), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
@@ -5780,6 +5910,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await saveState();
     await pushContext();
+    if (ctx.modalId === "vibes_quick" && d && await recordModalRpChange(p, describeModalRpChange(p, d, "edge"), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
@@ -5797,6 +5928,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await saveState();
     await pushContext();
+    if (ctx.modalId === "vibes_quick" && d && await recordModalRpChange(p, describeModalRpChange(p, d, "stealth"), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
@@ -5835,21 +5967,25 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_zap") {
     const d = p.devices[String(pl.deviceId || "")];
+    const fired = !!d && canQuickZap(d);
     if (d) triggerQuickZap(p, d);
     await saveState();
     await pushContext();
+    if (fired && ctx.modalId === "vibes_quick" && d && await recordModalRpChange(p, describeModalRpChange(p, d, "zap"), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
   }
   if (id === "dev_cut") {
     const d = p.devices[String(pl.deviceId || "")];
-    if (d && d.intensity > 0) {
+    const fired = !!d && d.intensity > 0;
+    if (d && fired) {
       await triggerTeaseCut(p, d, true);
     }
     await saveState();
     await pushContext();
     await syncChatButton();
+    if (fired && ctx.modalId === "vibes_quick" && d && await recordModalRpChange(p, describeModalRpChange(p, d, "cut"), d.deviceId)) return;
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
     return;
@@ -6391,6 +6527,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     if (typeof drafts.set_chat_ctx === "boolean") state.settings.chatContext = drafts.set_chat_ctx;
     if (typeof drafts.set_visual_tags === "boolean") state.settings.visualTags = drafts.set_visual_tags;
     if (typeof drafts.set_bg_mischief === "boolean") state.settings.backgroundMischief = drafts.set_bg_mischief;
+    if (typeof drafts.set_modal_auto_rp === "boolean") state.settings.modalAutoSendRp = drafts.set_modal_auto_rp;
     await saveState();
     await pushContext();
     await renderApp();
@@ -6474,7 +6611,24 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       await saveState();
       await pushContext();
       await syncChatButton();
+      if (d.equipped && d.wearerId === wearerId && await recordModalRpChange(p, describeModalRpChange(p, d, "equip"), d.deviceId)) return;
     }
+    await renderQuickModal();
+    return;
+  }
+  if (id === "modal_send_rp") {
+    if (await sendPendingModalRp()) return;
+    await renderQuickModal();
+    return;
+  }
+  if (id === "modal_clear_rp") {
+    pendingModalRp = null;
+    await renderQuickModal();
+    return;
+  }
+  if (id === "modal_toggle_autorp") {
+    state.settings.modalAutoSendRp = !state.settings.modalAutoSendRp;
+    await saveState();
     await renderQuickModal();
     return;
   }
@@ -6491,6 +6645,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "modal_open_app") {
+    pendingModalRp = null;
     currentScreen = pl.screen || "remote";
     await extClient.closeModal("vibes_quick");
     // The chat is on the screen here, and the host draws another screen only with forceOpen.
@@ -6541,6 +6696,7 @@ extClient.onCommand(async (command, params, hostCtx) => {
   await refreshHostContext(hostCtx);
   if (command === "chat_status_bar" && params) {
     statusNotice = "";
+    pendingModalRp = null;
     if (!lastModalParams || lastModalParams.threadId !== String(params.threadId || "")) modalActiveWearerId = "";
     lastModalParams = {
       contactId: String(params.contactId || ""),

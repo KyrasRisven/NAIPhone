@@ -508,6 +508,36 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             await reply(true, { added });
             return;
         }
+        if (method === "sendThreadRoleplay") {
+            const st = await getChatState();
+            const contactId = String(params.contactId || "").trim();
+            const contact = st.contacts.find(c => c.lorebookId === contactId);
+            const text = String(params.text || "").trim().slice(0, 1000);
+            const triggerReply = params.triggerReply !== false;
+            if (!contact || !text) { await reply(false, undefined, "Unknown contact or empty message"); return; }
+            const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
+            const manifest = appId ? _externalApps.get(appId) : null;
+            const threadId = getThreadId(st.currentPersonaId, contact.lorebookId, !!contact.isGroup);
+            const members = contact.isGroup ? (Array.isArray(contact.memberIds) ? contact.memberIds : []) : [contact.lorebookId];
+            if (manifest?.adultOnly === true) {
+                if (!(await readAdultContentEnabled()) || !(await isExternalChatAllAdult(contact.lorebookId, threadId, members, st.currentPersonaId))) {
+                    await reply(false, undefined, "Adult content blocked for this chat");
+                    return;
+                }
+            }
+            if (triggerReply && isGeneratingChat) {
+                await reply(false, undefined, "A reply is already generating");
+                return;
+            }
+            const source = String(params.source || manifest?.label || "Narration").trim().slice(0, 40) || "Narration";
+            const msgId = await insertBlurbMessage(contact.lorebookId, text, source, true, false, false);
+            if (!msgId) { await reply(false, undefined, "Failed to insert roleplay message"); return; }
+            if (triggerReply) {
+                void generateChatReply(contact.lorebookId, null);
+            }
+            await reply(true, { msgId, triggered: triggerReply });
+            return;
+        }
         if (method === "upsertImageRequest") {
             const msgId = String(params.msgId || `ext-img-${Date.now()}`);
             const prompt = String(params.prompt || "").trim();

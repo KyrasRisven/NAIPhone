@@ -219,6 +219,7 @@ The state is cached in memory and `api.v1.tempStorage` (`naiphone_active_stream_
 | `removeSyncedThreadMessages` | `contactId` (default `location-chat`), `beatId` or `streamId` | `{ removed }`. Removes the lines that `syncStreamToLocationChat` wrote (since 1.5) |
 | `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5). For the persona's own stream also `locationId`, `placeTags` and `roomMembers` (since 1.6) |
 | `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
+| `sendThreadRoleplay` | `contactId`, `text`, `source?`, `triggerReply?` | `{ msgId, triggered }`; posts a narration blurb to a private, group, or location chat and optionally triggers an AI reply, enforcing the chat adult gate for `adultOnly` apps |
 | `ensureContact` | `lorebookId`, `addToContacts` | With `addToContacts: false`, the host makes the record but does not show the character in the contact list (it ignored this before 9.1.11) |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes (`getHexState` includes numeric `dials` since 1.13) |
 | `getLorebookEntries` | `useCharacterSheets` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category |
