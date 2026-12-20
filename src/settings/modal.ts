@@ -1862,6 +1862,7 @@ async function openSettingsModal(
                         ...buildBackgroundActivityRateControls({
                             rate: tempLustronActivityRate,
                             rateFirst: "minus",
+                            disabled: !_settingsAdultContentEnabled,
                             onRateChange: async (next) => {
                                 if (!_settingsAdultContentEnabled) return;
                                 tempLustronActivityRate = next;
@@ -1892,7 +1893,81 @@ async function openSettingsModal(
                             }
                         })
                     ]
-                })
+                }),
+                ...(() => {
+                    const extAppsWithPlayerAct = Array.from(_externalApps.values())
+                        .filter(m => !!m.playerActivity)
+                        .sort((a, b) => (a.playerActivity?.label || a.label).toLowerCase().localeCompare((b.playerActivity?.label || b.label).toLowerCase()));
+                    const extRows: UIPart[] = [];
+                    for (const m of extAppsWithPlayerAct) {
+                        if (m.adultOnly === true && shouldHideAdultApps(cur, _settingsAdultContentEnabled))
+                            continue;
+                        const isAdultBlocked = m.adultOnly === true && !_settingsAdultContentEnabled;
+                        const resolved = resolveExternalPlayerActivity(m, cur);
+                        const rowLabel = m.playerActivity!.label || `${m.emoji ? `${m.emoji} ` : ""}${m.label}`;
+                        extRows.push(api.v1.ui.part.row({
+                            style: { alignItems: "center", gap: "4px", margin: "0 0 6px 0", padding: "0", opacity: isAdultBlocked ? "0.45" : "1" },
+                            content: [
+                                api.v1.ui.part.box({
+                                    style: { flexGrow: "1", minWidth: 0, background: "transparent", border: "none", outline: "none", boxShadow: "none", margin: "0", padding: "0" },
+                                    content: [api.v1.ui.part.checkboxInput({
+                                        label: rowLabel,
+                                        initialValue: resolved.enabled,
+                                        disabled: isAdultBlocked,
+                                        style: { margin: "0", marginLeft: "0", padding: "0", paddingLeft: "0", border: "none", background: "transparent", outline: "none", boxShadow: "none" },
+                                        onChange: async (v) => {
+                                            if (isAdultBlocked) return;
+                                            await setExternalPlayerActivity(m.appId, { enabled: !!v }, true);
+                                        }
+                                    })]
+                                }),
+                                ...buildBackgroundActivityRateControls({
+                                    rate: resolved.rate,
+                                    rateFirst: "minus",
+                                    disabled: isAdultBlocked,
+                                    onRateChange: async (next) => {
+                                        if (isAdultBlocked) return;
+                                        await setExternalPlayerActivity(m.appId, { rate: next }, true);
+                                        await _reopenBgSettings();
+                                    }
+                                }),
+                                api.v1.ui.part.button({
+                                    iconId: "filter",
+                                    text: "",
+                                    disabled: isAdultBlocked,
+                                    style: {
+                                        width: "20px",
+                                        minWidth: "20px",
+                                        height: "20px",
+                                        padding: "0",
+                                        margin: "0",
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        textAlign: "center",
+                                        opacity: isAdultBlocked ? "0.45" : "1"
+                                    },
+                                    callback: async () => {
+                                        if (isAdultBlocked) return;
+                                        if (modalHandle) modalHandle.close();
+                                        await openExternalPlayerActivityFilterModal(m.appId, async () => {
+                                            await _persistDraft();
+                                            await openSettingsModal(refreshCallback);
+                                        });
+                                    }
+                                })
+                            ]
+                        }));
+                    }
+                    if (!extRows.length) return [];
+                    return [
+                        api.v1.ui.part.text({
+                            text: "External apps",
+                            style: { fontSize: "0.75em", opacity: "0.65", margin: "8px 0 4px 0" }
+                        }),
+                        ...extRows
+                    ];
+                })()
             ];
         })());
     const _scrollrSection =         // ── Scrollr Preferences ──────────────────────────────────────────

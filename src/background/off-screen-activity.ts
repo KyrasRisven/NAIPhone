@@ -56,13 +56,19 @@ async function maybeRunBackgroundActivity(probabilityFactor: number, historyNode
         // in-app activity; this gate is what makes the OFF-screen path respect
         // the rate the user set for it.
         const _bgPrefs = await getPrefs();
+        const _bgAdult = await readAdultContentEnabled();
         // V8 keeps a rate per app rather than one global rate. The off-screen
         // gate uses the highest of the enabled ones: if any app is set to be
         // busy, the phone should still be capable of moving while shut.
-        const _rate = Math.max(
-            normalizeActivityRate((_bgPrefs as any).messengerActivityRate),
-            normalizeActivityRate((_bgPrefs as any).scrollrActivityRate)
-        );
+        const _activeRates: number[] = [];
+        if ((_bgPrefs as any).messengerActivity !== false) _activeRates.push(normalizeActivityRate((_bgPrefs as any).messengerActivityRate));
+        if (!NAIPHONE_LITE && (_bgPrefs as any).enableScrollrActivity !== false) _activeRates.push(normalizeActivityRate((_bgPrefs as any).scrollrActivityRate));
+        if (!NAIPHONE_LITE && _bgAdult && (_bgPrefs as any).enableLustronActivity !== false) _activeRates.push(normalizeActivityRate((_bgPrefs as any).lustronActivityRate));
+        const _extPlayerEligible = await getPlayerActivityEligibleExternalApps(_bgAdult, _bgPrefs);
+        for (const item of _extPlayerEligible) _activeRates.push(item.rate);
+        if (getBackgroundEligibleExternalApps(_bgAdult).length > 0) _activeRates.push(100);
+        if (_activeRates.length === 0) return;
+        const _rate = Math.max(..._activeRates);
         const _chance = getBackgroundTriggerChance(_bgPrefs, probabilityFactor, _rate);
         if (Math.random() * 100 >= _chance) return;
 

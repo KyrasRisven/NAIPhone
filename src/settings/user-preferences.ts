@@ -53,6 +53,8 @@ type UserPrefs = {
     lustronActivityRate?:     number;
     messengerActivity?:       boolean;
     messengerActivityRate?:   number;
+    /** External apps: player-directed activity settings (toggle, rate, per-contact overrides). */
+    externalPlayerActivity?:  Record<string, ExternalPlayerActivityPref>;
     scrollrEnableInbox:       boolean;
     scrollrUsersActivity:     number;
     scrollrUsersInternational: boolean;
@@ -307,6 +309,7 @@ const DEFAULT_PREFS: UserPrefs = {
     lustronActivityRate:      100,
     messengerActivity:        true,
     messengerActivityRate:    100,
+    externalPlayerActivity:   {},
     scrollrEnableInbox:        true,
     scrollrUsersActivity:      70,
     scrollrUsersInternational: true,
@@ -400,6 +403,13 @@ function normalizeGenSettings(raw: any): { v5: GenModelSettings; v45: GenModelSe
     const r = raw && typeof raw === "object" ? raw : {};
     return { v5: one(r.v5, GEN_SETTINGS_DEFAULT.v5), v45: one(r.v45, GEN_SETTINGS_DEFAULT.v45) };
 }
+
+type ExternalPlayerActivityPref = {
+    enabled?: boolean;
+    rate?: number;
+    /** Per-contact overrides relative to the app's defaultCharactersIncluded (true = included, false = excluded). */
+    contactFilter?: Record<string, boolean>;
+};
 
 type StoryInjectionMode = 'manual' | 'narrative' | 'omniscient';
 

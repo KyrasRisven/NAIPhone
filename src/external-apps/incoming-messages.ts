@@ -122,6 +122,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const appId = sanitizeExtAppId(mf.appId);
         if (!appId || !fromId)
             return;
+        const playerActivity = sanitizeExternalPlayerActivityConfig(mf.playerActivity, mf.adultOnly === true);
         const entry: ExternalAppManifest = {
             appId,
             ownerScriptId: fromId,
@@ -135,6 +136,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             settingsSummary: typeof mf.settingsSummary === "string" ? mf.settingsSummary.slice(0, 90) : undefined,
             hasBackgroundActivity: mf.hasBackgroundActivity === true,
             backgroundWeight: typeof mf.backgroundWeight === "number" ? mf.backgroundWeight : 20,
+            ...(playerActivity ? { playerActivity } : {}),
             skipCachedLaunchRender: mf.skipCachedLaunchRender === true,
             supportsHexHitNow: mf.supportsHexHitNow === true,
             handlesReplyRewrite: mf.handlesReplyRewrite === true,
@@ -156,7 +158,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
                 appId,
                 hostScriptId: selfId,
                 hostVersion: SCRIPT_VERSION,
-                apiVersion: NAIPHONE_EXT_API_VERSION
+                apiVersion: NAIPHONE_EXT_API_VERSION,
+                ...(entry.playerActivity ? { playerActivity: await buildExternalPlayerActivityState(entry) } : {})
             });
             if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || (_currentScreen === `ext:${appId}` && isNew))) {
                 await rerenderCurrentPhoneScreen();
@@ -505,6 +508,21 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             adultOnly: data.adultOnly === true || _known?.adultOnly === true,
             tagsByCharacterId: clean
         });
+        return;
+    }
+    if (t === "app:set-player-activity") {
+        const appId = sanitizeExtAppId(data.appId);
+        const _known = _externalApps.get(appId);
+        if (!appId || !_known || _known.ownerScriptId !== fromId || !_known.playerActivity)
+            return;
+        const patch: { enabled?: boolean; rate?: number; contactFilter?: Record<string, boolean> } = {};
+        if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
+        if (typeof data.rate === "number" && Number.isFinite(data.rate)) patch.rate = data.rate;
+        if (data.contactFilter && typeof data.contactFilter === "object" && !Array.isArray(data.contactFilter)) {
+            patch.contactFilter = data.contactFilter;
+        }
+        const reason: "user_action" | "sync" = data.reason === "sync" ? "sync" : "user_action";
+        await setExternalPlayerActivity(appId, patch, false, reason);
         return;
     }
     if (t === "rpc:request") {

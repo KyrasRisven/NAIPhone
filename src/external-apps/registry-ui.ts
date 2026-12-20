@@ -42,7 +42,17 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.14";  // 9.1.12: 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.15";  // 9.1.12: 1.15 adds playerActivity, app:player-activity-tick, host:player-activity-changed, and app:set-player-activity for direct player-directed outreach. 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+
+type ExternalPlayerActivityConfig = {
+    enabled: boolean;
+    weight: number;
+    label?: string;
+    filterTitle?: string;
+    filterSubtitle?: string;
+    defaultCharactersIncluded: boolean;
+    adultContactsOnly: boolean;
+};
 
 type ExternalAppManifest = {
     appId: string;
@@ -57,6 +67,7 @@ type ExternalAppManifest = {
     settingsSummary?: string;
     hasBackgroundActivity?: boolean;
     backgroundWeight?: number;
+    playerActivity?: ExternalPlayerActivityConfig;
     skipCachedLaunchRender?: boolean;
     supportsHexHitNow?: boolean;
     handlesReplyRewrite?: boolean;  // 9.1.12 (API 1.13): see announceReplyRewrite
@@ -653,6 +664,209 @@ function getBackgroundEligibleExternalApps(adultContentEnabled: boolean): {
     return out;
 }
 
+function sanitizeExternalPlayerActivityConfig(raw: any, adultOnly: boolean): ExternalPlayerActivityConfig | undefined {
+    if (raw !== true && (!raw || typeof raw !== "object" || Array.isArray(raw)))
+        return undefined;
+    const cfg = raw === true ? {} : raw;
+    return {
+        enabled: cfg.enabled !== false,
+        weight: typeof cfg.weight === "number" && Number.isFinite(cfg.weight)
+            ? Math.max(1, Math.min(100, Math.round(cfg.weight)))
+            : 20,
+        ...(typeof cfg.label === "string" && cfg.label.trim() ? { label: cfg.label.trim().slice(0, 28) } : {}),
+        ...(typeof cfg.filterTitle === "string" && cfg.filterTitle.trim() ? { filterTitle: cfg.filterTitle.trim().slice(0, 48) } : {}),
+        ...(typeof cfg.filterSubtitle === "string" && cfg.filterSubtitle.trim() ? { filterSubtitle: cfg.filterSubtitle.trim().slice(0, 140) } : {}),
+        defaultCharactersIncluded: cfg.defaultCharactersIncluded !== false,
+        adultContactsOnly: typeof cfg.adultContactsOnly === "boolean" ? cfg.adultContactsOnly : adultOnly === true
+    };
+}
+
+function resolveExternalPlayerActivity(m: ExternalAppManifest, prefs: UserPrefs): {
+    enabled: boolean;
+    rate: number;
+    configured: boolean;
+    effectiveWeight: number;
+    contactFilter: Record<string, boolean>;
+} {
+    const pa = m.playerActivity!;
+    const saved = prefs.externalPlayerActivity?.[m.appId];
+    const configured = !!saved && (
+        typeof saved.enabled === "boolean" ||
+        typeof saved.rate === "number" ||
+        (!!saved.contactFilter && typeof saved.contactFilter === "object" && !Array.isArray(saved.contactFilter))
+    );
+    const enabled = typeof saved?.enabled === "boolean" ? saved.enabled : pa.enabled;
+    const rate = normalizeActivityRate(saved?.rate);
+    const contactFilter: Record<string, boolean> = {};
+    if (saved?.contactFilter && typeof saved.contactFilter === "object" && !Array.isArray(saved.contactFilter)) {
+        for (const [k, v] of Object.entries(saved.contactFilter)) {
+            if (typeof v === "boolean") contactFilter[k] = v;
+        }
+    }
+    const effectiveWeight = Math.min(400, Math.max(1, Math.round(pa.weight * (rate / 100))));
+    return { enabled, rate, configured, effectiveWeight, contactFilter };
+}
+
+async function getEligibleContactsForExternalPlayerActivity(
+    m: ExternalAppManifest,
+    prefs: UserPrefs,
+    adultContentEnabled: boolean,
+    state?: ChatStorage,
+    adultSources?: AdultCheckSources
+): Promise<string[]> {
+    if (!m.playerActivity) return [];
+    if (m.adultOnly && !adultContentEnabled) return [];
+    const st = state || await getChatState();
+    const pa = m.playerActivity;
+    const resolved = resolveExternalPlayerActivity(m, prefs);
+    let sources = adultSources;
+    if (pa.adultContactsOnly) {
+        if (!sources) sources = await loadAdultCheckSources();
+        if (!isContactKnownAdultSync(st.currentPersonaId, sources)) return [];
+    }
+    const out: string[] = [];
+    for (const c of st.contacts) {
+        if (c.isGroup || c.lorebookId === PROTAGONIST_ID || c.lorebookId === SYSTEM_ID || c.lorebookId === st.currentPersonaId || c.inContacts === false)
+            continue;
+        const ov = resolved.contactFilter[c.lorebookId];
+        const included = typeof ov === "boolean" ? ov : pa.defaultCharactersIncluded;
+        if (!included) continue;
+        if (pa.adultContactsOnly && sources && !isContactKnownAdultSync(c.lorebookId, sources))
+            continue;
+        out.push(c.lorebookId);
+    }
+    return out;
+}
+
+async function buildExternalPlayerActivityState(
+    m: ExternalAppManifest,
+    prefs?: UserPrefs,
+    adultContentEnabled?: boolean,
+    state?: ChatStorage
+): Promise<{
+    enabled: boolean;
+    rate: number;
+    configured: boolean;
+    contactFilter: Record<string, boolean>;
+    eligibleContactIds: string[];
+}> {
+    const p = prefs || await getPrefs();
+    const adult = typeof adultContentEnabled === "boolean" ? adultContentEnabled : await readAdultContentEnabled();
+    const st = state || await getChatState();
+    const resolved = resolveExternalPlayerActivity(m, p);
+    const eligibleContactIds = await getEligibleContactsForExternalPlayerActivity(m, p, adult, st);
+    return {
+        enabled: resolved.enabled,
+        rate: resolved.rate,
+        configured: resolved.configured,
+        contactFilter: resolved.contactFilter,
+        eligibleContactIds
+    };
+}
+
+async function setExternalPlayerActivity(
+    appId: string,
+    patch: { enabled?: boolean; rate?: number; contactFilter?: Record<string, boolean> },
+    notifyApp: boolean = true,
+    reason: "user_action" | "sync" = "user_action"
+): Promise<boolean> {
+    const m = _externalApps.get(appId);
+    if (!m || !m.playerActivity) return false;
+    const prefs = await getPrefs();
+    const map = { ...(prefs.externalPlayerActivity || {}) };
+    const existing = map[appId];
+    if (
+        reason === "sync" &&
+        existing && (
+            typeof existing.enabled === "boolean" ||
+            typeof existing.rate === "number" ||
+            (!!existing.contactFilter && Object.keys(existing.contactFilter).length > 0)
+        )
+    ) {
+        return false;
+    }
+    const next: ExternalPlayerActivityPref = { ...(existing || {}) };
+    if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
+    if (typeof patch.rate === "number" && Number.isFinite(patch.rate)) next.rate = normalizeActivityRate(patch.rate);
+    if (patch.contactFilter && typeof patch.contactFilter === "object" && !Array.isArray(patch.contactFilter)) {
+        const merged: Record<string, boolean> = { ...(next.contactFilter || {}) };
+        for (const [rawId, val] of Object.entries(patch.contactFilter)) {
+            const cid = String(rawId || "").trim();
+            if (!cid || typeof val !== "boolean") continue;
+            merged[cid] = val;
+        }
+        const cleaned: Record<string, boolean> = {};
+        let count = 0;
+        const defaultIncluded = m.playerActivity.defaultCharactersIncluded;
+        for (const [cid, val] of Object.entries(merged)) {
+            if (val === defaultIncluded) continue;
+            if (count >= 500) break;
+            cleaned[cid] = val;
+            count++;
+        }
+        if (count > 0) next.contactFilter = cleaned;
+        else delete next.contactFilter;
+    }
+    map[appId] = next;
+    const nextPrefs = { ...prefs, externalPlayerActivity: map };
+    await savePrefs(nextPrefs);
+    if (notifyApp) {
+        const adult = await readAdultContentEnabled();
+        const st = await getChatState();
+        const resolved = resolveExternalPlayerActivity(m, nextPrefs);
+        const eligibleContactIds = await getEligibleContactsForExternalPlayerActivity(m, nextPrefs, adult, st);
+        await sendToExternalScript(m.ownerScriptId, {
+            type: "host:player-activity-changed",
+            appId,
+            enabled: resolved.enabled,
+            rate: resolved.rate,
+            effectiveWeight: resolved.effectiveWeight,
+            contactFilter: resolved.contactFilter,
+            eligibleContactIds,
+            updatedAt: Date.now()
+        });
+    }
+    return true;
+}
+
+async function getPlayerActivityEligibleExternalApps(
+    adultContentEnabled: boolean,
+    prefs: UserPrefs
+): Promise<{
+    appId: string;
+    weight: number;
+    rate: number;
+    eligibleContactIds: string[];
+}[]> {
+    const out: {
+        appId: string;
+        weight: number;
+        rate: number;
+        eligibleContactIds: string[];
+    }[] = [];
+    let state: ChatStorage | undefined = undefined;
+    let adultSources: AdultCheckSources | undefined = undefined;
+    for (const m of _externalApps.values()) {
+        if (!m.playerActivity) continue;
+        if (m.adultOnly && !adultContentEnabled) continue;
+        const resolved = resolveExternalPlayerActivity(m, prefs);
+        if (!resolved.enabled) continue;
+        if (!state) state = await getChatState();
+        if (m.playerActivity.adultContactsOnly && !adultSources) {
+            adultSources = await loadAdultCheckSources();
+        }
+        const eligibleContactIds = await getEligibleContactsForExternalPlayerActivity(m, prefs, adultContentEnabled, state, adultSources);
+        if (eligibleContactIds.length === 0) continue;
+        out.push({
+            appId: m.appId,
+            weight: resolved.effectiveWeight,
+            rate: resolved.rate,
+            eligibleContactIds
+        });
+    }
+    return out;
+}
+
 // 9.1.11: the answer says if the message left.
 async function sendToExternalScript(targetScriptId: string, payload: Record<string, any>): Promise<boolean> {
     const msgApi = (api.v1 as any).messaging;
@@ -751,11 +965,16 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
     const prefs = await getPrefs();
     const adult = await readAdultContentEnabled();
     const personaName = await resolveDisplayName(state.currentPersonaId);
+    const callerManifest = callerAppId ? _externalApps.get(callerAppId) : undefined;
+    const callerPlayerActivity = callerManifest?.playerActivity
+        ? await buildExternalPlayerActivityState(callerManifest, prefs, adult, state)
+        : undefined;
     return {
         hostVersion: SCRIPT_VERSION,
         apiVersion: NAIPHONE_EXT_API_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
         capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"],
+        ...(callerPlayerActivity ? { playerActivity: callerPlayerActivity } : {}),
         // 9.1.9 (API 1.8): the Hook D status. "capabilities" says only that the host supports Hook D.
         // running: a location app (such as Mapr) is registered now. enabledForApp: the player did not
         // turn Hook D off for the calling app. With both true, a "base" answer from getEffectiveLocation
@@ -1207,6 +1426,33 @@ async function dispatchExternalAppBackgroundTick(appId: string, probabilityFacto
         appId,
         probabilityFactor,
         adultContentEnabled,
+        context: snapshot
+    });
+}
+
+async function dispatchExternalAppPlayerActivityTick(
+    appId: string,
+    probabilityFactor: number,
+    rate: number,
+    eligibleContactIds: string[],
+    adultContentEnabled: boolean
+): Promise<void> {
+    const m = _externalApps.get(appId);
+    if (!m || !m.playerActivity)
+        return;
+    const state = await getChatState();
+    const snapshot = await buildExternalHostSnapshot(appId);
+    const activeChatContactId = isPhoneWindowClosed() ? null : getActiveChatScreenContactId();
+    await sendToExternalScript(m.ownerScriptId, {
+        type: "app:player-activity-tick",
+        appId,
+        probabilityFactor: probabilityFactor * (rate / 100),
+        baseProbabilityFactor: probabilityFactor,
+        activityRate: rate,
+        adultContentEnabled,
+        personaId: state.currentPersonaId,
+        activeChatContactId,
+        eligibleContactIds,
         context: snapshot
     });
 }
