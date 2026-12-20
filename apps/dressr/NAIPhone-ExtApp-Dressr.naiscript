@@ -2,14 +2,14 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.15.2
+version: 1.16.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
 ---*/
 
 // =============================================================================
-// NAIPhone External App: Dressr (v1.15.2)
+// NAIPhone External App: Dressr (v1.16.0)
 // Protocol: naiphone-ext/1.0 | Hook API: 1.5
 // Storage Namespace: dressr_state_v1 (api.v1.storyStorage)
 // =============================================================================
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.15.2";
+const DRESSR_VERSION = "1.16.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -40,10 +40,11 @@ type DressrSlot =
     | "room_prop";
 
 // 1.4.0: a key in a worn or saved slot map (equippedBySlot, slotItemIds,
-// previousEquipped). A character can wear up to 6 accessories: the first is
-// under "accessory", the others under "accessory_2" to "accessory_6". An
-// item's own slot stays "accessory". Use wearKeySlot() to get the slot.
-type WearKey = DressrSlot | "accessory_2" | "accessory_3" | "accessory_4" | "accessory_5" | "accessory_6";
+// previousEquipped). A character can wear any number of accessories (1.16.0,
+// before: 6): the first is under "accessory", the others under "accessory_2",
+// "accessory_3" and so on. An item's own slot stays "accessory". Use
+// wearKeySlot() to get the slot.
+type WearKey = DressrSlot | `accessory_${number}`;
 
 type DressrTier ="everyday" | "dressy" | "cosplay" | "intimate";
 type DressrScreen = "closet" | "outfits" | "options";
@@ -444,15 +445,44 @@ function isIntimateSlot(slot: DressrSlot): boolean {
 // 1.4.0: the accessory keys in wear order, and every wear key in slot order
 // with the extra accessories right after the first. Loop over WEAR_KEYS (not
 // SLOT_ORDER) wherever a loop reads a worn or saved slot map.
-const ACCESSORY_KEYS: WearKey[] = ["accessory", "accessory_2", "accessory_3", "accessory_4", "accessory_5", "accessory_6"];
-const WEAR_KEYS: WearKey[] = SLOT_ORDER.reduce((out: WearKey[], sl) => {
-    if (sl === "accessory") out.push(...ACCESSORY_KEYS);
-    else out.push(sl);
-    return out;
-}, []);
+// 1.16.0: both lists grow with the most accessories in use (growAccessoryKeys),
+// so do not keep a copy of them. A growth makes new lists and never changes the
+// old ones, so a loop that runs at that time stays correct.
+let ACCESSORY_KEYS: WearKey[] = ["accessory"];
+let WEAR_KEYS: WearKey[] = [...SLOT_ORDER];
+
+// Makes sure that there are keys for this many accessories. Call it before a
+// write by position. putInWearMap does it by itself.
+function growAccessoryKeys(count: number): void {
+    if (!(count > ACCESSORY_KEYS.length)) return;
+    const keys: WearKey[] = ["accessory"];
+    for (let n = 2; n <= count; n++) keys.push(`accessory_${n}` as WearKey);
+    ACCESSORY_KEYS = keys;
+    WEAR_KEYS = SLOT_ORDER.reduce((out: WearKey[], sl) => out.concat(sl === "accessory" ? keys : [sl]), []);
+}
+
+// For stored data: keys for every accessory key in these names. Three digits at
+// most, so broken data cannot make a huge list.
+function growForStoredKeys(names: any[]): void {
+    let most = 0;
+    for (const name of names) {
+        const m = /^accessory_(\d{1,3})$/.exec(String(name));
+        if (m) most = Math.max(most, Number(m[1]));
+    }
+    growAccessoryKeys(most);
+}
+
+// Writes the accessories into a slot map by position, and clears the other accessory keys.
+function setAccessoryIds(map: Partial<Record<WearKey, string>>, ids: string[]): void {
+    growAccessoryKeys(ids.length);
+    ACCESSORY_KEYS.forEach((k, i) => {
+        if (ids[i]) map[k] = ids[i];
+        else delete map[k];
+    });
+}
 
 function isAccessoryKey(key: string): boolean {
-    return (ACCESSORY_KEYS as string[]).includes(key);
+    return /^accessory(?:_\d+)?$/.test(String(key));
 }
 
 function wearKeySlot(key: WearKey): DressrSlot {
@@ -468,22 +498,27 @@ function wearKeyLabel(key: WearKey): string {
 // A wear key from an action payload or a model reply. Other text goes through sanitizeSlot.
 function sanitizeWearKey(raw: any): WearKey {
     const s = String(raw || "").trim().toLowerCase();
-    if ((WEAR_KEYS as string[]).includes(s)) return s as WearKey;
+    // 1.16.0: also a key that nobody uses now. As "accessory" it would mean all of them.
+    if ((WEAR_KEYS as string[]).includes(s) || isAccessoryKey(s)) return s as WearKey;
     return sanitizeSlot(s);
 }
 
 // Moves the accessories down so they fill the accessory keys in order, with no gaps.
 function compactAccessoryKeys(map: Partial<Record<WearKey, string>>): void {
-    const ids = Array.from(new Set(ACCESSORY_KEYS.map(k => map[k]).filter((id): id is string => !!id)));
-    ACCESSORY_KEYS.forEach((k, i) => {
-        if (ids[i]) map[k] = ids[i];
-        else delete map[k];
-    });
+    setAccessoryIds(map, Array.from(new Set(accessoryIdsOf(map))));
+}
+
+// The first accessory key that is free in a slot map.
+function freeAccessoryKey(map: Partial<Record<WearKey, any>>): WearKey {
+    const free = ACCESSORY_KEYS.find(k => !map[k]);
+    if (free) return free;
+    growAccessoryKeys(ACCESSORY_KEYS.length + 1);
+    return ACCESSORY_KEYS[ACCESSORY_KEYS.length - 1];
 }
 
 // Puts an item id into a slot map and returns the key it used. An accessory
-// goes into the first free accessory key, or stays where it already is. With
-// all 6 keys taken, it replaces the last accessory. Other slots hold one item.
+// goes into the first free accessory key, or stays where it already is. Other
+// slots hold one item.
 function putInWearMap(map: Partial<Record<WearKey, string>>, slot: DressrSlot, id: string): WearKey {
     if (slot !== "accessory") {
         map[slot] = id;
@@ -491,7 +526,7 @@ function putInWearMap(map: Partial<Record<WearKey, string>>, slot: DressrSlot, i
     }
     const have = ACCESSORY_KEYS.find(k => map[k] === id);
     if (have) return have;
-    const free = ACCESSORY_KEYS.find(k => !map[k]) || ACCESSORY_KEYS[ACCESSORY_KEYS.length - 1];
+    const free = freeAccessoryKey(map);
     map[free] = id;
     return free;
 }
@@ -654,11 +689,11 @@ const DEFAULT_PROMPTS: Record<DressrPromptKey, { label: string; description: str
         template: [
             "Read {{CHAR_NAME}}'s lorebook entry, character sheet, and clothing description below, and extract their canonical default/base outfit into separate, non-overlapping wardrobe items.",
             "Strict anti-duplication rules:",
-            "- Return AT MOST ONE item per slot, except `accessory`, which may have up to 6 items (one per accessory).",
+            "- Return AT MOST ONE item per slot, except `accessory`, which may have several items (one per accessory).",
             "- NEVER output both `full_body` and `top`/`bottom` together. Use `full_body` ONLY for one-piece garments (dress, jumpsuit, bodysuit, romper, kimono, uniform set that cannot be split). Otherwise split cleanly into `top` and `bottom`.",
             "- Put outer layers worn over a top or dress (jackets, coats, blazers, cardigans, vests, capes, cloaks) in `overwear` — do NOT mix them into `top`.",
             "- Put legwear (ankle socks, knee-highs, thigh-highs, stockings, pantyhose, tights, garters, leg warmers) in `socks` — keep `footwear` strictly for shoes, boots, sneakers, loafers, heels, or sandals.",
-            "- Include `accessory` ONLY if notable wearable accessories (ribbon, glasses, choker, scarf, bag, hat, jewelry) are described. Each accessory is its own item; up to 6 items may use `accessory`.{{INTIMATE_BASE_NOTE}}",
+            "- Include `accessory` ONLY if notable wearable accessories (ribbon, glasses, choker, scarf, bag, hat, jewelry) are described. Each accessory is its own item; several items may use `accessory`.{{INTIMATE_BASE_NOTE}}",
             "- `v5Tags`: clean comma-separated Danbooru / NovelAI V5 tags for ONLY that specific garment/item (NO hair, eyes, face, skin, body, pose, or background tags, and NO tags that belong to another slot).",
             "- `suppressTags`: comma-separated generic base clothing tags that would conflict with this slot.",
             "- `proseSummary`: short natural English phrase for this piece (e.g., 'a navy pleated skirt').",
@@ -693,7 +728,7 @@ const DEFAULT_PROMPTS: Record<DressrPromptKey, { label: string; description: str
             "User theme / notes: {{THEME_NOTES}}.",
             "Allowed slots: {{ALLOWED_SLOTS}}.",
             "Strict anti-duplication & realism rules:",
-            "- Return AT MOST ONE item per slot, except `accessory`, which may have up to 6 items (one per accessory, such as earrings and a watch). Add accessories only when they suit the look.",
+            "- Return AT MOST ONE item per slot, except `accessory`, which may have several items (one per accessory, such as earrings and a watch). Add accessories only when they suit the look.",
             "- NEVER output both `full_body` and `top`/`bottom` together. Use `full_body` ONLY for one-piece garments (dress, jumpsuit, one-piece swimsuit, nightgown, romper, kimono). Otherwise split cleanly into `top` and `bottom`.",
             "- Put outer layers (jacket, blazer, cardigan, coat, robe, cover-up) in `overwear`.",
             "- Put legwear (socks, stockings, thigh-highs, tights, garters) in `socks`, and shoes/boots/sandals/slippers in `footwear` (omit footwear/socks naturally for pool, sleepwear, or intimate sets when barefoot makes sense).",
@@ -1225,6 +1260,7 @@ function normalizeState(raw: any): DressrState {
             const ww: any = w;
             const eq: Partial<Record<WearKey, string>> = {};
             if (ww.equippedBySlot && typeof ww.equippedBySlot === "object") {
+                growForStoredKeys(Object.keys(ww.equippedBySlot));
                 for (const slot of WEAR_KEYS) {
                     const val = ww.equippedBySlot[slot];
                     if (typeof val === "string" && val.trim()) {
@@ -1264,12 +1300,14 @@ function normalizeState(raw: any): DressrState {
                 const slotItemIds: Partial<Record<WearKey, string>> = {};
                 const slotItemSnapshots: Partial<Record<WearKey, DressrItem>> = {};
                 if (o.slotItemIds && typeof o.slotItemIds === "object") {
+                    growForStoredKeys(Object.keys(o.slotItemIds));
                     for (const sl of WEAR_KEYS) {
                         const v = o.slotItemIds[sl];
                         if (typeof v === "string" && v.trim()) slotItemIds[sl] = v.trim();
                     }
                 }
                 if (o.slotItemSnapshots && typeof o.slotItemSnapshots === "object") {
+                    growForStoredKeys(Object.keys(o.slotItemSnapshots));
                     for (const sl of WEAR_KEYS) {
                         const snapIt = o.slotItemSnapshots[sl];
                         if (snapIt && typeof snapIt === "object") {
@@ -1737,15 +1775,14 @@ function getEquippedItemsForCharacter(state: DressrState, characterId: string): 
 }
 
 // 1.13.3: the base pieces that are worn together: the first one of each slot
-// (accessories up to 6). A dress never goes on with a top or a bottom: the two
+// (all the accessories). A dress never goes on with a top or a bottom: the two
 // win when both are there, else the dress, as in generateBaseOutfitItemsForCharacter.
 function baseOutfitPieces(state: DressrState, w: CharacterWardrobeState): DressrItem[] {
     const out: DressrItem[] = [];
     for (const id of w.baseItemIds || []) {
         const it = state.itemsById[id];
         if (!it || it.slot === "room_prop" || out.includes(it)) continue;
-        const same = out.filter(x => x.slot === it.slot).length;
-        if (same < (it.slot === "accessory" ? ACCESSORY_KEYS.length : 1)) out.push(it);
+        if (it.slot === "accessory" || !out.some(x => x.slot === it.slot)) out.push(it);
     }
     const has = (sl: DressrSlot) => out.some(it => it.slot === sl);
     if (!has("full_body") || (!has("top") && !has("bottom"))) return out;
@@ -3165,7 +3202,8 @@ function emptyCoverageZones(v: ZoneVisibility): Record<BodyZone, ZoneCoverageEnt
 
 // Layer order: inner pieces first, so an outer piece wins a tie for topSlot.
 // 1.4.0: wear keys, so every worn accessory counts.
-const COVERAGE_LAYER_ORDER: WearKey[] = [
+// 1.16.0: a function, because ACCESSORY_KEYS grows.
+const coverageLayerOrder = (): WearKey[] => [
     "intimate_top", "intimate_bottom", "lingerie", "socks", "footwear", "full_body", "top", "bottom", "overwear", ...ACCESSORY_KEYS
 ];
 
@@ -3219,7 +3257,7 @@ function evaluateZoneCoverage(
     const traits: string[] = [];
     let hasOpenOuter = false;
 
-    for (const key of COVERAGE_LAYER_ORDER) {
+    for (const key of coverageLayerOrder()) {
         const it = has(key);
         if (!it) continue;
         // 1.4.0: snap.slots keeps the wear key, so a slot diff sees each
@@ -4664,7 +4702,7 @@ function undoLastChange(state: DressrState, cid: string): UndoEntry | null {
     const accAfter = accessoryIdsOf(u.wornAfter);
     const acc = accessoryIdsOf(cur).filter(id => accBefore.includes(id) || !accAfter.includes(id));
     for (const id of accBefore) if (!accAfter.includes(id) && !acc.includes(id) && usable(id)) acc.push(id);
-    ACCESSORY_KEYS.forEach((k, i) => { if (acc[i]) cur[k] = acc[i]; else delete cur[k]; });
+    setAccessoryIds(cur, acc);
     if (b.empty && !WEAR_KEYS.some(k => k !== "room_prop" && !!cur[k])) w.wornEmpty = true;
     else delete w.wornEmpty;
     if (b.uniform !== u.uniformAfter && JSON.stringify(w.uniform || null) === u.uniformAfter) w.uniform = normalizeWornUniform(JSON.parse(b.uniform));
@@ -4709,13 +4747,7 @@ function equipItemInWardrobe(state: DressrState, characterId: string, itemId: st
         delete w.equippedBySlot.intimate_bottom;
         w.equippedBySlot.lingerie = itemId;
     } else {
-        // 1.4.0: an accessory goes on next to the others (up to 6).
-        // 1.5.0: with 6 on, the last one that is not locked comes off.
-        const bump = item.slot === "accessory" && !wornKeyOfItem(w.equippedBySlot, itemId) ? accessoryToBump(state, w.equippedBySlot) : null;
-        if (bump) {
-            for (const k of ACCESSORY_KEYS) if (w.equippedBySlot[k] === bump) delete w.equippedBySlot[k];
-            compactAccessoryKeys(w.equippedBySlot);
-        }
+        // 1.4.0: an accessory goes on next to the others.
         putInWearMap(w.equippedBySlot, item.slot, itemId);
     }
 
@@ -4724,7 +4756,7 @@ function equipItemInWardrobe(state: DressrState, characterId: string, itemId: st
 }
 
 // 1.4.0: a wear key. "accessory" takes off every accessory, and
-// "accessory_2" to "accessory_6" take off that one accessory.
+// "accessory_2", "accessory_3"... take off that one accessory.
 function unequipSlotInWardrobe(state: DressrState, characterId: string, slot: WearKey): void {
     const w = ensureWardrobe(state, characterId);
     // 1.5.0: a locked piece stays on.
@@ -4846,23 +4878,12 @@ function lockStoryNote(lock: ItemLock): string {
 // The locked worn piece that keeps this item from going on, or null.
 function lockBlockerFor(state: DressrState, w: CharacterWardrobeState, item: DressrItem): DressrItem | null {
     if (item.slot === "room_prop" || wornKeyOfItem(w.equippedBySlot, item.id)) return null;
-    if (item.slot === "accessory") {
-        const acc = accessoryIdsOf(w.equippedBySlot);
-        if (acc.length < ACCESSORY_KEYS.length || accessoryToBump(state, w.equippedBySlot)) return null;
-        return state.itemsById[acc[acc.length - 1]] || null;
-    }
+    // Accessories sit side by side, so nothing is in the way.
+    if (item.slot === "accessory") return null;
     for (const sl of [item.slot, ...(EQUIP_TAKES_OFF[item.slot] || [])]) {
         const id = w.equippedBySlot[sl];
         if (id && id !== item.id && isItemLocked(state, id)) return state.itemsById[id];
     }
-    return null;
-}
-
-// With all 6 accessories on: the last one that is not locked, which a new one replaces.
-function accessoryToBump(state: DressrState, map: Partial<Record<WearKey, string>>): string | null {
-    const acc = accessoryIdsOf(map);
-    if (acc.length < ACCESSORY_KEYS.length) return null;
-    for (let i = acc.length - 1; i >= 0; i--) if (!isItemLocked(state, acc[i])) return acc[i];
     return null;
 }
 
@@ -4879,15 +4900,7 @@ function enforceItemLocks(state: DressrState): void {
         if (wornKeyOfItem(w.equippedBySlot, it.id)) continue;
         // Two locked pieces that cannot be worn together: the worn one wins.
         if (lockBlockerFor(state, w, it)) continue;
-        if (it.slot === "accessory") {
-            const bump = accessoryToBump(state, w.equippedBySlot);
-            if (bump) {
-                for (const k of ACCESSORY_KEYS) if (w.equippedBySlot[k] === bump) delete w.equippedBySlot[k];
-                compactAccessoryKeys(w.equippedBySlot);
-            }
-        } else {
-            for (const sl of EQUIP_TAKES_OFF[it.slot] || []) delete w.equippedBySlot[sl];
-        }
+        for (const sl of EQUIP_TAKES_OFF[it.slot] || []) delete w.equippedBySlot[sl];
         putInWearMap(w.equippedBySlot, it.slot, it.id);
         w.updatedAt = nowMs();
     }
@@ -4964,7 +4977,7 @@ function bestPieceMatch<T extends DressrItem>(items: T[], query: string, min = 0
 }
 
 // 1.15.2: kinds of accessories. "Scarf" is a word for the accessory slot, but with
-// up to 6 accessories it means the scarf only, not the hat and the glasses.
+// several accessories it means the scarf only, not the hat and the glasses.
 const ACCESSORY_KINDS: RegExp[] = [
     /\b(?:sun|eye)?glasses\b|\beyewear\b|\bspectacles\b|\bgoggles\b|\bmonocle\b/i,
     /\b(?:necklaces?|pendants?|chokers?|collars?|lockets?|chains?|pearls|beads)\b/i,
@@ -5135,7 +5148,7 @@ async function handleHookRemoveClothingCommand(fromScriptId: string, data: any):
     for (const sIn of slotInputs) {
         // 1.15.2: one accessory by its key, or by its name. Also a word that is no
         // slot word, such as "gloves". Before, "scarf" took off every accessory.
-        if (sIn !== "accessory" && (ACCESSORY_KEYS as string[]).includes(sIn)) {
+        if (sIn !== "accessory" && isAccessoryKey(sIn)) {
             if (bySlot[sIn as WearKey]) slotsToRemove.add(sIn as WearKey);
             continue;
         }
@@ -5353,6 +5366,7 @@ function normalizeAmbient(raw: any): { ambient?: AmbientWear } {
     const out: AmbientWear = {};
     if (raw.night && typeof raw.night === "object") {
         const prev: Partial<Record<WearKey, string>> = {};
+        growForStoredKeys(Object.keys(raw.night.prev || {}));
         for (const k of WEAR_KEYS) if (typeof raw.night.prev?.[k] === "string" && raw.night.prev[k]) prev[k] = raw.night.prev[k];
         out.night = { outfitId: String(raw.night.outfitId || ""), prev, ...(raw.night.prevEmpty === true ? { prevEmpty: true } : {}) };
     }
@@ -5364,6 +5378,7 @@ function normalizeWornUniform(raw: any): WornUniformState | null {
     if (!raw || typeof raw !== "object" || typeof raw.outfitId !== "string" || !raw.outfitId) return null;
     const prev: Partial<Record<WearKey, string>> = {};
     if (raw.previousEquipped && typeof raw.previousEquipped === "object") {
+        growForStoredKeys(Object.keys(raw.previousEquipped));
         for (const sl of WEAR_KEYS) {
             const v = raw.previousEquipped[sl];
             if (typeof v === "string" && v) prev[sl] = v;
@@ -5371,6 +5386,7 @@ function normalizeWornUniform(raw: any): WornUniformState | null {
     }
     const out: WornUniformState = { outfitId: raw.outfitId, sourceKey: String(raw.sourceKey || ""), previousEquipped: prev, since: Number(raw.since) || nowMs() };
     if (Array.isArray(raw.touchedSlots)) {
+        growForStoredKeys(raw.touchedSlots);
         out.touchedSlots = raw.touchedSlots.filter((sl: any) => WEAR_KEYS.includes(sl));
     }
     return out;
@@ -5577,10 +5593,7 @@ function endUniformInWardrobe(state: DressrState, cid: string): boolean {
         if (accTouched) {
             const keep = u.touchedSlots ? accessoryIdsOf(next).filter(id => !outfitAccIds.includes(id) || prevAcc.includes(id)) : [];
             for (const id of prevAcc) if (!keep.includes(id)) keep.push(id);
-            ACCESSORY_KEYS.forEach((k, i) => {
-                if (keep[i]) next[k] = keep[i];
-                else delete next[k];
-            });
+            setAccessoryIds(next, keep);
         }
         if (keepProp) next.room_prop = keepProp; else delete next.room_prop;
         compactAccessoryKeys(next);
@@ -6609,7 +6622,7 @@ function applyParsedDressrCharacterToState(
                 const tier = isIntimateSlot(slot) ? "intimate" : sanitizeTier(piece.tier || defaultTier, slot);
 
                 // 1.4.0: each accessory line takes the next accessory key.
-                const key: WearKey = slot === "accessory" ? (ACCESSORY_KEYS.find(k => !slotItemIds[k]) || "accessory_6") : slot;
+                const key: WearKey = slot === "accessory" ? freeAccessoryKey(slotItemIds) : slot;
                 const prevId = existingOutfit?.slotItemIds[key];
                 const prevItem = prevId ? state.itemsById[prevId] : null;
                 // 1.1.1: edit the old piece in place only when no other saved outfit
@@ -7876,7 +7889,7 @@ async function generateBaseOutfitItemsForCharacter(
         const slot = sanitizeSlot(raw.slot);
         if (!openSlots.includes(slot)) continue;
         if (slot === "accessory" && bySlot.has(slot)) {
-            if (extraBaseNew.length < ACCESSORY_KEYS.length - 1) extraBaseNew.push(raw);
+            extraBaseNew.push(raw);
             continue;
         }
         if (bySlot.has(slot)) continue;
@@ -8486,8 +8499,6 @@ function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string,
     const lockedAcc = otherLocked.filter(k => wearKeySlot(k) === "accessory").map(k => w.equippedBySlot[k]!);
     const outfitAcc = skip("accessory") ? [] : accessoryIdsOf(outfit.slotItemIds);
     const wornAcc = skip("accessory") ? [] : accessoryIdsOf(w.equippedBySlot).filter(id => !lockedAcc.includes(id));
-    // Locked accessories leave less room, so some of the outfit's may not fit.
-    const accNeeded = lockedOutCounts ? Math.min(outfitAcc.length, ACCESSORY_KEYS.length - lockedAcc.length) : outfitAcc.length;
     // 1.15.0: a coat that the weather put on over the outfit does not count.
     const coatOver = !outfit.slotItemIds.overwear && !!w.ambient?.coat && w.equippedBySlot.overwear === w.ambient.coat;
     const outfitSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !!outfit.slotItemIds[sl] && !lockedOut(sl));
@@ -8497,7 +8508,7 @@ function isSavedOutfitCurrentlyEquipped(state: DressrState, characterId: string,
         if (outfit.wearMode === "patch") return SLOT_ORDER.some(sl => sl !== "room_prop" && !skip(sl) && !!outfit.slotItemIds[sl] && lockedOut(sl));
         return !WEAR_KEYS.some(sl => sl !== "room_prop" && !skip(wearKeySlot(sl)) && !!w.equippedBySlot[sl] && !otherLocked.includes(sl));
     }
-    const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.filter(id => wornAcc.includes(id)).length >= accNeeded;
+    const ownMatch = outfitSlots.every(sl => w.equippedBySlot[sl] === outfit.slotItemIds[sl]) && outfitAcc.every(id => wornAcc.includes(id));
     // 1.1.0: a patch outfit is worn when its own slots match; other slots are free.
     if (outfit.wearMode === "patch") return ownMatch;
     const equippedWearableSlots = SLOT_ORDER.filter(sl => sl !== "room_prop" && sl !== "accessory" && !skip(sl) && !(sl === "overwear" && coatOver) && !!w.equippedBySlot[sl] && !otherLocked.includes(sl));
@@ -8771,7 +8782,7 @@ async function generateOutfitForCharacter(
     }
 
     const bySlot = new Map<DressrSlot, any>();
-    // 1.4.0: an outfit may have up to 6 accessories. The first is in bySlot,
+    // 1.4.0: an outfit may have several accessories. The first is in bySlot,
     // so the profile rules check it as before. A head covering goes first,
     // for the "always_hijab" rule. The others wait in extraAcc.
     let extraAcc: any[] = [];
@@ -8780,7 +8791,6 @@ async function generateOutfitForCharacter(
         const slot = sanitizeSlot(raw.slot);
         if (!allowedSlots.includes(slot)) continue;
         if (slot === "accessory" && bySlot.has(slot)) {
-            if (extraAcc.length >= ACCESSORY_KEYS.length - 1) continue;
             if (DRESS_HEADSCARF_RE.test(_dressPieceWords(raw)) && !DRESS_HEADSCARF_RE.test(_dressPieceWords(bySlot.get(slot)))) {
                 extraAcc.unshift(bySlot.get(slot));
                 bySlot.set(slot, raw);
@@ -11174,12 +11184,8 @@ function pickDraftPiece(state: DressrState, itemId: string): void {
     if (it && !d.itemTags[it.id]) d.itemTags[it.id] = { v5Tags: it.v5Tags, suppressTags: it.suppressTags, proseSummary: it.proseSummary };
     if (slot === "accessory") {
         const have = accessoryIdsOf(d.pieces);
-        if (it && !have.includes(it.id) && have.length >= ACCESSORY_KEYS.length) {
-            warnToast(`${ACCESSORY_KEYS.length} accessories is the limit.`);
-            return;
-        }
         const next = !it ? [] : have.includes(it.id) ? have.filter(id => id !== it.id) : [...have, it.id];
-        ACCESSORY_KEYS.forEach((k, i) => { if (next[i]) d.pieces[k] = next[i]; else delete d.pieces[k]; });
+        setAccessoryIds(d.pieces, next);
         delete d.slotModes.accessory;
         delete d.setPicks.accessory;
         return;
@@ -11240,7 +11246,7 @@ function buildPiecePicker(state: DressrState, slot: DressrSlot): ExternalUiNode[
             { kind: "text", text: `${SLOT_META[slot].emoji} ${SLOT_META[slot].label}`, style: UI_STYLES.sectionLabel },
             {
                 kind: "text",
-                text: slot === "accessory" ? `Tap a piece to add or remove it. ${chosen.length} of ${ACCESSORY_KEYS.length} chosen.`
+                text: slot === "accessory" ? `Tap a piece to add or remove it. ${chosen.length} chosen.`
                     : takesOff.length ? `A piece here takes the place of: ${takesOff.join(", ")}.` : "Tap a piece from the closet.",
                 style: UI_STYLES.mutedText
             },
@@ -12882,11 +12888,7 @@ async function handleUiEvent(data: any): Promise<void> {
             }
         }
 
-        // 1.4.0: with 6 accessories on, a new one takes the place of the last.
-        // 1.5.0: the last one that is not locked; a locked piece in the way stops it.
-        const accIds = accessoryIdsOf(w.equippedBySlot);
-        const bumpId = item && item.slot === "accessory" && !accIds.includes(itemId) ? accessoryToBump(state, w.equippedBySlot) : null;
-        const bumped = bumpId ? state.itemsById[bumpId] : undefined;
+        // 1.5.0: a locked piece in the way stops it.
         const blocker = item ? lockBlockerFor(state, w, item) : null;
         if (item && blocker) {
             commitUndo(state, undo, "Put on the base outfit", true);
@@ -12899,8 +12901,7 @@ async function handleUiEvent(data: any): Promise<void> {
             await saveState(state);
             commitUndo(state, undo, `Put on "${item.name}"`);
             await pushOutfitSnapshotForCharacter(state, cid);
-            _statusToast = `Equipped "${state.itemsById[itemId]?.name}" on ${getContactName(cid)}.`
-                + (bumped ? ` ${ACCESSORY_KEYS.length} accessories is the limit, so "${bumped.name}" came off.` : "");
+            _statusToast = `Equipped "${state.itemsById[itemId]?.name}" on ${getContactName(cid)}.`;
         }
         await renderCurrentScreen();
         return;

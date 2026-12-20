@@ -1015,7 +1015,7 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 ### 5. Valid Enumerations
 
 * **Slots:** `full_body`, `overwear`, `top`, `bottom`, `socks`, `footwear`, `accessory`, `intimate_top`, `intimate_bottom`, `lingerie`, `room_prop`
-* **Several accessories:** since Dressr 1.4.0, a character can wear up to 6 `accessory` pieces at once. Give each accessory its own line in `[BASE_OUTFIT]` or `[OUTFIT]` (`accessory: Glasses | round glasses`, then `accessory: Necklace | silver necklace`), or its own `[BASE_ITEM: accessory]` or `[OUTFIT_ITEM: accessory]` block. Every other slot still holds one piece.
+* **Several accessories:** a character can wear several `accessory` pieces at once (since Dressr 1.4.0, with no limit since 1.16.0, before: 6). Give each accessory its own line in `[BASE_OUTFIT]` or `[OUTFIT]` (`accessory: Glasses | round glasses`, then `accessory: Necklace | silver necklace`), or its own `[BASE_ITEM: accessory]` or `[OUTFIT_ITEM: accessory]` block. Every other slot still holds one piece.
 * **Tiers:** `everyday`, `dressy`, `cosplay`, `intimate`
 * **Outfit Categories:** `casual`, `loungewear`, `office`, `formal`, `activewear`, `pool`, `sleepwear`, `seasonal`, `cosplay`, `uniform`, `intimate`
 
