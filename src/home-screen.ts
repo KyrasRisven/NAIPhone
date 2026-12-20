@@ -487,7 +487,12 @@ async function renderPhoneHome(): Promise<void> {
             try {
                 _npdAuto = _homeCache.npd_auto !== false;
                 if (_npdAuto && await importNaiphoneLoreData(true)) {
-                    if (_currentScreen === "home" && !isPhoneWindowClosed()) await renderPhoneHome();
+                    if (!isPhoneWindowClosed()) {
+                        if (_currentScreen === "home") await renderPhoneHome();
+                        else if ((_currentScreen === "contacts" || _currentScreen === LOCATION_CHAT_ID) && !isGeneratingChat) {
+                            await renderChatWindow(_currentScreen === "contacts" ? null : LOCATION_CHAT_ID, false);
+                        }
+                    }
                 }
             } catch (e) { api.v1.error("[NAIPhone] lorebook data auto-load failed", e); }
         })();

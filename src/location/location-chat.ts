@@ -54,11 +54,35 @@ let _locChatSyncing = false;
 // 9.1.6: set when new places arrive or a sync was asked for while one ran. The running sync then
 // runs once more at its end. Before, those changes were lost until the next push.
 let _locChatDirty = false;
+let _locChatSyncPromise: Promise<boolean> | null = null;
 async function syncLocationChat(): Promise<boolean> {
     if (!(await locationChatAvailable())) return false;
-    if (_locChatSyncing) { _locChatDirty = true; return false; }
-    _locChatSyncing = true;
-    _locChatDirty = false;
+    if (_locChatSyncPromise) {
+        _locChatDirty = true;
+        await _locChatSyncPromise;
+        if (!_locChatDirty) return false;
+        return syncLocationChat();
+    }
+    let changedAny = false;
+    const job = (async (): Promise<boolean> => {
+        _locChatSyncing = true;
+        try {
+            do {
+                _locChatDirty = false;
+                if (await _syncLocationChatOnce()) changedAny = true;
+            } while (_locChatDirty && await locationChatAvailable());
+            return changedAny;
+        } finally {
+            _locChatSyncing = false;
+            _locChatSyncPromise = null;
+            // 9.1.7: tell a stream app whether the player is now with its streamer.
+            void notifyStreamPresence().catch(() => { });
+        }
+    })();
+    _locChatSyncPromise = job;
+    return job;
+}
+async function _syncLocationChatOnce(): Promise<boolean> {
     try {
         const place = await locationChatPlace();
         const here: string[] = [];
@@ -100,6 +124,7 @@ async function syncLocationChat(): Promise<boolean> {
         g.memberIds = here.concat(me);
         syncGroupMemberOfflineStates(g);
         g.displayName = name;
+        g.charId = cleanNameForContext(name);
         // Written here, not with insertSystemMessage: that one redraws the chat, and this runs inside a redraw.
         const tid = getThreadId(me, LOCATION_CHAT_ID, true);
         const hist = st.threads[tid] || [];
@@ -133,11 +158,9 @@ async function syncLocationChat(): Promise<boolean> {
             await saveAppCache(_c2);
         }
         return true;
-    } catch { return false; } finally {
-        _locChatSyncing = false;
-        if (_locChatDirty) scheduleLocationChatSync();
-        // 9.1.7: tell a stream app whether the player is now with its streamer.
-        void notifyStreamPresence().catch(() => { });
+    } catch (e) {
+        api.v1.error("[LocationChat] sync failed", e);
+        return false;
     }
 }
 async function locationChatHasOthers(): Promise<boolean> {
