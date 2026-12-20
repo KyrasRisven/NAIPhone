@@ -17,7 +17,12 @@ const STAMP_RANGES: { label: string; take: number }[] = [
     { label: "Last 60 messages", take: 60 },
     { label: "Whole chat",       take: -1 }
 ];
-const STAMP_MAX_CHARS = 16000;
+// 9.1.12: the limit follows Context size: half of it, at about 3.2 characters per token.
+// The other half stays for the story. 16000 is the lowest limit.
+const STAMP_MIN_CHARS = 16000;
+async function stampMaxChars(): Promise<number> {
+    return Math.max(STAMP_MIN_CHARS, Math.floor((await resolveContextTokenBudget()) * 0.5 * 3.2));
+}
 
 async function stampSettings(): Promise<{ tone: number; length: number; range: number }> {
     const c = await getAppCache();
@@ -66,19 +71,25 @@ async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fall
             return null;
         }
     }
-    // Size budget, newest kept.
-    let _chars = 0, _cut = fresh.length;
-    for (let i = fresh.length - 1; i >= 0; i--) {
-        _chars += String(fresh[i].text || "").length + 24;
-        if (_chars > STAMP_MAX_CHARS) break;
+    // Size budget, newest kept. 9.1.12: it counts the text that is sent. Before, it counted image
+    // prompts too, so a chat with many pictures lost its oldest messages. The newest one always stays.
+    const _maxChars = await stampMaxChars();
+    const _total = fresh.length;
+    let _chars = 0, _cut = _total;
+    for (let i = _total - 1; i >= 0; i--) {
+        const _len = stampMessageText(fresh[i]).length;
+        if (_len > 0) _chars += _len + 24;
+        if (_chars > _maxChars && _cut < _total) break;
         _cut = i;
     }
-    const _trimmed = _cut > 0;
-    if (_trimmed) fresh = fresh.slice(_cut);
+    if (_cut > 0) fresh = fresh.slice(_cut);
     const _since = _usedFallback
         ? `from the last ${opts!.fallbackTake} messages`
-        : (_rng.take === 0 ? (marks[threadId] ? "since the last stamp" : "(never stamped: the whole chat)") : _rng.label.toLowerCase());
-    const rangeNote = `${fresh.length} message${fresh.length === 1 ? "" : "s"} ${_since}` + (_trimmed ? `, trimmed to the most recent that fit` : "");
+        : (_rng.take === 0 ? (marks[threadId] ? "since the last stamp" : "in this chat (never stamped)") : `(range: ${_rng.label.toLowerCase()})`);
+    // 9.1.12: says how many are left out. "The whole chat" next to a smaller number looked like an old stamp.
+    const rangeNote = _cut > 0
+        ? `The newest ${fresh.length} of ${_total} messages ${_since}, without the oldest ${_cut} (over the size limit)`
+        : `${_total} message${_total === 1 ? "" : "s"} ${_since}`;
 
     return {
         threadId,

@@ -45,10 +45,15 @@ function messagesSinceStamp(history: ChatMessage[], lastId: string | undefined, 
     return history.slice(idx + 1);
 }
 
+// The text of a message as the stamp sends it: the swipe that is shown, without image prompts.
+function stampMessageText(m: ChatMessage): string {
+    return stripImagePromptsForNoImages(getActiveMsgText(m)).trim();
+}
+
 async function buildThreadTranscript(state: ChatStorage, msgs: ChatMessage[]): Promise<string> {
     let out = "";
     for (const m of msgs) {
-        const clean = stripImagePromptsForNoImages(getActiveMsgText(m)).trim();   // 9.1.11: the swipe that is shown
+        const clean = stampMessageText(m);
         if (!clean) continue;
         if (m.senderId === SYSTEM_ID) { out += clean + "\n"; continue; }
         const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
