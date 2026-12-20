@@ -328,6 +328,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         if (msgId) await upsertImgRequest(msgId, prompt, "V", false, false, subject, {
             cfgRescale: 0.5,
             chatContactId: contactId,
+            ...(!_isRecentMoment ? { skipLiveVisualTags: true } : {}),
             ...(_snapLoc ? { resolvedLocation: _snapLoc } : { skipLocation: true })
         });
     } catch (e) {

@@ -197,6 +197,7 @@ async function captureStorySnapshotNow(aspect: 'V' | 'S' | 'H', userNote: string
     // 9.1.6: the place the prompt was built for, or none for an earlier moment or a camera set.
     await upsertImgRequest(id, prompt, aspect, true, false, null, {
         sourceApp: "various",
+        ...(target.mode !== "latest" ? { skipLiveVisualTags: true } : {}),
         ...(target.mode !== "latest" || !_locOut.loc ? { skipLocation: true } : { resolvedLocation: _locOut.loc })
     });
 

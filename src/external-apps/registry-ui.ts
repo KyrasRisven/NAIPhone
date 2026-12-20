@@ -1101,6 +1101,11 @@ async function rerenderExternalPhoneApp(appId: string): Promise<void> {
         await renderPhoneHome();
         return;
     }
+    const adultOn = await readAdultContentEnabled();
+    if (m.adultOnly === true && !adultOn) {
+        await renderPhoneHome();
+        return;
+    }
     if (_externalRenderCache.has(appId) && !m.skipCachedLaunchRender) {
         await renderCachedExternalAppScreen(appId);
     }

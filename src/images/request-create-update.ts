@@ -21,6 +21,7 @@ async function upsertImgRequest(
         fallbackCharName?: string;
         preciseReferenceContactIds?: string[];
         skipLocation?: boolean;
+        skipLiveVisualTags?: boolean;
         // 9.1.6: the real app id for Hook A/D checks. An external app's photos are stored under
         // "various", and that id turned off each app's own Hook A/D switch.
         hookAppId?: string;
@@ -51,6 +52,7 @@ async function upsertImgRequest(
     // 9.1.6: a retry or a new aspect for the same photo keeps the choices made the first time.
     const chatContactId: string = options?.chatContactId || (typeof existing.chatContactId === "string" ? existing.chatContactId : "");
     const skipLocation = options?.skipLocation !== undefined ? options.skipLocation === true : existing.noLocation === true;
+    const skipLiveVisualTags = options?.skipLiveVisualTags !== undefined ? options.skipLiveVisualTags === true : existing.noLiveVisualTags === true;
 
     if (reqCategory === "messenger") {
         lastUsedAspect = aspect;
@@ -514,13 +516,15 @@ async function upsertImgRequest(
     // 8.67.0: how their current conditions look (wet hair, blush).
     // API 1.13: external app live-scene visual tags apply only to live-scene surfaces.
     const _extVisAdultOn = await readAdultContentEnabled();
-    const _isLiveSceneSurface = !msgId.startsWith("pin-") && (effectiveAppId === "messenger" || effectiveAppId === "camera" || effectiveAppId === "streamr");
+    const _isLiveSceneSurface = !skipLiveVisualTags && !msgId.startsWith("pin-") && (effectiveAppId === "messenger" || effectiveAppId === "camera" || effectiveAppId === "streamr");
     let _extVisAdultSources: AdultCheckSources | undefined;
     let _extVisSceneAdultOk = false;
     if (_isLiveSceneSurface && _externalVisualTags.size > 0 && _extVisAdultOn) {
         try {
             _extVisAdultSources = await loadAdultCheckSources();
-            _extVisSceneAdultOk = !_ccIds.some(id => !!id && !isContactKnownAdultSync(id, _extVisAdultSources!));
+            const _extPersonaId = (await getChatState()).currentPersonaId;
+            _extVisSceneAdultOk = isContactKnownAdultSync(_extPersonaId, _extVisAdultSources!)
+                && !_ccIds.some(id => !!id && !isContactKnownAdultSync(id, _extVisAdultSources!));
         } catch {
             _extVisSceneAdultOk = false;
         }
@@ -578,6 +582,7 @@ async function upsertImgRequest(
         status: "pending",
         ...(_sourcePrompt ? { sourcePrompt: _sourcePrompt } : {}),
         ...(skipLocation ? { noLocation: true } : {}),
+        ...(skipLiveVisualTags ? { noLiveVisualTags: true } : {}),
         ...(chatContactId ? { chatContactId } : {}),
         ...(options?.hookAppId ? { hookAppId: options.hookAppId } : (existing.hookAppId ? { hookAppId: existing.hookAppId } : {}))
     };

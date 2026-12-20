@@ -40,6 +40,7 @@ async function retakeSnapshot(oldId: string, prompt: string, critique?: string, 
 
     await upsertImgRequest(newId, prompt, old.aspect, true, false, null, {
         sourceApp: "various",
+        ...(old.mode !== "latest" ? { skipLiveVisualTags: true } : {}),
         ...(loc ? { resolvedLocation: loc } : { skipLocation: true })
     });
     // Keep seed (8.37.0): only when something changed, or a retake would be the same picture.
