@@ -38,6 +38,7 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### Dressr 1.15.1: undo for hook commands
 - `removeItem`, `addItem` (`wear`, `wear_keep`) and `discardItem` record an undo step through `commitHookUndo`. Messages with `reason: "narrative"` and the same verb within 5 seconds (`UNDO_JOIN_MS`) become one step, because Core sends one message for each piece. A piece that gets a lock makes no step.
 - The undo of a story-only wardrobe pushes with the reason `undo` and `clearExternalOverride: true`, so the wardrobe stays story-only and Core still drops its `narrative_sync` layer.
+- Dressr 1.15.2: a word such as "scarf" in `removeItem` or `discardItem` resolved to the whole `accessory` slot. `accessoriesForQuery` now picks the accessories by name, or by kind (`ACCESSORY_KINDS`: "necklace" finds a pendant). `accessory` alone still means all of them, and `accessory_2` means that key. `piecesForQuery` keeps `bestPieceMatch` inside the kind.
 
 ### Context Preview: the notes after the reply instruction
 - The code that adds these notes moved from `generateChatReply` to `replyNotesFor` (new part `src/messenger/reply-notes.ts`). `buildDebugContext` calls it too, so the preview has the same text as a reply that the player asks for now.
