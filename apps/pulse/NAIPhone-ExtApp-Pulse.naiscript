@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797777839433
-version: 1.1.5
+updatedAt: 1797782931492
+version: 1.1.6
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.1.5 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.1.6 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.1.5";
+const APP_VERSION = "1.1.6";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1662,6 +1662,7 @@ function triggerClimax(
 
   const refRule = REFRACTORY_RULES[prof.refractory] || REFRACTORY_RULES.normal;
   const stamScale = STAMINA_DRAIN_SCALES[prof.stamina] ?? 1.0;
+  const beforeExc = phy.excitation;
   const beforeArousal = phy.arousal;
   const beforeComp = phy.composure;
   const beforeSens = phy.sensitivity;
@@ -1725,6 +1726,7 @@ function triggerClimax(
   }
 
   if (deltas) {
+    deltas.push({ target: `${entityId}.excitation`, kind: "delta", delta: phy.excitation - beforeExc });
     deltas.push({ target: `${entityId}.arousal`, kind: "delta", delta: phy.arousal - beforeArousal });
     deltas.push({ target: `${entityId}.composure`, kind: "delta", delta: phy.composure - beforeComp });
     deltas.push({ target: `${entityId}.sensitivity`, kind: "delta", delta: phy.sensitivity - beforeSens });
@@ -1871,6 +1873,17 @@ function applyExcitationDelta(
   // Brake-release surge.
   const surged = prevBrakeLoad - brakeLoad >= 25 && applyBrakeSurge(phy, prof, arousalCap);
 
+  // 1.1.6: these notes come before the climax, because triggerClimax notes its own changes. Before,
+  // both noted the climax, so a revert took it back twice.
+  if (deltas) {
+    if (phy.excitation !== beforeExc) deltas.push({ target: `${entityId}.excitation`, kind: "delta", delta: phy.excitation - beforeExc });
+    if (phy.arousal !== beforeArousal) deltas.push({ target: `${entityId}.arousal`, kind: "delta", delta: phy.arousal - beforeArousal });
+    if (phy.composure !== beforeComp) deltas.push({ target: `${entityId}.composure`, kind: "delta", delta: phy.composure - beforeComp });
+    if (phy.sensitivity !== beforeSens) deltas.push({ target: `${entityId}.sensitivity`, kind: "delta", delta: phy.sensitivity - beforeSens });
+    if (phy.focusBrake !== beforeFocus) deltas.push({ target: `${entityId}.focusBrake`, kind: "delta", delta: phy.focusBrake - beforeFocus });
+    if (phy.riskBrake !== beforeRisk) deltas.push({ target: `${entityId}.riskBrake`, kind: "delta", delta: phy.riskBrake - beforeRisk });
+  }
+
   // Auto-climax check.
   let climaxed = false;
   let climaxDeferred = false;
@@ -1893,14 +1906,6 @@ function applyExcitationDelta(
   }
   phy.lastUpdatedTs = nowTs;
 
-  if (deltas) {
-    if (phy.excitation !== beforeExc) deltas.push({ target: `${entityId}.excitation`, kind: "delta", delta: phy.excitation - beforeExc });
-    if (phy.arousal !== beforeArousal) deltas.push({ target: `${entityId}.arousal`, kind: "delta", delta: phy.arousal - beforeArousal });
-    if (phy.composure !== beforeComp) deltas.push({ target: `${entityId}.composure`, kind: "delta", delta: phy.composure - beforeComp });
-    if (phy.sensitivity !== beforeSens) deltas.push({ target: `${entityId}.sensitivity`, kind: "delta", delta: phy.sensitivity - beforeSens });
-    if (phy.focusBrake !== beforeFocus) deltas.push({ target: `${entityId}.focusBrake`, kind: "delta", delta: phy.focusBrake - beforeFocus });
-    if (phy.riskBrake !== beforeRisk) deltas.push({ target: `${entityId}.riskBrake`, kind: "delta", delta: phy.riskBrake - beforeRisk });
-  }
   return { arousedGain: arousalGain, surged, climaxed, climaxDeferred };
 }
 
@@ -2436,23 +2441,24 @@ function pairCounts(pair: PulsePair): any {
 
 type PulseUndoStart = { scene: Record<string, any>; who: Record<string, { phy: Record<string, any>; bp: Record<string, any>; pair: any }> };
 
-function captureUndo(state: PulseState, personaId: string, sc: PulseScene): PulseUndoStart {
+// 1.1.6: sc is null for an event of another app, which belongs to no scene.
+function captureUndo(state: PulseState, personaId: string, sc: PulseScene | null): PulseUndoStart {
   const pData = ensurePersonaData(state, personaId);
   const who: PulseUndoStart["who"] = {};
   for (const eid of Object.keys(pData.physiology)) {
     who[eid] = {
       phy: pickUndoFields(pData.physiology[eid], [...UNDO_PHY_FIELDS, ...UNDO_METERS]),
-      bp: pickUndoFields(sc.byParticipant[eid] || defaultSceneParticipant(pData.physiology[eid].arousal), UNDO_PARTICIPANT_FIELDS),
+      bp: pickUndoFields(sc?.byParticipant[eid] || defaultSceneParticipant(pData.physiology[eid].arousal), UNDO_PARTICIPANT_FIELDS),
       pair: pairCounts(eid !== personaId && state.pairs[getPairKey(eid, personaId)] || defaultPair())
     };
   }
-  return { scene: pickUndoFields(sc, UNDO_SCENE_FIELDS), who };
+  return { scene: sc ? pickUndoFields(sc, UNDO_SCENE_FIELDS) : {}, who };
 }
 
 // These go first in the list, so the undo, which runs from the end, applies them last.
 // They replace the steps that the engine noted for the same values: a climax lowered the
 // excitation without a note, so the steps did not always add up to the change.
-function addCapturedUndo(state: PulseState, personaId: string, sc: PulseScene, start: PulseUndoStart, deltas: PulseDeltaItem[]): void {
+function addCapturedUndo(state: PulseState, personaId: string, sc: PulseScene | null, start: PulseUndoStart, deltas: PulseDeltaItem[]): void {
   const pData = ensurePersonaData(state, personaId);
   const noted = deltas.filter(d => d.target.indexOf("scene:") !== 0 && d.target.indexOf("sceneMeta:") !== 0
     && (d.target.indexOf("pair:") === 0 || UNDO_METERS.indexOf(d.target.slice(d.target.lastIndexOf(".") + 1)) === -1));
@@ -2465,7 +2471,7 @@ function addCapturedUndo(state: PulseState, personaId: string, sc: PulseScene, s
     const n = now === undefined ? null : now;
     if (JSON.stringify(n) !== JSON.stringify(before)) first.push({ target, kind: "snapshot", before, newestOnly: true });
   };
-  for (const f of UNDO_SCENE_FIELDS) note(`sceneMeta:${f}`, (sc as any)[f], start.scene[f]);
+  if (sc) for (const f of UNDO_SCENE_FIELDS) note(`sceneMeta:${f}`, (sc as any)[f], start.scene[f]);
   for (const eid of Object.keys(pData.physiology)) {
     const was = start.who[eid] || {
       phy: pickUndoFields(newcomer(eid), [...UNDO_PHY_FIELDS, ...UNDO_METERS]),
@@ -2477,7 +2483,7 @@ function addCapturedUndo(state: PulseState, personaId: string, sc: PulseScene, s
       const d = (Number((pData.physiology[eid] as any)[f]) || 0) - (Number(was.phy[f]) || 0);
       if (d !== 0) first.push({ target: `${eid}.${f}`, kind: "delta", delta: d });
     }
-    const bp = sc.byParticipant[eid];
+    const bp = sc?.byParticipant[eid];
     if (bp) for (const f of UNDO_PARTICIPANT_FIELDS) note(`scene:${eid}.${f}`, (bp as any)[f], was.bp[f]);
     const key = getPairKey(eid, personaId);
     const pair = eid !== personaId ? state.pairs[key] : null;
@@ -2539,6 +2545,7 @@ function applyUndoDeltas(state: PulseState, personaId: string, sceneKey: string 
       }
       continue;
     }
+    if (d.target.indexOf(NEEDR_NOTE) === 0) continue;
     const dot = d.target.lastIndexOf(".");
     if (dot > 0) {
       const eid = d.target.slice(0, dot);
@@ -2546,7 +2553,8 @@ function applyUndoDeltas(state: PulseState, personaId: string, sceneKey: string 
       const phy = pData.physiology[eid];
       if (!phy) continue;
       if (d.kind === "delta" && typeof d.delta === "number") {
-        (phy as any)[field] = clamp((Number((phy as any)[field]) || 0) - d.delta, 0, 100);
+        // 1.1.6: the climax count is not a meter, so it can be more than 100.
+        (phy as any)[field] = clamp((Number((phy as any)[field]) || 0) - d.delta, 0, field === "totalClimaxCount" ? Infinity : 100);
       } else if (d.kind === "snapshot") {
         (phy as any)[field] = safeClone(d.before);
       }
@@ -2568,6 +2576,7 @@ function reconcileStoryPassages(state: PulseState, branch: string[] | null): boo
   for (let i = undone.length - 1; i >= 0; i--) {
     applyUndoDeltas(state, undone[i].personaId, "story", undone[i].deltas || [], undone[i].usedNudge);
     cancelPendingEchoesForUndo(state, undone[i].personaId, undone[i].hash, undefined);
+    void revertNeedrReleases(undone[i].deltas || []);
   }
   state.appliedStory = state.appliedStory.filter(a => undone.indexOf(a) === -1);
   return true;
@@ -2604,6 +2613,7 @@ function removeChatMessages(state: PulseState, threadId: string, msgIds: string[
   }
   state.appliedChat = keep;
   if (rest && rest.parts && rest.source && isThreadAdultSafe(rest.source.memberIds)) {
+    _replayReleases = needrReleases(rest.deltas || []);
     const parts = rest.parts.filter(p => !removed.has(p.msgId));
     const ids = rest.msgIds.filter(id => !removed.has(id));
     const read = parts.length > 0 && replayChatPassage(state, {
@@ -2631,7 +2641,12 @@ function handleThreadMessagesRemoved(data: any): Promise<void> {
     const msgIds = Array.isArray(data.msgIds) ? data.msgIds.map(String) : [];
     if (!threadId || !msgIds.length) return;
     const state = await loadState();
+    // removeChatMessages also serves the preview of a Redo, so the messages to Needr go out here.
+    const releases = () => state.appliedChat.reduce((all: PulseDeltaItem[], e) => all.concat(needrReleases(e.deltas || [])), []);
+    const sent = releases();
     if (removeChatMessages(state, threadId, msgIds, String(data.reason || ""), nowMinutes(state))) {
+      const kept = releases().map(d => d.before);
+      await revertNeedrReleases(sent.filter(d => kept.indexOf(d.before) === -1));
       await saveState(state);
       await pushAllContexts(state);
       if (_isOpen && !_modalOpen) await renderActiveScreen();
@@ -3211,6 +3226,7 @@ function handleNarrativePassage(data: any): Promise<void> {
       state.appliedChat = state.appliedChat.filter(e => e !== prev);
       applyUndoDeltas(state, personaId, threadId, prev.deltas || [], undefined, true);
       cancelPendingEchoesForUndo(state, personaId, undefined, prev.msgIds);
+      await revertNeedrReleases(prev.deltas || []);
       passage.parts = prev.parts.concat(parts);
       passage.text = chatPartsText(personaId, passage.parts);
       passage.msgIds = Array.from(new Set(prev.msgIds.concat(passage.msgIds)));
@@ -4821,7 +4837,10 @@ function buildProfileSummary(state: PulseState, personaId: string, entityId: str
     hasOrgasmLock: traits.indexOf("orgasm_lock") !== -1,
     hasNoPleasure: traits.indexOf("no_pleasure") !== -1,
     riskThrill: prof.riskThrill === true,
-    erogenousZones: prof.erogenous.slice(0, 5)
+    erogenousZones: prof.erogenous.slice(0, 5),
+    // 1.1.6: other apps respect the hard limits, so the list is always complete.
+    limits: prof.limits.map(String),
+    painToPleasure: traits.indexOf("pain_to_pleasure") !== -1
   };
 }
 
@@ -5157,8 +5176,12 @@ function applyLinkEchoNow(
   if (climax) {
     if (effClimax === "force_sync" || (effClimax === "can_climax" && toPhy.arousal >= 75)) {
       triggerClimax(state, personaId, toId, null, nowTs, deltas);
-      if (!onScreen && state.settings.integrations.needr) {
-        void sendNeedrApplyEvent(toId, "solo_release", false, `pulse_link_${nowTs}`);
+      // In a replay, Needr has the release already, so the note gets the same id and nothing goes out.
+      const releaseId = onScreen ? "" : _quietReplay ? takeReplayRelease(toId)
+        : state.settings.integrations.needr ? `pulse_link_${String(api.v1.uuid()).slice(0, 12)}` : "";
+      if (releaseId) {
+        void sendNeedrApplyEvent(toId, "solo_release", false, releaseId);
+        if (deltas) deltas.push(needrReleaseNote(toId, releaseId));
       }
     } else if (effClimax === "edge_only") {
       toPhy.sensitivity = clamp(toPhy.sensitivity + 15, 0, 100);
@@ -5300,6 +5323,28 @@ async function sendNeedrApplyEvent(characterId: string, event: string, withPartn
     withPartner,
     eventId
   });
+}
+
+// 1.1.6: the undo record also notes each release that went to Needr, so that an undo sends "revert".
+// applyUndoDeltas skips these notes, because it also runs for the preview of a Redo.
+const NEEDR_NOTE = "needr:";
+let _replayReleases: PulseDeltaItem[] = [];
+
+function needrReleaseNote(characterId: string, eventId: string): PulseDeltaItem {
+  return { target: NEEDR_NOTE + characterId, kind: "snapshot", before: eventId };
+}
+
+function needrReleases(deltas: PulseDeltaItem[]): PulseDeltaItem[] {
+  return deltas.filter(d => d && d.target && d.target.indexOf(NEEDR_NOTE) === 0);
+}
+
+function takeReplayRelease(characterId: string): string {
+  const i = _replayReleases.findIndex(d => d.target === NEEDR_NOTE + characterId);
+  return i === -1 ? "" : String(_replayReleases.splice(i, 1)[0].before);
+}
+
+async function revertNeedrReleases(deltas: PulseDeltaItem[]): Promise<void> {
+  for (const d of needrReleases(deltas)) await sendNeedrApplyEvent(d.target.slice(NEEDR_NOTE.length), "revert", false, String(d.before));
 }
 
 async function emitManualClimaxToNeedr(state: PulseState, personaId: string, entityId: string, scene: PulseScene | null): Promise<void> {
@@ -5538,21 +5583,25 @@ function cutAtWord(raw: string, max: number): string {
   return (end > 0 ? cut.slice(0, end) : s.slice(0, max)).replace(/[\s,;:(]+$/, "");
 }
 
-// A Tease Cut of another app. The deltas hold what really changed, so a revert takes back only that.
-function applyTeaseCut(state: PulseState, personaId: string, cid: string, sensGain: number, deltas: PulseDeltaItem[]): void {
-  const phy = ensurePhysiology(state, personaId, cid);
-  const sens = clamp(phy.sensitivity + sensGain, 0, 100);
-  if (sens !== phy.sensitivity) deltas.push({ target: `${cid}.sensitivity`, kind: "delta", delta: sens - phy.sensitivity });
-  phy.sensitivity = sens;
-  if (cid === personaId) return;
-  const pair = ensurePair(state, cid, personaId);
-  const tension = clamp(pair.tension + 8, 0, 100);
-  if (tension !== pair.tension) deltas.push({ target: `pair:${getPairKey(cid, personaId)}.tension`, kind: "delta", delta: tension - pair.tension });
-  pair.tension = tension;
+// 1.1.6: the composure change that an app sends, on top of the drop that the arousal causes.
+function applyComposureDelta(phy: PulsePhysiology, raw: any): void {
+  phy.composure = clamp(phy.composure + Math.round(clamp(Number(raw) || 0, -40, 40)), 0, 100);
 }
 
-function rememberInboundEvent(eventId: any, personaId: string, entityId: string, deltas: PulseDeltaItem[]): void {
+// A Tease Cut of another app.
+function applyTeaseCut(state: PulseState, personaId: string, cid: string, sensGain: number): void {
+  const phy = ensurePhysiology(state, personaId, cid);
+  phy.sensitivity = clamp(phy.sensitivity + sensGain, 0, 100);
+  if (cid === personaId) return;
+  const pair = ensurePair(state, cid, personaId);
+  pair.tension = clamp(pair.tension + 8, 0, 100);
+}
+
+// 1.1.6: like a passage, an event notes the whole change since undoStart, so a revert takes back
+// that and nothing else. Call it after the event.
+function rememberInboundEvent(state: PulseState, eventId: any, personaId: string, entityId: string, undoStart: PulseUndoStart, deltas: PulseDeltaItem[]): void {
   if (!eventId) return;
+  addCapturedUndo(state, personaId, null, undoStart, deltas);
   _inboundEventRing.push({ eventId: String(eventId), personaId, entityId, deltas });
   if (_inboundEventRing.length > MAX_INBOUND_EVENTS) _inboundEventRing.shift();
 }
@@ -5581,7 +5630,11 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
     return;
   }
 
-  if (!_adultContent || !isPersonaAdult()) return;
+  // 1.1.6: the clear messages only remove state, so they pass this gate. Before, a modifier stayed
+  // when its app cleared it while adult content was off.
+  const adultOk = _adultContent && isPersonaAdult();
+  const isClear = type === "naiphone:intimacy:clearStimulus" || type === "naiphone:intimacy:clearModifier" || type === "naiphone:intimacy:clearLink";
+  if (!adultOk && !isClear) return;
 
   if (type === "naiphone:intimacy:applyEvent") {
     const cid = String(data.characterId || "");
@@ -5594,26 +5647,33 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
       const idx = _inboundEventRing.findIndex(e => e.eventId === data.eventId);
       if (idx !== -1) {
         const rec = _inboundEventRing.splice(idx, 1)[0];
-        applyUndoDeltas(state, rec.personaId, null, rec.deltas);
+        const newest = !_inboundEventRing.slice(idx).some(e => e.personaId === rec.personaId && e.entityId === rec.entityId);
+        applyUndoDeltas(state, rec.personaId, null, rec.deltas, undefined, newest);
+        await revertNeedrReleases(rec.deltas);
       }
     } else {
+      const undoStart = captureUndo(state, personaId, null);
       const deltas: PulseDeltaItem[] = [];
       if (ev === "excitation_delta" || ev === "arousal_delta") {
         res = applyExcitationDelta(state, personaId, cid, clamp(Number(data.delta) || 0, -40, 40), 0, 0, 0, null, nowTs, deltas);
+        applyComposureDelta(phy, data.composureDelta);
       } else if (ev === "brake_delta" || ev === "brake_release") {
         const d = clamp(Number(data.delta) || 0, -40, 40);
         if (data.brakeKind === "risk") res = applyExcitationDelta(state, personaId, cid, 0, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, null, nowTs, deltas);
         else res = applyExcitationDelta(state, personaId, cid, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, 0, null, nowTs, deltas);
-        if (data.reason) addBrakeReason(phy, String(data.reason));
+        // 1.1.6: the reason of a release ("reassured") is not a reason for a brake.
+        if (data.reason && ev === "brake_delta") addBrakeReason(phy, String(data.reason));
       } else if (ev === "tease_cut") {
-        applyTeaseCut(state, personaId, cid, 12, deltas);
+        applyTeaseCut(state, personaId, cid, 12);
       } else if (ev === "climax" || ev === "solo_climax") {
         triggerClimax(state, personaId, cid, null, nowTs, deltas);
         if (state.settings.integrations.needr && String(data.source || "") !== "streamr") {
-          await sendNeedrApplyEvent(cid, ev === "climax" ? "release" : "solo_release", data.withPartner === true, String(data.eventId || `pulse_ext_${nowTs}`));
+          const releaseId = String(data.eventId || `pulse_ext_${nowTs}`);
+          await sendNeedrApplyEvent(cid, ev === "climax" ? "release" : "solo_release", data.withPartner === true, releaseId);
+          deltas.push(needrReleaseNote(cid, releaseId));
         }
       }
-      rememberInboundEvent(data.eventId, personaId, cid, deltas);
+      rememberInboundEvent(state, data.eventId, personaId, cid, undoStart, deltas);
     }
     await saveState(state);
     if (res && personaId === _persona.personaId) emitMeterChanges(state, marks, res.climaxed ? [cid] : [], res.surged ? [cid] : []);
@@ -5654,12 +5714,14 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
   if (type === "naiphone:intimacy:clearStimulus") {
     const cid = String(data.characterId || "");
     const stimId = String(data.stimulusId || "");
-    if (!cid || !stimId) return;
+    // A character without a record has nothing to clear, so this adds no record.
+    if (!cid || !stimId || !state.personas[personaId]?.physiology?.[cid]) return;
     const phy = ensurePhysiology(state, personaId, cid);
-    if (data.reason === "tease_cut" && arousalBand(phy.arousal) === "edge") {
-      const deltas: PulseDeltaItem[] = [];
-      applyTeaseCut(state, personaId, cid, 10, deltas);
-      rememberInboundEvent(data.eventId, personaId, cid, deltas);
+    // A Tease Cut raises sensitivity and tension, so it needs the full adult gate.
+    if (adultOk && isEntityAdult(cid) && data.reason === "tease_cut" && arousalBand(phy.arousal) === "edge") {
+      const undoStart = captureUndo(state, personaId, null);
+      applyTeaseCut(state, personaId, cid, 10);
+      rememberInboundEvent(state, data.eventId, personaId, cid, undoStart, []);
     }
     phy.stimuli = phy.stimuli.filter((s: any) => s.stimulusId !== stimId);
     await saveState(state);
@@ -5699,7 +5761,7 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
   if (type === "naiphone:intimacy:clearModifier") {
     const cid = String(data.characterId || "");
     const modId = String(data.modifierId || "");
-    if (!cid || !modId) return;
+    if (!cid || !modId || !state.personas[personaId]?.physiology?.[cid]) return;
     const phy = ensurePhysiology(state, personaId, cid);
     phy.modifiers = phy.modifiers.filter((m: any) => m.modifierId !== modId);
     await saveState(state);
@@ -5746,7 +5808,7 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
 
   if (type === "naiphone:intimacy:clearLink") {
     const linkId = String(data.linkId || "");
-    if (!linkId) return;
+    if (!linkId || !state.personas[personaId]) return;
     const pData = ensurePersonaData(state, personaId);
     pData.links = pData.links.filter((l: any) => l.linkId !== linkId);
     pData.pendingLinkEchoes = pData.pendingLinkEchoes.filter((e: any) => e.linkId !== linkId);

@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.1.5 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.1.6 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -463,6 +463,9 @@ function createPulseHarness(opts = {}) {
       const raw = storyStorage.get("pulse_state_v1");
       return raw ? JSON.parse(raw) : null;
     },
+    setHistoryHashes(hashes) {
+      historyStorage.set("pulse_passages_v1", hashes.slice());
+    },
     getHistoryHashes() {
       const raw = historyStorage.get("pulse_passages_v1");
       return Array.isArray(raw) ? raw.slice() : [];
@@ -514,7 +517,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.1.5");
+    assert.equal(h.host.manifest.version, "1.1.6");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, false);
@@ -2518,6 +2521,301 @@ test("45. A revert takes back a Tease Cut near the edge and at the edge", async 
     assert.ok(read().tension === edge.tension + 8 && read().sens >= edge.sens);
     await send("revert", { eventId: "edge" });
     assert.deepEqual(read(), edge);
+  } finally { h.dispose(); }
+});
+
+// ---- 1.1.6 ----
+const applyEvent = (event, extra = {}) => ({ type: "naiphone:intimacy:applyEvent", source: "remote", personaId: ME, characterId: "char_mira", event, ...extra });
+
+test("46. composureDelta changes the composure, and a revert takes it back", async () => {
+  const h = await started();
+  try {
+    await h.sendHook(applyEvent("excitation_delta", { delta: 10, eventId: "plain" }));
+    const plain = phyOf(h).composure;
+    await h.sendHook(applyEvent("revert", { eventId: "plain" }));
+    const start = phyOf(h);
+    await h.sendHook(applyEvent("excitation_delta", { delta: 10, composureDelta: -15, eventId: "zap" }));
+    assert.equal(phyOf(h).composure, plain - 15, "on top of the drop from the arousal");
+    await h.sendHook(applyEvent("revert", { eventId: "zap" }));
+    assert.equal(phyOf(h).composure, start.composure);
+    assert.equal(phyOf(h).arousal, start.arousal);
+
+    // One event is at most 40, and the meter stays between 0 and 100. The revert gives the real change back.
+    await h.sendHook(applyEvent("arousal_delta", { composureDelta: -500, eventId: "big" }));
+    assert.equal(phyOf(h).composure, start.composure - 40);
+    await h.sendHook(applyEvent("arousal_delta", { composureDelta: -40, eventId: "floor" }));
+    assert.equal(phyOf(h).composure, 0);
+    await h.sendHook(applyEvent("revert", { eventId: "floor" }));
+    assert.equal(phyOf(h).composure, start.composure - 40);
+    await h.sendHook(applyEvent("revert", { eventId: "big" }));
+    await h.sendHook(applyEvent("arousal_delta", { composureDelta: "x" }));
+    assert.equal(phyOf(h).composure, start.composure, "not a number");
+  } finally { h.dispose(); }
+});
+
+test("47. Only brake_delta adds a brake reason", async () => {
+  const h = await started();
+  try {
+    for (const brakeKind of ["focus", "risk"]) {
+      const meter = brakeKind === "focus" ? "focusBrake" : "riskBrake";
+      await h.sendHook(applyEvent("brake_delta", { brakeKind, delta: 30, reason: `tense ${brakeKind}` }));
+      const braked = phyOf(h)[meter];
+      assert.ok(braked > 0);
+      await h.sendHook(applyEvent("brake_release", { brakeKind, delta: 10, reason: "reassured" }));
+      assert.ok(phyOf(h)[meter] < braked, "the release still lowers the brake");
+    }
+    assert.deepEqual(phyOf(h).brakeReasons, ["tense focus", "tense risk"]);
+  } finally { h.dispose(); }
+});
+
+test("48. The clear messages work while the adult gate is closed, and nothing else does", async () => {
+  const mod = { type: "naiphone:intimacy:setModifier", source: "remote", personaId: ME, characterId: "char_mira", modifierId: "lock", traitsAdd: ["orgasm_lock"] };
+  const link = { type: "naiphone:intimacy:setLink", source: "remote", personaId: ME, linkId: "l1", fromId: "char_mira", toId: "char_nyx" };
+  const gates = {
+    "adult content off": h => h.setAdultContent(false),
+    "persona not a known adult": async h => { h.host.adultMap[ME] = false; await h.openApp(); }
+  };
+  for (const [name, close] of Object.entries(gates)) {
+    const h = await started();
+    try {
+      await h.sendHook(vibe("char_mira", { edgingCap: true }));
+      await h.sendHook(mod);
+      await h.sendHook(link);
+      for (let i = 0; i < 6; i++) await h.sendHook(applyEvent("excitation_delta", { delta: 40, eventId: "e" + i }));
+      assert.ok(phyOf(h).arousal >= 85, name);
+      await close(h);
+
+      // Messages that add or change state.
+      const before = h.getState();
+      await h.sendHook(applyEvent("excitation_delta", { delta: -20, composureDelta: 20 }));
+      await h.sendHook(applyEvent("brake_delta", { delta: 20, reason: "nervous" }));
+      await h.sendHook(applyEvent("revert", { eventId: "e5" }));
+      await h.sendHook({ ...mod, modifierId: "other" });
+      await h.sendHook(vibe("char_nyx"));
+      await h.sendHook({ ...link, linkId: "l2" });
+      assert.deepEqual(h.getState(), before, name);
+
+      // A clear for a character or a persona without a record makes no record.
+      await h.sendHook({ type: "naiphone:intimacy:clearModifier", personaId: "persona_x", characterId: "char_x", modifierId: "lock" });
+      await h.sendHook({ type: "naiphone:intimacy:clearStimulus", personaId: ME, characterId: "char_x", stimulusId: "s" });
+      await h.sendHook({ type: "naiphone:intimacy:clearLink", personaId: "persona_x", linkId: "l1" });
+      assert.deepEqual(h.getState(), before, name);
+
+      await h.sendHook({ type: "naiphone:intimacy:clearModifier", source: "remote", personaId: ME, characterId: "char_mira", modifierId: "lock" });
+      await h.sendHook({ type: "naiphone:intimacy:clearLink", source: "remote", personaId: ME, linkId: "l1" });
+      // The Tease Cut clears the stimulus, but it raises no meter.
+      await h.sendHook({ ...vibeOff("char_mira"), reason: "tease_cut" });
+      const after = h.getState();
+      assert.deepEqual(after.personas[ME].physiology.char_mira, { ...before.personas[ME].physiology.char_mira, modifiers: [], stimuli: [] }, name);
+      assert.deepEqual(after.personas[ME].links, [], name);
+      assert.deepEqual(after.pairs, before.pairs, name);
+      assert.ok(!JSON.stringify(h.host.contextSlots).includes("Stimulus:"), name);
+    } finally { h.dispose(); }
+  }
+});
+
+test("49. profileSummary holds the hard limits and painToPleasure", async () => {
+  const h = await started({
+    loreEntries: [
+      { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:limits=no_marks,blood" },
+      { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "## pulse:limits=choking\n## pulse:traits=pain_to_pleasure" }
+    ],
+    initialState: { schemaVersion: 3, profiles: { char_nyx: { overrides: { limits: ["spit", "public"] } } } }
+  });
+  try {
+    const summaries = async () => {
+      h.clearBroadcasts();
+      await h.sendHook({ type: "naiphone:intimacy:query", requestId: "q", characterIds: ["char_mira", "char_nyx", "char_kid", ME] });
+      const snaps = h.host.broadcasts.find(b => b.type === "naiphone:intimacy:result").snapshots;
+      return Object.fromEntries(Object.entries(snaps).map(([id, s]) => [id, { limits: [...s.profileSummary.limits], painToPleasure: s.profileSummary.painToPleasure }]));
+    };
+    assert.deepEqual(await summaries(), {
+      char_mira: { limits: ["no marks", "blood"], painToPleasure: false },
+      char_nyx: { limits: ["spit", "public"], painToPleasure: true },
+      [ME]: { limits: [], painToPleasure: false }
+    }, "the limits that the player typed win, and Toby is not an adult");
+
+    // The trait can also come from a modifier, and a modifier can suppress it.
+    await h.sendHook({ type: "naiphone:intimacy:setModifier", source: "remote", personaId: ME, characterId: "char_mira", modifierId: "m", traitsAdd: ["pain_to_pleasure"] });
+    await h.sendHook({ type: "naiphone:intimacy:setModifier", source: "remote", personaId: ME, characterId: "char_nyx", modifierId: "m", traitsSuppress: ["pain_to_pleasure"] });
+    const changed = await summaries();
+    assert.equal(changed.char_mira.painToPleasure, true);
+    assert.equal(changed.char_nyx.painToPleasure, false);
+
+    h.clearBroadcasts();
+    await h.sendHook(applyEvent("brake_delta", { delta: 40 }));
+    const push = h.host.broadcasts.find(b => b.type === "naiphone:intimacy:pushSnapshot" && b.characterId === "char_mira");
+    assert.deepEqual([...push.profileSummary.limits], ["no marks", "blood"]);
+    assert.equal(push.profileSummary.painToPleasure, true);
+
+    await h.setAdultContent(false);
+    assert.deepEqual(await summaries(), {});
+  } finally { h.dispose(); }
+});
+
+// All that an undo must bring back. lastUpdatedTs is only the time of the last change.
+const undoable = (h, scene) => {
+  const st = h.getState();
+  const phy = JSON.parse(JSON.stringify(st.personas[ME].physiology));
+  for (const id of Object.keys(phy)) delete phy[id].lastUpdatedTs;
+  const pairs = Object.fromEntries(Object.entries(st.pairs).map(([k, p]) => [k, { ...p, dailyFamGain: p.dailyFamGain.gained }]));
+  return { phy, pairs, ...(scene ? { who: st.personas[ME].scenes[scene]?.byParticipant, stage: st.personas[ME].scenes[scene]?.stage } : {}) };
+};
+// A body near the edge after an earlier climax, with a long climax count.
+async function nearEdge(scene, text, extra = {}) {
+  const h = await started();
+  await h.sendHook(scene === "story" ? { type: "naiphone:narrative:passage", source: "story", text, personaId: ME } : dm([{ msgId: "p0", senderId: ME, text }, { msgId: "r0", senderId: "char_mira", text }]));
+  const st = h.getState();
+  h.dispose();
+  Object.assign(st.personas[ME].physiology.char_mira, { arousal: 94, composure: 30, sensitivity: 20, stamina: 80, excitation: 90, totalClimaxCount: 150, afterglowUntilTs: 990, ...extra });
+  Object.assign(st.personas[ME].scenes[scene], { stage: scene === "story" ? "escalation" : "mutual_play" });
+  const h2 = createPulseHarness({ initialState: st, initialHistoryHashes: h.getHistoryHashes() });
+  await h2.boot();
+  await h2.sendHook(tick(2, 1000, 0));
+  return h2;
+}
+
+test("50. A revert of a bus event with a climax brings everything back", async () => {
+  const cases = {
+    "a zap past the edge": ["excitation_delta", { delta: 40, composureDelta: -15 }],
+    "a climax event": ["climax", {}],
+    "a solo climax event": ["solo_climax", {}]
+  };
+  for (const [name, [event, extra]] of Object.entries(cases)) {
+    const h = await nearEdge(DM, "I kiss you.");
+    try {
+      await h.sendHook(stimulus());
+      const start = undoable(h);
+      assert.equal(start.phy.char_mira.totalClimaxCount, 150);
+      await h.sendHook(applyEvent(event, { ...extra, eventId: "c" }));
+      const peaked = phyOf(h);
+      assert.equal(peaked.totalClimaxCount, 151, name);
+      assert.ok(peaked.refractoryUntilTs > 1000 && peaked.afterglowUntilTs > 1000 && peaked.marks.length, name);
+      await h.sendHook(applyEvent("revert", { eventId: "c" }));
+      assert.deepEqual(undoable(h), start, name);
+    } finally { h.dispose(); }
+  }
+});
+
+test("51. A revert also brings back the brake reasons, the overstimulation, the surge and the tension", async () => {
+  const run = async (body, event, extra, changed) => {
+    const h = await nearEdge(DM, "I kiss you.", body);
+    try {
+      const start = undoable(h);
+      await h.sendHook(applyEvent(event, { ...extra, eventId: "x" }));
+      changed(phyOf(h), h.getState().pairs[`char_mira|${ME}`].tension - start.pairs[`char_mira|${ME}`].tension);
+      await h.sendHook(applyEvent("revert", { eventId: "x" }));
+      assert.deepEqual(undoable(h), start, event);
+    } finally { h.dispose(); }
+  };
+  await run({ brakeReasons: ["a", "b", "c"] }, "brake_delta", { delta: 20, reason: "nervous" }, phy => assert.deepEqual(phy.brakeReasons, ["b", "c", "nervous"]));
+  await run({ arousal: 30, refractoryUntilTs: 1030 }, "excitation_delta", { delta: 20 }, phy => assert.equal(phy.overstimulated, true));
+  await run({ arousal: 40, focusBrake: 60 }, "brake_release", { delta: 40 }, phy => assert.equal(phy.justSurged, true));
+  await run({ arousal: 40, focusBrake: 60 }, "excitation_delta", { delta: 20 }, (phy, tension) => assert.equal(tension, 2));
+  // The revert of an older event keeps the reason of the newer one, and takes back only its own step.
+  const h = await nearEdge(DM, "I kiss you.", { brakeReasons: [], focusBrake: 0 });
+  try {
+    await h.sendHook(applyEvent("brake_delta", { delta: 10, reason: "first", eventId: "1" }));
+    await h.sendHook(applyEvent("brake_delta", { delta: 20, reason: "second", eventId: "2" }));
+    const both = phyOf(h).focusBrake;
+    await h.sendHook(applyEvent("revert", { eventId: "1" }));
+    assert.ok(phyOf(h).focusBrake > 0 && phyOf(h).focusBrake < both);
+    assert.ok(phyOf(h).brakeReasons.includes("second"));
+  } finally { h.dispose(); }
+});
+
+test("52. The undo of a story passage with a climax brings everything back", async () => {
+  // The first text has a climax of its own. The second one only pushes the arousal past the edge.
+  for (const text of ["Mira kissed Alex hard and moaned. She came hard.", "Mira kissed Alex hard, moaned and begged for more."]) {
+    const h = await nearEdge("story", "Mira kissed Alex.");
+    try {
+      const start = undoable(h, "story");
+      const hashes = h.getHistoryHashes();
+      await h.sendHook({ type: "naiphone:narrative:passage", source: "story", text, personaId: ME });
+      assert.ok(phyOf(h).totalClimaxCount > 150 && phyOf(h).refractoryUntilTs > 1000, text);
+      h.setHistoryHashes(hashes);
+      await h.openApp();
+      assert.deepEqual(undoable(h, "story"), start, text);
+    } finally { h.dispose(); }
+  }
+});
+
+test("53. The undo of a chat passage with a climax brings everything back", async () => {
+  for (const text of ["I moan and kiss you, I came so hard.", "I moan and kiss you hard, I beg for more."]) {
+    const h = await nearEdge(DM, "I kiss you.");
+    try {
+      const start = undoable(h, DM);
+      await h.sendHook(dm([{ msgId: "r9", senderId: "char_mira", text }]));
+      assert.ok(phyOf(h).totalClimaxCount > 150 && phyOf(h).refractoryUntilTs > 1000, text);
+      await h.sendHook(removed(["r9"], "delete"));
+      assert.deepEqual(undoable(h, DM), start, text);
+    } finally { h.dispose(); }
+  }
+});
+
+const toNeedr = h => h.host.broadcasts.filter(b => b.type === "naiphone:needs:applyEvent").map(b => [b.event, b.characterId, b.eventId]);
+
+test("54. The revert of a climax event also goes to Needr", async () => {
+  const h = await started();
+  try {
+    const send = async (event, extra) => { h.clearBroadcasts(); await h.sendHook(applyEvent(event, extra)); return toNeedr(h); };
+    assert.deepEqual(await send("climax", { eventId: "a", withPartner: true }), [["release", "char_mira", "a"]]);
+    assert.deepEqual(await send("solo_climax", { eventId: "b" }), [["solo_release", "char_mira", "b"]]);
+    assert.deepEqual(await send("revert", { eventId: "a" }), [["revert", "char_mira", "a"]]);
+    assert.deepEqual(await send("revert", { eventId: "a" }), [], "only once");
+    assert.deepEqual(await send("revert", { eventId: "b" }), [["revert", "char_mira", "b"]]);
+    // Nothing went to Needr, so nothing comes back: no climax, and Streamr, which tells Needr itself.
+    await send("excitation_delta", { delta: 10, eventId: "c" });
+    assert.deepEqual(await send("revert", { eventId: "c" }), []);
+    await send("climax", { source: "streamr", eventId: "d" });
+    assert.deepEqual(await send("revert", { eventId: "d" }), []);
+  } finally { h.dispose(); }
+});
+
+test("55. The undo of a passage takes back the release of a link from Needr", async () => {
+  const linkFrom = fromId => ({ type: "naiphone:intimacy:setLink", source: "remote", personaId: ME, linkId: "sync", fromId, toId: "char_nyx", climaxMode: "force_sync" });
+  const linked = async fromId => { const h = await started(); await h.sendHook(linkFrom(fromId)); h.clearBroadcasts(); return h; };
+  const last = h => { const out = toNeedr(h); h.clearBroadcasts(); return out; };
+  const isRelease = (out, name) => { assert.equal(out.length, 1, name); assert.deepEqual(out[0].slice(0, 2), ["solo_release", "char_nyx"], name); return out[0][2]; };
+
+  // A story undo.
+  let h = await linked("char_mira");
+  try {
+    await h.sendHook({ type: "naiphone:narrative:passage", source: "story", text: "Mira kissed Alex hard and moaned. She came hard.", personaId: ME });
+    const id = isRelease(last(h), "story");
+    h.setHistoryHashes([]);
+    await h.openApp();
+    assert.deepEqual(last(h), [["revert", "char_nyx", id]]);
+    await h.openApp();
+    assert.deepEqual(last(h), []);
+  } finally { h.dispose(); }
+
+  // The reply has the climax. The preview of the Redo sends nothing.
+  h = await linked("char_mira");
+  try {
+    await h.sendHook(dm([P1, R1]));
+    const id = isRelease(last(h), "reply");
+    await h.sendHook(rewrite("start", ["r1"], "redo"));
+    assert.deepEqual(last(h), [], "preview");
+    await h.sendHook(removed(["r1"], "redo"));
+    assert.deepEqual(last(h), [["revert", "char_nyx", id]]);
+  } finally { h.dispose(); }
+
+  // The player's message has the climax, so the release stays in a Redo. The new reply reads both again.
+  h = await linked(ME);
+  try {
+    await h.sendHook(dm([{ msgId: "p1", senderId: ME, text: "I'm touching myself, I came so hard." }, QUIET]));
+    const first = isRelease(last(h), "player");
+    await h.sendHook(rewrite("start", ["q"], "redo"));
+    await h.sendHook(removed(["q"], "redo"));
+    assert.deepEqual(last(h), [], "the player's message still counts");
+    await h.sendHook(dm([{ ...QUIET, msgId: "q2" }]));
+    const out = last(h);
+    assert.deepEqual(out[0], ["revert", "char_nyx", first]);
+    const second = isRelease(out.slice(1), "joined");
+    assert.notEqual(second, first);
+    await h.sendHook(removed(["p1", "q2"], "delete"));
+    assert.deepEqual(last(h), [["revert", "char_nyx", second]]);
   } finally { h.dispose(); }
 });
 
