@@ -91,6 +91,7 @@ function createPulseHarness(opts = {}) {
     contextSlots: {},
     chatButton: null,
     lastRender: null,
+    partUpdates: [],
     modals: {},
     toasts: [],
     lastNav: null,
@@ -188,6 +189,10 @@ function createPulseHarness(opts = {}) {
     }
     if (t === "app:render") {
       hostState.lastRender = msg;
+      return;
+    }
+    if (t === "app:update-parts") {
+      hostState.partUpdates.push(msg);
       return;
     }
     if (t === "app:open-modal") {
@@ -486,6 +491,17 @@ function createPulseHarness(opts = {}) {
         eventKind: "click",
         drafts: {},
         ...(modalId ? { modalId } : {})
+      });
+      await flush();
+    },
+    async sendUiEvent(event) {
+      deliverToApp("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:event",
+        appId: "pulse",
+        drafts: {},
+        ...event
       });
       await flush();
     },
@@ -1907,21 +1923,21 @@ test("23. <<<PULSE_DATA>>> INI export and import round-trip", async () => {
     await h.boot();
     await h.openApp();
     await h.clickButton(h.host.lastRender?.root, "Settings");
-    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Save to Lorebook");
     const firstSave = h.getState();
     const savedEntry = h.host.loreEntries.find(e => String(e.text || "").includes("<<<PULSE_DATA>>>"));
     assert.ok(savedEntry, "Save should write <<<PULSE_DATA>>> lorebook entry");
 
     // A second Save changes only the block.
     savedEntry.text = "My own note.\n" + savedEntry.text;
-    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Save to Lorebook");
     const blocks = h.host.loreEntries.filter(e => String(e.text || "").includes("<<<PULSE_DATA>>>"));
     assert.equal(blocks.length, 1);
     assert.match(blocks[0].text, /^My own note\./);
     assert.equal(blocks[0].text.split("<<<PULSE_DATA>>>").length, 2);
 
     // A Load in the same story adds no second copy of a link.
-    await h.clickButton(h.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Load from Lorebook");
     const links = h.getState().personas.__PROTAGONIST__.links;
     assert.equal(links.length, 1);
     assert.equal(links[0].linkId, firstSave.personas.__PROTAGONIST__.links[0].linkId);
@@ -1933,7 +1949,7 @@ test("23. <<<PULSE_DATA>>> INI export and import round-trip", async () => {
       await h2.boot();
       await h2.openApp();
       await h2.clickButton(h2.host.lastRender?.root, "Settings");
-      await h2.clickButton(h2.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+      await h2.clickButton(h2.host.lastRender?.root, "Load from Lorebook");
       const st2 = h2.getState();
       assert.equal(st2.profiles.char_mira.overrides.dynamic, "tease");
       assert.equal(st2.pairs["char_mira|__PROTAGONIST__"].familiarity, 44);
@@ -3157,13 +3173,13 @@ test("60. pulse_checkin registration and <<<PULSE_DATA>>> round-trip for Phase 4
     assert.ok(h.host.registeredInstructions?.instructions?.pulse_checkin, "pulse_checkin instruction must be registered");
     await h.openApp();
     await h.clickButton(h.host.lastRender?.root, "Settings");
-    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Save to Lorebook");
     const h2 = createPulseHarness({ loreEntries: h.host.loreEntries });
     try {
       await h2.boot();
       await h2.openApp();
       await h2.clickButton(h2.host.lastRender?.root, "Settings");
-      await h2.clickButton(h2.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+      await h2.clickButton(h2.host.lastRender?.root, "Load from Lorebook");
       const s2 = h2.getState().settings;
       assert.equal(s2.visualTags, false, "visual_tags should round-trip through <<<PULSE_DATA>>>");
       assert.equal(s2.backgroundCheckIns, true, "background_check_ins should round-trip through <<<PULSE_DATA>>>");
@@ -3225,6 +3241,199 @@ test("62. The cues of a call, and a running toy of the player", async () => {
     assert.match(b, /On the call: touching self secretly \(uneven breath, short answers\); keeps the voice low, afraid that someone hears; voice unsteady, loses the thread\./);
     assert.doesNotMatch(b, /on the bed|bite on the neck|Intimate state: Alex|Device:/);
   } finally { h.dispose(); }
+});
+
+test("63. UI/UX fixes: speed slider, Body conflicts, Quick Modal group switch, Links, anatomy, confirmations, marks, and nav bar", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: { char_mira: { overrides: { anatomy: "slim waist, faint freckles" } } },
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "cascade", staminaPref: "normal", traits: ["orgasm_lock", "quick_peak"], fantasyNote: "" },
+        physiology: {
+          char_mira: { arousal: 60, composure: 50, sensitivity: 45, stamina: 80, excitation: 55, focusBrake: 10, riskBrake: 0, brakeReasons: [], justSurged: false, totalClimaxCount: 0, overstimulated: false, refractoryUntilTs: null, afterglowUntilTs: null, marks: [{ id: "mk_aft", text: "flushed and damp", kind: "aftermath", expiresAtTs: 1120, clearsOnBathe: true }], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], lastUpdatedTs: 1000 }
+        },
+        links: [
+          { linkId: "lnk_m_n", source: "player", fromId: "char_mira", toId: "char_nyx", direction: "one_way", transfer: "mirror", strength: 1.0, feel: "phantom_touch", scope: "full_body", climaxMode: "can_climax", anatomyMap: "vague", bleed: "physical_only", polarity: "normal", resonance: false, activeWhen: "always", delay: "instant", knowsSource: true, note: "", expiresAt: null, updatedAt: 1000 }
+        ],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "explicit_tease", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 60, counted: false } } }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    await h.openApp();
+
+    // 1. Sticky nav bar & status bar
+    assert.equal(h.host.lastRender.statusBar.showLastChat, true);
+    assert.equal(h.host.lastRender.statusBar.showSettings, false);
+    assert.equal(h.host.lastRender.root.content.length, 2, "root should have sticky nav + scroll container");
+    assert.equal(h.host.lastRender.root.content[1].style.overflowY, "auto");
+
+    // 2. Anatomy note appears in static context and round-trips through <<<PULSE_DATA>>>
+    assert.match(staticOf(h, DM), /Anatomy: slim waist, faint freckles/);
+
+    // 3. Marks edit preserves existing aftermath kind and clearsOnBathe
+    const marksInp = findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira");
+    assert.ok(marksInp, "marks input should exist");
+    assert.equal(marksInp.immediate, undefined, "text inputs should not fire immediate IPC by default");
+    await h.sendUiEvent({ actionId: "noop", eventKind: "click", drafts: { marks_char_mira: "flushed and damp, light bite mark" } });
+    const afterMarks = h.getState().personas.__PROTAGONIST__.physiology.char_mira.marks;
+    assert.equal(afterMarks.length, 2);
+    assert.equal(afterMarks[0].kind, "aftermath");
+    assert.equal(afterMarks[0].clearsOnBathe, true);
+    assert.equal(afterMarks[1].kind, "mark");
+
+    // 4. Two-tap confirmation on Clear scene
+    await h.clickButton(h.host.lastRender.root, "Clear scene");
+    assert.ok(h.getState().personas.__PROTAGONIST__.scenes[DM], "first tap must not delete scene");
+    await h.clickButton(h.host.lastRender.root, /Tap again: delete scene/);
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM], undefined, "second tap should delete scene");
+
+    // 5. Body screen displays conflict warnings and Traits (2/6)
+    await h.clickButton(h.host.lastRender.root, "Body");
+    const bodyText = collectText(h.host.lastRender.root).join("\n");
+    assert.match(bodyText, /orgasm_lock overrides quick_peak/);
+    assert.match(bodyText, /orgasm_lock overrides refractory=cascade/);
+    assert.match(bodyText, /Traits \(2\/6\)/);
+
+    // 6. Settings speed slider sends app:update-parts
+    await h.clickButton(h.host.lastRender.root, "Settings");
+    const speedSlider = findNode(h.host.lastRender.root, n => n.fieldKey === "pulse_speed");
+    assert.ok(speedSlider, "speed slider should exist");
+    await h.sendUiEvent({ actionId: speedSlider.changeActionId, eventKind: "change", value: 1.5, drafts: {} });
+    const upd = h.host.partUpdates.find(u => Array.isArray(u.parts) && u.parts.some(p => p.id === "pulse_speed_label"));
+    assert.ok(upd, "speed slider must update label via app:update-parts");
+    assert.match(upd.parts[0].text, /1\.5x/);
+
+    // 7. Save/Load round-trips anatomy note
+    await h.clickButton(h.host.lastRender.root, "Save to Lorebook");
+    const saved = h.host.loreEntries.find(e => String(e.text || "").includes("<<<PULSE_DATA>>>"));
+    assert.match(saved.text, /anatomy: slim waist, faint freckles/);
+
+    // 8. Links tab allows NPC-to-NPC link creation and full options
+    await h.clickButton(h.host.lastRender.root, "Links");
+    const linksText = collectText(h.host.lastRender.root).join("\n");
+    assert.match(linksText, /More link options/);
+    assert.match(linksText, /From/);
+    assert.match(linksText, /To/);
+
+    // 9. Quick Modal in group chat switches partners, shows 4 meters, 8 nudges, and propagates links on Log climax
+    await h.sendCommand("chat_status_bar", {
+      contactId: "grp_test",
+      threadId: "grp_test",
+      isGroup: true,
+      memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"]
+    });
+    const qmRoot = { kind: "column", content: h.host.modals.pulse_quick.content };
+    const qmText = collectText(qmRoot).join(" | ");
+    assert.match(qmText, /Sensitivity/);
+    assert.match(qmText, /Stamina/);
+    assert.match(qmText, /Touch self/);
+    assert.match(qmText, /Afterglow/);
+    await h.clickButton(qmRoot, "Nyx", "pulse_quick");
+    const qmRoot2 = { kind: "column", content: h.host.modals.pulse_quick.content };
+    assert.match(collectText(qmRoot2).join(" | "), /Nyx · Arousal/);
+    await h.clickButton(qmRoot2, "Mira", "pulse_quick");
+    const qmRoot3 = { kind: "column", content: h.host.modals.pulse_quick.content };
+    await h.clickButton(qmRoot3, "Log climax", "pulse_quick");
+    assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.excitation > 0, "Quick Modal Log climax should propagate link to Nyx");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("64. Trait conflict warning flags next to checkboxes without disabling them", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "cascade", staminaPref: "normal", traits: ["orgasm_lock", "quick_peak", "energy_drain", "numbed"], fantasyNote: "" },
+        physiology: {},
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    await h.openApp();
+    await h.clickButton(h.host.lastRender?.root, "Body");
+    const root = h.host.lastRender?.root;
+
+    const getChk = (id) => findNode(root, n => n.kind === "checkboxInput" && n.fieldKey === `ptr_${id}`);
+    const orgasmLock = getChk("orgasm_lock");
+    const quickPeak = getChk("quick_peak");
+    const hardToPeak = getChk("hard_to_peak");
+    const energyDrain = getChk("energy_drain");
+    const postPeakCollapse = getChk("post_peak_collapse");
+    const hypersensitive = getChk("hypersensitive");
+    const edgeAddict = getChk("edge_addict");
+
+    assert.ok(orgasmLock && !orgasmLock.disabled);
+    assert.match(orgasmLock.label, /⚠️.*conflicts with.*Quick peak.*Refractory: cascade/);
+    assert.match(quickPeak.label, /⚠️.*conflicts with.*Orgasm lock/);
+    assert.ok(hardToPeak && !hardToPeak.disabled);
+    assert.match(hardToPeak.label, /⚠️.*conflicts with.*Orgasm lock/);
+    assert.ok(energyDrain && !energyDrain.disabled);
+    assert.match(energyDrain.label, /⚠️.*conflicts with.*Orgasm lock/);
+    assert.ok(postPeakCollapse && !postPeakCollapse.disabled);
+    assert.match(postPeakCollapse.label, /⚠️.*conflicts with.*Orgasm lock.*Energy drain/);
+    assert.ok(hypersensitive && !hypersensitive.disabled);
+    assert.match(hypersensitive.label, /⚠️.*conflicts with.*Numbed/);
+    assert.ok(edgeAddict && !edgeAddict.disabled);
+    assert.match(edgeAddict.label, /⚠️.*conflicts with.*Numbed/);
+
+    // Check top-level conflict banners include previously unflagged engine contradictions
+    const banners = collectText(root).join("\n");
+    assert.match(banners, /orgasm_lock blocks energy_drain/);
+    assert.match(banners, /numbed blocks quick_peak/);
+  } finally {
+    h.dispose();
+  }
 });
 
 // ============================================================================
