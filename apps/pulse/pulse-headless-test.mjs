@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.1.1 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.1.3 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -46,6 +46,16 @@ function findButton(node, textMatch) {
     }
   }
   return null;
+}
+
+function findFirstButton(node, pred) {
+  if (!node) return "";
+  if (node.kind === "button" && pred(String(node.text || ""))) return String(node.text);
+  for (const c of Array.isArray(node.content) ? node.content : []) {
+    const hit = findFirstButton(c, pred);
+    if (hit) return hit;
+  }
+  return "";
 }
 
 function threadIdFor(personaId, contactId, isGroup) {
@@ -136,6 +146,10 @@ function createPulseHarness(opts = {}) {
         appId: msg.manifest?.appId,
         hostScriptId: "naiphone-core"
       });
+      return;
+    }
+    if (t === "naiphone:clock:getState") {
+      hostState.clockRequests = (hostState.clockRequests || 0) + 1;
       return;
     }
     if (t === "naiphone:thread:replyRewriteReady") {
@@ -366,7 +380,7 @@ function createPulseHarness(opts = {}) {
 
   vm.runInContext(transpiledCode, ctx, { filename: "NAIPhone-ExtApp-Pulse.naiscript" });
 
-  async function flush(turns = 6) {
+  async function flush(turns = 12) {
     for (let i = 0; i < turns; i++) {
       await new Promise(r => setImmediate(r));
     }
@@ -500,7 +514,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.1.1");
+    assert.equal(h.host.manifest.version, "1.1.3");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, false);
@@ -2041,6 +2055,385 @@ test("28. Streamr owns the meters of the streamer only during an adult stream", 
   } finally {
     h.dispose();
   }
+});
+
+// ---- 1.1.2 ----
+
+const tick = (tickSeq, currTimestamp, deltaMinutes, extra = {}) => ({
+  type: "naiphone:clock:tick", tickSeq, currTimestamp, deltaMinutes, clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00" }, ...extra
+});
+const phyOf = (h, id = "char_mira") => h.getState().personas[ME].physiology[id];
+const group = (messages, extra = {}) => ({
+  ...dm(messages), text: messages.map(m => `${m.senderId === ME ? "Alex" : m.senderId === "char_nyx" ? "Nyx" : "Mira"}: ${m.text}`).join("\n"),
+  contactId: "grp_adults", threadId: "grp_adults", isGroup: true, memberIds: [ME, "char_mira", "char_nyx"], ...extra
+});
+const stimulus = (extra = {}) => ({ type: "naiphone:intimacy:setStimulus", characterId: "char_mira", stimulusId: "s", source: "remote", intensity: 100, pattern: "steady", ttlMinutes: 240, ...extra });
+const sections = (h, slot) => h.host.contextSlots[slot]?.threadSections || [];
+const bodyOf = (h, threadId) => sections(h, "chat_dynamic").find(x => x.threadId === threadId)?.body || "";
+async function reloaded(change = () => {}, opts = {}) {
+  const h = await warm(createPulseHarness());
+  await h.sendHook(tick(2, 1000, 0));
+  const st = h.getState();
+  h.dispose();
+  change(st);
+  const h2 = createPulseHarness({ ...opts, initialState: st });
+  await h2.boot();
+  return h2;
+}
+
+test("29. After a reload, the saved phone time counts until the first tick", async () => {
+  const h = await reloaded(st => { st.personas[ME].physiology.char_mira.afterglowUntilTs = 1030; });
+  try {
+    assert.ok(h.host.clockRequests >= 1, "Pulse asks the host for the clock");
+    assert.equal(h.getState().lastClockTs, 1000);
+    await h.sendHook(stimulus({ ttlMinutes: 60 }));
+    assert.equal(phyOf(h).stimuli[0].expiresAt, 1060);
+    assert.match(bodyOf(h, DM), /in afterglow/);
+  } finally { h.dispose(); }
+  // The first run: what happened in real time moves to the phone time.
+  const f = createPulseHarness();
+  try {
+    await f.boot();
+    await f.sendHook(dm([P1, R2]));
+    await f.sendHook(tick(1, 1000, 0));
+    assert.ok(Math.abs(f.getState().personas[ME].scenes[DM].lastPassageTs - 1000) <= 1);
+    // Clock off: the host sends the stopped phone time, which must not count as a step back.
+    await f.sendHook(tick(2, 1000, 0, { clock: { enabled: false, hour: 12, minute: 0, formatted: "" } }));
+    const off = f.getState();
+    assert.equal(off.clockMode, "real");
+    assert.ok(off.lastClockTs > 1e7 && off.personas[ME].scenes[DM].lastPassageTs > 1e7);
+    await f.sendHook(tick(3, 1000, 0, { clock: { enabled: false, hour: 12, minute: 0, formatted: "" } }));
+    assert.ok(f.getState().lastClockTs > 1e7);
+  } finally { f.dispose(); }
+});
+
+test("30. A beat in an old scene survives the next tick", async () => {
+  const h = await warm(createPulseHarness(), "");
+  try {
+    await h.sendHook(tick(2, 1000, 0));
+    await h.sendHook(tick(3, 1090, 90));
+    assert.equal(h.getState().personas[ME].scenes[DM].active, false);
+    await h.sendCommand("chat_status_bar", { contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", ME] });
+    const modal = Object.values(h.host.modals)[0];
+    const beat = findFirstButton(modal, t => /hold back|tease|slow|closer|ease/i.test(t) && !/Self:|Stop/i.test(t) && !/build slow/i.test(t));
+    assert.ok(beat, "a beat button");
+    await h.clickButton(modal, beat);
+    let sc = h.getState().personas[ME].scenes[DM];
+    assert.ok(sc.nudge && sc.active);
+    assert.equal(sc.lastPassageTs, 1090);
+    const nudge = sc.nudge;
+    await h.sendHook(tick(4, 1095, 5));
+    sc = h.getState().personas[ME].scenes[DM];
+    assert.equal(sc.nudge, nudge);
+    assert.equal(sc.active, true);
+    assert.match(bodyOf(h, DM), /Beat: /);
+    // The scene still ends on its own later.
+    await h.sendHook(tick(5, 1155, 60));
+    assert.equal(h.getState().personas[ME].scenes[DM].active, false);
+  } finally { h.dispose(); }
+});
+
+test("31. The Needr boost at the scene start reaches each person", async () => {
+  const run = async level => {
+    const h = createPulseHarness();
+    try {
+      await h.boot();
+      if (level) await h.sendHook({ type: "naiphone:needs:pushSnapshot", characterId: "char_mira", levels: { arousal: level } });
+      await h.sendHook(dm([P1, R2]));
+      const first = phyOf(h).excitation;
+      await h.sendHook(dm([{ msgId: "p3", senderId: ME, text: "Okay." }, { ...R2, msgId: "r3" }]));
+      return { first, second: phyOf(h).excitation - first };
+    } finally { h.dispose(); }
+  };
+  const none = await run("");
+  const need = await run("need");
+  assert.equal(need.first - none.first, 16);
+  assert.equal(need.second, none.second, "only at the start");
+});
+
+test("32. Rewind and Delete keep the player's message, and the next reply joins it", async () => {
+  const once = createPulseHarness();
+  await once.boot();
+  await once.sendHook(dm([P1, R2]));
+  const want = meters(once.getState());
+  once.dispose();
+  for (const reason of ["rewind", "delete"]) {
+    const h = createPulseHarness();
+    try {
+      await h.boot();
+      await h.sendHook(dm([P1, R1]));
+      await h.sendHook(removed(["r1"], reason));
+      assert.ok(phyOf(h).arousal > 0, `${reason}: the heat of the player's message stays`);
+      assert.equal(phyOf(h).totalClimaxCount, 0);
+      await h.sendHook(dm([R2]));
+      assert.deepEqual(meters(h.getState()).phy, want.phy, reason);
+      assert.equal(h.getState().appliedChat.length, 1);
+      await h.sendHook(removed(["p1", "r2"], "rewind"));
+      assert.equal(phyOf(h).arousal, 0);
+      assert.equal(h.getState().appliedChat.length, 0);
+    } finally { h.dispose(); }
+  }
+  // The other way around: the reply stays, and it used the nudge.
+  const h = await warm(createPulseHarness());
+  try {
+    await h.sendHook(dm([P1, R2]));
+    await h.sendHook(removed(["p1"], "delete"));
+    const st = h.getState();
+    const last = st.appliedChat[st.appliedChat.length - 1];
+    assert.deepEqual(last.msgIds, ["r2"]);
+    assert.ok(!last.awaitsReply);
+    assert.equal(st.personas[ME].scenes[DM].nudge, "");
+    assert.equal(last.usedNudge, "hold back");
+    await h.sendHook(removed(["r2"], "delete"));
+    assert.equal(h.getState().personas[ME].scenes[DM].nudge, "hold back");
+    // Wipe leaves nothing.
+    await h.sendHook(dm([{ ...P1, msgId: "p9" }, { ...R2, msgId: "r9" }]));
+    const n = h.getState().appliedChat.length;
+    await h.sendHook(removed(["r9"], "wipe"));
+    assert.equal(h.getState().appliedChat.length, n - 1);
+  } finally { h.dispose(); }
+});
+
+test("33. A move from a public to a private place gives one surge", async () => {
+  const move = async (st0, scenes) => {
+    const h = await reloaded(st => {
+      const p = st.personas[ME];
+      Object.assign(p.physiology.char_mira, { excitation: 80, arousal: 50, composure: 60, focusBrake: 0, riskBrake: 0, ...st0 });
+      scenes(p.scenes);
+    });
+    const go = async loc => { h.setLocation("char_mira", { source: "provider", ...loc }); await h.sendHook({ type: "naiphone:location:invalidated", characterId: "char_mira" }); };
+    await go({ locationId: "a", locationName: "Plaza", isPublic: true });
+    h.clearBroadcasts();
+    await go({ locationId: "b", locationName: "House", isPublic: false, placeCategory: "home" });
+    const phy = phyOf(h);
+    const events = h.host.broadcasts.filter(b => b.kind === "brake_surge").length;
+    h.dispose();
+    return { arousal: phy.arousal, composure: phy.composure, events, surged: phy.justSurged };
+  };
+  const two = s => { s.story = JSON.parse(JSON.stringify(s[DM])); s.story.mode = "story"; };
+  assert.deepEqual(await move({}, two), { arousal: 68, composure: 46, events: 1, surged: true });
+  assert.equal((await move({ arousal: 90 }, s => { s[DM].active = true; s[DM].paceLock = "build_slow"; })).arousal, 94);
+  assert.deepEqual(await move({ focusBrake: 60 }, () => {}), { arousal: 50, composure: 60, events: 0, surged: false });
+  assert.equal((await move({ excitation: 40 }, () => {})).events, 0);
+});
+
+test("34. A person who left a group is not in its prompt", async () => {
+  const h = createPulseHarness();
+  const say = [{ msgId: "g1", senderId: "char_mira", text: "I kiss you hard and moan." }, { msgId: "g2", senderId: "char_nyx", text: "I kiss you hard and moan." }];
+  try {
+    await h.boot();
+    await h.sendHook(group(say));
+    assert.match(bodyOf(h, "grp_adults"), /Nyx/);
+    const grp = h.host.contacts.find(c => c.lorebookId === "grp_adults");
+    grp.memberIds = [ME, "char_mira"];
+    await h.openApp("deep_link", { threadId: "grp_adults" });
+    assert.doesNotMatch(bodyOf(h, "grp_adults"), /Nyx/);
+    assert.match(bodyOf(h, "grp_adults"), /Mira/);
+    grp.memberIds = [ME, "char_mira", "char_nyx"];
+    await h.openApp("deep_link", { threadId: "grp_adults" });
+    assert.match(bodyOf(h, "grp_adults"), /Nyx/, "back in the group");
+    // Location Chat: the people of the last passage.
+    const room = { contactId: "location-chat", threadId: "location-chat", inPerson: true };
+    await h.sendHook(group(say.map(m => ({ ...m, msgId: m.msgId + "a" })), room));
+    assert.match(bodyOf(h, "location-chat"), /Nyx/);
+    await h.sendHook(group([{ msgId: "g3", senderId: "char_mira", text: "I kiss you." }], { ...room, memberIds: [ME, "char_mira"] }));
+    assert.doesNotMatch(bodyOf(h, "location-chat"), /Nyx/);
+  } finally { h.dispose(); }
+});
+
+test("35. The locked device of the player reaches an in-person prompt", async () => {
+  const h = createPulseHarness({ outfitState: { v5Tags: "chastity belt", proseSummary: "" } });
+  const line = /Intimate state: Alex \]\nDevice: locked in chastity device\./;
+  try {
+    await h.boot();
+    await h.sendHook(dm([P1, R1], { inPerson: true }));
+    assert.match(bodyOf(h, DM), line, "without opening Pulse");
+    await h.sendHook(dm([{ ...P1, msgId: "p3" }, { ...R2, msgId: "r3" }], { inPerson: false }));
+    assert.doesNotMatch(bodyOf(h, DM), /Device:/, "a contact who is apart does not see it");
+    await h.sendHook(dm([{ ...P1, msgId: "p4" }, { ...R2, msgId: "r4" }], { inPerson: true }));
+    assert.match(bodyOf(h, DM), line);
+    h.setOutfitState({ v5Tags: "dress", proseSummary: "" });
+    await h.sendHook({ type: "naiphone:outfit:coverageUpdated", characterId: ME, diff: { newlyExposed: [] }, snapshot: {} });
+    assert.doesNotMatch(bodyOf(h, DM), /Device:/, "the device came off");
+  } finally { h.dispose(); }
+});
+
+test("36. A stimulus gives one dose per 10 minutes", async () => {
+  const total = async deltas => {
+    const h = createPulseHarness();
+    try {
+      await h.boot();
+      let ts = 1000, seq = 1;
+      await h.sendHook(tick(seq, ts, 0));
+      await h.sendHook(stimulus());
+      const seen = [];
+      for (const d of deltas) {
+        ts += d; seq += 1;
+        await h.sendHook(tick(seq, ts, d));
+        seen.push(phyOf(h).excitation);
+      }
+      return seen;
+    } finally { h.dispose(); }
+  };
+  const ones = await total(Array(10).fill(1));
+  assert.deepEqual(ones.slice(0, 9), Array(9).fill(0));
+  assert.deepEqual([ones[9]], await total([10]));
+  // The same stimulus again keeps the minutes.
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    await h.sendHook(tick(1, 1000, 0));
+    await h.sendHook(stimulus());
+    await h.sendHook(tick(2, 1006, 6));
+    await h.sendHook(stimulus({ intensity: 50 }));
+    await h.sendHook(tick(3, 1010, 4));
+    assert.ok(phyOf(h).excitation > 0);
+  } finally { h.dispose(); }
+});
+
+test("37. A clock step back, as the host sends it, cleans up", async () => {
+  const h = await reloaded(st => {
+    Object.assign(st.personas[ME].physiology.char_mira, { excitation: 50, afterglowUntilTs: 1040, offscreenLinkHits: [{ fromId: ME, atTs: 990, severity: "mild", count: 1, seen: false }] });
+    st.personas[ME].scenes[DM].active = true;
+  });
+  try {
+    // A small step: the timer stays, the future hit goes.
+    await h.sendHook(tick(3, 980, 0, { reason: "sync" }));
+    let phy = phyOf(h);
+    assert.equal(phy.afterglowUntilTs, 1040);
+    assert.equal(phy.offscreenLinkHits.length, 0);
+    assert.equal(phy.excitation, 50, "no decay");
+    assert.equal(h.getState().personas[ME].scenes[DM].lastPassageTs, 980);
+    // A large step: the timer is past its longest time.
+    await h.sendHook(tick(4, 700, 0, { reason: "sync" }));
+    assert.equal(phyOf(h).afterglowUntilTs, null);
+    await h.sendHook(tick(5, 760, 60));
+    assert.equal(h.getState().personas[ME].scenes[DM].active, false, "the scene still ends after 60 idle minutes");
+  } finally { h.dispose(); }
+});
+
+// ---- 1.1.3: a running toy of the Vibes app ----
+
+const vibe = (characterId, extra = {}) => ({
+  type: "naiphone:intimacy:setStimulus", stimulusId: `vibes:${characterId}`, source: "vibes", characterId, personaId: ME,
+  intensity: 60, pattern: "wave", audibleRisk: "silent", edgingCap: false, label: "remote egg wave strong", ttlMinutes: 240, ...extra
+});
+const vibeOff = characterId => ({ type: "naiphone:intimacy:clearStimulus", stimulusId: `vibes:${characterId}`, source: "vibes", characterId, personaId: ME, reason: "manual_stop" });
+const staticOf = (h, threadId) => sections(h, "chat_static").find(x => x.threadId === threadId)?.body || "";
+const storyOf = h => h.host.contextSlots.default;
+const sectionOf = (h, id) => (storyOf(h)?.sections || []).find(x => x.characterId === id)?.body || "";
+const place = (locationId, areaName = "Room") => ({ source: "provider", locationId, locationName: locationId, areaName, isPublic: false, placeCategory: "home" });
+async function started(opts) {
+  const h = createPulseHarness(opts);
+  await h.boot();
+  await h.sendHook(tick(1, 1000, 0));
+  return h;
+}
+
+test("38. A running vibe shows in the chats of its wearer and in the story, without a scene", async () => {
+  const h = await started();
+  try {
+    assert.equal(bodyOf(h, DM), "");
+    await h.sendHook(vibe("char_mira"));
+    for (const thread of [DM, "grp_adults"]) {
+      assert.match(bodyOf(h, thread), /Intimate state: Mira \(sexting, apart\)[\s\S]*Stimulus: remote egg wave strong/, thread);
+      assert.match(staticOf(h, thread), /Intimate profile: Mira/, thread);
+      assert.doesNotMatch(bodyOf(h, thread), /Nyx/, thread);
+    }
+    assert.equal(bodyOf(h, "grp_mixed"), "", "a group with somebody who is not a known adult");
+    assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "the chat of another contact");
+    assert.match(sectionOf(h, "char_mira"), /Intimate profile: Mira[\s\S]*story scene[\s\S]*Stimulus: remote egg/);
+    assert.equal(storyOf(h).sharedBody, "", "only while Mira is in the story scene");
+    assert.deepEqual(Object.keys(h.getState().personas[ME].scenes), [], "no scene is made for the text");
+    // Off, and at level 0.
+    await h.sendHook(vibeOff("char_mira"));
+    assert.equal(bodyOf(h, DM), "");
+    assert.equal(storyOf(h), undefined);
+    await h.sendHook(vibe("char_mira", { intensity: 0 }));
+    assert.equal(bodyOf(h, DM), "");
+    // Not for an unknown age, a muted chat, or with the chat context off.
+    await h.sendHook(vibe("char_kid"));
+    assert.equal(sections(h, "chat_dynamic").length, 0);
+    assert.equal(storyOf(h), undefined);
+  } finally { h.dispose(); }
+  for (const change of [st => { st.personas[ME].mutedThreads = [DM]; }, st => { st.settings.chatContext = false; }]) {
+    const h2 = await reloaded(change);
+    try {
+      await h2.sendHook(vibe("char_mira"));
+      assert.equal(bodyOf(h2, DM), "");
+    } finally { h2.dispose(); }
+  }
+});
+
+test("39. A running vibe stays in the context after the scene, the idle time and a reload", async () => {
+  const h = await started();
+  let st;
+  try {
+    await h.sendHook(dm([P1, R2]));
+    await h.sendHook(vibe("char_mira"));
+    for (let i = 1; i <= 3; i++) await h.sendHook(tick(1 + i, 1000 + i * 50, 50));
+    st = h.getState();
+    assert.equal(st.personas[ME].scenes[DM].active, true, "the scene does not end while the vibe runs");
+    assert.match(bodyOf(h, DM), /Stimulus: remote egg/);
+    await h.openApp("deep_link", { threadId: DM });
+    await h.clickButton(h.host.lastRender?.root, "Clear scene");
+    assert.match(bodyOf(h, DM), /Stimulus: remote egg/, "after Clear scene");
+  } finally { h.dispose(); }
+  const h2 = createPulseHarness({ initialState: st });
+  try {
+    await h2.boot();
+    assert.match(bodyOf(h2, DM), /Stimulus: remote egg/, "after a reload");
+    await h2.sendHook(vibeOff("char_mira"));
+    await h2.sendHook(tick(9, 1215, 65));
+    assert.equal(h2.getState().personas[ME].scenes[DM].active, false, "the scene ends after the vibe");
+    // Past its time.
+    await h2.sendHook(vibe("char_mira", { ttlMinutes: 30 }));
+    await h2.sendHook(tick(10, 1250, 35));
+    assert.doesNotMatch(bodyOf(h2, DM), /Stimulus:/);
+  } finally { h2.dispose(); }
+});
+
+test("40. The places decide between apart and in person", async () => {
+  const here = { [ME]: place("home"), char_mira: place("home"), char_nyx: place("home", "Kitchen") };
+  const h = await started({ locationsByChar: here });
+  try {
+    await h.sendHook(vibe("char_mira"));
+    assert.match(bodyOf(h, DM), /Mira \(in person\)/);
+    assert.match(bodyOf(h, "location-chat"), /Mira \(in person\)/);
+    await h.sendHook(vibeOff("char_mira"));
+    // The player wears it: only who is in the same room sees it.
+    await h.sendHook(vibe(ME));
+    assert.match(bodyOf(h, DM), /^\[ Intimate state: Alex \(in person\) \][\s\S]*Stimulus: remote egg/);
+    assert.match(staticOf(h, DM), /never override consent/, "the agency rule goes in without a profile");
+    assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "another room");
+    assert.equal(bodyOf(h, "grp_adults"), "", "a text group");
+    assert.match(sectionOf(h, ME), /Alex \(story scene\)[\s\S]*Stimulus: remote egg/);
+    await h.sendHook(vibeOff(ME));
+    assert.equal(sections(h, "chat_dynamic").length, 0);
+  } finally { h.dispose(); }
+  // Somebody who is not a known adult in the same room.
+  const k = await started({ locationsByChar: { ...here, char_kid: place("home") } });
+  try {
+    await k.sendHook(vibe(ME));
+    await k.sendHook({ type: "naiphone:location:invalidated", characterId: "char_kid" });
+    await k.sendHook(vibe(ME, { intensity: 70 }));
+    assert.equal(bodyOf(k, "location-chat"), "");
+    assert.equal(bodyOf(k, threadIdFor(ME, "char_kid", false)), "");
+  } finally { k.dispose(); }
+});
+
+test("41. The wearer joins an open scene of others, and the story text does not repeat", async () => {
+  const h = await started();
+  try {
+    await h.sendHook(group([{ msgId: "g1", senderId: "char_nyx", text: "I kiss you hard and moan." }], { text: "Nyx: I kiss you hard and moan." }));
+    assert.doesNotMatch(bodyOf(h, "grp_adults"), /Mira/);
+    await h.sendHook(vibe("char_mira"));
+    assert.match(bodyOf(h, "grp_adults"), /Mira[\s\S]*Stimulus: remote egg/);
+    const say = t => h.sendHook({ type: "naiphone:narrative:passage", source: "story", text: t, personaId: ME });
+    await say("Mira kissed Alex hard and moaned.");
+    assert.match(storyOf(h).sharedBody, /Mira \(story scene\)[\s\S]*Stimulus: remote egg/);
+    assert.equal(sectionOf(h, "char_mira"), "", "Mira is in the text of the scene already");
+  } finally { h.dispose(); }
 });
 
 // ============================================================================

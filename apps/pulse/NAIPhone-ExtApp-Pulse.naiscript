@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797744482566
-version: 1.1.1
+updatedAt: 1797748302136
+version: 1.1.3
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.1.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.1.3 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.1.3";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -410,6 +410,11 @@ class NAIPhoneExternalAppClient {
 
   async navigate(target: string): Promise<void> {
     await this.sendToHost({ type: "app:navigate", appId: this.manifest.appId, target });
+  }
+
+  // The host answers with one naiphone:clock:tick (reason "sync").
+  async requestClockState(): Promise<void> {
+    await this.sendToHost({ type: "naiphone:clock:getState" });
   }
 
   async replyRewriteReady(requestId: string): Promise<void> {
@@ -859,6 +864,7 @@ type PulseScene = {
   nudge: string;
   lastPassageTs: number;
   active: boolean;
+  memberIds?: string[];     // 1.1.2: groups and Location Chat, the members of the last passage
   personaAbsent?: boolean;  // 1.0.1: story only, for the passage that is read now
   byParticipant: Record<string, PulseSceneParticipant>;
 };
@@ -1157,7 +1163,9 @@ let _contacts: any[] = [];
 let _adultById: Record<string, boolean> | null = null;
 let _loreEntries: any[] = [];
 let _loreTagsById: Record<string, PulseProfileFields> = {};
-let _clock = { enabled: false, currTs: Math.floor(Date.now() / 60000), hour: 9, minute: 0, formatted: "" };
+// 1.1.2: currTs is 0 until the first clock tick, so that nowMinutes uses the saved phone time after
+// a reload. The real time is far ahead of it and ended every timer.
+let _clock = { enabled: false, currTs: 0, hour: 9, minute: 0, formatted: "" };
 let _lastHostSyncAt = 0;
 
 function realNowMinutes(): number {
@@ -1384,7 +1392,10 @@ function syncClockMode(state: PulseState, clockEnabled: boolean, newNowTs: numbe
     state.lastClockTs = newNowTs;
     return;
   }
-  const oldNow = typeof state.lastClockTs === "number" && Number.isFinite(state.lastClockTs) ? state.lastClockTs : newNowTs;
+  // 1.1.2: without the phone clock, all saved times are real minutes. lastClockTs is then empty or old.
+  const oldNow = state.clockMode === "real"
+    ? realNowMinutes()
+    : (typeof state.lastClockTs === "number" && Number.isFinite(state.lastClockTs) ? state.lastClockTs : newNowTs);
   for (const pid of Object.keys(state.personas)) {
     const pData = state.personas[pid];
     for (const eid of Object.keys(pData.physiology || {})) {
@@ -1529,6 +1540,7 @@ async function refreshHostData(force: boolean = false): Promise<void> {
     }
     _loreTagsById = nextTags;
   } catch {}
+  await refreshChastityNote(state);
   if (pruneDeletedContacts(state)) await saveState(state);
   ensurePersonaData(state, _persona.personaId);
   if (syncLoreLinksIntoState(state)) await saveState(state);
@@ -1720,6 +1732,23 @@ function triggerClimax(
   }
 }
 
+function arousalCapFor(phy: PulsePhysiology, traits: string[], paceLock: string): number {
+  if (traits.indexOf("no_pleasure") !== -1) return 0;
+  if (traits.indexOf("numbed") !== -1) return 45;
+  const holds = traits.indexOf("orgasm_lock") !== -1 || paceLock === "build_slow" || (phy.stimuli || []).some((s: any) => s.edgingCap === true);
+  return holds ? 94 : 100;
+}
+
+// The brakes let go while the drive is high. The caller decides if the brakes fell enough.
+function applyBrakeSurge(phy: PulsePhysiology, prof: ReturnType<typeof getEffectiveProfile>, arousalCap: number): boolean {
+  if (arousalCap <= 0 || phy.excitation < 55 || Math.max(phy.focusBrake, phy.riskBrake) > 30) return false;
+  const surge = clamp(Math.round((phy.excitation - 40) * 0.45 * (PACING_SCALES[prof.pacing] ?? 1.0)), 10, 25);
+  phy.arousal = clamp(phy.arousal + surge, 0, arousalCap);
+  phy.composure = clamp(phy.composure - Math.round(surge * 0.8), 0, 100);
+  phy.justSurged = true;
+  return true;
+}
+
 function applyExcitationDelta(
   state: PulseState,
   personaId: string,
@@ -1776,10 +1805,7 @@ function applyExcitationDelta(
   const damp = 1 - 0.75 * (brakeLoad / 100);
   const coolMult = 1 + 0.5 * (brakeLoad / 100);
 
-  let arousalCap = 100;
-  if (hasNoPleasure) arousalCap = 0;
-  else if (hasNumbed) arousalCap = 45;
-  else if (hasOrgasmLock || hasEdgingStim || paceLock === "build_slow") arousalCap = 94;
+  const arousalCap = arousalCapFor(phy, traits, paceLock);
 
   let arousalGain = 0;
   if (hasNoPleasure) {
@@ -1843,14 +1869,7 @@ function applyExcitationDelta(
   }
 
   // Brake-release surge.
-  let surged = false;
-  if (!hasNoPleasure && phy.excitation >= 55 && prevBrakeLoad - brakeLoad >= 25 && brakeLoad <= 30) {
-    const surge = clamp(Math.round((phy.excitation - 40) * 0.45 * pacingScale), 10, 25);
-    phy.arousal = clamp(phy.arousal + surge, 0, arousalCap);
-    phy.composure = clamp(phy.composure - Math.round(surge * 0.8), 0, 100);
-    phy.justSurged = true;
-    surged = true;
-  }
+  const surged = prevBrakeLoad - brakeLoad >= 25 && applyBrakeSurge(phy, prof, arousalCap);
 
   // Auto-climax check.
   let climaxed = false;
@@ -1936,9 +1955,10 @@ function handleClockTick(data: any): Promise<void> {
     const state = await loadState();
     const tickSeq = Number(data.tickSeq) || 0;
     if (tickSeq > 0 && tickSeq <= state.lastTickSeq && data.reason !== "sync") return;
-    const currTs = typeof data.currTimestamp === "number" && Number.isFinite(data.currTimestamp) ? data.currTimestamp : realNowMinutes();
     const clockObj = data.clock || {};
     const clockEnabled = clockObj.enabled !== false;
+    // With the phone clock off, the host still sends the stopped phone time.
+    const currTs = clockEnabled && typeof data.currTimestamp === "number" && Number.isFinite(data.currTimestamp) ? data.currTimestamp : realNowMinutes();
     _clock.enabled = clockEnabled;
     _clock.currTs = currTs;
     _clock.hour = Number(clockObj.hour) || 0;
@@ -1946,14 +1966,16 @@ function handleClockTick(data: any): Promise<void> {
     _clock.formatted = String(clockObj.formatted || "");
 
     const prevMode = state.clockMode;
-    const hadPriorClock = typeof state.lastClockTs === "number";
+    const prevTs = state.lastClockTs;
     syncClockMode(state, clockEnabled, currTs);
-    if (hadPriorClock && prevMode !== state.clockMode) {
+    if (prevMode !== state.clockMode) {
       await saveState(state);
-      return;
+      if (prevTs !== null) return;
     }
 
-    const deltaMinutes = typeof data.deltaMinutes === "number" && Number.isFinite(data.deltaMinutes) ? data.deltaMinutes : 0;
+    // 1.1.2: the host never sends a negative deltaMinutes, and 0 after an undo. So compare the time
+    // with the last one that Pulse saw.
+    const deltaMinutes = prevTs !== null ? currTs - prevTs : Math.max(0, Number(data.deltaMinutes) || 0);
     if (tickSeq > 0) state.lastTickSeq = tickSeq;
     state.lastClockTs = currTs;
 
@@ -1969,10 +1991,20 @@ function handleClockTick(data: any): Promise<void> {
           phy.marks = (phy.marks || []).filter(m => m.expiresAtTs - currTs <= 2880);
           phy.stimuli = (phy.stimuli || []).filter((s: any) => (s.expiresAt || 0) - currTs <= 720);
           phy.offscreenLinkHits = (phy.offscreenLinkHits || []).filter((h: any) => (h.atTs || 0) <= currTs);
+          if (phy.recentLinkEcho && (phy.recentLinkEcho.atTs || 0) > currTs) phy.recentLinkEcho = null;
         }
+        // A last passage in the future would keep the scene open until the clock gets there again.
+        for (const scKey of Object.keys(pData.scenes)) {
+          pData.scenes[scKey].lastPassageTs = Math.min(pData.scenes[scKey].lastPassageTs, currTs);
+        }
+      }
+      for (const pk of Object.keys(state.pairs)) {
+        const cueTs = state.pairs[pk].lastTensionCueTs;
+        if (cueTs !== null && cueTs > currTs) state.pairs[pk].lastTensionCueTs = currTs;
       }
       await saveState(state);
       await pushAllContexts(state);
+      if (_isOpen && !_modalOpen) await renderActiveScreen();
       return;
     }
 
@@ -2028,7 +2060,9 @@ function handleClockTick(data: any): Promise<void> {
         for (const scKey of Object.keys(pData.scenes)) {
           const sc = pData.scenes[scKey];
           if (!sc.active) continue;
-          if (currTs - (sc.lastPassageTs || currTs) >= idleTimeout) {
+          // 1.1.3: a running stimulus keeps the scene open (spec 7.6).
+          const stimulated = [pid, ...sc.participantIds].some(id => activeStimuli(pData.physiology[id], currTs).length > 0);
+          if (!stimulated && currTs - (sc.lastPassageTs || currTs) >= idleTimeout) {
             endScene(state, pid, scKey, currTs, false);
           } else {
             for (const eid of sc.participantIds) activeEntities.add(eid);
@@ -2181,6 +2215,25 @@ function ensureScene(
   if (!Array.isArray(sc.participantIds)) sc.participantIds = [];
   if (!sc.byParticipant || typeof sc.byParticipant !== "object") sc.byParticipant = {};
   return sc;
+}
+
+// 1.1.2: the people of a scene who are still in its chat. participantIds keeps a person who left,
+// so that the state is still there when they come back. A group contact has the current members.
+// Location Chat has no such contact, so there the members of the last passage count.
+function sceneContactIds(sc: PulseScene, sceneKey: string, personaId: string): string[] {
+  const ids = Array.from(new Set([...(sc.participantIds || []), ...(sc.contactId ? [sc.contactId] : [])]))
+    .filter(id => id && id !== personaId && id !== SYSTEM_ID);
+  if (!sc.isGroup) return ids;
+  const group = _contacts.find(c => c && c.isGroup && c.lorebookId === sceneKey);
+  const members = group && Array.isArray(group.memberIds) ? group.memberIds.map(String) : sc.memberIds;
+  return members ? ids.filter(id => members.indexOf(id) !== -1) : ids;
+}
+
+// 1.1.2: a tap of the player starts the scene and its idle time again. Without the new time, the
+// next clock tick ended an old scene and deleted the beat that the player just chose.
+function wakeScene(state: PulseState, sc: PulseScene): void {
+  sc.active = true;
+  sc.lastPassageTs = nowMinutes(state);
 }
 
 function ensureParticipant(state: PulseState, personaId: string, sc: PulseScene, entityId: string): PulseSceneParticipant {
@@ -2524,6 +2577,7 @@ function reconcileStoryPassages(state: PulseState, branch: string[] | null): boo
 function removeChatMessages(state: PulseState, threadId: string, msgIds: string[], reason: string, nowTs: number): boolean {
   const removed = new Set<string>(msgIds);
   const rewrite = reason === "redo" || reason === "swipe";
+  const isPlayers = (entry: PulseAppliedChat, p: PulseChatPart) => !p.senderId || p.senderId === entry.personaId;
   const keep: PulseAppliedChat[] = [];
   let changed = false;
   let rest: PulseAppliedChat | null = null;
@@ -2536,10 +2590,14 @@ function removeChatMessages(state: PulseState, threadId: string, msgIds: string[
       continue;
     }
     const newest = !keep.some(e => e.threadId === threadId && e.personaId === entry.personaId);
-    applyUndoDeltas(state, entry.personaId, threadId, entry.deltas || [], reason === "swipe" ? undefined : entry.usedNudge, newest);
+    const left = (entry.parts || []).filter(p => !removed.has(p.msgId));
+    // The nudge is free again when the reply that used it is gone.
+    const replyStays = reason === "swipe" || (!rewrite && left.some(p => !isPlayers(entry, p)));
+    applyUndoDeltas(state, entry.personaId, threadId, entry.deltas || [], replyStays ? undefined : entry.usedNudge, newest);
     cancelPendingEchoesForUndo(state, entry.personaId, undefined, entry.msgIds);
     changed = true;
-    if (rewrite && newest && entry.parts && entry.source) rest = entry;
+    // 1.1.2: Delete and Rewind can also leave a part of the batch in the chat.
+    if ((rewrite || (reason !== "wipe" && left.length)) && newest && entry.parts && entry.source) rest = entry;
   }
   state.appliedChat = keep;
   if (rest && rest.parts && rest.source && isThreadAdultSafe(rest.source.memberIds)) {
@@ -2549,8 +2607,10 @@ function removeChatMessages(state: PulseState, threadId: string, msgIds: string[
       ...rest.source, personaId: rest.personaId, threadId, parts, msgIds: ids, text: chatPartsText(rest.personaId, parts)
     }, nowTs);
     const entry = read ? state.appliedChat[state.appliedChat.length - 1] : null;
-    if (reason === "redo") {
-      if (entry) entry.awaitsReply = true;
+    if (reason !== "swipe") {
+      // Only the player's message is left, so the next reply belongs to it.
+      if (entry && (reason === "redo" || parts.every(p => isPlayers(entry, p)))) entry.awaitsReply = true;
+      else if (entry && rest.usedNudge) entry.usedNudge = rest.usedNudge;
     } else {
       const swiped = { swipedId: msgIds[0], msgIds: ids.concat(msgIds), ...(rest.usedNudge ? { usedNudge: rest.usedNudge } : {}) };
       if (entry) Object.assign(entry, swiped);
@@ -2641,12 +2701,7 @@ function handleSceneSwitched(data: any): Promise<void> {
       const prof = getEffectiveProfile(state, charId, false);
       const pair = ensurePair(state, charId, personaId);
       recomputeRiskBrake(phy, prof, bp.privacy, pair.familiarity, effectiveTraits(prof, phy));
-      if (phy.excitation >= 55 && Math.max(phy.focusBrake, phy.riskBrake) <= 30) {
-        const surge = clamp(Math.round((phy.excitation - 40) * 0.45 * (PACING_SCALES[prof.pacing] ?? 1.0)), 10, 25);
-        phy.arousal = clamp(phy.arousal + surge, 0, prof.traits.indexOf("orgasm_lock") !== -1 ? 94 : 100);
-        phy.composure = clamp(phy.composure - Math.round(surge * 0.8), 0, 100);
-        phy.justSurged = true;
-      }
+      applyBrakeSurge(phy, prof, arousalCapFor(phy, effectiveTraits(prof, phy), sc.paceLock));
     }
     await saveState(state);
     await pushAllContexts(state);
@@ -2832,6 +2887,7 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
   read.analyze = live && shouldRunTier2(state, personaId, p.sceneKey, readIds, anyCue);
 
   const beforeStage = sc.stage;
+  const starts = !sc.active;
   for (const eid of readIds) {
     const w = weights[eid];
     const scan = scans[eid];
@@ -2841,7 +2897,8 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
     const wasHeated = scaledExc > 0 || scan.hasClimax || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden" || bp.selfTouch !== "none";
     if (!wasHeated && !sc.active && !scan.hasWinddown) continue;
     if (wasHeated) read.anyHeated = true;
-    if (!sc.active && wasHeated) {
+    // 1.1.2: each person of the first passage starts the scene, not only the first one in the list.
+    if (starts && wasHeated) {
       sc.active = true;
       bp.heatedTurns = 0;
       bp.sceneClimaxCount = 0;
@@ -2996,6 +3053,7 @@ function chatPassage(p: PulseChatPassage, spendNudge: boolean): PulsePassage {
 function chatScene(state: PulseState, p: PulseChatPassage, nowTs: number): PulseScene {
   const sc = ensureScene(state, p.personaId, p.threadId, p.mode, p.isGroup ? "" : p.contactId, p.isGroup, nowTs);
   sc.mode = p.mode;
+  if (p.isGroup) sc.memberIds = p.memberIds.slice();
   return sc;
 }
 
@@ -3242,7 +3300,7 @@ function buildDynamicBlockForEntity(
   let stageTxt = scene.stage.replace(/_/g, " ");
   if (scene.paceLock === "build_slow") stageTxt += " (hold near edge)";
   lines.push(`Mood: ${mood}. Stage: ${stageTxt}.`);
-  if (scene.nudge) lines.push(`Beat: ${scene.nudge}.`);
+  if (scene.nudge && entityId !== personaId) lines.push(`Beat: ${scene.nudge}.`);
   lines.push(formatDriveBrakeLine(phy, bp.privacy));
   if (scene.mode === "sexting") {
     const sx: string[] = [];
@@ -3263,18 +3321,18 @@ function buildDynamicBlockForEntity(
   if (includeMarks && phy.marks.length) {
     lines.push(`Marks: ${phy.marks.map(m => m.text).join("; ")}.`);
   }
-  if (state.settings.antiCliche) {
+  if (state.settings.antiCliche && entityId !== personaId) {
     const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
     lines.push(antiClicheLine(v, prof.voice));
   }
   if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
   // Phase 3: merge active stimuli, external modifier notes, chastity, recent link echo, and off-screen link hits.
-  if (phy.stimuli && phy.stimuli.length) {
-    lines.push(`Stimulus: ${phy.stimuli.map((s: any) => `${s.label || "active"} (${s.pattern || "steady"}, ${Math.round(Number(s.intensity) || 0)}%)`).join("; ")}.`);
+  const stimuli = activeStimuli(phy, nowTs);
+  if (stimuli.length) {
+    lines.push(`Stimulus: ${stimuli.map((s: any) => `${s.label || "active"} (${s.pattern || "steady"}, ${Math.round(Number(s.intensity) || 0)}%)`).join("; ")}.`);
   }
   const modNotes = (phy.modifiers || []).map((m: any) => String(m.note || "").trim()).filter(Boolean).slice(0, 2);
   if (modNotes.length) lines.push(`Effects: ${modNotes.join("; ")}.`);
-  if (entityId === personaId && _personaChastityNote) lines.push(`Device: ${_personaChastityNote}.`);
   if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15) {
     lines.push(formatRecentLinkEchoLine(phy.recentLinkEcho));
   }
@@ -3285,10 +3343,72 @@ function buildDynamicBlockForEntity(
   return lines.join("\n");
 }
 
+function activeStimuli(phy: PulsePhysiology | undefined, nowTs: number): any[] {
+  return (phy?.stimuli || []).filter((s: any) => (Number(s.intensity) || 0) > 0 && (!s.expiresAt || nowTs < s.expiresAt));
+}
+
+// null: Pulse does not know both places.
+function isSamePlace(a: string, b: string): boolean | null {
+  const la = _locationCache[a];
+  const lb = _locationCache[b];
+  if (!la || !lb || !la.locationId || !lb.locationId) return null;
+  return la.locationId === lb.locationId && la.areaName === lb.areaName;
+}
+
+// 1.1.3: the contacts of this chat with a running stimulus, such as a toy of the Vibes app. Vibes
+// leaves the text about a running toy to Pulse, so these contacts count also without a scene.
+function stimulatedContactIds(state: PulseState, personaId: string, sceneKey: string, nowTs: number): string[] {
+  const pData = ensurePersonaData(state, personaId);
+  const ids = Object.keys(pData.physiology).filter(id => id !== personaId && isEntityAdult(id) && !isDeletedContact(id)
+    && activeStimuli(pData.physiology[id], nowTs).length > 0);
+  if (!ids.length || sceneKey === "story") return [];
+  if (sceneKey === LOCATION_CHAT_ID) {
+    const members = pData.scenes[sceneKey]?.memberIds || [];
+    return ids.filter(id => isSamePlace(personaId, id) ?? members.indexOf(id) !== -1);
+  }
+  const group = _contacts.find(c => c && c.isGroup && c.lorebookId === sceneKey);
+  if (group) return ids.filter(id => (group.memberIds || []).indexOf(id) !== -1);
+  return ids.filter(id => getThreadId(personaId, id, false) === sceneKey);
+}
+
+// 1.1.3: the chats that need a block because of a running stimulus, with or without a scene.
+function stimulusThreadIds(state: PulseState, personaId: string, nowTs: number): string[] {
+  const keys = _contacts.filter(c => c && c.lorebookId && c.lorebookId !== SYSTEM_ID && c.lorebookId !== personaId)
+    .map(c => getThreadId(personaId, c.lorebookId, !!c.isGroup));
+  keys.push(LOCATION_CHAT_ID);
+  const own = activeStimuli(ensurePersonaData(state, personaId).physiology[personaId], nowTs).length > 0;
+  return Array.from(new Set(keys)).filter(k => stimulatedContactIds(state, personaId, k, nowTs).length > 0
+    || (own && contactsHere(personaId, k).length > 0));
+}
+
+// The contacts of a DM or of Location Chat who are in the player's place.
+function contactsHere(personaId: string, sceneKey: string): string[] {
+  return _contacts.filter(c => c && !c.isGroup && c.lorebookId && c.lorebookId !== SYSTEM_ID && c.lorebookId !== personaId
+    && !isDeletedContact(c.lorebookId) && isSamePlace(personaId, c.lorebookId) === true
+    && (sceneKey === LOCATION_CHAT_ID || getThreadId(personaId, c.lorebookId, false) === sceneKey)).map(c => String(c.lorebookId));
+}
+
+// The scene that the block of a running stimulus describes. Without a scene, or with one that ended,
+// the places tell if the two are together. The copy is only for the text and never goes into the state.
+function sceneForStimulus(state: PulseState, personaId: string, sceneKey: string, wearerIds: string[], nowTs: number): PulseScene {
+  const sc = ensurePersonaData(state, personaId).scenes[sceneKey];
+  if (sc && sc.active) return sc;
+  const isGroup = sceneKey === "story" || sceneKey === LOCATION_CHAT_ID || _contacts.some(c => c && c.isGroup && c.lorebookId === sceneKey);
+  const ids = Array.from(new Set(wearerIds.concat(contactsHere(personaId, sceneKey))));
+  const together = isGroup || !ids.length ? null : isSamePlace(personaId, ids[0]);
+  const mode: PulseScene["mode"] = sceneKey === "story" ? "story"
+    : (sceneKey === LOCATION_CHAT_ID || together === true ? "in_person" : (together === false || !sc ? "sexting" : sc.mode));
+  if (sc) return { ...sc, mode, byParticipant: { ...sc.byParticipant } };
+  return {
+    contactId: isGroup ? "" : (ids[0] || ""), isGroup, participantIds: ids, mode, stage: mode === "sexting" ? "banter" : "tension",
+    paceLock: "natural", nudge: "", lastPassageTs: nowTs, active: false, byParticipant: {}
+  };
+}
+
 function isEntityHeated(phy: PulsePhysiology, bp: PulseSceneParticipant | null, scene: PulseScene | null, nowTs: number): boolean {
   if (phy.arousal >= 20) return true;
   if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) return true;
-  if (phy.stimuli && phy.stimuli.length > 0) return true;
+  if (activeStimuli(phy, nowTs).length > 0) return true;
   if (bp && bp.selfTouch !== "none") return true;
   if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15) return true;
   if (scene && scene.active && !!scene.nudge) return true;
@@ -3302,21 +3422,36 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
 } {
   const pData = ensurePersonaData(state, personaId);
   if (pData.mutedThreads.indexOf(sceneKey) !== -1) return { status: "muted", staticBody: "", dynamicBody: "" };
-  const sc = pData.scenes[sceneKey];
+  const wearerIds = stimulatedContactIds(state, personaId, sceneKey, nowTs);
+  const ownStimulus = activeStimuli(pData.physiology[personaId], nowTs).length > 0;
+  const sc = wearerIds.length || (ownStimulus && sceneKey !== "story")
+    ? sceneForStimulus(state, personaId, sceneKey, wearerIds, nowTs)
+    : pData.scenes[sceneKey];
   if (!sc) return { status: "silent", staticBody: "", dynamicBody: "" };
-  const ids = Array.from(new Set([...sc.participantIds, ...(sc.contactId ? [sc.contactId] : [])])).filter(id => id && id !== personaId && id !== SYSTEM_ID);
+  // The wearers come first, so that the limit of participants never removes them.
+  const ids = Array.from(new Set(wearerIds.concat(sceneContactIds(sc, sceneKey, personaId))));
   if (!ids.length) return { status: "silent", staticBody: "", dynamicBody: "" };
-  if (!isThreadAdultSafe([...ids, personaId])) return { status: "unsafe", staticBody: "", dynamicBody: "" };
+  const group = _contacts.find(c => c && c.isGroup && c.lorebookId === sceneKey);
+  if (!isThreadAdultSafe([...ids, personaId, ...((wearerIds.length || ownStimulus) && group ? group.memberIds || [] : [])])) return { status: "unsafe", staticBody: "", dynamicBody: "" };
 
   const activeIds = ids.filter(id => !isDeletedContact(id)).slice(0, MAX_ACTIVE_PARTICIPANTS);
   if (!activeIds.length) return { status: "silent", staticBody: "", dynamicBody: "" };
   const heatedIds = activeIds.filter(id => isEntityHeated(ensurePhysiology(state, personaId, id), sc.byParticipant[id] || null, sc, nowTs));
   const includeMarks = sc.mode !== "sexting";
 
-  if (heatedIds.length > 0) {
+  // The player has no profile block. The device (1.1.2) and a running stimulus (1.1.3) of the player
+  // get a block here. Only for a scene in the same place: a contact who is apart does not see them.
+  const together = sc.mode !== "sexting" && !sc.personaAbsent;
+  if (heatedIds.length > 0 || (ownStimulus && together)) {
     const statics = heatedIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story"));
     const dynamics = heatedIds.map(id => buildDynamicBlockForEntity(state, personaId, id, sc, nowTs, includeMarks));
-    return { status: "full", staticBody: statics.join("\n\n"), dynamicBody: dynamics.join("\n\n") };
+    if (together) {
+      const own = ownStimulus ? buildDynamicBlockForEntity(state, personaId, personaId, sc, nowTs, false)
+        : (_personaChastityNote ? `[ Intimate state: ${getContactName(personaId)} ]` : "");
+      if (own) dynamics.push(_personaChastityNote ? `${own}\nDevice: ${_personaChastityNote}.` : own);
+    }
+    // Without a profile block, the agency rule still goes in.
+    return { status: "full", staticBody: statics.join("\n\n") || AGENCY_RULE, dynamicBody: dynamics.join("\n\n") };
   }
 
   if (state.settings.staticProfileTiming === "always") {
@@ -3344,6 +3479,23 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
     return { status: "ambient", staticBody: "", dynamicBody: `[ Lingering cue ]\n${whispers.join("\n")}` };
   }
   return { status: "silent", staticBody: "", dynamicBody: "" };
+}
+
+function buildStimulusStorySections(state: PulseState, personaId: string, storyBody: string, nowTs: number): { characterId: string; body: string }[] {
+  const pData = ensurePersonaData(state, personaId);
+  if (pData.mutedThreads.indexOf("story") !== -1) return [];
+  const out: { characterId: string; body: string }[] = [];
+  for (const id of Object.keys(pData.physiology)) {
+    if (!activeStimuli(pData.physiology[id], nowTs).length || !isEntityAdult(id) || isDeletedContact(id)) continue;
+    if (storyBody.indexOf(`[ Intimate state: ${getContactName(id)} (`) !== -1) continue;
+    // The host counts the player as always in the scene.
+    if (id === personaId && pData.scenes.story?.personaAbsent) continue;
+    const sc = { ...sceneForStimulus(state, personaId, "story", [id], nowTs), nudge: "" };
+    sc.byParticipant = { ...sc.byParticipant };
+    const profile = id === personaId ? AGENCY_RULE : buildStaticBlockForContact(state, personaId, id, false);
+    out.push({ characterId: id, body: `${profile}\n\n${buildDynamicBlockForEntity(state, personaId, id, sc, nowTs, id !== personaId)}` });
+  }
+  return out;
 }
 
 function approxTokens(text: string): number {
@@ -3385,36 +3537,23 @@ async function pushAllContexts(state: PulseState): Promise<void> {
   const pData = ensurePersonaData(state, personaId);
 
   // Story context (works on both API 1.13 and stock 9.1.11).
-  if (state.settings.storyContext && pData.scenes.story) {
-    const storyCtx = buildThreadContext(state, personaId, "story", nowTs);
-    if (storyCtx.status === "full") {
-      const fullBody = `${storyCtx.staticBody}\n\n${storyCtx.dynamicBody}`;
-      await extClient.setContext({
-        slot: "default",
-        target: "story",
-        header: "[ 💓 Pulse ]",
-        body: fullBody,
-        sharedBody: fullBody,
-        enabled: true,
-        priority: CONTEXT_PRIORITY,
-        adultOnly: true
-      });
-    } else if (storyCtx.status === "ambient" && storyCtx.dynamicBody) {
-      await extClient.setContext({
-        slot: "default",
-        target: "story",
-        header: "[ 💓 Pulse ]",
-        body: storyCtx.dynamicBody,
-        enabled: true,
-        priority: CONTEXT_PRIORITY,
-        adultOnly: true
-      });
-    } else {
-      await extClient.setContext({ slot: "default", target: "story", enabled: false, body: "" });
-    }
-  } else {
-    await extClient.setContext({ slot: "default", target: "story", enabled: false, body: "" });
-  }
+  const storyCtx = state.settings.storyContext && pData.scenes.story ? buildThreadContext(state, personaId, "story", nowTs) : null;
+  const storyBody = !storyCtx || (storyCtx.status !== "full" && storyCtx.status !== "ambient") ? ""
+    : (storyCtx.status === "full" ? `${storyCtx.staticBody}\n\n${storyCtx.dynamicBody}` : storyCtx.dynamicBody);
+  // 1.1.3: a character with a running stimulus who is not in that text. The host adds the section only
+  // while the character is in the story scene. An older host has no age check for it, so none there.
+  const storySections = supportsV113 && state.settings.storyContext && storyCtx?.status !== "unsafe" ? buildStimulusStorySections(state, personaId, storyBody, nowTs) : [];
+  await extClient.setContext({
+    slot: "default",
+    target: "story",
+    header: "[ 💓 Pulse ]",
+    body: storyBody,
+    sharedBody: storyBody,
+    ...(storySections.length ? { sections: storySections } : {}),
+    enabled: !!storyBody || storySections.length > 0,
+    priority: CONTEXT_PRIORITY,
+    adultOnly: true
+  });
 
   // Chat context (API 1.13+ only).
   if (!supportsV113) return;
@@ -3425,7 +3564,7 @@ async function pushAllContexts(state: PulseState): Promise<void> {
   }
   const staticThreadSections: { threadId: string; body: string }[] = [];
   const dynamicThreadSections: { threadId: string; body: string }[] = [];
-  for (const scKey of Object.keys(pData.scenes)) {
+  for (const scKey of Array.from(new Set(Object.keys(pData.scenes).concat(stimulusThreadIds(state, personaId, nowTs))))) {
     if (scKey === "story") continue;
     const built = buildThreadContext(state, personaId, scKey, nowTs);
     if (built.staticBody) staticThreadSections.push({ threadId: scKey, body: built.staticBody });
@@ -3696,7 +3835,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
 
   if (_selectedSceneKey && pData.scenes[_selectedSceneKey]) {
     const sc = pData.scenes[_selectedSceneKey];
-    const partIds = Array.from(new Set([...(sc.participantIds || []), ...(sc.contactId ? [sc.contactId] : [])])).filter(id => id && id !== personaId);
+    const partIds = sceneContactIds(sc, _selectedSceneKey, personaId);
     const primaryId = partIds[0] || personaId;
     const primaryBp = ensureParticipant(state, personaId, sc, primaryId);
 
@@ -3792,6 +3931,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
                 style: chipStyle(bp.selfTouch === st, "#ec4899"),
                 callback: async () => {
                   bp.selfTouch = st as any;
+                  if (st !== "none") wakeScene(state, sc);
                   await saveState(state);
                   await pushAllContexts(state);
                   await renderActiveScreen();
@@ -3854,6 +3994,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
             style: chipStyle(sc.nudge === n.text),
             callback: async () => {
               sc.nudge = sc.nudge === n.text ? "" : n.text;
+              if (sc.nudge) wakeScene(state, sc);
               await saveState(state);
               await pushAllContexts(state);
               await renderActiveScreen();
@@ -3877,6 +4018,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
               callback: async () => {
                 sc.nudge = _customNudgeDraft.trim().slice(0, 140);
                 _customNudgeDraft = "";
+                if (sc.nudge) wakeScene(state, sc);
                 await saveState(state);
                 await pushAllContexts(state);
                 await renderActiveScreen();
@@ -3896,6 +4038,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
           style: chipStyle(true, "#f59e0b"),
           callback: async () => {
             sc.nudge = "pull back gently, slow down, and shift into respectful aftercare and reassurance";
+            wakeScene(state, sc);
             for (const eid of partIds) {
               const bp = ensureParticipant(state, personaId, sc, eid);
               bp.selfTouch = "none";
@@ -4006,7 +4149,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
                 callback: async () => {
                   const tid = getThreadId(personaId, c.lorebookId, false);
                   const sc = ensureScene(state, personaId, tid, "sexting", c.lorebookId, false, nowTs);
-                  sc.active = true;
+                  wakeScene(state, sc);
                   if (sc.participantIds.indexOf(c.lorebookId) === -1) sc.participantIds.push(c.lorebookId);
                   ensureParticipant(state, personaId, sc, c.lorebookId);
                   _selectedSceneKey = tid;
@@ -4374,7 +4517,7 @@ function buildSettingsScreen(state: PulseState): ExtUiNode {
             vui.part.checkboxInput({ fieldKey: "int_needr", label: "Needr (deduped sync)", initialValue: s.integrations.needr, onChange: async (v) => { s.integrations.needr = v; await saveState(state); } }),
             vui.part.checkboxInput({ fieldKey: "int_streamr", label: "Streamr (yield during streams)", initialValue: s.integrations.streamr, onChange: async (v) => { s.integrations.streamr = v; await saveState(state); } }),
             vui.part.checkboxInput({ fieldKey: "int_hex", label: "Hex (dial reads)", initialValue: s.integrations.hex, onChange: async (v) => { s.integrations.hex = v; await saveState(state); } }),
-            vui.part.checkboxInput({ fieldKey: "int_chastity", label: "Locked device (from your outfit)", initialValue: s.integrations.chastity, onChange: async (v) => { s.integrations.chastity = v; await saveState(state); } })
+            vui.part.checkboxInput({ fieldKey: "int_chastity", label: "Locked device (from your outfit)", initialValue: s.integrations.chastity, onChange: async (v) => { s.integrations.chastity = v; await saveState(state); await refreshChastityNote(state); await pushAllContexts(state); } })
           ]
         }),
         vui.part.row({
@@ -4485,6 +4628,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
         style: chipStyle(bp.selfTouch === st, "#ec4899"),
         callback: async () => {
           bp.selfTouch = st as any;
+          if (st !== "none") wakeScene(state, sc);
           await saveState(state);
           await pushAllContexts(state);
           await redrawModal();
@@ -4497,9 +4641,9 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
         text: n.label,
         style: chipStyle(sc.nudge === n.text),
         callback: async () => {
-          sc.active = true;
           if (sc.participantIds.indexOf(primaryId) === -1 && primaryId !== personaId) sc.participantIds.push(primaryId);
           sc.nudge = sc.nudge === n.text ? "" : n.text;
+          if (sc.nudge) wakeScene(state, sc);
           await saveState(state);
           await pushAllContexts(state);
           await redrawModal();
@@ -4514,6 +4658,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
           style: chipStyle(true, "#f59e0b"),
           callback: async () => {
             sc.nudge = "pull back gently and shift into respectful aftercare";
+            wakeScene(state, sc);
             bp.selfTouch = "none";
             applyExcitationDelta(state, personaId, primaryId, -20, -10, 0, 0, sc, nowTs);
             await saveState(state);
@@ -5129,6 +5274,11 @@ function enqueue(job: () => Promise<void>): Promise<void> {
 
 async function handleCoverageUpdated(data: any): Promise<void> {
   const state = await loadState();
+  if (state.settings.integrations.chastity && String(data?.characterId || "") === _persona.personaId) {
+    const noteBefore = _personaChastityNote;
+    await refreshChastityNote(state);
+    if (_personaChastityNote !== noteBefore) await pushAllContexts(state);
+  }
   if (!state.settings.integrations.dressr || !_adultContent || !isPersonaAdult()) return;
   const diff = data?.diff;
   const cid = String(data?.characterId || "");
@@ -5182,16 +5332,37 @@ async function handleLocationInvalidated(data: any): Promise<void> {
   await enqueue(() => applyLocation(cid, loc));
 }
 
-async function applyLocation(cid: string, loc: any): Promise<void> {
-  const state = await loadState();
-  const prev = _locationCache[cid];
-  const next = {
+function toPlace(loc: any) {
+  return {
     locationId: String(loc.locationId || ""),
     locationName: String(loc.locationName || ""),
     areaName: String(loc.areaName || ""),
     isPublic: loc.isPublic === true,
     placeCategory: String(loc.placeCategory || "").toLowerCase()
   };
+}
+
+// 1.1.3: Mapr reports a place only when someone moves. Ask for the places that are still unknown.
+async function learnPlaces(state: PulseState, ids: string[]): Promise<boolean> {
+  if (!state.settings.integrations.mapr) return false;
+  let learned = false;
+  for (const id of ids) {
+    if (_locationCache[id]) continue;
+    try {
+      const loc = await extClient.rpc<any>("getEffectiveLocation", { characterId: id, appId: APP_ID, allowLiveQuery: false }, 6000);
+      if (loc && loc.source === "provider" && !_locationCache[id]) {
+        _locationCache[id] = toPlace(loc);
+        learned = true;
+      }
+    } catch {}
+  }
+  return learned;
+}
+
+async function applyLocation(cid: string, loc: any): Promise<void> {
+  const state = await loadState();
+  const prev = _locationCache[cid];
+  const next = toPlace(loc);
   _locationCache[cid] = next;
   if (prev && prev.locationId !== next.locationId) {
     const suffix = `:${cid}`;
@@ -5213,25 +5384,33 @@ async function applyLocation(cid: string, loc: any): Promise<void> {
     ? "public"
     : ((next.placeCategory && next.placeCategory !== "home" && next.placeCategory !== "private") ? "semi_private" : "private");
   const pData = ensurePersonaData(state, personaId);
+  const prof = getEffectiveProfile(state, cid, cid === personaId);
+  const prevLoad = Math.max(phy.focusBrake, phy.riskBrake);
+  let paceLock = "natural";
   for (const scKey of Object.keys(pData.scenes)) {
     const sc = pData.scenes[scKey];
     if (!sc.byParticipant[cid]) continue;
+    if (sc.active && sc.paceLock === "build_slow") paceLock = "build_slow";
     if (_manualPrivacyKeys.has(`${scKey}:${cid}`)) continue;
     sc.byParticipant[cid].privacy = derivedPrivacy;
-    const prof = getEffectiveProfile(state, cid, cid === personaId);
     const fam = cid !== personaId ? ensurePair(state, cid, personaId).familiarity : 50;
-    const prevRisk = phy.riskBrake;
     recomputeRiskBrake(phy, prof, derivedPrivacy, fam, effectiveTraits(prof, phy));
-    if (prev && prevRisk >= 45 && phy.riskBrake <= 30 && phy.excitation >= 55) {
-      phy.justSurged = true;
-      void emitIntimacyEvent(state, personaId, cid, "brake_surge");
+  }
+  // 1.1.2: one surge for the move, also when the person is in more than one scene. Before, Pulse
+  // reported the surge but did not change the meters.
+  if (prev && prevLoad - Math.max(phy.focusBrake, phy.riskBrake) >= 25
+    && applyBrakeSurge(phy, prof, arousalCapFor(phy, effectiveTraits(prof, phy), paceLock))) {
+    for (const scKey of Object.keys(pData.scenes)) {
+      const bp = pData.scenes[scKey].active ? pData.scenes[scKey].byParticipant[cid] : null;
+      if (bp) bp.peakArousal = Math.max(bp.peakArousal, phy.arousal);
     }
+    void emitIntimacyEvent(state, personaId, cid, "brake_surge");
   }
   await saveState(state);
   await pushAllContexts(state);
 }
 
-async function refreshHexAndChastityForPersona(state: PulseState): Promise<void> {
+async function refreshHexForPersona(state: PulseState): Promise<void> {
   const personaId = _persona.personaId;
   if (state.settings.integrations.hex) {
     try {
@@ -5252,6 +5431,12 @@ async function refreshHexAndChastityForPersona(state: PulseState): Promise<void>
       }
     } catch {}
   }
+}
+
+// 1.1.2: runs with each host refresh. Before, only the app window read the outfit, so after a reload
+// the device was unknown until the player opened Pulse.
+async function refreshChastityNote(state: PulseState): Promise<void> {
+  const personaId = _persona.personaId;
   if (state.settings.integrations.chastity) {
     try {
       const outfit = await extClient.rpc<any>("getEffectiveOutfit", { characterId: personaId, appId: APP_ID, allowIntimate: true, allowLiveQuery: false }, 6000);
@@ -5266,7 +5451,6 @@ async function refreshHexAndChastityForPersona(state: PulseState): Promise<void>
 }
 
 async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinutes: number): Promise<void> {
-  const steps = Math.max(1, Math.floor(deltaMinutes / 10));
   for (const pid of Object.keys(state.personas)) {
     const pData = state.personas[pid];
     deliverDueLinkEchoes(state, pid, nowTs, []);
@@ -5276,6 +5460,12 @@ async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinute
       const prof = getEffectiveProfile(state, eid, eid === pid);
       const toyScale = (TOY_RESPONSE_SCALES[prof.toyResponse] ?? 1.0) * getModifierScale(phy, "toyResponse");
       for (const st of phy.stimuli) {
+        // 1.1.2: one dose per 10 minutes. The rest waits for the next tick, because most ticks are
+        // shorter. Before, each tick gave a full dose.
+        const waited = (Number(st.doseMinutes) || 0) + deltaMinutes;
+        const steps = Math.floor(waited / 10);
+        st.doseMinutes = waited - steps * 10;
+        if (steps < 1) continue;
         const mult = PATTERN_MULTS[st.pattern] || 1.0;
         const raw = Math.round((clamp(Number(st.intensity) || 0, 0, 100) / 100) * 14 * mult * toyScale) * steps;
         const focusD = (st.pattern === "pulse" || st.pattern === "random" || st.pattern === "burst") ? 15 : 0;
@@ -5374,10 +5564,14 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
       updatedAt: nowTs
     };
     const idx = phy.stimuli.findIndex((s: any) => s.stimulusId === stimId);
-    if (idx >= 0) phy.stimuli[idx] = rec;
+    // An app can send the same stimulus often, so the minutes toward the next dose stay.
+    if (idx >= 0) phy.stimuli[idx] = { ...rec, doseMinutes: Number(phy.stimuli[idx].doseMinutes) || 0 };
     else phy.stimuli.push(rec);
     await saveState(state);
     await pushAllContexts(state);
+    // The player's own stimulus shows to the contacts in the same place, so their places count too.
+    const others = cid === personaId ? _contacts.filter(c => c && !c.isGroup && isEntityAdult(c.lorebookId)).map(c => String(c.lorebookId)) : [cid];
+    if (rec.intensity > 0 && await learnPlaces(state, [personaId, ...others])) await pushAllContexts(state);
     return;
   }
 
@@ -6006,6 +6200,7 @@ async function openLinksModal(defaultTargetId: string): Promise<void> {
 
 extClient.onHostConnected(async () => {
   await refreshHostData(true);
+  await extClient.requestClockState();
   try {
     await extClient.rpc("registerLlmInstructions", {
       categoryFilters: [{ id: "pulse", emoji: "💓" }],
@@ -6038,7 +6233,7 @@ extClient.onOpen(async (reason, hostCtx, params) => {
   const state = await loadState();
   reconcileStoryPassages(state, await readBranchPassages());
   deliverDueLinkEchoes(state, _persona.personaId, nowMinutes(state), []);
-  await refreshHexAndChastityForPersona(state);
+  await refreshHexForPersona(state);
   if (reason === "deep_link" && params && params.threadId) {
     _selectedSceneKey = String(params.threadId);
     _screen = "scene";
