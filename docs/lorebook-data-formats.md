@@ -1022,9 +1022,9 @@ Dressr 1.1.0 dropped wishlists and gifts; it only manages closets now. `[WISHLIS
 
 ### 6. Mapr Auto-Match Tips
 
-When **Auto-equip matching Saved Outfit on Mapr location arrival** is enabled in Dressr **⚙️ Opts**, Dressr listens for Mapr's Hook D `suggestedOutfitCategory` whenever a character arrives at a location and automatically equips their first saved `[OUTFIT]` whose `category` matches (as long as no higher-priority Mapr location uniform is active).
+With **Match outfits to the place** on in Dressr **⚙️ Opts** (default `On` since Dressr 1.18.0), Dressr listens for the outfit hint (`suggestedOutfitCategory`) that a location app such as Mapr sends on Hook D for the place of a character. A saved `[OUTFIT]` whose `category` matches the hint then goes on. Dressr picks one that the character did not wear lately, and changes nothing when the clothes already match. A location uniform or an outfit from another app stays on.
 
-With **Generate a missing outfit with AI** on (Dressr 1.13.0, default `Off`), a character who arrives at a place whose category has no saved outfit gets one from ✨ Generate Outfit. The place name goes to the model as a note. One generation runs at a time. With Auto-equip on, the new outfit goes on if the character is still at a place of that category. Each new outfit uses one AI generation, and a failed one waits 30 minutes before the same character and category try again. A character in a uniform, or in an outfit from another app, gets no new outfit.
+With **Generate a missing outfit with AI** on (Dressr 1.13.0, default `Off`), a character who arrives at a place whose category has no saved outfit gets one from ✨ Generate Outfit. The place name goes to the model as a note. One generation runs at a time. With Match outfits to the place on, the new outfit goes on if the character is still at a place of that category. Each new outfit uses one AI generation, and a failed one waits 30 minutes before the same character and category try again. A character in a uniform, or in an outfit from another app, gets no new outfit.
 
 #### Category Mapping Reference
 

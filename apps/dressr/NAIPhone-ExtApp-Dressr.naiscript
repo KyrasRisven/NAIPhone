@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.17.2
+version: 1.18.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.17.2";
+const DRESSR_VERSION = "1.18.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -828,7 +828,9 @@ const DEFAULT_SETTINGS: DressrSettings = {
     storyContextSyncEnabled: true,
     storyContextSceneOnly: true,
     followTimeAndWeather: false,
-    autoMatchLocationOutfits: false,
+    // 1.18.0: on by default. A player with a location app most likely wants the
+    // clothes to follow the place. A saved story keeps its own value.
+    autoMatchLocationOutfits: true,
     autoGenerateLocationOutfits: false,
     autoParseLoreDressrData: true,
     ignoreLoreDressrData: false,
@@ -4465,7 +4467,7 @@ async function forEachLimited<T>(list: T[], limit: number, fn: (x: T) => Promise
 
 // ── Outfits for a place, made by AI (1.13.0) ────────────────────────────────
 // With the setting "autoGenerateLocationOutfits" on, a character who goes to
-// a place whose outfit hint (Mapr's suggestedOutfitCategory) has no saved
+// a place whose outfit hint (suggestedOutfitCategory of the location hook) has no saved
 // outfit of that category gets one from ✨ Generate Outfit. One generation
 // runs at a time, so a schedule that moves many characters at once does not
 // start a burst of them. A failed generation waits LOCATION_GEN_RETRY_MS
@@ -12079,7 +12081,7 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                 {
                     kind: "checkboxInput",
                     fieldKey: "opt_autoMatchLocationOutfits",
-                    label: "Auto-equip a matching Saved Outfit on Mapr category change (rotates non-recent outfits; stays put if same category)",
+                    label: "Match outfits to the place: when a location app sends an outfit hint for the place of a character (such as Office or Sleepwear), a saved outfit of that type goes on. It picks one not worn lately, and changes nothing when the clothes already match",
                     initialValue: s.autoMatchLocationOutfits,
                     changeActionId: "toggle_setting",
                     payload: { key: "autoMatchLocationOutfits" }
@@ -12097,7 +12099,7 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                 {
                     kind: "checkboxInput",
                     fieldKey: "opt_autoGenerateLocationOutfits",
-                    label: "Generate a missing outfit with AI: when a character goes to a place whose outfit type (such as Pool or Office) has no saved outfit, ✨ Generate Outfit makes one. With Auto-equip on, it also goes on. Each outfit uses one AI generation",
+                    label: "Generate a missing outfit with AI: when a character goes to a place whose outfit type (such as Pool or Office) has no saved outfit, ✨ Generate Outfit makes one. With Match outfits to the place on, it also goes on. Each outfit uses one AI generation",
                     initialValue: s.autoGenerateLocationOutfits,
                     changeActionId: "toggle_setting",
                     payload: { key: "autoGenerateLocationOutfits" }
