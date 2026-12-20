@@ -484,11 +484,11 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.4.1");
+  assert.equal(h.hostState.manifest.version, "1.5.0");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
-  assert.ok(txt.includes("Set your persona's age to 18 or more"));
+  assert.ok(txt.includes("Set an age of 18 or more"));
   assert.equal(h.getCtx().enabled, false);
 });
 
@@ -683,7 +683,7 @@ await test("8. Quick Remote Modal empty state and mute toggle", async () => {
   await h.command("chat_status_bar", { contactId: "char_nora", threadId: tid, isGroup: false, memberIds: ["__PROTAGONIST__", "char_nora"] });
   const modal = h.hostState.modals.vibes_quick;
   assert.ok(modal);
-  assert.ok(collectText({ content: modal.content }).join(" ").includes("Equip / Pair toy for Nora"));
+  assert.ok(collectText({ content: modal.content }).join(" ").includes("Add a toy for Nora"));
   await h.action("modal_toggle_mute", { threadId: tid });
   assert.ok(h.getState().personas.__PROTAGONIST__.mutedThreads.includes(tid));
 });
@@ -1135,7 +1135,7 @@ await test("29. ## vibes: lore tags, risk_thrill conflict, and <<<VIBES_DATA>>> 
   await h.action("nav", { screen: "profile" });
   await h.action("prof_pick", { contactId: "char_mira" });
   const profText = collectText(h.hostState.lastRender.root).join(" ");
-  assert.ok(profText.includes("Conflict: Vibes public_play is 'thrill'"), "Expected risk_thrill conflict warning");
+  assert.ok(profText.includes("Toys in public is Thrill here"), "Expected risk_thrill conflict warning");
 
   await h.addToy("Export Egg", "char_mira", {}, 0);
   await h.action("nav", { screen: "settings" });
@@ -1356,7 +1356,7 @@ await test("35. Quick modal: give their toy or your toy, refusal, and the owner 
   const eggId = await h.addToy("My Nipple", ME, { dev_arch: "nipple" }, 40);
   await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
   await h.action("modal_wearer", { wearerId: "char_mira" }, {}, undefined, "vibes_quick");
-  assert.ok(chips(modal(), "modal_give_toy").includes("My Nipple (on you)"));
+  assert.ok(chips(modal(), "modal_give_toy").includes("My Nipple (moves from you)"));
   h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: "No." });
   await give({ ownerId: ME, deviceId: eggId, archetype: "nipple" });
   assert.ok(h.dev("My Nipple").equipped && h.dev("My Nipple").wearerId === ME && h.dev("My Nipple").intensity === 40);
@@ -1367,8 +1367,8 @@ await test("35. Quick modal: give their toy or your toy, refusal, and the owner 
   // Group: a tab for each member.
   await h.command("chat_status_bar", { contactId: "grp_adults", threadId: "grp_adults", isGroup: true, memberIds: [ME, "char_mira", "char_nora"] });
   await h.action("modal_wearer", { wearerId: "char_nora" }, {}, undefined, "vibes_quick");
-  assert.ok(collectText(modal()).join("|").includes("Nora wears no toy yet."));
-  assert.deepEqual(chips(modal(), "modal_give_toy").sort(), ["My Nipple (on Mira)", "My Ring (on Mira)", "Vibrating Plug"]);
+  assert.ok(collectText(modal()).join("|").includes("Nora wears no toy."));
+  assert.deepEqual(chips(modal(), "modal_give_toy").sort(), ["My Nipple (moves from Mira)", "My Ring (moves from Mira)", "Vibrating Plug"]);
 
   // The owner stays in the data block.
   await h.action("nav", { screen: "settings" });
@@ -1480,9 +1480,9 @@ await test("37. Advanced stays open, a closed section keeps its values, and no p
   assert.equal(field(root(), "dev_note").initialValue, "Pink one", "open, because a value is set");
   assert.ok(!kinds(root()).includes("collapsibleSection"));
   await h.action("nav", { screen: "settings" });
-  assert.ok(!collectText(root()).join("|").includes("no equipped eligible"));
+  assert.ok(!collectText(root()).join("|").includes("no toy is worn"));
   await h.action("set_fold_preview");
-  assert.ok(collectText(root()).join("|").includes("no equipped eligible"));
+  assert.ok(collectText(root()).join("|").includes("no toy is worn"));
   assert.ok(!kinds(root()).includes("collapsibleSection"));
 });
 
@@ -1870,7 +1870,7 @@ await test("50. Quick Remote Modal roleplay message (preview, send, error retry,
   await h.action("dev_preset", { deviceId: id, value: 65 }, {}, undefined, "vibes_quick");
   assert.equal(h.hostState.roleplaySent.length, 0, "Auto-RP is off by default");
   let mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
-  assert.ok(mTxt.includes("RP:") && mTxt.includes("Send to chat & react"), "shows RP preview and send button");
+  assert.ok(mTxt.includes("Message for the chat:") && mTxt.includes("Send to chat & react"), "shows RP preview and send button");
   assert.ok(mTxt.includes("65%"), "preview includes intensity");
 
   await h.action("dev_pattern", { deviceId: id, pattern: "pulse" }, {}, undefined, "vibes_quick");
@@ -1977,7 +1977,8 @@ await test("52. Quick Remote Modal updates in place via app:update-modal and exp
   const initModal = h.hostState.modals.vibes_quick;
   assert.equal(initModal.type, "app:open-modal", "initial open uses app:open-modal");
   const tabLabels = buttons({ content: initModal.content }).filter(b => b.actionId === "modal_wearer").map(b => b.text);
-  assert.ok(tabLabels.includes("Mira") && tabLabels.includes("Alex (You)"), "player persona tab should be available");
+  // 1.5.0: a tab shows the state of the toys after the name, for example "Mira · off".
+  assert.ok(tabLabels.some(l => l.indexOf("Mira") === 0) && tabLabels.some(l => l.indexOf("Alex (You)") === 0), "player persona tab should be available");
 
   const prevUpdates = h.hostState.modalUpdates.length;
   await h.action("dev_preset", { deviceId: id, value: 65 }, {}, undefined, "vibes_quick");
@@ -2125,7 +2126,7 @@ await test("56. UI review 1.4.1: profile drafts, one RP sentence, lock options, 
   await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
   await h.action("dev_preset", { deviceId: id, value: 85 }, {}, undefined, "vibes_quick");
   await h.action("dev_pattern", { deviceId: id, pattern: "wave" }, {}, undefined, "vibes_quick");
-  const rp = collectText({ content: h.hostState.modals.vibes_quick.content }).find(x => x.indexOf("RP: ") === 0) || "";
+  const rp = collectText({ content: h.hostState.modals.vibes_quick.content }).find(x => x.indexOf("on to 85%") >= 0) || "";
   assert.ok(rp.includes("on to 85% wave"), rp);
   assert.ok(!rp.includes("steady") && rp.split(".").filter(s => s.trim()).length === 1, "one sentence: " + rp);
 
@@ -2135,6 +2136,67 @@ await test("56. UI review 1.4.1: profile drafts, one RP sentence, lock options, 
   assert.ok(buttons(h.hostState.lastRender.root).some(b => b.actionId === "data_load" && b.text === "Load now"));
   await h.action("data_load_cancel");
   assert.ok(!buttons(h.hostState.lastRender.root).some(b => b.actionId === "data_load"));
+});
+
+await test("57. UX review 1.5.0: names, remote holder, program notice, unlinked toy, short cards, long lists", async () => {
+  const many = ["Ada", "Bea", "Cal", "Dee", "Eli", "Fay", "Gus", "Hal", "Ivy"].map(n => ({ lorebookId: "char_" + n.toLowerCase(), displayName: n, isGroup: false, inContacts: true }));
+  const adultMap = { __PROTAGONIST__: true };
+  many.forEach(c => { adultMap[c.lorebookId] = true; });
+  const h = createVibesHarness({ contacts: many, adultMap });
+  await h.boot();
+  await h.open();
+  const root = () => h.hostState.lastRender.root;
+  const text = () => collectText(root()).join(" ");
+
+  // A new toy is named after its type, and the name follows the type until the player types one.
+  await h.action("dev_new");
+  assert.equal(field(root(), "dev_name").initialValue, "Egg");
+  await h.action("dev_pick_arch", { archetype: "plug" }, { dev_name: "Egg" });
+  assert.equal(field(root(), "dev_name").initialValue, "Plug");
+  await h.action("dev_save", {}, { dev_name: "Plug" });
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Plug" });
+  assert.ok(h.dev("Plug") && h.dev("Plug 2"), "a new toy never takes the name of another toy");
+
+  // Ten people: the form shows a short list and "All 10".
+  await h.action("dev_new");
+  const wearBtns = () => buttons(root()).filter(b => b.actionId === "dev_pick_wearer");
+  assert.ok(wearBtns().length <= 5, "short list: " + wearBtns().length);
+  assert.ok(buttons(root()).some(b => b.text === "All 10 ▸"));
+  await h.action("picker_toggle", { key: "wearer" });
+  assert.equal(wearBtns().length, 10);
+
+  // A contact holds the remote: the controls are gray, and Take remote unlocks them.
+  const held = await h.addToy("Held", "char_ada", {}, 0, "char_ada");
+  await h.action("nav", { screen: "remote" });
+  const preset = (id) => buttons(root()).find(b => b.actionId === "dev_preset" && b.payload.deviceId === id && b.payload.value === 65);
+  assert.equal(preset(held).disabled, true);
+  assert.ok(text().includes("Ada holds the remote"));
+  await h.action("dev_take", { deviceId: held });
+  assert.equal(preset(held).disabled, false);
+
+  // A tap by hand on a running program says that the program stopped.
+  await h.action("prog_pick_dev", { deviceId: held });
+  await h.action("prog_start", { programId: "slow_warmup" });
+  await h.action("dev_preset", { deviceId: held, value: 85 });
+  assert.ok(text().includes("Slow Warmup stopped"), text());
+
+  // Two worn toys: short cards, and More shows the patterns.
+  const second = await h.addToy("Second", "char_bea", {}, 0, ME);
+  await h.action("nav", { screen: "remote" });
+  const patterns = (id) => buttons(root()).filter(b => b.actionId === "dev_pattern" && b.payload.deviceId === id);
+  assert.equal(patterns(second).length, 0);
+  await h.action("dev_card_more", { deviceId: second });
+  assert.equal(patterns(second).length, 6);
+
+  // An unlinked worn toy stays on the Remote with a way back.
+  await h.action("dev_toggle_pair", { deviceId: second });
+  assert.ok(text().includes("Not linked to the app"));
+  assert.ok(buttons(root()).some(b => b.actionId === "dev_toggle_pair" && b.text === "Link to app"));
+
+  // Help explains the controls.
+  await h.action("remote_help");
+  assert.ok(text().includes("Tease Cut: turns a running toy off"));
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

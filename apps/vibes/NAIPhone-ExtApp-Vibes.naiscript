@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797806438000
-version: 1.4.1
+updatedAt: 1797809350000
+version: 1.5.0
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.4.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.5.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.4.1";
+const APP_VERSION = "1.5.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -33,7 +33,8 @@ const MAX_EQUIPPED_PER_WEARER = 3;
 const MAX_SEEN_TIP_KEYS = 20;
 const MAX_PENDING_PULSE_EVENTS = 40;
 const AGENCY_RULE = "Physical sensation and distraction never override consent, limits, or free will.";
-const LOCK_HELP_TEXT = "Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Vibes.";
+// 1.5.0: the text says where the sheet is, because the lock screen has no button that opens it.
+const LOCK_HELP_TEXT = "Vibes needs an adult player character. Open the phone Settings › You › Character sheet. Set an age of 18 or more, or tick 'Treat as adult'. Save, then tap Re-check.";
 
 type VibesArchetype = "egg" | "panty" | "wearable_dual" | "plug" | "ring" | "nipple" | "chastity_vibe" | "wand" | "twin_sync";
 type VibesZone = "internal" | "external_groin" | "rear" | "chest" | "locked_groin" | "handheld";
@@ -66,6 +67,24 @@ const ARCHETYPE_DEFS: ArchetypeDef[] = [
 const ARCHETYPE_MAP: Record<string, ArchetypeDef> = {};
 for (let i = 0; i < ARCHETYPE_DEFS.length; i++) {
   ARCHETYPE_MAP[ARCHETYPE_DEFS[i].id] = ARCHETYPE_DEFS[i];
+}
+
+// 1.5.0: a new toy gets the short name of its type, with a number when another toy has that name.
+// Before, every new toy was "Rose Mini Egg", also a plug, so three toys could share one name.
+const TOY_SHORT_NAME: Record<string, string> = {
+  egg: "Egg", panty: "Panty Vibe", wearable_dual: "Dual Vibe", plug: "Plug", ring: "Ring",
+  nipple: "Nipple Vibes", chastity_vibe: "Chastity Vibe", wand: "Wand", twin_sync: "Twin Vibe"
+};
+function uniqueToyName(p: VibesPersonaState, name: string, exceptId = ""): string {
+  const taken = Object.keys(p.devices).filter(k => k !== exceptId).map(k => String(p.devices[k].name || "").trim().toLowerCase());
+  if (taken.indexOf(name.toLowerCase()) < 0) return name;
+  for (let n = 2; n < 100; n++) {
+    if (taken.indexOf(`${name} ${n}`.toLowerCase()) < 0) return `${name} ${n}`;
+  }
+  return name;
+}
+function nextToyName(p: VibesPersonaState, arch: string, exceptId = ""): string {
+  return uniqueToyName(p, TOY_SHORT_NAME[arch] || "Toy", exceptId);
 }
 
 const VALID_ZONES: VibesZone[] = ["internal", "external_groin", "rear", "chest", "locked_groin", "handheld"];
@@ -958,7 +977,13 @@ let editingProgramId: string | null = null;
 let confirmDeleteDeviceId: string | null = null;
 let confirmDeleteProgramId: string | null = null;
 let confirmDataLoad = false;
-let ctrlPickerOpen = false;
+// 1.5.0: the name that the form gave a new toy. While the field still shows it, a new type renames the toy.
+let formAutoName = "";
+// 1.5.0: with more than one toy, a Remote card shows the patterns and actions only after "More".
+let cardMoreOpen: Record<string, boolean> = {};
+let remoteHelpOpen = false;
+// 1.5.0: open state of each long list of people, by list key (see peoplePicker).
+let pickerOpen: Record<string, boolean> = {};
 let tipSectionOpen = false;
 let tipTierEditOpen = false;
 let goalForm = { intensity: 100, duration: 5, pattern: "burst" };
@@ -1449,10 +1474,10 @@ function getRiskThrillConflict(contactId: string): string | null {
   if (riskThrill === null) return null;
   const pub = getEffectiveProfile(contactId).publicPlay || "cautious";
   if (pub === "thrill" && riskThrill === false) {
-    return "Conflict: Vibes public_play is 'thrill', while Pulse risk_thrill is false.";
+    return "Toys in public is Thrill here, but in Pulse this person does not like risk.";
   }
   if (pub === "avoids" && riskThrill === true) {
-    return "Conflict: Vibes public_play is 'avoids', while Pulse risk_thrill is true.";
+    return "Toys in public is Avoids here, but in Pulse this person likes risk.";
   }
   return null;
 }
@@ -1842,7 +1867,8 @@ function getOwnedToyOptions(p: VibesPersonaState, ownerId: string, wearerId: str
     if (getToyOwnerId(d) !== ownerId) continue;
     have[d.archetype] = true;
     if (d.equipped && (d.lockedById || d.wearerId === wearerId)) continue;
-    const label = d.equipped ? `${d.name} (on ${d.wearerId === activePersonaId ? "you" : getContactName(d.wearerId)})` : d.name;
+    // 1.5.0: say that a worn toy moves. Before, "(on you)" did not say that the toy then comes off you.
+    const label = d.equipped ? `${d.name} (moves from ${d.wearerId === activePersonaId ? "you" : getContactName(d.wearerId)})` : d.name;
     out.push({ label, deviceId: d.deviceId, archetype: d.archetype, ownerId });
   }
   const owns = getEffectiveProfile(ownerId).owns || [];
@@ -2151,6 +2177,10 @@ async function triggerTeaseCut(p: VibesPersonaState, d: VibesDevice, isManual: b
     if (snap && typeof snap.arousal === "number") freshArousal = snap.arousal;
   }
   const s = ensureSession(p, d.deviceId);
+  // 1.5.0: name what the cut stops, for the notice at the end.
+  const stopped: string[] = [];
+  if (isManual && s.activeProgramId && p.programs[s.activeProgramId]) stopped.push(p.programs[s.activeProgramId].name);
+  if (isManual && s.autoEdge && s.autoEdge.enabled) stopped.push("Auto-Edge");
   d.intensity = 0;
   d.audibleRisk = "silent";
   d.controlEpoch++;
@@ -2190,7 +2220,7 @@ async function triggerTeaseCut(p: VibesPersonaState, d: VibesDevice, isManual: b
       pushPendingPulseEvent(p, d.wearerId, d.deviceId, eventId);
     }
   }
-  setNotice(`Tease cut on ${d.name}.`, "ok");
+  setNotice(`Tease cut on ${d.name}.${stopped.length ? ` ${stopped.join(" and ")} stopped.` : ""}`, "ok");
 }
 
 // The status bar of the phone shows only the label, so the label names the toy.
@@ -4912,10 +4942,65 @@ function foldSection(title: string, open: boolean, actionId: string, content: Ex
   };
 }
 
+// 1.5.0: a list of people as buttons. With many contacts, a full list took up to four rows of buttons.
+// Up to maxInline people show all. With more, the row shows the people in featuredIds (the chosen one
+// and the likely ones, at most 5) and "All N ▸", which opens a short scroll list in name order.
+function peoplePicker(
+  key: string,
+  people: { id: string; name: string }[],
+  featuredIds: string[],
+  makeBtn: (a: { id: string; name: string }) => ExtUiNode,
+  opts: { lead?: ExtUiNode[]; tail?: ExtUiNode[]; maxInline?: number } = {}
+): ExtUiNode[] {
+  const lead = opts.lead || [];
+  const tail = opts.tail || [];
+  const rowStyle = { flexWrap: "wrap", gap: "4px" };
+  if (people.length <= (opts.maxInline || 6)) {
+    return [{ kind: "row", style: rowStyle, content: [...lead, ...people.map(makeBtn), ...tail] }];
+  }
+  if (pickerOpen[key]) {
+    // The player first, then the others in name order.
+    const sortKey = (a: { id: string; name: string }) => (a.id === activePersonaId ? "0" : "1") + a.name.toLowerCase();
+    const sorted = people.slice().sort((a, b) => sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0);
+    return [
+      ...(lead.length ? [{ kind: "row" as const, style: rowStyle, content: lead }] : []),
+      {
+        kind: "column",
+        // flexShrink 0: in the page column, a box with overflow can shrink to a thin strip.
+        style: { maxHeight: "170px", flexShrink: "0", overflowY: "auto", padding: "4px", borderRadius: "6px", border: `1px solid ${C.border}` },
+        content: [{ kind: "row", style: rowStyle, content: sorted.map(makeBtn) }]
+      },
+      { kind: "row", style: rowStyle, content: [...tail, btn("▴ Fewer", "picker_toggle", { key }, { fontSize: "12px", padding: "3px 7px" })] }
+    ];
+  }
+  const shown: { id: string; name: string }[] = [];
+  for (let i = 0; i < featuredIds.length && shown.length < 5; i++) {
+    const a = people.find(x => x.id === featuredIds[i]);
+    if (a && shown.indexOf(a) < 0) shown.push(a);
+  }
+  return [{
+    kind: "row",
+    style: rowStyle,
+    content: [...lead, ...shown.map(makeBtn), ...tail, btn(`All ${people.length} ▸`, "picker_toggle", { key }, { fontSize: "12px", padding: "3px 7px" })]
+  }];
+}
+
+// 1.5.0: wearers of toys and holders of remotes, for the short lists of peoplePicker.
+function peopleWithToys(p: VibesPersonaState): string[] {
+  const out: string[] = [];
+  const keys = Object.keys(p.devices);
+  for (let i = 0; i < keys.length; i++) {
+    const d = p.devices[keys[i]];
+    if (out.indexOf(d.wearerId) < 0) out.push(d.wearerId);
+    if (d.controllerId && d.controllerId !== "stream" && out.indexOf(d.controllerId) < 0) out.push(d.controllerId);
+  }
+  return out;
+}
+
 function navBar(): ExtUiNode {
   const tabs: { id: "remote" | "devices" | "programs" | "profile" | "settings"; label: string }[] = [
     { id: "remote", label: "Remote" },
-    { id: "devices", label: "Devices" },
+    { id: "devices", label: "Toys" },
     { id: "programs", label: "Modes" },
     { id: "profile", label: "Profiles" },
     { id: "settings", label: "Settings" }
@@ -4953,19 +5038,72 @@ function buildLockScreen(): ExtUiNode {
   };
 }
 
-function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false): ExtUiNode {
+// 1.5.0: who holds the remote, in plain words. Before, the card said "Solo" for a wearer who held it.
+function remoteHolderLabel(d: VibesDevice): string {
+  if (!d.controllerId) return "Nobody";
+  if (d.controllerId === activePersonaId) return "You";
+  if (d.controllerId === "stream") return "Stream tips";
+  return getContactName(d.controllerId);
+}
+
+function remoteHelpBox(): ExtUiNode {
+  const lines = [
+    "Off to Max: set the power. The slider sets it in steps of 5%.",
+    "Steady: an even buzz. Pulse: beats on and off. Wave: rises and falls slowly. Random: changes speed without warning. Escalate: goes up 5% with each story turn or chat reply. Burst: short strong bursts with pauses.",
+    "Zap: one short, strong jolt. It also works while the toy is off.",
+    "Tease Cut: turns a running toy off at once, to tease. It also stops a program and Auto-Edge.",
+    "Edge Cap (needs Pulse): keeps the wearer just below a climax.",
+    "Stealth: holds the power low enough that people nearby do not hear the toy.",
+    "Noise: how loud the toy is now: Silent, Quiet or Audible.",
+    "Take remote: only the holder of the remote changes a toy."
+  ];
+  return {
+    kind: "column",
+    style: { gap: "4px", padding: "8px", borderRadius: "8px", background: C.surfaceAlt, border: `1px solid ${C.border}` },
+    content: lines.map(l => txt(l, { fontSize: "12px", color: C.muted }))
+  };
+}
+
+// 1.5.0: compact is the Quick Remote. collapsible: with more than one toy, the card shows the patterns
+// and the actions only after "More", so that a list of toys stays short.
+function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false, collapsible = false): ExtUiNode {
   const s = ensureSession(p, d.deviceId);
+  const cardStyle: Record<string, any> = { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" };
+  // 1.5.0: a worn toy without the app link stays on the Remote. Before, "Unpair" hid it and said nothing.
+  if (!d.paired) {
+    return {
+      kind: "box",
+      style: cardStyle,
+      content: [
+        txt(`${d.name} · ${getContactName(d.wearerId)}`, { fontWeight: "600", fontSize: "13px" }),
+        txt("Not linked to the app, so the remote cannot reach this toy.", { color: C.warn, fontSize: "12px" }),
+        {
+          kind: "row",
+          style: { flexWrap: "wrap", gap: "4px" },
+          content: [
+            btn("Link to app", "dev_toggle_pair", { deviceId: d.deviceId }, { background: C.accent, color: "#ffffff", border: "none" }),
+            ...(!compact ? [btn("Unequip", "dev_toggle_equip", { deviceId: d.deviceId })] : [])
+          ]
+        }
+      ]
+    };
+  }
   const battLow = state.settings.batterySim && d.battery <= 15;
   const batt = !state.settings.batterySim ? "🔋 ∞" : `${battLow ? "⚠️" : "🔋"} ${Math.round(d.battery)}%`;
   const battColor = battLow ? C.dangerText : C.muted;
-  const ctrl = !d.controllerId ? "No remote" : d.controllerId === d.wearerId ? "Solo" : d.controllerId === "stream" ? "Stream" : getContactName(d.controllerId);
-  const motorLocked = !d.equipped || !d.paired || d.outOfRange || (state.settings.batterySim && d.battery <= 0);
-  const canZap = canQuickZap(d);
-  const canCut = d.equipped && d.paired && d.intensity > 0;
+  const ctrl = remoteHolderLabel(d);
+  // 1.5.0: only the holder of the remote changes the toy. Before, every control worked while a contact
+  // held the remote, so "Take remote" had no clear use. A remote that nobody holds is free: the first
+  // tap makes you the holder (pickUpFreeRemote), so STOP ALL and Disconnect lock no card.
+  const heldElsewhere = !!d.controllerId && d.controllerId !== activePersonaId;
+  const motorLocked = !d.equipped || d.outOfRange || (state.settings.batterySim && d.battery <= 0) || heldElsewhere;
+  const canZap = canQuickZap(d) && !heldElsewhere;
+  const canCut = d.equipped && d.intensity > 0 && !heldElsewhere;
   const riskColor = d.audibleRisk === "audible" ? C.dangerText : d.audibleRisk === "quiet" ? C.warn : C.ok;
   const contactControls = !!d.controllerId && d.controllerId !== "stream" && d.controllerId !== activePersonaId && d.controllerId !== d.wearerId;
   const aiMode = getEffectiveControllerAiMode(d);
   const snap = pulseConnected && state.settings.integrations.pulse ? pulseSnapshots[d.wearerId] : null;
+  const collapsed = collapsible && !cardMoreOpen[d.deviceId];
 
   // Split badges into warning/alert badges vs. neutral status chips.
   const warnBadges: string[] = [];
@@ -4975,7 +5113,8 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
   else if (rangeUnverifiedByDevice[d.deviceId]) infoBadges.push("Range unverified");
   if (pantyWarnByDevice[d.deviceId]) warnBadges.push("No underwear anchor");
   if (s.publicStealth) infoBadges.push("Stealth");
-  if (s.activeProgramId && p.programs[s.activeProgramId]) infoBadges.push(`Prog: ${p.programs[s.activeProgramId].name}`);
+  const prog = s.activeProgramId ? p.programs[s.activeProgramId] : null;
+  if (prog) infoBadges.push(`Program: ${prog.name}, step ${clamp(s.stepIndex, 0, prog.steps.length - 1) + 1} of ${prog.steps.length}`);
   if (s.autoEdge && s.autoEdge.enabled) infoBadges.push(`Auto-Edge ${s.autoEdge.edgesHit}/${s.autoEdge.targetEdges}`);
   if (typeof d.warmingGelUntilTs === "number" && d.warmingGelUntilTs > currentNowTs()) infoBadges.push("Warming gel");
   if (d.syncWithDeviceId && d.syncMode !== "none") {
@@ -5027,6 +5166,14 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
     },
     txt(`${titleWord(d.zone)} · Remote: ${ctrl}${d.edgingCap ? " · Edge cap" : ""}${s.pendingZap ? " · Zap!" : ""}`, { color: C.muted, fontSize: "12px" })
   ];
+  if (heldElsewhere) {
+    rows.push(txt(
+      d.controllerId === "stream"
+        ? "Tips in a Streamr live stream move this toy. Take the remote to change it yourself."
+        : `${ctrl} holds the remote. Take the remote to change the toy.`,
+      { color: C.warn, fontSize: "12px" }
+    ));
+  }
   if (warnBadges.length) {
     rows.push(txt(warnBadges.join(" · "), { color: C.dangerText, fontSize: "12px", fontWeight: "600" }));
   }
@@ -5047,21 +5194,20 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
     }
     rows.push(txt(pParts.join(" · "), { color: C.info, fontSize: "12px" }));
   }
+  const takeBtn = btn("Take remote", "dev_take", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px", background: C.accent, color: "#ffffff", border: "none", fontWeight: "600" });
   const controlButtons: ExtUiNode[] = [
+    ...(heldElsewhere ? [takeBtn] : []),
     ...(contactControls && aiMode !== "off"
       ? [btn("Let contact act now", "dev_contact_act", { deviceId: d.deviceId }, { background: C.accentAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" })]
       : []),
-    ...(!compact && d.controllerId && d.controllerId !== activePersonaId && d.controllerId !== d.wearerId
-      ? [btn("Disconnect", "dev_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "12px" })]
+    ...(d.controllerId && d.controllerId !== activePersonaId && d.controllerId !== d.wearerId
+      ? [btn("Disconnect", compact ? "modal_disconnect" : "dev_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "12px" })]
       : []),
-    ...(compact && d.controllerId && d.controllerId !== activePersonaId && d.controllerId !== d.wearerId
-      ? [btn("Disconnect", "modal_disconnect", { deviceId: d.deviceId }, { background: C.danger, color: "#ffffff", border: "none", padding: "4px 8px", fontSize: "12px" })]
-      : []),
-    ...(d.controllerId !== activePersonaId ? [btn("Take remote", "dev_take", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" })] : []),
     ...(!compact ? [
       btn("Edit", "dev_edit", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" }),
       btn("Unequip", "dev_toggle_equip", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" })
-    ] : [])
+    ] : []),
+    ...(collapsible ? [btn("Less ▴", "dev_card_more", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" })] : [])
   ];
   rows.push(
     {
@@ -5082,45 +5228,35 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
-      content: INTENSITY_PRESETS.map(pr => btn(
-        pr.label,
-        "dev_preset",
-        { deviceId: d.deviceId, value: pr.value },
-        {
-          background: activePresetLabel === pr.label ? C.accent : C.surfaceAlt,
-          color: activePresetLabel === pr.label ? "#ffffff" : C.text,
-          border: activePresetLabel === pr.label ? `1px solid ${C.accent}` : `1px solid ${C.border}`,
-          padding: "4px 8px",
-          fontSize: "12px"
-        },
-        motorLocked
-      ))
-    },
+      content: INTENSITY_PRESETS.map(pr => btn(pr.label, "dev_preset", { deviceId: d.deviceId, value: pr.value }, choiceStyle(activePresetLabel === pr.label), motorLocked))
+    }
+  );
+  if (collapsed) {
+    rows.push({
+      kind: "row",
+      style: { flexWrap: "wrap", gap: "4px" },
+      content: [
+        ...(heldElsewhere ? [takeBtn] : []),
+        btn("More ▸", "dev_card_more", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" })
+      ]
+    });
+    return { kind: "box", style: cardStyle, content: rows };
+  }
+  rows.push(
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
-      content: VALID_PATTERNS.map(pat => btn(
-        PATTERN_LABEL[pat] || titleWord(pat),
-        "dev_pattern",
-        { deviceId: d.deviceId, pattern: pat },
-        {
-          background: d.pattern === pat ? C.accent : C.surfaceAlt,
-          color: d.pattern === pat ? "#ffffff" : C.text,
-          border: d.pattern === pat ? `1px solid ${C.accent}` : `1px solid ${C.border}`,
-          padding: "4px 7px",
-          fontSize: "12px"
-        },
-        motorLocked
-      ))
+      content: VALID_PATTERNS.map(pat => btn(PATTERN_LABEL[pat] || titleWord(pat), "dev_pattern", { deviceId: d.deviceId, pattern: pat }, choiceStyle(d.pattern === pat, { padding: "4px 7px" }), motorLocked))
     },
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
       content: [
-        btn("Zap", "dev_zap", { deviceId: d.deviceId }, { border: `1px solid ${C.warn}`, padding: "4px 8px", fontSize: "12px" }, !canZap),
-        btn("Tease Cut", "dev_cut", { deviceId: d.deviceId }, { border: `1px solid ${C.accentAlt}`, padding: "4px 8px", fontSize: "12px" }, !canCut),
-        btn(d.edgingCap ? "Edge Cap: On" : "Edge Cap: Off", "dev_edge", { deviceId: d.deviceId }, { background: d.edgingCap ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" }),
-        btn(s.publicStealth ? "Stealth: On" : "Stealth: Off", "dev_stealth", { deviceId: d.deviceId }, { background: s.publicStealth ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" })
+        // 1.5.0: no colored borders. Color here means only a chosen value (pink) or a switch that is on (green).
+        btn("Zap", "dev_zap", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" }, !canZap),
+        btn("Tease Cut", "dev_cut", { deviceId: d.deviceId }, { padding: "4px 8px", fontSize: "12px" }, !canCut),
+        btn(d.edgingCap ? "Edge Cap: On" : "Edge Cap: Off", "dev_edge", { deviceId: d.deviceId }, { background: d.edgingCap ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" }, heldElsewhere),
+        btn(s.publicStealth ? "Stealth: On" : "Stealth: Off", "dev_stealth", { deviceId: d.deviceId }, { background: s.publicStealth ? C.okBg : C.surfaceAlt, color: "#ffffff", padding: "4px 8px", fontSize: "12px" }, heldElsewhere)
       ]
     },
     ...(controlButtons.length ? [{
@@ -5140,29 +5276,37 @@ function buildDeviceCard(p: VibesPersonaState, d: VibesDevice, compact = false):
       ]
     });
   }
-  return {
-    kind: "box",
-    style: { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" },
-    content: rows
-  };
+  return { kind: "box", style: cardStyle, content: rows };
 }
 
 function buildRemoteScreen(p: VibesPersonaState): ExtUiNode[] {
+  // 1.5.0: a worn toy without the app link shows too (as a short card), and the toys are grouped by
+  // wearer, you first, in a fixed order.
   const list = Object.keys(p.devices)
     .map(k => p.devices[k])
-    .filter(d => d.paired && d.equipped && isDeviceEligible(d));
+    .filter(d => d.equipped && isDeviceEligible(d));
+  const rank = (d: VibesDevice) => d.wearerId === activePersonaId ? "" : getContactName(d.wearerId).toLowerCase();
+  list.sort((a, b) => rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0);
   const out: ExtUiNode[] = [
     {
       kind: "row",
       style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
       content: [
         txt("Active Toys", { fontSize: "14px", fontWeight: "700" }),
-        // 1.4.1: grayed out while no toy runs and nobody else holds a remote.
-        btn("STOP ALL", "stop_all", {}, { background: C.danger, color: "#ffffff", fontWeight: "700", border: "none" },
-          !Object.keys(p.devices).some(k => p.devices[k].intensity > 0 || (!!p.devices[k].controllerId && p.devices[k].controllerId !== activePersonaId)))
+        {
+          kind: "row",
+          style: { gap: "4px", alignItems: "center" },
+          content: [
+            btn(remoteHelpOpen ? "Hide help" : "? Help", "remote_help", {}, { fontSize: "12px" }),
+            // 1.4.1: grayed out while no toy runs and nobody else holds a remote.
+            btn("STOP ALL", "stop_all", {}, { background: C.danger, color: "#ffffff", fontWeight: "700", border: "none" },
+              !Object.keys(p.devices).some(k => p.devices[k].intensity > 0 || (!!p.devices[k].controllerId && p.devices[k].controllerId !== activePersonaId)))
+          ]
+        }
       ]
     }
   ];
+  if (remoteHelpOpen) out.push(remoteHelpBox());
   if (!isModernHost()) {
     const payload = buildContextPayload();
     out.push(txt("Main story context active; chat context, status bar button, and full undo require NAIPhone API 1.13.", { color: C.muted, fontSize: "12px" }));
@@ -5171,8 +5315,8 @@ function buildRemoteScreen(p: VibesPersonaState): ExtUiNode[] {
     }
   }
   if (!list.length) {
-    out.push(txt("No paired toys equipped yet.", { color: C.muted }));
-    out.push(btn("Open Devices", "nav", { screen: "devices" }, { background: C.accent, color: "#ffffff", border: "none", alignSelf: "flex-start" }));
+    out.push(txt("No toy is worn yet. Add a toy on the Toys tab, then tap Equip to put it on someone.", { color: C.muted }));
+    out.push(btn("Open Toys", "nav", { screen: "devices" }, { background: C.accent, color: "#ffffff", border: "none", alignSelf: "flex-start" }));
     const stored = Object.keys(p.devices).map(k => p.devices[k]).filter(d => !d.equipped && isDeviceEligible(d)).slice(0, 3);
     if (stored.length) {
       out.push({
@@ -5182,15 +5326,23 @@ function buildRemoteScreen(p: VibesPersonaState): ExtUiNode[] {
       });
     }
   } else {
-    for (let i = 0; i < list.length; i++) out.push(buildDeviceCard(p, list[i], false));
+    const multiWearer = list.some(d => d.wearerId !== list[0].wearerId);
+    let lastWearer = "";
+    for (let i = 0; i < list.length; i++) {
+      if (multiWearer && list[i].wearerId !== lastWearer) {
+        lastWearer = list[i].wearerId;
+        out.push(txt(list[i].wearerId === activePersonaId ? "On you" : `On ${getContactName(list[i].wearerId)}`, { color: C.muted, fontSize: "12px", fontWeight: "600" }));
+      }
+      out.push(buildDeviceCard(p, list[i], false, list.length > 1));
+    }
   }
   if (isModernHost() && state.settings.chatStatusBarButton === "off") {
     out.push({
       kind: "box",
       style: { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" },
       content: [
-        txt("Tip: Add a 📳 Quick Remote button to the Messenger status bar so you can adjust toys without leaving a chat.", { color: C.muted, fontSize: "12px" }),
-        btn("Enable Quick Modal", "set_chat_btn", { mode: "modal" }, { alignSelf: "flex-start", fontSize: "12px", background: C.accentAlt, color: "#ffffff", border: "none" })
+        txt("Tip: add a 📳 button to the Messenger status bar. The button opens the Quick Remote inside a chat.", { color: C.muted, fontSize: "12px" }),
+        btn("Add the 📳 button", "set_chat_btn", { mode: "modal" }, { alignSelf: "flex-start", fontSize: "12px", background: C.accentAlt, color: "#ffffff", border: "none" })
       ]
     });
   }
@@ -5203,7 +5355,7 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
       kind: "row",
       style: { justifyContent: "space-between", alignItems: "center" },
       content: [
-        txt("Devices & Pairing", { fontSize: "14px", fontWeight: "700" }),
+        txt("Toys", { fontSize: "14px", fontWeight: "700" }),
         btn("+ Add toy", "dev_new", {}, { background: C.accent, color: "#fff", border: "none" })
       ]
     }
@@ -5227,7 +5379,7 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
   }
   const all = Object.keys(p.devices).map(k => p.devices[k]);
   if (!all.length) {
-    out.push(txt("No devices yet. Tap + Add toy to create one.", { color: C.muted }));
+    out.push(txt("No toys yet. Tap + Add toy to make one.", { color: C.muted }));
     return out;
   }
   const renderDeviceRow = (d: VibesDevice): ExtUiNode => {
@@ -5252,8 +5404,11 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
       kind: "box",
       style: boxStyle,
       content: [
-        txt(`${d.name} (${titleWord(d.archetype)}, ${titleWord(d.zone)}) — ${getContactName(d.wearerId)}`, { fontWeight: "600" }),
-        txt(`${d.equipped ? (d.intensity > 0 ? `Equipped · ${d.intensity}%` : "Equipped") : "Stored"} · ${d.paired ? "Paired" : "Unpaired"} · Battery ${state.settings.batterySim ? `${Math.round(d.battery)}%` : "∞"} · Max ${d.powerMax}% · ${extraParts.join(" · ")}`, { color: C.muted, fontSize: "12px" }),
+        // 1.5.0: plain states. Before: "Equipped · Paired" or "Stored · Unpaired", with no labels.
+        txt(d.name, { fontWeight: "600" }),
+        txt(`${(ARCHETYPE_MAP[d.archetype] || ARCHETYPE_DEFS[0]).label} · ${d.equipped ? `worn by ${getContactName(d.wearerId)}${d.intensity > 0 ? `, at ${d.intensity}%` : ""}` : `for ${getContactName(d.wearerId)}, not worn`} · Remote: ${remoteHolderLabel(d)}`, { color: C.text, fontSize: "12px" }),
+        ...(!d.paired ? [txt("Not linked to the app, so the remote cannot reach this toy.", { color: C.warn, fontSize: "12px" })] : []),
+        txt(`Battery ${state.settings.batterySim ? `${Math.round(d.battery)}%` : "∞"} · Highest power ${d.powerMax}% · ${extraParts.join(" · ")}`, { color: C.muted, fontSize: "12px" }),
         {
           kind: "row",
           style: { flexWrap: "wrap", gap: "4px" },
@@ -5264,7 +5419,7 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
               ]
             : [
                 btn(d.equipped ? "Unequip" : "Equip", "dev_toggle_equip", { deviceId: d.deviceId }, {}, !d.equipped && givingToy),
-                btn(d.paired ? "Unpair" : "Pair", "dev_toggle_pair", { deviceId: d.deviceId }),
+                btn(d.paired ? "Unlink app" : "Link to app", "dev_toggle_pair", { deviceId: d.deviceId }),
                 ...(needsCharge ? [btn("Charge", "dev_charge", { deviceId: d.deviceId })] : []),
                 ...(d.lockedById ? [btn("Unlock", "dev_unlock", { deviceId: d.deviceId })] : []),
                 btn("Edit", "dev_edit", { deviceId: d.deviceId }),
@@ -5277,11 +5432,11 @@ function buildDevicesScreen(p: VibesPersonaState): ExtUiNode[] {
   const equippedList = all.filter(d => d.equipped);
   const storedList = all.filter(d => !d.equipped);
   if (equippedList.length) {
-    out.push(txt(`Equipped (${equippedList.length})`, { fontSize: "12px", fontWeight: "600", color: C.muted }));
+    out.push(txt(`Worn (${equippedList.length})`, { fontSize: "12px", fontWeight: "600", color: C.muted }));
     for (let i = 0; i < equippedList.length; i++) out.push(renderDeviceRow(equippedList[i]));
   }
   if (storedList.length) {
-    out.push(txt(`Stored (${storedList.length})`, { fontSize: "12px", fontWeight: "600", color: C.muted }));
+    out.push(txt(`Not worn (${storedList.length})`, { fontSize: "12px", fontWeight: "600", color: C.muted }));
     for (let i = 0; i < storedList.length; i++) out.push(renderDeviceRow(storedList[i]));
   }
   return out;
@@ -5337,11 +5492,12 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
       style: { gap: "4px" },
       content: (["wifi", "bluetooth"] as const).map(cm => btn(CONN_LABEL[cm], "dev_pick_conn", { mode: cm }, pick(deviceForm.connectionMode === cm)))
     },
-    txt("AI control of the remote (when a contact holds it)", { color: C.muted, fontSize: "12px" }),
+    txt("When a contact holds the remote, the AI moves this toy:", { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
-      content: (["inherit", "off", "manual", "auto"] as const).map(am => btn(am === "inherit" ? "Use setting" : AI_MODE_LABEL[am], "dev_pick_ai", { mode: am }, pick(deviceForm.controllerAiOverride === am)))
+      // 1.5.0: the same words as in Settings.
+      content: (["inherit", "off", "manual", "auto"] as const).map(am => btn(am === "inherit" ? "Use setting" : am === "off" ? "Never" : am === "manual" ? "When I ask" : "Each reply", "dev_pick_ai", { mode: am }, pick(deviceForm.controllerAiOverride === am)))
     },
     ...(partnerCandidates.length ? [
       txt("Sync twin toy", { color: C.muted, fontSize: "12px" }),
@@ -5410,14 +5566,9 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
       // 1.4.1: only a lockable toy offers the lock options.
       { kind: "checkboxInput", fieldKey: "dev_lock_mod", label: "While locked, the wearer cannot climax (Pulse)", initialValue: deviceForm.chastityLockModifier, style: checkboxStyle() },
       txt("Keyholder", { color: C.muted, fontSize: "12px" }),
-      {
-        kind: "row",
-        style: { flexWrap: "wrap", gap: "4px" },
-        content: [
-          btn("Unlocked", "dev_pick_keyholder", { id: "" }, pick(!deviceForm.lockedById)),
-          ...adults.map(a => btn(a.name, "dev_pick_keyholder", { id: a.id }, pick(deviceForm.lockedById === a.id)))
-        ]
-      }
+      ...peoplePicker("keyholder", adults, [deviceForm.lockedById || "", activePersonaId, deviceForm.wearerId, ...peopleWithToys(p)],
+        a => btn(a.name, "dev_pick_keyholder", { id: a.id }, pick(deviceForm.lockedById === a.id)),
+        { lead: [btn("Unlocked", "dev_pick_keyholder", { id: "" }, pick(!deviceForm.lockedById))] })
     ] : []),
     ...(existing ? [
       txt("Warming gel duration (15-120 min)", { color: C.muted, fontSize: "12px" }),
@@ -5441,10 +5592,10 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
   if (toyOptions.length && (editingDeviceId || deviceForm.ownerId)) {
     toyOptions.push({ kind: "row", style: { gap: "4px" }, content: [btn("+ New toy instead", "dev_pick_toy", {}, pick(false))] });
   }
-  // 1.4.1: the remote list shows the likely holders. "Someone else" opens the full list.
+  // 1.4.1: the remote list shows the likely holders, and the full list opens on request.
   const wearerNow = deviceForm.wearerId || activePersonaId;
-  const ctrlShort = adults.filter(a => a.id === activePersonaId || a.id === wearerNow || a.id === deviceForm.controllerId);
-  const ctrlList = ctrlPickerOpen || adults.length <= 3 ? adults : ctrlShort;
+  // 1.5.0: Vibes cannot see if Streamr is in the story, so "Stream tips" shows only with the Streamr switch on.
+  const offerStream = state.settings.integrations.streamr || deviceForm.controllerId === "stream";
   return [
     {
       kind: "row",
@@ -5455,25 +5606,24 @@ function buildDeviceFormScreen(p: VibesPersonaState): ExtUiNode[] {
       ]
     },
     txt("Name", { color: C.muted, fontSize: "12px" }),
-    { kind: "textInput", fieldKey: "dev_name", initialValue: existing ? existing.name : deviceForm.name, keepTyped: true, style: inputStyle() },
+    { kind: "textInput", fieldKey: "dev_name", initialValue: deviceForm.name, keepTyped: true, style: inputStyle() },
     txt("Who wears it", { color: C.muted, fontSize: "12px" }),
-    {
-      kind: "row",
-      style: { flexWrap: "wrap", gap: "4px" },
-      content: adults.map(a => btn(a.name, "dev_pick_wearer", { wearerId: a.id }, pick(deviceForm.wearerId === a.id)))
-    },
+    ...peoplePicker("wearer", adults, [wearerNow, activePersonaId, ...peopleWithToys(p)],
+      a => btn(a.name, "dev_pick_wearer", { wearerId: a.id }, pick(deviceForm.wearerId === a.id))),
     ...toyOptions,
     txt("Who holds the remote", { color: C.muted, fontSize: "12px" }),
-    {
-      kind: "row",
-      style: { flexWrap: "wrap", gap: "4px" },
-      content: [
-        ...ctrlList.map(a => btn(a.name, "dev_pick_ctrl", { controllerId: a.id }, pick(deviceForm.controllerId === a.id))),
-        btn("Stream", "dev_pick_ctrl", { controllerId: "stream" }, pick(deviceForm.controllerId === "stream")),
-        btn("Nobody", "dev_pick_ctrl", { controllerId: "" }, pick(deviceForm.controllerId === null)),
-        ...(ctrlList.length < adults.length ? [btn("Someone else ▸", "dev_ctrl_more", {}, pick(false))] : [])
-      ]
-    },
+    ...peoplePicker("ctrl", adults, [activePersonaId, wearerNow, deviceForm.controllerId || ""],
+      a => btn(a.name, "dev_pick_ctrl", { controllerId: a.id }, pick(deviceForm.controllerId === a.id)),
+      {
+        maxInline: 3,
+        tail: [
+          ...(offerStream ? [btn("Stream tips", "dev_pick_ctrl", { controllerId: "stream" }, pick(deviceForm.controllerId === "stream"))] : []),
+          btn("Nobody", "dev_pick_ctrl", { controllerId: "" }, pick(deviceForm.controllerId === null))
+        ]
+      }),
+    ...(deviceForm.controllerId === "stream"
+      ? [txt("Tips in a Streamr live stream run this toy. Without a live stream, nothing moves it.", { color: C.warn, fontSize: "12px" })]
+      : []),
     txt(`Toy type · worn: ${titleWord(archDef.defaultZone)}`, { color: C.muted, fontSize: "12px" }),
     {
       kind: "row",
@@ -5521,7 +5671,8 @@ function buildProgramsScreen(p: VibesPersonaState): ExtUiNode[] {
     out.push({
       kind: "row",
       style: { flexWrap: "wrap", gap: "4px" },
-      content: devs.map(d => btn(d.name, "prog_pick_dev", { deviceId: d.deviceId }, { background: selectedProgramDeviceId === d.deviceId ? C.accent : C.surfaceAlt, color: selectedProgramDeviceId === d.deviceId ? "#ffffff" : C.text, fontSize: "12px" }))
+      // 1.5.0: the button names the wearer too, because two toys can have one name.
+      content: devs.map(d => btn(`${d.name} · ${d.wearerId === activePersonaId ? "you" : getContactName(d.wearerId)}`, "prog_pick_dev", { deviceId: d.deviceId }, choiceStyle(selectedProgramDeviceId === d.deviceId)))
     });
   } else {
     out.push(txt("Equip a toy in Devices to run programs or Auto-Edge.", { color: C.muted, fontSize: "12px" }));
@@ -5766,47 +5917,35 @@ function buildProfileScreen(): ExtUiNode[] {
     ? (loreTagsByChar[editingContactId].owns as VibesArchetype[])
     : [];
   const conflict = getRiskThrillConflict(editingContactId);
+  // 1.5.0: the Default button names the value that it gives. Before, a heading said "current: Tease"
+  // above a chosen "Default", so the screen showed two values for one field.
+  // The same fallbacks as getEffectiveProfile.
+  const defaults: Record<string, string> = { style: "tease", wearAttitude: "neutral", publicPlay: "cautious", reaction: "flustered" };
+  const loreOnly: Record<string, any> = loreTagsByChar[editingContactId] || {};
   const chipRow = (field: "style" | "wearAttitude" | "publicPlay" | "reaction", values: string[]) => ({
     kind: "row" as const,
     style: { flexWrap: "wrap", gap: "4px" },
     content: [
-      btn("Default", "prof_pick_field", { field, value: "" }, {
-        fontSize: "12px",
-        padding: "3px 7px",
-        background: !profileForm[field] ? C.accent : C.surfaceAlt,
-        color: !profileForm[field] ? "#ffffff" : C.text
-      }),
-      ...values.map(v => btn(titleWord(v), "prof_pick_field", { field, value: v }, {
-        fontSize: "12px",
-        padding: "3px 7px",
-        background: profileForm[field] === v ? C.accent : C.surfaceAlt,
-        color: profileForm[field] === v ? "#ffffff" : C.text
-      }))
+      btn(`Default (${titleWord(String(loreOnly[field] || defaults[field]))})`, "prof_pick_field", { field, value: "" }, choiceStyle(!profileForm[field], { padding: "3px 7px" })),
+      ...values.map(v => btn(titleWord(v), "prof_pick_field", { field, value: v }, choiceStyle(profileForm[field] === v, { padding: "3px 7px" })))
     ]
   });
   return [
     txt("Profiles", { fontSize: "14px", fontWeight: "700" }),
-    {
-      kind: "row",
-      style: { flexWrap: "wrap", gap: "4px" },
-      content: adults.map(a => btn(
-        `${a.name}${profileDrafts[a.id] && a.id !== editingContactId ? " •" : ""}`,
-        "prof_pick",
-        { contactId: a.id },
-        { background: editingContactId === a.id ? C.accent : C.surfaceAlt, color: editingContactId === a.id ? "#ffffff" : C.text, fontSize: "12px" }
-      ))
-    },
+    txt("A profile tells the AI how this person acts with toys: as the wearer, and as the holder of a remote. Default takes the value from the lorebook.", { color: C.muted, fontSize: "12px" }),
+    ...peoplePicker("profile", adults, [editingContactId, activePersonaId, ...Object.keys(profileDrafts), ...peopleWithToys(ensurePersona(activePersonaId))],
+      a => btn(`${a.name}${profileDrafts[a.id] && a.id !== editingContactId ? " •" : ""}`, "prof_pick", { contactId: a.id }, choiceStyle(editingContactId === a.id))),
     ...(Object.keys(profileDrafts).some(k => k !== editingContactId && adults.some(a => a.id === k))
       ? [txt("• has unsaved changes", { color: C.warn, fontSize: "12px" })]
       : []),
     ...(conflict ? [txt(conflict, { color: C.warn, fontSize: "12px" })] : []),
-    txt(`Style (current: ${titleWord(eff.style || "tease")})`, { color: C.muted, fontSize: "12px" }),
+    txt("Style as remote holder", { color: C.muted, fontSize: "12px" }),
     chipRow("style", VALID_STYLES),
-    txt(`Wear attitude (current: ${titleWord(eff.wearAttitude || "neutral")})`, { color: C.muted, fontSize: "12px" }),
+    txt("Feeling about wearing a toy", { color: C.muted, fontSize: "12px" }),
     chipRow("wearAttitude", VALID_ATTITUDES),
-    txt(`Public play (current: ${titleWord(eff.publicPlay || "cautious")})`, { color: C.muted, fontSize: "12px" }),
+    txt("Toys in public", { color: C.muted, fontSize: "12px" }),
     chipRow("publicPlay", VALID_PUBLIC_PLAY),
-    txt(`Reaction (current: ${titleWord(eff.reaction || "quiet")})`, { color: C.muted, fontSize: "12px" }),
+    txt("Reaction to a running toy", { color: C.muted, fontSize: "12px" }),
     chipRow("reaction", VALID_REACTIONS),
     txt(`Owned toys${loreOwns.length ? ` (lorebook: ${loreOwns.map(x => titleWord(x)).join(", ")})` : ""}`, { color: C.muted, fontSize: "12px" }),
     {
@@ -5814,16 +5953,10 @@ function buildProfileScreen(): ExtUiNode[] {
       style: { flexWrap: "wrap", gap: "4px" },
       content: ARCHETYPE_DEFS.map(ad => {
         const selected = profileForm.owns.indexOf(ad.id) >= 0;
-        return btn(ad.label, "prof_toggle_own", { archetype: ad.id }, {
-          fontSize: "12px",
-          padding: "3px 7px",
-          background: selected ? C.accent : C.surfaceAlt,
-          color: selected ? "#ffffff" : C.text,
-          border: selected ? `1px solid ${C.accent}` : `1px solid ${C.border}`
-        });
+        return btn(ad.label, "prof_toggle_own", { archetype: ad.id }, choiceStyle(selected, { padding: "3px 7px" }));
       })
     },
-    txt("Hard limits (comma-separated)", { color: C.muted, fontSize: "12px" }),
+    txt("Hard limits: things this person never does, with commas between them", { color: C.muted, fontSize: "12px" }),
     { kind: "textInput", fieldKey: "prof_limits", initialValue: draft ? draft.limits : savedText.limits, keepTyped: true, style: inputStyle() },
     txt("Note", { color: C.muted, fontSize: "12px" }),
     { kind: "textInput", fieldKey: "prof_note", initialValue: draft ? draft.note : savedText.note, keepTyped: true, style: inputStyle() },
@@ -5843,7 +5976,7 @@ function buildSettingsScreen(): ExtUiNode[] {
   const payload = buildContextPayload();
   const preview = payload.enabled
     ? (payload.body || "(thread-scoped only)")
-    : "(silent — no equipped eligible devices)";
+    : "(nothing: no toy is worn)";
   const card = (title: string, content: ExtUiNode[]): ExtUiNode => ({
     kind: "box",
     style: { padding: "8px", borderRadius: "8px", background: C.card, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", gap: "6px" },
@@ -5853,8 +5986,10 @@ function buildSettingsScreen(): ExtUiNode[] {
     txt("Settings", { fontSize: "14px", fontWeight: "700" }),
     txt(`Vibes v${APP_VERSION} · Host API ${extClient.hostApiVersion} · Pulse: ${pulseConnected ? "connected" : "standalone"}`, { color: C.muted, fontSize: "11.5px" }),
     card("Play & Safety", [
-      { kind: "checkboxInput", fieldKey: "set_consent", label: "Contact consent check (accept/refuse on equip)", initialValue: s.consentCheck, changeActionId: "set_toggle", style: checkboxStyle() },
-      { kind: "checkboxInput", fieldKey: "set_battery", label: "Battery simulation", initialValue: s.batterySim, changeActionId: "set_toggle", style: checkboxStyle() },
+      // 1.5.0: plain labels, and a line under each setting that is not clear from its label.
+      { kind: "checkboxInput", fieldKey: "set_consent", label: "Ask a contact before a toy goes on them", initialValue: s.consentCheck, changeActionId: "set_toggle", style: checkboxStyle() },
+      txt("The AI then answers for the contact, and the contact can say no.", { color: C.muted, fontSize: "12px" }),
+      { kind: "checkboxInput", fieldKey: "set_battery", label: "Toys use up their battery", initialValue: s.batterySim, changeActionId: "set_toggle", style: checkboxStyle() },
       { kind: "checkboxInput", fieldKey: "set_overstim", label: "Overstim Guard: stop or soften a toy after a climax (needs Pulse)", initialValue: s.overstimGuard, changeActionId: "set_toggle", style: checkboxStyle() },
       {
         kind: "row",
@@ -5867,41 +6002,44 @@ function buildSettingsScreen(): ExtUiNode[] {
           !s.overstimGuard
         ))
       },
-      { kind: "checkboxInput", fieldKey: "set_panty_auto", label: "Auto-unequip panty when underwear removed", initialValue: s.pantyAutoUnequip, changeActionId: "set_toggle", style: checkboxStyle() }
+      { kind: "checkboxInput", fieldKey: "set_panty_auto", label: "Take a panty vibe off when the underwear comes off (Dressr)", initialValue: s.pantyAutoUnequip, changeActionId: "set_toggle", style: checkboxStyle() }
     ]),
     card("Remote & Messenger", [
-      txt("AI contact controller", { color: C.muted, fontSize: "12px" }),
+      txt("When a contact holds a remote, the AI moves the toy for the contact:", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { gap: "4px" },
         content: (["off", "manual", "auto"] as const).map(am => btn(
-          am === "off" ? "Off" : am === "manual" ? "Manual" : "Auto",
+          am === "off" ? "Never" : am === "manual" ? "When I ask" : "Each reply",
           "set_ai_mode",
           { mode: am },
           { flex: "1", background: s.controllerAiMode === am ? C.accent : C.surfaceAlt, color: s.controllerAiMode === am ? "#ffffff" : C.text }
         ))
       },
-      { kind: "checkboxInput", fieldKey: "set_bg_mischief", label: "Background contact mischief (contact can text and adjust toy)", initialValue: s.backgroundMischief, changeActionId: "set_toggle", style: checkboxStyle() },
-      txt("Messenger status bar button", { color: C.muted, fontSize: "12px" }),
+      txt("\"When I ask\" adds a \"Let contact act now\" button to the card. A toy can choose its own way in Toys › Edit › More options.", { color: C.muted, fontSize: "12px" }),
+      { kind: "checkboxInput", fieldKey: "set_bg_mischief", label: "A contact with a remote can text you and move the toy on their own", initialValue: s.backgroundMischief, changeActionId: "set_toggle", style: checkboxStyle() },
+      txt("This happens at random times, also while you do something else on the phone.", { color: C.muted, fontSize: "12px" }),
+      txt("The 📳 button in a Messenger chat opens:", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { gap: "4px" },
         content: (["off", "modal", "app"] as const).map(m => btn(
-          m === "off" ? "Off" : m === "modal" ? "Quick modal" : "Open Vibes",
+          m === "off" ? "No button" : m === "modal" ? "Quick Remote" : "Vibes app",
           "set_chat_btn",
           { mode: m },
           { flex: "1", background: s.chatStatusBarButton === m ? C.accent : C.surfaceAlt, color: s.chatStatusBarButton === m ? "#ffffff" : C.text }
         ))
       },
-      { kind: "checkboxInput", fieldKey: "set_modal_auto_rp", label: "Auto-send Quick Remote changes as Messenger roleplay", initialValue: s.modalAutoSendRp, changeActionId: "set_toggle", style: checkboxStyle() },
-      txt("Sends and closes Quick Remote on each tap.", { color: C.muted, fontSize: "11.5px" })
+      { kind: "checkboxInput", fieldKey: "set_modal_auto_rp", label: "Send each Quick Remote change to the chat at once", initialValue: s.modalAutoSendRp, changeActionId: "set_toggle", style: checkboxStyle() },
+      txt("The Quick Remote then closes after each tap, and the contact answers.", { color: C.muted, fontSize: "12px" })
     ]),
     card("Context & Integrations", [
-      { kind: "checkboxInput", fieldKey: "set_story_ctx", label: "Story context output", initialValue: s.storyContext, changeActionId: "set_toggle", style: checkboxStyle() },
-      { kind: "checkboxInput", fieldKey: "set_chat_ctx", label: "Chat context output", initialValue: s.chatContext, changeActionId: "set_toggle", style: checkboxStyle() },
-      { kind: "checkboxInput", fieldKey: "set_visual_tags", label: "Live-scene visual cue tags", initialValue: s.visualTags, changeActionId: "set_toggle", style: checkboxStyle() },
-      { kind: "checkboxInput", fieldKey: "set_ext_cmd", label: "Allow other apps to control toys", initialValue: s.allowExternalCommands, changeActionId: "set_toggle", style: checkboxStyle() },
-      txt("Integrations", { color: C.muted, fontSize: "12px" }),
+      { kind: "checkboxInput", fieldKey: "set_story_ctx", label: "Tell the story AI about worn toys", initialValue: s.storyContext, changeActionId: "set_toggle", style: checkboxStyle() },
+      { kind: "checkboxInput", fieldKey: "set_chat_ctx", label: "Tell chat replies about worn toys", initialValue: s.chatContext, changeActionId: "set_toggle", style: checkboxStyle() },
+      { kind: "checkboxInput", fieldKey: "set_visual_tags", label: "Show the effect of a running toy in pictures", initialValue: s.visualTags, changeActionId: "set_toggle", style: checkboxStyle() },
+      txt("For example a flushed face or a bitten lip in a scene picture.", { color: C.muted, fontSize: "12px" }),
+      { kind: "checkboxInput", fieldKey: "set_ext_cmd", label: "Other apps can start and stop toys", initialValue: s.allowExternalCommands, changeActionId: "set_toggle", style: checkboxStyle() },
+      txt("Work with these apps:", { color: C.muted, fontSize: "12px" }),
       {
         kind: "row",
         style: { flexWrap: "wrap", gap: "4px" },
@@ -6160,7 +6298,8 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
   const isMuted = p.mutedThreads.indexOf(threadId) >= 0;
   const candidates = Object.keys(p.devices)
     .map(k => p.devices[k])
-    .filter(d => d.paired && d.equipped && isDeviceEligible(d) && (memberIds.indexOf(d.wearerId) >= 0 || (d.controllerId !== null && others.indexOf(d.controllerId) >= 0)));
+    // 1.5.0: a worn toy without the app link shows as a short card, as on the Remote screen.
+    .filter(d => d.equipped && isDeviceEligible(d) && (memberIds.indexOf(d.wearerId) >= 0 || (d.controllerId !== null && others.indexOf(d.controllerId) >= 0)));
 
   const wearerIds: string[] = [];
   for (let i = 0; i < candidates.length; i++) {
@@ -6183,22 +6322,24 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
   const notice = noticeBanner();
   if (notice) content.push(notice);
   if (isMuted) {
-    content.push(txt("Vibes is muted for this chat.", { color: C.warn, fontSize: "12px" }));
+    content.push(txt("Vibes is paused in this chat. Chat replies do not hear about the toys.", { color: C.warn, fontSize: "12px" }));
   }
+  if (remoteHelpOpen) content.push(remoteHelpBox());
   if (wearerIds.length > 1) {
-    content.push({
-      kind: "row",
-      style: { flexWrap: "wrap", gap: "4px" },
-      content: wearerIds.map(wid => btn(
-        wid === activePersonaId ? `${activePersonaName} (You)` : getContactName(wid),
-        "modal_wearer",
-        { wearerId: wid },
-        { background: modalActiveWearerId === wid ? C.accent : C.surfaceAlt, color: modalActiveWearerId === wid ? "#ffffff" : C.text, fontSize: "12px" }
-      ))
-    });
+    // 1.5.0: each tab shows the state of the toys of that person, and a big group uses the short list.
+    const tabLabel = (wid: string): string => {
+      const name = wid === activePersonaId ? `${activePersonaName} (You)` : getContactName(wid);
+      const worn = candidates.filter(d => d.wearerId === wid);
+      if (!worn.length) return name;
+      const top = Math.max(...worn.map(d => d.intensity));
+      return `${name} · ${top > 0 ? `${top}%` : "off"}`;
+    };
+    const people = wearerIds.map(wid => ({ id: wid, name: wid === activePersonaId ? `${activePersonaName} (You)` : getContactName(wid) }));
+    content.push(...peoplePicker("modal_wearer", people, [modalActiveWearerId, ...candidates.map(d => d.wearerId), activePersonaId],
+      a => btn(tabLabel(a.id), "modal_wearer", { wearerId: a.id }, choiceStyle(modalActiveWearerId === a.id))));
   }
   if (shown.length) {
-    for (let i = 0; i < shown.length; i++) content.push(buildDeviceCard(p, shown[i], true));
+    for (let i = 0; i < shown.length; i++) content.push(buildDeviceCard(p, shown[i], true, shown.length > 1));
   }
   if (pendingModalRp && pendingModalRp.threadId === threadId) {
     content.push({
@@ -6213,7 +6354,9 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
         flexDirection: "column"
       },
       content: [
-        txt(`RP: ${pendingModalRp.text}`, { color: C.info, fontSize: "12px" }),
+        // 1.5.0: plain words and plain text color. "RP" was jargon, and blue had no meaning here.
+        txt("Message for the chat:", { color: C.muted, fontSize: "12px", fontWeight: "600" }),
+        txt(pendingModalRp.text, { fontSize: "12px" }),
         {
           kind: "row",
           style: { gap: "4px", flexWrap: "wrap" },
@@ -6229,12 +6372,12 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
   const giveOptions = canGiveMore ? buildToyOptions(p, modalActiveWearerId, "modal_give_toy", () => false) : [];
   if (!shown.length) {
     const labelName = modalActiveWearerId ? getContactName(modalActiveWearerId) : (isGroup ? "group" : getContactName(contactId));
-    content.push(txt(`${labelName} wears no toy yet.`, { color: C.muted }));
+    content.push(txt(`${labelName} wears no toy.`, { color: C.muted }));
     if (giveOptions.length) {
       content.push(txt(`Put a toy on ${labelName}:`, { fontWeight: "600", fontSize: "12px" }), ...giveOptions);
     }
     content.push(btn(
-      `+ Equip / Pair toy for ${labelName}`,
+      `Add a toy for ${labelName} ›`,
       "modal_open_app",
       { screen: "devices" },
       giveOptions.length
@@ -6249,8 +6392,9 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     style: { gap: "4px", marginTop: "4px", flexWrap: "wrap" },
     content: [
       btn("STOP ALL", "modal_stop_all", {}, { background: C.danger, color: "#ffffff", border: "none", fontWeight: "700" }),
-      btn(state.settings.modalAutoSendRp ? "Auto-RP: On" : "Auto-RP: Off", "modal_toggle_autorp", {}, { background: state.settings.modalAutoSendRp ? C.okBg : C.surfaceAlt, color: "#ffffff", fontSize: "12px" }),
-      btn(isMuted ? "Unmute chat" : "Mute chat", "modal_toggle_mute", { threadId }),
+      btn(state.settings.modalAutoSendRp ? "Auto-send: On" : "Auto-send: Off", "modal_toggle_autorp", {}, { background: state.settings.modalAutoSendRp ? C.okBg : C.surfaceAlt, color: "#ffffff", fontSize: "12px" }),
+      btn(isMuted ? "Resume Vibes here" : "Pause Vibes here", "modal_toggle_mute", { threadId }),
+      btn(remoteHelpOpen ? "Hide help" : "? Help", "remote_help", {}, { fontSize: "12px" }),
       btn("Open full Vibes app ›", "modal_open_app", { screen: "remote" })
     ]
   });
@@ -6300,6 +6444,15 @@ function keepFormValues(drafts: Record<string, any>): void {
   if (typeof drafts.dev_lock_mod === "boolean") deviceForm.chastityLockModifier = drafts.dev_lock_mod;
   if (typeof drafts.dev_hook_a === "boolean") deviceForm.hookAEnabled = drafts.dev_hook_a;
   if (typeof drafts.dev_note === "string") deviceForm.note = drafts.dev_note;
+  // 1.5.0: the form holds the name too, so that a re-render with resetDrafts keeps a typed name.
+  if (typeof drafts.dev_name === "string") deviceForm.name = drafts.dev_name;
+}
+
+// 1.5.0: a control on a toy whose remote nobody holds makes the player the holder.
+function pickUpFreeRemote(d: VibesDevice | undefined): void {
+  if (!d || d.controllerId) return;
+  d.controllerId = activePersonaId;
+  d.controlEpoch++;
 }
 
 async function handleAction(ctx: ExtActionContext): Promise<void> {
@@ -6387,10 +6540,15 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_slider" || id === "dev_preset") {
     const d = p.devices[String(pl.deviceId || "")];
+    pickUpFreeRemote(d);
     const prevInt = d ? d.intensity : 0;
     if (d) {
       const val = id === "dev_preset" ? Number(pl.value) : Number(ctx.value);
+      const s0 = ensureSession(p, d.deviceId);
+      const progName = s0.activeProgramId && p.programs[s0.activeProgramId] ? p.programs[s0.activeProgramId].name : "";
       setDeviceIntensity(p, d, val, true);
+      // 1.5.0: a change by hand ends the program, so the player sees that.
+      if (progName && !s0.activeProgramId) setNotice(`${progName} stopped, because you changed ${d.name} by hand.`, "info");
     }
     await saveState();
     await pushContext();
@@ -6402,6 +6560,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_pattern") {
     const d = p.devices[String(pl.deviceId || "")];
+    pickUpFreeRemote(d);
     const prevPat = d ? d.pattern : "";
     const pat = String(pl.pattern || "");
     if (d && VALID_PATTERNS.indexOf(pat as VibesPattern) >= 0) {
@@ -6421,6 +6580,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_edge") {
     const d = p.devices[String(pl.deviceId || "")];
+    pickUpFreeRemote(d);
     if (d) {
       d.edgingCap = !d.edgingCap;
       d.updatedAt = Date.now();
@@ -6436,6 +6596,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_stealth") {
     const d = p.devices[String(pl.deviceId || "")];
+    pickUpFreeRemote(d);
     if (d) {
       const s = ensureSession(p, d.deviceId);
       s.publicStealth = !s.publicStealth;
@@ -6489,6 +6650,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_zap") {
     const d = p.devices[String(pl.deviceId || "")];
+    pickUpFreeRemote(d);
     const fired = !!d && canQuickZap(d);
     if (d) triggerQuickZap(p, d);
     await saveState();
@@ -6500,6 +6662,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dev_cut") {
     const d = p.devices[String(pl.deviceId || "")];
+    pickUpFreeRemote(d);
     const fired = !!d && d.intensity > 0;
     if (d && fired) {
       await triggerTeaseCut(p, d, true);
@@ -6517,7 +6680,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     const archRaw = String(pl.archetype || "egg") as VibesArchetype;
     const def = ARCHETYPE_MAP[archRaw] || ARCHETYPE_DEFS[0];
     if (isEntityAdult(wearerId)) {
-      const dev = makeDeviceRecord({ name: def.label, archetype: def.id, wearerId, controllerId: activePersonaId });
+      const dev = makeDeviceRecord({ name: nextToyName(p, def.id), archetype: def.id, wearerId, controllerId: activePersonaId });
       p.devices[dev.deviceId] = dev;
       ensureSession(p, dev.deviceId);
       setNotice(`Added ${dev.name} for ${getContactName(wearerId)}.`, "ok");
@@ -6536,13 +6699,14 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         deviceForm.note = "";
       }
       deviceForm.ownerId = String(pl.ownerId || "");
-      deviceForm.name = def.label;
+      deviceForm.name = nextToyName(p, def.id);
+      formAutoName = deviceForm.name;
       deviceForm.archetype = def.id;
       deviceForm.noiseProfile = def.defaultNoise;
       if (!def.hookAAllowed) deviceForm.hookAEnabled = false;
       if (def.id !== "plug" && def.id !== "chastity_vibe") deviceForm.lockedById = null;
     }
-    await renderApp({ initialDrafts: { dev_wearer: deviceForm.wearerId } });
+    await renderApp({ initialDrafts: { dev_wearer: deviceForm.wearerId, dev_name: deviceForm.name } });
     return;
   }
   if (id === "dev_new" || id === "dev_edit" || id === "dev_pick_toy") {
@@ -6550,7 +6714,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     // 1.2.0: a toy from the options keeps the wearer that the player chose in the form.
     const chosenWearerId = id === "dev_pick_toy" ? (deviceForm.wearerId || activePersonaId) : "";
     formOffersToys = id !== "dev_edit";
-    ctrlPickerOpen = false;
+    pickerOpen = {};
     editingDeviceId = d ? d.deviceId : null;
     deviceForm = d
       ? {
@@ -6581,7 +6745,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       : {
           wearerId: chosenWearerId || activePersonaId,
           ownerId: "",
-          name: "Rose Mini Egg",
+          name: nextToyName(p, "egg"),
           controllerId: activePersonaId,
           archetype: "egg",
           noiseProfile: "whisper",
@@ -6603,6 +6767,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
           note: "",
           gelMinutes: 60
         };
+    formAutoName = d ? "" : deviceForm.name;
     advancedOpen = !!d && !!(
       d.connectionMode === "bluetooth" || d.controllerAiOverride !== "inherit" || d.syncWithDeviceId || d.hookAEnabled
       || d.pushThroughRefractory || d.chastityLockModifier || d.lockedById || d.warmingGelUntilTs
@@ -6619,10 +6784,23 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await renderApp();
     return;
   }
-  if (id === "dev_ctrl_more") {
-    keepFormValues(drafts);
-    ctrlPickerOpen = true;
-    await renderApp();
+  if (id === "dev_ctrl_more" || id === "picker_toggle") {
+    // 1.5.0: dev_ctrl_more is the old action of "Someone else" in the remote list.
+    const key = id === "dev_ctrl_more" ? "ctrl" : String(pl.key || "");
+    if (currentScreen === "device_form" && ctx.modalId !== "vibes_quick") keepFormValues(drafts);
+    if (key) pickerOpen[key] = id === "dev_ctrl_more" ? true : !pickerOpen[key];
+    if (ctx.modalId === "vibes_quick") await renderQuickModal(true);
+    else await renderApp();
+    return;
+  }
+  if (id === "dev_card_more" || id === "remote_help") {
+    if (id === "remote_help") remoteHelpOpen = !remoteHelpOpen;
+    else {
+      const did = String(pl.deviceId || "");
+      cardMoreOpen[did] = !cardMoreOpen[did];
+    }
+    if (ctx.modalId === "vibes_quick") await renderQuickModal(true);
+    else await renderApp();
     return;
   }
   if (
@@ -6632,13 +6810,18 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     || id === "dev_pick_sync_climax" || id === "dev_pick_keyholder"
   ) {
     keepFormValues(drafts);
+    // 1.5.0: a pick closes the long list. The chosen person stays in the short list.
+    if (id === "dev_pick_wearer") pickerOpen.wearer = false;
+    else if (id === "dev_pick_ctrl") pickerOpen.ctrl = false;
+    else if (id === "dev_pick_keyholder") pickerOpen.keyholder = false;
     if (id === "dev_pick_wearer") {
       deviceForm.wearerId = String(pl.wearerId || activePersonaId);
       // 1.2.0: a picked toy of the last wearer is not an option for this wearer.
       if (formOffersToys && deviceForm.ownerId && deviceForm.ownerId !== activePersonaId && deviceForm.ownerId !== deviceForm.wearerId) {
         editingDeviceId = null;
         deviceForm.ownerId = "";
-        deviceForm.name = "Rose Mini Egg";
+        deviceForm.name = nextToyName(p, deviceForm.archetype);
+        formAutoName = deviceForm.name;
         deviceForm.note = "";
         deviceForm.lockedById = null;
         deviceForm.syncWithDeviceId = null;
@@ -6653,6 +6836,11 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         deviceForm.noiseProfile = ARCHETYPE_MAP[a].defaultNoise;
         if (!ARCHETYPE_MAP[a].hookAAllowed) deviceForm.hookAEnabled = false;
         if (a !== "plug" && a !== "chastity_vibe") { deviceForm.lockedById = null; deviceForm.chastityLockModifier = false; }
+        // 1.5.0: a name that the player did not type follows the type.
+        if (!editingDeviceId && (!deviceForm.name.trim() || deviceForm.name === formAutoName)) {
+          deviceForm.name = nextToyName(p, a);
+          formAutoName = deviceForm.name;
+        }
       }
     } else if (id === "dev_pick_noise") {
       const n = String(pl.noise || "whisper") as VibesNoiseProfile;
@@ -6669,7 +6857,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     else if (id === "dev_pick_sync_map") deviceForm.syncAnatomyMap = (pl.map === "vague" || pl.map === "actual") ? pl.map : "converted";
     else if (id === "dev_pick_sync_climax") deviceForm.syncClimaxMode = pl.mode === "can_climax" ? "can_climax" : "edge_only";
     else if (id === "dev_pick_keyholder") deviceForm.lockedById = String(pl.id || "") || null;
-    await renderApp({ initialDrafts: { dev_wearer: deviceForm.wearerId } });
+    await renderApp({ initialDrafts: { dev_wearer: deviceForm.wearerId, dev_name: deviceForm.name } });
     return;
   }
   if (id === "dev_apply_gel") {
@@ -6712,10 +6900,13 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "dev_save") {
     // 1.2.2: a closed section sends no values, so the form holds them.
     keepFormValues(drafts);
-    const name = String(drafts.dev_name || "Remote Vibe").trim().slice(0, 48);
     const wearerId = String(drafts.dev_wearer || deviceForm.wearerId || activePersonaId).trim();
     const archRaw = String(drafts.dev_arch || deviceForm.archetype || "egg").trim().toLowerCase() as VibesArchetype;
     const arch = ARCHETYPE_MAP[archRaw] ? archRaw : "egg";
+    // 1.5.0: an empty name gets the type name, and a new toy never takes the name of another toy.
+    const typedName = String(drafts.dev_name || deviceForm.name || "").trim().slice(0, 48);
+    const isNewToy = !(editingDeviceId && p.devices[editingDeviceId]);
+    const name = !typedName ? nextToyName(p, arch, editingDeviceId || "") : isNewToy ? uniqueToyName(p, typedName) : typedName;
     const noiseRaw = String(drafts.dev_noise || deviceForm.noiseProfile || ARCHETYPE_MAP[arch].defaultNoise).trim().toLowerCase() as VibesNoiseProfile;
     const noise = VALID_NOISE.indexOf(noiseRaw) >= 0 ? noiseRaw : ARCHETYPE_MAP[arch].defaultNoise;
     const powerMax = clamp(Number(deviceForm.powerMax || 100), 40, 100);
@@ -6847,10 +7038,13 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       d.paired = !d.paired;
       if (!d.paired) stopDeviceMotor(p, d, true, false, "unequip");
       d.updatedAt = Date.now();
+      setNotice(d.paired ? `${d.name} is linked to the app.` : `${d.name} is not linked to the app. The remote cannot reach it.`, d.paired ? "ok" : "warn");
     }
     await saveState();
     await pushContext();
-    await renderApp();
+    // 1.5.0: the short card of an unlinked toy in the Quick Remote has "Link to app" too.
+    if (ctx.modalId === "vibes_quick") await renderQuickModal(true);
+    else await renderApp();
     return;
   }
   if (id === "dev_charge") {
@@ -7064,6 +7258,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "prof_pick") {
+    pickerOpen.profile = false;
     // 1.4.1: the changes of the contact you leave stay as a draft (marked with •).
     stashProfileDraft(drafts);
     const next = String(pl.contactId || "");
@@ -7202,6 +7397,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "modal_wearer") {
+    pickerOpen.modal_wearer = false;
     modalActiveWearerId = String(pl.wearerId || "");
     await renderQuickModal(true);
     return;
