@@ -825,7 +825,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     let _extChatSystemBlocks: string[] = [];
     try {
         const _extMembers = contact.isGroup ? (contact.memberIds || []) : [contactId];
-        _extChatSystemBlocks = await getActiveExternalChatContextBlocks(threadId, "system", _extMembers, currentPersonaId);
+        _extChatSystemBlocks = await getActiveExternalChatContextBlocks(contactId, threadId, "system", _extMembers, currentPersonaId);
     } catch {}
     const systemBlocks = [
         loreText.trim(),

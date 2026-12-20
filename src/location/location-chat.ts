@@ -15,6 +15,32 @@ async function locationChatPlace(): Promise<{ id: string; name: string; area: st
 async function locationChatAvailable(): Promise<boolean> {
     return hasLocationProvider() && !(await isHookDLocationDisabledForApp("messenger"));
 }
+// 9.1.12: every contact in the player's room, also offline (mayShareRoom). The Location Chat
+// leaves out an offline contact, so an age check on its members alone missed a minor in the room.
+async function contactsInPersonaRoom(): Promise<string[]> {
+    if (!hasLocationProvider()) return [];
+    const place = await locationChatPlace();
+    if (!place.id) return [];
+    const st = await getChatState();
+    const out: string[] = [];
+    for (const c of st.contacts) {
+        const id = c.lorebookId;
+        if (c.isGroup || id === st.currentPersonaId || id === SYSTEM_ID || isDeletedContact(st, id)) continue;
+        if (!(await hasOwnLocationSnapshot(id))) continue;
+        const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+        if (mayShareRoom(place.loc, loc)) out.push(id);
+    }
+    return out;
+}
+// 9.1.12: the same list for one chat. Empty for a chat by text, where the place does not matter.
+async function contactsNearChat(contactId: string, threadId: string): Promise<string[]> {
+    let inPerson = contactId === LOCATION_CHAT_ID;
+    if (!inPerson) {
+        const c = (await getChatState()).contacts.find(x => x.lorebookId === contactId);
+        if (c && !c.isGroup && roleplayOn(c) && threadId) inPerson = (await getSceneCard(threadId)).together === true;
+    }
+    return inPerson ? contactsInPersonaRoom() : [];
+}
 let _locChatSyncing = false;
 // 9.1.6: set when new places arrive or a sync was asked for while one ran. The running sync then
 // runs once more at its end. Before, those changes were lost until the next push.

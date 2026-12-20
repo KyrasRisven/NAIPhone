@@ -33,6 +33,8 @@ function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
     const isHome = typeof raw.isHome === "boolean" ? raw.isHome : undefined;
     const placeCategory = typeof raw.placeCategory === "string" ? raw.placeCategory.trim().slice(0, 40) : "";
     const isPublic = typeof raw.isPublic === "boolean" ? raw.isPublic : undefined;
+    const roomName = typeof raw.roomName === "string" ? raw.roomName.trim() : undefined;
+    const districtName = typeof raw.districtName === "string" ? raw.districtName.trim() : undefined;
     return {
         providerId,
         characterId,
@@ -40,6 +42,8 @@ function _normalizeLocationSnapshot(raw: any): ExtLocationSnapshot | null {
         locationId,
         locationName,
         areaName,
+        ...(roomName !== undefined ? { roomName } : {}),
+        ...(districtName !== undefined ? { districtName } : {}),
         v5Tags,
         suppressTags,
         proseSummary,
@@ -215,16 +219,33 @@ function _providerPushesPerCharacter(providerId: string): boolean {
     return false;
 }
 
-// 9.1.6: true when two provider places are the same place: the same locationId and, when both
-// name a sub-zone (areaName), the same sub-zone. Before, the dining room and the staff changing
-// room of one cafe counted as face to face.
-function areLocationsCoLocated(a: ResolvedEffectiveLocation | null | undefined, b: ResolvedEffectiveLocation | null | undefined): boolean {
+// 9.1.12: the same locationId, in any room.
+function isSameProviderPlace(a: ResolvedEffectiveLocation | null | undefined, b: ResolvedEffectiveLocation | null | undefined): boolean {
     if (!a || !b || a.source !== "provider" || b.source !== "provider") return false;
     if (!a.locationId || !b.locationId || a.locationId !== b.locationId) return false;
-    if (a.locationId.indexOf("travel:") === 0) return false;
-    const aa = String(a.areaName || "").trim().toLowerCase();
-    const bb = String(b.areaName || "").trim().toLowerCase();
+    return a.locationId.indexOf("travel:") !== 0;
+}
+
+// 9.1.6: true when two provider places are the same place: the same locationId and, when both
+// name a sub-zone, the same sub-zone. Before, the dining room and the staff changing
+// room of one cafe counted as face to face.
+// 9.1.12: compares roomName. With areaName, a player with no room ("Maple Ridge", the district)
+// was not with the people in the living room. areaName stays for a provider without roomName.
+function areLocationsCoLocated(a: ResolvedEffectiveLocation | null | undefined, b: ResolvedEffectiveLocation | null | undefined): boolean {
+    if (!a || !b || !isSameProviderPlace(a, b)) return false;
+    const rooms = typeof a.roomName === "string" && typeof b.roomName === "string";
+    const aa = String((rooms ? a.roomName : a.areaName) || "").trim().toLowerCase();
+    const bb = String((rooms ? b.roomName : b.areaName) || "").trim().toLowerCase();
     return !aa || !bb || aa === bb;
+}
+
+// 9.1.12: for the age checks: the same room, or one place where the rooms are not known for sure.
+// Somebody in another room is not in the scene. Without roomName (an older provider), two
+// areaNames can differ in one room, so only the place counts then.
+function mayShareRoom(a: ResolvedEffectiveLocation | null | undefined, b: ResolvedEffectiveLocation | null | undefined): boolean {
+    if (!a || !b || !isSameProviderPlace(a, b)) return false;
+    if (typeof a.roomName !== "string" || typeof b.roomName !== "string") return true;
+    return areLocationsCoLocated(a, b);
 }
 
 // 9.1.6: a snapshot counts only while its provider is registered. The snapshots come back
@@ -514,6 +535,8 @@ async function resolveEffectiveLocation(
             locationId: snap.locationId,
             locationName: snap.locationName,
             areaName: snap.areaName,
+            ...(typeof snap.roomName === "string" ? { roomName: snap.roomName } : {}),
+            ...(typeof snap.districtName === "string" ? { districtName: snap.districtName } : {}),
             v5Tags: snap.v5Tags,
             suppressTags: snap.suppressTags,
             proseSummary: snap.proseSummary || labelFallback || snap.v5Tags,

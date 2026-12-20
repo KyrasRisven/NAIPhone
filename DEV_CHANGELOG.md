@@ -4,6 +4,18 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### External apps API 1.13: Redo and Swipe
+- `takeOutReplacedMessage` and `generateAltReply` send `naiphone:thread:messagesRemoved` only after the new reply exists, so app context in the Redo or Swipe prompt still counted the old reply. `announceReplyRewrite` now sends `naiphone:thread:replyRewrite` (`phase: "start"`) to apps with `handlesReplyRewrite` in the manifest, and waits 1 second at most for `naiphone:thread:replyRewriteReady`. `endReplyRewrite` sends `phase: "end"` in the `finally` of `generateChatReply`. Without such an app there is no wait.
+- Chat batches in `naiphone:narrative:passage` carry `messages` (`msgId`, `senderId`, `text`), so an app can keep the part of the player's message when a Redo replaces the reply.
+
+### Same place and the age check
+- Mapr's `areaName` is the room, or the district when no room is set. `areLocationsCoLocated` compared the two, so a player with no room was with nobody in the house. Location snapshots now have optional `roomName` and `districtName` (Mapr 1.0.59 sends both), and `areLocationsCoLocated` compares `roomName`. It compares `areaName` only when a snapshot has no `roomName`.
+- The age check of `adultOnly` apps used the chat members only. `isExternalChatAllAdult` also counts everybody in the player's room (`contactsInPersonaRoom`, also offline. When a snapshot has no `roomName`, everybody at the place counts) for the Location Chat and for a chat in person. `storyHasNonAdultInScene` uses the same list. A tap on an `adultOnly` chat button checks again.
+- `naiphone:narrative:passage` has `nearbyIds` for a chat in person and for the story.
+
+### NAIPhone Lite header
+- The colon in "NAIPhone Lite: the full phone" broke the YAML header, and NovelAI refused the file. `tools/join.js` writes a comma now.
+
 ### Update notification (bridge 8.4.37)
 - The hidden part `nai-bridge-versions` on every phone screen holds the versions in this story: `versions:main=9.1.12 mapr=1.0.58`. NAIPhone Lite writes `lite` in place of `main`, because a nightly Lite can have a version of its own. `onInstalledVersionsChanged` updates the part when an app or a helper registers. Left out: adult-only apps that the App Store hides, and several Helper copies.
 - The bridge (`updateCheck`) reads `latest.json` through `loadRelease` every 4 hours. The time is 5 minutes when the phone runs a nightly version, or when the repo that answered has nightly builds. After a failed check, the next try comes after an hour at most. A hidden tab does not check.

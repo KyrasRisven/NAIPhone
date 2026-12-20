@@ -66,7 +66,11 @@ let _narrativeOutfitQueue: Promise<void> = Promise.resolve();
 // naiphone:narrative:passage, whatever the outfit sync settings are. Mapr reads
 // moves from them ("she went into the kitchen").
 // API 1.13: chat batches also include msgIds, contactId, threadId, isGroup,
-// memberIds, and inPerson. Story passages omit those chat fields.
+// memberIds, inPerson, and messages (the batch split by message, without the name
+// labels, so an app can tell the player's line from the reply). Story passages omit
+// those chat fields.
+// 9.1.12: nearbyIds are the contacts in the player's room who are not in memberIds (such as
+// an offline one), for a chat in person and for the story. An app with an age check needs them.
 type NarrativePassageMeta = {
     msgIds?: string[];
     contactId?: string;
@@ -74,6 +78,8 @@ type NarrativePassageMeta = {
     isGroup?: boolean;
     memberIds?: string[];
     inPerson?: boolean;
+    nearbyIds?: string[];
+    messages?: { msgId: string; senderId: string; text: string }[];
 };
 
 async function broadcastNarrativePassage(text: string, priorText: string, source: NarrativeScanMode, focusIds: string[], meta?: NarrativePassageMeta): Promise<void> {
@@ -94,6 +100,12 @@ async function broadcastNarrativePassage(text: string, priorText: string, source
         ...(meta && typeof meta.isGroup === "boolean" ? { isGroup: meta.isGroup } : {}),
         ...(meta && Array.isArray(meta.memberIds) ? { memberIds: meta.memberIds.slice(0, 40) } : {}),
         ...(meta && typeof meta.inPerson === "boolean" ? { inPerson: meta.inPerson } : {}),
+        ...(meta && Array.isArray(meta.nearbyIds) ? { nearbyIds: meta.nearbyIds.slice(0, 200) } : {}),
+        ...(meta && Array.isArray(meta.messages) ? {
+            messages: meta.messages.slice(0, 40)
+                .map(m => ({ ...m, text: stripImagePromptsForNoImages(m.text).trim().slice(-4000) }))
+                .filter(m => m.text)
+        } : {}),
         updatedAt: Date.now()
     });
 }
@@ -359,7 +371,9 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
     await _writeNarrativeCursor(end);
     const delta = deltaParts.join("\n").trim();
     if (!delta) return;
-    void broadcastNarrativePassage(delta, priorParts.join("\n"), "story", []);
+    let nearbyIds: string[] = [];
+    try { nearbyIds = await contactsInPersonaRoom(); } catch { }
+    void broadcastNarrativePassage(delta, priorParts.join("\n"), "story", [], { nearbyIds });
     if (!(await isNarrativeOutfitSyncEnabled())) return;
     await enqueueNarrativeOutfitScan(delta, priorParts.join("\n"), "story");
 }
@@ -411,7 +425,10 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
     let prior = "";
     const focus: string[] = [];
     const msgIds = Array.from(new Set(b.texts.map(x => x.msgId).filter((id): id is string => !!id)));
-    const meta: NarrativePassageMeta = { msgIds, contactId };
+    const meta: NarrativePassageMeta = {
+        msgIds, contactId,
+        messages: b.texts.map(x => ({ msgId: x.msgId || "", senderId: x.senderId, text: x.text }))
+    };
     try {
         const state = await getChatState();
         const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -454,6 +471,10 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
                 }
             } catch { }
             meta.inPerson = inPerson;
+        }
+        if (meta.inPerson) {
+            const members = meta.memberIds || [];
+            meta.nearbyIds = (await contactsNearChat(contactId, threadId)).filter(id => members.indexOf(id) === -1);
         }
         const meName = state.contacts.find(c => c.lorebookId === state.currentPersonaId)?.displayName || String((await getPrefs()).protagonistName || "Player");
         const nameOf = (id: string): string => {

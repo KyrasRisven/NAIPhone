@@ -23,6 +23,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Group chats › the AI got a note that told it to write as you, and the others could know about your crushes.
 - Fixed: Messenger › a character could answer as if the chat was still at an old point of the story, for example at your first meeting. This also happened after a redo.
 - Fixed: Settings › Chats › Roleplay › when you tick two boxes quickly, both now stay ticked.
+- Fixed: Location Chat › when you arrive at a place and no room is set for you, the people in its rooms now join the chat. Before, Mapr showed them "With You", but the chat said "nobody here" (needs Mapr 1.0.59).
 
 ## 9.1.11
 - New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.

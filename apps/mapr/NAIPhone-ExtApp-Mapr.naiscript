@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797552000000
-version: 1.0.58
+updatedAt: 1797638400000
+version: 1.0.59
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.58";
+const APP_VERSION = "1.0.59";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -6251,6 +6251,8 @@ function buildLocationSnapshotForCharacter(state, characterId) {
                 locationId: "travel:" + dest.id,
                 locationName: "On the way to " + dest.name,
                 areaName: destDist ? destDist.name : "",
+                roomName: "",
+                districtName: destDist ? destDist.name : "",
                 v5Tags: ["street", getWeatherTagsForLocation(dest, null, _clockInfo.weather)].filter(Boolean).join(", "),
                 suppressTags: "indoors",
                 proseSummary: "on the way to " + dest.name + ", about " + rem + " minutes away",
@@ -6309,6 +6311,10 @@ function buildLocationSnapshotForCharacter(state, characterId) {
         locationId: loc.id,
         locationName: loc.name,
         areaName: subZone ? subZone.name : (dist ? dist.name : ""),
+        // 1.0.59: the room and the district, apart. With areaName alone, NAIPhone compared the
+        // player's district with the room of the others, and the Location Chat stayed empty.
+        roomName: subZone ? subZone.name : "",
+        districtName: dist ? dist.name : "",
         v5Tags: sceneryTags,
         suppressTags: effectiveIndoor ? "outdoors" : "indoors",
         proseSummary: proseBits.join(" "),

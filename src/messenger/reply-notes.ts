@@ -183,7 +183,7 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     // API 1.13: external app chat reply_note blocks (scoped by threadId, adult-gated).
     try {
         const _extMembers = contact.isGroup ? (contact.memberIds || []) : [contactId];
-        const _extReplyNotes = await getActiveExternalChatContextBlocks(o.ctx.threadId, "reply_note", _extMembers, currentPersonaId);
+        const _extReplyNotes = await getActiveExternalChatContextBlocks(contactId, o.ctx.threadId, "reply_note", _extMembers, currentPersonaId);
         if (_extReplyNotes.length > 0) {
             const _extNoteText = _extReplyNotes.join("\n\n");
             _trimmedTransientInstruction = _trimmedTransientInstruction

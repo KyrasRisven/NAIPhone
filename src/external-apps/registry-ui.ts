@@ -59,6 +59,7 @@ type ExternalAppManifest = {
     backgroundWeight?: number;
     skipCachedLaunchRender?: boolean;
     supportsHexHitNow?: boolean;
+    handlesReplyRewrite?: boolean;  // 9.1.12 (API 1.13): see announceReplyRewrite
     version?: string;  // 9.1.9 (API 1.8): the app's own version, for Settings › Debug info
     registeredAt: number;
 };
@@ -230,6 +231,54 @@ async function broadcastThreadMessagesRemoved(
     });
 }
 
+// 9.1.12 (API 1.13): Redo and Swipe remove the old reply only once the new one exists,
+// so an app's chat context still counted the old reply in the prompt. Apps that register
+// with handlesReplyRewrite hear of it first, push the context without that reply, and
+// answer. The message itself is still in the chat: "end" comes also when the reply fails.
+const REPLY_REWRITE_WAIT_MS = 1000;
+const _pendingReplyRewrites = new Map<string, { waiting: Set<string>; finish: () => void }>();
+
+async function _replyRewriteScripts(): Promise<string[]> {
+    const apps = Array.from(_externalApps.values()).filter(a => a.handlesReplyRewrite === true && !!a.ownerScriptId);
+    if (!apps.length) return [];
+    const adult = await readAdultContentEnabled();
+    return Array.from(new Set(apps.filter(a => !a.adultOnly || adult).map(a => a.ownerScriptId)));
+}
+
+// Returns the request to close with endReplyRewrite, or null when no app listens.
+async function announceReplyRewrite(contactId: string, threadId: string, msgIds: string[], reason: "redo" | "swipe"): Promise<Record<string, any> | null> {
+    const ids = Array.from(new Set((msgIds || []).filter(Boolean))).slice(0, 200);
+    if (!contactId || !threadId || !ids.length) return null;
+    const scripts = await _replyRewriteScripts();
+    if (!scripts.length) return null;
+    const requestId = `rewrite_${Date.now()}_${api.v1.random.int(1000, 9999)}`;
+    const request = { type: "naiphone:thread:replyRewrite", requestId, contactId, threadId, msgIds: ids, reason };
+    await new Promise<void>((resolve) => {
+        const finish = () => {
+            const entry = _pendingReplyRewrites.get(requestId);
+            if (!entry) return;
+            _pendingReplyRewrites.delete(requestId);
+            clearPendingTimer(timerId);
+            resolve();
+        };
+        const timerId = api.v1.timers.setTimeout(finish, REPLY_REWRITE_WAIT_MS);
+        _pendingReplyRewrites.set(requestId, { waiting: new Set(scripts), finish });
+        for (const s of scripts) void _sendDirectHookMessage(s, { ...request, phase: "start", updatedAt: Date.now() });
+    });
+    return request;
+}
+
+function handleReplyRewriteReady(fromScriptId: string, data: any): void {
+    const entry = _pendingReplyRewrites.get(String(data?.requestId || ""));
+    if (!entry) return;
+    entry.waiting.delete(fromScriptId);
+    if (!entry.waiting.size) entry.finish();
+}
+
+async function endReplyRewrite(request: Record<string, any>): Promise<void> {
+    for (const s of await _replyRewriteScripts()) await _sendDirectHookMessage(s, { ...request, phase: "end", updatedAt: Date.now() });
+}
+
 function formatExtHostError(err: unknown): string {
     if (err instanceof Error) {
         return err.message || err.name || "Error";
@@ -360,17 +409,20 @@ async function storyHasNonAdultInScene(sources: AdultCheckSources, tail: string,
         }
         if (keys.length && lorebookEntryKeysMentionedInText(tail, keys, wholeWord)) return true;
     }
-    if (hasLocationProvider()) {
-        const place = await locationChatPlace();
-        if (place.id) {
-            for (const c of nonAdultContacts) {
-                if (!(await hasOwnLocationSnapshot(c.lorebookId))) continue;
-                const loc = await resolveEffectiveLocation(c.lorebookId, { appId: "messenger", allowLiveQuery: false });
-                if (areLocationsCoLocated(place.loc, loc)) return true;
-            }
-        }
-    }
-    return false;
+    const here = await contactsInPersonaRoom();
+    return nonAdultContacts.some(c => here.indexOf(c.lorebookId) >= 0);
+}
+
+// 9.1.12: the age check of adultOnly apps for one chat: the members, the persona, and for a chat
+// in person everybody in the room. An error counts as "no".
+async function isExternalChatAllAdult(contactId: string, threadId: string, memberIds: string[], personaId: string): Promise<boolean> {
+    try {
+        const near = await contactsNearChat(contactId, threadId);
+        const everyone = Array.from(new Set([...memberIds, personaId, ...near])).filter(id => id && id !== SYSTEM_ID);
+        if (!everyone.length) return false;
+        const sources = await loadAdultCheckSources();
+        return everyone.every(id => isContactKnownAdultSync(id, sources));
+    } catch { return false; }
 }
 
 async function getActiveExternalContextBlocks(): Promise<string[]> {
@@ -414,6 +466,7 @@ async function getActiveExternalContextBlocks(): Promise<string[]> {
 }
 
 async function getActiveExternalChatContextBlocks(
+    contactId: string,
     threadId: string,
     placement: ExternalContextChatPlacement,
     memberIds: string[],
@@ -425,12 +478,7 @@ async function getActiveExternalChatContextBlocks(
         .sort((a, b) => a.priority - b.priority);
     if (!list.length) return [];
     const hasAdultBlock = list.some(e => e.adultOnly === true || _externalApps.get(e.appId)?.adultOnly === true);
-    let chatAllAdult = false;
-    if (hasAdultBlock && adultOn) {
-        const sources = await loadAdultCheckSources();
-        const everyone = Array.from(new Set([...memberIds, personaId])).filter(id => id && id !== SYSTEM_ID);
-        chatAllAdult = everyone.length > 0 && everyone.every(id => isContactKnownAdultSync(id, sources));
-    }
+    const chatAllAdult = hasAdultBlock && adultOn && await isExternalChatAllAdult(contactId, threadId, memberIds, personaId);
     const memberSet = new Set([...memberIds, personaId].filter(Boolean));
     const out: string[] = [];
     for (const entry of list) {
@@ -462,11 +510,7 @@ async function buildExternalChatStatusButtons(
     if (!btns.length) return [];
     const cleanMembers = Array.from(new Set([...memberIds, personaId])).filter(id => id && id !== SYSTEM_ID);
     const hasAdultBtn = btns.some(b => b.adultOnly === true || _externalApps.get(b.appId)?.adultOnly === true);
-    let chatAllAdult = false;
-    if (hasAdultBtn && adultOn) {
-        const sources = await loadAdultCheckSources();
-        chatAllAdult = cleanMembers.length > 0 && cleanMembers.every(id => isContactKnownAdultSync(id, sources));
-    }
+    const chatAllAdult = hasAdultBtn && adultOn && await isExternalChatAllAdult(contactId, threadId, cleanMembers, personaId);
     const out: UIPart[] = [];
     for (const btn of btns) {
         const manifest = _externalApps.get(btn.appId);
@@ -484,6 +528,11 @@ async function buildExternalChatStatusButtons(
             ...(btn.iconId ? { iconId: btn.iconId as any, text: labelSuffix } : { text: `${btn.emoji || manifest.emoji || "🧩"}${labelSuffix}` }),
             style,
             callback: async () => {
+                // 9.1.12: somebody can arrive after the chat was drawn. The redraw then hides the button.
+                if (isAdultOnly && !((await readAdultContentEnabled()) && await isExternalChatAllAdult(contactId, threadId, cleanMembers, personaId))) {
+                    await renderChatWindow(contactId, false);
+                    return;
+                }
                 if (btn.openMode === "app") {
                     await launchExternalPhoneApp(btn.appId, "deep_link", btnParams);
                 } else {

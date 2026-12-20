@@ -121,7 +121,7 @@ if (out.split(LITE_MARKER).length !== 2) {
 if (LITE) {
     out = out.replace(LITE_MARKER, "true");
     out = out.replace(/^name: (.*)$/m, (_, n) => "name: " + n + " Lite");
-    out = out.replace(/^description: /m, "description: NAIPhone Lite: the full phone without Lustron, Scrollr, Clickr and Bloomr. ");
+    out = out.replace(/^description: /m, "description: NAIPhone Lite, the full phone without Lustron, Scrollr, Clickr and Bloomr. ");
 }
 if (/\r/.test(out)) {
     console.error("join: a part has CR line endings; the script uses LF only");

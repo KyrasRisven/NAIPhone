@@ -75,6 +75,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     let _replaceMsgId = contextOptions?.replaceMsgId || "";
     if (_replaceMsgId) _redoMsgId = _replaceMsgId;
     let _userMsgId = "";
+    let _rewrite: Record<string, any> | null = null;
     // 9.1.7: set when the reply holds the stream sign-off marker.
     let _streamEndAsked = false;
     // Group turn-taking: decide the speaker unless someone already did.
@@ -262,6 +263,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             replyAsPersona: _replyAsPersona,
             ...(_replaceMsgId ? { replaceMsgId: _replaceMsgId } : {})
         };
+
+        // 9.1.12: before the context, so an app's blocks no longer count the old reply.
+        const _rewriteId = _alt ? _alt.msgId : _replaceMsgId;
+        if (_rewriteId) {
+            const _oldThread = (await getChatState()).threads[threadId] || [];
+            _rewrite = await announceReplyRewrite(contactId, threadId,
+                _alt ? [_rewriteId] : _oldThread.filter(m => isPartOfReply(m, _rewriteId)).map(m => m.id), _alt ? "swipe" : "redo");
+        }
 
         // Build the context. Context Preview (buildDebugContext) uses the same two functions.
         _chatGenStage = "build context";
@@ -1419,6 +1428,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         isGeneratingChat = false;
         _forcedGenSenderId = null;
         _redoMsgId = null;
+        if (_rewrite) void endReplyRewrite(_rewrite);
         {
             const c = await getAppCache();
             c.chat_sim_typing_for = "";
