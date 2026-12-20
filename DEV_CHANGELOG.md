@@ -4,6 +4,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### External apps API 1.13: TTS voices
+- External apps can call the `getTtsVoices` RPC to read the phone TTS defaults (`browser`, `voice`, `rate`, `pitch`) and non-group contact voice settings (`ttsVoice`, `ttsRate`, `ttsPitch`).
+
+### Streamr 1.45.0
+- Added `extClient.updateParts` (`app:update-parts`) and per-message 🔊 TTS playback using `getTtsVoices` and `nai-tts-cue` (QuickJS-safe regexes with no `/u` flag; debug toasts gated on `enableDebug`).
+- Added `"pov"` to `StreamCameraRig` (planner prompts, image protocol, camera tags, Director, Go Live, presence, IRL encounters, `hideCameraGearInImagePrompt`) and host-only `body_cam` camera angle preset.
+- Added `"not_streaming"` category and `isRolePlayMode` flow (`🎭 Role Play` button in Lobby; skips profile overwrite, `recordChannelHistory`, payout, stats, and recap modal).
+- Added opt-in `spiceColorTheme` setting (default `false`) applying `SPICE_THEMES` (levels 1–5) across Lobby, Go Live, Watch, and Host dock.
+
 ### Adult-only story blocks
 - `getActiveExternalContextBlocks` takes the phone history text of the same context build. The age check (`storyHasNonAdultInScene`) reads its last 3000 characters together with the story tail. Before, a character under 18 who was named only in a recent chat did not stop the block.
 

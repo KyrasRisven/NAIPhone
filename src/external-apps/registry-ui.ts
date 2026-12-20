@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.13";  // 9.1.12: 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.13";  // 9.1.12: 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;

@@ -26,6 +26,10 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Settings › Chats › Roleplay › when you tick two boxes quickly, both now stay ticked.
 - Fixed: Location Chat › when you arrive at a place and no room is set for you, the people in its rooms now join the chat. Before, Mapr showed them "With You", but the chat said "nobody here" (needs Mapr 1.0.59).
 - Fixed: Streamr › when no room is set for the streamer, the contacts at the same place now count as nearby, so they can join the stream as guests. Before, Streamr put them in another part of the place (Streamr 1.44.2, needs Mapr 1.0.59).
+- New: Streamr › 🔊 voice buttons on stream lines and chat messages use the phone's TTS settings and each contact's voice (Streamr 1.45.0, needs NAIPhone 9.1.12 or newer for contact voices).
+- New: Streamr › First-Person POV camera option in planners, Director, and Go Live, plus a host-only Body Cam camera angle (Streamr 1.45.0).
+- New: Streamr › Not Streaming (off-air) category and a 🎭 Role Play button in the Lobby that starts with Body Cam and Not Streaming and skips stream stats and payouts (Streamr 1.45.0).
+- New: Streamr › optional Spiciness color theme in Settings › Display & Chat that tints Streamr screens from cyan (1) to pink (5). Off by default (Streamr 1.45.0).
 
 ## 9.1.11
 - New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.

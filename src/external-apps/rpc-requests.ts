@@ -36,6 +36,38 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             });
             return;
         }
+        // 9.1.12 (API 1.13): per-contact TTS voice settings and phone-wide TTS defaults for external apps.
+        if (method === "getTtsVoices") {
+            const st = await getChatState();
+            const prefs = await getPrefs();
+            const contacts = [];
+            for (const c of st.contacts) {
+                if (!c || c.isGroup)
+                    continue;
+                let disp = "";
+                try { disp = await resolveDisplayName(c.lorebookId); } catch {}
+                contacts.push({
+                    lorebookId: String(c.lorebookId || ""),
+                    displayName: String(disp || c.displayName || ""),
+                    rawName: String(c.displayName || ""),
+                    fullName: String(c.fullName || ""),
+                    charId: String(c.charId || ""),
+                    ttsVoice: String(c.ttsVoice || ""),
+                    ttsRate: c.ttsRate,
+                    ttsPitch: c.ttsPitch
+                });
+            }
+            await reply(true, {
+                defaults: {
+                    browser: prefs.ttsBrowser === true,
+                    voice: String(prefs.ttsBrowserVoice || ""),
+                    rate: prefs.ttsRate,
+                    pitch: prefs.ttsPitch
+                },
+                contacts
+            });
+            return;
+        }
         if (method === "getContacts") {
             const st = await getChatState();
             const prefs = await getPrefs();

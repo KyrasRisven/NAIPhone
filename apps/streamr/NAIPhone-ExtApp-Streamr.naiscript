@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1798036400000
-version: 1.44.2
+updatedAt: 1798037000000
+version: 1.45.0
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -309,6 +309,15 @@ class NAIPhoneExternalAppClient {
     });
   }
 
+  // 1.45.0: Patch parts in the host phone window (used for browser TTS cues via nai-tts-cue).
+  async updateParts(parts: Array<Record<string, any>>): Promise<void> {
+    await this.sendToHost({
+      type: "app:update-parts",
+      appId: this.manifest.appId,
+      parts
+    });
+  }
+
   async setStoryContext(opts: {
     header?: string;
     body: string;
@@ -543,7 +552,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.44.2",
+  version: "1.45.0",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -1008,7 +1017,7 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "- Stay true to ${CHAR_NAME}'s personality, habits, and what is realistic at this place and time.",
       "- The stream must fit the place: a cafe gives a quiet chat or study stream, a gym gives a workout stream, a street gives an IRL walk.",
       "- STYLE is the closest normal stream style. Choose one of: ${STYLE_CHOICES}.",
-      "- CAMERA is one of: webcam, phone_carrying, phone_set_down. Away from a desk, use a phone.",
+      "- CAMERA is one of: webcam, phone_carrying, phone_set_down, first_person_pov. Away from a desk, use a phone or first-person POV.",
       "- DURATION is how many minutes the stream lasts. Use at least ${MIN_DURATION}. Fit it to the activity and to any plans ${CHAR_NAME} has next (class, work, a date, sleep, an appointment in the story or lore).",
       "- Output ONLY these lines:",
       "DECISION: <STREAM or DECLINE>",
@@ -1017,7 +1026,7 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "STYLE: <one style>",
       "TITLE: <stream title in ${CHAR_NAME}'s voice, under 70 chars>",
       "ACTIVITY: <one sentence: what ${CHAR_NAME} does on stream at this place>",
-      "CAMERA: <webcam, phone_carrying, or phone_set_down>",
+      "CAMERA: <webcam, phone_carrying, phone_set_down, or first_person_pov>",
       "BACKGROUND: <comma-separated image tags for the place>",
       "DURATION: <minutes, a number>",
       "NEXT_PLAN: <what ${CHAR_NAME} does after the stream, or none>"
@@ -1036,7 +1045,7 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "STYLE: <style>",
       "TITLE: <stream title>",
       "ACTIVITY: <one sentence>",
-      "CAMERA: <webcam, phone_carrying, or phone_set_down>",
+      "CAMERA: <webcam, phone_carrying, phone_set_down, or first_person_pov>",
       "BACKGROUND: <comma-separated place tags>",
       "DURATION: <minutes, at least ${MIN_DURATION}, fit to their next plans>",
       "NEXT_PLAN: <what they do after, or none>"
@@ -1059,13 +1068,13 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "- ${CHAR_NAME} does not change clothes before the stream starts. The stream starts in exactly these clothes.",
       "- Stay true to ${CHAR_NAME}'s personality, habits, and the place and time.",
       "- STYLE is the closest normal stream style. Choose one of: ${STYLE_CHOICES}.",
-      "- CAMERA is one of: webcam, phone_carrying, phone_set_down.",
+      "- CAMERA is one of: webcam, phone_carrying, phone_set_down, first_person_pov.",
       "- DURATION is how many minutes the stream lasts. Use at least ${MIN_DURATION}.",
       "- Output ONLY these lines:",
       "STYLE: <one style>",
       "TITLE: <stream title in ${CHAR_NAME}'s voice, under 70 chars>",
       "ACTIVITY: <one sentence: what ${CHAR_NAME} does on stream in these clothes>",
-      "CAMERA: <webcam, phone_carrying, or phone_set_down>",
+      "CAMERA: <webcam, phone_carrying, phone_set_down, or first_person_pov>",
       "BACKGROUND: <comma-separated image tags for the place>",
       "DURATION: <minutes, a number>",
       "NEXT_PLAN: <what ${CHAR_NAME} does after the stream, or none>"
@@ -1081,7 +1090,7 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "STYLE: <style>",
       "TITLE: <stream title>",
       "ACTIVITY: <one sentence>",
-      "CAMERA: <webcam, phone_carrying, or phone_set_down>",
+      "CAMERA: <webcam, phone_carrying, phone_set_down, or first_person_pov>",
       "BACKGROUND: <comma-separated place tags>",
       "DURATION: <minutes, at least ${MIN_DURATION}>",
       "NEXT_PLAN: <what they do after, or none>"
@@ -1167,9 +1176,9 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
     default: [
       "[ LIVESTREAM CAMERA IMAGE PROTOCOL ]",
       "Output ONE Stable Diffusion prompt showing what the viewer sees on ${CHAR_NAME}'s livestream video feed at THIS exact moment.",
-      "Format strictly as one scene block in ⦗ ⦘ followed by character block(s) in ⟬ ⟭:",
+      "Format as one scene block in ⦗ ⦘ followed by character block(s) in ⟬ ⟭ for people who are actually visible:",
       "⦗RATING, SUBJECT_TAGS, STREAM_FRAMING, SCENE_DESC, LOCATION_TAGS⦘",
-      "⟬⟨${CHAR_NAME}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭",
+      "⟬⟨${CHAR_NAME}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭ (only if ${CHAR_NAME} is visible; omit this block for first-person POV)",
       "${COHOST_IMAGE_RULE}",
       "",
       "Rules:",
@@ -1177,17 +1186,19 @@ const STREAMR_INSTRUCTION_CATALOG: Record<string, {
       "- RATING: ${RATING_GUIDANCE}",
       "- SUBJECT_TAGS: ${SUBJECT_TAG_RULE}",
       "- STREAM_FRAMING: Frame as an authentic livestream broadcast view (e.g. \"webcam view, looking at viewer, desk, microphone\" or \"tripod camera, ring light catchlights\"). NEVER draw fake chat boxes, text overlays, buttons, split screens, or panels inside the image.",
+      "- If the camera is first-person POV, the camera wearer is behind the camera: do not draw their face or body or include their character block; show the scene and people ahead, with only hands/forearms at the frame edge when the action needs them.",
       "- NAME & APPEARANCE: Keep ⟨${CHAR_NAME}⟩ inside chevrons exactly as spelled. Put only established constant physical traits inside ⦇ ⦈ (do not invent traits). If Hex appearance changes apply, reflect them.",
       "- CLOTHES & ACTION: Keep clothing consistent with their current stream outfit. If any clothing item is removed, delete those tags and reflect remaining wear/bare skin (e.g. topless, underwear, nude). Conversely, if ${CHAR_NAME} puts clothes back on or dresses up, ADD those garment tags back and REMOVE topless/nude/bare-chest tags so they are visibly dressed again."
     ].join("\n"),
     xialongDefault: [
       "[ LIVESTREAM CAMERA IMAGE PROTOCOL ]",
       "Write ONE comma-separated Stable Diffusion prompt for ${CHAR_NAME}'s live video feed right now using exact tortoise-shell brackets:",
-      "⦗RATING, SUBJECT_TAGS, webcam view, SCENE_DESC, LOCATION_TAGS⦘",
-      "⟬⟨${CHAR_NAME}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭",
+      "⦗RATING, SUBJECT_TAGS, STREAM_FRAMING, SCENE_DESC, LOCATION_TAGS⦘",
+      "⟬⟨${CHAR_NAME}⟩, ⦇CONSTANT_APPEARANCE⦈, CLOTHES, EXPRESSION, POSE_AND_ACTION⟭ (only if ${CHAR_NAME} is visible; omit this block for first-person POV)",
       "${COHOST_IMAGE_RULE}",
       "- RATING: ${RATING_GUIDANCE}",
       "- SUBJECT_TAGS: ${SUBJECT_TAG_RULE}",
+      "- If the camera is first-person POV, the camera wearer is behind the camera: do not draw their face or body or include their character block; show the scene and people ahead, with only hands/forearms at the frame edge when the action needs them.",
       "- Keep ⟨${CHAR_NAME}⟩ in chevrons. No fake UI text, no split screen, no panels. Update clothing tags accurately both when clothes are taken off AND when clothes are put back on."
     ].join("\n")
   },
@@ -1444,7 +1455,7 @@ async function getStreamrInstruction(key: string, vars?: Record<string, string>)
 // PART 4: Data Types, Categories, Superchat Tiers & Persistent Storage
 // ============================================================================
 
-type StreamCategoryKey = "chatting" | "gaming" | "irl" | "asmr" | "cosplay" | "fitness" | "story" | "location" | "clothing" | "custom" | "custom_private" | "lewd" | "private" | "vip";
+type StreamCategoryKey = "chatting" | "gaming" | "irl" | "asmr" | "cosplay" | "fitness" | "story" | "location" | "clothing" | "custom" | "custom_private" | "lewd" | "private" | "vip" | "not_streaming";
 type StreamAspect = "H" | "V" | "S";
 type StreamChatBoxHeight = "short" | "medium" | "high";
 
@@ -1459,8 +1470,11 @@ type StreamCategoryDef = {
   isOneOnOne?: boolean;
 };
 
+function isNotStreamingCategory(category: StreamCategoryKey): boolean {
+  return category === "not_streaming";
+}
 function isOneOnOneCategory(category: StreamCategoryKey): boolean {
-  return category === "private" || category === "vip" || category === "custom_private";
+  return category === "private" || category === "vip" || category === "custom_private" || category === "not_streaming";
 }
 // 1.25.0: "custom_private" is the 1-on-1 form of a custom stream (the 1-on-1 toggle). It has no chip of its own.
 function isCustomCategory(category: StreamCategoryKey): boolean {
@@ -1582,6 +1596,14 @@ const STREAM_CATEGORIES: StreamCategoryDef[] = [
     fullLabel: "VIP Exclusive Stream",
     sceneHint: "exclusive 1-on-1 VIP stream booked or earned by a top supporter, personal webcam or tripod view, warm flattering lighting, attentive direct eye contact, eager to entertain the VIP guest",
     isOneOnOne: true
+  },
+  {
+    key: "not_streaming",
+    emoji: "📵",
+    shortLabel: "Not Streaming",
+    fullLabel: "Not Streaming",
+    sceneHint: "off-air candid scene with no livestream audience — only the people present (co-hosts/guests and player) are here, no random viewers or live chat",
+    isOneOnOne: true
   }
 ];
 
@@ -1623,6 +1645,9 @@ function buildDefiniteCameraViewTags(
   rig: StreamCameraRig,
   carryMode: StreamPhoneCarryMode
 ): string {
+  if (rig === "pov") {
+    return "first-person view, pov, camera wearer perspective, eye-level camera angle, wide-angle lens, looking forward, immersive candid framing";
+  }
   if (rig === "webcam") {
     if (category === "gaming") return "webcam view, eye-level shot, upper body, looking at viewer, gaming desk setup, ring light catchlights, headset on, monitor glow";
     if (category === "asmr") return "close-up webcam view, eye-level shot, close-up, intimate framing, studio microphone in foreground, soft warm lighting";
@@ -1654,6 +1679,9 @@ function buildCameraViewTags(
   carryMode: StreamPhoneCarryMode
 ): string {
   if (_definiteCameraTags) return buildDefiniteCameraViewTags(category, rig, carryMode);
+  if (rig === "pov") {
+    return "first-person view, pov, from the camera wearer's perspective, immersive livestream framing, looking forward";
+  }
   if (rig === "webcam") {
     if (category === "gaming") {
       return "webcam view, looking at viewer, gaming desk setup, ring light catchlights, headset on, monitor glow";
@@ -2346,8 +2374,8 @@ function updateBackgroundTagsForMobileMove(opts: {
   const llmBg = String(opts.modelBgTags || "").trim();
   const isUnchangedToken = !llmBg || /^(same|unchanged|none)$/i.test(llmBg);
 
-  // Only allow background/setting shifts when carrying the phone (or if LLM explicitly updated on a mobile phone beat)
-  if (opts.rig !== "phone" || opts.carryMode !== "carrying") {
+  // Only allow background/setting shifts when carrying the phone or using a first-person POV camera
+  if (opts.rig !== "pov" && (opts.rig !== "phone" || opts.carryMode !== "carrying")) {
     return prevBg;
   }
 
@@ -2590,7 +2618,7 @@ function buildStreamerPollGoalOffers(stream: ActiveStreamSession, t: StreamrTags
   return out;
 }
 
-type StreamCameraRig = "webcam" | "phone";
+type StreamCameraRig = "webcam" | "phone" | "pov";
 
 // 1.9.0: What the location planner decided for a location stream.
 type StreamLocationPlan = {
@@ -2834,6 +2862,8 @@ type ActiveStreamSession = {
   noiseReaction?: StreamNoiseReaction | null;
   // 1.14.0: A stream that the player hosts. streamerId is the persona then, and executePlayerHostBeat runs it.
   isPlayerHost?: boolean;
+  // 1.45.0: Role Play mode (Body Cam + Not Streaming, no stream stats or payout recorded).
+  isRolePlayMode?: boolean;
   micMuted?: boolean;
   // 1.14.0: the mic state when the host said the last line. The subtitle shows that state, not the state now.
   speechMuted?: boolean;
@@ -2940,6 +2970,8 @@ type StreamrSettings = {
   // 1.44.0: The newest message is at the top of the chat and of the chat box on the image. False by default: the
   // newest message is at the bottom.
   chatNewestAtTop: boolean;
+  // 1.45.0: Tint Streamr screens by spiciness level (1 cyan to 5 pink). False by default.
+  spiceColorTheme: boolean;
   // 1.22.0: The live chat on the stream image (see "Watch layout"), and the corner of the box. Off by default.
   chatOverlayMode: ChatOverlayMode;
   chatOverlayCorner: ChatOverlayCorner;
@@ -4574,6 +4606,7 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
     irlEncounterEvents: (["off", "mixed", "often"] as string[]).includes(rawSettings.irlEncounterEvents) ? rawSettings.irlEncounterEvents : "mixed",
     chatBoxHeight: (rawSettings.chatBoxHeight === "short" || rawSettings.chatBoxHeight === "medium") ? rawSettings.chatBoxHeight : "high",
     chatNewestAtTop: rawSettings.chatNewestAtTop === true,
+    spiceColorTheme: rawSettings.spiceColorTheme === true,
     chatOverlayMode: rawSettings.chatOverlayMode === "box" || rawSettings.chatOverlayMode === "danmaku" ? rawSettings.chatOverlayMode : "off",
     chatOverlayCorner: rawSettings.chatOverlayCorner === "bottom_right" || rawSettings.chatOverlayCorner === "top_left" ? rawSettings.chatOverlayCorner : "bottom_left",
     streamerTextSize: normalizeStreamerTextPx(rawSettings.streamerTextSize),
@@ -4659,11 +4692,11 @@ async function loadStreamrState(): Promise<StreamrStorageData> {
       spiciness: Math.max(1, Math.min(5, Number(s.spiciness) || 1)),
       aspect: (s.aspect === "V" || s.aspect === "S") ? s.aspect : "H",
       autoCamera: s.autoCamera !== false,
-      cameraRig: s.cameraRig === "phone" ? "phone" : "webcam",
+      cameraRig: s.cameraRig === "phone" || s.cameraRig === "pov" ? s.cameraRig : "webcam",
       phoneCarryMode: s.phoneCarryMode === "set_down" ? "set_down" : "carrying",
       cameraViewTags: String(s.cameraViewTags || ""),
       backgroundTags: String(s.backgroundTags || ""),
-      viewers: Math.max(1, Math.trunc(Number(s.viewers) || 120)),
+      viewers: s.category === "not_streaming" ? 0 : Math.max(1, Math.trunc(Number(s.viewers) || 120)),
       totalTips: Math.max(0, Math.trunc(Number(s.totalTips) || 0)),
       beatCount: Math.max(0, Math.trunc(Number(s.beatCount) || 0)),
       currentOutfit: String(s.currentOutfit || ""),
@@ -7294,6 +7327,7 @@ async function executeStreamBeat(opts: {
     }
 
     const oneOnOne = isOneOnOneCategory(stream.category);
+    const notStreaming = isNotStreamingCategory(stream.category);
     const channelProfile = oneOnOne
       ? null
       : await ensureStreamerChannelProfile(
@@ -7360,7 +7394,9 @@ async function executeStreamBeat(opts: {
 
     const activeCamTags = stream.cameraViewTags || buildCameraViewTags(stream.category, stream.cameraRig, stream.phoneCarryMode);
     const activeBgTags = stream.backgroundTags || generateInitialBackgroundTags(stream.category, String(bundle?.storyContext || ""));
-    const rigGuidance = stream.cameraRig === "phone"
+    const rigGuidance = stream.cameraRig === "pov"
+      ? `First-person POV stream (camera follows ${stream.streamerName}'s viewpoint). Frame the scene from their eye-level perspective; do not show their face or body as if filming them. Show only hands or forearms when they interact with something. Camera tags: ${activeCamTags}.`
+      : stream.cameraRig === "phone"
       ? (stream.phoneCarryMode === "carrying"
           ? `Phone stream (CARRYING phone in hand / selfie-style — if ${stream.streamerName} walks or moves to a new spot/room, update BACKGROUND tags to match the new setting!). Camera tags: ${activeCamTags}.`
           : `Phone stream (PHONE SET DOWN on stand/surface, hands-free view — background stays fixed unless ${stream.streamerName} picks up the phone and moves). Camera tags: ${activeCamTags}.`)
@@ -7384,7 +7420,9 @@ async function executeStreamBeat(opts: {
         : `- ${rv.handle} [REGULAR · ${rv.badge}] — Personality: ${rv.personaDescription} | Typing style: ${rv.typingStyle}`
     ).join("\n");
 
-    const allowedViewersRule = oneOnOne
+    const allowedViewersRule = notStreaming
+      ? `NOT STREAMING (OFF-AIR) — There is NO livestream and NO audience! Do NOT generate any viewers, random usernames, or crowd chat messages. Only ${stream.streamerName}, any co-hosts/guests, and "${playerName}" are here. Under CHAT:, output only "NONE".`
+      : oneOnOne
       ? `THIS IS A PRIVATE 1-ON-1 STREAM — ONLY "${playerName}" is watching! Do NOT generate any other viewers, random usernames, or crowd chat messages. Under CHAT:, output only "NONE".`
       : `Pull viewer usernames ONLY from ${stream.streamerName}'s channel roster below (do NOT invent new @handles):\n${rosterLinesForPrompt}`;
 
@@ -7400,7 +7438,9 @@ async function executeStreamBeat(opts: {
           ? `${samplePower} | vip | <comment matching ${samplePower}'s wants and typing style>\n${sampleReg} | sub | <comment matching ${sampleReg}'s personality and typing style>\n[${watchers[0].displayName}] | contact | <in-character comment on what ${stream.streamerName} is doing>`
           : `${samplePower} | vip | <comment matching ${samplePower}'s wants and typing style>\n${sampleReg} | sub | <comment matching ${sampleReg}'s personality and typing style>`);
 
-    const chatNoticeRule = oneOnOne
+    const chatNoticeRule = notStreaming
+      ? `- Because this is NOT a livestream (off-air), there is no audience and no random chat. ${stream.streamerName} and any co-hosts/guests only talk directly with "${playerName}" and each other — never address a crowd or "chat".`
+      : oneOnOne
       ? (hexSnap.active
           ? (hexSnap.othersNotice
               ? `- IMPORTANT (HEX VISIBILITY): ${playerName} (your sole 1-on-1 viewer) CAN clearly see/hear the supernatural change or strange behavior on camera.`
@@ -7415,6 +7455,9 @@ async function executeStreamBeat(opts: {
     const eventParts: string[] = [];
     eventParts.push(`Stream Category: ${catDef.fullLabel} (${catDef.sceneHint}).`);
     eventParts.push(`Camera Setup: ${rigGuidance}`);
+    if (stream.cameraRig === "pov") {
+      eventParts.push(`POV IMAGE RULE: The image is seen through ${stream.streamerName}'s own eyes, not a camera filming them. Show the room, activity, and people in front of them; never show their face or a third-person view of their body. Include only hands/forearms at the frame edge when the action needs them.`);
+    }
     eventParts.push(`Background Setting Tags: ${activeBgTags}.`);
     if (beatGuests.length) {
       const gNames = joinGuestNames(beatGuests.map((g) => g.name));
@@ -7551,7 +7594,9 @@ async function executeStreamBeat(opts: {
     }
 
     if (opts.mode === "start") {
-      if (stream.category === "vip") {
+      if (notStreaming) {
+        eventParts.push(`THIS MOMENT: ${stream.streamerName} is NOT streaming right now (off-air) — just hanging out with "${playerName}"${beatGuests.length ? ` and ${joinGuestNames(beatGuests.map((g) => g.name))}` : ""}. Show their natural opening moment together with no livestream audience.`);
+      } else if (stream.category === "vip") {
         eventParts.push(`THIS MOMENT: ${stream.streamerName} has just started this exclusive 1-on-1 VIP stream for "${playerName}"! Show their warm, appreciative opening greeting thanking "${playerName}" for booking/earning this special VIP session and asking what they'd like to see or do.`);
       } else if (isPrivateLike(stream.category)) {
         eventParts.push(`THIS MOMENT: ${stream.streamerName} has just opened a private 1-on-1 stream with "${playerName}"! Show their natural opening camera check and greeting directly to "${playerName}" at their normal baseline personality.`);
@@ -8032,7 +8077,7 @@ async function executeStreamBeat(opts: {
     }
 
     if (curOneOnOne) {
-      cur.viewers = 1;
+      cur.viewers = isNotStreamingCategory(cur.category) ? 0 : 1;
     } else {
       const superBoost = opts.mode === "superchat" ? Math.round((opts.superchatAmount || 50) * 0.18)
         : opts.mode === "menu" && opts.menuItem ? Math.round(opts.menuItem.cost * 0.12) : 0;
@@ -8096,6 +8141,7 @@ async function executeStreamBeat(opts: {
       cur.moodState = moodPrep;
     }
     for (const cl of parsed.chatLines) {
+      if (isNotStreamingCategory(cur.category) && cl.kind === "viewer") continue;
       cur.chatLog.push(cl);
     }
     markChannelLoreUses(latestState, stream, lore.used, parsed.chatLines, opts.playerComment || "");
@@ -9026,7 +9072,7 @@ async function planClothingStream(opts: {
   const styleRaw = getLine("STYLE").toLowerCase().replace(/[^a-z]/g, "");
   const baseStyle = (styleChoices.includes(styleRaw as StreamCategoryKey) ? styleRaw : "chatting") as StreamCategoryKey;
   const cameraRaw = getLine("CAMERA").toLowerCase();
-  const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && !atHome ? "phone" : "webcam");
+  const rig: StreamCameraRig = /pov|first[\s_-]*person/.test(cameraRaw) ? "pov" : /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && !atHome ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
   const placeLabel = (locName || (!knownPlace && opts.placeHint) || (atHome ? "home" : "their room")).slice(0, 80);
   const bgFromModel = getLine("BACKGROUND").slice(0, 300);
@@ -9234,7 +9280,7 @@ async function planLocationStream(opts: {
   const styleRaw = getLine("STYLE").toLowerCase().replace(/[^a-z]/g, "");
   const baseStyle = (styleChoices.includes(styleRaw as StreamCategoryKey) ? styleRaw : "chatting") as StreamCategoryKey;
   const cameraRaw = getLine("CAMERA").toLowerCase();
-  const rig: StreamCameraRig = /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && loc.isHome !== true ? "phone" : "webcam");
+  const rig: StreamCameraRig = /pov|first[\s_-]*person/.test(cameraRaw) ? "pov" : /phone/.test(cameraRaw) ? "phone" : /webcam/.test(cameraRaw) ? "webcam" : (knownPlace && loc.isHome !== true ? "phone" : "webcam");
   const carryMode: StreamPhoneCarryMode = /carry|hand|selfie|walk/.test(cameraRaw) ? "carrying" : "set_down";
   // 1.12.10: With a tracked place, its name and tags win over the AI's PLACE and BACKGROUND lines.
   const placeLabel = ((knownPlace && locName) || (!knownPlace && opts.placeHint) || getLine("PLACE") || locName || "their current spot").slice(0, 80);
@@ -9781,7 +9827,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     // 1.23.0: An empty box keeps the old description. A custom stream with no text at all uses the default hint.
     if (isCustomCategory(categoryDraft)) cur.customDescription = customDescDraft.trim().slice(0, CUSTOM_STREAM_DESC_MAX) || cur.customDescription || "";
     if (isOneOnOneCategory(categoryDraft)) {
-      cur.viewers = 1;
+      cur.viewers = isNotStreamingCategory(categoryDraft) ? 0 : 1;
       // 1.8.7: A 1-on-1 stream has no crowd, so a poll and pinned contacts in chat make no sense there.
       // The tip goal stays, because the player's Superchats still count toward it.
       cur.poll = null;
@@ -9819,7 +9865,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     }
     setStreamGuests(cur, nextGuests);
     cur.cameraRig = rigDraft;
-    cur.phoneCarryMode = carryDraft;
+    cur.phoneCarryMode = rigDraft === "phone" ? carryDraft : "set_down";
     cur.cameraViewTags = camTagsDraft.trim() || buildCameraViewTags(categoryDraft, rigDraft, carryDraft);
     cur.backgroundTags = bgTagsDraft.trim() || generateInitialBackgroundTags(categoryDraft, "");
     // 1.32.0: A seed that the player changed goes to the camera setup after these edits. An empty box drops the
@@ -9840,7 +9886,7 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
     const gLbl = tagEnum(dirScoped(categoryDraft), "goals") === "never" ? "" : goalLabelDraft.trim();
     setGoalByHand(cur, gLbl, Math.max(50, parseInt(goalTargetDraft.replace(/[^\d]/g, ""), 10) || 500));
     // 1.44.1: The phone rig moves the player's own stream to the player, as "Switch to Phone" does.
-    if (cur.isPlayerHost && cur.awayFromDesk && rigDraft === "phone") {
+    if (cur.isPlayerHost && cur.awayFromDesk && (rigDraft === "phone" || rigDraft === "pov")) {
       cur.awayFromDesk = false;
       cur.awayBannerSeen = false;
       delete cur.awayCamByHand;
@@ -10173,7 +10219,8 @@ async function openStreamDirectorModal(drafts?: StreamDirectorDrafts): Promise<v
             style: { gap: "4px", marginBottom: "5px" },
             content: ([
               ["webcam", "💻 Webcam"],
-              ["phone", "📱 Phone"]
+              ["phone", "📱 Phone"],
+              ["pov", "🎥 First-Person POV"]
             ] as [StreamCameraRig, string][]).map(([rm, lbl]) => {
               const sel = rigDraft === rm;
               return vui.part.button({
@@ -10515,6 +10562,7 @@ type StreamrSettingsDrafts = {
   encEvents: IrlEncounterEvents;
   chatHeight: StreamChatBoxHeight;
   newestTop: boolean;
+  spiceColor: boolean;
   ovMode: ChatOverlayMode;
   ovCorner: ChatOverlayCorner;
   textSize: string;
@@ -10561,6 +10609,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
   let encEvents: IrlEncounterEvents = drafts ? drafts.encEvents : state.settings.irlEncounterEvents;
   let chatHeight: StreamChatBoxHeight = drafts ? drafts.chatHeight : state.settings.chatBoxHeight;
   let newestTop = drafts ? drafts.newestTop : state.settings.chatNewestAtTop;
+  let spiceColor = drafts ? drafts.spiceColor : state.settings.spiceColorTheme;
   let ovMode: ChatOverlayMode = drafts ? drafts.ovMode : state.settings.chatOverlayMode;
   let ovCorner: ChatOverlayCorner = drafts ? drafts.ovCorner : state.settings.chatOverlayCorner;
   let textSize = drafts ? drafts.textSize : String(state.settings.streamerTextSize);
@@ -10596,7 +10645,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
     ...(_cfgOpenGroup === gid ? [vui.part.column({ style: { width: "100%", padding: "2px 4px 6px", gap: "0", margin: "0" }, content })] : [])
   ];
   const currentDrafts = (): StreamrSettingsDrafts => ({
-    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, newestTop, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap, readData, tagSync, liveSync
+    handle: handleDraft, cameoRate, injectCtx, bgLive, showImgPromptBtn, enforceOutfit, steadySeed, lockPlace, definiteCam, hideGear, syncCloset, syncLoc, autoReact, chanLore, encRate, encGroups, encEvents, chatHeight, newestTop, spiceColor, ovMode, ovCorner, textSize, ovWidth, ovHeight, ovLong, chatSize, defAspect, defSpice, rigPoll, playerEnds, useTags, loreCap, readData, tagSync, liveSync
   });
 
   modalHandle = await extNavModalOpen({
@@ -10686,6 +10735,13 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
                     callback: async () => { newestTop = top; if (modalHandle) await modalHandle.refresh(); }
                   }))
                 ]
+              }),
+              // 1.45.0: Optional spiciness color theme across Lobby, Go Live, Watch, and Host dock.
+              vui.part.checkboxInput({
+                label: "Spiciness color theme: tint Streamr screens by spiciness level (1 cyan to 5 pink)",
+                initialValue: spiceColor,
+                style: { margin: "0 0 6px", background: "transparent", border: "none" },
+                onChange: (v) => { spiceColor = v; }
               }),
               // 1.22.2: The size of the streamer's action and words (under the image, and the Cinema caption).
               vui.part.row({
@@ -11141,6 +11197,7 @@ async function openStreamrSettingsModal(drafts?: StreamrSettingsDrafts): Promise
               st.settings.irlEncounterEvents = encEvents;
               st.settings.chatBoxHeight = chatHeight;
               st.settings.chatNewestAtTop = newestTop;
+              st.settings.spiceColorTheme = spiceColor;
               st.settings.chatOverlayMode = ovMode;
               st.settings.chatOverlayCorner = ovCorner;
               st.settings.streamerTextSize = normalizeStreamerTextPx(textSize);
@@ -11916,7 +11973,7 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
     phoneCarryMode: rigInit.carryMode,
     cameraViewTags: initCamTags,
     backgroundTags: initBgTags,
-    viewers: startViewersFromTags(startTags, isOneOnOneCategory(_lobbyCategory), 65, 920),
+    viewers: isNotStreamingCategory(_lobbyCategory) ? 0 : startViewersFromTags(startTags, isOneOnOneCategory(_lobbyCategory), 65, 920),
     totalTips: 0,
     beatCount: 0,
     currentOutfit: "",
@@ -11939,7 +11996,9 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
         kind: "system",
         authorName: "Streamr",
         // 1.12.8: A VTuber stream names the avatar, and it never names the real place.
-        text: _lobbyCategory === "vip"
+        text: isNotStreamingCategory(_lobbyCategory)
+          ? `📵 Off-air scene started with ${vtuberNameFromTags(startTags) || target.displayName}`
+          : _lobbyCategory === "vip"
           ? `👑 Exclusive VIP 1-on-1 stream started with ${vtuberNameFromTags(startTags) || target.displayName}`
           : isPrivateLike(_lobbyCategory)
           ? `🔒 Private 1-on-1 stream started with ${vtuberNameFromTags(startTags) || target.displayName} (only you are watching)`
@@ -11973,6 +12032,7 @@ async function prepareNewLivestream(target: HostContactEntry): Promise<boolean> 
 // Record compact text-only persistent channel memory (~200 bytes, zero images)
 // 1.8.7: Both the End button and a stream replacement call this. Before 1.8.7, a replaced stream left no history.
 function recordChannelHistory(state: StreamrStorageData, s: ActiveStreamSession): void {
+  if (s.isRolePlayMode) return;
   // 1.17.0: Needr learns that the streamer spent time with chat.
   noteStreamEndToNeedr(s);
   const prev = state.channelHistory[s.streamerId];
@@ -12603,9 +12663,9 @@ function normalizeEncounterFields(s: any): Partial<ActiveStreamSession> {
 
 type StreamPlaceInfo = { known: boolean; isPublic: boolean; locationId: string; name: string; category: string };
 
-// 1.27.0: An IRL stream, or a From Location stream on a phone, is out in public unless the player says otherwise.
+// 1.27.0: An IRL stream, or a From Location stream on a phone or POV camera, is out in public unless the player says otherwise.
 function defaultStandInPublic(s: { category: StreamCategoryKey; cameraRig?: StreamCameraRig }): boolean {
-  return s.category === "irl" || (s.category === "location" && s.cameraRig === "phone");
+  return s.category === "irl" || (s.category === "location" && (s.cameraRig === "phone" || s.cameraRig === "pov"));
 }
 
 // 1.28.0: The Hook D status from the host (host API 1.8, NAIPhone 9.1.9). "on" is true when a location app runs
@@ -12724,7 +12784,7 @@ async function prepareEncounterForBeat(
   if (!manual) {
     const pct = ENCOUNTER_RATE_PCT[state.settings.irlEncounterRate] || 0;
     if (!pct || o.background || o.mode === "start" || beatNo < 2) return none;
-    if (s.cameraRig !== "phone" || s.camPaused === true) return none;
+    if ((s.cameraRig !== "phone" && s.cameraRig !== "pov") || s.camPaused === true) return none;
     if (typeof s.lastEncounterBeat === "number" && beatNo - s.lastEncounterBeat <= ENCOUNTER_COOLDOWN_BEATS) return none;
     // Roll before the place call, so most beats cost no call.
     if (api.v1.random.int(1, 100) > pct) return none;
@@ -13476,7 +13536,7 @@ function stealthBadge(s: ActiveStreamSession): ExtUiNode[] {
 // writes the IMAGE line, so it costs no text tokens. "Next beat" clears the angle after one image, and "Lock" keeps
 // it until the player picks Auto. A full VTuber shows an avatar on an overlay, not a camera, so it has no angles.
 
-type CameraAnglePreset = { id: string; label: string; short: string; tags: string[] };
+type CameraAnglePreset = { id: string; label: string; short: string; tags: string[]; hostOnly?: boolean };
 
 const CAMERA_ANGLE_PRESETS: CameraAnglePreset[] = [
   { id: "default", label: "Auto", short: "Auto", tags: [] },
@@ -13485,7 +13545,8 @@ const CAMERA_ANGLE_PRESETS: CameraAnglePreset[] = [
   { id: "low_angle", label: "Low Angle", short: "Low", tags: ["low angle", "looking down at viewer", "dramatic perspective"] },
   { id: "high_angle", label: "Top-Down", short: "Top-Down", tags: ["from above", "high angle", "looking up at viewer"] },
   { id: "mirror_shot", label: "Mirror Shot", short: "Mirror", tags: ["mirror reflection", "full-to-upper body framing", "candid angle"] },
-  { id: "tease_crop", label: "Tease Crop", short: "Tease", tags: ["cropped framing", "focus on torso and expression", "teasing composition"] }
+  { id: "tease_crop", label: "Tease Crop", short: "Tease", tags: ["cropped framing", "focus on torso and expression", "teasing composition"] },
+  { id: "body_cam", label: "Body Cam", short: "Body Cam", hostOnly: true, tags: ["first-person view", "pov", "bodycam perspective", "chest-level camera angle", "wide-angle lens", "candid framing"] }
 ];
 
 // Angle and gaze tags that the AI often writes. A preset removes them, so two angles never fight in one image.
@@ -13505,11 +13566,13 @@ function cameraAnglePreset(id: string | null | undefined): CameraAnglePreset | n
 const IMG_LEAD_TAG_RE = /^(rating:\S+|-?[\d.]+::.*|nsfw|\d+(girl|boy|person|other)s?|solo|multiple (girls|boys|people)|virtual youtuber|live2d|stream overlay)$/i;
 
 // Puts the preset's tags in the base block ⦗...⦘ and removes the angle and gaze tags of every block.
+const BODY_CAM_CONFLICT_RE = /^(webcam view|handheld smartphone view|selfie camera angle|holding phone|one hand on phone|direct eye contact|intimate cam angle|stationary camera view|phone propped up.*)$/i;
 function applyCameraAngleToImagePrompt(prompt: string, presetId: string | null | undefined): string {
   const p = cameraAnglePreset(presetId);
   const text = String(prompt || "");
   if (!p || !text.trim()) return text;
-  const keepTags = (inner: string): string[] => String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !CAMERA_ANGLE_CONFLICT_RE.test(t));
+  const isBodyCam = p.id === "body_cam";
+  const keepTags = (inner: string): string[] => String(inner || "").split(",").map((t) => t.trim()).filter((t) => t && !CAMERA_ANGLE_CONFLICT_RE.test(t) && (!isBodyCam || !BODY_CAM_CONFLICT_RE.test(t)));
   let placed = false;
   let out = text.replace(/([⦗⟬])([\s\S]*?)([⦘⟭])/g, (_m, open, inner, close) => {
     const tags = keepTags(inner);
@@ -13578,7 +13641,7 @@ function streamSeedFor(s: ActiveStreamSession, renew = false): number {
 
 // A webcam or a phone that is set down does not move, so its shot stays the same.
 function isStillStreamCamera(s: ActiveStreamSession): boolean {
-  return s.cameraRig !== "phone" || s.phoneCarryMode === "set_down";
+  return s.cameraRig === "webcam" || (s.cameraRig === "phone" && s.phoneCarryMode === "set_down");
 }
 
 // Place tags that the AI writes in the scene block. They fight the stream's own place tags.
@@ -13646,6 +13709,7 @@ function cameraGearFreeTags(tag: string): string[] {
     .replace(/\b(at|to|into|toward|towards) (the )?(camera|webcam|phone|lens)\b/gi, (_m, prep: string) =>
       `${/^into$/i.test(prep) ? "at" : /^toward/i.test(prep) ? "towards" : prep} viewer`)
     .replace(/\bfacing (the )?(camera|webcam|phone|lens)\b/gi, "facing viewer");
+  if (/\b(first.person|pov|camera wearer)\b/i.test(gaze)) return [gaze];
   if (!CAMERA_GEAR_RE.test(gaze)) return [gaze];
   const out: string[] = [];
   if (/\bclose-?up\b/i.test(gaze)) out.push("close-up");
@@ -13738,7 +13802,7 @@ function cameraAngleStrip(stream: ActiveStreamSession): ExtUiNode[] {
     style: { gap: "4px", alignItems: "center", width: "100%", overflowX: "auto", flexWrap: "nowrap", paddingBottom: "2px" },
     content: [
       chip(stream.cameraAngleLock ? "\u{1F512} Lock" : "1× Next beat", stream.cameraAngleLock === true, async () => { await setCameraAngle(undefined, !stream.cameraAngleLock); }),
-      ...CAMERA_ANGLE_PRESETS.map((p) => chip(p.label, cur === p.id, async () => { await setCameraAngle(p.id === "default" ? null : p.id); }))
+      ...CAMERA_ANGLE_PRESETS.filter((p) => !p.hostOnly || stream.isPlayerHost === true).map((p) => chip(p.label, cur === p.id, async () => { await setCameraAngle(p.id === "default" ? null : p.id); }))
     ]
   })];
 }
@@ -17205,18 +17269,173 @@ function buildStreamVideoStage(
   });
 }
 
-function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT): ExtUiNode {
+// ── NAIPhone Messages-compatible TTS (1.45.0) ───────────────────────────────
+type StreamrTtsProfile = { ttsVoice: string; ttsRate?: number; ttsPitch?: number; useBrowserTts?: boolean };
+type StreamrTtsMap = { loaded: number; loadError: string; byId: Map<string, StreamrTtsProfile>; byName: Map<string, StreamrTtsProfile>; defaultProfile: StreamrTtsProfile };
+type StreamrTtsPick = { prof: StreamrTtsProfile; via: string };
+type StreamrTtsSpeaker = { id?: string; name?: string; kind?: StreamChatLine["kind"] | "guest"; badge?: string };
+
+const STREAMR_TTS_NOVELAI_VOICE = "@novelai";
+const STREAMR_TTS_CACHE_MS = 2500;
+const STREAMR_TTS_CUE_PART_ID = "nai-tts-cue";
+let _streamrTtsCache: ({ at: number } & StreamrTtsMap) | null = null;
+
+function prepareStreamrTtsText(raw: string): string {
+  return String(raw || "")
+    .replace(/\*[^*]*\*/g, " ")
+    .replace(/[:;=]-?[)(\]\[3DPpOo](?![A-Za-z])/g, " ")
+    .replace(/[\u2600-\u27BF\u2B00-\u2BFF\u200D\uFE0F\uD800-\uDFFF]/g, " ")
+    .replace(/[*_~#`<>\[\]{}|\\^]/g, " ")
+    .replace(/ +([.,!?;:])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function clampStreamrTtsNum(n: any): number {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return 1;
+  return Math.min(2, Math.max(0.5, Math.round(x * 100) / 100));
+}
+
+function normalizeStreamrTtsName(raw: any): string {
+  return String(raw || "")
+    .trim()
+    .replace(/^(?:[@\u2714\uFE0F\s]|[\uD800-\uDBFF][\uDC00-\uDFFF])+/g, "")
+    .replace(/:+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+async function loadCharacterTtsVoiceMap(): Promise<StreamrTtsMap> {
+  const now = Date.now();
+  if (_streamrTtsCache && now - _streamrTtsCache.at < STREAMR_TTS_CACHE_MS) return _streamrTtsCache;
+  const byId = new Map<string, StreamrTtsProfile>();
+  const byName = new Map<string, StreamrTtsProfile>();
+  let defaultProfile: StreamrTtsProfile = { ttsVoice: STREAMR_TTS_NOVELAI_VOICE, useBrowserTts: false };
+  let loaded = 0;
+  let loadError = "";
+  try {
+    const res = await extClient.rpc<any>("getTtsVoices", {}, 8000);
+    const contacts: any[] = Array.isArray(res?.contacts) ? res.contacts : [];
+    const prefs = res?.defaults && typeof res.defaults === "object" ? res.defaults : {};
+    loaded = contacts.length;
+    const defaultBrowser = prefs.browser === true;
+    const defaultVoice = defaultBrowser ? String(prefs.voice || "").trim() : STREAMR_TTS_NOVELAI_VOICE;
+    defaultProfile = {
+      ttsVoice: defaultVoice,
+      useBrowserTts: defaultBrowser,
+      ...((prefs.rate !== undefined && prefs.rate !== null) ? { ttsRate: clampStreamrTtsNum(prefs.rate) } : {}),
+      ...((prefs.pitch !== undefined && prefs.pitch !== null) ? { ttsPitch: clampStreamrTtsNum(prefs.pitch) } : {})
+    };
+    for (const contact of contacts) {
+      if (!contact || typeof contact !== "object") continue;
+      const id = String(contact.lorebookId || "").trim();
+      const selectedVoice = String(contact.ttsVoice || "").trim();
+      const useBrowserTts = selectedVoice ? selectedVoice !== STREAMR_TTS_NOVELAI_VOICE : defaultBrowser;
+      const rate = contact.ttsRate ?? prefs.rate;
+      const pitch = contact.ttsPitch ?? prefs.pitch;
+      const prof: StreamrTtsProfile = {
+        ttsVoice: selectedVoice || defaultVoice,
+        useBrowserTts,
+        ...(rate !== undefined && rate !== null ? { ttsRate: clampStreamrTtsNum(rate) } : {}),
+        ...(pitch !== undefined && pitch !== null ? { ttsPitch: clampStreamrTtsNum(pitch) } : {})
+      };
+      if (id) byId.set(id, prof);
+      const names = [contact.displayName, contact.rawName, contact.fullName, contact.charId];
+      for (const name of names) {
+        const normalized = normalizeStreamrTtsName(name);
+        if (normalized) byName.set(normalized, prof);
+      }
+      for (const name of names) {
+        const first = normalizeStreamrTtsName(name).split(/\s+/)[0];
+        if (first && !byName.has(first)) byName.set(first, prof);
+      }
+    }
+  } catch (e) {
+    loadError = String((e as any)?.message || e).slice(0, 120);
+    try { api.v1.error(`[Streamr TTS] could not read voices from the phone: ${loadError}`); } catch {}
+  }
+  _streamrTtsCache = { at: now, loaded, loadError, byId, byName, defaultProfile };
+  return _streamrTtsCache;
+}
+
+function resolveStreamrTtsProfile(map: StreamrTtsMap, who: StreamrTtsSpeaker): StreamrTtsPick {
+  const kind = who.kind;
+  if (kind === "viewer" || kind === "system") return { prof: map.defaultProfile, via: "chatter, phone default" };
+  if (kind === "superchat" && who.badge !== "player" && !who.id) return { prof: map.defaultProfile, via: "viewer superchat, phone default" };
+  const id = String(who.id || "").trim();
+  const name = normalizeStreamrTtsName(who.name);
+  if (kind !== "player" && id && map.byId.has(id)) return { prof: map.byId.get(id)!, via: "contact by id" };
+  if (name && map.byName.has(name)) return { prof: map.byName.get(name)!, via: "contact by name" };
+  const first = name.split(/\s+/)[0];
+  if (first && first !== name && map.byName.has(first)) return { prof: map.byName.get(first)!, via: "contact by first name" };
+  return { prof: map.defaultProfile, via: `NO contact match (id "${id || "-"}", name "${name || "-"}"), phone default` };
+}
+
+async function speakStreamrChatText(rawText: string, who: StreamrTtsSpeaker): Promise<void> {
+  const text = prepareStreamrTtsText(rawText);
+  if (!text) {
+    api.v1.ui.toast("Nothing to speak.", { type: "warning" });
+    return;
+  }
+  try {
+    const map = await loadCharacterTtsVoiceMap();
+    const pick = resolveStreamrTtsProfile(map, who);
+    const prof = pick.prof;
+    const own = String(prof.ttsVoice || "").trim();
+    if (enableDebug) {
+      const how = !prof.useBrowserTts || own === STREAMR_TTS_NOVELAI_VOICE ? "NovelAI voice" : `browser voice "${own || "device default"}"`;
+      api.v1.ui.toast(`🔊 ${who.name || "?"}: ${pick.via} -> ${how} (${map.loaded} contacts loaded${map.loadError ? `, ERROR: ${map.loadError}` : ""})`, { type: "info" });
+    }
+    if (!prof.useBrowserTts || own === STREAMR_TTS_NOVELAI_VOICE) {
+      await api.v1.tts.speak(text);
+      return;
+    }
+    const v = own.replace(/[|\n]/g, " ").trim();
+    const r = clampStreamrTtsNum(prof.ttsRate ?? 1);
+    const p = clampStreamrTtsNum(prof.ttsPitch ?? 1);
+    const tag = `${api.v1.uuid()}${r !== 1 ? `;r=${r}` : ""}${p !== 1 ? `;p=${p}` : ""}`;
+    await extClient.updateParts([{ id: STREAMR_TTS_CUE_PART_ID, text: `nai-tts:${tag}|${v}|${text}` }]);
+  } catch {
+    api.v1.ui.toast("TTS unavailable.", { type: "warning" });
+  }
+}
+
+function buildTtsPlayButton(rawText: string, who: StreamrTtsSpeaker): ExtUiNode {
+  return vui.part.button({
+    text: "🔊",
+    style: {
+      flex: "0 0 auto",
+      height: "18px",
+      minWidth: "20px",
+      padding: "0 3px",
+      margin: "0 0 0 4px",
+      fontSize: "0.66em",
+      lineHeight: "1",
+      borderRadius: "4px",
+      background: "rgba(255,255,255,0.06)",
+      border: "1px solid rgba(255,255,255,0.14)",
+      color: "rgba(255,255,255,0.82)"
+    },
+    callback: async () => {
+      await speakStreamrChatText(rawText, who);
+    }
+  });
+}
+
+function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT, stream?: ActiveStreamSession): ExtUiNode {
   // 1.22.5: Each size is its old em value scaled to the chat text size (a message was 0.78em, about 12 px).
   const chatPx = (em: number): string => textPx(em / 0.78, size);
   // 1.13.0: A line from the Location Chat: said or done in the room, not in the live chat.
   if (item.kind === "room") {
-    return vui.part.box({
-      style: { width: "100%", padding: "3px 6px", margin: "2px 0", background: "rgba(56,189,248,0.10)", borderRadius: "4px", borderLeft: "2px solid #38bdf8" },
+    return vui.part.row({
+      style: { width: "100%", padding: "3px 6px", margin: "2px 0", background: "rgba(56,189,248,0.10)", borderRadius: "4px", borderLeft: "2px solid #38bdf8", alignItems: "center", gap: "4px" },
       content: [
         vui.part.text({
           text: `\u{1F6AA} ${item.authorName}: ${item.text}`,
-          style: { fontSize: chatPx(0.72), color: "#bae6fd", margin: "0", lineHeight: "1.3" }
-        })
+          style: { fontSize: chatPx(0.72), color: "#bae6fd", margin: "0", lineHeight: "1.3", flex: "1" }
+        }),
+        buildTtsPlayButton(item.text, { id: item.contactId, name: item.authorName, kind: "room" })
       ]
     });
   }
@@ -17253,9 +17472,15 @@ function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT): Ex
         flexShrink: "0"
       },
       content: [
-        vui.part.text({
-          text: `🎙️ ${item.authorName}`,
-          style: { fontSize: chatPx(0.72), fontWeight: "bold", color: accent, margin: "0" }
+        vui.part.row({
+          style: { justifyContent: "space-between", alignItems: "center", width: "100%" },
+          content: [
+            vui.part.text({
+              text: `🎙️ ${item.authorName}`,
+              style: { fontSize: chatPx(0.72), fontWeight: "bold", color: accent, margin: "0" }
+            }),
+            buildTtsPlayButton(item.text, { id: item.contactId || stream?.streamerId, name: item.authorName, kind: "streamer" })
+          ]
         }),
         vui.part.text({
           text: `"${item.text}"`,
@@ -17290,9 +17515,15 @@ function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT): Ex
               text: `${tier.emoji} ${item.authorName}`,
               style: { fontSize: chatPx(0.75), fontWeight: "bold", color: "#ffffff", margin: "0" }
             }),
-            vui.part.text({
-              text: `${(item.amount || 0).toLocaleString()} Cr`,
-              style: { fontSize: chatPx(0.74), fontWeight: "bold", color: "#fef08a", margin: "0" }
+            vui.part.row({
+              style: { alignItems: "center", gap: "4px" },
+              content: [
+                vui.part.text({
+                  text: `${(item.amount || 0).toLocaleString()} Cr`,
+                  style: { fontSize: chatPx(0.74), fontWeight: "bold", color: "#fef08a", margin: "0" }
+                }),
+                buildTtsPlayButton(item.text, { id: item.contactId, name: item.authorName, kind: "superchat", badge: item.badge })
+              ]
             })
           ]
         }),
@@ -17327,7 +17558,7 @@ function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT): Ex
     const cid = item.contactId;
     return vui.part.row({
       style: {
-        alignItems: "baseline",
+        alignItems: "center",
         gap: "5px",
         padding: "2px 4px",
         margin: "1px 0",
@@ -17357,13 +17588,14 @@ function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT): Ex
         vui.part.text({
           text: item.text,
           style: { fontSize: chatPx(0.78), color: "#f1f5f9", lineHeight: "1.32", margin: "0", flex: "1" }
-        })
+        }),
+        buildTtsPlayButton(item.text, { id: cid, name: item.authorName, kind: "contact" })
       ]
     });
   }
 
   return vui.part.row({
-    style: { alignItems: "baseline", gap: "5px", padding: "1px 4px", margin: "0", flexWrap: "wrap" },
+    style: { alignItems: "center", gap: "5px", padding: "1px 4px", margin: "0", flexWrap: "wrap" },
     content: [
       vui.part.text({
         text: `${badgePrefix}${item.authorName}:`,
@@ -17372,7 +17604,8 @@ function buildChatRowNode(item: StreamChatLine, size = CHAT_TEXT_PX_DEFAULT): Ex
       vui.part.text({
         text: item.text,
         style: { fontSize: chatPx(0.78), color: "rgba(255,255,255,0.90)", lineHeight: "1.32", margin: "0", flex: "1" }
-      })
+      }),
+      buildTtsPlayButton(item.text, { id: item.contactId, name: item.authorName, kind: item.kind, badge: item.badge })
     ]
   });
 }
@@ -17668,16 +17901,102 @@ function stageLayoutStyle(mode: WatchLayoutMode): Record<string, any> {
   return { flexGrow: "1", flexShrink: "1", minHeight: "170px" };
 }
 
+// ── Spiciness color theme (1.45.0, optional: 1 = cyan -> 5 = bright pink) ──
+type SpiceThemePalette = {
+  solid: string;
+  bright: string;
+  softBg: string;
+  chipBg: string;
+  border: string;
+  textSoft: string;
+  grad: string;
+  bgGrad: string;
+  dockBg: string;
+  dockBorder: string;
+};
+
+const SPICE_THEMES: Record<number, SpiceThemePalette> = {
+  1: {
+    solid: "#06b6d4",
+    bright: "#22d3ee",
+    softBg: "rgba(6,182,212,0.34)",
+    chipBg: "rgba(6,182,212,0.42)",
+    border: "#22d3ee",
+    textSoft: "#a5f3fc",
+    grad: "linear-gradient(135deg, #0891b2, #22d3ee)",
+    bgGrad: "linear-gradient(180deg, #08202b 0%, #0b0b12 100%)",
+    dockBg: "#0b171f",
+    dockBorder: "rgba(34,211,238,0.35)"
+  },
+  2: {
+    solid: "#3b82f6",
+    bright: "#60a5fa",
+    softBg: "rgba(59,130,246,0.34)",
+    chipBg: "rgba(59,130,246,0.42)",
+    border: "#60a5fa",
+    textSoft: "#bfdbfe",
+    grad: "linear-gradient(135deg, #06b6d4, #6366f1)",
+    bgGrad: "linear-gradient(180deg, #0d1833 0%, #0b0b12 100%)",
+    dockBg: "#0e1526",
+    dockBorder: "rgba(96,165,250,0.35)"
+  },
+  3: {
+    solid: "#8b5cf6",
+    bright: "#c084fc",
+    softBg: "rgba(139,92,246,0.34)",
+    chipBg: "rgba(139,92,246,0.45)",
+    border: "#c084fc",
+    textSoft: "#e9d5ff",
+    grad: "linear-gradient(135deg, #6366f1, #c084fc)",
+    bgGrad: "linear-gradient(180deg, #170d2e 0%, #0b0b12 100%)",
+    dockBg: "#151024",
+    dockBorder: "rgba(192,132,252,0.35)"
+  },
+  4: {
+    solid: "#d946ef",
+    bright: "#f0abfc",
+    softBg: "rgba(217,70,239,0.36)",
+    chipBg: "rgba(217,70,239,0.45)",
+    border: "#e879f9",
+    textSoft: "#f5d0fe",
+    grad: "linear-gradient(135deg, #a855f7, #ec4899)",
+    bgGrad: "linear-gradient(180deg, #240c29 0%, #0b0b12 100%)",
+    dockBg: "#1e0f24",
+    dockBorder: "rgba(232,121,249,0.38)"
+  },
+  5: {
+    solid: "#ff2e93",
+    bright: "#ff66b2",
+    softBg: "rgba(255,46,147,0.38)",
+    chipBg: "rgba(255,46,147,0.48)",
+    border: "#ff66b2",
+    textSoft: "#fbcfe8",
+    grad: "linear-gradient(135deg, #ec4899, #ff2e93)",
+    bgGrad: "linear-gradient(180deg, #2b091e 0%, #0b0b12 100%)",
+    dockBg: "#220c1a",
+    dockBorder: "rgba(255,102,178,0.42)"
+  }
+};
+
+function spiceTheme(level?: number): SpiceThemePalette {
+  const n = Math.max(1, Math.min(5, Math.round(Number(level) || 1)));
+  return SPICE_THEMES[n] || SPICE_THEMES[1];
+}
+
+function activeSpiceTheme(enabled: boolean, level?: number): SpiceThemePalette | null {
+  return enabled ? spiceTheme(level) : null;
+}
+
 // The thin bar between the stream and the chat, with the layout pill.
-function buildLayoutDivider(): ExtUiNode {
+function buildLayoutDivider(th?: SpiceThemePalette | null): ExtUiNode {
   const next: Record<WatchLayoutMode, WatchLayoutMode> = { split: "cinema", cinema: "chat", chat: "split" };
   return vui.part.row({
     style: { width: "100%", height: "20px", padding: "0 7px", alignItems: "center", justifyContent: "flex-end", background: "#101018", flexShrink: "0", margin: "0" },
     content: [vui.part.button({
       text: WATCH_LAYOUT_LABEL[_watchLayoutMode],
       style: {
-        height: "16px", padding: "0 8px", margin: "0", fontSize: "0.6em", borderRadius: "999px", color: "#ddd6fe",
-        background: "rgba(124,58,237,0.22)", border: "1px solid rgba(168,85,247,0.45)", whiteSpace: "nowrap"
+        height: "16px", padding: "0 8px", margin: "0", fontSize: "0.6em", borderRadius: "999px", color: th ? th.textSoft : "#ddd6fe",
+        background: th ? th.softBg : "rgba(124,58,237,0.22)", border: th ? `1px solid ${th.border}` : "1px solid rgba(168,85,247,0.45)", whiteSpace: "nowrap"
       },
       callback: async () => { _watchLayoutMode = next[_watchLayoutMode]; await renderStreamr(); }
     })]
@@ -17725,7 +18044,7 @@ function buildToolsSheet(state: StreamrStorageData, stream: ActiveStreamSession,
   const curAngle = stream.cameraAngleOverride || "default";
   const angleChips: ExtUiNode[] = angleOn && !(host && stream.camPaused) ? [
     btn(stream.cameraAngleLock ? "\u{1F512} Lock" : "1× Next", async () => { await setCameraAngle(undefined, !stream.cameraAngleLock); }, { keepOpen: true, on: stream.cameraAngleLock === true }),
-    ...CAMERA_ANGLE_PRESETS.map((p) => btn(p.short || p.label, async () => { await setCameraAngle(p.id === "default" ? null : p.id); }, { keepOpen: true, on: curAngle === p.id }))
+    ...CAMERA_ANGLE_PRESETS.filter((p) => !p.hostOnly || host).map((p) => btn(p.short || p.label, async () => { await setCameraAngle(p.id === "default" ? null : p.id); }, { keepOpen: true, on: curAngle === p.id }))
   ] : [];
   const games: ExtUiNode[] = [
     ...(ctx.toyOn ? [btn(normalizeToy(stream.activeToy).controller !== "tips" ? "\u{1F3AE} Toy ●" : "\u{1F3AE} Toy", async () => { await openToyPanel(); }, { tint: "rgba(236,72,153,0.18)" })] : []),
@@ -17893,20 +18212,20 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
               }),
               vui.part.box({
                 style: {
-                  background: stream.category === "vip" ? "#d97706" : isPrivateLike(stream.category) ? "#0284c7" : "#dc2626",
+                  background: isNotStreamingCategory(stream.category) ? "#475569" : stream.category === "vip" ? "#d97706" : isPrivateLike(stream.category) ? "#0284c7" : "#dc2626",
                   borderRadius: "4px",
                   padding: "1px 4px",
                   flexShrink: "0"
                 },
                 content: [
                   vui.part.text({
-                    text: stream.category === "vip" ? "👑 VIP" : isPrivateLike(stream.category) ? "🔒 1:1" : "LIVE",
+                    text: isNotStreamingCategory(stream.category) ? "📵 OFF-AIR" : stream.category === "vip" ? "👑 VIP" : isPrivateLike(stream.category) ? "🔒 1:1" : "LIVE",
                     style: { fontSize: "0.56em", fontWeight: "bold", color: "#fff", letterSpacing: "0.05em", margin: "0" }
                   })
                 ]
               }),
               vui.part.text({
-                text: isOneOnOneCategory(stream.category) ? "👁 1 (You)" : `👁 ${stream.viewers.toLocaleString()}`,
+                text: isNotStreamingCategory(stream.category) ? "👥 Off-Air" : isOneOnOneCategory(stream.category) ? "👁 1 (You)" : `👁 ${stream.viewers.toLocaleString()}`,
                 style: { fontSize: "0.68em", color: "rgba(255,255,255,0.68)", margin: "0", flexShrink: "0" }
               })
             ]
@@ -17994,9 +18313,15 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
         })
       ] : []),
       ...(!oneOnOneView && stream.streamerSpeech ? [
-        vui.part.text({
-          text: `🎙️ "${stream.streamerSpeech}"`,
-          style: { fontSize: textPx(1, textSizePx), color: "#ffffff", lineHeight: "1.34", margin: "0", fontWeight: "500" }
+        vui.part.row({
+          style: { alignItems: "center", gap: "4px", width: "100%" },
+          content: [
+            vui.part.text({
+              text: `🎙️ "${stream.streamerSpeech}"`,
+              style: { fontSize: textPx(1, textSizePx), color: "#ffffff", lineHeight: "1.34", margin: "0", fontWeight: "500", flex: "1" }
+            }),
+            buildTtsPlayButton(stream.streamerSpeech, { id: stream.streamerId, name: stream.streamerName, kind: "streamer" })
+          ]
         })
       ] : [])
     ]
@@ -18120,6 +18445,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     else chatBlocks.push([line]);
   }
   const reversedChat = chatBlocks.reverse().flat();
+  const watchTheme = activeSpiceTheme(state.settings.spiceColorTheme, stream.spiciness);
   const chatRows: ExtUiNode[] = [];
   if (_streamrBusy) {
     chatRows.push(
@@ -18129,13 +18455,13 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
         text: _streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Updating camera frame..."
           : _streamrBusyKind === "plan" ? "\u23F3 Setting things up..."
           : _streamrBusyKind === "react" ? "\u23F3 Live chat reacts to the room..."
-          : stream.isPlayerHost ? (oneOnOneView ? "⏳ Your viewer is responding..." : "⏳ Live chat is reacting...") : oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
-        style: { fontSize: "0.74em", color: "#a78bfa", fontStyle: "italic", padding: "3px 4px", margin: "0 0 2px" }
+          : stream.isPlayerHost ? (isNotStreamingCategory(stream.category) ? "⏳ Responding..." : oneOnOneView ? "⏳ Your viewer is responding..." : "⏳ Live chat is reacting...") : oneOnOneView ? `⏳ ${stream.vtuberName || stream.streamerName} is responding...` : `⏳ ${stream.vtuberName || stream.streamerName} & live chat are reacting...`,
+        style: { fontSize: "0.74em", color: watchTheme ? watchTheme.bright : "#a78bfa", fontStyle: "italic", padding: "3px 4px", margin: "0 0 2px" }
       })
     );
   }
   for (const line of reversedChat) {
-    chatRows.push(buildChatRowNode(line, chatSizePx));
+    chatRows.push(buildChatRowNode(line, chatSizePx, stream));
   }
 
   // 1.22.0: Cinema shows a 2-line ticker (or no feed while the chat shows on the image), and Chat fills the screen.
@@ -18198,7 +18524,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             disabled: _streamrBusy,
             style: {
               flex: "1.4", height: "28px", padding: "0 6px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
-              borderRadius: "6px", background: "#7c3aed", border: "none", color: "#fff"
+              borderRadius: "6px", background: watchTheme ? watchTheme.solid : "#7c3aed", border: "none", color: "#fff"
             },
             callback: async () => { await openEndStreamSheet(); }
           })
@@ -18207,12 +18533,12 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ]
   });
 
-  const bottomDock = stream.isPlayerHost ? buildHostDock(stream) : stream.endedByStreamer ? endedDock : vui.part.column({
+  const bottomDock = stream.isPlayerHost ? buildHostDock(stream, watchTheme) : stream.endedByStreamer ? endedDock : vui.part.column({
     style: {
       width: "100%",
       padding: "5px 7px 6px",
-      background: "#14141f",
-      borderTop: "1px solid rgba(255,255,255,0.1)",
+      background: watchTheme ? watchTheme.dockBg : "#14141f",
+      borderTop: watchTheme ? `1px solid ${watchTheme.dockBorder}` : "1px solid rgba(255,255,255,0.1)",
       gap: "5px",
       flexShrink: "0"
     },
@@ -18228,7 +18554,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             disabled: _streamrBusy,
             style: {
               flex: "1.4", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
-              background: "rgba(145,70,255,0.34)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff"
+              background: watchTheme ? watchTheme.softBg : "rgba(145,70,255,0.34)", border: watchTheme ? `1px solid ${watchTheme.border}` : "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff"
             },
             callback: async () => {
               await executeStreamBeat({ mode: "watch" });
@@ -18251,7 +18577,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             { height: "30px", fontSize: "0.72em", background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.55)" }),
           ...(stream.lastUndo ? [dockToolButton("↩", async () => { await rewindLastBeat(); }, { flex: "0 0 30px", height: "30px", fontSize: "0.8em" })] : []),
           dockToolButton("\u{1F9F0} Tools", async () => { _toolsSheetOpen = !_toolsSheetOpen; await renderStreamr(); },
-            { flex: "0.9 1 0", height: "30px", fontSize: "0.72em", ...(_toolsSheetOpen ? { background: "rgba(124,58,237,0.45)", border: "1px solid #a855f7" } : {}) })
+            { flex: "0.9 1 0", height: "30px", fontSize: "0.72em", ...(_toolsSheetOpen ? { background: watchTheme ? watchTheme.chipBg : "rgba(124,58,237,0.45)", border: watchTheme ? `1px solid ${watchTheme.border}` : "1px solid #a855f7" } : {}) })
         ]
       }),
       vui.part.row({
@@ -18275,7 +18601,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             disabled: _streamrBusy,
             style: {
               height: "28px", padding: "0 10px", margin: "0", fontSize: "0.78em", fontWeight: "bold",
-              background: "#7c3aed", border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0"
+              background: watchTheme ? watchTheme.solid : "#7c3aed", border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0"
             },
             callback: async () => { await sendPlayerLiveComment(); }
           })
@@ -18292,7 +18618,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
   _pendingResetDrafts = false;
 
   await extClient.render({
-    windowTitle: `📺 ${stream.vtuberName || stream.streamerName} · ${stream.endedByStreamer ? "OFFLINE" : "LIVE"}`,
+    windowTitle: `📺 ${stream.vtuberName || stream.streamerName} · ${stream.endedByStreamer ? "OFFLINE" : isNotStreamingCategory(stream.category) ? "OFF-AIR" : "LIVE"}`,
     containerStyle: { background: "#0b0b11", overflow: "hidden" },
     bodyStyle: {
       flexGrow: "1", minHeight: "0", overflow: "hidden",
@@ -18318,7 +18644,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           topChannelBar,
           videoStage,
           ...(layout === "cinema" ? [] : [subtitleStrip]),
-          buildLayoutDivider(),
+          buildLayoutDivider(watchTheme),
           ...pollNodes,
           ...(overlayTakesChat ? [] : [liveChatFeed]),
           bottomDock,
@@ -18541,6 +18867,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
     _lobbyCategory = "chatting";
   }
 
+  const lobbyTheme = activeSpiceTheme(state.settings.spiceColorTheme, _lobbySpiciness);
   const categoryChips = vui.part.row({
     style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" },
     content: STREAM_CATEGORIES
@@ -18554,7 +18881,9 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
           style: {
             padding: "3px 7px", height: "24px", margin: "0", fontSize: "0.73em",
             background: sel
-              ? (cat.key === "lewd"
+              ? (lobbyTheme
+                  ? lobbyTheme.chipBg
+                  : cat.key === "lewd"
                   ? "rgba(225,29,72,0.52)"
                   : cat.key === "vip"
                   ? "rgba(217,119,6,0.52)"
@@ -18563,7 +18892,9 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
                   : "rgba(145,70,255,0.45)")
               : "rgba(255,255,255,0.06)",
             border: sel
-              ? (cat.key === "lewd"
+              ? (lobbyTheme
+                  ? `1px solid ${lobbyTheme.border}`
+                  : cat.key === "lewd"
                   ? "1px solid #fb7185"
                   : cat.key === "vip"
                   ? "1px solid #fbbf24"
@@ -18596,8 +18927,8 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
             text: lbl,
             style: {
               padding: "2px 7px", height: "22px", margin: "0", fontSize: "0.72em",
-              background: sel ? "rgba(145,70,255,0.4)" : "rgba(255,255,255,0.05)",
-              border: sel ? "1px solid #a855f7" : "1px solid rgba(255,255,255,0.14)",
+              background: sel ? (lobbyTheme ? lobbyTheme.chipBg : "rgba(145,70,255,0.4)") : "rgba(255,255,255,0.05)",
+              border: sel ? (lobbyTheme ? `1px solid ${lobbyTheme.border}` : "1px solid #a855f7") : "1px solid rgba(255,255,255,0.14)",
               borderRadius: "5px", color: "#fff"
             },
             callback: async () => {
@@ -18753,7 +19084,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
             disabled: _streamrBusy || (liveLocked && !isThisLive),
             style: {
               height: "26px", padding: "0 9px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
-              background: "linear-gradient(135deg, #7c3aed, #e11d48)",
+              background: lobbyTheme ? lobbyTheme.grad : "linear-gradient(135deg, #7c3aed, #e11d48)",
               border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0"
             },
             callback: async () => {
@@ -18785,7 +19116,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
 
   await extClient.render({
     windowTitle: "📺 Streamr",
-    containerStyle: { background: "linear-gradient(180deg, #120c24 0%, #0b0b12 100%)" },
+    containerStyle: { background: lobbyTheme ? lobbyTheme.bgGrad : "linear-gradient(180deg, #120c24 0%, #0b0b12 100%)" },
     // 1.22.0: flex-start: a NovelAI column spreads its parts by default, and the folded setup box left gaps.
     bodyStyle: {
       flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", justifyContent: "flex-start",
@@ -18801,35 +19132,45 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
     roots: [
       ...(purgeNode ? [purgeNode] : []),
       vui.part.row({
-        style: { justifyContent: "space-between", alignItems: "center", marginBottom: "8px" },
+        style: { justifyContent: "space-between", alignItems: "center", marginBottom: "8px", flexWrap: "wrap", gap: "4px" },
         content: [
           vui.part.text({
             text: "📺 STREAMR",
-            style: { fontSize: "1.15em", fontWeight: "bold", letterSpacing: "1px", color: "#fff", margin: "0" }
+            style: { fontSize: "1.12em", fontWeight: "bold", letterSpacing: "1px", color: lobbyTheme ? lobbyTheme.textSoft : "#fff", margin: "0" }
           }),
           vui.part.row({
-            style: { gap: "6px", alignItems: "center" },
+            style: { gap: "5px", alignItems: "center", flexWrap: "wrap" },
             content: [
               vui.part.text({
                 text: `💎 ${credits.toLocaleString()} Cr`,
-                style: { fontSize: "0.78em", color: "#fbbf24", fontWeight: "bold", margin: "0" }
+                style: { fontSize: "0.76em", color: "#fbbf24", fontWeight: "bold", margin: "0" }
               }),
               // 1.14.0: The player's own stream.
               vui.part.button({
                 text: "🔴 Go Live",
                 disabled: _streamrBusy,
                 style: {
-                  height: "24px", padding: "0 7px", margin: "0", fontSize: "0.7em", fontWeight: "bold", color: "#fff", borderRadius: "6px",
+                  height: "24px", padding: "0 7px", margin: "0", fontSize: "0.68em", fontWeight: "bold", color: "#fff", borderRadius: "6px",
                   background: "#dc2626", border: "1px solid #f87171"
                 },
-                callback: async () => { await openGoLiveSetup(); }
+                callback: async () => { await openGoLiveSetup(false); }
+              }),
+              // 1.45.0: Role Play mode (Body Cam + Not Streaming, no stream stats recorded).
+              vui.part.button({
+                text: "🎭 Role Play",
+                disabled: _streamrBusy,
+                style: {
+                  height: "24px", padding: "0 7px", margin: "0", fontSize: "0.68em", fontWeight: "bold", color: "#fff", borderRadius: "6px",
+                  background: lobbyTheme ? lobbyTheme.solid : "#7c3aed", border: lobbyTheme ? `1px solid ${lobbyTheme.border}` : "1px solid #a855f7"
+                },
+                callback: async () => { await openGoLiveSetup(true); }
               }),
               // 1.11.3: Streamr's settings also open from the Lobby, not only from the phone's app settings.
               vui.part.button({
-                text: "⚙️ Settings",
+                text: "⚙️",
                 disabled: _streamrBusy,
                 style: {
-                  height: "24px", padding: "0 7px", margin: "0", fontSize: "0.7em", color: "#fff", borderRadius: "6px",
+                  height: "24px", padding: "0 6px", margin: "0", fontSize: "0.72em", color: "#fff", borderRadius: "6px",
                   background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.14)"
                 },
                 callback: async () => { await openStreamrSettingsModal(); }
@@ -18842,7 +19183,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
       vui.part.box({
         style: {
           padding: "8px", borderRadius: "10px", background: "rgba(255,255,255,0.04)",
-          border: "1px solid rgba(255,255,255,0.09)", marginBottom: "10px"
+          border: lobbyTheme ? `1px solid ${lobbyTheme.dockBorder}` : "1px solid rgba(255,255,255,0.09)", marginBottom: "10px"
         },
         content: [
           // 1.22.0: Folded, the box is one bar that names the setup ("💬 Chatting · ▭ 16:9 · 🌶️ 1 · Setup ▾").
@@ -18852,7 +19193,7 @@ async function renderStreamrLobbyView(state: StreamrStorageData): Promise<void> 
               : `${(() => { const c = STREAM_CATEGORIES.find((x) => x.key === _lobbyCategory); return c ? `${c.emoji} ${c.shortLabel}` : _lobbyCategory; })()} \u00b7 ${aspectDimensions(_lobbyAspect).label} ${aspectShortLabel(_lobbyAspect)} \u00b7 \u{1F336}\u{FE0F} ${_lobbySpiciness}${_lobbyTitleDraft.trim() ? " \u00b7 \u270F\u{FE0F}" : ""}${_lobbyPlaceDraft.trim() && !lobbyData.locStatus?.on ? " \u00b7 \u{1F4CD}" : ""} \u00b7 Setup \u25BE`,
             style: {
               width: "100%", height: "26px", padding: "0 4px", margin: _lobbySetupOpen ? "0 0 5px" : "0", textAlign: "left", border: "none", background: "transparent",
-              color: _lobbySetupOpen ? "rgba(255,255,255,0.6)" : "#e9d5ff", fontSize: _lobbySetupOpen ? "0.66em" : "0.76em", fontWeight: "bold",
+              color: _lobbySetupOpen ? "rgba(255,255,255,0.6)" : (lobbyTheme ? lobbyTheme.textSoft : "#e9d5ff"), fontSize: _lobbySetupOpen ? "0.66em" : "0.76em", fontWeight: "bold",
               letterSpacing: _lobbySetupOpen ? "0.08em" : "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis"
             },
             callback: async () => { _lobbySetupOpen = !_lobbySetupOpen; await renderStreamr(); }
@@ -19369,7 +19710,7 @@ async function renderStreamr(): Promise<void> {
 // them in the Host Dock (Say, Do, Say+Do), and the AI writes only the guests, the viewers, the tips and the chat.
 // The stream follows the player's place from NAIPhone's Location Chat (presence), and its beats show there.
 
-const HOST_CATEGORY_KEYS: StreamCategoryKey[] = ["chatting", "gaming", "irl", "asmr", "cosplay", "fitness", "custom", "custom_private", "lewd", "private"];
+const HOST_CATEGORY_KEYS: StreamCategoryKey[] = ["chatting", "gaming", "irl", "asmr", "cosplay", "fitness", "custom", "custom_private", "lewd", "private", "not_streaming"];
 
 function newPlayerProfile(personaId: string, name: string): PlayerStreamProfile {
   const base = String(name || "Player").replace(/[^A-Za-z0-9_]/g, "") || "Player";
@@ -19408,7 +19749,7 @@ function normalizePlayerProfile(pid: string, p: any): PlayerStreamProfile | null
     bio: String(p.bio || "").slice(0, 300),
     defaultCategory: HOST_CATEGORY_KEYS.includes(p.defaultCategory) ? p.defaultCategory : "chatting",
     defaultCustomDescription: String(p.defaultCustomDescription || "").slice(0, CUSTOM_STREAM_DESC_MAX),
-    defaultCameraRig: p.defaultCameraRig === "phone" ? "phone" : "webcam",
+    defaultCameraRig: p.defaultCameraRig === "phone" || p.defaultCameraRig === "pov" ? p.defaultCameraRig : "webcam",
     defaultBackgroundTags: String(p.defaultBackgroundTags || "").slice(0, 300),
     vtuberMode: vt === "full" || vt === "hybrid" ? vt : "",
     vtuberName: String(p.vtuberName || "").slice(0, 60),
@@ -19430,6 +19771,7 @@ function normalizeHostStreamFields(s: any): Partial<ActiveStreamSession> {
   const ids = (v: any, n: number): string[] => (Array.isArray(v) ? v : []).map((x: any) => String(x || "").slice(0, 120)).filter(Boolean).slice(0, n);
   return {
     isPlayerHost: true,
+    ...(s.isRolePlayMode === true ? { isRolePlayMode: true } : {}),
     micMuted: s.micMuted === true,
     speechMuted: s.speechMuted === true,
     camPaused: s.camPaused === true,
@@ -19465,6 +19807,7 @@ function hostPushFields(s: ActiveStreamSession): Record<string, any> {
   const onCam = new Set(s.onCameraGuestIds || []);
   return {
     isPlayerHost: true,
+    ...(s.isRolePlayMode === true ? { isRolePlayMode: true } : {}),
     micMuted: s.micMuted === true,
     camPaused: s.camPaused === true,
     onCameraNames: room.filter((m) => onCam.has(m.id)).map((m) => m.name),
@@ -19525,8 +19868,8 @@ function applyHostPresence(s: ActiveStreamSession, data: any): string[] {
   }
   if (!s.streamLocationId) s.streamLocationId = loc;
   if (loc !== s.streamLocationId) {
-    if (s.cameraRig === "phone") {
-      // The phone moves with the player: a new place and a new background.
+    if (s.cameraRig === "phone" || s.cameraRig === "pov") {
+      // A phone or first-person camera moves with the player: a new place and a new background.
       s.streamLocationId = loc;
       if (tags) s.backgroundTags = tags;
       hostSystemLine(s, `\u{1F4FA} Moved to ${placeLabel || "a new place"}`);
@@ -19644,7 +19987,7 @@ let _glTitle = "";
 let _glCategory: StreamCategoryKey = "chatting";
 // 1.23.0: The Go Live text for a custom stream.
 let _glCustomDesc = "";
-let _glRig: "webcam" | "phone_carry" | "phone_set" = "webcam";
+let _glRig: "webcam" | "phone_carry" | "phone_set" | "pov" = "webcam";
 let _glVtMode: "" | "full" | "hybrid" = "";
 let _glVtName = "";
 let _glVtTags = "";
@@ -19672,8 +20015,9 @@ let _glPlace = "";
 let _glPlacePublic: boolean | null = null;
 let _glLocOn = false;
 let _glPresence: any = null;
+let _glRolePlay = false;
 
-async function openGoLiveSetup(): Promise<void> {
+async function openGoLiveSetup(rolePlay = false): Promise<void> {
   if (_streamrBusy) return;
   const st = await loadStreamrState();
   if (st.activeStream && st.activeStream.isPlayerHost) {
@@ -19681,6 +20025,7 @@ async function openGoLiveSetup(): Promise<void> {
     await renderStreamr();
     return;
   }
+  _glRolePlay = rolePlay === true;
   _glLoadedFor = "";
   _streamrViewMode = "golive";
   markDraftsForReset();
@@ -19714,14 +20059,14 @@ async function suggestHostTitle(personaName: string): Promise<void> {
   await renderStreamr();
 }
 
-function glChip(text: string, on: boolean, onClick: () => Promise<void>, disabled = false): ExtUiNode {
+function glChip(text: string, on: boolean, onClick: () => Promise<void>, disabled = false, th?: SpiceThemePalette | null): ExtUiNode {
   return vui.part.button({
     text,
     disabled: disabled || _streamrBusy,
     style: {
       height: "24px", padding: "0 7px", margin: "0", fontSize: "0.7em", borderRadius: "12px", color: "#fff", flexShrink: "0",
-      background: on ? "rgba(225,29,72,0.45)" : "rgba(255,255,255,0.06)",
-      border: on ? "1px solid #f43f5e" : "1px solid rgba(255,255,255,0.14)"
+      background: on ? (th ? th.chipBg : "rgba(225,29,72,0.45)") : "rgba(255,255,255,0.06)",
+      border: on ? (th ? `1px solid ${th.border}` : "1px solid #f43f5e") : "1px solid rgba(255,255,255,0.14)"
     },
     callback: async () => { await onClick(); }
   });
@@ -19747,12 +20092,13 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   const pid = roster.failed && _glLoadedFor ? _glLoadedFor : roster.currentPersonaId;
   const pname = (roster.failed && state.playerProfiles[pid]?.displayName) || roster.currentPersonaName || "Player";
   const prof = state.playerProfiles[pid] || newPlayerProfile(pid, pname);
+  const glTheme = activeSpiceTheme(state.settings.spiceColorTheme, _lobbySpiciness);
   if (_glLoadedFor !== pid) {
     _glLoadedFor = pid;
-    _glTitle = "";
-    _glCategory = prof.defaultCategory;
+    _glTitle = _glRolePlay ? "Role Play" : "";
+    _glCategory = _glRolePlay ? "not_streaming" : prof.defaultCategory;
     _glCustomDesc = prof.defaultCustomDescription || "";
-    _glRig = prof.defaultCameraRig === "phone" ? "phone_set" : "webcam";
+    _glRig = _glRolePlay ? "phone_carry" : prof.defaultCameraRig === "pov" ? "pov" : (prof.defaultCameraRig === "phone" ? "phone_set" : "webcam");
     _glVtMode = prof.vtuberMode;
     _glVtName = prof.vtuberName;
     _glVtTags = prof.vtuberVisualTags;
@@ -19825,7 +20171,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   nodes.push(vui.part.row({
     style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" },
     content: [
-      vui.part.text({ text: "\u{1F534} GO LIVE", style: { fontSize: "1.1em", fontWeight: "bold", color: "#fff", margin: "0" } }),
+      vui.part.text({ text: _glRolePlay ? "🎭 ROLE PLAY" : "\u{1F534} GO LIVE", style: { fontSize: "1.1em", fontWeight: "bold", color: "#fff", margin: "0" } }),
       vui.part.text({ text: `\u{1F48E} ${credits.toLocaleString()} Cr`, style: { fontSize: "0.76em", color: "#fbbf24", fontWeight: "bold", margin: "0" } })
     ]
   }));
@@ -19927,9 +20273,10 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   nodes.push(vui.part.row({
     style: { gap: "4px", flexWrap: "wrap" },
     content: [
-      glChip("\u{1F5A5}️ Webcam", _glRig === "webcam", async () => { _glRig = "webcam"; await rerender(); }),
-      glChip("\u{1F4F1} Phone in hand", _glRig === "phone_carry", async () => { _glRig = "phone_carry"; await rerender(); }),
-      glChip("\u{1F4F1} Phone set down", _glRig === "phone_set", async () => { _glRig = "phone_set"; await rerender(); })
+      glChip("\u{1F5A5}️ Webcam", _glRig === "webcam", async () => { _glRig = "webcam"; await rerender(); }, false, glTheme),
+      glChip("\u{1F4F1} Phone in hand", _glRig === "phone_carry", async () => { _glRig = "phone_carry"; await rerender(); }, false, glTheme),
+      glChip("\u{1F4F1} Phone set down", _glRig === "phone_set", async () => { _glRig = "phone_set"; await rerender(); }, false, glTheme),
+      glChip("\u{1F3A5} First-Person POV", _glRig === "pov", async () => { _glRig = "pov"; await rerender(); }, false, glTheme)
     ]
   }));
   // 1.22.0: The image shape of the stream.
@@ -19944,7 +20291,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   if (placeLabel || _glLocOn) {
     nodes.push(vui.part.text({
       text: placeLabel
-        ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
+        ? (_glRig === "webcam" ? `\u{1F4CD} The webcam stays at ${placeLabel}. Leaving it pauses the camera.` : _glRig === "pov" ? `\u{1F4CD} The first-person POV camera follows you from ${placeLabel}.` : `\u{1F4CD} Now at ${placeLabel}. The phone moves with you.`)
         : "\u{1F4CD} No place from the location app, so the stream uses a home background.",
       style: { fontSize: "0.66em", opacity: "0.65", margin: "3px 0 0" }
     }));
@@ -19995,7 +20342,7 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     await rerender();
   }));
 
-  if (!isPrivateLike(_glCategory)) {
+  if (!isOneOnOneCategory(_glCategory)) {
     nodes.push(glLabel("TIP GOAL (OPTIONAL)"));
     nodes.push(vui.part.row({
       style: { gap: "5px" },
@@ -20009,6 +20356,12 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
     nodes.push(glInput("gl_poll_opts", _glPollOpts, "Options: a / b / c", (v) => { _glPollOpts = v; }));
   }
 
+  if (_glRolePlay) {
+    nodes.push(vui.part.text({
+      text: "🎭 Role Play Mode: starts with Body Cam (1st Person) + Not Streaming. Does not count as a stream or record channel stats.",
+      style: { fontSize: "0.7em", color: glTheme ? glTheme.textSoft : "#e9d5ff", margin: "8px 0 0", lineHeight: "1.35" }
+    }));
+  }
   nodes.push(vui.part.row({
     style: { gap: "6px", marginTop: "10px" },
     content: [
@@ -20016,12 +20369,16 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
         text: "‹ Back",
         disabled: _streamrBusy,
         style: { flex: "1", height: "32px", margin: "0", fontSize: "0.8em", borderRadius: "8px", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.15)", color: "#fff" },
-        callback: async () => { _streamrViewMode = "lobby"; markDraftsForReset(); await renderStreamr(); }
+        callback: async () => { _glRolePlay = false; _streamrViewMode = "lobby"; markDraftsForReset(); await renderStreamr(); }
       }),
       vui.part.button({
-        text: _streamrBusy ? "⏳ Starting..." : "\u{1F534} Go Live",
+        text: _streamrBusy ? "⏳ Starting..." : (_glRolePlay ? "🎭 Start Role Play" : "\u{1F534} Go Live"),
         disabled: _streamrBusy,
-        style: { flex: "2", height: "32px", margin: "0", fontSize: "0.86em", fontWeight: "bold", borderRadius: "8px", background: "#dc2626", border: "1px solid #f87171", color: "#fff" },
+        style: {
+          flex: "2", height: "32px", margin: "0", fontSize: "0.86em", fontWeight: "bold", borderRadius: "8px",
+          background: _glRolePlay ? (glTheme ? glTheme.grad : "linear-gradient(135deg, #7c3aed, #a855f7)") : "#dc2626",
+          border: `1px solid ${_glRolePlay ? (glTheme ? glTheme.border : "#c084fc") : "#f87171"}`, color: "#fff"
+        },
         callback: async () => { await startPlayerHostedStream(); }
       })
     ]
@@ -20032,8 +20389,8 @@ async function renderGoLiveView(state: StreamrStorageData): Promise<void> {
   const shouldReset = _pendingResetDrafts;
   _pendingResetDrafts = false;
   await extClient.render({
-    windowTitle: "\u{1F534} Go Live",
-    containerStyle: { background: "linear-gradient(180deg, #1f0b14 0%, #0b0b12 100%)" },
+    windowTitle: _glRolePlay ? "🎭 Role Play" : "\u{1F534} Go Live",
+    containerStyle: { background: glTheme ? glTheme.bgGrad : "linear-gradient(180deg, #1f0b14 0%, #0b0b12 100%)" },
     bodyStyle: { flexGrow: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", display: "flex", flexDirection: "column", padding: "10px", width: "100%", boxSizing: "border-box" },
     initialDrafts,
     resetDrafts: shouldReset,
@@ -20115,20 +20472,24 @@ async function startPlayerHostedStream(): Promise<void> {
       state.activeStream = null;
     }
     const prof = state.playerProfiles[pid] || newPlayerProfile(pid, pname);
-    prof.displayName = pname;
-    prof.channelHandle = (_glHandle.trim() || prof.channelHandle).replace(/\s+/g, "").slice(0, 40);
-    if (!prof.channelHandle.startsWith("@")) prof.channelHandle = `@${prof.channelHandle}`;
-    prof.bio = _glBio.trim().slice(0, 300);
-    prof.defaultCategory = cat;
-    if (isCustomCategory(cat)) prof.defaultCustomDescription = _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX);
-    prof.defaultCameraRig = _glRig === "webcam" ? "webcam" : "phone";
-    prof.vtuberMode = _glVtMode;
-    prof.vtuberName = _glVtName.trim().slice(0, 60);
-    prof.vtuberVisualTags = _glVtTags.trim().slice(0, 300);
-    prof.kayfabe = _glKayfabe && !!_glVtMode;
-    prof.knownIdentityContactIds = [..._glKnownIds];
-    prof.updatedAt = Date.now();
-    state.playerProfiles[pid] = prof;
+    const rolePlayStart = _glRolePlay === true;
+    const effectiveCat: StreamCategoryKey = rolePlayStart ? "not_streaming" : cat;
+    if (!rolePlayStart) {
+      prof.displayName = pname;
+      prof.channelHandle = (_glHandle.trim() || prof.channelHandle).replace(/\s+/g, "").slice(0, 40);
+      if (!prof.channelHandle.startsWith("@")) prof.channelHandle = `@${prof.channelHandle}`;
+      prof.bio = _glBio.trim().slice(0, 300);
+      prof.defaultCategory = cat;
+      if (isCustomCategory(cat)) prof.defaultCustomDescription = _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX);
+      prof.defaultCameraRig = _glRig === "pov" ? "pov" : _glRig === "webcam" ? "webcam" : "phone";
+      prof.vtuberMode = _glVtMode;
+      prof.vtuberName = _glVtName.trim().slice(0, 60);
+      prof.vtuberVisualTags = _glVtTags.trim().slice(0, 300);
+      prof.kayfabe = _glKayfabe && !!_glVtMode;
+      prof.knownIdentityContactIds = [..._glKnownIds];
+      prof.updatedAt = Date.now();
+      state.playerProfiles[pid] = prof;
+    }
 
     const pres = _glPresence?.present ? _glPresence : null;
     // 1.28.0: The Go Live place counts only with no location app for Streamr.
@@ -20138,17 +20499,17 @@ async function startPlayerHostedStream(): Promise<void> {
       : glLocOn ? [] : roster.candidates.filter((c) => c.inContacts && _glRoomIds.includes(c.lorebookId) && !_glRemoteIds.includes(c.lorebookId))
           .slice(0, HOST_MANUAL_ROOM_MAX).map((c) => ({ id: c.lorebookId, name: c.displayName, manual: true }));
     const glPlace = glLocOn ? "" : _glPlace.trim().slice(0, 300);
-    const rig: StreamCameraRig = _glRig === "webcam" ? "webcam" : "phone";
+    const rig: StreamCameraRig = _glRig === "pov" ? "pov" : _glRig === "webcam" ? "webcam" : "phone";
     const carry: StreamPhoneCarryMode = _glRig === "phone_carry" ? "carrying" : "set_down";
-    const glCustomDesc = isCustomCategory(cat) ? _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX) : "";
-    const catDef = getCategoryDef(cat);
+    const glCustomDesc = isCustomCategory(effectiveCat) ? _glCustomDesc.trim().slice(0, CUSTOM_STREAM_DESC_MAX) : "";
+    const catDef = getCategoryDef(effectiveCat);
     const shown = prof.vtuberMode ? prof.vtuberName : pname;
     const startOutfit = await fetchHostEffectiveOutfit(pid, roster.adultContentEnabled && spice >= 4);
     const remote = roster.candidates.filter((c) => _glRemoteIds.includes(c.lorebookId));
     const privateViewer = roster.candidates.find((c) => c.lorebookId === _glPrivateId) || null;
     const goalAmt = parseInt(_glGoalAmt.replace(/[^\d]/g, ""), 10);
     const pollOpts = _glPollOpts.split(/\s*[\/|,]\s*/).map((x) => x.trim()).filter(Boolean).slice(0, 4);
-    const startViewers = isOneOnOneCategory(cat) ? 1 : Math.max(4, Math.round(prof.followers * 0.12) + api.v1.random.int(6, 30));
+    const startViewers = rolePlayStart || isNotStreamingCategory(effectiveCat) ? 0 : isOneOnOneCategory(effectiveCat) ? 1 : Math.max(4, Math.round(prof.followers * 0.12) + api.v1.random.int(6, 30));
     state.activeStream = {
       streamerId: pid,
       streamerName: pname,
@@ -20159,21 +20520,22 @@ async function startPlayerHostedStream(): Promise<void> {
       cohostName: "",
       cohostGender: "",
       guests: [],
-      category: cat,
+      category: effectiveCat,
       customDescription: glCustomDesc,
       ...(!glLocOn && typeof _glPlacePublic === "boolean" ? { standInPublic: _glPlacePublic } : {}),
       locationPlan: null,
       plannedStop: null,
       liveMinutes: 0,
-      title: _glTitle.trim().slice(0, 80) || `${shown} — ${catDef.fullLabel}!`,
+      title: _glTitle.trim().slice(0, 80) || (rolePlayStart ? "Role Play" : `${shown} — ${catDef.fullLabel}!`),
       spiciness: spice,
       ...(_lobbyToy ? {} : { toyEnabled: false }),
       aspect: _lobbyAspect,
       autoCamera: (await api.v1.config.get("default_auto_camera")) !== false,
       cameraRig: rig,
-      phoneCarryMode: rig === "webcam" ? "set_down" : carry,
-      cameraViewTags: buildCameraViewTags(cat, rig, rig === "webcam" ? "set_down" : carry),
-      backgroundTags: hostSpotTags(pres) || glPlace || prof.defaultBackgroundTags || generateInitialBackgroundTags(cat, _glTitle),
+      phoneCarryMode: rig === "phone" ? carry : "set_down",
+      cameraViewTags: buildCameraViewTags(effectiveCat, rig, rig === "phone" ? carry : "set_down"),
+      backgroundTags: hostSpotTags(pres) || glPlace || prof.defaultBackgroundTags || generateInitialBackgroundTags(effectiveCat, _glTitle),
+      ...(rolePlayStart ? { cameraAngleOverride: "body_cam", cameraAngleLock: true, isRolePlayMode: true } : {}),
       viewers: startViewers,
       totalTips: 0,
       beatCount: 0,
@@ -20185,10 +20547,10 @@ async function startPlayerHostedStream(): Promise<void> {
       streamerSpeech: "",
       frameId: "",
       framePrompt: "",
-      goal: _glGoalLabel.trim() && Number.isFinite(goalAmt) && goalAmt > 0 && !isPrivateLike(cat)
+      goal: _glGoalLabel.trim() && Number.isFinite(goalAmt) && goalAmt > 0 && !isOneOnOneCategory(effectiveCat)
         ? { label: _glGoalLabel.trim().slice(0, 64), targetCredits: Math.max(50, Math.min(20000, goalAmt)), currentCredits: 0, completedNotified: false }
         : null,
-      poll: _glPollQ.trim() && pollOpts.length >= 2 && !isPrivateLike(cat)
+      poll: _glPollQ.trim() && pollOpts.length >= 2 && !isOneOnOneCategory(effectiveCat)
         ? { question: _glPollQ.trim().slice(0, 80), options: pollOpts.map((o, i) => ({ id: `opt_${i + 1}`, label: o.slice(0, 42), votes: 0 })), playerVotedOptionId: "", isOpen: true, openedAtBeat: 1 }
         : null,
       lastUndo: null,
@@ -20196,7 +20558,11 @@ async function startPlayerHostedStream(): Promise<void> {
         id: `sys_${api.v1.uuid().slice(0, 8)}`,
         kind: "system",
         authorName: "Streamr",
-        text: isPrivateLike(cat) && privateViewer
+        text: rolePlayStart
+          ? `🎭 Role Play started (Body Cam · Not Streaming)`
+          : isNotStreamingCategory(effectiveCat)
+          ? `📵 Off-air scene started`
+          : isPrivateLike(effectiveCat) && privateViewer
           ? `\u{1F512} You started a private stream for ${privateViewer.displayName}`
           : `\u{1F534} You went live as ${shown} in ${catDef.fullLabel}`
       }],
@@ -20224,6 +20590,7 @@ async function startPlayerHostedStream(): Promise<void> {
     };
     seedStreamOutfit(state.activeStream, startOutfit);
     _glLoadedFor = "";
+    _glRolePlay = false;
     _chatInputDraft = "";
     _hostInputMode = "say";
     _streamrViewMode = "watch";
@@ -20376,6 +20743,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const fullVt = vtMode === "full";
     const shown = stream.vtuberName || P;
     const oneOnOne = isOneOnOneCategory(stream.category);
+    const notStreaming = isNotStreamingCategory(stream.category);
     const muted = stream.micMuted === true;
     const paused = stream.camPaused === true;
     const room = stream.roomMembers || [];
@@ -20396,7 +20764,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
       cur.streamerSpeech = say;
       cur.speechMuted = muted;
       cur.hostGuestLines = [];
-      cur.viewers = oneOnOne ? 1 : Math.max(1, cur.viewers - api.v1.random.int(1, Math.max(2, Math.round(cur.viewers * 0.08))));
+      cur.viewers = notStreaming ? 0 : oneOnOne ? 1 : Math.max(1, cur.viewers - api.v1.random.int(1, Math.max(2, Math.round(cur.viewers * 0.08))));
       // 1.22.6: The poll closes on its last beat, also when that beat is a BRB screen.
       const brbPollLast = !!(cur.poll && cur.poll.isOpen && pollBeatIsLast(cur, cur.poll));
       cur.beatCount += 1;
@@ -20415,7 +20783,7 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const free = rosterInfo.candidates.filter((c) => c.inContacts && !busy.has(c.lorebookId));
     let watcher: HostContactEntry | null = null;
     if (oneOnOne) {
-      watcher = rosterInfo.candidates.find((c) => c.lorebookId === stream.privateViewerId) || null;
+      watcher = notStreaming ? null : (rosterInfo.candidates.find((c) => c.lorebookId === stream.privateViewerId) || null);
     } else {
       const pinned = free.filter((c) => stream.pinnedWatcherIds.includes(c.lorebookId));
       const followers = free.filter((c) => prof.followerContactIds.includes(c.lorebookId));
@@ -20460,6 +20828,10 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
         })) +
         (fullVt
           ? `\n- ${shown} is a VTuber avatar: draw ${shown} as an anime avatar with this look: ${prof.vtuberVisualTags || "a cute anime avatar"}. Never draw ${P}'s real look, the real room or the people in it.`
+          : stream.cameraRig === "pov"
+          ? `\n- FIRST-PERSON POV CAMERA: Show the scene from ${P}'s own eye-level viewpoint, looking out into the room or at people and objects in front of ${P}. Do not draw ${P}'s face or a third-person view of ${P}; show only ${P}'s hands or forearms at the frame edge when the action requires them.`
+          : stream.cameraAngleOverride === "body_cam"
+          ? `\n- FIRST-PERSON BODY CAM VIEW: The camera is a chest-level body cam worn by ${P}, looking out from ${P}'s own first-person POV at the room and anyone in front of ${P}. Do not draw ${P}'s face facing the camera (at most ${P}'s hands/arms or foreground edge if acting); keep the same lighting, room look, and style as the stream's other cameras.`
           : `\n- Draw ${P} only doing what HOST INPUT says, or sitting at the stream if HOST INPUT has no action.`) +
         (offCam.length && !fullVt ? `\n- OFF CAMERA (never draw them): ${offCam.map((m) => m.name).join(", ")}.` : "") +
         (fullVt || state.settings.lockPlaceTags === false
@@ -20470,9 +20842,9 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const rosterLines = roster.map((rv) => `- ${rv.handle} [${rv.badge}] ${rv.personaDescription} | Typing style: ${rv.typingStyle}`).join("\n");
     const lines: string[] = [];
     lines.push(`Channel: ${stream.handle} (${prof.followers.toLocaleString()} followers, ${prof.subscribers.toLocaleString()} subscribers)${prof.bio ? ` — ${prof.bio}` : ""}`);
-    lines.push(`Title: "${stream.title}" · Category: ${catDef.fullLabel} (${catDef.sceneHint}) · Viewers now: ${oneOnOne ? 1 : stream.viewers.toLocaleString()}`);
+    lines.push(`Title: "${stream.title}" · Category: ${catDef.fullLabel} (${catDef.sceneHint}) · Viewers now: ${notStreaming ? 0 : oneOnOne ? 1 : stream.viewers.toLocaleString()}`);
     lines.push(`Content: ${spiceInfo.spicinessRule}`);
-    lines.push(`Camera: ${stream.cameraRig === "phone" ? (stream.phoneCarryMode === "carrying" ? "phone in hand" : "phone set down") : "webcam"}. ${paused ? "PAUSED: viewers see a BRB screen, nothing of the room." : `Background: ${bgTags}.`}`);
+    lines.push(`Camera: ${stream.cameraRig === "pov" ? "first-person POV camera, following the host's viewpoint" : stream.cameraRig === "phone" ? (stream.phoneCarryMode === "carrying" ? "phone in hand" : "phone set down") : "webcam"}. ${paused ? "PAUSED: viewers see a BRB screen, nothing of the room." : `Background: ${bgTags}.`}`);
     lines.push(muted
       ? `Mic: MUTED. The stream hears nothing from the room: not ${P}, not the people in the room.`
       : "Mic: LIVE. The stream hears everything said out loud in the room.");
@@ -20505,8 +20877,12 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     const fresh = (stream.inRoomFeed || []).filter((e) => e.consumedAtBeat === null).slice(-8);
 
     let hostInput = "";
-    if (mode === "start") hostInput = `${P} just went live and has not said or done anything yet. Chat arrives and says hello.`;
-    else if (mode === "run" || (!say && !act)) hostInput = `${P} says and does nothing new. Chat keeps talking on its own about the stream so far.`;
+    if (mode === "start") hostInput = notStreaming
+      ? `${P} is NOT streaming (off-air) and has not said or done anything yet. There is no livestream audience; only co-hosts/guests present can talk with ${P}.`
+      : `${P} just went live and has not said or done anything yet. Chat arrives and says hello.`;
+    else if (mode === "run" || (!say && !act)) hostInput = notStreaming
+      ? `${P} says and does nothing new. Co-hosts/guests continue talking naturally with ${P} off-air (no viewers or stream chat).`
+      : `${P} says and does nothing new. Chat keeps talking on its own about the stream so far.`;
     else {
       const parts: string[] = [];
       if (say) parts.push(muted ? `${P} says [MUTED — INAUDIBLE TO STREAM]: "${say}"` : `${P} says: "${say}"`);
@@ -20658,7 +21034,8 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     }
 
     // Viewers, tips and chat.
-    if (oneOnOne) cur.viewers = 1;
+    if (notStreaming) cur.viewers = 0;
+    else if (oneOnOne) cur.viewers = 1;
     else cur.viewers = Math.max(1, cur.viewers + Math.max(-40, Math.min(80, parsed.viewersDelta)) - (paused ? api.v1.random.int(2, 8) : 0));
     cur.peakViewers = Math.max(cur.peakViewers || 0, cur.viewers);
     const crowdTip = oneOnOne ? 0 : Math.max(0, Math.min(80, parsed.communityTip));
@@ -20674,7 +21051,36 @@ async function executePlayerHostBeat(opts: { mode: "start" | "host" | "run" | "r
     // 1.17.0: Only the body props change here. A hosted stream never writes to Needr.
     if (opts.mode !== "reframe") applyMoodAfterBeat(cur, moodPrep, raw, true, stream.spiciness);
     else cur.moodState = moodPrep;
-    for (const cl of parsed.chatLines) cur.chatLog.push(cl);
+    for (const cl of parsed.chatLines) {
+      if (notStreaming && cl.kind === "viewer") continue;
+      cur.chatLog.push(cl);
+    }
+    if (notStreaming) {
+      if (opts.mode !== "reframe" && say) {
+        cur.chatLog.push({
+          id: `pl_${api.v1.uuid().slice(0, 8)}`,
+          kind: "player",
+          authorName: P,
+          contactId: stream.streamerId,
+          badge: "player",
+          text: say
+        });
+      }
+      for (const g of gl) {
+        if (g.kind !== "speech" || !g.text) continue;
+        const who = guestPeople.find((gp) => gp.name === g.name);
+        const cand = who ? rosterInfo.candidates.find((c) => c.lorebookId === who.id) : null;
+        cur.chatLog.push({
+          id: `co_${api.v1.uuid().slice(0, 8)}`,
+          kind: "contact",
+          authorName: g.name,
+          contactId: who ? who.id : undefined,
+          badge: "contact",
+          color: cand?.avatarColor || "#38bdf8",
+          text: g.text
+        });
+      }
+    }
     markChannelLoreUses(latest, stream, lore.used, parsed.chatLines, `${say}\n${act}`);
     if (watcher) {
       for (const c of extras.contactLines.slice(0, oneOnOne ? 3 : 1)) {
@@ -20865,7 +21271,7 @@ async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void
     _streamrBusy = true;
     _streamrBusyKind = "plan";
   }
-  let done: { s: ActiveStreamSession; recap: string[] } | null = null;
+  let done: { s: ActiveStreamSession; recap: string[]; rolePlay?: boolean } | null = null;
   try {
     done = await finishPlayerHostedStream();
   } finally {
@@ -20873,7 +21279,12 @@ async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void
     if (!hadBusy) _streamrBusy = false;
   }
   if (!done) return;
-  const { s, recap } = done;
+  const { s, recap, rolePlay } = done;
+  if (rolePlay) {
+    api.v1.ui.toast(reason === "persona" ? "You switched persona, so Role Play ended." : "🎭 Role Play ended (no stream stats recorded).", { type: "info" });
+    if (_isStreamrOpen) await renderStreamr();
+    return;
+  }
   if (reason === "persona") api.v1.ui.toast(`You switched persona, so ${s.streamerName}'s stream ended.`, { type: "info" });
   if (_isStreamrOpen) {
     await renderStreamr();
@@ -20892,10 +21303,22 @@ async function endPlayerHostedStream(reason: "player" | "persona"): Promise<void
 }
 
 // The payout, the channel stats and the save. Returns the ended stream and its recap lines, or null with no hosted stream.
-async function finishPlayerHostedStream(): Promise<{ s: ActiveStreamSession; recap: string[] } | null> {
+async function finishPlayerHostedStream(): Promise<{ s: ActiveStreamSession; recap: string[]; rolePlay?: boolean } | null> {
   const state = await loadStreamrState();
   const s = state.activeStream;
   if (!s || !s.isPlayerHost) return null;
+  if (s.isRolePlayMode) {
+    await redressStreamerInCloset(s);
+    await noticeStreamEndInRoom(s);
+    const oldIds = [...getStreamFrameIds(s), ...(state.pendingPurgeIds || [])];
+    state.activeStream = null;
+    await purgeOldStreamImages(oldIds, state);
+    await saveStreamrState(state);
+    await syncStreamrStoryContext(state);
+    _streamrViewMode = "lobby";
+    markDraftsForReset();
+    return { s, recap: [], rolePlay: true };
+  }
   const prof = state.playerProfiles[s.streamerId] || newPlayerProfile(s.streamerId, s.streamerName);
   const oneOnOne = isOneOnOneCategory(s.category);
   const mins = Math.max(1, s.liveMinutes || Math.round((Date.now() - s.startedAt) / 60000));
@@ -21188,26 +21611,46 @@ function buildHostSubtitleNodes(stream: ActiveStreamSession, px = STREAMER_TEXT_
   const out: ExtUiNode[] = [];
   if (stream.streamerAction) out.push(vui.part.text({ text: `*${stream.streamerAction}*`, style: { fontSize: textPx(0.92, px), color: "#c4b5fd", fontStyle: "italic", lineHeight: "1.3", margin: "0" } }));
   const sm = stream.speechMuted === true;
-  if (stream.streamerSpeech) out.push(vui.part.text({ text: `${sm ? "\u{1F507}" : "\u{1F399}️"} "${stream.streamerSpeech}"${sm ? " (muted)" : ""}`, style: { fontSize: textPx(1, px), color: sm ? "#9ca3af" : "#fff", lineHeight: "1.34", margin: "0" } }));
-  for (const g of stream.hostGuestLines || []) {
-    out.push(vui.part.text({
-      text: g.kind === "action" ? `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: *${g.text}*` : `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: "${g.text}"`,
-      style: { fontSize: textPx(0.92, px), color: "#a5f3fc", lineHeight: "1.3", margin: "0" }
+  if (stream.streamerSpeech) {
+    out.push(vui.part.row({
+      style: { alignItems: "center", gap: "4px", width: "100%" },
+      content: [
+        vui.part.text({ text: `${sm ? "\u{1F507}" : "\u{1F399}️"} "${stream.streamerSpeech}"${sm ? " (muted)" : ""}`, style: { fontSize: textPx(1, px), color: sm ? "#9ca3af" : "#fff", lineHeight: "1.34", margin: "0", flex: "1" } }),
+        buildTtsPlayButton(stream.streamerSpeech, { id: stream.streamerId, name: stream.streamerName, kind: "player" })
+      ]
     }));
+  }
+  for (const g of stream.hostGuestLines || []) {
+    if (g.kind === "speech") {
+      out.push(vui.part.row({
+        style: { alignItems: "center", gap: "4px", width: "100%" },
+        content: [
+          vui.part.text({ text: `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: "${g.text}"`, style: { fontSize: textPx(0.92, px), color: "#a5f3fc", lineHeight: "1.3", margin: "0", flex: "1" } }),
+          buildTtsPlayButton(g.text, { name: g.name, kind: "guest" })
+        ]
+      }));
+    } else {
+      out.push(vui.part.text({
+        text: `${g.remote ? "\u{1F4DE}" : "\u{1F465}"} ${g.name}: *${g.text}*`,
+        style: { fontSize: textPx(0.92, px), color: "#a5f3fc", lineHeight: "1.3", margin: "0" }
+      }));
+    }
   }
   return out;
 }
 
 // 1.22.0: The host dock keeps the main loop in 2 rows. The other host tools are in the 🧰 Tools sheet.
-function buildHostDock(stream: ActiveStreamSession): ExtUiNode {
+function buildHostDock(stream: ActiveStreamSession, th?: SpiceThemePalette | null): ExtUiNode {
   const muted = stream.micMuted === true;
   const paused = stream.camPaused === true;
   const oneOnOne = isOneOnOneCategory(stream.category);
   // One pill cycles Say, Do and Say + Do (it was 3 buttons).
   const nextMode: Record<"say" | "do" | "saydo", "say" | "do" | "saydo"> = { say: "do", do: "saydo", saydo: "say" };
   const modeLabel = _hostInputMode === "say" ? "\u{1F4AC}" : _hostInputMode === "do" ? "\u{1F3AC}" : "\u{1F4AC}+\u{1F3AC}";
-  const placeholder = _hostInputMode === "say" ? "Say something on stream..." : _hostInputMode === "do" ? "Do something (an action)..." : "Say it, and put *actions* in asterisks...";
-  const telemetry = `\u{1F441} ${oneOnOne ? 1 : stream.viewers.toLocaleString()} · ⬆ ${(stream.peakViewers || stream.viewers).toLocaleString()} · \u{1F48E} ${(stream.sessionTipsEarned || 0).toLocaleString()} Cr${stream.roomPlace ? ` · \u{1F4CD} ${stream.roomPlace}` : ""}`;
+  const placeholder = _hostInputMode === "say" ? (stream.isRolePlayMode || isNotStreamingCategory(stream.category) ? "Say something..." : "Say something on stream...") : _hostInputMode === "do" ? "Do something (an action)..." : "Say it, and put *actions* in asterisks...";
+  const telemetry = stream.isRolePlayMode
+    ? `🎭 Role Play · 📵 Off-Air${stream.roomPlace ? ` · \u{1F4CD} ${stream.roomPlace}` : ""}`
+    : `\u{1F441} ${isNotStreamingCategory(stream.category) ? 0 : oneOnOne ? 1 : stream.viewers.toLocaleString()} · ⬆ ${(stream.peakViewers || stream.viewers).toLocaleString()} · \u{1F48E} ${(stream.sessionTipsEarned || 0).toLocaleString()} Cr${stream.roomPlace ? ` · \u{1F4CD} ${stream.roomPlace}` : ""}`;
   const awayBanner: ExtUiNode[] = stream.awayFromDesk && !stream.awayBannerSeen ? [
     vui.part.column({
       style: { width: "100%", gap: "4px", padding: "6px", borderRadius: "6px", background: "rgba(127,29,29,0.45)", border: "1px solid rgba(248,113,113,0.5)" },
@@ -21225,13 +21668,13 @@ function buildHostDock(stream: ActiveStreamSession): ExtUiNode {
     })
   ] : [];
   return vui.part.column({
-    style: { width: "100%", padding: "5px 7px 6px", background: "#1a0f17", borderTop: "1px solid rgba(244,63,94,0.35)", gap: "5px", flexShrink: "0" },
+    style: { width: "100%", padding: "5px 7px 6px", background: th ? th.dockBg : "#1a0f17", borderTop: th ? `1px solid ${th.dockBorder}` : "1px solid rgba(244,63,94,0.35)", gap: "5px", flexShrink: "0" },
     content: [
       ...awayBanner,
       // 1.18.0: Tip menu requests and tier rewards that wait for the player.
       // 1.22.0: They show while the 📋 pill on the image is on.
       ...(_hostRequestsOpen ? hostRewardBadges(stream) : []),
-      vui.part.text({ text: telemetry, style: { fontSize: "0.68em", color: "#fda4af", margin: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }),
+      vui.part.text({ text: telemetry, style: { fontSize: "0.68em", color: th ? th.textSoft : "#fda4af", margin: "0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }),
       vui.part.row({
         style: { gap: "4px", alignItems: "center", width: "100%" },
         content: [
@@ -21242,12 +21685,12 @@ function buildHostDock(stream: ActiveStreamSession): ExtUiNode {
           vui.part.button({
             text: _streamrBusy ? (_streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Frame..." : "⏳ Live...") : "▶ Chat",
             disabled: _streamrBusy,
-            style: { flex: "1.6", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.74em", fontWeight: "bold", background: "rgba(145,70,255,0.34)", border: "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff" },
+            style: { flex: "1.6", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.74em", fontWeight: "bold", background: th ? th.softBg : "rgba(145,70,255,0.34)", border: th ? `1px solid ${th.border}` : "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff" },
             callback: async () => { await executePlayerHostBeat({ mode: "run" }); }
           }),
           ...(stream.lastUndo ? [dockToolButton("↩", async () => { await rewindLastBeat(); }, { flex: "0 0 30px", height: "30px", fontSize: "0.8em" })] : []),
           dockToolButton("\u{1F9F0} Tools", async () => { _toolsSheetOpen = !_toolsSheetOpen; await renderStreamr(); },
-            { flex: "0.9 1 0", height: "30px", fontSize: "0.7em", ...(_toolsSheetOpen ? { background: "rgba(124,58,237,0.45)", border: "1px solid #a855f7" } : {}) })
+            { flex: "0.9 1 0", height: "30px", fontSize: "0.7em", ...(_toolsSheetOpen ? { background: th ? th.chipBg : "rgba(124,58,237,0.45)", border: th ? `1px solid ${th.border}` : "1px solid #a855f7" } : {}) })
         ]
       }),
       vui.part.row({
@@ -21256,7 +21699,7 @@ function buildHostDock(stream: ActiveStreamSession): ExtUiNode {
           vui.part.button({
             text: modeLabel,
             disabled: _streamrBusy,
-            style: { flex: "0 0 46px", height: "28px", padding: "0 2px", margin: "0", fontSize: "0.76em", borderRadius: "999px", color: "#fff", background: "rgba(225,29,72,0.4)", border: "1px solid #f43f5e", whiteSpace: "nowrap" },
+            style: { flex: "0 0 46px", height: "28px", padding: "0 2px", margin: "0", fontSize: "0.76em", borderRadius: "999px", color: "#fff", background: th ? th.chipBg : "rgba(225,29,72,0.4)", border: th ? `1px solid ${th.border}` : "1px solid #f43f5e", whiteSpace: "nowrap" },
             callback: async () => { _hostInputMode = nextMode[_hostInputMode]; await renderStreamr(); }
           }),
           vui.part.textInput({
@@ -21271,7 +21714,7 @@ function buildHostDock(stream: ActiveStreamSession): ExtUiNode {
           vui.part.button({
             text: "Send",
             disabled: _streamrBusy,
-            style: { height: "28px", padding: "0 10px", margin: "0", fontSize: "0.78em", fontWeight: "bold", background: "#e11d48", border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0" },
+            style: { height: "28px", padding: "0 10px", margin: "0", fontSize: "0.78em", fontWeight: "bold", background: th ? th.solid : "#e11d48", border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0" },
             callback: async () => { await sendHostInput(); }
           })
         ]
@@ -21588,7 +22031,7 @@ extClient.onBackgroundTick(async (probFactor) => {
     await syncStreamrManifestConfig();
     extClient.init();
     await extClient.discoverHost();
-    api.v1.log("NAIPhone External App: Streamr v1.44.1 (bug fixes) booted.");
+    api.v1.log("NAIPhone External App: Streamr v1.45.0 booted.");
   } catch (err) {
     api.v1.error(`[Streamr] boot failed: ${formatExtClientError(err)}`);
   }
