@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1798586400000
-version: 1.8.0
+updatedAt: 1798672800000
+version: 1.9.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -83,6 +83,12 @@ memoryLimit: 8
 // 1.8.0: other apps can add a plan over the plans bus (naiphone:plans:add,
 // plans bus 1.1). Mapr adds one when a character answers "later" to an invite.
 //
+// 1.9.0: a plan from another app is a suggestion of its characters. It waits
+// under "Proposed" until the player taps Yes or No (askPlayer, plans bus 1.2).
+// Each answer puts the player's line into the chat of each character of the
+// plan (settings "yesText" and "noText"), and asks the AI for a reply in
+// character (appendThreadMessages with triggerReply, host API 1.16).
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -100,7 +106,7 @@ memoryLimit: 8
 //   does not fire a notice again. A set-back of more than a day starts anew.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.9.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -109,7 +115,14 @@ const SCHEMA_VERSION = 1;
 // Plans bus (apps/planr/Planr-Plans-Bus.md). Bump when a message changes shape.
 // The field is plansApiVersion: the envelope already uses apiVersion for the host API.
 // 1.8.0: 1.1 adds naiphone:plans:add and naiphone:plans:addResult.
-const PLANS_API_VERSION = "1.1";
+// 1.9.0: 1.2 adds askPlayer to the add message and status to the answer.
+const PLANS_API_VERSION = "1.2";
+// 1.9.0: the player's lines for an answer to a suggested plan.
+const DEFAULT_YES_TEXT = "Sounds good.";
+const DEFAULT_NO_TEXT = "Sorry, another time then.";
+// 1.9.0: with more than one character in a suggested plan, the host makes one
+// reply at a time. Planr waits this long at most for each reply to end.
+const ANSWER_REPLY_WAIT_MS = 90000;
 // 1.8.0: a plan from another app joins a plan of the same kind at the same
 // place that starts this many minutes or less apart, so two "later" answers
 // to one invite make one plan.
@@ -437,7 +450,7 @@ function parseMonthDay(raw, dayFirst) {
 // from chats and the story.
 
 function defaultSettings() {
-    return { detectPlans: true, autoConfirm: false, textFirst: true, dateOrder: "mdy", autoMissed: true, contextByChar: true, addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true, sharePlans: true, askCommunity: true, askLeadMin: 1440, askMaxContacts: 8 };
+    return { detectPlans: true, autoConfirm: false, textFirst: true, dateOrder: "mdy", autoMissed: true, contextByChar: true, addContext: true, contextDays: 2, defaultRemind: 30, allDayHour: 9, dayBefore: true, loreTags: true, sound: true, sharePlans: true, askCommunity: true, askLeadMin: 1440, askMaxContacts: 8, yesText: DEFAULT_YES_TEXT, noText: DEFAULT_NO_TEXT };
 }
 
 function isYearlyKind(kind) {
@@ -484,6 +497,9 @@ function normalizeEvent(raw) {
         source: typeof r.source === "string" && r.source ? r.source : "player",
         // 1.8.0: for source "app", the name of the app that added the plan.
         fromApp: r.source === "app" ? String(r.fromApp || "").slice(0, 30) : "",
+        // 1.9.0: a plan that its characters suggested. While it is "proposed", the
+        // player answers it with Yes or No, and the answer goes into their chats.
+        ask: r.ask === true,
         // 1.7.0: "proposed" is a plan that Planr found in a chat or the story, and
         // that waits for the player. Such a plan is on no screen but "Proposed",
         // and it gives no notice, no context line and no bus record.
@@ -518,6 +534,9 @@ function normalizeState(raw) {
     // 0 means all contacts.
     s.askMaxContacts = clampInt(s.askMaxContacts, 0, 30, 8);
     s.dateOrder = s.dateOrder === "dmy" ? "dmy" : "mdy";
+    // 1.9.0: an empty line means the default line.
+    s.yesText = String(s.yesText || "").trim().slice(0, 200) || DEFAULT_YES_TEXT;
+    s.noText = String(s.noText || "").trim().slice(0, 200) || DEFAULT_NO_TEXT;
     const events = (Array.isArray(r.events) ? r.events : []).map(normalizeEvent).filter(Boolean).slice(-MAX_EVENTS);
     return {
         // A later change of shape needs a migration here, by schemaVersion.
@@ -1302,9 +1321,11 @@ async function handlePlansQuery(d, fromId) {
 }
 
 // 1.8.0: another app adds a plan (section 10 of apps/planr/Planr-Plans-Bus.md).
-// The plan is confirmed at once, because the characters agreed to it. A plan of
-// the same kind at the same place that starts ADD_MERGE_MIN or less apart gets
-// the new characters instead. The setting "Share plans with other apps" also
+// 1.9.0: the plan waits for the player as a suggestion ("proposed", ask: true),
+// unless the message has askPlayer: false. Then the plan is confirmed at once.
+// A plan of the same kind at the same place that starts ADD_MERGE_MIN or less
+// apart gets the new characters instead: a waiting suggestion for a suggestion,
+// a confirmed plan for a plan with no question. The setting "Share plans with other apps" also
 // allows this message.
 async function handlePlanAdd(d, fromId) {
     const state = await loadState();
@@ -1316,8 +1337,10 @@ async function handlePlanAdd(d, fromId) {
         plansApiVersion: PLANS_API_VERSION,
         ok: false,
         planId: "",
-        merged: false
+        merged: false,
+        status: ""
     };
+    const askPlayer = d.askPlayer !== false;
     const ts = typeof d.atTs === "number" && isFinite(d.atTs) ? Math.round(d.atTs) : NaN;
     const ids = [];
     (Array.isArray(d.attendeeIds) ? d.attendeeIds : []).forEach(function (x) {
@@ -1337,7 +1360,8 @@ async function handlePlanAdd(d, fromId) {
             return !!placeText && ev.placeText.toLowerCase() === placeText.toLowerCase();
         };
         const near = state.events.find(function (ev) {
-            return ev.repeat === "none" && ev.status === "confirmed" && ev.kind === kind && !ev.community &&
+            const sameState = askPlayer ? (ev.status === "proposed" && ev.ask) : ev.status === "confirmed";
+            return sameState && ev.repeat === "none" && ev.kind === kind && !ev.community &&
                 Math.abs(ev.atTs - ts) <= ADD_MERGE_MIN && samePlace(ev);
         });
         if (near) {
@@ -1347,6 +1371,7 @@ async function handlePlanAdd(d, fromId) {
             reply.ok = true;
             reply.planId = near.id;
             reply.merged = true;
+            reply.status = near.status;
         } else {
             const ev = normalizeEvent({
                 id: newEventId(), kind: kind,
@@ -1356,18 +1381,66 @@ async function handlePlanAdd(d, fromId) {
                 repeat: "none", attendeeIds: ids, placeText: placeText,
                 locationId: locationId, subZoneId: String(d.subZoneId || ""),
                 source: "app", fromApp: String(d.appName || d.requesterId || ""),
-                status: "confirmed", remindMin: state.settings.defaultRemind, createdTs: now
+                status: askPlayer ? "proposed" : "confirmed", ask: askPlayer,
+                remindMin: state.settings.defaultRemind, createdTs: now
             });
             if (ev) {
                 state.events.push(ev);
                 reply.ok = true;
                 reply.planId = ev.id;
+                reply.status = ev.status;
             } else reply.error = "bad_plan";
         }
         if (reply.ok) await afterChange(state);
     }
     if (fromId) await sendDirect(fromId, reply);
     else await broadcastBus(reply);
+}
+
+// 1.9.0: the player's answer to a suggested plan. Puts the player's line into
+// the chat of each character of the plan, and asks the AI for a reply in
+// character, with a note that says the answer. The host makes one reply at a
+// time, so Planr waits for each reply to end before the next chat. A host older
+// than API 1.16 adds the line with no reply.
+function answerReplyNote(ev, yes) {
+    const player = _persona.displayName || "the player";
+    const what = "\"" + (ev.title || KIND_META[ev.kind].label) + "\"";
+    const when = whenText({ ev: ev, ts: ev.atTs, dayNum: dayNumOf(ev.atTs), allDay: false });
+    const where = ev.placeText ? (" at " + ev.placeText) : "";
+    return player + (yes ? " said yes" : " said no") + " to the plan that you suggested: " + what + where + " " + when + ". " +
+        (yes ? "The plan stands." : "The plan is off.") + " Answer " + player + " in character.";
+}
+
+async function waitForIdleChat() {
+    const until = Date.now() + ANSWER_REPLY_WAIT_MS;
+    while (Date.now() < until) {
+        let busy = false;
+        try {
+            const res = await rpcCall("isGenerationBusy", {}, 5000);
+            busy = !!(res && res.busy);
+        } catch (e) { return; }
+        if (!busy) return;
+        await new Promise(function (resolve) { setScriptTimer(resolve, 1500); });
+    }
+}
+
+async function sendPlanAnswer(state, ev, yes) {
+    const text = yes ? state.settings.yesText : state.settings.noText;
+    const note = answerReplyNote(ev, yes);
+    const ids = ev.attendeeIds.filter(function (cid) { return cid !== _persona.personaId && isKnownContact(cid); });
+    for (let i = 0; i < ids.length; i++) {
+        if (i > 0) await waitForIdleChat();
+        try {
+            await rpcCall("appendThreadMessages", {
+                contactId: ids[i],
+                messages: [{ from: "persona", text: text }],
+                triggerReply: true,
+                replyNote: note
+            }, 15000);
+        } catch (e) {
+            logError("plan answer to " + ids[i] + " failed", e);
+        }
+    }
 }
 
 // ============================================================================
@@ -2593,20 +2666,25 @@ function buildAgendaScreen(state) {
     const proposed = state.events.filter(function (ev) { return ev.status === "proposed"; }).sort(function (a, b) { return a.atTs - b.atTs; });
     if (proposed.length) {
         items.push(sectionTitle("Proposed (" + proposed.length + ")"));
-        items.push(helpText("Planr found these plans in " + "a chat or the story. Confirm a plan to put it on the calendar."));
+        // 1.9.0: a suggestion of characters gets Yes and No, which answer them in the chat.
+        const anyAsk = proposed.some(function (ev) { return ev.ask; });
+        const anyFound = proposed.some(function (ev) { return !ev.ask; });
+        if (anyFound) items.push(helpText("Planr found some of these plans in a chat or the story. Confirm a plan to put it on the calendar."));
+        if (anyAsk) items.push(helpText("Characters suggest the plans with Yes and No. Your answer goes into their chat (see Settings), and they answer you."));
         proposed.forEach(function (ev) {
             const names = planPeopleIds(ev).map(displayName);
             const sub = [dayLabel(dayNumOf(ev.atTs)) + " at " + formatTime(ev.atTs)];
             if (names.length) sub.push(names.join(", "));
             if (ev.placeText) sub.push("📍 " + ev.placeText);
-            sub.push(ev.source === "story" ? "from the story" : "from a chat");
+            if (ev.ask) sub.push("suggested by " + (names.length ? names.join(", ") : "a character") + (ev.fromApp ? " in " + ev.fromApp : ""));
+            else sub.push(ev.source === "story" ? "from the story" : "from a chat");
             items.push(uiCol([
                 uiText(KIND_META[ev.kind].emoji + " " + (ev.title || KIND_META[ev.kind].label), { fontSize: "0.82em", fontWeight: "700", color: COLOR_TEXT, margin: "0" }),
                 uiText(sub.join(" · "), { fontSize: "0.66em", color: COLOR_MUTED, margin: "0 0 4px" }),
                 uiRow([
-                    uiButton("✓ Confirm", "pr:confirm", { payload: { id: ev.id }, style: chipStyle(true, { flex: "1" }) }),
+                    uiButton(ev.ask ? "✓ Yes" : "✓ Confirm", "pr:confirm", { payload: { id: ev.id }, style: chipStyle(true, { flex: "1" }) }),
                     uiButton("Edit", "ev:open", { payload: { id: ev.id }, style: chipStyle(false, { flex: "1" }) }),
-                    uiButton("Dismiss", "pr:dismiss", { payload: { id: ev.id }, style: chipStyle(false, { flex: "1" }) })
+                    uiButton(ev.ask ? "✗ No" : "Dismiss", "pr:dismiss", { payload: { id: ev.id }, style: chipStyle(false, { flex: "1" }) })
                 ], { width: "100%", gap: "4px" })
             ], { width: "100%", padding: "7px 9px", margin: "0 0 5px", borderRadius: "10px", boxSizing: "border-box", background: "rgba(49,46,129,0.55)", border: "1px dashed rgba(165,180,252,0.6)" }));
         });
@@ -3035,6 +3113,8 @@ function commitEdit(state) {
         locationId: yearly ? "" : e.locationId,
         subZoneId: yearly ? "" : e.subZoneId,
         source: old ? old.source : "player",
+        // 1.9.0: keep the app's name. A save confirms a suggestion, so ask goes.
+        fromApp: old ? old.fromApp : "",
         // 1.7.0: a save of a proposed plan confirms the plan.
         status: e.status === "proposed" ? "confirmed" : e.status,
         seenTs: old ? old.seenTs : null,
@@ -3136,7 +3216,22 @@ function buildSettingsScreen(state) {
         chk("Find plans in chats and the story", "detectPlans", "One small generation for each new text that names a time. Found plans wait under \"Proposed\" in the agenda."),
         chk("Confirm found plans at once", "autoConfirm", "Found plans go on the calendar with no question."),
         chk("Characters text first", "textFirst", "After a missed plan, at the start of a call and on your birthday. One small generation for each message, at most " + TEXT_MAX_PER_TICK + " for each clock step and " + TEXT_MAX_PER_DAY + " for each day."),
-        chk("Share plans with other apps", "sharePlans", "Other apps can read who is expected where and when, so that characters know their plans. Other apps can also add plans: Mapr adds one when a character answers \"later\" to an invite."),
+        chk("Share plans with other apps", "sharePlans", "Other apps can read who is expected where and when, so that characters know their plans. Other apps can also suggest plans: Mapr does when a character answers \"later\" to an invite."),
+        // 1.9.0
+        uiText("Your answer to a suggested plan", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "4px 0 4px" }),
+        helpText("Yes and No put this line into the chat of each character of the plan. Then the character answers you."),
+        uiRow([
+            uiText("Yes", { fontSize: "0.7em", color: COLOR_MUTED, width: "28px", flexShrink: "0", margin: "0" }),
+            { kind: "textInput", fieldKey: "set_yesText", initialValue: s.yesText, placeholder: DEFAULT_YES_TEXT, keepTyped: true, submitActionId: "set:texts", style: { flex: "1", minWidth: "0", margin: "0" } }
+        ], { width: "100%", gap: "6px", alignItems: "center", margin: "0 0 4px" }),
+        uiRow([
+            uiText("No", { fontSize: "0.7em", color: COLOR_MUTED, width: "28px", flexShrink: "0", margin: "0" }),
+            { kind: "textInput", fieldKey: "set_noText", initialValue: s.noText, placeholder: DEFAULT_NO_TEXT, keepTyped: true, submitActionId: "set:texts", style: { flex: "1", minWidth: "0", margin: "0" } }
+        ], { width: "100%", gap: "6px", alignItems: "center", margin: "0 0 4px" }),
+        uiRow([
+            uiButton("Save lines", "set:texts", { style: chipStyle(false, { flex: "1" }) }),
+            uiButton("Default lines", "set:texts_reset", { style: chipStyle(false, { flex: "1" }) })
+        ], { width: "100%", gap: "6px", margin: "0 0 8px" }),
         uiText("Order of a date in numbers, in a \"Birthday:\" line", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "4px 0 4px" }),
         pick("dateOrder", [["mdy", "Month first (03/14)"], ["dmy", "Day first (14/03)"]]),
         chk("Read birthdays from the lorebook", "loreTags", "Reads \"## planr:birthday=03-14\" and \"## planr:anniversary=06-02\" lines, and \"Birthday:\" lines, from character entries."),
@@ -3226,9 +3321,14 @@ async function handleUiEvent(data) {
         const id = String(payload.id || "");
         const ev = findEvent(state, id);
         if (ev && ev.status === "proposed") {
-            if (actionId === "pr:confirm") ev.status = "confirmed";
+            const yes = actionId === "pr:confirm";
+            const asked = ev.ask === true;
+            if (yes) { ev.status = "confirmed"; ev.ask = false; }
             else state.events = state.events.filter(function (x) { return x.id !== id; });
             await afterChange(state);
+            // 1.9.0: the answer to a suggestion goes into the chats. Not awaited:
+            // a second chat waits for the first reply.
+            if (asked) sendPlanAnswer(state, ev, yes).catch(function (e) { logError("plan answer failed", e); });
         } else await renderApp();
         return;
     }
@@ -3380,8 +3480,15 @@ async function handleUiEvent(data) {
             return;
         }
         if (actionId === "ed:save") {
+            // 1.9.0: a save of a suggestion counts as Yes, with the changes of the editor.
+            const before = _edit.id ? findEvent(state, _edit.id) : null;
+            const asked = !!(before && before.ask && before.status === "proposed");
             const err = commitEdit(state);
             if (err) { toast(err, "error"); return; }
+            if (asked) {
+                const saved = findEvent(state, before.id);
+                if (saved) sendPlanAnswer(state, saved, true).catch(function (e) { logError("plan answer failed", e); });
+            }
             toast("Plan saved.", "success");
             goAfterEdit(String(payload.go || ""));
             await afterChange(state);
@@ -3421,6 +3528,18 @@ async function handleUiEvent(data) {
         state.settings[key] = data.value === true;
         if (key === "loreTags" && state.settings.loreTags) await refreshLore(true);
         await afterChange(state);
+        return;
+    }
+    // 1.9.0: the lines for Yes and No. An empty field gives the default line.
+    if (actionId === "set:texts" || actionId === "set:texts_reset") {
+        const reset = actionId === "set:texts_reset";
+        const yes = reset ? "" : (typeof drafts.set_yesText === "string" ? drafts.set_yesText : state.settings.yesText);
+        const no = reset ? "" : (typeof drafts.set_noText === "string" ? drafts.set_noText : state.settings.noText);
+        state.settings.yesText = String(yes || "").trim().slice(0, 200) || DEFAULT_YES_TEXT;
+        state.settings.noText = String(no || "").trim().slice(0, 200) || DEFAULT_NO_TEXT;
+        toast(reset ? "Default lines back." : "Lines saved.", "success");
+        await saveState(state);
+        await renderApp();
         return;
     }
     if (actionId === "set:pick") {

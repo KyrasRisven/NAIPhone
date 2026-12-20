@@ -513,7 +513,27 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 await insertMessageAs(contact.lorebookId, sender, text);
                 added++;
             }
-            await reply(true, { added });
+            // 9.1.12 (API 1.16): triggerReply asks the character for a reply after the
+            // lines, and replyNote is a note for that one reply only (generateChatReply's
+            // transientInstruction). Planr uses it for the player's answer to a plan. No
+            // reply starts while another one runs, and an adultOnly app needs the same
+            // adult gate as sendThreadRoleplay.
+            let triggered = false;
+            if (params.triggerReply === true && added > 0 && !isGeneratingChat) {
+                const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
+                const manifest = appId ? _externalApps.get(appId) : null;
+                let allowed = true;
+                if (manifest?.adultOnly === true) {
+                    const threadId = getThreadId(st.currentPersonaId, contact.lorebookId, false);
+                    allowed = (await readAdultContentEnabled()) && (await isExternalChatAllAdult(contact.lorebookId, threadId, [contact.lorebookId], st.currentPersonaId));
+                }
+                if (allowed) {
+                    const note = String(params.replyNote || "").replace(/[\[\]]/g, "").trim().slice(0, 600);
+                    void generateChatReply(contact.lorebookId, null, false, false, undefined, undefined, note ? `[ ${note} ]` : undefined);
+                    triggered = true;
+                }
+            }
+            await reply(true, { added, triggered });
             return;
         }
         if (method === "sendThreadRoleplay") {

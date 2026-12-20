@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797724800000
-version: 1.0.61
+updatedAt: 1797811200000
+version: 1.0.62
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.61";
+const APP_VERSION = "1.0.62";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -12495,6 +12495,8 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                     // 1.0.61: a "later" answer adds a meet-up plan to Planr, so the
                     // character comes at that time (Mapr follows Planr plans). Planr
                     // puts a second "later" at the same place and time into the same plan.
+                    // 1.0.62: the plan is a suggestion (askPlayer). It waits in Planr until
+                    // the player says yes, so the character comes only after a yes.
                     const later = inviteLaterTs(parsed && parsed.laterTime, upcomingInfo.freeAfterTs, eta);
                     let planNote = "";
                     if (state.settings.laterInvitePlans !== false) {
@@ -12511,9 +12513,11 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                             attendeeIds: [cid],
                             placeText: placeName.slice(0, 80),
                             locationId: dest.id,
-                            subZoneId: destSubZoneId || ""
+                            subZoneId: destSubZoneId || "",
+                            askPlayer: true
                         });
-                        if (added && added.ok) planNote = ", 📅 in Planr";
+                        // Planr 1.8.0 has no question, so its plan is confirmed at once.
+                        if (added && added.ok) planNote = added.status === "proposed" ? ", 📅 say yes or no in Planr" : ", 📅 in Planr";
                         else if (added && added.error === "sharing_off") planNote = ", not in Planr: plan sharing is off there";
                     }
                     results.push("🕒 " + cname + " (later, " + laterTimeText(later.ts) + planNote + "): \"" + reply + "\"");
@@ -16278,7 +16282,7 @@ function buildOptsScreen(state) {
             // 1.0.47
             chk("Follow plans from Planr (a character goes to the place of a plan, and leaves when the plan is over)", "followPlanrPlans", s.followPlanrPlans !== false),
             // 1.0.61
-            chk("Add a plan to Planr when a character answers \"later\" to an invite", "laterInvitePlans", s.laterInvitePlans !== false),
+            chk("Suggest a plan in Planr when a character answers \"later\" to an invite (you say yes or no there)", "laterInvitePlans", s.laterInvitePlans !== false),
             ...buildPlanrNoteRows(state),
             uiRow([
                 uiText("Schedule Check Interval (5-240 min)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
