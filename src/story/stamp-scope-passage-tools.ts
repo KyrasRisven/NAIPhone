@@ -24,12 +24,13 @@ async function stampMaxChars(): Promise<number> {
     return Math.max(STAMP_MIN_CHARS, Math.floor((await resolveContextTokenBudget()) * 0.5 * 3.2));
 }
 
-async function stampSettings(): Promise<{ tone: number; length: number; range: number }> {
+async function stampSettings(): Promise<{ tone: number; length: number; range: number; oldest: boolean }> {
     const c = await getAppCache();
     return {
         tone:   typeof c.stamp_tone === "number" ? c.stamp_tone : 0,
         length: typeof c.stamp_length === "number" ? c.stamp_length : 1,
-        range:  typeof c.stamp_range === "number" ? c.stamp_range : 0
+        range:  typeof c.stamp_range === "number" ? c.stamp_range : 0,
+        oldest: c.stamp_oldest === true
     };
 }
 
@@ -43,9 +44,11 @@ type StampScope = {
     transcript: string;
     protagName: string;
     otherName: string;
+    fromOldest: boolean;   // 9.1.12: starts at the oldest message, and the note goes where it ends
+    left: number;          // with fromOldest: newer messages that did not fit
 };
 
-async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fallbackTake?: number }): Promise<StampScope | null> {
+async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fallbackTake?: number; allowOldest?: boolean }): Promise<StampScope | null> {
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
@@ -55,7 +58,10 @@ async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fall
     if (history.length === 0) { api.v1.ui.toast("Nothing in this thread yet.", { type: "error" }); return null; }
 
     const marks = await getStampWatermarks();
-    const _rng = STAMP_RANGES[(await stampSettings()).range % STAMP_RANGES.length];
+    const _set = await stampSettings();
+    const _rng = STAMP_RANGES[_set.range % STAMP_RANGES.length];
+    // Hand-off goes on from the end of the chat, so it never starts at the oldest message.
+    const fromOldest = opts?.allowOldest === true && _set.oldest;
     let fresh: ChatMessage[];
     let _usedFallback = false;
     if (_rng.take === 0) fresh = messagesSinceStamp(history, marks[threadId], history.length);
@@ -71,24 +77,19 @@ async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fall
             return null;
         }
     }
-    // Size budget, newest kept. 9.1.12: it counts the text that is sent. Before, it counted image
-    // prompts too, so a chat with many pictures lost its oldest messages. The newest one always stays.
-    const _maxChars = await stampMaxChars();
+    // Size budget. 9.1.12: it counts the text that is sent. Before, it counted image
+    // prompts too, so a chat with many pictures lost its oldest messages.
     const _total = fresh.length;
-    let _chars = 0, _cut = _total;
-    for (let i = _total - 1; i >= 0; i--) {
-        const _len = stampMessageText(fresh[i]).length;
-        if (_len > 0) _chars += _len + 24;
-        if (_chars > _maxChars && _cut < _total) break;
-        _cut = i;
-    }
-    if (_cut > 0) fresh = fresh.slice(_cut);
+    const _sizes = fresh.map(m => { const _len = stampMessageText(m).length; return _len > 0 ? _len + 24 : 0; });
+    const _fits = countThatFits(_sizes, await stampMaxChars(), fromOldest);
+    const _cut = _total - _fits;
+    if (_cut > 0) fresh = fromOldest ? fresh.slice(0, _fits) : fresh.slice(_cut);
     const _since = _usedFallback
         ? `from the last ${opts!.fallbackTake} messages`
         : (_rng.take === 0 ? (marks[threadId] ? "since the last stamp" : "in this chat (never stamped)") : `(range: ${_rng.label.toLowerCase()})`);
     // 9.1.12: says how many are left out. "The whole chat" next to a smaller number looked like an old stamp.
     const rangeNote = _cut > 0
-        ? `The newest ${fresh.length} of ${_total} messages ${_since}, without the oldest ${_cut} (over the size limit)`
+        ? `The ${fromOldest ? "oldest" : "newest"} ${fresh.length} of ${_total} messages ${_since}, without the ${fromOldest ? "newest" : "oldest"} ${_cut} (over the size limit)`
         : `${_total} message${_total === 1 ? "" : "s"} ${_since}`;
 
     return {
@@ -98,7 +99,9 @@ async function buildStampScope(contactId: string, opts?: { quiet?: boolean; fall
         rangeNote,
         transcript: await buildThreadTranscript(state, fresh),
         protagName: await resolveDisplayName(state.currentPersonaId),
-        otherName: contact.isGroup ? contact.displayName : await resolveDisplayName(contactId)
+        otherName: contact.isGroup ? contact.displayName : await resolveDisplayName(contactId),
+        fromOldest,
+        left: fromOldest ? _cut : 0
     };
 }
 
@@ -164,11 +167,16 @@ async function openStoryPassagePreviewModal(opts: {
                             await api.v1.document.append("\n\n" + opts.prose);
                             const _thr = (await getChatState()).threads[opts.scope.threadId] || [];
                             const _isLast = _thr.length > 0 && _thr[_thr.length - 1].id === opts.scope.lastId;
-                            const _noteId = await insertSystemMessage(opts.contactId, opts.sysMsg, opts.scope.threadId);
+                            // 9.1.12: from the oldest messages, the note goes where the passage ends, not to the end of the chat.
+                            const _reached = opts.scope.fromOldest && _thr.some(m => m.id === opts.scope.lastId);
+                            const _noteId = await insertSystemMessage(opts.contactId, opts.sysMsg, opts.scope.threadId, _reached ? opts.scope.lastId : "");
                             // 9.1.11: the mark is the note itself, or the next stamp tells only about the note.
                             // With newer messages before the note, the old place stays.
-                            await setStampWatermark(opts.scope.threadId, (_isLast && _noteId) || opts.scope.lastId);
-                            api.v1.ui.toast(opts.doneToast, { type: "success" });
+                            await setStampWatermark(opts.scope.threadId, ((_isLast || _reached) && _noteId) || opts.scope.lastId);
+                            const _left = opts.scope.left;
+                            api.v1.ui.toast(_left > 0
+                                ? `${opts.doneToast} ${_left} newer message${_left === 1 ? " is" : "s are"} left. Use the range "Since last stamp" to go on from there.`
+                                : opts.doneToast, { type: "success" });
                         })
                     })
                 ]
@@ -197,7 +205,7 @@ async function openStoryPassageConfigModal(opts: {
     const _tidCheck = getThreadId(_stCheck.currentPersonaId, opts.contactId, !!_cCheck.isGroup);
     if (!(_stCheck.threads[_tidCheck] || []).length) { api.v1.ui.toast("Nothing in this thread yet.", { type: "error" }); return; }
     // 9.1.11: keep the modal open when showRange is true so Range remains reachable after stamping.
-    const scope = await buildStampScope(opts.contactId, { quiet: opts.showRange, fallbackTake: opts.fallbackTake });
+    const scope = await buildStampScope(opts.contactId, { quiet: opts.showRange, fallbackTake: opts.fallbackTake, allowOldest: opts.showRange });
     if (!scope && !opts.showRange) return;
     let handle: any = null;
     const row = (label: string, value: string, cb: () => Promise<void>) => api.v1.ui.part.button({
@@ -216,6 +224,12 @@ async function openStoryPassageConfigModal(opts: {
                 ...(opts.showRange ? [row("\u21E4 Range", STAMP_RANGES[st.range % STAMP_RANGES.length].label, async () => {
                     const c = await getAppCache();
                     c.stamp_range = (st.range + 1) % STAMP_RANGES.length;
+                    await saveAppCache(c);
+                    handle?.close();
+                    await opts.reopenSelf(opts.contactId);
+                }), row("\u21C5 Start from", st.oldest ? "Oldest messages" : "Newest messages", async () => {
+                    const c = await getAppCache();
+                    c.stamp_oldest = !st.oldest;
                     await saveAppCache(c);
                     handle?.close();
                     await opts.reopenSelf(opts.contactId);
@@ -269,7 +283,7 @@ async function generateStampProse(scope: StampScope): Promise<string> {
     const len = STAMP_LENGTHS[st.length % STAMP_LENGTHS.length];
     return _runStoryPassageGeneration([
         "[ STAMP TO STORY ]",
-        `Below is a recent exchange of text messages between ${scope.protagName} and ${scope.otherName}.`,
+        `Below is ${scope.left > 0 ? "the earlier part of an" : "a recent"} exchange of text messages between ${scope.protagName} and ${scope.otherName}.`,
         "",
         "Write a prose passage for the STORY describing what passed between them, so the narrative can carry on with this having happened.",
         "",
@@ -284,6 +298,7 @@ async function generateStampProse(scope: StampScope): Promise<string> {
         "- No heading, no preamble, no commentary, no reasoning, no <think>. Output only the prose.",
         "",
         `Narrate ONLY the exchange below, between ${scope.protagName} and ${scope.otherName}. Ignore any other conversation that appears in the context.`,
+        scope.left > 0 ? "The conversation goes on after this part. Stop where the exchange below stops, and do not narrate or hint at later messages." : "",
         "",
         "The exchange:",
         scope.transcript

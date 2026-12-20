@@ -45,6 +45,19 @@ function messagesSinceStamp(history: ChatMessage[], lastId: string | undefined, 
     return history.slice(idx + 1);
 }
 
+// 9.1.12: how many messages fit in maxChars, counted from the oldest or from the newest one.
+// sizes = the characters of each message. The first one with text always fits.
+function countThatFits(sizes: number[], maxChars: number, fromOldest: boolean): number {
+    const order = fromOldest ? sizes : sizes.slice().reverse();
+    let used = 0, n = 0;
+    for (const size of order) {
+        if (used > 0 && used + size > maxChars) break;
+        used += size;
+        n++;
+    }
+    return n;
+}
+
 // The text of a message as the stamp sends it: the swipe that is shown, without image prompts.
 function stampMessageText(m: ChatMessage): string {
     return stripImagePromptsForNoImages(getActiveMsgText(m)).trim();

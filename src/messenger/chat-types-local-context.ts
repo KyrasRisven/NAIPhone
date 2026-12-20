@@ -19,6 +19,8 @@ type ChatMessage = {
     // 9.1.7: a line that a stream app mirrored into the Location Chat (see stream-bus). It never goes back
     // to the app, and a stream rewind removes it by beatId.
     syncMeta?: { origin: string; streamId: number; beatId: string };
+    // 9.1.12: a summary made from the oldest messages. The next one starts after the last of these.
+    sumMark?: boolean;
 };
 
 type ChatContact = {
