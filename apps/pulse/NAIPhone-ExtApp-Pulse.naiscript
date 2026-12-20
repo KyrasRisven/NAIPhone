@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797600000000
-version: 1.0.2
+updatedAt: 1797743617966
+version: 1.1.0
 author: Kyras
-description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, and mode-aware sexting/in-person scene continuity.
+description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.0.2 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.1.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.0.2";
+const APP_VERSION = "1.1.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -31,7 +31,34 @@ const MAX_DISPLACED = 6;
 const MAX_BODY_CUES = 4;
 const MAX_LEARNED = 8;
 const MAX_ACTIVE_PARTICIPANTS = 4;
+const MAX_PENDING_ECHOES = 40;
+const MAX_OFFSCREEN_HITS = 5;
+const MAX_INBOUND_EVENTS = 40;
+const MAX_LINKS_PER_ENTRY = 4;
 const BATHING_RE = /\b(bath|bathroom|shower|tub|spa|hot\s+spring|onsen)\b/i;
+const EXPOSURE_TRIGGER_ZONES = ["chest", "nipples", "groin", "butt"];
+const INTIMATE_EXPOSURE_FLAGS = ["isTopless", "isBottomless", "isNude", "isBraless", "isCommando", "hasSheerOuter", "lifted", "open"];
+const PATTERN_MULTS: Record<string, number> = { steady: 1.0, wave: 1.05, pulse: 1.15, escalate: 1.2, random: 1.25, burst: 1.35 };
+const VALID_LINK_DIRECTION = ["one_way", "two_way"];
+const VALID_LINK_TRANSFER = ["mirror", "steal", "split"];
+const VALID_LINK_FEEL = ["phantom_touch", "vague_arousal"];
+const VALID_LINK_SCOPE = ["full_body", "erogenous_only", "genitals_only", "custom"];
+const VALID_LINK_CLIMAX = ["edge_only", "can_climax", "force_sync", "mutual_lock"];
+const VALID_LINK_ANATOMY = ["vague", "converted", "actual"];
+const VALID_LINK_BLEED = ["physical_only", "mood_bleed", "thought_flash"];
+const VALID_LINK_POLARITY = ["normal", "pain_to_pleasure", "pleasure_to_ache"];
+const VALID_LINK_WHEN = ["always", "same_place", "high_only"];
+const DELAY_PRESETS: { label: string; value: "instant" | "next_turn" | number }[] = [
+  { label: "Instant", value: "instant" },
+  { label: "Next turn", value: "next_turn" },
+  { label: "5m", value: 5 },
+  { label: "15m", value: 15 },
+  { label: "30m", value: 30 },
+  { label: "60m", value: 60 },
+  { label: "120m", value: 120 }
+];
+const PULSE_DATA_START = "<<<PULSE_DATA>>>";
+const PULSE_DATA_END = "<<<END_PULSE_DATA>>>";
 
 const DRIVE_SCALES: Record<string, number> = { none: 0.0, low: 0.7, mid: 1.0, high: 1.35, extreme: 2.0 };
 const FOCUS_SCALES: Record<string, number> = { immune: 0.0, low: 0.6, mid: 1.0, high: 1.4 };
@@ -747,7 +774,7 @@ type PulseSettings = {
   storyContext: boolean;
   chatContext: boolean;
   chatStatusBarButton: "off" | "modal" | "app";
-  integrations: { dressr: boolean; mapr: boolean; needr: boolean; streamr: boolean; hex: boolean };
+  integrations: { dressr: boolean; mapr: boolean; needr: boolean; streamr: boolean; hex: boolean; chastity: boolean };
 };
 
 type PulseProfileFields = {
@@ -924,7 +951,7 @@ function defaultSettings(): PulseSettings {
     storyContext: true,
     chatContext: true,
     chatStatusBarButton: "off",
-    integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true }
+    integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true }
   };
 }
 
@@ -1188,83 +1215,62 @@ function splitList(raw: string, cap: number, ignorePlaceholders: boolean = false
   return out;
 }
 
+// 1.1.0: one list for the profile tags and the data block. [name in the lorebook, field, allowed values]
+const PROFILE_CHOICES: [string, keyof PulseProfileFields, string[]][] = [
+  ["body", "body", VALID_BODY], ["dynamic", "dynamic", VALID_DYNAMIC], ["pacing", "pacing", VALID_PACING],
+  ["poise", "poise", VALID_POISE], ["voice", "voice", VALID_VOICE], ["sexting", "sexting", VALID_SEXTING],
+  ["vocab", "vocab", VALID_VOCAB], ["refractory", "refractory", VALID_REFRACTORY], ["stamina", "stamina", VALID_STAMINA],
+  ["toy_response", "toyResponse", VALID_TOY_RESPONSE], ["afterglow", "afterglow", VALID_AFTERGLOW], ["drive", "drive", VALID_DRIVE],
+  ["focus", "focusBrakeSens", VALID_FOCUS], ["risk", "riskBrakeSens", VALID_RISK]
+];
+const PROFILE_LISTS: [string, keyof PulseProfileFields, number][] = [
+  ["turn_ons", "turnOns", 6], ["erogenous", "erogenous", 5], ["turn_offs", "turnOffs", 6], ["limits", "limits", 6]
+];
+
+// An unknown name or value changes nothing.
+function readProfileField(out: PulseProfileFields, key: string, value: string): void {
+  const v = String(value || "").trim();
+  const o = out as any;
+  const choice = PROFILE_CHOICES.find(c => c[0] === key);
+  const list = PROFILE_LISTS.find(l => l[0] === key);
+  if (choice) {
+    const picked = pickOne(v, choice[2]);
+    if (picked) o[choice[1]] = picked;
+  } else if (list) {
+    const arr = splitList(v, list[2], true);
+    if (arr.length) o[list[1]] = arr;
+  } else if (key === "risk_thrill") {
+    if (v.toLowerCase() === "true") out.riskThrill = true;
+    else if (v.toLowerCase() === "false") out.riskThrill = false;
+  } else if (key === "traits") {
+    const arr = v.split(",").map(x => x.trim().toLowerCase()).filter(t => t && VALID_TRAIT_IDS.indexOf(t) !== -1).slice(0, 6);
+    if (arr.length) out.traits = arr;
+  } else if (key === "note") {
+    const note = v.replace(/_/g, " ").trim().slice(0, 160);
+    if (note && note.toLowerCase() !== "none") out.fantasyNote = note;
+  }
+}
+
+function profileFieldLines(f: PulseProfileFields): string[] {
+  const o = f as any;
+  const lines: string[] = [];
+  for (const c of PROFILE_CHOICES) if (o[c[1]]) lines.push(`${c[0]}: ${o[c[1]]}`);
+  if (typeof f.riskThrill === "boolean") lines.push(`risk_thrill: ${f.riskThrill}`);
+  for (const l of PROFILE_LISTS) if (Array.isArray(o[l[1]]) && o[l[1]].length) lines.push(`${l[0]}: ${o[l[1]].join(", ")}`);
+  if (Array.isArray(f.traits) && f.traits.length) lines.push(`traits: ${f.traits.join(", ")}`);
+  if (f.fantasyNote) lines.push(`note: ${String(f.fantasyNote).replace(/\s+/g, " ").trim()}`);
+  return lines;
+}
+
+// "pulse:link=" has its own reader (syncLoreLinksIntoState), which knows whose entry it is.
 function parsePulseLoreTags(text: string): PulseProfileFields {
   const out: PulseProfileFields = {};
-  const lines = String(text || "").split(/\r?\n/);
-  for (const line of lines) {
+  for (const line of String(text || "").split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.indexOf("##") !== 0) continue;
     const re = /\bpulse:([a-z_]+)=([^\s]+)/gi;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(trimmed)) !== null) {
-      const k = m[1].toLowerCase();
-      const v = m[2].trim();
-      if (k === "body") {
-        const b = pickOne(v, VALID_BODY);
-        if (b) out.body = b as any;
-      } else if (k === "dynamic") {
-        const d = pickOne(v, VALID_DYNAMIC);
-        if (d) out.dynamic = d;
-      } else if (k === "pacing") {
-        const p = pickOne(v, VALID_PACING);
-        if (p) out.pacing = p;
-      } else if (k === "poise") {
-        const p = pickOne(v, VALID_POISE);
-        if (p) out.poise = p;
-      } else if (k === "voice") {
-        const vc = pickOne(v, VALID_VOICE);
-        if (vc) out.voice = vc;
-      } else if (k === "sexting") {
-        const sx = pickOne(v, VALID_SEXTING);
-        if (sx) out.sexting = sx;
-      } else if (k === "vocab") {
-        const vb = pickOne(v, VALID_VOCAB);
-        if (vb) out.vocab = vb;
-      } else if (k === "refractory") {
-        const rf = pickOne(v, VALID_REFRACTORY);
-        if (rf) out.refractory = rf;
-      } else if (k === "stamina") {
-        const st = pickOne(v, VALID_STAMINA);
-        if (st) out.stamina = st;
-      } else if (k === "toy_response") {
-        const tr = pickOne(v, VALID_TOY_RESPONSE);
-        if (tr) out.toyResponse = tr;
-      } else if (k === "afterglow") {
-        const ag = pickOne(v, VALID_AFTERGLOW);
-        if (ag) out.afterglow = ag;
-      } else if (k === "drive") {
-        const dr = pickOne(v, VALID_DRIVE);
-        if (dr) out.drive = dr;
-      } else if (k === "focus") {
-        const fc = pickOne(v, VALID_FOCUS);
-        if (fc) out.focusBrakeSens = fc;
-      } else if (k === "risk") {
-        const rk = pickOne(v, VALID_RISK);
-        if (rk) out.riskBrakeSens = rk;
-      } else if (k === "risk_thrill") {
-        if (v.toLowerCase() === "true") out.riskThrill = true;
-        else if (v.toLowerCase() === "false") out.riskThrill = false;
-      } else if (k === "turn_ons") {
-        const arr = splitList(v, 6, true);
-        if (arr.length) out.turnOns = arr;
-      } else if (k === "erogenous") {
-        const arr = splitList(v, 5, true);
-        if (arr.length) out.erogenous = arr;
-      } else if (k === "turn_offs") {
-        const arr = splitList(v, 6, true);
-        if (arr.length) out.turnOffs = arr;
-      } else if (k === "limits") {
-        const arr = splitList(v, 6, true);
-        if (arr.length) out.limits = arr;
-      } else if (k === "traits") {
-        const arr = String(v || "").split(",").map(x => x.trim().toLowerCase()).filter(t => t && VALID_TRAIT_IDS.indexOf(t) !== -1).slice(0, 6);
-        if (arr.length) out.traits = arr;
-      } else if (k === "note") {
-        const note = v.replace(/_/g, " ").trim().slice(0, 160);
-        if (note && note.toLowerCase() !== "none") out.fantasyNote = note;
-      }
-      // Note: pulse:link= is parsed in Phase 3 (Pulse 1.1.0).
-    }
+    while ((m = re.exec(trimmed)) !== null) readProfileField(out, m[1].toLowerCase(), m[2]);
   }
   return out;
 }
@@ -1455,6 +1461,10 @@ function pruneDeletedContacts(state: PulseState): boolean {
         changed = true;
       }
     }
+    const nextLinks = (pData.links || []).filter((l: any) => alive.has(l.fromId) && alive.has(l.toId));
+    if (nextLinks.length !== (pData.links || []).length) { pData.links = nextLinks; changed = true; }
+    const nextEchoes = (pData.pendingLinkEchoes || []).filter((e: any) => alive.has(e.fromId) && alive.has(e.toId));
+    if (nextEchoes.length !== (pData.pendingLinkEchoes || []).length) { pData.pendingLinkEchoes = nextEchoes; changed = true; }
   }
   return changed;
 }
@@ -1519,6 +1529,7 @@ async function refreshHostData(force: boolean = false): Promise<void> {
   } catch {}
   if (pruneDeletedContacts(state)) await saveState(state);
   ensurePersonaData(state, _persona.personaId);
+  if (syncLoreLinksIntoState(state)) await saveState(state);
 }
 
 // ============================================================================
@@ -1545,6 +1556,35 @@ function effectiveTraits(prof: { traits: string[] }, phy: PulsePhysiology): stri
     }
   }
   return Array.from(set);
+}
+
+function getModifierScale(phy: PulsePhysiology, key: string): number {
+  let mult = 1.0;
+  for (const mod of phy.modifiers || []) {
+    if (mod && mod.scaleMods && typeof mod.scaleMods[key] === "number" && Number.isFinite(mod.scaleMods[key])) {
+      mult *= mod.scaleMods[key];
+    }
+  }
+  return clamp(mult, 0.25, 2.5);
+}
+
+function collectModifierTriggers(phy: PulsePhysiology): string[] {
+  const out: string[] = [];
+  for (const mod of phy.modifiers || []) {
+    if (Array.isArray(mod.erogenousAdd)) {
+      for (const t of mod.erogenousAdd) {
+        const clean = String(t || "").trim().toLowerCase();
+        if (clean) out.push(clean);
+      }
+    }
+    if (Array.isArray(mod.triggerWordsAdd)) {
+      for (const t of mod.triggerWordsAdd) {
+        const clean = String(t || "").trim().toLowerCase();
+        if (clean) out.push(clean);
+      }
+    }
+  }
+  return out;
 }
 
 function addBrakeReason(phy: PulsePhysiology, reason: string): void {
@@ -1688,8 +1728,9 @@ function applyExcitationDelta(
   riskDelta: number,
   scene: PulseScene | null,
   nowTs: number,
-  deltas?: PulseDeltaItem[]
-): { arousedGain: number; surged: boolean; climaxed: boolean } {
+  deltas?: PulseDeltaItem[],
+  deferClimax: boolean = false
+): { arousedGain: number; surged: boolean; climaxed: boolean; climaxDeferred: boolean } {
   const phy = ensurePhysiology(state, personaId, entityId);
   const prof = getEffectiveProfile(state, entityId, entityId === personaId);
   const traits = effectiveTraits(prof, phy);
@@ -1703,11 +1744,13 @@ function applyExcitationDelta(
   const hasEdgeAddict = traits.indexOf("edge_addict") !== -1;
   const hasQuickPeak = traits.indexOf("quick_peak") !== -1;
   const hasHardToPeak = traits.indexOf("hard_to_peak") !== -1;
+  const hasEdgingStim = (phy.stimuli || []).some((s: any) => s.edgingCap === true);
   const paceLock = scene ? scene.paceLock : "natural";
 
-  const driveScale = hasNoPleasure ? 0 : (DRIVE_SCALES[prof.drive] ?? 1.0);
-  const focusScale = FOCUS_SCALES[prof.focusBrakeSens] ?? 1.0;
-  const riskScale = RISK_SCALES[prof.riskBrakeSens] ?? 1.0;
+  const driveScale = hasNoPleasure ? 0 : (DRIVE_SCALES[prof.drive] ?? 1.0) * getModifierScale(phy, "drive");
+  const focusScale = (FOCUS_SCALES[prof.focusBrakeSens] ?? 1.0) * getModifierScale(phy, "focus");
+  const riskScale = (RISK_SCALES[prof.riskBrakeSens] ?? 1.0) * getModifierScale(phy, "risk");
+  const sensScale = getModifierScale(phy, "sensitivity");
   const pacingScale = PACING_SCALES[prof.pacing] ?? 1.0;
 
   const beforeExc = phy.excitation;
@@ -1720,7 +1763,7 @@ function applyExcitationDelta(
 
   if (focusDelta !== 0) phy.focusBrake = clamp(phy.focusBrake + Math.round(focusDelta * focusScale), 0, 100);
   if (riskDelta !== 0) phy.riskBrake = clamp(phy.riskBrake + Math.round(riskDelta * riskScale), 0, 100);
-  if (paceLock === "let_peak" && !hasOrgasmLock && scene && (scene.stage === "escalation" || scene.stage === "peak")) {
+  if (paceLock === "let_peak" && !hasOrgasmLock && !hasEdgingStim && scene && (scene.stage === "escalation" || scene.stage === "peak")) {
     phy.focusBrake = Math.max(0, phy.focusBrake - 10);
   }
   if (hasEdgeAddict && arousalBand(phy.arousal) === "edge") {
@@ -1734,7 +1777,7 @@ function applyExcitationDelta(
   let arousalCap = 100;
   if (hasNoPleasure) arousalCap = 0;
   else if (hasNumbed) arousalCap = 45;
-  else if (hasOrgasmLock || paceLock === "build_slow") arousalCap = 94;
+  else if (hasOrgasmLock || hasEdgingStim || paceLock === "build_slow") arousalCap = 94;
 
   let arousalGain = 0;
   if (hasNoPleasure) {
@@ -1745,7 +1788,7 @@ function applyExcitationDelta(
     if (rawExcGain > 0) {
       phy.excitation = clamp(phy.excitation + Math.round(rawExcGain * driveScale * speed), 0, 100);
       arousalGain = Math.round(rawExcGain * driveScale * pacingScale * (1 + phy.sensitivity / 200) * damp * speed);
-      if (paceLock === "let_peak" && !hasOrgasmLock && phy.arousal > 65) {
+      if (paceLock === "let_peak" && !hasOrgasmLock && !hasEdgingStim && phy.arousal > 65) {
         arousalGain = Math.round(arousalGain * 1.25);
       }
       phy.arousal = clamp(phy.arousal + arousalGain, 0, arousalCap);
@@ -1762,7 +1805,7 @@ function applyExcitationDelta(
     }
 
     if (rawSensGain !== 0) {
-      let sg = rawSensGain;
+      let sg = rawSensGain > 0 ? rawSensGain * sensScale : rawSensGain;
       if (hasNumbed && sg > 0) sg *= 0.5;
       if (hasHyper && sg > 0) sg *= 2;
       const sensFloor = hasHyper ? 60 : 0;
@@ -1809,13 +1852,19 @@ function applyExcitationDelta(
 
   // Auto-climax check.
   let climaxed = false;
+  let climaxDeferred = false;
   const threshold = hasQuickPeak ? 88 : 100;
-  const stageAllowsPeak = scene && (scene.stage === "escalation" || scene.stage === "peak" || scene.stage === "mutual_play");
-  const blocked = hasNoPleasure || hasOrgasmLock || hasNumbed || paceLock === "build_slow" ||
+  const stageAllowsPeak = (scene && (scene.stage === "escalation" || scene.stage === "peak" || scene.stage === "mutual_play")) ||
+    (phy.stimuli || []).some((s: any) => s.edgingCap !== true && (Number(s.intensity) || 0) > 0);
+  const blocked = hasNoPleasure || hasOrgasmLock || hasNumbed || hasEdgingStim || paceLock === "build_slow" ||
     (hasHardToPeak && (phy.sensitivity < 75 || brakeLoad > 30));
   if (!blocked && stageAllowsPeak && phy.arousal >= threshold) {
-    triggerClimax(state, personaId, entityId, scene, nowTs, deltas);
-    climaxed = true;
+    if (deferClimax) {
+      climaxDeferred = true;
+    } else {
+      triggerClimax(state, personaId, entityId, scene, nowTs, deltas);
+      climaxed = true;
+    }
   }
 
   if (scene && scene.byParticipant[entityId]) {
@@ -1831,7 +1880,7 @@ function applyExcitationDelta(
     if (phy.focusBrake !== beforeFocus) deltas.push({ target: `${entityId}.focusBrake`, kind: "delta", delta: phy.focusBrake - beforeFocus });
     if (phy.riskBrake !== beforeRisk) deltas.push({ target: `${entityId}.riskBrake`, kind: "delta", delta: phy.riskBrake - beforeRisk });
   }
-  return { arousedGain: arousalGain, surged, climaxed };
+  return { arousedGain: arousalGain, surged, climaxed, climaxDeferred };
 }
 
 function endScene(state: PulseState, personaId: string, sceneKey: string, nowTs: number, coolMeters: boolean = false): void {
@@ -1874,6 +1923,10 @@ function endScene(state: PulseState, personaId: string, sceneKey: string, nowTs:
   }
   sc.active = false;
   sc.nudge = "";
+  const prefix = `${sceneKey}:`;
+  for (const mk of Array.from(_manualPrivacyKeys)) {
+    if (mk.indexOf(prefix) === 0) _manualPrivacyKeys.delete(mk);
+  }
 }
 
 function handleClockTick(data: any): Promise<void> {
@@ -1906,6 +1959,7 @@ function handleClockTick(data: any): Promise<void> {
       // Backward clock jump: no negative decay, validate per-kind max lifetimes.
       for (const pid of Object.keys(state.personas)) {
         const pData = state.personas[pid];
+        pData.pendingLinkEchoes = (pData.pendingLinkEchoes || []).filter((e: any) => (e.createdAtTs || 0) <= currTs && (e.deliverAtTs === null || e.deliverAtTs - currTs <= 720));
         for (const eid of Object.keys(pData.physiology)) {
           const phy = pData.physiology[eid];
           if (phy.refractoryUntilTs !== null && phy.refractoryUntilTs - currTs > 120) phy.refractoryUntilTs = null;
@@ -1943,8 +1997,14 @@ function handleClockTick(data: any): Promise<void> {
           if (phy.refractoryUntilTs !== null && currTs >= phy.refractoryUntilTs) phy.refractoryUntilTs = null;
           if (phy.afterglowUntilTs !== null && currTs >= phy.afterglowUntilTs) phy.afterglowUntilTs = null;
           phy.marks = (phy.marks || []).filter(m => currTs < m.expiresAtTs);
+          if (phy.recentLinkEcho && currTs - (phy.recentLinkEcho.atTs || 0) >= 15) phy.recentLinkEcho = null;
+          phy.stimuli = (phy.stimuli || []).filter((s: any) => !s.expiresAt || currTs < s.expiresAt);
+          phy.modifiers = (phy.modifiers || []).filter((m: any) => typeof m.expiresAt !== "number" || currTs < m.expiresAt);
+          const hitMaxAge = state.clockMode === "phone" ? 2880 : 1440;
+          phy.offscreenLinkHits = (phy.offscreenLinkHits || []).filter((h: any) => currTs - (h.atTs || 0) < hitMaxAge);
           phy.lastUpdatedTs = currTs;
         }
+        pData.pendingLinkEchoes = (pData.pendingLinkEchoes || []).filter((e: any) => e.deliverAtTs === null ? (currTs - (e.createdAtTs || currTs) <= 60) : (currTs - e.deliverAtTs <= 60));
       }
       const fullDays = Math.floor(deltaMinutes / 1440);
       if (fullDays > 0) {
@@ -2005,14 +2065,19 @@ function handleClockTick(data: any): Promise<void> {
           phy.overstimIdleMinutes += deltaMinutes;
           clearOverstimulationIfReady(phy, currTs);
           phy.marks = (phy.marks || []).filter(m => currTs < m.expiresAtTs);
-          if (phy.recentLinkEcho && currTs - (phy.recentLinkEcho.atTs || 0) >= 15) phy.recentLinkEcho = null;
-          phy.lastUpdatedTs = currTs;
+      if (phy.recentLinkEcho && currTs - (phy.recentLinkEcho.atTs || 0) >= 15) phy.recentLinkEcho = null;
+      phy.stimuli = (phy.stimuli || []).filter((s: any) => !s.expiresAt || currTs < s.expiresAt);
+      phy.modifiers = (phy.modifiers || []).filter((m: any) => typeof m.expiresAt !== "number" || currTs < m.expiresAt);
+      const hitMaxAge = state.clockMode === "phone" ? 2880 : 1440;
+      phy.offscreenLinkHits = (phy.offscreenLinkHits || []).filter((h: any) => currTs - (h.atTs || 0) < hitMaxAge);
+      phy.lastUpdatedTs = currTs;
         }
       }
       const tensionDecay = (10 / 1440) * deltaMinutes;
       for (const pk of Object.keys(state.pairs)) {
         state.pairs[pk].tension = clamp(state.pairs[pk].tension - tensionDecay, 0, 100);
       }
+      await tickStimuliAndLinks(state, currTs, deltaMinutes);
       await saveState(state);
       await pushAllContexts(state);
       if (_isOpen && !_modalOpen) await renderActiveScreen();
@@ -2131,7 +2196,8 @@ function scanTextForCues(
   text: string,
   prof: ReturnType<typeof getEffectiveProfile>,
   traits: string[],
-  mode: "sexting" | "in_person" | "story"
+  mode: "sexting" | "in_person" | "story",
+  extraTriggers: string[] = []
 ): {
   rawExc: number;
   rawSens: number;
@@ -2181,7 +2247,7 @@ function scanTextForCues(
   let matchExc = 0;
   let matchFocus = 0;
   const hasVoiceTrigger = traits.indexOf("voice_trigger") !== -1;
-  const triggers = [...(prof.turnOns || []), ...(prof.erogenous || [])];
+  const triggers = [...(prof.turnOns || []), ...(prof.erogenous || []), ...extraTriggers];
   for (const term of triggers) {
     if (wordMatch(lower, term)) {
       if (hasVoiceTrigger) {
@@ -2291,9 +2357,10 @@ function findMentionedAdults(text: string): string[] {
 
 // 1.0.1: what a passage changes besides the meters. A Redo reads the rest of the batch
 // again, so a value that stays behind would count twice.
-const UNDO_PHY_FIELDS = ["brakeReasons", "justSurged", "justPeaked", "overstimulated", "overstimIdleMinutes"];
+// 1.1.0: also what links and the analyzer change.
+const UNDO_PHY_FIELDS = ["brakeReasons", "justSurged", "justPeaked", "overstimulated", "overstimIdleMinutes", "recentLinkEcho", "offscreenLinkHits"];
 const UNDO_METERS = ["arousal", "composure", "sensitivity", "stamina", "excitation", "focusBrake", "riskBrake", "totalClimaxCount"];
-const UNDO_PARTICIPANT_FIELDS = ["selfTouch", "counted", "heatedTurns", "sceneClimaxCount", "peakArousal", "withPersona"];
+const UNDO_PARTICIPANT_FIELDS = ["selfTouch", "counted", "heatedTurns", "sceneClimaxCount", "peakArousal", "withPersona", "position", "displaced", "bodyCues"];
 const UNDO_SCENE_FIELDS = ["active", "participantIds", "stage"];
 
 function pickUndoFields(from: any, fields: string[]): Record<string, any> {
@@ -2442,6 +2509,7 @@ function reconcileStoryPassages(state: PulseState, branch: string[] | null): boo
   if (!undone.length) return false;
   for (let i = undone.length - 1; i >= 0; i--) {
     applyUndoDeltas(state, undone[i].personaId, "story", undone[i].deltas || [], undone[i].usedNudge);
+    cancelPendingEchoesForUndo(state, undone[i].personaId, undone[i].hash, undefined);
   }
   state.appliedStory = state.appliedStory.filter(a => undone.indexOf(a) === -1);
   return true;
@@ -2467,6 +2535,7 @@ function removeChatMessages(state: PulseState, threadId: string, msgIds: string[
     }
     const newest = !keep.some(e => e.threadId === threadId && e.personaId === entry.personaId);
     applyUndoDeltas(state, entry.personaId, threadId, entry.deltas || [], reason === "swipe" ? undefined : entry.usedNudge, newest);
+    cancelPendingEchoesForUndo(state, entry.personaId, undefined, entry.msgIds);
     changed = true;
     if (rewrite && newest && entry.parts && entry.source) rest = entry;
   }
@@ -2474,9 +2543,9 @@ function removeChatMessages(state: PulseState, threadId: string, msgIds: string[
   if (rest && rest.parts && rest.source && isThreadAdultSafe(rest.source.memberIds)) {
     const parts = rest.parts.filter(p => !removed.has(p.msgId));
     const ids = rest.msgIds.filter(id => !removed.has(id));
-    const read = parts.length > 0 && applyChatPassage(state, {
+    const read = parts.length > 0 && replayChatPassage(state, {
       ...rest.source, personaId: rest.personaId, threadId, parts, msgIds: ids, text: chatPartsText(rest.personaId, parts)
-    }, nowTs, false);
+    }, nowTs);
     const entry = read ? state.appliedChat[state.appliedChat.length - 1] : null;
     if (reason === "redo") {
       if (entry) entry.awaitsReply = true;
@@ -2491,6 +2560,7 @@ function removeChatMessages(state: PulseState, threadId: string, msgIds: string[
 }
 
 function handleThreadMessagesRemoved(data: any): Promise<void> {
+  stopTier2(String(data.threadId || ""));
   _eventQueue = _eventQueue.catch(() => {}).then(async () => {
     const threadId = String(data.threadId || "");
     const msgIds = Array.isArray(data.msgIds) ? data.msgIds.map(String) : [];
@@ -2509,7 +2579,13 @@ function handleThreadMessagesRemoved(data: any): Promise<void> {
 // old reply, from a copy: the old reply stays when the generation fails.
 let _replyRewriteShown = false;
 function handleReplyRewrite(data: any): Promise<void> {
+  const start = data.phase !== "end";
+  if (start) {
+    _rewritesWaiting += 1;
+    stopTier2();
+  }
   _eventQueue = _eventQueue.catch(() => {}).then(async () => {
+    if (start) _rewritesWaiting -= 1;
     const state = await loadState();
     if (data.phase === "end") {
       if (_replyRewriteShown) {
@@ -2606,14 +2682,275 @@ function newestChatEntry(state: PulseState, personaId: string, threadId: string)
   return null;
 }
 
-// spendNudge: false for the player's message alone, which no reply answered yet.
-function applyChatPassage(state: PulseState, p: PulseChatPassage, nowTs: number, spendNudge: boolean): boolean {
-  const { personaId, threadId, contactId, isGroup, memberIds, mode, text } = p;
-  const sc = ensureScene(state, personaId, threadId, mode, isGroup ? "" : contactId, isGroup, nowTs);
-  sc.mode = mode;
-  const usedNudge = (spendNudge && sc.nudge) || undefined;
-  const undoStart = captureUndo(state, personaId, sc);
-  const deltas: PulseDeltaItem[] = [];
+// 1.1.0: the levels are the ones Needr sends (none, want, need, urgent).
+function applyNeedrSceneStartBoost(state: PulseState, personaId: string, entityId: string): void {
+  if (!state.settings.integrations.needr) return;
+  const nc = _needrCache[entityId];
+  if (!nc || !nc.levels) return;
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const traits = effectiveTraits(prof, phy);
+  if (traits.indexOf("no_pleasure") === -1) {
+    const cap = traits.indexOf("numbed") !== -1 ? 45 : (traits.indexOf("orgasm_lock") !== -1 ? 94 : 100);
+    const al = String(nc.levels.arousal || "");
+    if (al === "urgent") { phy.excitation = clamp(phy.excitation + 25, 0, 100); phy.arousal = clamp(phy.arousal + 15, 0, cap); }
+    else if (al === "need") { phy.excitation = clamp(phy.excitation + 16, 0, 100); phy.arousal = clamp(phy.arousal + 10, 0, cap); }
+    else if (al === "want") { phy.excitation = clamp(phy.excitation + 8, 0, 100); phy.arousal = clamp(phy.arousal + 5, 0, cap); }
+    const il = String(nc.levels.intimacy || "");
+    if (il === "need" || il === "urgent") {
+      phy.excitation = clamp(phy.excitation + 10, 0, 100);
+      phy.focusBrake = Math.max(0, phy.focusBrake - 10);
+    }
+  }
+  const tl = String(nc.levels.tiredness || "");
+  const hl = String(nc.levels.hunger || "");
+  if (tl === "urgent" || hl === "urgent") phy.focusBrake = Math.max(phy.focusBrake, 30);
+  else if (tl === "need" || hl === "need") phy.focusBrake = Math.max(phy.focusBrake, 15);
+}
+
+function sourceTransferMultiplier(state: PulseState, personaId: string, sourceId: string, nowTs: number): number {
+  const pData = ensurePersonaData(state, personaId);
+  let mult = 1.0;
+  for (const link of pData.links || []) {
+    if (typeof link.expiresAt === "number" && nowTs >= link.expiresAt) continue;
+    const isForward = link.fromId === sourceId;
+    const isReverse = link.direction === "two_way" && link.toId === sourceId;
+    if (!isForward && !isReverse) continue;
+    const toId = isForward ? link.toId : link.fromId;
+    if (!isEntityAdult(toId)) continue;
+    if (link.activeWhen === "high_only") {
+      const sp = ensurePhysiology(state, personaId, sourceId);
+      if (sp.arousal < 50 && arousalBand(sp.arousal) !== "edge") continue;
+    }
+    if (link.activeWhen === "same_place") {
+      const la = _locationCache[sourceId];
+      const lb = _locationCache[toId];
+      if (!la || !lb || la.locationId !== lb.locationId) continue;
+    }
+    if (link.transfer === "steal") return 0.15;
+    if (link.transfer === "split") mult = Math.min(mult, 0.6);
+  }
+  return mult;
+}
+
+function shouldRunTier2(state: PulseState, personaId: string, sceneKey: string, targetIds: string[], hasMatchOrClimax: boolean): boolean {
+  const mode = state.settings.analyzer;
+  if (mode === "off") return false;
+  if (mode === "always") return true;
+  const cnt = (_tier2ExchangeCount[sceneKey] || 0) + 1;
+  _tier2ExchangeCount[sceneKey] = cnt;
+  const anyWarm = hasMatchOrClimax || targetIds.some(id => ensurePhysiology(state, personaId, id).arousal >= 30);
+  return anyWarm && (cnt % 2 === 0 || hasMatchOrClimax);
+}
+
+function emitStateTransitionEvents(
+  state: PulseState,
+  personaId: string,
+  entityId: string,
+  beforeBand: string,
+  beforeOverstim: boolean,
+  surged: boolean,
+  climaxed: boolean
+): void {
+  const phy = ensurePhysiology(state, personaId, entityId);
+  if (climaxed) void emitIntimacyEvent(state, personaId, entityId, "climax");
+  if (surged) void emitIntimacyEvent(state, personaId, entityId, "brake_surge");
+  if (!beforeOverstim && phy.overstimulated) void emitIntimacyEvent(state, personaId, entityId, "overstimulated");
+  if (beforeBand !== "edge" && arousalBand(phy.arousal) === "edge") void emitIntimacyEvent(state, personaId, entityId, "edge_reached");
+  void maybePushIntimacySnapshot(state, personaId, entityId);
+}
+
+// 1.1.0: the main story and the chats share one passage reader.
+type PulsePassage = {
+  personaId: string;
+  sceneKey: string;
+  mode: "sexting" | "in_person" | "story";
+  text: string;
+  weights: Record<string, number>;  // who the passage is about, and how much (0 to 1)
+  leads: (eid: string, sc: PulseScene) => boolean;  // whose meters set the stage of the scene
+  withPersona?: boolean;  // story only. false: the player's character is not in the passage
+  spendNudge: boolean;
+  hash?: string;
+  msgIds?: string[];
+};
+
+type PulsePassageRead = {
+  sc: PulseScene;
+  usedNudge?: string;
+  undoStart: PulseUndoStart;
+  onScreen: string[];
+  readIds: string[];
+  base: PulseDeltaItem[];   // stays when the analyzer replaces the keyword result
+  tier1: PulseDeltaItem[];  // the keyword result
+  pendingClimaxIds: string[];
+  linkQueue: { eid: string; rawExc: number; compJolt: number; climax: boolean; beforeBand: string; beforeOverstim: boolean; surged: boolean }[];
+  peakStage: string;
+  anyHeated: boolean;
+  seenHits: boolean;
+  echoed: boolean;
+  analyze: boolean;
+};
+
+function isStreamrOwned(state: PulseState, id: string): boolean {
+  return state.settings.integrations.streamr && _streamrOwners.has(id);
+}
+
+// live: false for a message that is read again after a Redo or Swipe. Its echoes and off-screen
+// hits wait for the new reply, and the analyzer does not run for it.
+function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: number, live: boolean): PulsePassageRead {
+  const { personaId, mode, text, weights } = p;
+  const pData = ensurePersonaData(state, personaId);
+  const onScreen = Object.keys(weights).filter(id => isEntityAdult(id));
+  const readIds = onScreen.filter(id => !isStreamrOwned(state, id));
+  // A due echo belongs to the clock, not to this passage, so the undo does not take it back.
+  const echoed = live && deliverDueLinkEchoes(state, personaId, nowTs, onScreen);
+  const read: PulsePassageRead = {
+    sc, usedNudge: (p.spendNudge && sc.nudge) || undefined, undoStart: captureUndo(state, personaId, sc), onScreen, readIds,
+    base: [], tier1: [], pendingClimaxIds: [], linkQueue: [], peakStage: "", anyHeated: false, seenHits: false, echoed, analyze: false
+  };
+  if (live) {
+    for (const eid of readIds) {
+      const hits = eid !== personaId && pData.physiology[eid] ? pData.physiology[eid].offscreenLinkHits || [] : [];
+      for (const hit of hits) {
+        if (hit.seen) continue;
+        hit.seen = true;
+        read.seenHits = true;
+      }
+    }
+  }
+
+  const scans: Record<string, ReturnType<typeof scanTextForCues>> = {};
+  let anyCue = false;
+  for (const eid of readIds) {
+    const phy = ensurePhysiology(state, personaId, eid);
+    const prof = getEffectiveProfile(state, eid, eid === personaId);
+    scans[eid] = scanTextForCues(text, prof, effectiveTraits(prof, phy), mode, collectModifierTriggers(phy));
+    if (Math.round(scans[eid].rawExc * weights[eid]) > 0 || scans[eid].hasClimax) anyCue = true;
+  }
+  read.analyze = live && shouldRunTier2(state, personaId, p.sceneKey, readIds, anyCue);
+
+  const beforeStage = sc.stage;
+  for (const eid of readIds) {
+    const w = weights[eid];
+    const scan = scans[eid];
+    const phy = ensurePhysiology(state, personaId, eid);
+    const bp = ensureParticipant(state, personaId, sc, eid);
+    const scaledExc = Math.round(scan.rawExc * w);
+    const wasHeated = scaledExc > 0 || scan.hasClimax || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden" || bp.selfTouch !== "none";
+    if (!wasHeated && !sc.active && !scan.hasWinddown) continue;
+    if (wasHeated) read.anyHeated = true;
+    if (!sc.active && wasHeated) {
+      sc.active = true;
+      bp.heatedTurns = 0;
+      bp.sceneClimaxCount = 0;
+      bp.peakArousal = phy.arousal;
+      bp.counted = false;
+      applyNeedrSceneStartBoost(state, personaId, eid);
+    }
+    if (eid !== personaId && sc.participantIds.indexOf(eid) === -1) sc.participantIds.push(eid);
+    if (scan.selfTouchAction === "stop") bp.selfTouch = "none";
+    else if (scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden") bp.selfTouch = scan.selfTouchAction;
+    for (const n of scan.brakeNotes) addBrakeReason(phy, n);
+
+    const beforeBand = arousalBand(phy.arousal);
+    const beforeOverstim = phy.overstimulated;
+    // Self-touch adds its own step, which the analyzer never replaces.
+    let selfPeak = false;
+    if (bp.selfTouch === "open") {
+      const self = applyExcitationDelta(state, personaId, eid, 6, 2, 0, 0, sc, nowTs, read.base, read.analyze);
+      selfPeak = self.climaxed || self.climaxDeferred;
+    }
+    const directExc = scaledExc > 0 ? Math.round(scaledExc * sourceTransferMultiplier(state, personaId, eid, nowTs)) : scaledExc;
+    const res = applyExcitationDelta(state, personaId, eid, directExc, Math.round(scan.rawSens * w), Math.round(scan.focusDelta * w), Math.round(scan.riskDelta * w), sc, nowTs, read.tier1, read.analyze);
+    let climax = res.climaxed || (selfPeak && !read.analyze);
+    if (scan.hasClimax && w >= 0.9 && !read.analyze) {
+      triggerClimax(state, personaId, eid, sc, nowTs, read.tier1);
+      climax = true;
+    } else if (read.analyze && ((scan.hasClimax && w >= 0.9) || res.climaxDeferred || selfPeak)) {
+      read.pendingClimaxIds.push(eid);
+    }
+    read.linkQueue.push({ eid, rawExc: scaledExc, compJolt: Math.round(res.arousedGain * 0.4), climax, beforeBand, beforeOverstim, surged: res.surged });
+
+    if (wasHeated) {
+      bp.heatedTurns += 1;
+      bp.peakArousal = Math.max(bp.peakArousal, phy.arousal);
+      if (p.withPersona === true) bp.withPersona = true;
+      else if (p.withPersona === false && bp.heatedTurns === 1) bp.withPersona = false;
+      if (eid !== personaId && p.withPersona !== false) {
+        const pair = ensurePair(state, eid, personaId);
+        const famKey = `pair:${getPairKey(eid, personaId)}.familiarity`;
+        const dayKey = Math.floor(nowTs / 1440);
+        if (pair.dailyFamGain.dayKey !== dayKey) pair.dailyFamGain = { dayKey, gained: 0 };
+        if (pair.dailyFamGain.gained < 10) {
+          const famAdd = Math.min(2, 10 - pair.dailyFamGain.gained);
+          read.base.push({ target: famKey, kind: "delta", delta: famAdd });
+          pair.familiarity = clamp(pair.familiarity + famAdd, 0, 100);
+          pair.dailyFamGain.gained += famAdd;
+        }
+        if (!bp.counted && bp.peakArousal >= 40 && (bp.heatedTurns >= 2 || bp.sceneClimaxCount >= 1)) {
+          bp.counted = true;
+          read.base.push({ target: famKey, kind: "delta", delta: Math.min(8, 100 - pair.familiarity) });
+          if (mode === "sexting") pair.totals.sextingSessions += 1;
+          else pair.totals.encounters += 1;
+          pair.totals.lastIntimateTs = nowTs;
+          pair.familiarity = clamp(pair.familiarity + 8, 0, 100);
+        }
+      }
+    }
+    if (p.leads(eid, sc)) {
+      const stageFor = (peaked: boolean) => resolveTier1Stage(mode, phy.arousal, phy, nowTs, bp.selfTouch, scan.hasTouch, scan.hasExplicit, scan.hasWinddown, peaked);
+      const nextStage = stageFor(scan.hasClimax && !read.analyze);
+      if (read.analyze && scan.hasClimax) read.peakStage = stageFor(true);
+      if (nextStage !== sc.stage) {
+        read.tier1.push({ target: "sceneMeta:stage", kind: "snapshot", before: beforeStage });
+        sc.stage = nextStage;
+      }
+    }
+  }
+  return read;
+}
+
+// The keyword result counts: run the climaxes that waited for the analyzer, then the links.
+function settlePassage(state: PulseState, p: PulsePassage, read: PulsePassageRead, nowTs: number): void {
+  for (const q of read.linkQueue) {
+    let climax = q.climax;
+    if (!climax && read.pendingClimaxIds.indexOf(q.eid) !== -1) {
+      triggerClimax(state, p.personaId, q.eid, read.sc, nowTs, read.tier1);
+      climax = true;
+    }
+    if (q.rawExc > 0 || climax) {
+      propagateLinks(state, p.personaId, q.eid, q.rawExc, q.compJolt, climax, read.onScreen, nowTs, read.tier1, p.hash, p.msgIds);
+    }
+    emitStateTransitionEvents(state, p.personaId, q.eid, q.beforeBand, q.beforeOverstim, q.surged, climax);
+  }
+  if (read.peakStage) read.sc.stage = read.peakStage;
+}
+
+// Returns what an undo needs, or null when the passage changed nothing.
+function finishPassage(state: PulseState, p: PulsePassage, read: PulsePassageRead, result: PulseDeltaItem[], nowTs: number): PulseDeltaItem[] | null {
+  const deltas = read.base.concat(result);
+  if (!read.anyHeated && !deltas.length && !read.seenHits) return null;
+  addCapturedUndo(state, p.personaId, read.sc, read.undoStart, deltas);
+  read.sc.lastPassageTs = nowTs;
+  if (read.usedNudge) read.sc.nudge = "";
+  return deltas;
+}
+
+async function applyLivePassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: number): Promise<{ read: PulsePassageRead; deltas: PulseDeltaItem[] | null }> {
+  const read = readPassage(state, p, sc, nowTs, true);
+  let result = read.tier1;
+  let analyzed = false;
+  if (read.analyze && (read.anyHeated || read.tier1.length)) {
+    const tier2: PulseDeltaItem[] = [];
+    analyzed = (await runTier2Analyze(state, p.personaId, p.sceneKey, p.text, read.readIds, nowTs, read.tier1, tier2, read.onScreen, p.hash, p.msgIds)) === "applied";
+    if (analyzed) result = tier2;
+  }
+  if (!analyzed) settlePassage(state, p, read, nowTs);
+  return { read, deltas: finishPassage(state, p, read, result, nowTs) };
+}
+
+function chatPassage(p: PulseChatPassage, spendNudge: boolean): PulsePassage {
+  const { personaId, isGroup, memberIds, mode, text } = p;
   const lines = text.split(/\r?\n/).filter(l => l.trim());
   const activeContacts = memberIds.filter(id => id && id !== personaId && id !== SYSTEM_ID);
   const weights: Record<string, number> = {};
@@ -2648,82 +2985,44 @@ function applyChatPassage(state: PulseState, p: PulseChatPassage, nowTs: number,
     for (const cid of activeContacts) weights[cid] = 1.0;
   }
   if (isPersonaAdult()) weights[personaId] = weights[personaId] || 1.0;
+  return {
+    personaId, sceneKey: p.threadId, mode, text, weights, spendNudge, msgIds: p.msgIds,
+    leads: eid => eid === activeContacts[0] || (eid === personaId && !activeContacts.length)
+  };
+}
 
-  let anyHeated = false;
-  const beforeStage = sc.stage;
-  for (const eid of Object.keys(weights)) {
-    if (!isEntityAdult(eid)) continue;
-    const w = weights[eid];
-    const phy = ensurePhysiology(state, personaId, eid);
-    const prof = getEffectiveProfile(state, eid, eid === personaId);
-    const traits = effectiveTraits(prof, phy);
-    const scan = scanTextForCues(text, prof, traits, mode);
-    const bp = ensureParticipant(state, personaId, sc, eid);
-    const scaledExc = Math.round(scan.rawExc * w);
-    const wasHeated = scaledExc > 0 || scan.hasClimax || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden" || bp.selfTouch !== "none";
-    if (!wasHeated && !sc.active && !scan.hasWinddown) continue;
-    if (wasHeated) anyHeated = true;
-    if (!sc.active && wasHeated) {
-      sc.active = true;
-      bp.heatedTurns = 0;
-      bp.sceneClimaxCount = 0;
-      bp.peakArousal = phy.arousal;
-      bp.counted = false;
-    }
-    if (eid !== personaId && sc.participantIds.indexOf(eid) === -1) sc.participantIds.push(eid);
-    if (scan.selfTouchAction === "stop") bp.selfTouch = "none";
-    else if (scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden") bp.selfTouch = scan.selfTouchAction;
-    for (const n of scan.brakeNotes) addBrakeReason(phy, n);
+function chatScene(state: PulseState, p: PulseChatPassage, nowTs: number): PulseScene {
+  const sc = ensureScene(state, p.personaId, p.threadId, p.mode, p.isGroup ? "" : p.contactId, p.isGroup, nowTs);
+  sc.mode = p.mode;
+  return sc;
+}
 
-    if (bp.selfTouch === "open") {
-      applyExcitationDelta(state, personaId, eid, 6, 2, 0, 0, sc, nowTs, deltas);
-    }
-    applyExcitationDelta(state, personaId, eid, scaledExc, Math.round(scan.rawSens * w), Math.round(scan.focusDelta * w), Math.round(scan.riskDelta * w), sc, nowTs, deltas);
-    if (scan.hasClimax && w >= 0.9) triggerClimax(state, personaId, eid, sc, nowTs, deltas);
-    if (wasHeated) {
-      deltas.push({ target: `scene:${eid}.heatedTurns`, kind: "snapshot", before: bp.heatedTurns });
-      bp.heatedTurns += 1;
-      bp.peakArousal = Math.max(bp.peakArousal, phy.arousal);
-      if (eid !== personaId) {
-        const pair = ensurePair(state, eid, personaId);
-        const dayKey = Math.floor(nowTs / 1440);
-        if (pair.dailyFamGain.dayKey !== dayKey) pair.dailyFamGain = { dayKey, gained: 0 };
-        if (pair.dailyFamGain.gained < 10) {
-          const famAdd = Math.min(2, 10 - pair.dailyFamGain.gained);
-          deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: famAdd });
-          pair.familiarity = clamp(pair.familiarity + famAdd, 0, 100);
-          pair.dailyFamGain.gained += famAdd;
-        }
-        if (!bp.counted && bp.peakArousal >= 40 && (bp.heatedTurns >= 2 || bp.sceneClimaxCount >= 1)) {
-          bp.counted = true;
-          deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: Math.min(8, 100 - pair.familiarity) });
-          if (mode === "sexting") pair.totals.sextingSessions += 1;
-          else pair.totals.encounters += 1;
-          pair.totals.lastIntimateTs = nowTs;
-          pair.familiarity = clamp(pair.familiarity + 8, 0, 100);
-        }
-      }
-    }
-    if (eid === activeContacts[0] || (eid === personaId && !activeContacts.length)) {
-      const nextStage = resolveTier1Stage(mode, phy.arousal, phy, nowTs, bp.selfTouch, scan.hasTouch, scan.hasExplicit, scan.hasWinddown, scan.hasClimax);
-      if (nextStage !== sc.stage) {
-        deltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: beforeStage });
-        sc.stage = nextStage;
-      }
-    }
-  }
-
-  if (!anyHeated && !deltas.length) return false;
-  addCapturedUndo(state, personaId, sc, undoStart, deltas);
-  sc.lastPassageTs = nowTs;
-  if (usedNudge) sc.nudge = "";
-  const speakers = activeContacts.filter(cid => p.speakers.indexOf(cid) !== -1 || p.parts.some(m => m.senderId === cid));
+function recordChatPassage(state: PulseState, p: PulseChatPassage, usedNudge: string | undefined, deltas: PulseDeltaItem[], nowTs: number): void {
+  const { personaId, threadId, contactId, isGroup, memberIds, mode } = p;
+  const speakers = memberIds.filter(cid => cid && cid !== personaId && cid !== SYSTEM_ID
+    && (p.speakers.indexOf(cid) !== -1 || p.parts.some(m => m.senderId === cid)));
   state.appliedChat.push({
     personaId, threadId, msgIds: p.msgIds, atTs: nowTs, ...(usedNudge ? { usedNudge } : {}), deltas,
     ...(p.parts.length ? { parts: p.parts, source: { contactId, isGroup, memberIds, mode, speakers } } : {})
   });
   trimAppliedChat(state);
-  return true;
+}
+
+// Reads the rest of a batch again after a Redo or Swipe took the reply out. No nudge is spent,
+// because no reply answered this message yet. Other apps heard of it the first time.
+function replayChatPassage(state: PulseState, p: PulseChatPassage, nowTs: number): boolean {
+  const passage = chatPassage(p, false);
+  _quietReplay = true;
+  try {
+    const read = readPassage(state, passage, chatScene(state, p, nowTs), nowTs, false);
+    settlePassage(state, passage, read, nowTs);
+    const deltas = finishPassage(state, passage, read, read.tier1, nowTs);
+    if (!deltas) return false;
+    recordChatPassage(state, p, undefined, deltas, nowTs);
+    return true;
+  } finally {
+    _quietReplay = false;
+  }
 }
 
 // The message texts serve only Redo and Swipe of a recent reply, so old ones go.
@@ -2737,6 +3036,7 @@ function trimAppliedChat(state: PulseState): void {
 }
 
 function handleNarrativePassage(data: any): Promise<void> {
+  stopTier2(data.source === "story" || !data.source ? "story" : String(data.threadId || ""));
   _eventQueue = _eventQueue.catch(() => {}).then(async () => {
     const text = String(data.text || "").trim();
     if (!text) return;
@@ -2767,86 +3067,26 @@ function handleNarrativePassage(data: any): Promise<void> {
       }
       if (!mentioned.length) return;
       const sc = ensureScene(state, personaId, "story", "story", "", true, nowTs);
-      const usedNudge = sc.nudge || undefined;
-      const deltas: PulseDeltaItem[] = [];
-      let anyHeated = false;
-
       const withPersona = storyHasPersona(text, String(data.priorText || ""), mentioned);
       sc.personaAbsent = !withPersona;
-      const undoStart = captureUndo(state, personaId, sc);
-
-      const allTargets = Array.from(new Set([...mentioned.slice(0, MAX_ACTIVE_PARTICIPANTS), ...(withPersona ? [personaId] : [])]));
-      const beforeStage = sc.stage;
-      for (const eid of allTargets) {
-        if (!isEntityAdult(eid)) continue;
-        const phy = ensurePhysiology(state, personaId, eid);
-        const prof = getEffectiveProfile(state, eid, eid === personaId);
-        const traits = effectiveTraits(prof, phy);
-        const scan = scanTextForCues(text, prof, traits, "story");
-        const bp = ensureParticipant(state, personaId, sc, eid);
-        const wasHeated = scan.rawExc > 0 || scan.hasClimax || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden" || bp.selfTouch !== "none";
-        if (!wasHeated && !sc.active && !scan.hasWinddown) continue;
-        if (wasHeated) anyHeated = true;
-        if (!sc.active && wasHeated) {
-          sc.active = true;
-          bp.heatedTurns = 0;
-          bp.sceneClimaxCount = 0;
-          bp.peakArousal = phy.arousal;
-          bp.counted = false;
-        }
-        if (eid !== personaId && sc.participantIds.indexOf(eid) === -1) sc.participantIds.push(eid);
-        if (scan.selfTouchAction === "stop") bp.selfTouch = "none";
-        else if (scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden") bp.selfTouch = scan.selfTouchAction;
-        for (const n of scan.brakeNotes) addBrakeReason(phy, n);
-
-        // Separate self-touch additive tick.
-        if (bp.selfTouch === "open") {
-          applyExcitationDelta(state, personaId, eid, 6, 2, 0, 0, sc, nowTs, deltas);
-        }
-        applyExcitationDelta(state, personaId, eid, scan.rawExc, scan.rawSens, scan.focusDelta, scan.riskDelta, sc, nowTs, deltas);
-        if (scan.hasClimax) triggerClimax(state, personaId, eid, sc, nowTs, deltas);
-        if (wasHeated) {
-          deltas.push({ target: `scene:${eid}.heatedTurns`, kind: "snapshot", before: bp.heatedTurns });
-          bp.heatedTurns += 1;
-          bp.peakArousal = Math.max(bp.peakArousal, phy.arousal);
-          if (withPersona) bp.withPersona = true;
-          else if (bp.heatedTurns === 1) bp.withPersona = false;
-          if (eid !== personaId && withPersona) {
-            const pair = ensurePair(state, eid, personaId);
-            const dayKey = Math.floor(nowTs / 1440);
-            if (pair.dailyFamGain.dayKey !== dayKey) pair.dailyFamGain = { dayKey, gained: 0 };
-            if (pair.dailyFamGain.gained < 10) {
-              const famAdd = Math.min(2, 10 - pair.dailyFamGain.gained);
-              deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: famAdd });
-              pair.familiarity = clamp(pair.familiarity + famAdd, 0, 100);
-              pair.dailyFamGain.gained += famAdd;
-            }
-            if (!bp.counted && bp.peakArousal >= 40 && (bp.heatedTurns >= 2 || bp.sceneClimaxCount >= 1)) {
-              bp.counted = true;
-              deltas.push({ target: `pair:${getPairKey(eid, personaId)}.familiarity`, kind: "delta", delta: Math.min(8, 100 - pair.familiarity) });
-              pair.totals.encounters += 1;
-              pair.totals.lastIntimateTs = nowTs;
-              pair.familiarity = clamp(pair.familiarity + 8, 0, 100);
-            }
-          }
-        }
-        if (eid === personaId || sc.participantIds[0] === eid) {
-          const nextStage = resolveTier1Stage("story", phy.arousal, phy, nowTs, bp.selfTouch, scan.hasTouch, scan.hasExplicit, scan.hasWinddown, scan.hasClimax);
-          if (nextStage !== sc.stage) {
-            deltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: beforeStage });
-            sc.stage = nextStage;
-          }
-        }
-      }
-
-      if (anyHeated || deltas.length > 0) {
-        addCapturedUndo(state, personaId, sc, undoStart, deltas);
-        sc.lastPassageTs = nowTs;
-        if (usedNudge) sc.nudge = "";
-        state.appliedStory.push({ personaId, hash: h, atTs: nowTs, ...(usedNudge ? { usedNudge } : {}), deltas });
+      const weights: Record<string, number> = {};
+      for (const id of mentioned.slice(0, MAX_ACTIVE_PARTICIPANTS)) weights[id] = 1.0;
+      if (withPersona) weights[personaId] = 1.0;
+      // The analyzer takes time, and an undo can come in that time. Write the passage first, so
+      // that the undo takes it out of the branch and the next check sees that.
+      const nextBranch = (branch || []).concat([h]).slice(-MAX_APPLIED_STORY);
+      const early = state.settings.analyzer !== "off";
+      if (early) await writeBranchPassages(nextBranch);
+      const { read, deltas } = await applyLivePassage(state, {
+        personaId, sceneKey: "story", mode: "story", text, weights, withPersona, spendNudge: true, hash: h,
+        leads: (eid, scene) => eid === personaId || scene.participantIds[0] === eid
+      }, sc, nowTs);
+      if (deltas) {
+        state.appliedStory.push({ personaId, hash: h, atTs: nowTs, ...(read.usedNudge ? { usedNudge: read.usedNudge } : {}), deltas });
         if (state.appliedStory.length > MAX_APPLIED_STORY) state.appliedStory = state.appliedStory.slice(-MAX_APPLIED_STORY);
-        const nextBranch = (branch || []).concat([h]).slice(-MAX_APPLIED_STORY);
-        await writeBranchPassages(nextBranch);
+        if (!early) await writeBranchPassages(nextBranch);
+      }
+      if (deltas || read.echoed) {
         await saveState(state);
         await pushAllContexts(state);
         if (_isOpen && !_modalOpen) await renderActiveScreen();
@@ -2882,6 +3122,7 @@ function handleNarrativePassage(data: any): Promise<void> {
     if (prev && (prev.awaitsReply || swiped) && prev.parts && parts.length && parts.every(m => m.senderId && m.senderId !== personaId)) {
       state.appliedChat = state.appliedChat.filter(e => e !== prev);
       applyUndoDeltas(state, personaId, threadId, prev.deltas || [], undefined, true);
+      cancelPendingEchoesForUndo(state, personaId, undefined, prev.msgIds);
       passage.parts = prev.parts.concat(parts);
       passage.text = chatPartsText(personaId, passage.parts);
       passage.msgIds = Array.from(new Set(prev.msgIds.concat(passage.msgIds)));
@@ -2889,14 +3130,17 @@ function handleNarrativePassage(data: any): Promise<void> {
       if (swiped && scene && !scene.nudge && prev.usedNudge) scene.nudge = prev.usedNudge;
       joined = swiped;
     }
-    if (applyChatPassage(state, passage, nowTs, true)) {
-      await saveState(state);
-      await pushAllContexts(state);
-      if (_isOpen && !_modalOpen) await renderActiveScreen();
-    } else if (joined && prev) {
+    const { read, deltas } = await applyLivePassage(state, chatPassage(passage, true), chatScene(state, passage, nowTs), nowTs);
+    if (deltas) recordChatPassage(state, passage, read.usedNudge, deltas, nowTs);
+    else if (joined && prev) {
       // Nothing to record: keep the entry of the Swipe as it was.
       if (scene) scene.nudge = nudgeBefore;
       state.appliedChat.push(prev);
+    }
+    if (deltas || read.echoed) {
+      await saveState(state);
+      await pushAllContexts(state);
+      if (_isOpen && !_modalOpen) await renderActiveScreen();
     }
   });
   return _eventQueue;
@@ -3011,6 +3255,9 @@ function buildDynamicBlockForEntity(
     if (bp.selfTouch === "open") lines.push("Self-touch: using own hand openly.");
     else if (bp.selfTouch === "hidden") lines.push("Self-touch: discreetly touching self.");
   }
+  if (bp.selfTouch === "none" && phy.arousal >= 55 && !(entityId === personaId && _personaChastityNote) && _needrCache[entityId]?.soloOutlet !== "never") {
+    lines.push("Urge: tempted to touch self for relief.");
+  }
   if (includeMarks && phy.marks.length) {
     lines.push(`Marks: ${phy.marks.map(m => m.text).join("; ")}.`);
   }
@@ -3019,7 +3266,20 @@ function buildDynamicBlockForEntity(
     lines.push(antiClicheLine(v, prof.voice));
   }
   if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
-  // Clear one-shot reply flags only during render/read? Keep until next passage or manual clear.
+  // Phase 3: merge active stimuli, external modifier notes, chastity, recent link echo, and off-screen link hits.
+  if (phy.stimuli && phy.stimuli.length) {
+    lines.push(`Stimulus: ${phy.stimuli.map((s: any) => `${s.label || "active"} (${s.pattern || "steady"}, ${Math.round(Number(s.intensity) || 0)}%)`).join("; ")}.`);
+  }
+  const modNotes = (phy.modifiers || []).map((m: any) => String(m.note || "").trim()).filter(Boolean).slice(0, 2);
+  if (modNotes.length) lines.push(`Effects: ${modNotes.join("; ")}.`);
+  if (entityId === personaId && _personaChastityNote) lines.push(`Device: ${_personaChastityNote}.`);
+  if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15) {
+    lines.push(formatRecentLinkEchoLine(phy.recentLinkEcho));
+  }
+  const unseenHits = entityId !== personaId ? (phy.offscreenLinkHits || []).filter((h: any) => !h.seen).slice(-3) : [];
+  if (unseenHits.length) {
+    lines.push(`Earlier link hits: ${unseenHits.map((h: any) => formatOffscreenHit(h)).join("; ")}.`);
+  }
   return lines.join("\n");
 }
 
@@ -3028,6 +3288,7 @@ function isEntityHeated(phy: PulsePhysiology, bp: PulseSceneParticipant | null, 
   if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) return true;
   if (phy.stimuli && phy.stimuli.length > 0) return true;
   if (bp && bp.selfTouch !== "none") return true;
+  if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15) return true;
   if (scene && scene.active && !!scene.nudge) return true;
   return false;
 }
@@ -3071,6 +3332,10 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
       whispers.push(`${name}: ${phy.marks.map(m => m.text).join(", ")}.`);
     } else if (pair.tension >= 40 && (pair.lastTensionCueTs === null || nowTs - pair.lastTensionCueTs >= 240)) {
       whispers.push(`${name}: still slightly distracted by unresolved tension from earlier.`);
+    }
+    const unseen = (phy.offscreenLinkHits || []).filter((h: any) => !h.seen).slice(-3);
+    if (unseen.length) {
+      whispers.push(`${name}: recalls earlier linked sensations (${unseen.map((h: any) => formatOffscreenHit(h)).join("; ")}).`);
     }
   }
   if (whispers.length) {
@@ -3464,6 +3729,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
             style: chipStyle(primaryBp.privacy === pr, "#38bdf8"),
             callback: async () => {
               primaryBp.privacy = pr as any;
+              _manualPrivacyKeys.add(`${_selectedSceneKey}:${primaryId}`);
               const phy = ensurePhysiology(state, personaId, primaryId);
               const prof = getEffectiveProfile(state, primaryId, primaryId === personaId);
               const fam = primaryId !== personaId ? ensurePair(state, primaryId, personaId).familiarity : 50;
@@ -3643,7 +3909,13 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
           text: "Log climax",
           style: chipStyle(true, "#ec4899"),
           callback: async () => {
-            for (const eid of partIds) triggerClimax(state, personaId, eid, sc, nowTs);
+            const activeIds = [...partIds, personaId];
+            for (const eid of partIds) {
+              triggerClimax(state, personaId, eid, sc, nowTs);
+              await emitManualClimaxToNeedr(state, personaId, eid, sc);
+              propagateLinks(state, personaId, eid, 20, 15, true, activeIds, nowTs);
+              await emitIntimacyEvent(state, personaId, eid, "climax");
+            }
             await saveState(state);
             await pushAllContexts(state);
             await pulseToast("Climax logged.", "success");
@@ -3669,6 +3941,11 @@ function buildSceneScreen(state: PulseState): ExtUiNode {
             await pushAllContexts(state);
             await renderActiveScreen();
           }
+        }),
+        vui.part.button({
+          text: "Links",
+          style: chipStyle(false, "#a855f7"),
+          callback: async () => { await openLinksModal(primaryId); }
         }),
         vui.part.button({
           text: "Clear scene",
@@ -3826,6 +4103,24 @@ function buildProfileScreen(state: PulseState): ExtUiNode {
   ];
   for (const w of conflicts) items.push(buildBanner(`Conflict: ${w}`, "#f59e0b"));
 
+  items.push(vui.part.row({
+    style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" },
+    content: [
+      vui.part.button({
+        text: "Suggest profile from lorebook",
+        style: chipStyle(true, "#38bdf8"),
+        callback: async () => { await suggestProfileFromLorebook(cid); }
+      }),
+      vui.part.button({
+        text: "Shared links",
+        style: chipStyle(false, "#a855f7"),
+        callback: async () => { await openLinksModal(cid); }
+      })
+    ]
+  }));
+  const extChips = buildExternalLayerChips(state, personaId, cid, saveAndDraw);
+  if (extChips) items.push(extChips);
+
   items.push(vui.part.column({
     style: cardStyle(),
     content: [
@@ -3958,12 +4253,15 @@ function buildPersonaScreen(state: PulseState): ExtUiNode {
     await pushAllContexts(state);
     await renderActiveScreen();
   };
+  const extChips = buildExternalLayerChips(state, personaId, personaId, saveAndDraw);
   const items: ExtUiNode[] = [
     buildNavBar(),
     vui.part.column({
       style: cardStyle(),
       content: [
         vui.part.text({ text: `Your Body (${_persona.displayName})`, style: { fontWeight: "bold", fontSize: "0.92em", margin: "0" } }),
+        _personaChastityNote ? buildBanner(`Locked device: ${_personaChastityNote}`, "#a855f7") : vui.part.text({ text: "", style: { display: "none" } }),
+        ...(extChips ? [extChips] : []),
         !b.bodyWords ? vui.part.text({ text: "Choose your body below (Pulse never guesses it from the lorebook).", style: { fontSize: "0.76em", color: "#fde68a", margin: "0" } }) : vui.part.text({ text: "", style: { display: "none" } }),
         buildChoiceRow("Your body", VALID_BODY, b.bodyWords || "", async (v) => { b.bodyWords = v as any; await saveAndDraw(); }),
         meterBar("Arousal", phy.arousal, "#ec4899"),
@@ -4035,6 +4333,7 @@ function buildSettingsScreen(state: PulseState): ExtUiNode {
         vui.part.text({ text: `Pulse v${APP_VERSION} · Host API ${extClient.hostApiVersion}`, style: { fontSize: "0.74em", opacity: 0.72, margin: "0" } }),
         !supportsV113 ? buildBanner("Chat context and status bar button require NAIPhone API 1.13.", "#38bdf8") : vui.part.text({ text: "", style: { display: "none" } }),
         buildChoiceRow("Vocabulary tone", ["sensual", "natural", "crude"], s.vocab, async (v) => { s.vocab = v as any; await saveAndDraw(); }),
+        buildChoiceRow("AI scene analyzer (Tier 2)", ["off", "heated", "always"], s.analyzer, async (v) => { s.analyzer = v as any; await saveAndDraw(); }),
         vui.part.sliderInput({
           fieldKey: "pulse_speed",
           label: `Simulation speed (${s.speed.toFixed(1)}x)`,
@@ -4063,6 +4362,33 @@ function buildSettingsScreen(state: PulseState): ExtUiNode {
           label: "Inject Messenger / RP chat context (API 1.13+)",
           initialValue: s.chatContext,
           onChange: async (v) => { s.chatContext = v; await saveAndDraw(); }
+        }),
+        vui.part.collapsibleSection({
+          title: "Integrations",
+          initialCollapsed: true,
+          content: [
+            vui.part.checkboxInput({ fieldKey: "int_dressr", label: "Dressr (exposure diffs)", initialValue: s.integrations.dressr, onChange: async (v) => { s.integrations.dressr = v; await saveState(state); } }),
+            vui.part.checkboxInput({ fieldKey: "int_mapr", label: "Mapr (auto-privacy & bath)", initialValue: s.integrations.mapr, onChange: async (v) => { s.integrations.mapr = v; await saveState(state); } }),
+            vui.part.checkboxInput({ fieldKey: "int_needr", label: "Needr (deduped sync)", initialValue: s.integrations.needr, onChange: async (v) => { s.integrations.needr = v; await saveState(state); } }),
+            vui.part.checkboxInput({ fieldKey: "int_streamr", label: "Streamr (yield during streams)", initialValue: s.integrations.streamr, onChange: async (v) => { s.integrations.streamr = v; await saveState(state); } }),
+            vui.part.checkboxInput({ fieldKey: "int_hex", label: "Hex (dial reads)", initialValue: s.integrations.hex, onChange: async (v) => { s.integrations.hex = v; await saveState(state); } }),
+            vui.part.checkboxInput({ fieldKey: "int_chastity", label: "Locked device (from your outfit)", initialValue: s.integrations.chastity, onChange: async (v) => { s.integrations.chastity = v; await saveState(state); } })
+          ]
+        }),
+        vui.part.row({
+          style: { gap: "4px", flexWrap: "wrap", marginTop: "4px" },
+          content: [
+            vui.part.button({
+              text: "Save <<<PULSE_DATA>>>",
+              style: chipStyle(true, "#38bdf8"),
+              callback: async () => { await savePulseDataToLorebook(state); }
+            }),
+            vui.part.button({
+              text: "Load <<<PULSE_DATA>>>",
+              style: chipStyle(false, "#22c55e"),
+              callback: async () => { await loadPulseDataFromLorebook(state); await saveAndDraw(); }
+            })
+          ]
         })
       ]
     }),
@@ -4198,6 +4524,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
           style: chipStyle(true, "#ec4899"),
           callback: async () => {
             triggerClimax(state, personaId, primaryId, sc, nowTs);
+            await emitManualClimaxToNeedr(state, personaId, primaryId, sc);
             await saveState(state);
             await pushAllContexts(state);
             await redrawModal();
@@ -4254,11 +4581,1439 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
 }
 
 // ============================================================================
+// PART 8: Phase 3 — Links, Intimacy Bus, Integrations, Tier 2 & Lorebook Data
+// ============================================================================
+
+const PULSE_ANALYZE_DEFAULT = [
+  "Analyze this passage for intimate scene state.",
+  "Return ONLY compact JSON matching:",
+  "{\"stage\":\"tension|foreplay|escalation|peak|afterglow|banter|flirting|suggestive|explicit_tease|mutual_play|wind_down\",\"characters\":[{\"characterId\":\"...\",\"excitationDelta\":-25..25,\"focusBrakeDelta\":-30..30,\"riskBrakeDelta\":-30..30,\"staminaDelta\":-25..10,\"brakeReasons\":[],\"position\":\"\",\"displacedAdd\":[],\"displacedClear\":[],\"bodyCues\":[],\"marksAdd\":[],\"selfTouch\":\"none|hidden|open\",\"climax\":false,\"learnedCandidate\":\"\"}]}"
+].join("\n");
+
+const PULSE_PROFILE_SUGGEST_DEFAULT = [
+  "Read the character lorebook entry and suggest grounded Pulse profile defaults.",
+  "Return ONLY compact JSON: {\"dynamic\":\"...\",\"pacing\":\"...\",\"poise\":\"...\",\"voice\":\"...\",\"sexting\":\"...\",\"afterglow\":\"...\",\"drive\":\"...\",\"focusBrakeSens\":\"...\",\"riskBrakeSens\":\"...\",\"riskThrill\":false,\"turnOns\":[],\"erogenous\":[],\"turnOffs\":[],\"limits\":[]}"
+].join("\n");
+
+// Integration runtime caches (memory-only, refreshed from hooks/RPCs).
+const _needrCache: Record<string, { levels: Record<string, string>; soloOutlet?: string; asleep?: boolean; updatedAt: number }> = {};
+const _streamrOwners = new Set<string>();
+const _locationCache: Record<string, { locationId: string; locationName: string; areaName: string; isPublic: boolean; placeCategory: string }> = {};
+const _manualPrivacyKeys = new Set<string>();
+let _personaChastityNote = "";
+const _lastSnapshotSigByEntity: Record<string, string> = {};
+const _inboundEventRing: { eventId: string; personaId: string; entityId: string; deltas: PulseDeltaItem[] }[] = [];
+const _tier2ExchangeCount: Record<string, number> = {};
+const _seenSourceScripts = new Set<string>();
+
+// True while a message is read again after a Redo or Swipe: other apps heard of it the first time.
+let _quietReplay = false;
+
+async function broadcastIntimacyMessage(payload: Record<string, any>): Promise<void> {
+  if (_quietReplay) return;
+  const msgApi = (api.v1 as any).messaging;
+  if (!msgApi || typeof msgApi.broadcast !== "function") return;
+  try {
+    await msgApi.broadcast({
+      protocol: NAIPHONE_EXT_PROTOCOL,
+      senderScriptId: getOwnScriptId(),
+      ...payload
+    });
+  } catch {}
+}
+
+function buildProfileSummary(state: PulseState, personaId: string, entityId: string): Record<string, any> {
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const traits = effectiveTraits(prof, phy);
+  return {
+    toyResponse: prof.toyResponse,
+    hasOrgasmLock: traits.indexOf("orgasm_lock") !== -1,
+    hasNoPleasure: traits.indexOf("no_pleasure") !== -1,
+    riskThrill: prof.riskThrill === true,
+    erogenousZones: prof.erogenous.slice(0, 5)
+  };
+}
+
+function buildIntimacySnapshot(state: PulseState, personaId: string, entityId: string): Record<string, any> {
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const nowTs = nowMinutes(state);
+  const pData = ensurePersonaData(state, personaId);
+  let stage = "calm";
+  let mode = "sexting";
+  let privacy = "private";
+  let sceneClimaxCount = 0;
+  for (const k of Object.keys(pData.scenes)) {
+    const sc = pData.scenes[k];
+    if (sc.active && sc.byParticipant[entityId]) {
+      stage = sc.stage;
+      mode = sc.mode;
+      privacy = sc.byParticipant[entityId].privacy;
+      sceneClimaxCount = sc.byParticipant[entityId].sceneClimaxCount;
+      break;
+    }
+  }
+  return {
+    providerId: APP_ID,
+    characterId: entityId,
+    arousal: Math.round(phy.arousal),
+    arousalBand: arousalBand(phy.arousal),
+    stage,
+    composure: Math.round(phy.composure),
+    sensitivity: Math.round(phy.sensitivity),
+    overstimulated: phy.overstimulated,
+    excitation: Math.round(phy.excitation),
+    focusBrake: Math.round(phy.focusBrake),
+    riskBrake: Math.round(phy.riskBrake),
+    brakeReasons: phy.brakeReasons.slice(0, 3),
+    privacy,
+    mode,
+    sceneClimaxCount,
+    inRefractory: phy.refractoryUntilTs !== null && nowTs < phy.refractoryUntilTs,
+    inAfterglow: phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs,
+    profileSummary: buildProfileSummary(state, personaId, entityId),
+    updatedAt: Date.now()
+  };
+}
+
+async function emitIntimacyEvent(state: PulseState, personaId: string, entityId: string, kind: string): Promise<void> {
+  const snap = buildIntimacySnapshot(state, personaId, entityId);
+  await broadcastIntimacyMessage({
+    type: "naiphone:intimacy:event",
+    providerId: APP_ID,
+    characterId: entityId,
+    kind,
+    arousal: snap.arousal,
+    arousalBand: snap.arousalBand,
+    stage: snap.stage,
+    updatedAt: snap.updatedAt
+  });
+}
+
+async function maybePushIntimacySnapshot(state: PulseState, personaId: string, entityId: string): Promise<void> {
+  if (_quietReplay) return;
+  const snap = buildIntimacySnapshot(state, personaId, entityId);
+  const sig = `${snap.arousalBand}|${snap.stage}|${Math.round(snap.focusBrake / 10)}|${Math.round(snap.riskBrake / 10)}|${snap.overstimulated}|${snap.inRefractory}`;
+  const key = `${personaId}:${entityId}`;
+  if (_lastSnapshotSigByEntity[key] === sig) return;
+  _lastSnapshotSigByEntity[key] = sig;
+  await broadcastIntimacyMessage({ type: "naiphone:intimacy:pushSnapshot", ...snap });
+}
+
+// --- Shared Sensation Links ---
+
+function normalizeLinkStrength(raw: any): number {
+  const s = String(raw ?? "equal").trim().toLowerCase();
+  if (s === "dulled") return 0.5;
+  if (s === "equal") return 1.0;
+  if (s === "amplified") return 1.5;
+  const n = Number(s);
+  if (Number.isFinite(n)) return clamp(n, 0.25, 2.0);
+  return 1.0;
+}
+
+function normalizeLinkDelay(raw: any): "instant" | "next_turn" | number {
+  if (raw === "instant" || raw === "next_turn") return raw;
+  const s = String(raw ?? "instant").trim().toLowerCase();
+  if (s === "instant" || s === "next_turn") return s;
+  const m = s.match(/^(\d+)m?$/);
+  if (m) return clamp(parseInt(m[1], 10), 1, 720);
+  return "instant";
+}
+
+function resolveLoreTargetId(raw: string): string {
+  const t = String(raw || "").trim();
+  const tl = t.toLowerCase();
+  if (!t) return "";
+  if (tl === "player" || tl === "me" || tl === "persona" || tl === String(_persona.personaId || "").toLowerCase()) return _persona.personaId;
+  const pFirst = String(_persona.displayName || "").trim().toLowerCase().split(/\s+/)[0] || "";
+  if (pFirst && tl === pFirst) return _persona.personaId;
+  const exact = _contacts.find(c => c && c.lorebookId === t);
+  if (exact) return exact.lorebookId;
+  const byFirst = _contacts.filter(c => c && !c.isGroup && String(c.displayName || "").trim().toLowerCase().split(/\s+/)[0] === tl);
+  if (byFirst.length === 1) return byFirst[0].lorebookId;
+  return "";
+}
+
+function syncLoreLinksIntoState(state: PulseState): boolean {
+  const personaId = _persona.personaId;
+  const pData = ensurePersonaData(state, personaId);
+  const dismissed = new Set<string>(pData.dismissedLoreLinks || []);
+  let changed = false;
+  for (const entry of _loreEntries) {
+    if (!entry || !entry.id) continue;
+    const ownerId = String(entry.id);
+    // Another entry has no character to link, and the cleanup would remove the link each time.
+    if (ownerId !== personaId && !_contacts.some(c => c && !c.isGroup && c.lorebookId === ownerId)) continue;
+    const lines = String(entry.text || "").split(/\r?\n/);
+    let count = 0;
+    for (const line of lines) {
+      if (count >= MAX_LINKS_PER_ENTRY) break;
+      const trimmed = line.trim();
+      if (trimmed.indexOf("##") !== 0) continue;
+      const m = trimmed.match(/\bpulse:link=([^\s]+)/i);
+      if (!m) continue;
+      const parts = m[1].split(",").map(x => x.trim()).filter(Boolean);
+      if (parts.length < 2) continue;
+      const targetId = resolveLoreTargetId(parts[0]);
+      if (!targetId || targetId === ownerId) continue;
+      const dirRaw = parts[1].toLowerCase();
+      const fromId = dirRaw === "in" ? targetId : ownerId;
+      const toId = dirRaw === "in" ? ownerId : targetId;
+      const direction: "one_way" | "two_way" = dirRaw === "two_way" ? "two_way" : "one_way";
+      const linkId = `lore_${ownerId}_${targetId}_${direction}`;
+      if (dismissed.has(linkId)) continue;
+      if (pData.links.some((l: any) => l.linkId === linkId)) continue;
+      const strength = normalizeLinkStrength(parts[2] || "equal");
+      const feel = pickOne(parts[3] || "vague_arousal", VALID_LINK_FEEL, "vague_arousal");
+      const climaxMode = pickOne(parts[4] || "edge_only", VALID_LINK_CLIMAX, "edge_only");
+      let anatomyMap = "vague";
+      let transfer = "mirror";
+      let scope = "full_body";
+      let scopeZones: string[] = [];
+      let bleed = "physical_only";
+      let polarity = "normal";
+      let activeWhen = "always";
+      let delay: "instant" | "next_turn" | number = "instant";
+      let resonance = false;
+      let knowsSource = true;
+      for (const kv of parts.slice(5)) {
+        const eq = kv.indexOf("=");
+        if (eq === -1) continue;
+        const k = kv.slice(0, eq).toLowerCase();
+        const v = kv.slice(eq + 1);
+        if (k === "anatomy") anatomyMap = pickOne(v, VALID_LINK_ANATOMY, "vague")!;
+        else if (k === "transfer") transfer = pickOne(v, VALID_LINK_TRANSFER, "mirror")!;
+        else if (k === "scope") scope = pickOne(v, VALID_LINK_SCOPE, "full_body")!;
+        else if (k === "zones") scopeZones = v.split("+").map(z => z.replace(/_/g, " ").trim()).filter(Boolean).slice(0, 5);
+        else if (k === "bleed") bleed = pickOne(v, VALID_LINK_BLEED, "physical_only")!;
+        else if (k === "polarity") polarity = pickOne(v, VALID_LINK_POLARITY, "normal")!;
+        else if (k === "when") activeWhen = pickOne(v, VALID_LINK_WHEN, "always")!;
+        else if (k === "delay") delay = normalizeLinkDelay(v);
+        else if (k === "resonance") resonance = v.toLowerCase() === "true";
+        else if (k === "knows") knowsSource = v.toLowerCase() !== "false";
+      }
+      pData.links.push({
+        linkId,
+        source: "lorebook",
+        fromId,
+        toId,
+        direction,
+        transfer,
+        strength,
+        feel,
+        scope,
+        ...(scope === "custom" ? { scopeZones } : {}),
+        climaxMode,
+        anatomyMap,
+        bleed,
+        polarity,
+        resonance,
+        activeWhen,
+        delay,
+        knowsSource,
+        note: "",
+        expiresAt: null,
+        updatedAt: nowMinutes(state)
+      });
+      count++;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function detectLinkConflicts(state: PulseState, personaId: string, link: any): string[] {
+  const warnings: string[] = [];
+  if (link.direction !== "two_way") {
+    if (link.climaxMode === "mutual_lock") warnings.push("mutual_lock requires two_way");
+    if (link.resonance === true) warnings.push("resonance requires two_way");
+  }
+  if (link.climaxMode === "mutual_lock") {
+    if (link.delay !== "instant") warnings.push("mutual_lock requires instant delay");
+    for (const eid of [link.fromId, link.toId]) {
+      const prof = getEffectiveProfile(state, eid, eid === personaId);
+      const phy = ensurePhysiology(state, personaId, eid);
+      const traits = effectiveTraits(prof, phy);
+      if (traits.indexOf("orgasm_lock") !== -1 || traits.indexOf("no_pleasure") !== -1 || traits.indexOf("numbed") !== -1) {
+        warnings.push(`mutual_lock degraded to edge_only (${getContactName(eid)} cannot climax)`);
+        break;
+      }
+    }
+  }
+  return warnings;
+}
+
+function effectiveLinkClimaxMode(state: PulseState, personaId: string, link: any): string {
+  if (link.climaxMode !== "mutual_lock") return link.climaxMode || "edge_only";
+  if (link.direction !== "two_way" || link.delay !== "instant") return "edge_only";
+  for (const eid of [link.fromId, link.toId]) {
+    const prof = getEffectiveProfile(state, eid, eid === personaId);
+    const phy = ensurePhysiology(state, personaId, eid);
+    const traits = effectiveTraits(prof, phy);
+    if (traits.indexOf("orgasm_lock") !== -1 || traits.indexOf("no_pleasure") !== -1 || traits.indexOf("numbed") !== -1) {
+      return "edge_only";
+    }
+  }
+  return "mutual_lock";
+}
+
+function formatAnatomyMapClause(fromBody: string | null, toBody: string | null, mode: string): string {
+  if (fromBody && toBody && fromBody === toBody) return "matched anatomy";
+  if ((fromBody === "penis" || fromBody === "vulva") && toBody === "both") return "matched anatomy";
+  if (mode === "converted") return "converted to own anatomy";
+  if (mode === "actual") return "exact source-anatomy phantom sensation";
+  return "mismatched genital cues as vague heat";
+}
+
+function formatRecentLinkEchoLine(echo: any): string {
+  const who = echo.knowsSource ? getContactName(echo.fromId) : "an unknown source";
+  const feel = echo.feel === "phantom_touch" ? "phantom touch" : "vague arousal";
+  const strength = echo.strength >= 1.3 ? "amplified " : (echo.strength <= 0.7 ? "dulled " : "");
+  const bits: string[] = [`linked to ${who} (${strength}${feel}`];
+  if (echo.anatomyClause) bits.push(echo.anatomyClause);
+  if (echo.bleed && echo.bleed !== "physical_only") bits.push(echo.bleed.replace(/_/g, " "));
+  if (echo.delayed) bits.push("delayed echo");
+  if (echo.climaxMode) bits.push(String(echo.climaxMode).replace(/_/g, " "));
+  return `Shared sensation: ${bits.join(", ")}).`;
+}
+
+function formatOffscreenHit(h: any): string {
+  const who = h.knowsSource ? ` from ${getContactName(h.fromId)}` : "";
+  const place = h.place ? ` at ${h.place}${h.wasPublic ? " (public)" : ""}` : "";
+  return `${h.displayTime || "earlier"}${place}, ${h.summary}${who}`;
+}
+
+function recordOffscreenLinkHit(
+  state: PulseState,
+  personaId: string,
+  toId: string,
+  link: any,
+  nowTs: number,
+  summary: string,
+  sourcePassageHash?: string,
+  sourceMsgIds?: string[]
+): void {
+  if (toId === personaId) return;
+  const phy = ensurePhysiology(state, personaId, toId);
+  const loc = _locationCache[toId];
+  const place = loc ? [loc.locationName, loc.areaName].filter(Boolean).join(" — ") : "";
+  const wasPublic = !!loc?.isPublic;
+  const displayTime = _clock.enabled && _clock.formatted ? _clock.formatted : `${Math.floor((nowTs % 1440) / 60)}:${String(Math.floor(nowTs % 60)).padStart(2, "0")}`;
+  const last = phy.offscreenLinkHits[phy.offscreenLinkHits.length - 1];
+  if (last && last.linkId === link.linkId && last.place === place && nowTs - (last.atTs || 0) <= 15) {
+    last.atTs = nowTs;
+    last.displayTime = displayTime;
+    if (summary.indexOf("climax") !== -1 || (last.summary.indexOf("climax") === -1 && summary.indexOf("edge") !== -1)) {
+      last.summary = summary;
+    }
+    last.seen = false;
+    return;
+  }
+  phy.offscreenLinkHits.push({
+    id: `oh_${nowTs}_${randInt(10, 99)}`,
+    linkId: link.linkId,
+    atTs: nowTs,
+    displayTime,
+    place,
+    wasPublic,
+    fromId: link.fromId,
+    knowsSource: link.knowsSource !== false,
+    summary,
+    seen: false,
+    ...(sourcePassageHash ? { sourcePassageHash } : {}),
+    ...(sourceMsgIds && sourceMsgIds.length ? { sourceMsgIds } : {})
+  });
+  if (phy.offscreenLinkHits.length > MAX_OFFSCREEN_HITS) {
+    phy.offscreenLinkHits = phy.offscreenLinkHits.slice(-MAX_OFFSCREEN_HITS);
+  }
+}
+
+function applyLinkEchoNow(
+  state: PulseState,
+  personaId: string,
+  link: any,
+  fromId: string,
+  toId: string,
+  rawExcGain: number,
+  composureJolt: number,
+  climax: boolean,
+  isDelayed: boolean,
+  onScreen: boolean,
+  nowTs: number,
+  deltas?: PulseDeltaItem[],
+  sourcePassageHash?: string,
+  sourceMsgIds?: string[]
+): void {
+  if (!isEntityAdult(fromId) || !isEntityAdult(toId)) return;
+  const toPhy = ensurePhysiology(state, personaId, toId);
+  const toProf = getEffectiveProfile(state, toId, toId === personaId);
+  const fromProf = getEffectiveProfile(state, fromId, fromId === personaId);
+  const effClimax = effectiveLinkClimaxMode(state, personaId, link);
+  const strength = clamp(Number(link.strength) || 1.0, 0.25, 2.0);
+  let scaledExc = Math.round(rawExcGain * strength);
+  if (link.polarity === "pain_to_pleasure" && rawExcGain < 0) scaledExc = Math.abs(Math.round(rawExcGain * strength));
+  if (link.polarity === "pleasure_to_ache" && scaledExc > 0) {
+    toPhy.sensitivity = clamp(toPhy.sensitivity + 6, 0, 100);
+    scaledExc = Math.round(scaledExc * 0.6);
+  }
+  const beforeArousal = toPhy.arousal;
+  const beforeComp = toPhy.composure;
+  // Single-hop propagation: never re-propagates outgoing links.
+  applyExcitationDelta(state, personaId, toId, scaledExc, link.feel === "phantom_touch" ? 4 : 2, 0, 0, null, nowTs, deltas);
+  if (effClimax === "edge_only" && toPhy.arousal > 94) toPhy.arousal = 94;
+  const jolt = Math.round(composureJolt * strength) + (link.feel === "phantom_touch" ? 4 : 0);
+  if (jolt > 0) toPhy.composure = clamp(toPhy.composure - jolt, 0, 100);
+  if (climax) {
+    if (effClimax === "force_sync" || (effClimax === "can_climax" && toPhy.arousal >= 75)) {
+      triggerClimax(state, personaId, toId, null, nowTs, deltas);
+      if (!onScreen && state.settings.integrations.needr) {
+        void sendNeedrApplyEvent(toId, "solo_release", false, `pulse_link_${nowTs}`);
+      }
+    } else if (effClimax === "edge_only") {
+      toPhy.sensitivity = clamp(toPhy.sensitivity + 15, 0, 100);
+    }
+  }
+  toPhy.recentLinkEcho = {
+    atTs: nowTs,
+    fromId,
+    feel: link.feel || "vague_arousal",
+    anatomyMap: link.anatomyMap || "vague",
+    anatomyClause: formatAnatomyMapClause(fromProf.body, toProf.body, link.anatomyMap || "vague"),
+    strength,
+    climaxMode: effClimax,
+    bleed: link.bleed || "physical_only",
+    polarity: link.polarity || "normal",
+    scope: link.scope || "full_body",
+    ...(Array.isArray(link.scopeZones) ? { scopeZones: link.scopeZones } : {}),
+    delayed: isDelayed,
+    knowsSource: link.knowsSource !== false,
+    note: link.note || ""
+  };
+  if (!onScreen) {
+    const severity = climax ? "pushed to climax" : (toPhy.arousal >= 85 ? "building to edge" : (link.feel === "phantom_touch" ? "hit with phantom touch" : "felt vague arousal rush"));
+    recordOffscreenLinkHit(state, personaId, toId, { ...link, fromId }, nowTs, severity, sourcePassageHash, sourceMsgIds);
+  }
+  if (deltas && toPhy.arousal !== beforeArousal && deltas.every(d => d.target !== `${toId}.arousal`)) {
+    deltas.push({ target: `${toId}.arousal`, kind: "delta", delta: toPhy.arousal - beforeArousal });
+  }
+  if (deltas && toPhy.composure !== beforeComp && deltas.every(d => d.target !== `${toId}.composure`)) {
+    deltas.push({ target: `${toId}.composure`, kind: "delta", delta: toPhy.composure - beforeComp });
+  }
+  void emitIntimacyEvent(state, personaId, toId, "link_echo_delivered");
+}
+
+function propagateLinks(
+  state: PulseState,
+  personaId: string,
+  sourceId: string,
+  rawExcGain: number,
+  composureJolt: number,
+  climax: boolean,
+  activeEntityIds: string[],
+  nowTs: number,
+  deltas?: PulseDeltaItem[],
+  sourcePassageHash?: string,
+  sourceMsgIds?: string[]
+): void {
+  if (!_adultContent || !isEntityAdult(sourceId)) return;
+  const pData = ensurePersonaData(state, personaId);
+  const srcPhy = ensurePhysiology(state, personaId, sourceId);
+  for (const link of pData.links || []) {
+    if (typeof link.expiresAt === "number" && nowTs >= link.expiresAt) continue;
+    const isForward = link.fromId === sourceId;
+    const isReverse = link.direction === "two_way" && link.toId === sourceId;
+    if (!isForward && !isReverse) continue;
+    const toId = isForward ? link.toId : link.fromId;
+    if (!isEntityAdult(toId)) continue;
+    if (link.activeWhen === "high_only" && srcPhy.arousal < 50 && arousalBand(srcPhy.arousal) !== "edge") continue;
+    if (link.activeWhen === "same_place") {
+      const la = _locationCache[sourceId];
+      const lb = _locationCache[toId];
+      if (!la || !lb || la.locationId !== lb.locationId) continue;
+    }
+    let txExc = rawExcGain;
+    if (link.transfer === "steal") txExc = Math.round(rawExcGain * 0.85);
+    else if (link.transfer === "split") txExc = Math.round(rawExcGain * 0.6);
+    if (link.resonance && link.direction === "two_way" && activeEntityIds.indexOf(toId) !== -1) {
+      txExc = Math.round(txExc * 1.25);
+    }
+    const onScreen = activeEntityIds.indexOf(toId) !== -1;
+    if (link.delay === "instant" || link.delay === undefined) {
+      applyLinkEchoNow(state, personaId, link, sourceId, toId, txExc, composureJolt, climax, false, onScreen, nowTs, deltas, sourcePassageHash, sourceMsgIds);
+    } else {
+      const deliverAtTs = link.delay === "next_turn" ? null : nowTs + Math.max(1, Math.min(720, Number(link.delay) || 1));
+      pData.pendingLinkEchoes.push({
+        id: `pe_${nowTs}_${randInt(10, 99)}`,
+        linkId: link.linkId,
+        fromId: sourceId,
+        toId,
+        deliverAtTs,
+        createdAtTs: nowTs,
+        ...(sourcePassageHash ? { sourcePassageHash } : {}),
+        ...(sourceMsgIds && sourceMsgIds.length ? { sourceMsgIds } : {}),
+        payload: { rawExcGain: txExc, composureJolt, climax }
+      });
+      if (pData.pendingLinkEchoes.length > MAX_PENDING_ECHOES) {
+        pData.pendingLinkEchoes = pData.pendingLinkEchoes.slice(-MAX_PENDING_ECHOES);
+      }
+    }
+  }
+}
+
+function deliverDueLinkEchoes(state: PulseState, personaId: string, nowTs: number, activeEntityIds: string[]): boolean {
+  const pData = ensurePersonaData(state, personaId);
+  const keep: any[] = [];
+  let delivered = false;
+  for (const ech of pData.pendingLinkEchoes || []) {
+    const link = (pData.links || []).find((l: any) => l.linkId === ech.linkId);
+    if (!link) continue;
+    const isNextTurn = ech.deliverAtTs === null;
+    if (isNextTurn) {
+      if (nowTs - (ech.createdAtTs || nowTs) > 60) continue;
+      if (activeEntityIds.indexOf(ech.toId) === -1) { keep.push(ech); continue; }
+    } else {
+      if (nowTs < ech.deliverAtTs) { keep.push(ech); continue; }
+    }
+    const onScreen = activeEntityIds.indexOf(ech.toId) !== -1;
+    applyLinkEchoNow(
+      state, personaId, link, ech.fromId, ech.toId,
+      ech.payload.rawExcGain, ech.payload.composureJolt, !!ech.payload.climax,
+      true, onScreen, nowTs, undefined, ech.sourcePassageHash, ech.sourceMsgIds
+    );
+    delivered = true;
+  }
+  pData.pendingLinkEchoes = keep;
+  return delivered;
+}
+
+function cancelPendingEchoesForUndo(state: PulseState, personaId: string, hash?: string, msgIds?: string[]): void {
+  const pData = ensurePersonaData(state, personaId);
+  const msgSet = new Set<string>(msgIds || []);
+  const keep = (x: any): boolean => !(hash && x.sourcePassageHash === hash)
+    && !(msgSet.size && Array.isArray(x.sourceMsgIds) && x.sourceMsgIds.some((id: string) => msgSet.has(id)));
+  pData.pendingLinkEchoes = (pData.pendingLinkEchoes || []).filter(keep);
+  for (const eid of Object.keys(pData.physiology)) {
+    const phy = pData.physiology[eid];
+    phy.offscreenLinkHits = (phy.offscreenLinkHits || []).filter(keep);
+  }
+}
+
+// --- Cross-App Integrations ---
+
+async function sendNeedrApplyEvent(characterId: string, event: string, withPartner: boolean, eventId: string): Promise<void> {
+  await broadcastIntimacyMessage({
+    type: "naiphone:needs:applyEvent",
+    source: APP_ID,
+    characterId,
+    event,
+    withPartner,
+    eventId
+  });
+}
+
+async function emitManualClimaxToNeedr(state: PulseState, personaId: string, entityId: string, scene: PulseScene | null): Promise<void> {
+  if (!state.settings.integrations.needr) return;
+  const inPersonPartner = scene && scene.active && (scene.mode === "in_person" || scene.mode === "story") && entityId !== personaId;
+  await sendNeedrApplyEvent(entityId, inPersonPartner ? "release" : "solo_release", !!inPersonPartner, `pulse_climax_${nowMinutes(state)}_${randInt(10, 99)}`);
+}
+
+// 1.1.0: one change at a time. Without the queue, a change during the analyzer would go
+// into the undo of its passage.
+function enqueue(job: () => Promise<void>): Promise<void> {
+  _eventQueue = _eventQueue.catch(() => {}).then(job);
+  return _eventQueue;
+}
+
+async function handleCoverageUpdated(data: any): Promise<void> {
+  const state = await loadState();
+  if (!state.settings.integrations.dressr || !_adultContent || !isPersonaAdult()) return;
+  const diff = data?.diff;
+  const cid = String(data?.characterId || "");
+  if (!cid || !diff || diff.isBaseline === true || !isEntityAdult(cid)) return;
+  const personaId = _persona.personaId;
+  const nowTs = nowMinutes(state);
+  let gain = 0;
+  for (const item of (diff.newlyExposed || [])) {
+    if (EXPOSURE_TRIGGER_ZONES.indexOf(String(item?.zone || "")) !== -1) gain += 10;
+  }
+  const flags = data?.snapshot?.flags || {};
+  // 1.1.0: the flags stay on, so they count only when this change showed more skin.
+  for (const f of gain > 0 ? INTIMATE_EXPOSURE_FLAGS : []) {
+    if (flags[f] === true) gain += 8;
+  }
+  gain = Math.min(20, gain);
+  if (gain <= 0) return;
+  // Directional rule: contact exposure raises persona drive; persona exposure raises co-located contacts.
+  if (cid === personaId) {
+    const pData = ensurePersonaData(state, personaId);
+    for (const scKey of Object.keys(pData.scenes)) {
+      const sc = pData.scenes[scKey];
+      if (!sc.active || sc.mode === "sexting") continue;
+      for (const pid of sc.participantIds) {
+        if (pid !== personaId && isEntityAdult(pid)) {
+          applyExcitationDelta(state, personaId, pid, gain, 0, 0, 0, sc, nowTs);
+        }
+      }
+    }
+  } else {
+    applyExcitationDelta(state, personaId, personaId, gain, 0, 0, 0, null, nowTs);
+    const prof = getEffectiveProfile(state, cid, false);
+    const pair = ensurePair(state, cid, personaId);
+    if (prof.dynamic === "shy" && pair.familiarity < 40) {
+      applyExcitationDelta(state, personaId, cid, 0, 0, 20, 0, null, nowTs);
+      addBrakeReason(ensurePhysiology(state, personaId, cid), "self-conscious");
+    }
+  }
+  await saveState(state);
+  await pushAllContexts(state);
+}
+
+async function handleLocationInvalidated(data: any): Promise<void> {
+  const cid = String(data?.characterId || _persona.personaId);
+  if (!cid || cid === "*" || !(await loadState()).settings.integrations.mapr) return;
+  let loc: any = null;
+  try {
+    loc = await extClient.rpc<any>("getEffectiveLocation", { characterId: cid, appId: APP_ID, allowLiveQuery: false }, 6000);
+  } catch {}
+  if (!loc || loc.source !== "provider") return;
+  await enqueue(() => applyLocation(cid, loc));
+}
+
+async function applyLocation(cid: string, loc: any): Promise<void> {
+  const state = await loadState();
+  const prev = _locationCache[cid];
+  const next = {
+    locationId: String(loc.locationId || ""),
+    locationName: String(loc.locationName || ""),
+    areaName: String(loc.areaName || ""),
+    isPublic: loc.isPublic === true,
+    placeCategory: String(loc.placeCategory || "").toLowerCase()
+  };
+  _locationCache[cid] = next;
+  if (prev && prev.locationId !== next.locationId) {
+    const suffix = `:${cid}`;
+    for (const mk of Array.from(_manualPrivacyKeys)) {
+      if (mk.length >= suffix.length && mk.slice(-suffix.length) === suffix) {
+        _manualPrivacyKeys.delete(mk);
+      }
+    }
+  }
+  const personaId = _persona.personaId;
+  // Mapr moves every character. Only an adult that Pulse already follows has something to change.
+  const phy = ensurePersonaData(state, personaId).physiology[cid];
+  if (!phy || !isEntityAdult(cid)) return;
+  const placeText = `${next.locationName} ${next.areaName}`;
+  if (BATHING_RE.test(placeText)) {
+    phy.marks = (phy.marks || []).filter(m => !m.clearsOnBathe);
+  }
+  const derivedPrivacy: "private" | "semi_private" | "public" = next.isPublic
+    ? "public"
+    : ((next.placeCategory && next.placeCategory !== "home" && next.placeCategory !== "private") ? "semi_private" : "private");
+  const pData = ensurePersonaData(state, personaId);
+  for (const scKey of Object.keys(pData.scenes)) {
+    const sc = pData.scenes[scKey];
+    if (!sc.byParticipant[cid]) continue;
+    if (_manualPrivacyKeys.has(`${scKey}:${cid}`)) continue;
+    sc.byParticipant[cid].privacy = derivedPrivacy;
+    const prof = getEffectiveProfile(state, cid, cid === personaId);
+    const fam = cid !== personaId ? ensurePair(state, cid, personaId).familiarity : 50;
+    const prevRisk = phy.riskBrake;
+    recomputeRiskBrake(phy, prof, derivedPrivacy, fam, effectiveTraits(prof, phy));
+    if (prev && prevRisk >= 45 && phy.riskBrake <= 30 && phy.excitation >= 55) {
+      phy.justSurged = true;
+      void emitIntimacyEvent(state, personaId, cid, "brake_surge");
+    }
+  }
+  await saveState(state);
+  await pushAllContexts(state);
+}
+
+async function refreshHexAndChastityForPersona(state: PulseState): Promise<void> {
+  const personaId = _persona.personaId;
+  if (state.settings.integrations.hex) {
+    try {
+      const hx = await extClient.rpc<any>("getHexState", { contactId: personaId, consume: false }, 6000);
+      if (hx && hx.active) {
+        const phy = ensurePhysiology(state, personaId, personaId);
+        const dials = hx.dials && typeof hx.dials === "object" ? hx.dials : {};
+        const aDial = Number(dials.arousal) || 0;
+        const dDial = Number(dials.drunk) || 0;
+        if (aDial > 0) {
+          phy.excitation = Math.max(phy.excitation, Math.min(30, aDial * 3));
+          phy.arousal = Math.max(phy.arousal, Math.min(20, aDial * 2));
+        }
+        if (dDial > 0) {
+          phy.focusBrake = Math.max(0, phy.focusBrake - Math.min(30, dDial * 3));
+          phy.riskBrake = Math.max(0, phy.riskBrake - Math.min(30, dDial * 3));
+        }
+      }
+    } catch {}
+  }
+  if (state.settings.integrations.chastity) {
+    try {
+      const outfit = await extClient.rpc<any>("getEffectiveOutfit", { characterId: personaId, appId: APP_ID, allowIntimate: true, allowLiveQuery: false }, 6000);
+      const tags = `${outfit?.v5Tags || ""} ${outfit?.proseSummary || ""}`.toLowerCase();
+      _personaChastityNote = tags.indexOf("chastity") !== -1 ? "locked in chastity device" : "";
+    } catch {
+      _personaChastityNote = "";
+    }
+  } else {
+    _personaChastityNote = "";
+  }
+}
+
+async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinutes: number): Promise<void> {
+  const steps = Math.max(1, Math.floor(deltaMinutes / 10));
+  for (const pid of Object.keys(state.personas)) {
+    const pData = state.personas[pid];
+    deliverDueLinkEchoes(state, pid, nowTs, []);
+    for (const eid of Object.keys(pData.physiology)) {
+      const phy = pData.physiology[eid];
+      if (!phy.stimuli || !phy.stimuli.length) continue;
+      const prof = getEffectiveProfile(state, eid, eid === pid);
+      const toyScale = (TOY_RESPONSE_SCALES[prof.toyResponse] ?? 1.0) * getModifierScale(phy, "toyResponse");
+      for (const st of phy.stimuli) {
+        const mult = PATTERN_MULTS[st.pattern] || 1.0;
+        const raw = Math.round((clamp(Number(st.intensity) || 0, 0, 100) / 100) * 14 * mult * toyScale) * steps;
+        const focusD = (st.pattern === "pulse" || st.pattern === "random" || st.pattern === "burst") ? 15 : 0;
+        applyExcitationDelta(state, pid, eid, raw, 1, focusD, 0, null, nowTs);
+        propagateLinks(state, pid, eid, raw, focusD > 0 ? 5 : 0, false, [], nowTs);
+      }
+    }
+  }
+}
+
+// --- Two-Way Intimacy Bus Handlers ---
+
+const INTIMACY_INBOUND = ["applyEvent", "setStimulus", "clearStimulus", "setModifier", "clearModifier", "setLink", "clearLink"];
+
+async function handleIntimacyMessage(type: string, data: any, fromId: string): Promise<void> {
+  if (fromId) _seenSourceScripts.add(fromId);
+  const state = await loadState();
+  const personaId = String(data.personaId || _persona.personaId);
+  const nowTs = nowMinutes(state);
+
+  if (type === "naiphone:intimacy:query") {
+    const reqIds = Array.isArray(data.characterIds) && data.characterIds.length ? data.characterIds.map(String) : [_persona.personaId];
+    const snapshots: Record<string, any> = {};
+    if (_adultContent && isPersonaAdult()) {
+      for (const id of reqIds) {
+        if (isEntityAdult(id)) snapshots[id] = buildIntimacySnapshot(state, personaId, id);
+      }
+    }
+    await broadcastIntimacyMessage({
+      type: "naiphone:intimacy:result",
+      requestId: String(data.requestId || ""),
+      providerId: APP_ID,
+      snapshots,
+      mutedThreadIds: ensurePersonaData(state, personaId).mutedThreads.slice()
+    });
+    return;
+  }
+
+  if (!_adultContent || !isPersonaAdult()) return;
+
+  if (type === "naiphone:intimacy:applyEvent") {
+    const cid = String(data.characterId || "");
+    if (!cid || !isEntityAdult(cid)) return;
+    const ev = String(data.event || "");
+    const phy = ensurePhysiology(state, personaId, cid);
+    if (ev === "revert") {
+      const idx = _inboundEventRing.findIndex(e => e.eventId === data.eventId);
+      if (idx !== -1) {
+        const rec = _inboundEventRing.splice(idx, 1)[0];
+        applyUndoDeltas(state, rec.personaId, null, rec.deltas);
+      }
+    } else {
+      const deltas: PulseDeltaItem[] = [];
+      if (ev === "excitation_delta" || ev === "arousal_delta") {
+        applyExcitationDelta(state, personaId, cid, clamp(Number(data.delta) || 0, -40, 40), 0, 0, 0, null, nowTs, deltas);
+      } else if (ev === "brake_delta" || ev === "brake_release") {
+        const d = clamp(Number(data.delta) || 0, -40, 40);
+        if (data.brakeKind === "risk") applyExcitationDelta(state, personaId, cid, 0, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, null, nowTs, deltas);
+        else applyExcitationDelta(state, personaId, cid, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, 0, null, nowTs, deltas);
+        if (data.reason) addBrakeReason(phy, String(data.reason));
+      } else if (ev === "tease_cut") {
+        phy.sensitivity = clamp(phy.sensitivity + 12, 0, 100);
+        if (cid !== personaId) ensurePair(state, cid, personaId).tension = clamp(ensurePair(state, cid, personaId).tension + 8, 0, 100);
+      } else if (ev === "climax" || ev === "solo_climax") {
+        triggerClimax(state, personaId, cid, null, nowTs, deltas);
+        if (state.settings.integrations.needr && String(data.source || "") !== "streamr") {
+          await sendNeedrApplyEvent(cid, ev === "climax" ? "release" : "solo_release", data.withPartner === true, String(data.eventId || `pulse_ext_${nowTs}`));
+        }
+      }
+      if (data.eventId) {
+        _inboundEventRing.push({ eventId: String(data.eventId), personaId, entityId: cid, deltas });
+        if (_inboundEventRing.length > MAX_INBOUND_EVENTS) _inboundEventRing.shift();
+      }
+    }
+    await saveState(state);
+    await maybePushIntimacySnapshot(state, personaId, cid);
+    await pushAllContexts(state);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:setStimulus") {
+    const cid = String(data.characterId || "");
+    const stimId = String(data.stimulusId || "");
+    if (!cid || !stimId || !isEntityAdult(cid)) return;
+    const phy = ensurePhysiology(state, personaId, cid);
+    const ttl = clamp(Number(data.ttlMinutes) || (state.clockMode === "phone" ? 240 : 120), 5, 720);
+    const rec = {
+      stimulusId: stimId,
+      source: String(data.source || fromId || "external"),
+      intensity: clamp(Number(data.intensity) || 0, 0, 100),
+      pattern: String(data.pattern || "steady"),
+      audibleRisk: String(data.audibleRisk || "silent"),
+      edgingCap: data.edgingCap === true,
+      label: String(data.label || "stimulus").slice(0, 60),
+      expiresAt: nowTs + ttl,
+      updatedAt: nowTs
+    };
+    const idx = phy.stimuli.findIndex((s: any) => s.stimulusId === stimId);
+    if (idx >= 0) phy.stimuli[idx] = rec;
+    else phy.stimuli.push(rec);
+    await saveState(state);
+    await pushAllContexts(state);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:clearStimulus") {
+    const cid = String(data.characterId || "");
+    const stimId = String(data.stimulusId || "");
+    if (!cid || !stimId) return;
+    const phy = ensurePhysiology(state, personaId, cid);
+    if (data.reason === "tease_cut" && arousalBand(phy.arousal) === "edge") {
+      phy.sensitivity = clamp(phy.sensitivity + 10, 0, 100);
+      if (cid !== personaId) ensurePair(state, cid, personaId).tension = clamp(ensurePair(state, cid, personaId).tension + 8, 0, 100);
+    }
+    phy.stimuli = phy.stimuli.filter((s: any) => s.stimulusId !== stimId);
+    await saveState(state);
+    await pushAllContexts(state);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:setModifier") {
+    const cid = String(data.characterId || "");
+    const modId = String(data.modifierId || "");
+    if (!cid || !modId || !isEntityAdult(cid)) return;
+    const phy = ensurePhysiology(state, personaId, cid);
+    const scaleMods: Record<string, number> = {};
+    if (data.scaleMods && typeof data.scaleMods === "object") {
+      for (const k of Object.keys(data.scaleMods)) scaleMods[k] = clamp(Number(data.scaleMods[k]) || 1, 0.25, 2.5);
+    }
+    const rec = {
+      modifierId: modId,
+      source: String(data.source || fromId || "external"),
+      traitsAdd: Array.isArray(data.traitsAdd) ? data.traitsAdd.slice(0, 6) : [],
+      traitsSuppress: Array.isArray(data.traitsSuppress) ? data.traitsSuppress.slice(0, 6) : [],
+      erogenousAdd: Array.isArray(data.erogenousAdd) ? data.erogenousAdd.slice(0, 5) : [],
+      triggerWordsAdd: Array.isArray(data.triggerWordsAdd) ? data.triggerWordsAdd.slice(0, 6) : [],
+      scaleMods,
+      note: String(data.note || "").slice(0, 120),
+      expiresAt: typeof data.ttlMinutes === "number" ? nowTs + clamp(data.ttlMinutes, 5, 2880) : null,
+      updatedAt: nowTs
+    };
+    const idx = phy.modifiers.findIndex((m: any) => m.modifierId === modId);
+    if (idx >= 0) phy.modifiers[idx] = rec;
+    else phy.modifiers.push(rec);
+    await saveState(state);
+    await pushAllContexts(state);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:clearModifier") {
+    const cid = String(data.characterId || "");
+    const modId = String(data.modifierId || "");
+    if (!cid || !modId) return;
+    const phy = ensurePhysiology(state, personaId, cid);
+    phy.modifiers = phy.modifiers.filter((m: any) => m.modifierId !== modId);
+    await saveState(state);
+    await pushAllContexts(state);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:setLink") {
+    const fromL = String(data.fromId || "");
+    const toL = String(data.toId || "");
+    const linkId = String(data.linkId || "");
+    if (!linkId || !fromL || !toL || fromL === toL || !isEntityAdult(fromL) || !isEntityAdult(toL)) return;
+    const pData = ensurePersonaData(state, personaId);
+    const rec = {
+      linkId,
+      source: String(data.source || fromId || "external"),
+      fromId: fromL,
+      toId: toL,
+      direction: pickOne(data.direction || "one_way", VALID_LINK_DIRECTION, "one_way"),
+      transfer: pickOne(data.transfer || "mirror", VALID_LINK_TRANSFER, "mirror"),
+      strength: normalizeLinkStrength(data.strength),
+      feel: pickOne(data.feel || "vague_arousal", VALID_LINK_FEEL, "vague_arousal"),
+      scope: pickOne(data.scope || "full_body", VALID_LINK_SCOPE, "full_body"),
+      scopeZones: Array.isArray(data.scopeZones) ? data.scopeZones.slice(0, 5) : [],
+      climaxMode: pickOne(data.climaxMode || "edge_only", VALID_LINK_CLIMAX, "edge_only"),
+      anatomyMap: pickOne(data.anatomyMap || "vague", VALID_LINK_ANATOMY, "vague"),
+      bleed: pickOne(data.bleed || "physical_only", VALID_LINK_BLEED, "physical_only"),
+      polarity: pickOne(data.polarity || "normal", VALID_LINK_POLARITY, "normal"),
+      resonance: data.resonance === true,
+      activeWhen: pickOne(data.activeWhen || "always", VALID_LINK_WHEN, "always"),
+      delay: normalizeLinkDelay(data.delay),
+      knowsSource: data.knowsSource !== false,
+      note: String(data.note || "").slice(0, 120),
+      expiresAt: typeof data.ttlMinutes === "number" ? nowTs + clamp(data.ttlMinutes, 5, 2880) : null,
+      updatedAt: nowTs
+    };
+    const idx = pData.links.findIndex((l: any) => l.linkId === linkId);
+    if (idx >= 0) pData.links[idx] = rec;
+    else pData.links.push(rec);
+    await saveState(state);
+    await pushAllContexts(state);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:clearLink") {
+    const linkId = String(data.linkId || "");
+    if (!linkId) return;
+    const pData = ensurePersonaData(state, personaId);
+    pData.links = pData.links.filter((l: any) => l.linkId !== linkId);
+    pData.pendingLinkEchoes = pData.pendingLinkEchoes.filter((e: any) => e.linkId !== linkId);
+    await saveState(state);
+    await pushAllContexts(state);
+  }
+}
+
+// --- Tier 2 AI Analyzer & Profile Suggestion ---
+
+function extractJsonObject(raw: string): any | null {
+  const s = String(raw || "");
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try { return JSON.parse(s.slice(start, end + 1)); } catch { return null; }
+}
+
+// 1.1.0: the analyzer runs inside the event queue, so a Redo or the next reply would wait for it.
+// They stop it instead, and the keyword result counts.
+let _tier2Running: { sceneKey: string; stop: () => void } | null = null;
+const TIER2_MAX_WAIT_MS = 45000;
+// The host waits only 1 second for the answer to a Redo, so no analyzer starts before it.
+let _rewritesWaiting = 0;
+
+function stopTier2(sceneKey?: string): void {
+  if (_tier2Running && (!sceneKey || _tier2Running.sceneKey === sceneKey)) _tier2Running.stop();
+}
+
+const PULSE_STAGES = {
+  sexting: ["banter", "flirting", "suggestive", "explicit_tease", "mutual_play", "wind_down"],
+  scene: ["tension", "foreplay", "escalation", "peak", "afterglow"]
+};
+
+async function runTier2Analyze(
+  state: PulseState,
+  personaId: string,
+  sceneKey: string,
+  text: string,
+  targetIds: string[],
+  nowTs: number,
+  tier1Deltas: PulseDeltaItem[],
+  outDeltas: PulseDeltaItem[],
+  activeEntityIds: string[],
+  sourceHash?: string,
+  sourceMsgIds?: string[]
+): Promise<"applied" | "stale" | "failed"> {
+  if (state.settings.analyzer === "off") return "failed";
+  if (_rewritesWaiting > 0) return "stale";
+  let timer: any = null;
+  const stopped = new Promise<null>(resolve => {
+    _tier2Running = { sceneKey, stop: () => resolve(null) };
+    timer = api.v1.timers.setTimeout(() => resolve(null), TIER2_MAX_WAIT_MS);
+  });
+  const ask = async (): Promise<any> => {
+    const prompt = await extClient.rpc<any>("getLlmInstruction", { key: "pulse_analyze" }, 6000);
+    return (await extClient.rpc<any>("budgetGenerate", {
+      messages: [
+        { role: "system", content: String(prompt?.text || PULSE_ANALYZE_DEFAULT) },
+        { role: "user", content: `Characters: ${targetIds.map(id => `${id}=${getContactName(id)}`).join(", ")}\nPassage:\n${text.slice(-1500)}` }
+      ],
+      params: { temperature: 0.2, max_tokens: 450 },
+      waitForIdle: true,
+      logSource: "Pulse analyzer"
+    }, 30000)) || {};
+  };
+  try {
+    const res = await Promise.race([ask(), stopped]);
+    if (!res) return "stale";
+    const parsed = extractJsonObject(String(res.cleanedText || res.text || ""));
+    if (!parsed || !Array.isArray(parsed.characters)) return "failed";
+    // Replace Tier 1 numeric deltas so Tier 2 never stacks (selfTouch passive ticks stay untouched).
+    if (tier1Deltas.length) applyUndoDeltas(state, personaId, sceneKey, tier1Deltas);
+    const pData = ensurePersonaData(state, personaId);
+    const sc = pData.scenes[sceneKey];
+    if (sc && PULSE_STAGES[sc.mode === "sexting" ? "sexting" : "scene"].indexOf(parsed.stage) !== -1) {
+      outDeltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: sc.stage });
+      sc.stage = parsed.stage;
+    }
+    for (const c of parsed.characters) {
+      const cid = String(c?.characterId || "");
+      if (targetIds.indexOf(cid) === -1 || !isEntityAdult(cid)) continue;
+      const exc = clamp(Number(c.excitationDelta) || 0, -25, 25);
+      const foc = clamp(Number(c.focusBrakeDelta) || 0, -30, 30);
+      const rsk = clamp(Number(c.riskBrakeDelta) || 0, -30, 30);
+      const sta = clamp(Number(c.staminaDelta) || 0, -25, 10);
+      const phy = ensurePhysiology(state, personaId, cid);
+      const beforeBand = arousalBand(phy.arousal);
+      const beforeOverstim = phy.overstimulated;
+      const srcMult = exc > 0 ? sourceTransferMultiplier(state, personaId, cid, nowTs) : 1.0;
+      const directExc = exc > 0 ? Math.round(exc * srcMult) : exc;
+      const r = applyExcitationDelta(state, personaId, cid, directExc, 0, foc, rsk, sc || null, nowTs, outDeltas, true);
+      const beforeSta = phy.stamina;
+      phy.stamina = clamp(phy.stamina + sta, 0, 100);
+      if (phy.stamina !== beforeSta) outDeltas.push({ target: `${cid}.stamina`, kind: "delta", delta: phy.stamina - beforeSta });
+      if (Array.isArray(c.brakeReasons)) {
+        for (const br of c.brakeReasons.slice(0, 3)) addBrakeReason(phy, String(br));
+      }
+      if (sc) {
+        const bp = ensureParticipant(state, personaId, sc, cid);
+        if (typeof c.position === "string" && c.position.trim()) {
+          outDeltas.push({ target: `scene:${cid}.position`, kind: "snapshot", before: bp.position });
+          bp.position = c.position.trim().slice(0, 120);
+        }
+        if (Array.isArray(c.displacedAdd)) {
+          const prevDisp = safeClone(bp.displaced);
+          for (const item of c.displacedAdd) {
+            const clean = String(item || "").trim();
+            if (clean && bp.displaced.indexOf(clean) === -1 && bp.displaced.length < MAX_DISPLACED) bp.displaced.push(clean);
+          }
+          if (bp.displaced.length !== prevDisp.length) outDeltas.push({ target: `scene:${cid}.displaced`, kind: "snapshot", before: prevDisp });
+        }
+        if (Array.isArray(c.displacedClear)) {
+          const rm = new Set(c.displacedClear.map((x: any) => String(x || "").trim().toLowerCase()));
+          const prevDisp = safeClone(bp.displaced);
+          bp.displaced = bp.displaced.filter(x => !rm.has(x.toLowerCase()));
+          if (bp.displaced.length !== prevDisp.length) outDeltas.push({ target: `scene:${cid}.displaced`, kind: "snapshot", before: prevDisp });
+        }
+        if (Array.isArray(c.bodyCues) && c.bodyCues.length) {
+          outDeltas.push({ target: `scene:${cid}.bodyCues`, kind: "snapshot", before: safeClone(bp.bodyCues) });
+          bp.bodyCues = c.bodyCues.map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, MAX_BODY_CUES);
+        }
+        if (c.selfTouch === "none" || c.selfTouch === "hidden" || c.selfTouch === "open") {
+          outDeltas.push({ target: `scene:${cid}.selfTouch`, kind: "snapshot", before: bp.selfTouch });
+          bp.selfTouch = c.selfTouch;
+        }
+      }
+      if (Array.isArray(c.marksAdd)) {
+        const prevMarks = safeClone(phy.marks);
+        for (const mk of c.marksAdd) {
+          const mt = String(mk?.text || "").trim().slice(0, 80);
+          if (!mt || phy.marks.length >= MAX_MARKS) continue;
+          const kind: "mark" | "aftermath" = mk?.kind === "aftermath" ? "aftermath" : "mark";
+          phy.marks.push({ id: `mk_t2_${nowTs}_${randInt(10, 99)}`, text: mt, kind, expiresAtTs: nowTs + (kind === "mark" ? 2880 : 120), clearsOnBathe: mk?.clearsOnBathe === true || kind === "aftermath" });
+        }
+        if (phy.marks.length !== prevMarks.length) outDeltas.push({ target: `${cid}.marks`, kind: "snapshot", before: prevMarks });
+      }
+      const didClimax = c.climax === true;
+      if (didClimax) triggerClimax(state, personaId, cid, sc || null, nowTs, outDeltas);
+      if (exc > 0 || didClimax) {
+        propagateLinks(state, personaId, cid, exc, Math.round(r.arousedGain * 0.4), didClimax, activeEntityIds, nowTs, outDeltas, sourceHash, sourceMsgIds);
+      }
+      emitStateTransitionEvents(state, personaId, cid, beforeBand, beforeOverstim, r.surged, didClimax);
+      if (cid !== personaId && !(sc && sc.personaAbsent) && typeof c.learnedCandidate === "string" && c.learnedCandidate.trim()) {
+        const pair = ensurePair(state, cid, personaId);
+        const note = c.learnedCandidate.trim().slice(0, 100);
+        if (pair.learned.indexOf(note) === -1 && pair.learned.length < MAX_LEARNED) {
+          outDeltas.push({ target: `pair:${getPairKey(cid, personaId)}.learned`, kind: "snapshot", before: safeClone(pair.learned), newestOnly: true });
+          pair.learned.push(note);
+        }
+      }
+    }
+    return "applied";
+  } catch {
+    return "failed";
+  } finally {
+    _tier2Running = null;
+    clearPendingTimer(timer);
+  }
+}
+
+async function suggestProfileFromLorebook(contactId: string): Promise<void> {
+  await pulseToast("Reading lorebook profile...", "info");
+  try {
+    const bundle = await extClient.rpc<any>("getRoleplayContextBundle", { participantIds: [contactId], speakerId: contactId, appId: APP_ID, includeLocations: false, includeEnvironment: false, includeRelationships: false, includeBloomr: false, includePersonaPrompt: false }, 10000);
+    const prompt = await extClient.rpc<any>("getLlmInstruction", { key: "pulse_profile_suggest" }, 6000);
+    const res = await extClient.rpc<any>("budgetGenerate", {
+      messages: [
+        { role: "system", content: String(prompt?.text || PULSE_PROFILE_SUGGEST_DEFAULT) },
+        { role: "user", content: String(bundle?.loreContext || getContactName(contactId)).slice(0, 2000) }
+      ],
+      params: { temperature: 0.3, max_tokens: 400 },
+      waitForIdle: true,
+      logSource: "Pulse profile suggest"
+    }, 30000);
+    const parsed = extractJsonObject(String(res?.cleanedText || res?.text || ""));
+    if (!parsed) { await pulseToast("Could not parse suggestion JSON.", "warning"); return; }
+    const draftText = JSON.stringify(parsed, null, 2);
+    await extClient.openModal({
+      modalId: "pulse_suggest",
+      title: `Suggest: ${getContactName(contactId)}`,
+      size: "small",
+      replaceExisting: true,
+      content: [
+        vui.part.text({ text: "Review draft before saving:", style: { fontSize: "0.78em", opacity: 0.8, margin: "0" } }),
+        vui.part.text({ text: draftText, style: { fontFamily: "monospace", fontSize: "0.72em", whiteSpace: "pre-wrap", margin: "0" } }),
+        vui.part.row({
+          style: { justifyContent: "flex-end", gap: "6px", marginTop: "8px" },
+          content: [
+            vui.part.button({ text: "Cancel", closeModalId: "pulse_suggest", style: chipStyle(false), callback: async () => {} }),
+            vui.part.button({
+              text: "Save",
+              closeModalId: "pulse_suggest",
+              style: chipStyle(true, "#22c55e"),
+              callback: async () => {
+                const state = await loadState();
+                if (!state.profiles[contactId]) state.profiles[contactId] = { overrides: {} };
+                const ov = state.profiles[contactId].overrides;
+                if (parsed.dynamic) ov.dynamic = pickOne(parsed.dynamic, VALID_DYNAMIC, ov.dynamic);
+                if (parsed.pacing) ov.pacing = pickOne(parsed.pacing, VALID_PACING, ov.pacing);
+                if (parsed.poise) ov.poise = pickOne(parsed.poise, VALID_POISE, ov.poise);
+                if (parsed.voice) ov.voice = pickOne(parsed.voice, VALID_VOICE, ov.voice);
+                if (parsed.sexting) ov.sexting = pickOne(parsed.sexting, VALID_SEXTING, ov.sexting);
+                if (parsed.afterglow) ov.afterglow = pickOne(parsed.afterglow, VALID_AFTERGLOW, ov.afterglow);
+                if (parsed.drive) ov.drive = pickOne(parsed.drive, VALID_DRIVE, ov.drive);
+                if (parsed.focusBrakeSens) ov.focusBrakeSens = pickOne(parsed.focusBrakeSens, VALID_FOCUS, ov.focusBrakeSens);
+                if (parsed.riskBrakeSens) ov.riskBrakeSens = pickOne(parsed.riskBrakeSens, VALID_RISK, ov.riskBrakeSens);
+                if (typeof parsed.riskThrill === "boolean") ov.riskThrill = parsed.riskThrill;
+                if (Array.isArray(parsed.turnOns)) ov.turnOns = parsed.turnOns.slice(0, 6).map(String);
+                if (Array.isArray(parsed.erogenous)) ov.erogenous = parsed.erogenous.slice(0, 5).map(String);
+                if (Array.isArray(parsed.turnOffs)) ov.turnOffs = parsed.turnOffs.slice(0, 6).map(String);
+                if (Array.isArray(parsed.limits)) ov.limits = parsed.limits.slice(0, 6).map(String);
+                await saveState(state);
+                await pushAllContexts(state);
+                await renderActiveScreen();
+                await pulseToast("Suggested profile saved.", "success");
+              }
+            })
+          ]
+        })
+      ]
+    });
+  } catch {
+    await pulseToast("Profile suggestion failed.", "error");
+  }
+}
+
+// --- Manual Lorebook Save / Load (<<<PULSE_DATA>>> INI) ---
+
+function exportPulseLorebookData(state: PulseState): string {
+  const personaId = _persona.personaId;
+  const pData = ensurePersonaData(state, personaId);
+  const lines: string[] = ["## APP IGNORE", PULSE_DATA_START, "[SETTINGS]"];
+  lines.push(`vocab: ${state.settings.vocab}`);
+  lines.push(`speed: ${state.settings.speed}`);
+  lines.push(`static_profile_timing: ${state.settings.staticProfileTiming}`);
+  lines.push(`analyzer: ${state.settings.analyzer}`);
+  for (const cid of Object.keys(state.profiles)) {
+    const ov = state.profiles[cid]?.overrides;
+    if (!ov || !Object.keys(ov).length) continue;
+    lines.push("", `[PROFILE: ${getContactName(cid)}]`, `lorebook_id: ${cid}`);
+    lines.push(...profileFieldLines(ov));
+  }
+  lines.push("", `[PERSONA: ${_persona.displayName}]`, `lorebook_id: ${personaId}`);
+  const { bodyWords, staminaPref, ...own } = pData.body;
+  lines.push(...profileFieldLines({ ...own, body: bodyWords || undefined, stamina: staminaPref } as PulseProfileFields));
+  for (const pk of Object.keys(state.pairs)) {
+    const [cid, pid] = pk.split("|");
+    if (pid !== personaId) continue;
+    const pair = state.pairs[pk];
+    lines.push("", `[PAIR: ${getContactName(cid)} | ${_persona.displayName}]`);
+    lines.push(`familiarity: ${Math.round(pair.familiarity)}`);
+    lines.push(`tension: ${Math.round(pair.tension)}`);
+    if (pair.learned.length) {
+      lines.push("learned:");
+      for (const l of pair.learned) lines.push(`  ${l}`);
+    }
+  }
+  for (const lnk of pData.links || []) {
+    lines.push("", `[LINK: ${getContactName(lnk.fromId)} -> ${getContactName(lnk.toId)}]`);
+    lines.push(`from_id: ${lnk.fromId}`, `to_id: ${lnk.toId}`, `direction: ${lnk.direction}`, `transfer: ${lnk.transfer}`);
+    lines.push(`strength: ${lnk.strength}`, `feel: ${lnk.feel}`, `scope: ${lnk.scope}`, `climax_mode: ${lnk.climaxMode}`);
+    if (lnk.scope === "custom" && lnk.scopeZones && lnk.scopeZones.length) lines.push(`zones: ${lnk.scopeZones.join(", ")}`);
+    lines.push(`anatomy_map: ${lnk.anatomyMap}`, `bleed: ${lnk.bleed}`, `polarity: ${lnk.polarity}`);
+    lines.push(`resonance: ${lnk.resonance}`, `active_when: ${lnk.activeWhen}`, `delay: ${lnk.delay}`, `knows_source: ${lnk.knowsSource}`);
+    if (lnk.note) lines.push(`note: ${lnk.note}`);
+  }
+  lines.push(PULSE_DATA_END);
+  return lines.join("\n");
+}
+
+function importPulseLorebookData(state: PulseState, entries: any[]): number {
+  let loaded = 0;
+  const resolveChar = (id: string, name: string): string => {
+    if (id && (_contacts.some(c => c && c.lorebookId === id) || id === _persona.personaId)) return id;
+    const nl = String(name || "").trim().toLowerCase();
+    if (nl === _persona.displayName.toLowerCase()) return _persona.personaId;
+    const hit = _contacts.find(c => c && String(c.displayName || "").trim().toLowerCase() === nl);
+    return hit ? hit.lorebookId : (id || "");
+  };
+  for (const entry of entries || []) {
+    const raw = String(entry?.text || "");
+    const sIdx = raw.indexOf(PULSE_DATA_START);
+    const eIdx = raw.indexOf(PULSE_DATA_END);
+    if (sIdx === -1 || eIdx <= sIdx) continue;
+    const block = raw.slice(sIdx + PULSE_DATA_START.length, eIdx);
+    let sec = "";
+    let secArg = "";
+    let curMap: Record<string, string> = {};
+    let curLearned: string[] = [];
+    let inLearned = false;
+    const fields = (): PulseProfileFields => {
+      const out: PulseProfileFields = {};
+      for (const k of Object.keys(curMap)) readProfileField(out, k, curMap[k]);
+      return out;
+    };
+    const flush = () => {
+      if (!sec) return;
+      if (sec === "SETTINGS") {
+        if (curMap.vocab) state.settings.vocab = (pickOne(curMap.vocab, ["sensual", "natural", "crude"], state.settings.vocab) as any);
+        if (curMap.speed) state.settings.speed = clamp(Number(curMap.speed) || 1.0, 0.5, 2.0);
+        if (curMap.static_profile_timing) state.settings.staticProfileTiming = curMap.static_profile_timing === "always" ? "always" : "when_heated";
+        if (curMap.analyzer) state.settings.analyzer = (pickOne(curMap.analyzer, ["off", "heated", "always"], state.settings.analyzer) as any);
+        loaded++;
+      } else if (sec === "PERSONA") {
+        const pid = resolveChar(curMap.lorebook_id || "", secArg) || _persona.personaId;
+        const { body, stamina, ...own } = fields();
+        const mine = ensurePersonaData(state, pid).body;
+        // The player's character has no voice, sexting style or turn-ons of its own.
+        for (const k of Object.keys(own)) if (!(k in mine)) delete (own as any)[k];
+        Object.assign(mine, own, body ? { bodyWords: body } : {}, stamina ? { staminaPref: stamina } : {});
+        loaded++;
+      } else if (sec === "PROFILE") {
+        const cid = resolveChar(curMap.lorebook_id || "", secArg);
+        if (cid) {
+          if (!state.profiles[cid]) state.profiles[cid] = { overrides: {} };
+          Object.assign(state.profiles[cid].overrides, fields());
+          loaded++;
+        }
+      } else if (sec === "PAIR") {
+        const parts = secArg.split("|").map(x => x.trim());
+        const cid = resolveChar("", parts[0] || "");
+        const pid = resolveChar("", parts[1] || _persona.displayName);
+        if (cid && pid) {
+          const pair = ensurePair(state, cid, pid);
+          if (curMap.familiarity) pair.familiarity = clamp(Number(curMap.familiarity) || 0, 0, 100);
+          if (curMap.tension) pair.tension = clamp(Number(curMap.tension) || 0, 0, 100);
+          if (curLearned.length) pair.learned = curLearned.slice(0, MAX_LEARNED);
+          loaded++;
+        }
+      } else if (sec === "LINK") {
+        const parts = secArg.split("->").map(x => x.trim());
+        const fromId = resolveChar(curMap.from_id || "", parts[0] || "");
+        const toId = resolveChar(curMap.to_id || "", parts[1] || "");
+        if (fromId && toId && fromId !== toId) {
+          const pData = ensurePersonaData(state, _persona.personaId);
+          const direction = pickOne(curMap.direction || "one_way", VALID_LINK_DIRECTION, "one_way")!;
+          // The block also holds links from a tag or from the Links screen. Change that link,
+          // because a second copy would double its effect.
+          const idx = pData.links.findIndex((l: any) => l.fromId === fromId && l.toId === toId && l.direction === direction);
+          const linkId = idx >= 0 ? pData.links[idx].linkId : `ini_${fromId}_${toId}_${direction}`;
+          const rec = {
+            linkId, source: "lorebook", fromId, toId,
+            direction,
+            transfer: pickOne(curMap.transfer || "mirror", VALID_LINK_TRANSFER, "mirror"),
+            strength: normalizeLinkStrength(curMap.strength),
+            feel: pickOne(curMap.feel || "vague_arousal", VALID_LINK_FEEL, "vague_arousal"),
+            scope: pickOne(curMap.scope || "full_body", VALID_LINK_SCOPE, "full_body"),
+            ...(curMap.scope === "custom" ? { scopeZones: splitList(curMap.zones || "", 5, true) } : {}),
+            climaxMode: pickOne(curMap.climax_mode || "edge_only", VALID_LINK_CLIMAX, "edge_only"),
+            anatomyMap: pickOne(curMap.anatomy_map || "vague", VALID_LINK_ANATOMY, "vague"),
+            bleed: pickOne(curMap.bleed || "physical_only", VALID_LINK_BLEED, "physical_only"),
+            polarity: pickOne(curMap.polarity || "normal", VALID_LINK_POLARITY, "normal"),
+            resonance: curMap.resonance === "true",
+            activeWhen: pickOne(curMap.active_when || "always", VALID_LINK_WHEN, "always"),
+            delay: normalizeLinkDelay(curMap.delay),
+            knowsSource: curMap.knows_source !== "false",
+            note: String(curMap.note || "").slice(0, 120),
+            expiresAt: null, updatedAt: nowMinutes(state)
+          };
+          if (idx >= 0) pData.links[idx] = rec;
+          else pData.links.push(rec);
+          loaded++;
+        }
+      }
+      curMap = {};
+      curLearned = [];
+      inLearned = false;
+    };
+    for (const line of block.split(/\r?\n/)) {
+      const hm = line.match(/^\[([A-Z]+)(?::\s*([^\]]+))?\]\s*$/);
+      if (hm) { flush(); sec = hm[1]; secArg = (hm[2] || "").trim(); continue; }
+      if (inLearned && /^\s{2,}\S/.test(line)) { curLearned.push(line.trim()); continue; }
+      const kvm = line.match(/^([a-z_]+):\s*(.*)$/i);
+      if (kvm) {
+        inLearned = kvm[1].toLowerCase() === "learned";
+        curMap[kvm[1].toLowerCase()] = kvm[2].trim();
+      }
+    }
+    flush();
+  }
+  return loaded;
+}
+
+async function savePulseDataToLorebook(state: PulseState): Promise<void> {
+  const text = exportPulseLorebookData(state);
+  try {
+    const perm = (api.v1 as any).permissions;
+    if (perm && typeof perm.has === "function" && !(await perm.has("lorebookEdit"))
+      && !(await perm.request("lorebookEdit", "Pulse writes its data into the lorebook entry \"Pulse Data\"."))) {
+      await pulseToast("Pulse has no permission to change the lorebook.", "warning");
+      return;
+    }
+    const entries = (await api.v1.lorebook.entries()) || [];
+    const old = entries.find((e: any) => e && String(e.text || "").indexOf(PULSE_DATA_START) !== -1);
+    if (old) {
+      // The block takes the new data. Other text of the entry stays.
+      const raw = String(old.text || "");
+      const block = text.slice(text.indexOf(PULSE_DATA_START));
+      const from = raw.indexOf(PULSE_DATA_START);
+      const end = raw.indexOf(PULSE_DATA_END, from);
+      await api.v1.lorebook.updateEntry(old.id, { text: raw.slice(0, from) + block + (end === -1 ? "" : raw.slice(end + PULSE_DATA_END.length)) });
+    } else {
+      await api.v1.lorebook.createEntry({ id: api.v1.uuid(), displayName: "Pulse Data", text, enabled: false, forceActivation: false, keys: [] } as any);
+    }
+    await pulseToast("Saved <<<PULSE_DATA>>> to Lorebook.", "success");
+  } catch {
+    await pulseToast("Could not write the lorebook entry.", "warning");
+  }
+}
+
+async function loadPulseDataFromLorebook(state: PulseState): Promise<void> {
+  try {
+    const lRes = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: true }, 10000);
+    const list = Array.isArray(lRes?.entries) ? lRes.entries : (Array.isArray(lRes) ? lRes : []);
+    const n = importPulseLorebookData(state, list);
+    await pulseToast(n > 0 ? `Loaded ${n} section(s) from <<<PULSE_DATA>>>.` : "No <<<PULSE_DATA>>> blocks found.", n > 0 ? "success" : "info");
+  } catch {
+    await pulseToast("Could not read Lorebook entries.", "error");
+  }
+}
+
+// --- Phase 3 UI Helpers ---
+
+function buildExternalLayerChips(state: PulseState, personaId: string, entityId: string, onChanged: () => Promise<void>): ExtUiNode | null {
+  const phy = ensurePhysiology(state, personaId, entityId);
+  const chips: ExtUiNode[] = [];
+  for (const mod of phy.modifiers || []) {
+    chips.push(vui.part.button({
+      text: `Mod: ${mod.source} ×`,
+      style: chipStyle(true, "#38bdf8"),
+      callback: async () => {
+        phy.modifiers = phy.modifiers.filter((m: any) => m.modifierId !== mod.modifierId);
+        await onChanged();
+      }
+    }));
+  }
+  for (const st of phy.stimuli || []) {
+    chips.push(vui.part.button({
+      text: `Stim: ${st.label || st.source} ×`,
+      style: chipStyle(true, "#ec4899"),
+      callback: async () => {
+        phy.stimuli = phy.stimuli.filter((x: any) => x.stimulusId !== st.stimulusId);
+        await onChanged();
+      }
+    }));
+  }
+  if (!chips.length) return null;
+  return vui.part.row({ style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" }, content: chips });
+}
+
+async function openLinksModal(defaultTargetId: string): Promise<void> {
+  const state = await loadState();
+  const personaId = _persona.personaId;
+  const pData = ensurePersonaData(state, personaId);
+  const redraw = async () => { await saveState(state); await pushAllContexts(state); await openLinksModal(defaultTargetId); };
+  const content: ExtUiNode[] = [
+    vui.part.button({
+      text: `+ Link ${getContactName(personaId)} <-> ${getContactName(defaultTargetId)}`,
+      style: chipStyle(true, "#a855f7"),
+      callback: async () => {
+        if (!defaultTargetId || defaultTargetId === personaId || !isEntityAdult(defaultTargetId)) return;
+        const linkId = `plr_${personaId}_${defaultTargetId}_${Date.now()}`;
+        pData.links.push({
+          linkId, source: "player", fromId: personaId, toId: defaultTargetId,
+          direction: "two_way", transfer: "mirror", strength: 1.0, feel: "phantom_touch",
+          scope: "full_body", climaxMode: "edge_only", anatomyMap: "vague", bleed: "physical_only",
+          polarity: "normal", resonance: false, activeWhen: "always", delay: "instant",
+          knowsSource: true, note: "", expiresAt: null, updatedAt: nowMinutes(state)
+        });
+        await redraw();
+      }
+    })
+  ];
+  for (const lnk of pData.links || []) {
+    const conflicts = detectLinkConflicts(state, personaId, lnk);
+    content.push(vui.part.column({
+      style: cardStyle(),
+      content: [
+        vui.part.row({
+          style: { justifyContent: "space-between", alignItems: "center" },
+          content: [
+            vui.part.text({ text: `${getContactName(lnk.fromId)} ${lnk.direction === "two_way" ? "<->" : "->"} ${getContactName(lnk.toId)} (${lnk.source})`, style: { fontSize: "0.78em", fontWeight: "bold", margin: "0" } }),
+            vui.part.button({
+              text: "Remove ×",
+              style: chipStyle(true, "#ef4444"),
+              callback: async () => {
+                pData.links = pData.links.filter((l: any) => l.linkId !== lnk.linkId);
+                pData.pendingLinkEchoes = pData.pendingLinkEchoes.filter((e: any) => e.linkId !== lnk.linkId);
+                if (lnk.source === "lorebook" && pData.dismissedLoreLinks.indexOf(lnk.linkId) === -1) pData.dismissedLoreLinks.push(lnk.linkId);
+                await redraw();
+              }
+            })
+          ]
+        }),
+        ...conflicts.map(w => vui.part.text({ text: `Warning: ${w}`, style: { fontSize: "0.72em", color: "#fde68a", margin: "0" } })),
+        vui.part.row({
+          style: { gap: "3px", flexWrap: "wrap" },
+          content: DELAY_PRESETS.map(dp => vui.part.button({
+            text: dp.label,
+            style: chipStyle(lnk.delay === dp.value, "#38bdf8"),
+            callback: async () => { lnk.delay = dp.value; await redraw(); }
+          }))
+        }),
+        buildChoiceRow("Anatomy map", VALID_LINK_ANATOMY, lnk.anatomyMap, async (v) => { lnk.anatomyMap = v; await redraw(); }),
+        buildChoiceRow("Climax mode", VALID_LINK_CLIMAX, lnk.climaxMode, async (v) => { lnk.climaxMode = v; await redraw(); })
+      ]
+    }));
+  }
+  const hitTarget = defaultTargetId && defaultTargetId !== personaId ? ensurePhysiology(state, personaId, defaultTargetId) : null;
+  if (hitTarget && hitTarget.offscreenLinkHits.length) {
+    content.push(vui.part.text({ text: "Off-screen link hits:", style: { fontSize: "0.76em", fontWeight: "bold", margin: "0" } }));
+    for (const h of hitTarget.offscreenLinkHits) {
+      content.push(vui.part.text({ text: `${h.seen ? "[seen]" : "[new]"} ${formatOffscreenHit(h)}`, style: { fontSize: "0.72em", opacity: 0.85, margin: "0" } }));
+    }
+    content.push(vui.part.button({
+      text: "Clear off-screen hits",
+      style: chipStyle(false, "#ef4444"),
+      callback: async () => { hitTarget.offscreenLinkHits = []; await redraw(); }
+    }));
+  }
+  await extClient.openModal({ modalId: "pulse_links", title: "Shared Sensation Links", size: "small", replaceExisting: true, content });
+}
+
+// ============================================================================
 // Lifecycle & Event Wiring
 // ============================================================================
 
 extClient.onHostConnected(async () => {
   await refreshHostData(true);
+  try {
+    await extClient.rpc("registerLlmInstructions", {
+      categoryFilters: [{ id: "pulse", emoji: "💓" }],
+      instructions: {
+        pulse_analyze: { description: "Pulse Tier 2 scene analyzer JSON", filter: ["pulse"], user: "", default: PULSE_ANALYZE_DEFAULT },
+        pulse_profile_suggest: { description: "Pulse lorebook profile suggestion JSON", filter: ["pulse"], user: "", default: PULSE_PROFILE_SUGGEST_DEFAULT }
+      }
+    }, 8000);
+  } catch {}
+  await broadcastIntimacyMessage({ type: "naiphone:intimacy:ready", providerId: APP_ID, apiVersion: "1.0" });
   const state = await loadState();
   await pushAllContexts(state);
 });
@@ -4280,6 +6035,8 @@ extClient.onOpen(async (reason, hostCtx, params) => {
   await refreshHostData(true);
   const state = await loadState();
   reconcileStoryPassages(state, await readBranchPassages());
+  deliverDueLinkEchoes(state, _persona.personaId, nowMinutes(state), []);
+  await refreshHexAndChastityForPersona(state);
   if (reason === "deep_link" && params && params.threadId) {
     _selectedSceneKey = String(params.threadId);
     _screen = "scene";
@@ -4315,7 +6072,7 @@ extClient.onCommand(async (command, params) => {
   }
 });
 
-extClient.onHookMessage(async (type, data) => {
+extClient.onHookMessage(async (type, data, fromId) => {
   if (type === "naiphone:clock:tick") {
     await handleClockTick(data);
   } else if (type === "naiphone:narrative:passage") {
@@ -4326,6 +6083,21 @@ extClient.onHookMessage(async (type, data) => {
     await handleReplyRewrite(data);
   } else if (type === "naiphone:scene:switched") {
     await handleSceneSwitched(data);
+  } else if (type === "naiphone:outfit:coverageUpdated") {
+    await enqueue(() => handleCoverageUpdated(data));
+  } else if (type === "naiphone:location:invalidated") {
+    await handleLocationInvalidated(data);
+  } else if (type === "naiphone:needs:pushSnapshot") {
+    const cid = String(data?.characterId || "");
+    if (cid) _needrCache[cid] = { levels: data.levels || {}, soloOutlet: data.soloOutlet, asleep: data.asleep === true, updatedAt: Date.now() };
+  } else if (type === "naiphone:stream:pushState") {
+    if (data?.streamerId && data?.mood) _streamrOwners.add(String(data.streamerId));
+  } else if (type === "naiphone:stream:clear") {
+    _streamrOwners.clear();
+  } else if (type.indexOf("naiphone:intimacy:") === 0) {
+    // A query changes nothing, so it does not wait.
+    if (type === "naiphone:intimacy:query") await handleIntimacyMessage(type, data, fromId);
+    else if (INTIMACY_INBOUND.indexOf(type.slice(18)) !== -1) await enqueue(() => handleIntimacyMessage(type, data, fromId));
   }
 });
 

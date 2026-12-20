@@ -4,10 +4,8 @@ Pulse can take its profiles from the lorebook, with no AI calls. There are two f
 
 | Form | What it holds | Read by |
 | --- | --- | --- |
-| **Profile tags** (`## pulse:`) | The profile of one contact, in the lorebook entry of that contact. | Pulse 1.0.0 and newer |
+| **Profile tags** (`## pulse:`) | The profile of one contact, in the lorebook entry of that contact. | Pulse 1.0.0 and newer. Link tags need 1.1.0. |
 | **Data block** (`<<<PULSE_DATA>>>`) | Settings, profiles, your character, pairs and links, in one entry. | Pulse 1.1.0 and newer |
-
-> **Pulse 1.0.x does not read the data block.** Use the profile tags until Pulse 1.1.0 is out. You can write the block now, and Pulse 1.0.x ignores it. The form of the block can still change before 1.1.0.
 
 Pulse works only with known adults (18 or older). Tags and blocks do not change this check.
 
@@ -33,35 +31,53 @@ Rules:
 - A change on the **Profiles** screen of Pulse wins over the tag.
 - The tags are for contacts. Set your own character on the **Body** screen.
 
+### Link tag (Pulse 1.1.0 and newer)
+
+A link tag makes a shared sensation link from the entry of a contact. Write each link on its own line, up to 4 in one entry:
+
+```
+## pulse:link=player,two_way,equal,phantom_touch,edge_only
+## pulse:link=Nyx,out,0.5,vague_arousal,can_climax,scope=custom,zones=neck+ears,delay=10m
+```
+
+The values have this order, with a comma between them and no spaces:
+
+1. The other character: `player` for your own character, a lorebook ID, or a first name that only one contact has.
+2. The direction: `out` or `one_way` (from this contact to the other), `in` (from the other to this contact), or `two_way`.
+3. `strength`, `feel` and `climax_mode`, with the values of `[LINK]` in section 4. You can leave them out from the end.
+4. More settings as `key=value`, after the first five values: `transfer`, `scope`, `zones` (with `+` between the zones), `anatomy`, `bleed`, `polarity`, `resonance`, `when`, `delay` and `knows`. They are the fields `transfer` to `knows_source` of `[LINK]`.
+
+Pulse reads a link tag one time. To change the link later, remove it on the **Links** screen and make a new one there, or load a data block. A link that you removed in Pulse does not come back from its tag.
+
 ## 2. Profile fields
 
-The name is the same in a tag (`pulse:pacing=eager`) and in the data block (`pacing: eager`). The last column shows the fields that a `[PROFILE]` section of the data block can hold. Use a tag for the other fields.
+The name is the same in a tag (`pulse:pacing=eager`) and in the data block (`pacing: eager`).
 
-| Field | Values | Default | In the block |
-| --- | --- | --- | --- |
-| `body` | `penis`, `vulva`, `both` | not set | Yes |
-| `dynamic` | `lead`, `responsive`, `switch`, `brat`, `shy`, `tease` | `responsive` | Yes |
-| `pacing` | `glacier`, `slow_burn`, `steady`, `eager`, `instant` | `steady` | Yes |
-| `poise` | `low`, `mid`, `high` | `mid` | Yes |
-| `voice` | `quiet`, `expressive`, `talkative`, `blunt` | `expressive` | Yes |
-| `sexting` | `teasing`, `explicit`, `flustered`, `visual`, `reluctant` | `teasing` | Yes |
-| `refractory` | `none`, `short`, `normal`, `long`, `sensitive`, `cascade` | `normal` | Yes |
-| `stamina` | `low`, `normal`, `high`, `endless` | `normal` | Yes |
-| `drive` | `none`, `low`, `mid`, `high`, `extreme` | `mid` | Yes |
-| `focus` | `immune`, `low`, `mid`, `high`: how easily distraction slows them | `mid` | Yes |
-| `risk` | `immune`, `low`, `mid`, `high`: how strongly the risk of being seen slows them | `mid` | Yes |
-| `traits` | Up to 6 trait names (section 3) | none | Yes |
-| `note` | A short text, up to 160 characters | none | Yes |
-| `risk_thrill` | `true`, `false`: risk slows them less | `false` | No |
-| `vocab` | `inherit`, `sensual`, `natural`, `crude`. `inherit` takes the value of the Pulse settings. | `inherit` | No |
-| `toy_response` | `weak`, `normal`, `strong`, `overwhelming` | `normal` | No |
-| `afterglow` | `cuddly`, `playful`, `quiet`, `embarrassed`, `hungry` | `cuddly` | No |
-| `turn_ons` | Up to 6 terms | none | No |
-| `erogenous` | Up to 5 body zones | none | No |
-| `turn_offs` | Up to 6 terms | none | No |
-| `limits` | Up to 6 hard limits. Leave the tag out when there are none. | none | No |
+| Field | Values | Default |
+| --- | --- | --- |
+| `body` | `penis`, `vulva`, `both` | not set |
+| `dynamic` | `lead`, `responsive`, `switch`, `brat`, `shy`, `tease` | `responsive` |
+| `pacing` | `glacier`, `slow_burn`, `steady`, `eager`, `instant` | `steady` |
+| `poise` | `low`, `mid`, `high` | `mid` |
+| `voice` | `quiet`, `expressive`, `talkative`, `blunt` | `expressive` |
+| `sexting` | `teasing`, `explicit`, `flustered`, `visual`, `reluctant` | `teasing` |
+| `refractory` | `none`, `short`, `normal`, `long`, `sensitive`, `cascade` | `normal` |
+| `stamina` | `low`, `normal`, `high`, `endless` | `normal` |
+| `drive` | `none`, `low`, `mid`, `high`, `extreme` | `mid` |
+| `focus` | `immune`, `low`, `mid`, `high`: how easily distraction slows them | `mid` |
+| `risk` | `immune`, `low`, `mid`, `high`: how strongly the risk of being seen slows them | `mid` |
+| `traits` | Up to 6 trait names (section 3) | none |
+| `note` | A short text, up to 160 characters | none |
+| `risk_thrill` | `true`, `false`: risk slows them less | `false` |
+| `vocab` | `inherit`, `sensual`, `natural`, `crude`. `inherit` takes the value of the Pulse settings. | `inherit` |
+| `toy_response` | `weak`, `normal`, `strong`, `overwhelming` | `normal` |
+| `afterglow` | `cuddly`, `playful`, `quiet`, `embarrassed`, `hungry` | `cuddly` |
+| `turn_ons` | Up to 6 terms | none |
+| `erogenous` | Up to 5 body zones | none |
+| `turn_offs` | Up to 6 terms | none |
+| `limits` | Up to 6 hard limits. Leave the tag out when there are none. | none |
 
-In `turn_ons`, `erogenous`, `turn_offs` and `limits`, Pulse ignores the words `none`, `n/a` and `-`.
+In `turn_ons`, `erogenous`, `turn_offs` and `limits`, Pulse ignores the words `none`, `n/a` and `-`. In the block, the terms of a list can have spaces.
 
 ## 3. Traits
 
@@ -108,7 +124,7 @@ Some traits do not fit together. The **Profiles** screen shows a warning, and th
 
 The Pulse settings have a button to save and a button to load:
 
-- **Save** writes all data into the entry with the name "Pulse Data". It replaces the whole text of this entry, also your own comments. With no such entry, Pulse makes a disabled one.
+- **Save** writes all data into the first entry that holds a block. It replaces the block and keeps the other text of the entry. With no such entry, Pulse makes a disabled one with the name "Pulse Data". NovelAI asks you for permission the first time.
 - **Load** reads one block from each lorebook entry. It changes only the fields that the block names, and it deletes nothing.
 
 ### Form
@@ -133,7 +149,7 @@ The profile of a contact. Section 2 shows the fields. A value from the block cou
 
 ### `[PERSONA: Name]`
 
-Your own character: `body`, `refractory`, `stamina` and `traits`, with the values of section 2.
+Your own character, with the values of section 2: `body`, `pacing`, `poise`, `drive`, `focus`, `risk`, `risk_thrill`, `toy_response`, `refractory`, `stamina`, `traits` and `note`.
 
 ### `[PAIR: Contact | Your character]`
 
@@ -153,7 +169,8 @@ A shared sensation link: what the first character feels also reaches the second 
 | `transfer` | `mirror`, `steal`, `split` | `mirror` |
 | `strength` | `dulled`, `equal`, `amplified`, or a number from `0.25` to `2.0` | `equal` |
 | `feel` | `phantom_touch`, `vague_arousal` | `vague_arousal` |
-| `scope` | `full_body`, `erogenous_only`, `genitals_only` | `full_body` |
+| `scope` | `full_body`, `erogenous_only`, `genitals_only`, `custom` | `full_body` |
+| `zones` | Up to 5 body zones, for `scope: custom` | none |
 | `climax_mode` | `edge_only`, `can_climax`, `force_sync`, `mutual_lock` | `edge_only` |
 | `anatomy_map` | `vague`, `converted`, `actual` | `vague` |
 | `bleed` | `physical_only`, `mood_bleed`, `thought_flash` | `physical_only` |
@@ -165,6 +182,8 @@ A shared sensation link: what the first character feels also reaches the second 
 | `note` | A short text, up to 120 characters | none |
 
 `from_id` and `to_id` are the lorebook IDs of the two characters. **Save** writes them. Leave them out when you write a link by hand.
+
+A link with the same two characters and the same direction as an existing link changes that link. It does not make a second one.
 
 ### Example
 
