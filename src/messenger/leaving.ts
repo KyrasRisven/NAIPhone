@@ -69,8 +69,9 @@ async function chatLeftGate(contactId: string, userMessage: string | null, trans
     return "stop";
 }
 
+// 9.1.12: one item of the OPTIONAL LINES list (reply-notes.ts), not a note of its own.
 function leaveInstruction(name: string): string {
-    return `[ LEAVING (optional, rare). If ${name} would end this conversation now, because of who they are or what just happened (done talking, upset, busy, going to sleep, storming off), they can. Write their last message, then add this line: LEAVE. They can come back to it later. Never just because this note exists; most conversations go on. ]`;
+    return `LEAVE: ${name} ends this conversation now, because of who they are or what just happened (done talking, upset, busy, going to sleep, storming off). Write their last message first. They can come back to it later.`;
 }
 // 9.1.11: only the last line. A shouted "LEAVE." above other text is a message.
 // 9.1.12: other marker lines (MODE, HEX, CALL) can come after it, in any order.

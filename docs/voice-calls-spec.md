@@ -328,7 +328,7 @@ While the call rings (the first try and each Redo of the answer):
 While the call is live, with the switch `rp_npc_leave` on:
 
 ```
-[ HANGING UP (optional). If ${name} would end the call now, because of who they are or what was just said (a goodbye, an interruption, anger), write their last words, then add this line: CALL: ended. Never just because this note exists. ]
+- CALL: ended: ${name} ends the call now, because of who they are or what was just said (a goodbye, an interruption, anger). Write their last words first.
 ```
 
 ### 6.5 Old lines in the transcript

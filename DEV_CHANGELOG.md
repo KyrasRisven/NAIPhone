@@ -15,7 +15,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### One set of rules in the chat prompt
 - In person and in the Location Chat, `messenger_in_person_context`, `_persona` and `_constraint` take the place of the texting ones. A one-to-one chat also uses `messenger_in_person_mode` and `messenger_in_person_reply`. Before, a later block had to override the texting rules.
 - `emojiFrequencyFor(contact)` gives 0 when the texting rules or the lorebook say "never". `asteriskActions(contact)` tells if `*sighs*` is allowed. With "Actions as blurbs" on, only the narration note gives the rule for actions.
-- `replyNotesFor` collects the marker lines that the notes offer (`LEAVE`, `MODE`, `HEX`, `CALL`, SCENE) and adds one `[ EXTRA LINES ]` note. A new marker must go into `_lines`, and its own note must not ask for "the last line". `extractLeaveMarker` accepts other markers after it.
+- `replyNotesFor` collects the marker lines (`LEAVE`, `MODE`, `HEX`, `CALL`, SCENE) as items in `_opts` and adds one `[ OPTIONAL LINES ]` list. `leaveInstruction`, `callHangUpInstruction`, `sceneSwitchInstruction` and `sceneChangeItem` return one item each, with no brackets. A new marker must be such an item. `extractLeaveMarker` accepts other markers after it.
+- `stripAppTagLines` removes the tag lines of add-on apps (`## mapr:`) from the lore of a chat prompt. It uses the ids in `apps/apps.json` and of the connected apps. Other places that build lore still send these lines.
+- `_storyIsNew` in `buildChatGenerationContext` decides two texts: the note under the story text, and "Latest in the story" or "Order in time". The texts of `messenger_narrative_awareness` and `online_persona_prompt` are changed with `replace`, so a change to their default text needs the same change there.
+- The heading of a one-to-one transcript is `[ Recent Messages Transcript: private SMS thread of A & B ]` (or in-person conversation, or voice call). Code that looks for the transcript must match the start of the heading only.
+- `buildRelationshipContextLines(ids, rels, prose)`: with `prose`, one `[ Relationships: … ]` block. Only the chat prompt uses it, and the RPC for apps keeps one line for each pair.
+- Scrollr posts in a prompt are `Name posted: …` and `Name commented: …`, with no `[ Start Post ]` markers.
+- With the default `messenger_narrative_awareness`, "Order in time" says who knows the story text and the note goes. The default `messenger_context` line is left out of text chats. The Director beat and note for one message are one block, after the story arc.
+- `blurbInstruction` has `apart`. `replyNotesFor` sets it when the scene card says apart. With roleplay off, it uses `sameSpot`.
+- The `[ EXTRA LINES ]` note says that the marker lines are optional and rare. The single notes do not repeat it.
 - `ChatGenerationContext` has `sameSpot` (they can see each other) and `images` (the reply can hold an image prompt).
 - `arcInstructionBlock` has `movesOn`. With pacing, a beat, "Their move" or the turning point, the arc holds back only its own next beat.
 - If the scene card has clothes, the `[ Today: … ]` line leaves out the outfit of that character.

@@ -118,17 +118,11 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["global"],
             user: "",
             default: [
+                // 9.1.12: seven numbered rules for a thought of a few dozen words, as prose.
                 "[ INTERNAL MONOLOGUE ]",
-                "Before writing your reply message, you must output a private thought block enclosed in ⟅THOUGHT: ...⟆.",
-                "Inside this block, analyze recent messages and overall discussion spirit, take in consideration character's personality, their motivation, current emotional state, apparel and condition. Rules:",
-                "1. Character's reaction and understanding must be limited by their situational knowledge and intelligence.",
-                "2. Train of thought may become inconsistent if character is drunk, aroused or under a stress e.g. fear, panic or embarrassment.",
-                "3. Thought process must be intense and nontrivial - storm of sudden ideas with optional conclusion.",
-                "4. Do not simply describe the feelings but express them vividly with stronger words.",
-                "5. Do not ponder about form and tone for a response, instead focus on current emotions.",
-                "6. Do not keep back nor use metaphors, terms must be unrestricted and straightforward.",
-                "7. Write this block from character's perspective in first person.",
-                "Keep your thought under ${THOUGHT_WORD_LIMIT} words."
+                "Before the reply, write the character's private thought in ⟅THOUGHT: ...⟆, in the first person and under ${THOUGHT_WORD_LIMIT} words.",
+                "Base it on the recent messages and on their personality, motives, mood, clothes and condition. They know only what they could know, and understand only what their intelligence allows.",
+                "Show their feelings vividly, in plain and direct words, with no metaphors. Think about the feelings, not about how to word the reply. Drink, arousal, fear or panic can make the thoughts jump."
             ].join("\n")
         },
         messenger_context: {
@@ -240,13 +234,13 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "DM reply instruction when NPC writes to player",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. Do not prepend the name, just output the message. Do not reuse emoticons from recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. Do not reuse emoticons from recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_dm_reply_persona: {
             description: "DM reply instruction when player persona writes",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name, just output the message. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_group_reply_persona: {
             description: "Group reply instruction when player persona writes",

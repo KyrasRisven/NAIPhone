@@ -108,8 +108,8 @@ function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "stor
             // Early: the beat is a distant destination. Nothing decisive.
             lines.push(`Far ahead, the story is heading toward: ${cur.text}`);
             lines.push(movesOn
-                ? `That is NOT for now: this event does not happen yet, and no one names it. Other things can happen and change in these ${unit}, and they can drift a little closer to it.`
-                : `That is NOT for now. It is a slow burn: in these ${unit}, only small, ordinary moments that drift a little closer (a look, a hesitation, a passing thought, a detail that sticks). Nothing decisive happens, nothing about it is confessed or resolved, and no one names it. Let the present moment play out on its own terms.`);
+                ? `It does not happen yet, and no one names it. Other things can happen in these ${unit}.`
+                : `Not for now. In these ${unit}, only small moments drift a little closer to it (a look, a hesitation, a passing thought). Nothing decisive happens, and no one names it.`);
         } else if (prog < 1) {
             // Middle: tension builds, still no payoff.
             lines.push(`The story is getting closer to: ${cur.text}`);
@@ -127,7 +127,7 @@ function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "stor
             ? `Where the story must eventually end: ${arc.ending.trim()} That is far off; do not move toward it yet unless every beat is done.`
             : `Where the story is heading in the long run: ${arc.ending.trim()} This is a direction, not the next step.`);
     }
-    return `[ ${label} (the author's outline; never mention it, never treat it as dialogue):\n${lines.join("\n")} ]`;
+    return `[ ${label} (the author's outline; never mention it):\n${lines.join("\n")} ]`;
 }
 
 // Called from directorInstructionFor. Story arc first, then the chat's own.
@@ -142,7 +142,7 @@ async function storyArcInstructionFor(contact: ChatContact, replyAsPersona: bool
     if (arcIsActive(ca)) out.push(arcInstructionBlock(ca, "Direction for this chat", "chat", movesOn));
     const pn = consumeNote ? await peekPlixNote() : "";
     if (pn) commits.push(async () => { if ((await peekPlixNote()) === pn) await consumePlixNote(); });
-    if (pn) out.push(`[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`);
+    if (pn) out.push(`[ The author's note for what comes next: ${pn} Follow it. Never mention this note. ]`);
     return out.join("\n\n");
 }
 

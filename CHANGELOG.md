@@ -42,6 +42,13 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Fixed: Messenger › a Director note or beat for the next message now waits when nobody answers your call.
 - Fixed: Messenger › in person, the AI now gets its own instructions for speech and no texting instructions. You can edit them in the Instructions manager. If you changed the instruction for the messaging style, that change no longer applies in person.
 - Fixed: Messenger › the AI no longer gets rules that do not agree, such as "use emoticons rarely" together with "no emojis, ever". The same goes for photos, actions between asterisks, what a character can see from another place, and Director pacing together with a story arc.
+- Fixed: Messenger › Director notes and beats told the AI to follow them "without mentioning it", so a note such as "she mentions the festival" went against itself. Now only the note itself stays secret.
+- Fixed: Messenger › with "Actions as blurbs" on, a character who texts you from another place no longer gets an offer to touch you or hand you something.
+- Fixed: Messenger › when the chat went on after the story text, the AI no longer gets the story text as "what has happened most recently".
+- Change: Messenger › the AI gets less text that it does not need, such as the tags for add-on apps in the lorebook and rules that came twice. Many notes for the AI are now shorter: a character's options to leave, come over, cast a hex or change the scene are one short list, and Director notes and beats for the same message are one note. A typical chat prompt is about 10% shorter.
+- Change: Instructions manager › the default thought instructions are shorter and in plain sentences. If you changed them, your version stays.
+- Fixed: Character sheet › Crushes: with a low Jealousy trait, the AI no longer gets "a pang of jealousy" together with "not jealous". The same goes for Hex.
+- Fixed: Pulse › over text, the AI no longer gets a request for eye contact, grip or breath (Pulse 1.3.1).
 - Fixed: Mapr › a visitor in your home no longer thinks that it is their own home (Mapr 1.0.60), and the clothes in their closet are out of reach there (Dressr 1.17.1). If a character lives with you, set your place as their home in Mapr.
 
 ## 9.1.11

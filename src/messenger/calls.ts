@@ -146,7 +146,8 @@ function callRingingInstruction(name: string, me: string): string {
     return `[ RINGING. ${me} calls ${name} right now. Decide from who ${name} is, where they are, what they do, the hour and how things stand between them. Most people answer. If ${name} answers, write only the first words that they say. If ${name} sees the call and does not want to talk, write only this line: CALL: declined. They may write one short text message above that line. If ${name} cannot reach or hear the phone, write only this line: CALL: no answer. ]`;
 }
 function callHangUpInstruction(name: string): string {
-    return `[ HANGING UP (optional). If ${name} would end the call now, because of who they are or what was just said (a goodbye, an interruption, anger), write their last words, then add this line: CALL: ended. Never just because this note exists. ]`;
+    // 9.1.12: one item of the OPTIONAL LINES list (reply-notes.ts).
+    return `CALL: ended: ${name} ends the call now, because of who they are or what was just said (a goodbye, an interruption, anger). Write their last words first.`;
 }
 
 // ── Start and end ───────────────────────────────────────────────────────────

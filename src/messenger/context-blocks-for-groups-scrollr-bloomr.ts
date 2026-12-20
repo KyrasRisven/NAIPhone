@@ -114,24 +114,22 @@ async function formatScrollrPostTranscriptBlock(
         .trim();
 
     const lines: string[] = [];
-    lines.push("[ Start Post ]");
-    lines.push(`${postAuthor}${postTime}: ${visibleText || "(image post)"}`);
+    // 9.1.12: prose, not [ Start Post ] ... [ End Post ] markers.
+    lines.push(`${postAuthor} posted${postTime}: ${visibleText || "(image post)"}`);
     if (promptBlock) {
         lines.push(annotateImagePromptsAsAttachment(promptBlock, postAuthor));
     }
 
     const comments = post.comments || [];
     if (comments.length > 0) {
-        lines.push("[ Comments ]");
         for (const c of comments) {
             const cName = c.authorId?.startsWith("public_user_")
                 ? (c.authorName || "Public User")
                 : (resolveName ? await resolveName(c.authorId) : await resolveContextName(c.authorId));
             const cTime = (showTimeInContext && c.displayTime) ? ` (${c.displayTime})` : "";
-            lines.push(`${cName}${cTime}: ${c.text || ""}`);
+            lines.push(`${cName} commented${cTime}: ${c.text || ""}`);
         }
     }
-    lines.push("[ End Post ]");
     return lines.join("\n");
 }
 

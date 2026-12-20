@@ -4,19 +4,19 @@ id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
 updatedAt: 1797793298000
-version: 1.3.0
+version: 1.3.1
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.3.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.3.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -3399,9 +3399,10 @@ function formatDriveBrakeLine(phy: PulsePhysiology, privacy: string): string {
   return `Drive & brakes: ${driveWord}.`;
 }
 
-function antiClicheLine(vocab: string, voice: string, onCall = false): string {
+// 1.3.1: over text there is no breath, grip or eye contact to describe, only the words.
+function antiClicheLine(vocab: string, voice: string, mode: string): string {
   const tone = vocab === "crude" ? "direct, raw wording" : vocab === "sensual" ? "warm, sensory phrasing" : "grounded, natural phrasing";
-  return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (${onCall ? "breath, pauses, tone, words" : "breath, weight, grip, eye contact, pauses"}) and avoid repetitive stock phrases.`;
+  return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (${mode === "call" ? "breath, pauses, tone, words" : mode === "sexting" ? "word choice, short lines, what they say they do or feel" : "breath, weight, grip, eye contact, pauses"}) and avoid repetitive stock phrases.`;
 }
 
 function buildStaticBlockForContact(state: PulseState, personaId: string, contactId: string, isTexting: boolean): string {
@@ -3479,7 +3480,7 @@ function buildDynamicBlockForEntity(
   }
   if (state.settings.antiCliche && entityId !== personaId) {
     const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
-    lines.push(antiClicheLine(v, prof.voice, scene.mode === "call"));
+    lines.push(antiClicheLine(v, prof.voice, scene.mode));
   }
   if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
   // Phase 3: merge active stimuli, external modifier notes, chastity, recent link echo, and off-screen link hits.

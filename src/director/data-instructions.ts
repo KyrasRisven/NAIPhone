@@ -149,6 +149,7 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
     // 9.1.12: pacing, a beat, "Their move" and the turning point ask for something new now. The story
     // arc then holds back only its own next beat. It said "nothing decisive happens" before.
     let _movesOn = movesOn || !!DIRECTOR_PACING_RULE[_pacing];
+    let _beatLine = "";
     // Beats: a queue of things that should happen. Each reply plays the next.
     // 9.1.11: a message out of the blue does not play one.
     if (!replyAsPersona && playBeat) {
@@ -158,7 +159,7 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
         const _beat = _again ? String(_lastBeat.text || "") : beats[0];
         if (_beat) {
             _movesOn = true;
-            out.push(`[ Director's beat, for this next message: ${_beat} Play it now, naturally, without mentioning it. ]`);
+            _beatLine = _beat;
             commits.push(async (msgId) => {
                 // Read again: the player can change the beats while the reply is written.
                 const now = String(((await getDirectorData(contact.lorebookId)) as any).beats || "").split("\n").map(x => x.trim()).filter(Boolean);
@@ -169,8 +170,13 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
     }
     // Story arc and the chat's own arc, plus a waiting note from Plix.
     try { const _arcBlock = await storyArcInstructionFor(contact, replyAsPersona, consumeWhisper, commits, _movesOn); if (_arcBlock) out.push(_arcBlock); } catch (e) { }
-    if (!replyAsPersona && consumeWhisper && d.whisper.trim()) {
-        out.push(`[ Director's note, for this next message only: ${d.whisper.trim()} Follow it without mentioning it. ]`);
+    // 9.1.12: one block when a beat and a note come together. The beat goes after the arc now.
+    const _wh = !replyAsPersona && consumeWhisper ? d.whisper.trim() : "";
+    const _end = (x: string) => /[.!?"]$/.test(x) ? x : x + ".";
+    if (_beatLine && _wh) out.push(`[ Director's notes, for this next message: ${_end(_beatLine)} ${_end(_wh)} Play both naturally. Never mention these notes. ]`);
+    else if (_beatLine) out.push(`[ Director's beat, for this next message: ${_beatLine} Play it now, naturally. Never mention this note. ]`);
+    if (_wh) {
+        if (!_beatLine) out.push(`[ Director's note, for this next message only: ${_wh} Follow it. Never mention this note. ]`);
         const _used = d.whisper.trim();
         commits.push(async () => {
             const now = (await getDirectorData(contact.lorebookId)).whisper.trim();

@@ -6296,14 +6296,15 @@ function buildLocationSnapshotForCharacter(state, characterId) {
 
     const proseBits = [];
     if (subZone && subZone.proseSummary) {
-        proseBits.push(subZone.proseSummary + " at " + loc.name);
+        // 1.0.60: not "a window booth inside the Corner Cafe at Corner Cafe".
+        proseBits.push(subZone.proseSummary.toLowerCase().indexOf(String(loc.name || "").toLowerCase()) !== -1 ? subZone.proseSummary : subZone.proseSummary + " at " + loc.name);
     } else if (loc.proseSummary) {
         proseBits.push(loc.proseSummary);
     } else {
         proseBits.push(loc.name);
     }
     if (dist && dist.name) {
-        proseBits.push("in " + dist.name);
+        if (proseBits.join(" ").toLowerCase().indexOf(dist.name.toLowerCase()) === -1) proseBits.push("in " + dist.name);
     }
     // 1.0.60: "your apartment" is the player's. The phone's prompts speak to the character, so the
     // character read it as their own home. The name of the player takes its place.

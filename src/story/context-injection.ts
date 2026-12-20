@@ -161,7 +161,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
         if (arcEntry) {
             // 9.1.11: used up when the story text arrives (off-screen-activity.ts), not here.
             const pn = await peekStoryPlixNote();
-            if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`;
+            if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it. Never mention this note. ]`;
         }
     } catch (e) { arcEntry = null; }
     if (!arcEntry && !timeEntry) return base;

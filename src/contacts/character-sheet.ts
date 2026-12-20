@@ -27,11 +27,13 @@ type CharacterSheet = {
 
 // 9.1.10: crushes, on the sheet (how they normally feel) and in Hex (a change).
 const CRUSH_MAX = 12;
-function crushWords(level: number): string {
+// t = their traits. 9.1.12: a jealousy trait at either end has its own sentence (crushBlendWords), so
+// the "pang of jealousy" went against a low one ("not jealous over them") and repeated a high one.
+function crushWords(level: number, t: HexTraits): string {
     if (level >= 11) return "a deranged obsession: nothing else matters, and they would lie, steal, stalk or break the law to have them or keep them";
     if (level <= 2) return "butterflies: a little flutter around them, a bit flustered, notices them more than they let on";
     if (level <= 4) return "a real crush: thinks about them often, looks for reasons to talk to them, a little shy about it";
-    if (level <= 6) return "smitten: hard to hide, easily flustered by them, a pang of jealousy when they mention someone else";
+    if (level <= 6) return "smitten: hard to hide, easily flustered by them" + (_lo(t.jealousy) || _hi(t.jealousy) ? "" : ", a pang of jealousy when they mention someone else");
     if (level <= 8) return "infatuated: thinks about them constantly, plans around them and reads into every word they say";
     if (level <= 9) return "consumed: can hardly think about anything else; everything comes back to them";
     return "absolute obsession: they are the centre of their world, and every thought circles back to them";
@@ -79,10 +81,10 @@ async function crushBlockFor(contactId: string, name: string): Promise<string> {
     const traits = hexTraitsNow(sh);
     for (const id of Object.keys(cr)) if (known.has(id)) {
         const style = crushBlendWords(cr[id], traits).join(" ");
-        bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id])}${style ? ". " + style.replace(/\.$/, "") : ""})`);
+        bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id], traits)}${style ? ". " + style.replace(/\.$/, "") : ""})`);
     }
     if (!bits.length) return "";
-    return `[ ${name} has a crush ${bits.join("; ")}. Let it show in how they talk to or about them, without forcing it into every message. It is a feeling: they are still themselves and decide for themselves what to do about it. ]`;
+    return `[ ${name} has a crush ${bits.join("; ")}. Let it show now and then, not in every message. They still decide for themselves what to do about it. ]`;
 }
 const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; multi?: boolean; ph?: string }[] }[] = [
     { title: "Basic information", fields: [
