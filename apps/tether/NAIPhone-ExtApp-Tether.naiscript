@@ -7713,11 +7713,12 @@ function setNotice(text: string, kind: "info" | "ok" | "warn" | "error" = "info"
 }
 
 function txt(text: string, style: Record<string, any> = {}): ExtUiNode {
-  return { kind: "text", text, style: { color: C.text, fontSize: "12px", ...style } };
+  const s: Record<string, any> = { color: C.text, fontSize: "12px", ...style };
+  s.fontSize = floorPx(s.fontSize, MIN_TEXT_PX);
+  return { kind: "text", text, style: s };
 }
-
 function fieldLabel(text: string): ExtUiNode {
-  return txt(text, { fontSize: "11px", color: C.subtext, fontWeight: "600" });
+  return txt(text, { fontSize: "12px", color: C.subtext, fontWeight: "600" });
 }
 
 function inputStyle(extra: Record<string, any> = {}): Record<string, any> {
@@ -7728,7 +7729,8 @@ function inputStyle(extra: Record<string, any> = {}): Record<string, any> {
     border: `1px solid ${C.hairline}`,
     borderRadius: "7px",
     padding: "6px 8px",
-    fontSize: "12px",
+    fontSize: "13px",
+    minHeight: MIN_BUTTON_HEIGHT,
     ...extra
   };
 }
@@ -7744,6 +7746,17 @@ function sectionStyle(): Record<string, any> {
   };
 }
 
+// 1.1.1: size floors for phone screens. Many calls ask for 10 to 11 px text and 22 px buttons,
+// which are hard to read and to tap. The floors apply in one place, so each call keeps its own style.
+const MIN_TEXT_PX = 11;
+const MIN_BUTTON_TEXT_PX = 12;
+const MIN_BUTTON_HEIGHT = "36px";
+
+function floorPx(value: any, min: number): string {
+  const n = parseFloat(String(value || ""));
+  return Number.isFinite(n) && n >= min ? String(value) : `${min}px`;
+}
+
 function btn(text: string, actionId: string, payload: any = {}, style: Record<string, any> = {}, disabled = false): ExtUiNode {
   const baseStyle: Record<string, any> = {
     padding: "5px 8px",
@@ -7751,9 +7764,11 @@ function btn(text: string, actionId: string, payload: any = {}, style: Record<st
     border: `1px solid ${C.hairline}`,
     background: C.surfaceAlt,
     color: C.text,
-    fontSize: "11.5px",
+    fontSize: "12px",
     ...style
   };
+  baseStyle.fontSize = floorPx(baseStyle.fontSize, MIN_BUTTON_TEXT_PX);
+  if (!baseStyle.minHeight) baseStyle.minHeight = MIN_BUTTON_HEIGHT;
   if (disabled) {
     baseStyle.opacity = "0.42";
     baseStyle.background = "#151d2e";
@@ -8234,41 +8249,45 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       }
       if (r.keyLocation && r.knowsKeyholder) badges.push(`Key kept: ${r.keyLocation}`);
 
+      // 1.1.1: two fixed rows of equal buttons, in place of one row of up to six that wrapped at random
+      // places. The first row changes the fit, and the second row manages the piece.
       const removeArmed = pendingDeleteRestraintId === r.restraintId;
-      const rowBtns: ExtUiNode[] = [
-        btn("Tighten", "act:tighten", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px" }, r.tightness === "strict"),
-        btn("Loosen", "act:loosen", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px" }, r.tightness === "light"),
-        btn("Struggle", "act:struggle", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px" })
+      const cell = { padding: "4px 6px", flex: "1", minWidth: "0", whiteSpace: "normal", lineHeight: "1.2" };
+      const fitBtns: ExtUiNode[] = [
+        btn("Tighten", "act:tighten", { id: r.restraintId }, cell, r.tightness === "strict"),
+        btn("Loosen", "act:loosen", { id: r.restraintId }, cell, r.tightness === "light"),
+        btn("Struggle", "act:struggle", { id: r.restraintId }, cell)
       ];
-      if (slipFreeOfferId === r.restraintId && r.lockMode === "none") {
-        rowBtns.push(btn("Slip Free", "act:slip_free", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", background: C.ok, color: "#0f172a", fontWeight: "700" }));
-      }
-      rowBtns.push(btn("Edit", "act:edit_restraint", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", color: C.info }));
+      const manageBtns: ExtUiNode[] = [btn("Edit", "act:edit_restraint", { id: r.restraintId }, { ...cell, color: C.info })];
       if (r.lockMode !== "none") {
         const unlockArmed = pendingUnlockRestraintId === r.restraintId;
-        rowBtns.push(btn(
+        manageBtns.push(btn(
           unlockArmed ? "Confirm Unlock?" : "Unlock",
           "act:unlock",
           { id: r.restraintId },
           unlockArmed
-            ? { fontSize: "10.5px", padding: "4px 7px", background: C.ok, color: "#0f172a", fontWeight: "700" }
-            : { fontSize: "10.5px", padding: "4px 7px", color: C.ok }
+            ? { ...cell, background: C.ok, color: "#0f172a", fontWeight: "700" }
+            : { ...cell, color: C.ok }
         ));
       }
-      rowBtns.push(btn(
+      manageBtns.push(btn(
         removeArmed ? "Confirm Remove?" : "Remove",
         "act:unequip",
         { id: r.restraintId },
         removeArmed
-          ? { fontSize: "10.5px", padding: "4px 7px", background: C.danger, color: "#ffffff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
-          : { fontSize: "10.5px", padding: "4px 7px", color: C.dangerText }
+          ? { ...cell, background: C.danger, color: "#ffffff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
+          : { ...cell, color: C.dangerText }
       ));
 
       const rCardContent: ExtUiNode[] = [
-        txt(`${r.name}`, { fontWeight: "700", fontSize: "12px", color: C.text }),
-        txt(badges.join(" • "), { fontSize: "10.5px", color: C.subtext }),
-        { kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: rowBtns }
+        txt(`${r.name}`, { fontWeight: "700", fontSize: "13px", color: C.text }),
+        txt(badges.join(" • "), { fontSize: "11px", color: C.subtext }),
+        { kind: "row", style: { gap: "4px" }, content: fitBtns },
+        { kind: "row", style: { gap: "4px" }, content: manageBtns }
       ];
+      if (slipFreeOfferId === r.restraintId && r.lockMode === "none") {
+        rCardContent.push(btn("Slip Free", "act:slip_free", { id: r.restraintId }, { width: "100%", background: C.ok, color: "#0f172a", fontWeight: "700" }));
+      }
       if (r.lockMode === "timed" || r.lockMode === "timed_keyholder") {
         rCardContent.push({
           kind: "row",
@@ -9479,18 +9498,20 @@ async function renderApp(forceOpen = false): Promise<void> {
   else if (currentTab === "profiles") body = buildProfilesScreen(p);
   else body = buildSettingsScreen();
 
+  // 1.1.1: the tab bar and the notice stay at the top, and only the tab body scrolls. The body has
+  // a new id for each tab, so the host builds a new scroll area, which starts at the top. Before, the
+  // whole window scrolled and kept the old position, so a tab could open at its bottom.
   await extClient.render({
     windowTitle: "Tether",
     forceOpen,
     containerStyle: { background: C.bg, color: C.text },
-    bodyStyle: { background: C.bg, color: C.text },
+    bodyStyle: { background: C.bg, color: C.text, flexGrow: "1", minHeight: "0", overflowY: "hidden", overflowX: "hidden", display: "flex", flexDirection: "column", width: "100%" },
     root: {
       kind: "column",
-      style: { gap: "8px", padding: "8px", background: C.bg, color: C.text, minHeight: "100%" },
+      style: { background: C.bg, color: C.text, height: "100%", minHeight: "0", display: "flex", flexDirection: "column" },
       content: [
-        navBar(),
-        ...(banner ? [banner] : []),
-        ...body
+        { kind: "column", style: { flexShrink: "0", gap: "6px", padding: "8px 8px 6px", background: C.bg, borderBottom: `1px solid ${C.hairlineSoft}` }, content: [navBar(), ...(banner ? [banner] : [])] },
+        { kind: "column", id: `tether-body-${currentTab}`, style: { flex: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", gap: "8px", padding: "8px", display: "flex", flexDirection: "column" }, content: body }
       ]
     }
   });

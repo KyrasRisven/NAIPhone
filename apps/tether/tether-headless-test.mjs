@@ -2789,6 +2789,48 @@ await test("plan 2.4 comfort and Pulse badges offer Loosen and Check in, and say
   assert.equal(h.eval(`pulseNoticeByWearer["char_mira"].overstimBadge`), false);
 });
 
+// ---- 1.1.1: low-priority UI fixes ----
+await test("plan 2.3 text and buttons meet the size floors on every tab and in the Quick modal", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", lockMode: "timed_keyholder", keyholderId: P, timerDurationMin: 120 });
+  await h.open();
+  const check = (root, where) => {
+    for (const n of findAll(root, x => x.kind === "text" || x.kind === "button")) {
+      const px = parseFloat(n.style && n.style.fontSize);
+      if (n.kind === "text") assert.ok(px >= 11, `${where}: text "${n.text}" is ${px}px`);
+      else {
+        assert.ok(px >= 12, `${where}: button "${n.text}" is ${px}px`);
+        assert.ok(parseFloat(n.style.minHeight) >= 36, `${where}: button "${n.text}" has no 36px height`);
+      }
+    }
+  };
+  for (const tab of ["home", "gear", "profiles", "settings"]) {
+    await h.act("nav:tab", { tab });
+    if (tab === "gear") { await h.act("toggle:quicksets"); await h.act("form:more"); await h.act("form:lock", { val: "timed" }); }
+    check(h.host.lastRender.root, tab);
+  }
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: MIRA_TID, isGroup: false, memberIds: [] });
+  await h.flush(20);
+  check({ kind: "column", content: h.host.modals.tether_quick.content }, "modal");
+});
+
+await test("plan 2.3 each piece has two fixed button rows, and only the tab body scrolls", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "collar", lockMode: "keyholder", keyholderId: "char_nora" });
+  await h.open();
+  const rows = findAll(h.host.lastRender.root, n => n.kind === "row" && Array.isArray(n.content) && n.content.some(c => c.payload && c.payload.id === id));
+  assert.deepEqual(plain(rows.map(r => r.content.map(c => c.text))), [["Tighten", "Loosen", "Struggle"], ["Edit", "Unlock", "Remove"]]);
+  assert.ok(rows.every(r => !r.style.flexWrap && r.content.every(c => c.style.flex === "1")), "no wrap, equal width");
+  const root = h.host.lastRender.root;
+  assert.ok(hasAction(root.content[0], "nav:tab"), "the tab bar sits outside the scroll area");
+  assert.equal(root.content[1].id, "tether-body-home");
+  assert.equal(root.content[1].style.overflowY, "auto");
+  await h.act("nav:tab", { tab: "settings" });
+  assert.equal(h.host.lastRender.root.content[1].id, "tether-body-settings", "a new scroll area for each tab");
+});
+
 if (failed.length > 0) {
   console.log(`\n${failed.length} TETHER HEADLESS TESTS FAILED, ${passed} PASSED:\n  ${failed.join("\n  ")}`);
   process.exit(1);
