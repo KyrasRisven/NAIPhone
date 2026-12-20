@@ -186,6 +186,10 @@ function createHarness(opts = {}) {
     } else if (msg.type === "app:open-modal") {
       host.modals[msg.modalId || "default"] = msg;
       if (Array.isArray(msg.content)) msg.content.forEach(checkUi);
+    } else if (msg.type === "app:update-modal") {
+      const mid = msg.modalId || "default";
+      host.modals[mid] = { ...(host.modals[mid] || {}), ...msg };
+      if (Array.isArray(msg.content)) msg.content.forEach(checkUi);
     } else if (msg.type === "app:close-modal") {
       delete host.modals[msg.modalId || "default"];
     } else if (msg.type === "naiphone:thread:channelChangedReady") {
@@ -2442,6 +2446,101 @@ await test("plan 1.4 a new chastity piece has the orgasm lock on by default", as
   assert.equal(h.eval("formDraft.orgasmLockModifier"), true, "the form starts with it on");
   h.eval(`initFormDraftForArchetype("wrist_cuffs")`);
   assert.equal(h.eval("formDraft.orgasmLockModifier"), false);
+});
+
+await test("ui/ux: numberInput uses numeric initialValue, getWearerKeyholderIds excludes player, unbound import hints show on Active", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.open();
+
+  // Check gear form timed numberInput is numeric
+  await h.act("nav:tab", { tab: "gear" });
+  await h.act("form:lock", { val: "timed" });
+  const findNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (pred(node)) out.push(node);
+    if (Array.isArray(node.content)) node.content.forEach(c => findNodes(c, pred, out));
+    return out;
+  };
+  const numInputs = findNodes(h.host.lastRender.root, n => n.kind === "numberInput");
+  assert.ok(numInputs.length >= 1, "timed lock shows numberInput");
+  for (const ni of numInputs) {
+    assert.equal(typeof ni.initialValue, "number", `numberInput ${ni.fieldKey} initialValue must be number`);
+  }
+
+  // Player-held lock must NOT list player as AI keyholder
+  const cid = await equip(h, "char_mira", { archetype: "collar", lockMode: "keyholder", keyholderId: P });
+  assert.deepEqual(plain(h.eval(`getWearerKeyholderIds(ensurePersona(activePersonaId), "char_mira")`)), [], "player excluded from AI keyholder ids");
+  await h.act("nav:tab", { tab: "home" });
+  assert.ok(!hasAction(h.host.lastRender.root, "keyholder:act_now"), "no Let Player act now button");
+
+  // Unbound wearer Dressr import hint still renders on Active when wearerIds is empty
+  await h.act("act:release_all");
+  h.eval(`dressrImportHints.push({ id: "imp_1", wearerId: "char_mira", archetype: "blindfold", label: "Silk Blindfold", itemId: "item_bf" });`);
+  await h.act("nav:tab", { tab: "home" });
+  assert.ok(hasAction(h.host.lastRender.root, "dressr:import"), "import hint renders on empty Active screen");
+  const activeText = collectText(h.host.lastRender.root).join(" ");
+  assert.ok(activeText.includes("Silk Blindfold"), "import hint names item");
+});
+
+await test("ui/ux: edit restraint in-place, conn:delete derives correct wearer, deep_link focuses contact, per-wearer conflict dismiss", async () => {
+  const h = createHarness();
+  await h.connect();
+
+  // Edit restraint in-place
+  const id = await equip(h, "char_mira", { archetype: "wrist_cuffs", material: "leather", tightness: "light" });
+  await h.act("act:edit_restraint", { id });
+  assert.equal(h.eval("editingRestraintId"), id);
+  assert.equal(h.eval("currentTab"), "gear");
+  await h.act("form:tight", { tightness: "snug" });
+  await h.act("form:equip");
+  assert.equal(h.eval("editingRestraintId"), null);
+  assert.equal(rec(h, id).tightness, "snug", "edited in-place");
+
+  // conn:delete derives state for connection's wearer even if selectedWearerId is different
+  const ank = await equip(h, "char_mira", { archetype: "ankle_cuffs" });
+  h.eval(`addConnection(ensurePersona(activePersonaId), "char_mira", "${id}", "${ank}", "chain", "short", false, "");`);
+  assert.equal(h.eval(`deriveWearerState(ensurePersona(activePersonaId), "char_mira").mobility`), "immobilized");
+  const connId = h.eval(`ensurePersona(activePersonaId).connections[0].connectionId`);
+  h.eval(`selectedWearerId = "${P}";`);
+  await h.act("conn:delete", { id: connId });
+  assert.equal(h.eval(`ensurePersona(activePersonaId).wearerState["char_mira"].mobility`), "hobbled", "conn:delete re-derived char_mira");
+
+  // Quick modal updates via app:update-modal and includes muted banner + toggle blindfold/gag + global Release All
+  await h.command("chat_status_bar", {
+    contactId: "char_mira",
+    threadId: threadIdFor(P, "char_mira", false),
+    isGroup: false,
+    memberIds: [P, "char_mira"]
+  });
+  await h.act("modal:wearer", { wearerId: "char_mira" });
+  await h.act("modal:toggle_mute");
+  const mText = collectText({ content: h.host.modals.tether_quick.content }).join(" ");
+  assert.ok(mText.includes("muted for this chat"), "muted notice shown inside modal");
+  await h.act("modal:toggle_blindfold", { wearerId: "char_mira" });
+  assert.ok(Object.values(persona(h).restraints).some(r => r.wearerId === "char_mira" && r.archetype === "blindfold" && r.equipped), "modal equipped blindfold");
+  await h.act("modal:release_all");
+  assert.equal(Object.values(persona(h).restraints).filter(r => r.equipped).length, 0, "modal Release All releases all wearers");
+
+  // deep_link focuses the chat's contact
+  await h.hook("app:open", {
+    appId: "tether",
+    reason: "deep_link",
+    params: { contactId: "char_nora", threadId: threadIdFor(P, "char_nora", false), isGroup: false, memberIds: [P, "char_nora"] },
+    context: { apiVersion: "1.13", adultContentEnabled: true, activePersona: h.host.persona, clock: h.host.clock }
+  });
+  await h.flush(60);
+  assert.equal(h.eval("selectedWearerId"), "char_nora", "deep_link selects chat contact");
+
+  // per-wearer dismissedLimitConflictSigByWearer
+  const g1 = await equip(h, P, { archetype: "gag" });
+  const g2 = await equip(h, "char_mira", { archetype: "gag" });
+  h.eval(`getProfileOverrides("${P}").limits = ["gag"]; getProfileOverrides("char_mira").limits = ["gag"];`);
+  await h.eval(`saveState()`);
+  await h.act("prof:keep_conflicts", { wearerId: P });
+  assert.equal(h.eval(`getActiveLimitConflictsForWearer(ensurePersona(activePersonaId), "${P}").length`), 0, "P conflict dismissed");
+  assert.equal(h.eval(`getActiveLimitConflictsForWearer(ensurePersona(activePersonaId), "char_mira").length`), 1, "Mira conflict remains active");
+  assert.ok(g1 && g2);
 });
 
 if (failed.length > 0) {

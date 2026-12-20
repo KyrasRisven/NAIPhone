@@ -209,7 +209,11 @@ async function createVmHost(QuickJS, opts) {
         if (onModalOpen) onModalOpen(scriptId, args[0], res);
         return reply(true, { handleId: `modal_${nextHandle++}` });
       }
-      if (method === "ui.window.close" || method === "ui.modal.close" || method === "ui.modal.update" || method === "ui.updateParts" || method === "ui.toast") {
+      if (method === "ui.modal.update") {
+        validateUiTree("modal", args[1] || args[0], { strict: true });
+        return reply(true, true);
+      }
+      if (method === "ui.window.close" || method === "ui.modal.close" || method === "ui.updateParts" || method === "ui.toast") {
         return reply(true, true);
       }
       return reply(true, null);

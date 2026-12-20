@@ -1192,22 +1192,27 @@ let quickSetConfirmId: string | null = null;
 let quickSetOptionalState: Record<number, boolean> = {};
 let quickSetAltState: Record<number, boolean> = {};
 let quickSetKeyholderRole: "player" | "wearer" | "contact" = "player";
+let quickSetKeyholderContactId = "";
 let previewContextOpen = false;
 let connectionsOpen = false;
 let anchorOpen = false;
-let quickSetsOpen = true;
+let quickSetsOpen = false;
+let inventoryOpen = false;
 let statusNotice = "";
 let statusNoticeKind: "info" | "ok" | "warn" | "error" = "info";
 let slipFreeOfferId: string | null = null;
 let limitConflictWearerId: string | null = null;
 let limitConflictIds: string[] = [];
-let dismissedLimitConflictSig = "";
+let dismissedLimitConflictSigByWearer: Record<string, string> = {};
+let pulseSupportsLimitsByChar: Record<string, boolean> = {};
 let pendingDeleteRestraintId: string | null = null;
 let pendingDeleteSetId: string | null = null;
+let pendingDeleteInvId: string | null = null;
 let pendingSwap: { conflictId: string; conflictName: string; candidateOpts: any } | null = null;
 let lastModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[]; nearbyIds?: string[]; inPerson?: boolean } | null = null;
 let modalActiveWearerId = "";
-let customTimeMinutesDraft = "120";
+let modalSelectedRestraintId = "";
+let customTimeMinutesDraft = 60;
 let customSetNameDraft = "";
 let lastAiConsentCheckCount = 0;
 
@@ -2645,6 +2650,14 @@ function findLimitConflictsForWearer(p: TetherPersonaState, wearerId: string): s
   return ids;
 }
 
+function getActiveLimitConflictsForWearer(p: TetherPersonaState, wearerId: string): string[] {
+  const ids = findLimitConflictsForWearer(p, wearerId);
+  if (ids.length === 0) return [];
+  const sig = computeLimitConflictSignature(p, wearerId, ids);
+  if (dismissedLimitConflictSigByWearer[wearerId] === sig) return [];
+  return ids;
+}
+
 function checkOfflineRuleForRestraint(
   wearerId: string,
   candidate: Partial<TetherRestraint> & { archetype?: TetherArchetype },
@@ -3516,6 +3529,7 @@ async function applyQuickSet(
     optionalEnabled?: Record<number, boolean>;
     useAlt?: Record<number, boolean>;
     keyholderRole?: "player" | "wearer" | "contact";
+    keyholderContactId?: string;
   }
 ): Promise<{ ok: boolean; reason: string; added: string[]; skipped: string[] }> {
   if (!passesAdultGate()) return { ok: false, reason: LOCK_HELP_TEXT, added: [], skipped: [] };
@@ -3543,8 +3557,13 @@ async function applyQuickSet(
     if (lm === "keyholder" || lm === "timed_keyholder") {
       if (khRole === "wearer") keyholderId = wearerId;
       else if (khRole === "contact" && wearerId === activePersonaId) {
-        const firstAdult = getAdultContacts().find(c => c.lorebookId !== activePersonaId && c.lorebookId !== PROTAGONIST_ID);
-        keyholderId = firstAdult ? firstAdult.lorebookId : activePersonaId;
+        const picked = opts && opts.keyholderContactId ? String(opts.keyholderContactId) : "";
+        if (picked && picked !== activePersonaId && picked !== PROTAGONIST_ID && isValidKnownAdultEntity(picked)) {
+          keyholderId = picked;
+        } else {
+          const firstAdult = getAdultContacts().find(c => c.lorebookId !== activePersonaId && c.lorebookId !== PROTAGONIST_ID);
+          keyholderId = firstAdult ? firstAdult.lorebookId : activePersonaId;
+        }
       } else {
         keyholderId = activePersonaId;
       }
@@ -3643,8 +3662,218 @@ async function applyQuickSet(
   if (ws.comfortLastCheckTs === null) ws.comfortLastCheckTs = currentNowTs();
   ws.controlEpoch++;
   deriveWearerState(p, wearerId);
+  for (let i = 0; i < planned.length; i++) {
+    const r = planned[i];
+    if (r.hookAEnabled && !r.effectiveConcealed) {
+      await syncRestraintAddToDressr(r);
+    }
+  }
+  await syncPulseModifierForWearer(p, wearerId);
+  const att = getEffectiveProfile(wearerId).wearAttitude;
+  if (isWearerHeated(wearerId) || att === "shy" || att === "enjoys") {
+    await sendPulseEvent(p, wearerId, { event: "excitation_delta", delta: 6, composureDelta: -6, reason: "restraints applied" });
+  }
+  void queryVibesIfNeeded();
   scheduleRealTimer();
   return { ok: true, reason: `Applied "${setDef.name}" (${added.length} item${added.length === 1 ? "" : "s"}).`, added, skipped };
+}
+
+async function performUnequip(p: TetherPersonaState, tr: TetherRestraint, neutralCue = true): Promise<void> {
+  await syncRestraintRemoveFromDressr(tr, { force: true, restoreReplaced: true });
+  unequipRestraint(p, tr, neutralCue);
+  await syncPulseModifierForWearer(p, tr.wearerId);
+  dropHeldTier1ForWearer(tr.wearerId);
+}
+
+async function performReleaseWearer(p: TetherPersonaState, wid: string): Promise<number> {
+  const worn = getEquippedRestraints(p, wid);
+  for (let wi = 0; wi < worn.length; wi++) {
+    await syncRestraintRemoveFromDressr(worn[wi], { force: true, restoreReplaced: true });
+  }
+  const n = releaseAllForWearer(p, wid);
+  if (state.settings.integrations.pulse) await clearPulseModifier(wid, activePersonaId);   // 1.1.1: not when Pulse is off
+  await stopVibesForWearers([wid]);
+  dropHeldTier1ForWearer(wid);
+  return n;
+}
+
+async function performReleaseAllGlobal(p: TetherPersonaState): Promise<number> {
+  const affectedWearers = Object.keys(p.wearerState || {});
+  for (const rid of Object.keys(p.restraints || {})) {
+    const rr = p.restraints[rid];
+    if (rr && (rr.inOutfitApp || (Array.isArray(rr.replacedItems) && rr.replacedItems.length > 0))) {
+      await syncRestraintRemoveFromDressr(rr, { force: true, restoreReplaced: true });
+    }
+  }
+  const n = releaseAllGlobal(p);
+  for (let wi = 0; wi < affectedWearers.length; wi++) {
+    if (state.settings.integrations.pulse) await clearPulseModifier(affectedWearers[wi], activePersonaId);   // 1.1.1: not when Pulse is off
+    dropHeldTier1ForWearer(affectedWearers[wi]);
+  }
+  await stopVibesForWearers(affectedWearers);
+  slipFreeOfferId = null;
+  return n;
+}
+
+async function performTighten(p: TetherPersonaState, tr: TetherRestraint): Promise<{ ok: boolean; reason: string }> {
+  const r = tightenRestraint(p, tr);
+  if (r.ok) {
+    dropHeldTier1ForWearer(tr.wearerId);
+    const prof = getEffectiveProfile(tr.wearerId);
+    if (isWearerReceptive(tr.wearerId) || isPainToPleasure(tr.wearerId)) {
+      await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 8, composureDelta: -8, reason: "restraints tightened" });
+    } else if (prof.wearAttitude === "reluctant") {
+      await sendPulseEvent(p, tr.wearerId, { event: "brake_delta", brakeKind: "focus", delta: 10, reason: "uncomfortable tightness" });
+    } else {
+      await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 3, composureDelta: -4, reason: "restraints tightened" });
+    }
+    await syncPulseModifierForWearer(p, tr.wearerId);
+  }
+  return r;
+}
+
+async function performLoosen(p: TetherPersonaState, tr: TetherRestraint): Promise<{ ok: boolean; reason: string }> {
+  const r = loosenRestraint(p, tr);
+  if (r.ok) {
+    dropHeldTier1ForWearer(tr.wearerId);
+    await sendPulseEvent(p, tr.wearerId, { event: "brake_release", brakeKind: "focus", delta: -8, reason: "restraints loosened" });
+    await syncPulseModifierForWearer(p, tr.wearerId);
+  }
+  return r;
+}
+
+async function performReassure(p: TetherPersonaState, wid: string): Promise<{ ok: boolean; reason: string }> {
+  const r = reassureWearer(p, wid);
+  if (r.ok) await sendPulseEvent(p, wid, { event: "brake_release", brakeKind: "focus", delta: -15, reason: "reassured" });
+  return r;
+}
+
+async function performTugLeash(p: TetherPersonaState, wid: string): Promise<{ ok: boolean; reason: string }> {
+  const r = tugLeashForWearer(p, wid);
+  if (r.ok) {
+    dropHeldTier1ForWearer(wid);
+    await sendPulseEvent(p, wid, { event: "excitation_delta", delta: 10, composureDelta: -12, reason: "leash tug" });
+  }
+  return r;
+}
+
+async function editExistingRestraint(
+  p: TetherPersonaState,
+  restraintId: string,
+  opts: Partial<TetherRestraint> & { archetype: TetherArchetype }
+): Promise<{ ok: boolean; reason: string; restraint?: TetherRestraint }> {
+  if (!passesAdultGate()) return { ok: false, reason: LOCK_HELP_TEXT };
+  const existing = p.restraints[restraintId];
+  if (!existing) return { ok: false, reason: "Restraint not found." };
+  if (!isValidKnownAdultEntity(existing.wearerId)) return { ok: false, reason: "Wearer must be an adult." };
+  const nextLockMode = opts.lockMode || "none";
+  const nextKeyholderId = nextLockMode === "none" ? existing.keyholderId : (opts.keyholderId || activePersonaId);
+  if (nextLockMode !== "none" && nextKeyholderId && !isValidKnownAdultEntity(nextKeyholderId)) {
+    return { ok: false, reason: "Selected keyholder must be an adult." };
+  }
+  await ensureFreshPulseLimitsForContact(existing.wearerId);
+  p = ensurePersona(activePersonaId);
+  const current = p.restraints[restraintId];
+  if (!current) return { ok: false, reason: "Restraint no longer exists." };
+
+  const def = ARCHETYPE_MAP[opts.archetype] || ARCHETYPE_MAP[current.archetype];
+  const candidate: TetherRestraint = {
+    ...current,
+    archetype: def.id,
+    zone: def.zone,
+    name: String(opts.name || "").trim() ? String(opts.name).trim().slice(0, 64) : `${(opts.material || current.material).charAt(0).toUpperCase() + (opts.material || current.material).slice(1)} ${def.label}`,
+    material: opts.material || current.material,
+    tightness: opts.tightness || current.tightness,
+    handPosition: def.id === "wrist_cuffs" ? (opts.handPosition || current.handPosition || "front") : current.handPosition,
+    selfLink: (def.id === "wrist_cuffs" || def.id === "ankle_cuffs" || def.id === "elbow_cuffs" || def.id === "knee_cuffs" || def.id === "thigh_cuffs")
+      ? (opts.selfLink || current.selfLink || (def.id === "thigh_cuffs" ? "unlinked" : "short"))
+      : current.selfLink,
+    visionLevel: (def.id === "blindfold" || def.id === "hood") ? (opts.visionLevel || current.visionLevel || "blackout") : current.visionLevel,
+    hearingLevel: def.id === "ear_plugs" ? (opts.hearingLevel || current.hearingLevel || "muffled") : current.hearingLevel,
+    gagStyle: def.id === "gag" ? (opts.gagStyle || current.gagStyle || "ball") : current.gagStyle,
+    collarStyle: def.id === "collar" ? (opts.collarStyle || current.collarStyle || "standard") : current.collarStyle,
+    beltStyle: def.id === "belt_anchor" ? (opts.beltStyle || current.beltStyle || "belt") : current.beltStyle,
+    hoodStyle: def.id === "hood" ? (opts.hoodStyle || current.hoodStyle || "full_hood") : current.hoodStyle,
+    hoodCoversMouth: def.id === "hood" ? opts.hoodCoversMouth === true : false,
+    hoodCoversEars: def.id === "hood" ? opts.hoodCoversEars === true : false,
+    leashAttached: def.id === "collar" ? opts.leashAttached === true : false,
+    orgasmLockModifier: (def.id === "chastity_belt" || def.id === "chastity_cage") ? opts.orgasmLockModifier !== false : false,
+    concealment: opts.concealment === "under_clothes" || opts.concealment === "exposed" ? opts.concealment : "auto",
+    lockMode: nextLockMode,
+    keyholderId: nextLockMode === "none" ? current.keyholderId : nextKeyholderId,
+    knowsKeyholder: opts.knowsKeyholder !== false,
+    keyLocation: String(opts.keyLocation || "").slice(0, 80),
+    connectionMode: opts.connectionMode === "bluetooth" ? "bluetooth" : "wifi",
+    hookAEnabled: opts.hookAEnabled !== false,
+    accessorySlot: String(opts.accessorySlot || "").slice(0, 24),
+    v5Tags: String(opts.v5Tags || "").slice(0, 120),
+    note: String(opts.note || "").slice(0, 160),
+    updatedAt: Date.now()
+  };
+
+  const nowTs = currentNowTs();
+  if (candidate.lockMode !== "none") {
+    if (current.lockMode === "none" || current.lockedSinceTs === null) candidate.lockedSinceTs = nowTs;
+    if (candidate.lockMode === "timed" || candidate.lockMode === "timed_keyholder") {
+      const mins = typeof opts.timerDurationMin === "number" && opts.timerDurationMin > 0 ? Math.floor(opts.timerDurationMin) : (current.timerDurationMin || 60);
+      if (current.unlockAtTs === null || opts.timerDurationMin !== current.timerDurationMin) {
+        candidate.timerDurationMin = mins;
+        candidate.unlockAtTs = nowTs + mins;
+        candidate.timerReady = false;
+      }
+    } else {
+      candidate.timerDurationMin = null;
+      candidate.unlockAtTs = null;
+      candidate.timerReady = false;
+    }
+  } else {
+    candidate.lockedSinceTs = null;
+    candidate.unlockAtTs = null;
+    candidate.timerDurationMin = null;
+    candidate.pausedRemainingMin = null;
+    candidate.pausedLockedElapsedMin = null;
+    candidate.timerReady = false;
+    candidate.outOfRange = false;
+  }
+
+  if (current.equipped) {
+    const lim = checkHardLimitsForRestraint(current.wearerId, candidate);
+    if (!lim.ok) return { ok: false, reason: `${getCharacterName(current.wearerId)} has a hard limit: "${lim.term}".` };
+    const col = checkZoneCollisions(p, current.wearerId, candidate, [current.restraintId]);
+    if (!col.ok) return { ok: false, reason: col.reason };
+    const isTighter = TIGHTNESS_ORDER[candidate.tightness] > TIGHTNESS_ORDER[current.tightness];
+    const isNewLock = current.lockMode === "none" && candidate.lockMode !== "none";
+    const escalated = isTighter || isNewLock || (candidate.hoodCoversMouth && !current.hoodCoversMouth) || (candidate.hoodCoversEars && !current.hoodCoversEars);
+    if (escalated) {
+      const con = checkOfflineEscalationConsent(current.wearerId, `updating ${candidate.name}`, candidate.tightness === "strict" || isNewLock, candidate);
+      if (!con.accepted) return { ok: false, reason: con.reply };
+    }
+  }
+
+  const prevConcealed = current.effectiveConcealed;
+  const prevHookA = current.hookAEnabled;
+  const prevLocked = current.lockMode !== "none";
+  candidate.effectiveConcealed = computeEffectiveConcealed(p, candidate);
+  p.restraints[restraintId] = candidate;
+
+  if (candidate.equipped) {
+    const ws = ensureWearerState(p, candidate.wearerId);
+    ws.controlEpoch++;
+    dropHeldTier1ForWearer(candidate.wearerId);
+    deriveWearerState(p, candidate.wearerId);
+    if (candidate.hookAEnabled && !candidate.effectiveConcealed) {
+      if (!candidate.inOutfitApp || prevConcealed || !prevHookA) {
+        await syncRestraintAddToDressr(candidate);
+      } else if (prevLocked !== (candidate.lockMode !== "none")) {
+        await syncRestraintLockToDressr(candidate, candidate.lockMode !== "none", false);
+      }
+    } else if (candidate.inOutfitApp) {
+      await syncRestraintRemoveFromDressr(candidate, { force: true, restoreReplaced: !candidate.effectiveConcealed || !candidate.hookAEnabled });
+    }
+    await syncPulseModifierForWearer(p, candidate.wearerId);
+    scheduleRealTimer();
+  }
+  return { ok: true, reason: `Updated ${candidate.name}.`, restraint: candidate };
 }
 
 // ============================================================================
@@ -4016,6 +4245,9 @@ function ingestPulseSnapshot(data: any): void {
     const ps = (entry.profileSummary && typeof entry.profileSummary === "object") ? entry.profileSummary : undefined;
     if (ps && Array.isArray(ps.limits)) {
       pulseSupportsV116 = true;
+      pulseSupportsLimitsByChar[cid] = true;
+    } else if (ps) {
+      pulseSupportsLimitsByChar[cid] = false;
     }
     pulseByChar[cid] = {
       arousal: Number(entry.arousal || 0),
@@ -4069,7 +4301,9 @@ async function handlePulseMessage(type: string, data: any): Promise<void> {
       const conflicts = findLimitConflictsForWearer(p, r.wearerId);
       if (conflicts.length > 0) {
         const sig = computeLimitConflictSignature(p, r.wearerId, conflicts);
-        if (dismissedLimitConflictSig[r.wearerId] !== sig) {
+        if (dismissedLimitConflictSigByWearer[r.wearerId] !== sig) {
+          limitConflictWearerId = r.wearerId;
+          limitConflictIds = conflicts;
           setNotice(`${getCharacterName(r.wearerId)} is wearing gear that conflicts with a hard limit.`, "warn");
         }
       }
@@ -5495,7 +5729,7 @@ function getWearerKeyholderIds(p: TetherPersonaState, wearerId: string): string[
   const ids: string[] = [];
   for (let i = 0; i < worn.length; i++) {
     const kid = worn[i].keyholderId;
-    if (kid && worn[i].lockMode !== "none" && kid !== wearerId && isValidKnownAdultEntity(kid) && ids.indexOf(kid) < 0) {
+    if (kid && worn[i].lockMode !== "none" && kid !== wearerId && kid !== activePersonaId && kid !== PROTAGONIST_ID && isValidKnownAdultEntity(kid) && ids.indexOf(kid) < 0) {
       ids.push(kid);
     }
   }
@@ -7332,9 +7566,11 @@ async function handleReplyRewrite(data: any): Promise<void> {
 
 const C = {
   bg: "#0f172a",
-  card: "#1e293b",
-  surfaceAlt: "#162033",
+  card: "#182235",
+  surfaceAlt: "#1e2a40",
   border: "#334155",
+  hairline: "rgba(255,255,255,0.09)",
+  hairlineSoft: "rgba(255,255,255,0.06)",
   text: "#f8fafc",
   subtext: "#cbd5e1",
   muted: "#94a3b8",
@@ -7347,6 +7583,13 @@ const C = {
   info: "#38bdf8"
 };
 
+const ARCHETYPE_GROUPS: { title: string; ids: TetherArchetype[] }[] = [
+  { title: "Limbs", ids: ["wrist_cuffs", "ankle_cuffs", "elbow_cuffs", "knee_cuffs", "thigh_cuffs", "mitts", "spreader_bar", "ballet_boots"] },
+  { title: "Head & Sensory", ids: ["collar", "blindfold", "gag", "ear_plugs", "hood"] },
+  { title: "Torso & Groin", ids: ["harness", "belt_anchor", "chastity_belt", "chastity_cage", "crotch_rope", "clamps"] },
+  { title: "Full-Body & Heavy", ids: ["armbinder", "straightjacket", "sleep_sack"] }
+];
+
 function setNotice(text: string, kind: "info" | "ok" | "warn" | "error" = "info"): void {
   statusNotice = text;
   statusNoticeKind = kind;
@@ -7356,14 +7599,18 @@ function txt(text: string, style: Record<string, any> = {}): ExtUiNode {
   return { kind: "text", text, style: { color: C.text, fontSize: "12px", ...style } };
 }
 
+function fieldLabel(text: string): ExtUiNode {
+  return txt(text, { fontSize: "11px", color: C.subtext, fontWeight: "600" });
+}
+
 function inputStyle(extra: Record<string, any> = {}): Record<string, any> {
   return {
     width: "100%",
     background: C.surfaceAlt,
     color: C.text,
-    border: `1px solid ${C.border}`,
-    borderRadius: "6px",
-    padding: "5px 7px",
+    border: `1px solid ${C.hairline}`,
+    borderRadius: "7px",
+    padding: "6px 8px",
     fontSize: "12px",
     ...extra
   };
@@ -7373,9 +7620,9 @@ function sectionStyle(): Record<string, any> {
   return {
     color: C.text,
     background: C.card,
-    border: `1px solid ${C.border}`,
-    borderRadius: "8px",
-    padding: "8px",
+    border: `1px solid ${C.hairlineSoft}`,
+    borderRadius: "10px",
+    padding: "9px",
     gap: "6px"
   };
 }
@@ -7383,18 +7630,18 @@ function sectionStyle(): Record<string, any> {
 function btn(text: string, actionId: string, payload: any = {}, style: Record<string, any> = {}, disabled = false): ExtUiNode {
   const baseStyle: Record<string, any> = {
     padding: "5px 8px",
-    borderRadius: "6px",
-    border: `1px solid ${C.border}`,
+    borderRadius: "7px",
+    border: `1px solid ${C.hairline}`,
     background: C.surfaceAlt,
     color: C.text,
-    fontSize: "12px",
+    fontSize: "11.5px",
     ...style
   };
   if (disabled) {
-    baseStyle.opacity = "0.45";
+    baseStyle.opacity = "0.42";
     baseStyle.background = "#151d2e";
     baseStyle.color = "#64748b";
-    baseStyle.border = "1px solid #263144";
+    baseStyle.border = `1px solid ${C.hairlineSoft}`;
   }
   return {
     kind: "button",
@@ -7406,16 +7653,15 @@ function btn(text: string, actionId: string, payload: any = {}, style: Record<st
   };
 }
 
-function chip(text: string, color = C.subtext, bg = C.surfaceAlt): ExtUiNode {
+function chip(text: string, color = C.subtext, bg = "rgba(255,255,255,0.06)"): ExtUiNode {
   return {
     kind: "box",
     style: {
-      padding: "2px 6px",
-      borderRadius: "10px",
-      background: bg,
-      border: `1px solid ${C.border}`
+      padding: "2px 7px",
+      borderRadius: "999px",
+      background: bg
     },
-    content: [txt(text, { color, fontSize: "10px" })]
+    content: [txt(text, { color, fontSize: "10px", fontWeight: "600" })]
   };
 }
 
@@ -7473,8 +7719,8 @@ function navBar(): ExtUiNode {
       "nav:tab",
       { tab: t.id },
       currentTab === t.id
-        ? { flex: "1", background: C.accent, border: `1px solid ${C.accentBright}`, color: "#ffffff", fontSize: "11px" }
-        : { flex: "1", background: C.card, color: C.subtext, fontSize: "11px" }
+        ? { flex: "1", padding: "6px 3px", whiteSpace: "nowrap", background: C.accent, border: `1px solid ${C.accentBright}`, color: "#ffffff", fontSize: "11px", fontWeight: "700" }
+        : { flex: "1", padding: "6px 3px", whiteSpace: "nowrap", background: C.card, color: C.subtext, fontSize: "11px" }
     ))
   };
 }
@@ -7510,6 +7756,7 @@ function buildLegacyFallbackBox(): ExtUiNode | null {
     style: sectionStyle(),
     content: [
       txt("Host API 1.12 detected: live per-chat injection is unavailable. Copy the restraint note below if needed.", { color: C.warn, fontSize: "11px" }),
+      fieldLabel("Copy restraint note"),
       {
         kind: "multilineTextInput",
         fieldKey: "legacy_copy_note",
@@ -7529,9 +7776,15 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
 
   const nowTs = currentNowTs();
   const wearerIds: string[] = [];
+  let totalWorn = 0;
+  let firstTimed: TetherRestraint | null = null;
   for (const rid of Object.keys(p.restraints)) {
     const r = p.restraints[rid];
-    if (r && r.equipped && wearerIds.indexOf(r.wearerId) < 0) wearerIds.push(r.wearerId);
+    if (r && r.equipped) {
+      totalWorn++;
+      if (wearerIds.indexOf(r.wearerId) < 0) wearerIds.push(r.wearerId);
+      if (!firstTimed && (r.lockMode === "timed" || r.lockMode === "timed_keyholder")) firstTimed = r;
+    }
   }
 
   // Always-visible global Release All button
@@ -7539,17 +7792,69 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
     kind: "row",
     style: { gap: "6px", width: "100%", alignItems: "center" },
     content: [
-      btn("🛑 Release All", "act:release_all", {}, { flex: "1", background: C.danger, border: `1px solid ${C.dangerText}`, color: "#ffffff", fontWeight: "700" }),
-      btn("+ Gear / Sets", "nav:tab", { tab: "gear" }, { background: C.accent, color: "#ffffff" })
+      btn(
+        totalWorn > 0 ? `🛑 Release All (${totalWorn})` : "🛑 Release All",
+        "act:release_all",
+        {},
+        totalWorn > 0
+          ? { flex: "1", background: C.danger, border: `1px solid ${C.dangerText}`, color: "#ffffff", fontWeight: "700" }
+          : { flex: "1", background: "rgba(185,28,28,0.22)", border: `1px solid rgba(252,165,165,0.28)`, color: C.dangerText, fontWeight: "600" }
+      ),
+      btn("+ Gear / Sets", "nav:tab", { tab: "gear" }, { background: C.accent, color: "#ffffff", fontWeight: "600" })
     ]
   });
+
+  // Render limit-conflict banners across all wearers (visible even before opening Profiles)
+  for (let wi = 0; wi < wearerIds.length; wi++) {
+    const wid = wearerIds[wi];
+    const activeConflicts = getActiveLimitConflictsForWearer(p, wid);
+    if (activeConflicts.length > 0) {
+      const names = activeConflicts.map(id => (p.restraints[id] ? p.restraints[id].name : id)).join(", ");
+      nodes.push({
+        kind: "column",
+        style: { padding: "8px", borderRadius: "8px", background: "rgba(220,38,38,0.16)", border: `1px solid ${C.dangerText}`, gap: "6px" },
+        content: [
+          txt(`${getCharacterName(wid)}: ${names} conflicts with a hard limit. Not auto-removed.`, { color: C.dangerText, fontSize: "11px" }),
+          {
+            kind: "row",
+            style: { gap: "6px" },
+            content: [
+              btn("Take off", "prof:remove_conflicts", { wearerId: wid }, { background: C.danger, color: "#fff", fontSize: "11px", flex: "1" }),
+              btn("Keep", "prof:keep_conflicts", { wearerId: wid }, { background: C.card, color: C.subtext, fontSize: "11px", flex: "1" })
+            ]
+          }
+        ]
+      });
+    }
+  }
+
+  // Render Dressr import hints for unbound wearers (not covered by the wearerIds loop below)
+  const unboundImports = dressrImportHints.filter(c => wearerIds.indexOf(c.wearerId) < 0);
+  if (unboundImports.length > 0) {
+    nodes.push({
+      kind: "column",
+      style: sectionStyle(),
+      content: [
+        fieldLabel("Detected in Dressr"),
+        ...unboundImports.map(ch => ({
+          kind: "row" as const,
+          style: { gap: "5px", alignItems: "center", background: C.surfaceAlt, padding: "5px 7px", borderRadius: "7px", flexWrap: "wrap" },
+          content: [
+            txt(`Import ${ch.label} for ${getCharacterName(ch.wearerId)}?`, { fontSize: "11px", color: C.info, flex: "1" }),
+            btn("Import", "dressr:import", { chipId: ch.id }, { fontSize: "10.5px", padding: "4px 7px", background: C.accent, color: "#fff" }),
+            btn("Dismiss", "dressr:dismiss_import", { chipId: ch.id }, { fontSize: "10.5px", padding: "4px 7px" })
+          ]
+        }))
+      ]
+    });
+  }
 
   if (wearerIds.length === 0) {
     nodes.push({
       kind: "column",
       style: sectionStyle(),
       content: [
-        txt("No active restraints.", { color: C.subtext, fontSize: "13px" }),
+        txt("No active restraints.", { color: C.subtext, fontSize: "13px", fontWeight: "600" }),
         txt("Open Gear & Sets to equip items or apply a Quick Set.", { color: C.muted, fontSize: "11px" })
       ]
     });
@@ -7569,39 +7874,43 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       style: { justifyContent: "space-between", alignItems: "center", width: "100%" },
       content: [
         txt(`⛓️ ${wName} (${worn.length})`, { fontSize: "14px", fontWeight: "700", color: C.text }),
-        btn("Release", "act:release_wearer", { wearerId: wid }, { background: C.danger, color: "#fff", fontSize: "11px", padding: "3px 6px" })
+        btn("Release", "act:release_wearer", { wearerId: wid }, { background: C.danger, color: "#fff", fontSize: "11px", padding: "4px 8px" })
       ]
     });
 
-    // Constraint chips
-    const chips: ExtUiNode[] = [
-      chip(`hands: ${ws.handsState.replace(/_/g, " ")}`),
-      chip(`dex: ${ws.dexterity}`),
-      chip(`phone: ${ws.phoneAccess}`),
-      chip(`mob: ${ws.mobility.replace(/_/g, " ")}`),
-      chip(`sight: ${ws.sightState}`),
-      chip(`speech: ${ws.speechState}`),
-      chip(`hear: ${ws.hearingState}`),
-      chip(`chastity: ${ws.chastityState}`),
-      chip(`posture: ${ws.posture.replace(/_/g, " ")}`)
-    ];
-    if (ws.anchor) chips.push(chip(`anchor: ${ws.anchor.label} (${ws.anchor.slack})`, C.warn));
-    // 1.1.1: Bluetooth range notes (section 4.6). Before this, the card showed neither note.
-    const btWorn = getEquippedRestraints(p, wid).filter(r => r.lockMode === "remote_smart" && r.connectionMode === "bluetooth");
+    // Non-default constraint chips only, color-coded by severity
+    const chips: ExtUiNode[] = [];
+    if (ws.handsState !== "free") chips.push(chip(`hands: ${ws.handsState.replace(/_/g, " ")}`, C.info, "rgba(56,189,248,0.14)"));
+    if (ws.dexterity !== "normal") chips.push(chip(`dex: ${ws.dexterity.replace(/_/g, " ")}`, ws.dexterity === "unavailable" ? C.warn : C.info, ws.dexterity === "unavailable" ? "rgba(245,158,11,0.15)" : "rgba(56,189,248,0.14)"));
+    if (ws.phoneAccess !== "normal") chips.push(chip(`phone: ${ws.phoneAccess}`, ws.phoneAccess === "impossible" ? C.dangerText : C.info, ws.phoneAccess === "impossible" ? "rgba(220,38,38,0.18)" : "rgba(56,189,248,0.14)"));
+    if (ws.mobility !== "free") {
+      const mColor = ws.mobility === "immobilized" ? C.dangerText : (ws.mobility === "tethered" || ws.mobility === "tethered_tight") ? C.warn : C.info;
+      const mBg = ws.mobility === "immobilized" ? "rgba(220,38,38,0.18)" : (ws.mobility === "tethered" || ws.mobility === "tethered_tight") ? "rgba(245,158,11,0.15)" : "rgba(56,189,248,0.14)";
+      chips.push(chip(`mob: ${ws.mobility.replace(/_/g, " ")}`, mColor, mBg));
+    }
+    if (ws.sightState !== "clear") chips.push(chip(`sight: ${ws.sightState}`, ws.sightState === "blindfolded" ? C.warn : C.info, ws.sightState === "blindfolded" ? "rgba(245,158,11,0.15)" : "rgba(56,189,248,0.14)"));
+    if (ws.speechState !== "clear") chips.push(chip(`speech: ${ws.speechState}`, ws.speechState === "muffled" ? C.warn : C.info, ws.speechState === "muffled" ? "rgba(245,158,11,0.15)" : "rgba(56,189,248,0.14)"));
+    if (ws.hearingState !== "clear") chips.push(chip(`hear: ${ws.hearingState}`, ws.hearingState === "blocked" ? C.warn : C.info, ws.hearingState === "blocked" ? "rgba(245,158,11,0.15)" : "rgba(56,189,248,0.14)"));
+    if (ws.chastityState !== "none") chips.push(chip(`chastity: ${ws.chastityState}`, ws.chastityState === "locked" ? C.warn : C.subtext, ws.chastityState === "locked" ? "rgba(245,158,11,0.15)" : "rgba(255,255,255,0.06)"));
+    if (ws.posture !== "standing") chips.push(chip(`posture: ${ws.posture.replace(/_/g, " ")}`, C.info, "rgba(56,189,248,0.14)"));
+    if (ws.anchor) chips.push(chip(`anchor: ${ws.anchor.label} (${ws.anchor.slack})`, C.warn, "rgba(245,158,11,0.15)"));
+    // 1.1.1: Bluetooth range notes (section 4.6).
+    const btWorn = worn.filter(r => r.lockMode === "remote_smart" && r.connectionMode === "bluetooth");
     for (let bi = 0; bi < btWorn.length; bi++) {
-      if (btWorn[bi].outOfRange) chips.push(chip(`📡 ${btWorn[bi].name}: Out of range`, C.warn));
+      if (btWorn[bi].outOfRange) chips.push(chip(`📡 ${btWorn[bi].name}: Out of range`, C.warn, "rgba(245,158,11,0.15)"));
       else if (rangeUnverifiedByRestraint[btWorn[bi].restraintId]) chips.push(chip(`📡 ${btWorn[bi].name}: Range unverified`, C.muted));
     }
     // Vibes active synergy pill (Section 9.3)
     const vActive = vibesActiveByWearer[wid];
     if (state.settings.integrations.vibes && vActive && vActive.length > 0 && (ws.handsState !== "free" || ws.chastityState === "locked")) {
-      chips.push(chip("📳 Vibes active", C.accentBright));
+      chips.push(chip("📳 Vibes active", C.accentBright, "rgba(251,113,133,0.16)"));
     }
     // External Teasr / Dressr groin lock badge (Section 9.4)
     const extGroin = externalGroinLockByWearer[wid];
     if (state.settings.integrations.teasr && extGroin && extGroin.locked) {
-      chips.push(chip(`🔒 ${extGroin.name || "External chastity"}${extGroin.keyholder ? " (" + extGroin.keyholder + ")" : ""}`, C.warn));
+      chips.push(chip(`🔒 ${extGroin.name || "External chastity"}${extGroin.keyholder ? " (" + extGroin.keyholder + ")" : ""}`, C.warn, "rgba(245,158,11,0.15)"));
     }
+    if (chips.length === 0) chips.push(chip("No active physical limits", C.muted));
     cardContent.push({ kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: chips });
 
     // Pulse event badges (Section 7)
@@ -7609,30 +7918,30 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
     if (pNotice && pNotice.overstimBadge) {
       cardContent.push({
         kind: "row",
-        style: { gap: "6px", alignItems: "center", background: "rgba(251,113,133,0.14)", padding: "5px 6px", borderRadius: "6px", border: `1px solid ${C.accentBright}` },
+        style: { gap: "6px", alignItems: "center", background: "rgba(251,113,133,0.14)", padding: "5px 7px", borderRadius: "7px", border: `1px solid ${C.accentBright}` },
         content: [
           txt("Check in / loosen?", { color: C.accentBright, fontSize: "11px", flex: "1" }),
-          btn("Dismiss", "pulse:dismiss_overstim", { wearerId: wid }, { fontSize: "10px", padding: "2px 6px" })
+          btn("Dismiss", "pulse:dismiss_overstim", { wearerId: wid }, { fontSize: "10.5px", padding: "3px 7px" })
         ]
       });
     }
     if (pNotice && pNotice.tensionBroke) {
       cardContent.push({
         kind: "row",
-        style: { gap: "6px", alignItems: "center", background: "rgba(56,189,248,0.14)", padding: "5px 6px", borderRadius: "6px", border: `1px solid ${C.info}` },
+        style: { gap: "6px", alignItems: "center", background: "rgba(56,189,248,0.14)", padding: "5px 7px", borderRadius: "7px", border: `1px solid ${C.info}` },
         content: [
           txt("Tension broke", { color: C.info, fontSize: "11px", flex: "1" }),
-          btn("OK", "pulse:dismiss_tension", { wearerId: wid }, { fontSize: "10px", padding: "2px 6px" })
+          btn("OK", "pulse:dismiss_tension", { wearerId: wid }, { fontSize: "10.5px", padding: "3px 7px" })
         ]
       });
     }
 
-    // Keyholder AI controller row (Section 6)
+    // Keyholder AI controller row (Section 6 — contact keyholders only)
     const khIds = getWearerKeyholderIds(p, wid);
     if (khIds.length > 0) {
       const activeKh = pickKeyholderForWearer(p, wid) || khIds[0];
       const khRow: ExtUiNode[] = [
-        btn(`Let ${getCharacterName(activeKh)} act now`, "keyholder:act_now", { wearerId: wid }, { background: C.accent, color: "#fff", fontSize: "11px", padding: "3px 7px" })
+        btn(`Let ${getCharacterName(activeKh)} act now`, "keyholder:act_now", { wearerId: wid }, { background: C.accent, color: "#fff", fontSize: "11px", padding: "4px 8px" })
       ];
       if (khIds.length > 1) {
         for (let ki = 0; ki < khIds.length; ki++) {
@@ -7641,7 +7950,7 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
             getCharacterName(kid),
             "keyholder:select",
             { wearerId: wid, keyholderId: kid },
-            kid === activeKh ? { background: C.info, color: "#000", fontSize: "10px", padding: "2px 5px" } : { fontSize: "10px", padding: "2px 5px" }
+            kid === activeKh ? { background: C.info, color: "#000", fontSize: "10px", padding: "3px 6px" } : { fontSize: "10px", padding: "3px 6px" }
           ));
         }
       }
@@ -7655,7 +7964,7 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
             ov,
             "keyholder:set_override",
             { wearerId: wid, mode: ov },
-            (ws.keyholderAiOverride || "inherit") === ov ? { background: C.accent, color: "#fff", fontSize: "10px", padding: "2px 5px" } : { fontSize: "10px", padding: "2px 5px" }
+            (ws.keyholderAiOverride || "inherit") === ov ? { background: C.accent, color: "#fff", fontSize: "10px", padding: "3px 6px" } : { fontSize: "10px", padding: "3px 6px" }
           ))
         ]
       });
@@ -7667,11 +7976,11 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       const ch = rmChips[ci];
       cardContent.push({
         kind: "row",
-        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "5px 7px", borderRadius: "7px", flexWrap: "wrap" },
         content: [
-          txt(`${ch.name} came off in Dressr.`, { fontSize: "10px", color: C.warn, flex: "1" }),
-          btn("Take off", "dressr:take_off", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" }),
-          btn("Put back on", "dressr:put_back", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" })
+          txt(`${ch.name} came off in Dressr.`, { fontSize: "10.5px", color: C.warn, flex: "1" }),
+          btn("Take off", "dressr:take_off", { id: ch.restraintId }, { fontSize: "10px", padding: "3px 6px" }),
+          btn("Put back on", "dressr:put_back", { id: ch.restraintId }, { fontSize: "10px", padding: "3px 6px" })
         ]
       });
     }
@@ -7680,11 +7989,11 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       const ch = ulChips[ci];
       cardContent.push({
         kind: "row",
-        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "5px 7px", borderRadius: "7px", flexWrap: "wrap" },
         content: [
-          txt(`${ch.name} unlocked in Dressr.`, { fontSize: "10px", color: C.warn, flex: "1" }),
-          btn("Unlock", "dressr:unlock_here", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" }),
-          btn("Lock again", "dressr:relock", { id: ch.restraintId }, { fontSize: "10px", padding: "2px 5px" })
+          txt(`${ch.name} unlocked in Dressr.`, { fontSize: "10.5px", color: C.warn, flex: "1" }),
+          btn("Unlock", "dressr:unlock_here", { id: ch.restraintId }, { fontSize: "10px", padding: "3px 6px" }),
+          btn("Lock again", "dressr:relock", { id: ch.restraintId }, { fontSize: "10px", padding: "3px 6px" })
         ]
       });
     }
@@ -7693,11 +8002,11 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       const ch = t1UlChips[ci];
       cardContent.push({
         kind: "row",
-        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "5px 7px", borderRadius: "7px", flexWrap: "wrap" },
         content: [
-          txt(`${ch.actorName} opened ${ch.restraintName}?`, { fontSize: "10px", color: C.info, flex: "1" }),
-          btn("Unlock", "tier1:accept_unlock", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" }),
-          btn("Keep locked", "tier1:keep_locked", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" })
+          txt(`${ch.actorName} opened ${ch.restraintName}?`, { fontSize: "10.5px", color: C.info, flex: "1" }),
+          btn("Unlock", "tier1:accept_unlock", { chipId: ch.id }, { fontSize: "10px", padding: "3px 6px" }),
+          btn("Keep locked", "tier1:keep_locked", { chipId: ch.id }, { fontSize: "10px", padding: "3px 6px" })
         ]
       });
     }
@@ -7706,11 +8015,11 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       const ch = t1SwChips[ci];
       cardContent.push({
         kind: "row",
-        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "5px 7px", borderRadius: "7px", flexWrap: "wrap" },
         content: [
-          txt(`Swap ${ch.oldName} for ${ch.candidate.name}?`, { fontSize: "10px", color: C.info, flex: "1" }),
-          btn("Swap", "tier1:accept_swap", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" }),
-          btn("Keep", "tier1:dismiss_swap", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" })
+          txt(`Swap ${ch.oldName} for ${ch.candidate.name}?`, { fontSize: "10.5px", color: C.info, flex: "1" }),
+          btn("Swap", "tier1:accept_swap", { chipId: ch.id }, { fontSize: "10px", padding: "3px 6px" }),
+          btn("Keep", "tier1:dismiss_swap", { chipId: ch.id }, { fontSize: "10px", padding: "3px 6px" })
         ]
       });
     }
@@ -7719,11 +8028,11 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       const ch = impChips[ci];
       cardContent.push({
         kind: "row",
-        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "4px 6px", borderRadius: "6px" },
+        style: { gap: "4px", alignItems: "center", background: C.surfaceAlt, padding: "5px 7px", borderRadius: "7px", flexWrap: "wrap" },
         content: [
-          txt(`Import ${ch.label} from Dressr?`, { fontSize: "10px", color: C.info, flex: "1" }),
-          btn("Import", "dressr:import", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" }),
-          btn("Dismiss", "dressr:dismiss_import", { chipId: ch.id }, { fontSize: "10px", padding: "2px 5px" })
+          txt(`Import ${ch.label} from Dressr?`, { fontSize: "10.5px", color: C.info, flex: "1" }),
+          btn("Import", "dressr:import", { chipId: ch.id }, { fontSize: "10px", padding: "3px 6px", background: C.accent, color: "#fff" }),
+          btn("Dismiss", "dressr:dismiss_import", { chipId: ch.id }, { fontSize: "10px", padding: "3px 6px" })
         ]
       });
     }
@@ -7732,10 +8041,10 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
     if (ws.comfortWarned) {
       cardContent.push({
         kind: "row",
-        style: { gap: "6px", alignItems: "center", background: "rgba(245,158,11,0.14)", padding: "5px 6px", borderRadius: "6px", border: `1px solid ${C.warn}` },
+        style: { gap: "6px", alignItems: "center", background: "rgba(245,158,11,0.14)", padding: "5px 7px", borderRadius: "7px", border: `1px solid ${C.warn}` },
         content: [
           txt("Comfort check-in due", { color: C.warn, fontSize: "11px", flex: "1" }),
-          btn("Check-in OK", "act:comfort_ok", { wearerId: wid }, { fontSize: "11px", padding: "2px 6px", background: C.card, color: C.ok })
+          btn("Check-in OK", "act:comfort_ok", { wearerId: wid }, { fontSize: "11px", padding: "3px 7px", background: C.card, color: C.ok })
         ]
       });
     }
@@ -7749,36 +8058,55 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
         else if (r.unlockAtTs !== null) badges.push(`${formatDuration(Math.max(0, r.unlockAtTs - nowTs))} left`);
         else badges.push(r.lockMode.replace(/_/g, " "));
         if (r.lockedSinceTs !== null) badges.push(`Locked ${formatDuration(Math.max(0, nowTs - r.lockedSinceTs))}`);
+        if (!r.knowsKeyholder) badges.push("secret holder");
       }
-      if (r.keyLocation) badges.push(`Key: ${r.keyLocation}`);
+      if (r.keyLocation && r.knowsKeyholder) badges.push(`Key: ${r.keyLocation}`);
 
+      const removeArmed = pendingDeleteRestraintId === r.restraintId;
       const rowBtns: ExtUiNode[] = [
-        btn("Tighten", "act:tighten", { id: r.restraintId }, { fontSize: "10px", padding: "3px 5px" }, r.tightness === "strict"),
-        btn("Loosen", "act:loosen", { id: r.restraintId }, { fontSize: "10px", padding: "3px 5px" }, r.tightness === "light"),
-        btn("Struggle", "act:struggle", { id: r.restraintId }, { fontSize: "10px", padding: "3px 5px" })
+        btn("Tighten", "act:tighten", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px" }, r.tightness === "strict"),
+        btn("Loosen", "act:loosen", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px" }, r.tightness === "light"),
+        btn("Struggle", "act:struggle", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px" })
       ];
       if (slipFreeOfferId === r.restraintId && r.lockMode === "none") {
-        rowBtns.push(btn("Slip Free", "act:slip_free", { id: r.restraintId }, { fontSize: "10px", padding: "3px 5px", background: C.ok, color: "#0f172a" }));
+        rowBtns.push(btn("Slip Free", "act:slip_free", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", background: C.ok, color: "#0f172a", fontWeight: "700" }));
       }
-      if (r.lockMode === "timed" || r.lockMode === "timed_keyholder") {
-        rowBtns.push(btn("+15m", "act:add_time", { id: r.restraintId, minutes: 15 }, { fontSize: "10px", padding: "3px 5px" }));
-        rowBtns.push(btn("+1h", "act:add_time", { id: r.restraintId, minutes: 60 }, { fontSize: "10px", padding: "3px 5px" }));
-        rowBtns.push(btn("+6h", "act:add_time", { id: r.restraintId, minutes: 360 }, { fontSize: "10px", padding: "3px 5px" }));
-        rowBtns.push(btn("+1d", "act:add_time", { id: r.restraintId, minutes: 1440 }, { fontSize: "10px", padding: "3px 5px" }));
-      }
+      rowBtns.push(btn("Edit", "act:edit_restraint", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", color: C.info }));
       if (r.lockMode !== "none") {
-        rowBtns.push(btn("Unlock", "act:unlock", { id: r.restraintId }, { fontSize: "10px", padding: "3px 5px", color: C.ok }));
+        rowBtns.push(btn("Unlock", "act:unlock", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", color: C.ok }));
       }
-      rowBtns.push(btn("Remove", "act:unequip", { id: r.restraintId }, { fontSize: "10px", padding: "3px 5px", color: C.dangerText }));
+      rowBtns.push(btn(
+        removeArmed ? "Confirm Remove?" : "Remove",
+        "act:unequip",
+        { id: r.restraintId },
+        removeArmed
+          ? { fontSize: "10.5px", padding: "4px 7px", background: C.danger, color: "#ffffff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
+          : { fontSize: "10.5px", padding: "4px 7px", color: C.dangerText }
+      ));
+
+      const rCardContent: ExtUiNode[] = [
+        txt(`${r.name}`, { fontWeight: "700", fontSize: "12px", color: C.text }),
+        txt(badges.join(" • "), { fontSize: "10.5px", color: C.subtext }),
+        { kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: rowBtns }
+      ];
+      if (r.lockMode === "timed" || r.lockMode === "timed_keyholder") {
+        rCardContent.push({
+          kind: "row",
+          style: { flexWrap: "wrap", gap: "4px", alignItems: "center" },
+          content: [
+            txt("Add time:", { fontSize: "10px", color: C.muted }),
+            btn("+15m", "act:add_time", { id: r.restraintId, minutes: 15 }, { fontSize: "10px", padding: "3px 6px" }),
+            btn("+1h", "act:add_time", { id: r.restraintId, minutes: 60 }, { fontSize: "10px", padding: "3px 6px" }),
+            btn("+6h", "act:add_time", { id: r.restraintId, minutes: 360 }, { fontSize: "10px", padding: "3px 6px" }),
+            btn("+1d", "act:add_time", { id: r.restraintId, minutes: 1440 }, { fontSize: "10px", padding: "3px 6px" })
+          ]
+        });
+      }
 
       cardContent.push({
         kind: "column",
-        style: { background: C.surfaceAlt, padding: "6px", borderRadius: "6px", border: `1px solid ${C.border}`, gap: "4px" },
-        content: [
-          txt(`${r.name}`, { fontWeight: "700", fontSize: "12px", color: C.text }),
-          txt(badges.join(" • "), { fontSize: "10px", color: C.subtext }),
-          { kind: "row", style: { flexWrap: "wrap", gap: "4px" }, content: rowBtns }
-        ]
+        style: { background: C.surfaceAlt, padding: "7px", borderRadius: "8px", border: `1px solid ${C.hairlineSoft}`, gap: "5px" },
+        content: rCardContent
       });
     }
 
@@ -7792,10 +8120,10 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
         if (!a || !b) continue;
         connRows.push({
           kind: "row",
-          style: { alignItems: "center", gap: "4px" },
+          style: { alignItems: "center", gap: "5px", flexWrap: "wrap" },
           content: [
-            chip(`${a.name} ↔ ${b.name} (${c.linkType}, ${c.slack})`, C.info),
-            btn("Unlink", "conn:delete", { id: c.connectionId }, { fontSize: "10px", padding: "2px 5px", color: C.dangerText })
+            chip(`${a.name} ↔ ${b.name} (${c.linkType}, ${c.slack}${c.locked ? ", locked" : ""})`, C.info, "rgba(56,189,248,0.14)"),
+            btn("Unlink", "conn:delete", { id: c.connectionId }, { fontSize: "10px", padding: "3px 6px", color: C.dangerText })
           ]
         });
       }
@@ -7813,22 +8141,30 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
     nodes.push({ kind: "column", style: sectionStyle(), content: cardContent });
   }
 
-  // Custom +Time box for convenience
-  nodes.push({
-    kind: "row",
-    style: { gap: "6px", alignItems: "center" },
-    content: [
-      {
-        kind: "numberInput",
-        fieldKey: "custom_add_minutes",
-        label: "Custom +min",
-        initialValue: customTimeMinutesDraft,
-        placeholder: "120",
-        style: inputStyle({ width: "110px" })
-      },
-      btn("Add to first timed", "act:add_time_custom", {}, { fontSize: "11px" })
-    ]
-  });
+  // Custom +Time box — only shown when at least one timed lock is active
+  if (firstTimed) {
+    nodes.push({
+      kind: "column",
+      style: sectionStyle(),
+      content: [
+        fieldLabel(`Add custom minutes to ${firstTimed.name}`),
+        {
+          kind: "row",
+          style: { gap: "6px", alignItems: "center" },
+          content: [
+            {
+              kind: "numberInput",
+              fieldKey: "custom_add_minutes",
+              label: "Minutes",
+              initialValue: typeof customTimeMinutesDraft === "number" && customTimeMinutesDraft > 0 ? customTimeMinutesDraft : 60,
+              style: inputStyle({ width: "110px" })
+            },
+            btn("Add minutes", "act:add_time_custom", { id: firstTimed.restraintId }, { fontSize: "11px" })
+          ]
+        }
+      ]
+    });
+  }
 
   return nodes;
 }
@@ -7853,12 +8189,51 @@ function initFormDraftForArchetype(arch: TetherArchetype, subtype?: string, mate
     leashAttached: false,
     // 1.1.1: on by default for chastity pieces (section 2). Before, the form always started with it off.
     orgasmLockModifier: arch === "chastity_belt" || arch === "chastity_cage",
-    concealment: "auto",
+    concealment: def.hideable ? "auto" : "exposed",
     lockMode: "none",
     keyholderId: activePersonaId,
+    knowsKeyholder: true,
     keyLocation: "",
-    timerMinutes: "60",
+    timerMinutes: 60,
+    connectionMode: "wifi",
+    hookAEnabled: true,
+    accessorySlot: "",
+    v5Tags: "",
     note: ""
+  };
+}
+
+function loadRestraintIntoFormDraft(r: TetherRestraint): void {
+  selectedWearerId = r.wearerId;
+  editingRestraintId = r.restraintId;
+  formDraft = {
+    archetype: r.archetype,
+    name: r.name || "",
+    material: r.material,
+    tightness: r.tightness,
+    handPosition: r.handPosition || "front",
+    selfLink: r.selfLink || (r.archetype === "thigh_cuffs" ? "unlinked" : "short"),
+    visionLevel: r.visionLevel || "blackout",
+    hearingLevel: r.hearingLevel || "muffled",
+    gagStyle: r.gagStyle || "ball",
+    collarStyle: r.collarStyle || "standard",
+    beltStyle: r.beltStyle || "belt",
+    hoodStyle: r.hoodStyle || "full_hood",
+    hoodCoversMouth: r.hoodCoversMouth === true,
+    hoodCoversEars: r.hoodCoversEars === true,
+    leashAttached: r.leashAttached === true,
+    orgasmLockModifier: r.orgasmLockModifier === true,
+    concealment: r.concealment || "auto",
+    lockMode: r.lockMode || "none",
+    keyholderId: r.keyholderId || activePersonaId,
+    knowsKeyholder: r.knowsKeyholder !== false,
+    keyLocation: r.keyLocation || "",
+    timerMinutes: typeof r.timerDurationMin === "number" && r.timerDurationMin > 0 ? r.timerDurationMin : 60,
+    connectionMode: r.connectionMode || "wifi",
+    hookAEnabled: r.hookAEnabled !== false,
+    accessorySlot: r.accessorySlot || "",
+    v5Tags: r.v5Tags || "",
+    note: r.note || ""
   };
 }
 
@@ -7867,13 +8242,18 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
   if (!formDraft.archetype) initFormDraftForArchetype("wrist_cuffs");
   const wearerOpts = getAdultWearerOptions();
   if (!wearerOpts.some(w => w.id === selectedWearerId)) selectedWearerId = activePersonaId;
+  const worn = getEquippedRestraints(p, selectedWearerId);
+  const occupiedZones: Record<string, boolean> = {};
+  for (let i = 0; i < worn.length; i++) {
+    if (worn[i].restraintId !== editingRestraintId) occupiedZones[worn[i].zone] = true;
+  }
 
   // Wearer picker
   nodes.push({
     kind: "column",
     style: sectionStyle(),
     content: [
-      txt("Target wearer", { fontSize: "11px", color: C.subtext }),
+      fieldLabel("Target wearer"),
       {
         kind: "row",
         style: { gap: "4px", flexWrap: "wrap" },
@@ -7882,7 +8262,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
           "gear:wearer",
           { wearerId: w.id },
           selectedWearerId === w.id
-            ? { background: C.accent, color: "#fff", fontSize: "11px" }
+            ? { background: C.accent, color: "#fff", fontSize: "11px", fontWeight: "600" }
             : { background: C.surfaceAlt, color: C.subtext, fontSize: "11px" }
         ))
       }
@@ -7896,7 +8276,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       kind: "column",
       style: sectionStyle(),
       content: [
-        txt("Owned gear (from lorebook / profile)", { fontSize: "11px", color: C.subtext }),
+        fieldLabel("Owned gear (from lorebook / profile)"),
         {
           kind: "row",
           style: { gap: "4px", flexWrap: "wrap" },
@@ -7904,7 +8284,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
             `${o.archetype.replace(/_/g, " ")}${o.subtype ? ":" + o.subtype : ""}${o.material ? "@" + o.material : ""}`,
             "gear:pick_own",
             { idx },
-            { fontSize: "10px", padding: "3px 6px" }
+            { fontSize: "10.5px", padding: "4px 7px" }
           ))
         }
       ]
@@ -7916,15 +8296,24 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
   const setNodes: ExtUiNode[] = [];
   for (let i = 0; i < setList.length; i++) {
     const s = setList[i];
+    const delArmed = pendingDeleteSetId === s.setId;
     setNodes.push({
       kind: "row",
       style: { gap: "4px", alignItems: "center", width: "100%" },
       content: [
         btn(s.name, "set:open_confirm", { setId: s.setId }, { flex: "1", textAlign: "left", fontSize: "11px" }),
-        ...(s.builtIn ? [] : [btn("Delete", "set:delete", { setId: s.setId }, { fontSize: "10px", color: C.dangerText })])
+        ...(s.builtIn ? [] : [btn(
+          delArmed ? "Confirm Delete?" : "Delete",
+          "set:delete",
+          { setId: s.setId },
+          delArmed
+            ? { fontSize: "10.5px", background: C.danger, color: "#fff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
+            : { fontSize: "10.5px", color: C.dangerText }
+        )])
       ]
     });
   }
+  setNodes.push(fieldLabel("Save currently equipped gear as a custom set"));
   setNodes.push({
     kind: "row",
     style: { gap: "6px", alignItems: "center" },
@@ -7938,7 +8327,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
         keepTyped: true,
         style: inputStyle({ flex: "1" })
       },
-      btn("Save", "set:save_current", {}, { fontSize: "11px" })
+      btn("Save", "set:save_current", {}, { fontSize: "11px", background: C.accent, color: "#fff" })
     ]
   });
   nodes.push(foldSection("Quick Sets (7 built-in + custom)", quickSetsOpen, "toggle:quicksets", setNodes));
@@ -7946,6 +8335,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
   // Pre-apply confirmation panel for a selected Quick Set
   if (quickSetConfirmId && p.sets[quickSetConfirmId]) {
     const qs = p.sets[quickSetConfirmId];
+    const adultContacts = getAdultContacts().filter(c => c.lorebookId !== activePersonaId && c.lorebookId !== PROTAGONIST_ID);
     const confRows: ExtUiNode[] = [
       txt(`Apply "${qs.name}" to ${getCharacterName(selectedWearerId)}`, { fontWeight: "700", color: C.accentBright }),
       {
@@ -7957,19 +8347,40 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
             role,
             "set:kh_role",
             { role },
-            quickSetKeyholderRole === role ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
+            quickSetKeyholderRole === role ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }
           ))
         ]
       }
     ];
+    if (quickSetKeyholderRole === "contact" && selectedWearerId === activePersonaId && adultContacts.length > 0) {
+      const pickedKh = quickSetKeyholderContactId && adultContacts.some(c => c.lorebookId === quickSetKeyholderContactId)
+        ? quickSetKeyholderContactId
+        : adultContacts[0].lorebookId;
+      confRows.push({
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap", alignItems: "center" },
+        content: [
+          txt("Keyholder contact:", { fontSize: "10.5px", color: C.muted }),
+          ...adultContacts.map(c => btn(
+            c.displayName,
+            "set:kh_contact",
+            { contactId: c.lorebookId },
+            pickedKh === c.lorebookId ? { background: C.info, color: "#0f172a", fontSize: "10px", fontWeight: "700" } : { fontSize: "10px" }
+          ))
+        ]
+      });
+    }
     for (let i = 0; i < qs.items.length; i++) {
       const it = qs.items[i];
+      const lockInfo = it.lockMode && it.lockMode !== "none"
+        ? ` • ${it.lockMode.replace(/_/g, " ")}${it.timerMinutes ? " " + formatDuration(it.timerMinutes) : ""}`
+        : "";
       const itemBtns: ExtUiNode[] = [];
       if (it.optional) {
         const on = quickSetOptionalState[i] !== false;
-        itemBtns.push(btn(`${on ? "☑" : "☐"} ${it.archetype.replace(/_/g, " ")} (opt)`, "set:toggle_opt", { idx: i }, { fontSize: "10px" }));
+        itemBtns.push(btn(`${on ? "☑" : "☐"} ${it.archetype.replace(/_/g, " ")} (${it.material}, ${it.tightness}${lockInfo})`, "set:toggle_opt", { idx: i }, { fontSize: "10.5px" }));
       } else {
-        itemBtns.push(txt(`• ${it.archetype.replace(/_/g, " ")} (${it.material})`, { fontSize: "11px", color: C.text }));
+        itemBtns.push(txt(`• ${it.archetype.replace(/_/g, " ")} (${it.material}, ${it.tightness}${lockInfo})`, { fontSize: "11px", color: C.text }));
       }
       if (it.altArchetype) {
         const useAlt = quickSetAltState[i] === true;
@@ -7977,33 +8388,59 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       }
       confRows.push({ kind: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" }, content: itemBtns });
     }
+    if (qs.defaultPosture) {
+      confRows.push(txt(`Posture: ${qs.defaultPosture.replace(/_/g, " ")}`, { fontSize: "10.5px", color: C.muted }));
+    }
+    if (Array.isArray(qs.defaultConnections) && qs.defaultConnections.length > 0) {
+      confRows.push(txt(`Connections: ${qs.defaultConnections.map(dc => `${dc.fromArchetype.replace(/_/g, " ")} ↔ ${dc.toArchetype.replace(/_/g, " ")} (${dc.linkType}, ${dc.slack})`).join("; ")}`, { fontSize: "10.5px", color: C.muted }));
+    }
     confRows.push({
       kind: "row",
       style: { gap: "6px" },
       content: [
-        btn("Apply Set", "set:apply_confirmed", {}, { background: C.accent, color: "#fff", flex: "1" }),
+        btn("Apply Set", "set:apply_confirmed", {}, { background: C.accent, color: "#fff", flex: "1", fontWeight: "700" }),
         btn("Cancel", "set:cancel_confirm", {}, { flex: "1" })
       ]
     });
     nodes.push({ kind: "column", style: { ...sectionStyle(), border: `1px solid ${C.accentBright}` }, content: confRows });
   }
 
-  // Equip new restraint form
+  // Equip / Edit restraint form
+  const formArch = formDraft.archetype as TetherArchetype;
+  const formArchDef = ARCHETYPE_MAP[formArch] || ARCHETYPE_CATALOG[0];
   const formContent: ExtUiNode[] = [
-    txt(editingRestraintId ? "Edit Restraint" : "Equip New Restraint", { fontWeight: "700", fontSize: "13px" }),
-    txt("Archetype (22 types, no total cap)", { fontSize: "11px", color: C.subtext }),
     {
       kind: "row",
-      style: { gap: "3px", flexWrap: "wrap" },
-      content: ARCHETYPE_CATALOG.map(a => btn(
-        a.label,
-        "form:arch",
-        { archetype: a.id },
-        formDraft.archetype === a.id
-          ? { background: C.accent, color: "#fff", fontSize: "10px", padding: "3px 5px" }
-          : { fontSize: "10px", padding: "3px 5px" }
-      ))
+      style: { justifyContent: "space-between", alignItems: "center", width: "100%" },
+      content: [
+        txt(editingRestraintId ? "Edit Restraint" : "Equip New Restraint", { fontWeight: "700", fontSize: "13px" }),
+        ...(editingRestraintId ? [btn("Cancel Edit", "form:cancel_edit", {}, { fontSize: "10.5px", padding: "3px 7px" })] : [])
+      ]
     },
+    txt("• = zone currently occupied (will prompt to swap)", { fontSize: "10px", color: C.muted })
+  ];
+  for (let gi = 0; gi < ARCHETYPE_GROUPS.length; gi++) {
+    const grp = ARCHETYPE_GROUPS[gi];
+    formContent.push(fieldLabel(grp.title));
+    formContent.push({
+      kind: "row",
+      style: { gap: "3px", flexWrap: "wrap" },
+      content: grp.ids.map(aid => {
+        const a = ARCHETYPE_MAP[aid];
+        const isOcc = occupiedZones[a.zone] === true;
+        return btn(
+          `${a.label}${isOcc ? " •" : ""}`,
+          "form:arch",
+          { archetype: a.id },
+          formDraft.archetype === a.id
+            ? { background: C.accent, color: "#fff", fontSize: "10.5px", padding: "4px 6px", fontWeight: "600" }
+            : { fontSize: "10.5px", padding: "4px 6px" }
+        );
+      })
+    });
+  }
+  formContent.push(
+    fieldLabel("Custom name (optional)"),
     {
       kind: "textInput",
       fieldKey: "form_name",
@@ -8013,99 +8450,126 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       keepTyped: true,
       style: inputStyle()
     },
-    txt("Material", { fontSize: "11px", color: C.subtext }),
+    fieldLabel("Material"),
     {
       kind: "row",
       style: { gap: "3px", flexWrap: "wrap" },
-      content: VALID_MATERIALS.map(m => btn(m, "form:mat", { material: m }, formDraft.material === m ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+      content: VALID_MATERIALS.map(m => btn(m, "form:mat", { material: m }, formDraft.material === m ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
     },
-    txt("Tightness", { fontSize: "11px", color: C.subtext }),
+    fieldLabel("Tightness"),
     {
       kind: "row",
       style: { gap: "3px", flexWrap: "wrap" },
-      content: VALID_TIGHTNESS.map(t => btn(t, "form:tight", { tightness: t }, formDraft.tightness === t ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+      content: VALID_TIGHTNESS.map(t => btn(t, "form:tight", { tightness: t }, formDraft.tightness === t ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
     }
-  ];
+  );
 
-  // Subtype pickers based on archetype
-  const arch = formDraft.archetype as TetherArchetype;
-  if (arch === "wrist_cuffs") {
-    formContent.push({ kind: "row", style: { gap: "3px", flexWrap: "wrap" }, content: VALID_HAND_POSITIONS.map(hp => btn(hp.replace(/_/g, " "), "form:hand_pos", { val: hp }, formDraft.handPosition === hp ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })) });
+  // Labeled subtype pickers based on archetype
+  if (formArch === "wrist_cuffs") {
+    formContent.push(fieldLabel("Hand position"));
+    formContent.push({ kind: "row", style: { gap: "3px", flexWrap: "wrap" }, content: VALID_HAND_POSITIONS.map(hp => btn(hp.replace(/_/g, " "), "form:hand_pos", { val: hp }, formDraft.handPosition === hp ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })) });
   }
-  if (arch === "wrist_cuffs" || arch === "ankle_cuffs" || arch === "elbow_cuffs" || arch === "knee_cuffs" || arch === "thigh_cuffs") {
-    formContent.push({ kind: "row", style: { gap: "3px", flexWrap: "wrap" }, content: [txt("Self link:", { fontSize: "10px", color: C.muted }), ...VALID_SELF_LINKS.map(sl => btn(sl, "form:self_link", { val: sl }, formDraft.selfLink === sl ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))] });
+  if (formArch === "wrist_cuffs" || formArch === "ankle_cuffs" || formArch === "elbow_cuffs" || formArch === "knee_cuffs" || formArch === "thigh_cuffs") {
+    formContent.push(fieldLabel("Self link (paired cuffs)"));
+    formContent.push({ kind: "row", style: { gap: "3px", flexWrap: "wrap" }, content: VALID_SELF_LINKS.map(sl => btn(sl, "form:self_link", { val: sl }, formDraft.selfLink === sl ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })) });
   }
-  if (arch === "gag") {
-    formContent.push({ kind: "row", style: { gap: "3px", flexWrap: "wrap" }, content: VALID_GAG_STYLES.map(gs => btn(gs, "form:gag_style", { val: gs }, formDraft.gagStyle === gs ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })) });
+  if (formArch === "gag") {
+    formContent.push(fieldLabel("Gag style"));
+    formContent.push({ kind: "row", style: { gap: "3px", flexWrap: "wrap" }, content: VALID_GAG_STYLES.map(gs => btn(gs, "form:gag_style", { val: gs }, formDraft.gagStyle === gs ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })) });
   }
-  if (arch === "collar") {
+  if (formArch === "collar") {
+    formContent.push(fieldLabel("Collar style"));
     formContent.push({
       kind: "row",
       style: { gap: "4px", flexWrap: "wrap" },
       content: [
-        ...VALID_COLLAR_STYLES.map(cs => btn(cs, "form:collar_style", { val: cs }, formDraft.collarStyle === cs ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })),
-        btn(`${formDraft.leashAttached ? "☑" : "☐"} Leash`, "form:toggle", { field: "leashAttached" }, { fontSize: "10px" })
+        ...VALID_COLLAR_STYLES.map(cs => btn(cs, "form:collar_style", { val: cs }, formDraft.collarStyle === cs ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })),
+        btn(`${formDraft.leashAttached ? "☑" : "☐"} Leash attached`, "form:toggle", { field: "leashAttached" }, formDraft.leashAttached ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })
       ]
     });
   }
-  if (arch === "belt_anchor") {
-    formContent.push({ kind: "row", style: { gap: "4px" }, content: VALID_BELT_STYLES.map(bs => btn(bs, "form:belt_style", { val: bs }, formDraft.beltStyle === bs ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })) });
+  if (formArch === "belt_anchor") {
+    formContent.push(fieldLabel("Belt / corset style"));
+    formContent.push({ kind: "row", style: { gap: "4px" }, content: VALID_BELT_STYLES.map(bs => btn(bs, "form:belt_style", { val: bs }, formDraft.beltStyle === bs ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })) });
   }
-  if (arch === "blindfold" || arch === "hood") {
-    formContent.push({ kind: "row", style: { gap: "4px", flexWrap: "wrap" }, content: VALID_VISION_LEVELS.map(vl => btn(vl, "form:vision", { val: vl }, formDraft.visionLevel === vl ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })) });
+  if (formArch === "blindfold" || formArch === "hood") {
+    formContent.push(fieldLabel("Vision level"));
+    formContent.push({ kind: "row", style: { gap: "4px", flexWrap: "wrap" }, content: VALID_VISION_LEVELS.map(vl => btn(vl, "form:vision", { val: vl }, formDraft.visionLevel === vl ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })) });
   }
-  if (arch === "hood") {
+  if (formArch === "hood") {
+    formContent.push(fieldLabel("Hood style & coverage"));
     formContent.push({
       kind: "row",
       style: { gap: "4px", flexWrap: "wrap" },
       content: [
-        ...VALID_HOOD_STYLES.map(hs => btn(hs.replace(/_/g, " "), "form:hood_style", { val: hs }, formDraft.hoodStyle === hs ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })),
-        btn(`${formDraft.hoodCoversMouth ? "☑" : "☐"} Covers mouth`, "form:toggle", { field: "hoodCoversMouth" }, { fontSize: "10px" }),
-        btn(`${formDraft.hoodCoversEars ? "☑" : "☐"} Covers ears`, "form:toggle", { field: "hoodCoversEars" }, { fontSize: "10px" })
+        ...VALID_HOOD_STYLES.map(hs => btn(hs.replace(/_/g, " "), "form:hood_style", { val: hs }, formDraft.hoodStyle === hs ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })),
+        btn(`${formDraft.hoodCoversMouth ? "☑" : "☐"} Covers mouth`, "form:toggle", { field: "hoodCoversMouth" }, { fontSize: "10.5px" }),
+        btn(`${formDraft.hoodCoversEars ? "☑" : "☐"} Covers ears`, "form:toggle", { field: "hoodCoversEars" }, { fontSize: "10.5px" })
       ]
     });
   }
-  if (arch === "ear_plugs") {
-    formContent.push({ kind: "row", style: { gap: "4px" }, content: VALID_HEARING_LEVELS.map(hl => btn(hl, "form:hearing", { val: hl }, formDraft.hearingLevel === hl ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })) });
+  if (formArch === "ear_plugs") {
+    formContent.push(fieldLabel("Hearing level"));
+    formContent.push({ kind: "row", style: { gap: "4px" }, content: VALID_HEARING_LEVELS.map(hl => btn(hl, "form:hearing", { val: hl }, formDraft.hearingLevel === hl ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" })) });
   }
-  if (arch === "chastity_belt" || arch === "chastity_cage") {
-    formContent.push(btn(`${formDraft.orgasmLockModifier ? "☑" : "☐"} Orgasm lock`, "form:toggle", { field: "orgasmLockModifier" }, { fontSize: "10px" }));
+  if (formArch === "chastity_belt" || formArch === "chastity_cage") {
+    formContent.push(btn(`${formDraft.orgasmLockModifier ? "☑" : "☐"} Orgasm lock (Pulse)`, "form:toggle", { field: "orgasmLockModifier" }, formDraft.orgasmLockModifier ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }));
   }
 
-  // Concealment & Lock mode
+  // Concealment
+  if (formArchDef.hideable) {
+    formContent.push(fieldLabel("Concealment"));
+    formContent.push({
+      kind: "row",
+      style: { gap: "4px", flexWrap: "wrap" },
+      content: (["auto", "exposed", "under_clothes"] as const).map(cm => btn(
+        cm.replace(/_/g, " "),
+        "form:concealment",
+        { val: cm },
+        (formDraft.concealment || "auto") === cm ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }
+      ))
+    });
+  } else {
+    formContent.push(txt("Concealment: non-concealable (always exposed)", { fontSize: "10px", color: C.muted }));
+  }
+
+  // Lock mode & keyholder options
+  formContent.push(fieldLabel("Lock mode"));
   formContent.push({
     kind: "row",
-    style: { gap: "3px", flexWrap: "wrap", alignItems: "center" },
-    content: [
-      txt("Lock:", { fontSize: "10px", color: C.muted }),
-      ...VALID_LOCK_MODES.map(lm => btn(lm.replace(/_/g, " "), "form:lock", { val: lm }, formDraft.lockMode === lm ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
-    ]
+    style: { gap: "3px", flexWrap: "wrap" },
+    content: VALID_LOCK_MODES.map(lm => btn(lm.replace(/_/g, " "), "form:lock", { val: lm }, formDraft.lockMode === lm ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
   });
   if (formDraft.lockMode === "timed" || formDraft.lockMode === "timed_keyholder") {
+    formContent.push(fieldLabel("Timer duration (minutes, no cap)"));
     formContent.push({
       kind: "numberInput",
       fieldKey: "form_timer_min",
-      label: "Timer duration (minutes, no cap)",
-      initialValue: String(formDraft.timerMinutes || "60"),
-      placeholder: "60",
+      label: "Minutes",
+      initialValue: typeof formDraft.timerMinutes === "number" && formDraft.timerMinutes > 0 ? formDraft.timerMinutes : 60,
       style: inputStyle()
     });
   }
   if (formDraft.lockMode !== "none") {
     const khOpts = getAdultWearerOptions();
+    formContent.push(fieldLabel("Keyholder"));
     formContent.push({
       kind: "row",
-      style: { gap: "4px", flexWrap: "wrap", alignItems: "center" },
-      content: [
-        txt("Keyholder:", { fontSize: "10px", color: C.muted }),
-        ...khOpts.map(w => btn(
-          w.name,
-          "form:keyholder",
-          { val: w.id },
-          (formDraft.keyholderId || activePersonaId) === w.id ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
-        ))
-      ]
+      style: { gap: "4px", flexWrap: "wrap" },
+      content: khOpts.map(w => btn(
+        w.id === selectedWearerId ? `${w.name} (self)` : w.name,
+        "form:keyholder",
+        { val: w.id },
+        (formDraft.keyholderId || activePersonaId) === w.id ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }
+      ))
     });
+    formContent.push(btn(
+      `${formDraft.knowsKeyholder !== false ? "☑" : "☐"} Wearer knows who holds the key`,
+      "form:toggle",
+      { field: "knowsKeyholder" },
+      formDraft.knowsKeyholder !== false ? { fontSize: "10.5px", textAlign: "left" } : { fontSize: "10.5px", textAlign: "left", color: C.warn }
+    ));
+    formContent.push(fieldLabel("Key location (optional)"));
     formContent.push({
       kind: "textInput",
       fieldKey: "form_key_location",
@@ -8117,55 +8581,61 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
     });
   }
   if (formDraft.lockMode === "remote_smart") {
+    formContent.push(fieldLabel("Smart lock connection"));
     formContent.push({
       kind: "row",
-      style: { gap: "4px", alignItems: "center" },
-      content: [
-        txt("Range:", { fontSize: "10px", color: C.muted }),
-        ...(["wifi", "bluetooth"] as const).map(cm => btn(
-          cm,
-          "form:conn_mode",
-          { val: cm },
-          (formDraft.connectionMode || "wifi") === cm ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
-        ))
-      ]
+      style: { gap: "4px" },
+      content: (["wifi", "bluetooth"] as const).map(cm => btn(
+        cm,
+        "form:conn_mode",
+        { val: cm },
+        (formDraft.connectionMode || "wifi") === cm ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }
+      ))
     });
   }
-  formContent.push({
-    kind: "row",
-    style: { gap: "6px", alignItems: "center", flexWrap: "wrap" },
-    content: [
-      btn(
-        `Sync to Dressr: ${formDraft.hookAEnabled !== false ? "ON" : "OFF"}`,
-        "form:toggle",
-        { field: "hookAEnabled" },
-        formDraft.hookAEnabled !== false ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }
-      ),
-      {
-        kind: "textInput",
-        fieldKey: "form_accessory_slot",
-        label: "Dressr accessorySlot override",
-        initialValue: formDraft.accessorySlot || "",
-        placeholder: "auto (or e.g. left wrist / none)",
-        keepTyped: true,
-        style: inputStyle({ flex: "1" })
-      }
-    ]
-  });
-  formContent.push({
-    kind: "textInput",
-    fieldKey: "form_note",
-    label: "Note (optional)",
-    initialValue: formDraft.note || "",
-    placeholder: "Short description",
-    keepTyped: true,
-    style: inputStyle()
-  });
-  formContent.push(btn("Equip Restraint", "form:equip", {}, { background: C.accent, color: "#fff", width: "100%", fontWeight: "700" }));
+  formContent.push(
+    btn(
+      `${formDraft.hookAEnabled !== false ? "☑" : "☐"} Sync to Dressr (image tags & coverage)`,
+      "form:toggle",
+      { field: "hookAEnabled" },
+      formDraft.hookAEnabled !== false ? { fontSize: "10.5px", textAlign: "left" } : { fontSize: "10.5px", textAlign: "left", color: C.muted }
+    ),
+    fieldLabel("Dressr accessory slot override (optional)"),
+    {
+      kind: "textInput",
+      fieldKey: "form_accessory_slot",
+      label: "Dressr accessorySlot override",
+      initialValue: formDraft.accessorySlot || "",
+      placeholder: "auto (or e.g. left wrist / none)",
+      keepTyped: true,
+      style: inputStyle()
+    },
+    fieldLabel("Custom image tags (optional)"),
+    {
+      kind: "textInput",
+      fieldKey: "form_v5_tags",
+      label: "Custom image tags",
+      initialValue: formDraft.v5Tags || "",
+      placeholder: "e.g. brass padlock, velvet-lined cuffs",
+      keepTyped: true,
+      style: inputStyle()
+    },
+    fieldLabel("Note (optional)"),
+    {
+      kind: "textInput",
+      fieldKey: "form_note",
+      label: "Note (optional)",
+      initialValue: formDraft.note || "",
+      placeholder: "Short description",
+      keepTyped: true,
+      style: inputStyle()
+    }
+  );
+  formContent.push(btn(editingRestraintId ? "Save Changes" : "Equip Restraint", "form:equip", {}, { background: C.accent, color: "#fff", width: "100%", fontWeight: "700", padding: "8px" }));
   if (pendingSwap) {
     formContent.push({
       kind: "column",
-      style: { background: "rgba(245,158,11,0.14)", border: `1px solid ${C.warn}`, borderRadius: "6px", padding: "6px", gap: "4px" },
+      style: { background: "rgba(245,158,11,0.14)", border: `1px solid ${C.warn}`, borderRadius: "8px", padding: "7px", gap: "5px" },
       content: [
         txt(`Zone occupied by ${pendingSwap.conflictName}. Swap it out?`, { color: C.warn, fontSize: "11px" }),
         {
@@ -8181,51 +8651,164 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
   }
   nodes.push({ kind: "column", style: sectionStyle(), content: formContent });
 
+  // Saved / Unequipped Inventory fold
+  const invItems = Object.keys(p.restraints)
+    .map(k => p.restraints[k])
+    .filter(r => r && !r.equipped && r.wearerId === selectedWearerId);
+  const invContent: ExtUiNode[] = [];
+  if (invItems.length === 0) {
+    invContent.push(txt("No unequipped restraints saved for this wearer.", { color: C.muted, fontSize: "11px" }));
+  } else {
+    for (let i = 0; i < invItems.length; i++) {
+      const ir = invItems[i];
+      const delArmed = pendingDeleteInvId === ir.restraintId;
+      invContent.push({
+        kind: "column",
+        style: { background: C.surfaceAlt, padding: "6px", borderRadius: "7px", gap: "4px" },
+        content: [
+          txt(ir.name, { fontSize: "11.5px", fontWeight: "600", color: C.text }),
+          txt(`${ir.archetype.replace(/_/g, " ")} • ${ir.material} • ${ir.tightness}`, { fontSize: "10px", color: C.muted }),
+          {
+            kind: "row",
+            style: { gap: "4px", flexWrap: "wrap" },
+            content: [
+              btn("Equip", "inv:reequip", { id: ir.restraintId }, { fontSize: "10.5px", padding: "3px 7px", background: C.accent, color: "#fff" }),
+              btn("Edit", "act:edit_restraint", { id: ir.restraintId }, { fontSize: "10.5px", padding: "3px 7px", color: C.info }),
+              btn(
+                delArmed ? "Confirm Delete?" : "Delete",
+                "inv:delete",
+                { id: ir.restraintId },
+                delArmed
+                  ? { fontSize: "10.5px", padding: "3px 7px", background: C.danger, color: "#fff", fontWeight: "700" }
+                  : { fontSize: "10.5px", padding: "3px 7px", color: C.dangerText }
+              )
+            ]
+          }
+        ]
+      });
+    }
+  }
+  nodes.push(foldSection(`Saved Inventory (${invItems.length})`, inventoryOpen, "toggle:inventory", invContent));
+
   // Connections editor
-  const worn = getEquippedRestraints(p, selectedWearerId);
   const connContent: ExtUiNode[] = [];
   if (worn.length < 2) {
     connContent.push(txt("Equip at least 2 restraints on this wearer to connect them.", { color: C.muted, fontSize: "11px" }));
   } else {
-    connContent.push({
-      kind: "row",
-      style: { gap: "4px", flexWrap: "wrap" },
-      content: worn.map(r => btn(`From: ${r.name}`, "conn:from", { id: r.restraintId }, connDraft.fromId === r.restraintId ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
-    });
-    connContent.push({
-      kind: "row",
-      style: { gap: "4px", flexWrap: "wrap" },
-      content: worn.map(r => btn(`To: ${r.name}`, "conn:to", { id: r.restraintId }, connDraft.toId === r.restraintId ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
-    });
-    connContent.push({
-      kind: "row",
-      style: { gap: "4px", flexWrap: "wrap" },
-      content: [
-        ...VALID_LINK_TYPES.map(lt => btn(lt, "conn:type", { val: lt }, connDraft.linkType === lt ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" })),
-        ...VALID_SLACK.map(sl => btn(`slack:${sl}`, "conn:slack", { val: sl }, connDraft.slack === sl ? { background: C.info, color: "#0f172a", fontSize: "10px" } : { fontSize: "10px" }))
-      ]
-    });
-    connContent.push(btn("Add Connection", "conn:add", {}, { background: C.accent, color: "#fff", width: "100%" }));
+    connContent.push(
+      fieldLabel("From restraint"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: worn.map(r => btn(r.name, "conn:from", { id: r.restraintId }, connDraft.fromId === r.restraintId ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
+      },
+      fieldLabel("To restraint"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: worn.map(r => btn(r.name, "conn:to", { id: r.restraintId }, connDraft.toId === r.restraintId ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
+      },
+      fieldLabel("Link type"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: VALID_LINK_TYPES.map(lt => btn(lt, "conn:type", { val: lt }, connDraft.linkType === lt ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
+      },
+      fieldLabel("Slack"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: VALID_SLACK.map(sl => btn(sl, "conn:slack", { val: sl }, connDraft.slack === sl ? { background: C.info, color: "#0f172a", fontSize: "10.5px", fontWeight: "700" } : { fontSize: "10.5px" }))
+      },
+      btn(`${connDraft.locked ? "☑" : "☐"} Locked connection`, "conn:toggle_locked", {}, { fontSize: "10.5px", textAlign: "left" }),
+      fieldLabel("Connection note (optional)"),
+      {
+        kind: "textInput",
+        fieldKey: "conn_note",
+        label: "Connection note",
+        initialValue: connDraft.note || "",
+        placeholder: "e.g. clipped behind back",
+        keepTyped: true,
+        style: inputStyle()
+      },
+      btn("Add Connection", "conn:add", {}, { background: C.accent, color: "#fff", width: "100%", fontWeight: "600" })
+    );
   }
   nodes.push(foldSection("Connections Editor", connectionsOpen, "toggle:connections", connContent));
 
   // Posture & Anchor editor
   const ws = ensureWearerState(p, selectedWearerId);
+  const anchorKind = (anchorDraft.kind || "furniture") as TetherAnchorKind;
+  const anchorSlack = (anchorDraft.slack || "short") as TetherSlack;
   const anchorContent: ExtUiNode[] = [
-    txt("Posture", { fontSize: "11px", color: C.subtext }),
+    fieldLabel("Posture"),
     {
       kind: "row",
       style: { gap: "3px", flexWrap: "wrap" },
-      content: VALID_POSTURES.map(pos => btn(pos.replace(/_/g, " "), "anchor:posture", { val: pos }, ws.posture === pos ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+      content: VALID_POSTURES.map(pos => btn(pos.replace(/_/g, " "), "anchor:posture", { val: pos }, ws.posture === pos ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
     },
-    txt("Furniture / Anchor Presets", { fontSize: "11px", color: C.subtext }),
+    fieldLabel("Furniture / Anchor Presets"),
     {
       kind: "row",
       style: { gap: "4px", flexWrap: "wrap" },
-      content: FURNITURE_PRESETS.map((fp, idx) => btn(fp.label, "anchor:preset", { idx }, { fontSize: "10px" }))
+      content: FURNITURE_PRESETS.map((fp, idx) => btn(fp.label, "anchor:preset", { idx }, { fontSize: "10.5px" }))
     },
-    btn("Clear Anchor", "anchor:clear", {}, { fontSize: "10px", color: C.dangerText })
+    fieldLabel("Custom anchor kind"),
+    {
+      kind: "row",
+      style: { gap: "3px", flexWrap: "wrap" },
+      content: VALID_ANCHOR_KINDS.map(k => btn(k.replace(/_/g, " "), "anchor:kind", { val: k }, anchorKind === k ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+    },
+    fieldLabel("Custom anchor slack"),
+    {
+      kind: "row",
+      style: { gap: "4px" },
+      content: VALID_SLACK.map(sl => btn(sl, "anchor:slack", { val: sl }, anchorSlack === sl ? { background: C.info, color: "#0f172a", fontSize: "10.5px", fontWeight: "700" } : { fontSize: "10.5px" }))
+    }
   ];
+  if (worn.length > 0) {
+    anchorContent.push(
+      fieldLabel("Attached restraint (optional)"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: [
+          btn("None", "anchor:restraint", { id: "" }, !anchorDraft.attachedRestraintId ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }),
+          ...worn.map(r => btn(r.name, "anchor:restraint", { id: r.restraintId }, anchorDraft.attachedRestraintId === r.restraintId ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+        ]
+      }
+    );
+  }
+  if (anchorKind === "leash" || anchorKind === "partner_hold") {
+    anchorContent.push(
+      fieldLabel("Holder"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: wearerOpts.map(w => btn(w.name, "anchor:holder", { id: w.id }, (anchorDraft.holderId || activePersonaId) === w.id ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+      }
+    );
+  }
+  anchorContent.push(
+    fieldLabel("Custom anchor label"),
+    {
+      kind: "textInput",
+      fieldKey: "anchor_label",
+      label: "Custom anchor label",
+      initialValue: anchorDraft.label || "",
+      placeholder: "e.g. bedpost, oak beam, held leash",
+      keepTyped: true,
+      style: inputStyle()
+    },
+    {
+      kind: "row",
+      style: { gap: "6px" },
+      content: [
+        btn("Set Custom Anchor", "anchor:apply", {}, { flex: "1", background: C.accent, color: "#fff", fontSize: "11px" }),
+        btn("Clear Anchor", "anchor:clear", {}, { fontSize: "11px", color: C.dangerText })
+      ]
+    }
+  );
   nodes.push(foldSection("Posture & Anchor", anchorOpen, "toggle:anchor", anchorContent));
 
   return nodes;
@@ -8236,6 +8819,8 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
   const opts = getAdultWearerOptions();
   if (!opts.some(o => o.id === selectedProfileId)) selectedProfileId = activePersonaId;
   const prof = getEffectiveProfile(selectedProfileId);
+  const ownsText = prof.owns.map(o => `${o.archetype}${o.subtype ? ":" + o.subtype : ""}${o.material ? "@" + o.material : ""}`).join(", ");
+  const hasUnsaved = Object.keys(profileDraft).length > 0;
 
   nodes.push({
     kind: "row",
@@ -8244,39 +8829,46 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
       o.name,
       "prof:select",
       { charId: o.id },
-      selectedProfileId === o.id ? { background: C.accent, color: "#fff", fontSize: "11px" } : { fontSize: "11px" }
+      selectedProfileId === o.id ? { background: C.accent, color: "#fff", fontSize: "11px", fontWeight: "600" } : { fontSize: "11px" }
     ))
   });
 
   if (prof.publicPlayConflict) {
     nodes.push({
       kind: "box",
-      style: { padding: "6px 8px", borderRadius: "6px", background: "rgba(245,158,11,0.14)", border: `1px solid ${C.warn}` },
+      style: { padding: "7px 9px", borderRadius: "8px", background: "rgba(245,158,11,0.14)", border: `1px solid ${C.warn}` },
       content: [txt(`Conflict: Tether public_play="${prof.publicPlay}" opposes Pulse risk_thrill=${String(prof.pulseRiskThrill)}.`, { color: C.warn, fontSize: "11px" })]
     });
   }
 
+  // Pulse < 1.1.6 limits fallback notice (spec section 3)
+  if (pulseConnected && state.settings.integrations.pulse && isContactId(selectedProfileId) && pulseSupportsLimitsByChar[selectedProfileId] === false) {
+    nodes.push({
+      kind: "box",
+      style: { padding: "7px 9px", borderRadius: "8px", background: "rgba(56,189,248,0.12)", border: `1px solid ${C.info}` },
+      content: [txt("Limits typed in the Pulse app are not visible here. Add them to this profile too.", { color: C.info, fontSize: "11px" })]
+    });
+  }
+
   // Decision #15 limit-change warning (never auto-removes gear; Take off / Keep)
-  if (limitConflictWearerId === selectedProfileId && limitConflictIds.length > 0) {
-    const sig = computeLimitConflictSignature(p, selectedProfileId, limitConflictIds);
-    if (sig !== dismissedLimitConflictSig) {
-      const names = limitConflictIds.map(id => (p.restraints[id] ? p.restraints[id].name : id)).join(", ");
-      nodes.push({
-        kind: "column",
-        style: { padding: "8px", borderRadius: "6px", background: "rgba(220,38,38,0.16)", border: `1px solid ${C.dangerText}`, gap: "6px" },
-        content: [
-          txt(`Warning: newly added limit conflicts with currently worn gear (${names}). Tether does not auto-remove worn items.`, { color: C.dangerText, fontSize: "11px" }),
-          {
-            kind: "row",
-            style: { gap: "6px" },
-            content: [
-              btn("Take off", "prof:remove_conflicts", {}, { background: C.danger, color: "#fff", fontSize: "11px", flex: "1" }),
-              btn("Keep", "prof:keep_conflicts", {}, { background: C.card, color: C.subtext, fontSize: "11px", flex: "1" })
-            ]
-          }
-        ]
-      });
-    }
+  const activeConflicts = getActiveLimitConflictsForWearer(p, selectedProfileId);
+  if (activeConflicts.length > 0) {
+    const names = activeConflicts.map(id => (p.restraints[id] ? p.restraints[id].name : id)).join(", ");
+    nodes.push({
+      kind: "column",
+      style: { padding: "8px", borderRadius: "8px", background: "rgba(220,38,38,0.16)", border: `1px solid ${C.dangerText}`, gap: "6px" },
+      content: [
+        txt(`Warning: newly added limit conflicts with currently worn gear (${names}). Tether does not auto-remove worn items.`, { color: C.dangerText, fontSize: "11px" }),
+        {
+          kind: "row",
+          style: { gap: "6px" },
+          content: [
+            btn("Take off", "prof:remove_conflicts", { wearerId: selectedProfileId }, { background: C.danger, color: "#fff", fontSize: "11px", flex: "1" }),
+            btn("Keep", "prof:keep_conflicts", { wearerId: selectedProfileId }, { background: C.card, color: C.subtext, fontSize: "11px", flex: "1" })
+          ]
+        }
+      ]
+    });
   }
 
   nodes.push({
@@ -8284,7 +8876,8 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
     style: sectionStyle(),
     content: [
       txt(`${getCharacterName(selectedProfileId)} Profile`, { fontWeight: "700", fontSize: "13px" }),
-      txt(`Pulse limits (read-only): ${prof.pulseLimits.length ? prof.pulseLimits.join(", ") : "none"}`, { fontSize: "10px", color: C.muted }),
+      txt(`Pulse limits (read-only): ${prof.pulseLimits.length ? prof.pulseLimits.join(", ") : "none"}`, { fontSize: "10.5px", color: C.muted }),
+      fieldLabel("Safeword"),
       {
         kind: "textInput",
         fieldKey: "prof_safeword",
@@ -8294,6 +8887,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         keepTyped: true,
         style: inputStyle()
       },
+      fieldLabel("Safe signal (when gagged; 'none' disables)"),
       {
         kind: "textInput",
         fieldKey: "prof_safe_signal",
@@ -8303,6 +8897,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         keepTyped: true,
         style: inputStyle()
       },
+      fieldLabel("Hard limits (comma-separated, up to 6)"),
       {
         kind: "textInput",
         fieldKey: "prof_limits",
@@ -8312,6 +8907,17 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         keepTyped: true,
         style: inputStyle()
       },
+      fieldLabel("Owned gear (comma-separated, e.g. collar@steel, gag:ball@silicone)"),
+      {
+        kind: "textInput",
+        fieldKey: "prof_owns",
+        label: "Owned gear",
+        initialValue: profileDraft.owns !== undefined ? profileDraft.owns : ownsText,
+        placeholder: "e.g. collar@leather, wrist_cuffs@steel",
+        keepTyped: true,
+        style: inputStyle()
+      },
+      fieldLabel("Note"),
       {
         kind: "textInput",
         fieldKey: "prof_note",
@@ -8321,19 +8927,65 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         keepTyped: true,
         style: inputStyle()
       },
-      txt("Wear attitude", { fontSize: "11px", color: C.subtext }),
+      btn(
+        hasUnsaved ? "Save Profile Overrides (unsaved)" : "Save Profile Overrides",
+        "prof:save",
+        {},
+        { background: C.accent, color: "#fff", width: "100%", fontWeight: "600" }
+      )
+    ]
+  });
+
+  nodes.push({
+    kind: "column",
+    style: sectionStyle(),
+    content: [
+      txt("Traits & Preferences (saves immediately)", { fontWeight: "700", fontSize: "12px" }),
+      fieldLabel("Role"),
       {
         kind: "row",
         style: { gap: "4px", flexWrap: "wrap" },
-        content: VALID_ATTITUDES.map(a => btn(a, "prof:attitude", { val: a }, (prof.wearAttitude === a) ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+        content: VALID_ROLES.map(r => btn(r, "prof:role", { val: r }, prof.role === r ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
       },
-      txt("Public play", { fontSize: "11px", color: C.subtext }),
+      fieldLabel("Keyholder style"),
       {
         kind: "row",
         style: { gap: "4px", flexWrap: "wrap" },
-        content: VALID_PUBLIC_PLAY.map(pp => btn(pp, "prof:public_play", { val: pp }, (prof.publicPlay === pp) ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+        content: VALID_STYLES.map(s => btn(s, "prof:style", { val: s }, prof.style === s ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
       },
-      btn("Save Profile Overrides", "prof:save", {}, { background: C.accent, color: "#fff", width: "100%" })
+      fieldLabel("Wear attitude"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: VALID_ATTITUDES.map(a => btn(a, "prof:attitude", { val: a }, prof.wearAttitude === a ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
+      },
+      fieldLabel("Reaction"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: VALID_REACTIONS.map(rc => btn(rc, "prof:reaction", { val: rc }, prof.reaction === rc ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
+      },
+      fieldLabel("Public play"),
+      {
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: VALID_PUBLIC_PLAY.map(pp => btn(pp, "prof:public_play", { val: pp }, prof.publicPlay === pp ? { background: C.accent, color: "#fff", fontSize: "10.5px" } : { fontSize: "10.5px" }))
+      },
+      fieldLabel("Preferred material"),
+      {
+        kind: "row",
+        style: { gap: "3px", flexWrap: "wrap" },
+        content: [
+          btn("none", "prof:material", { val: "" }, !prof.material ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }),
+          ...VALID_MATERIALS.map(m => btn(m, "prof:material", { val: m }, prof.material === m ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+        ]
+      },
+      fieldLabel("Preferred gag style"),
+      {
+        kind: "row",
+        style: { gap: "3px", flexWrap: "wrap" },
+        content: VALID_GAG_STYLES.map(gs => btn(gs, "prof:gag_style", { val: gs }, prof.gagStyle === gs ? { background: C.accent, color: "#fff", fontSize: "10px" } : { fontSize: "10px" }))
+      }
     ]
   });
 
@@ -8342,45 +8994,71 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
 
 function buildSettingsScreen(): ExtUiNode[] {
   const s = state.settings;
-  const toggleRow = (label: string, key: keyof TetherSettings): ExtUiNode => btn(
-    `${s[key] ? "☑" : "☐"} ${label}`,
-    "set:toggle",
-    { key },
-    { width: "100%", textAlign: "left", justifyContent: "flex-start", fontSize: "11px" }
-  );
+  const toggleRow = (label: string, key: keyof TetherSettings): ExtUiNode => {
+    const on = Boolean(s[key]);
+    return btn(
+      `${on ? "☑" : "☐"} ${label}  (${on ? "ON" : "OFF"})`,
+      "set:toggle",
+      { key },
+      {
+        width: "100%",
+        textAlign: "left",
+        justifyContent: "flex-start",
+        fontSize: "11px",
+        background: on ? "rgba(159,18,57,0.22)" : C.surfaceAlt,
+        border: `1px solid ${on ? "rgba(251,113,133,0.38)" : C.hairlineSoft}`,
+        color: on ? C.text : C.subtext
+      }
+    );
+  };
 
   const previewMsg = buildContextMessage();
+  const safetyNodes: ExtUiNode[] = [
+    txt("Safety & Comfort", { fontWeight: "700", fontSize: "12.5px" }),
+    toggleRow("Contact consent check (hard limits always apply)", "consentCheck"),
+    toggleRow("Comfort check-in reminders", "comfortReminders")
+  ];
+  if (s.comfortReminders) {
+    safetyNodes.push({
+      kind: "sliderInput",
+      fieldKey: "comfort_interval",
+      label: `Comfort reminder interval (${s.comfortIntervalMinutes}m)`,
+      initialValue: s.comfortIntervalMinutes,
+      min: 30,
+      max: 180,
+      step: 15,
+      immediate: true,
+      changeActionId: "set:comfort_interval",
+      style: { width: "100%", color: C.text }
+    });
+  }
+  safetyNodes.push(
+    toggleRow("Auto-loosen/release on Pulse overstimulated", "autoReleaseOnOverstim"),
+    toggleRow("Stop Vibes devices on Release All", "stopVibesOnReleaseAll")
+  );
+
+  const timeNodes: ExtUiNode[] = [
+    txt("Time & Release Rules", { fontWeight: "700", fontSize: "12.5px" }),
+    toggleRow("Auto-release unlocked scene gear on time skip (≥ 2h)", "autoReleaseOnTimeSkip")
+  ];
+  if (s.autoReleaseOnTimeSkip) {
+    timeNodes.push(toggleRow("Keep long-term wearables on time skip", "persistWearablesOnSkip"));
+  }
+  timeNodes.push(toggleRow("Auto-drop gear when timed lock expires", "autoDropOnUnlock"));
+
   return [
+    { kind: "column", style: sectionStyle(), content: safetyNodes },
+    { kind: "column", style: sectionStyle(), content: timeNodes },
     {
       kind: "column",
       style: sectionStyle(),
       content: [
-        txt("Settings", { fontWeight: "700", fontSize: "13px" }),
-        toggleRow("Contact consent check (hard limits always apply)", "consentCheck"),
-        toggleRow("Include phone-access cue", "enforcePhoneCue"),
-        toggleRow("Comfort check-in reminders", "comfortReminders"),
-        {
-          kind: "sliderInput",
-          fieldKey: "comfort_interval",
-          label: `Comfort reminder interval (${s.comfortIntervalMinutes}m)`,
-          initialValue: s.comfortIntervalMinutes,
-          min: 30,
-          max: 180,
-          step: 15,
-          immediate: true,
-          changeActionId: "set:comfort_interval",
-          style: { width: "100%", color: C.text }
-        },
-        toggleRow("Auto-release unlocked scene gear on time skip (≥ 2h)", "autoReleaseOnTimeSkip"),
-        toggleRow("Keep long-term wearables on time skip", "persistWearablesOnSkip"),
-        toggleRow("Auto-drop gear when timed lock expires", "autoDropOnUnlock"),
-        toggleRow("Auto-loosen/release on Pulse overstimulated", "autoReleaseOnOverstim"),
-        toggleRow("Stop Vibes devices on Release All", "stopVibesOnReleaseAll"),
-        toggleRow("Opt-in fantasy traits (edge_addict / mind_fog)", "fantasyTraits"),
-        toggleRow("Allow external naiphone:tether:command", "allowExternalCommands"),
+        txt("AI, Context & Chat Bar", { fontWeight: "700", fontSize: "12.5px" }),
         toggleRow("Story context enabled", "storyContext"),
         toggleRow("Chat context enabled", "chatContext"),
-        txt("AI keyholder controller (tether_keyholder_turn)", { fontSize: "11px", color: C.subtext }),
+        toggleRow("Include phone-access cue", "enforcePhoneCue"),
+        toggleRow("Opt-in fantasy traits (Pulse)", "fantasyTraits"),
+        fieldLabel("AI keyholder controller"),
         {
           kind: "row",
           style: { gap: "4px" },
@@ -8388,30 +9066,10 @@ function buildSettingsScreen(): ExtUiNode[] {
             mode === "off" ? "Off" : mode === "manual" ? "Manual" : "Auto",
             "set:keyholder_ai",
             { mode },
-            s.keyholderAiMode === mode ? { background: C.accent, color: "#fff", flex: "1", fontSize: "11px" } : { flex: "1", fontSize: "11px" }
+            s.keyholderAiMode === mode ? { background: C.accent, color: "#fff", flex: "1", fontSize: "11px", fontWeight: "600" } : { flex: "1", fontSize: "11px" }
           ))
         },
-        txt("Integrations", { fontSize: "11px", color: C.subtext }),
-        {
-          kind: "row",
-          style: { flexWrap: "wrap", gap: "4px" },
-          content: (["pulse", "dressr", "mapr", "vibes", "teasr"] as const).map(name => btn(
-            `${name}: ${s.integrations[name] ? "ON" : "OFF"}`,
-            "set:integration",
-            { name },
-            s.integrations[name] ? { background: C.accent, color: "#fff", fontSize: "10px", padding: "3px 6px" } : { fontSize: "10px", padding: "3px 6px" }
-          ))
-        },
-        txt("Lorebook portable data", { fontSize: "11px", color: C.subtext }),
-        {
-          kind: "row",
-          style: { gap: "6px" },
-          content: [
-            btn("Save <<<TETHER_DATA>>>", "data:save", {}, { flex: "1", background: C.accent, color: "#fff", fontSize: "11px" }),
-            btn("Load <<<TETHER_DATA>>>", "data:load", {}, { flex: "1", fontSize: "11px" })
-          ]
-        },
-        txt("Messenger status bar button (⛓️)", { fontSize: "11px", color: C.subtext }),
+        fieldLabel("Messenger status bar button (⛓️)"),
         {
           kind: "row",
           style: { gap: "4px" },
@@ -8419,15 +9077,44 @@ function buildSettingsScreen(): ExtUiNode[] {
             mode === "off" ? "Off" : mode === "modal" ? "Quick modal" : "Open Tether",
             "set:chat_btn",
             { mode },
-            s.chatStatusBarButton === mode ? { background: C.accent, color: "#fff", flex: "1", fontSize: "11px" } : { flex: "1", fontSize: "11px" }
+            s.chatStatusBarButton === mode ? { background: C.accent, color: "#fff", flex: "1", fontSize: "11px", fontWeight: "600" } : { flex: "1", fontSize: "11px" }
           ))
+        }
+      ]
+    },
+    {
+      kind: "column",
+      style: sectionStyle(),
+      content: [
+        txt("Integrations & Portable Data", { fontWeight: "700", fontSize: "12.5px" }),
+        fieldLabel("Connected apps"),
+        {
+          kind: "row",
+          style: { flexWrap: "wrap", gap: "4px" },
+          content: (["pulse", "dressr", "mapr", "vibes", "teasr"] as const).map(name => btn(
+            `${name}: ${s.integrations[name] ? "ON" : "OFF"}`,
+            "set:integration",
+            { name },
+            s.integrations[name] ? { background: C.accent, color: "#fff", fontSize: "10.5px", padding: "4px 7px", fontWeight: "600" } : { fontSize: "10.5px", padding: "4px 7px", color: C.muted }
+          ))
+        },
+        toggleRow("Allow commands from other apps", "allowExternalCommands"),
+        fieldLabel("Lorebook backup"),
+        txt("Save or restore restraints, sets, and profiles via a lorebook entry.", { fontSize: "10px", color: C.muted }),
+        {
+          kind: "row",
+          style: { gap: "6px" },
+          content: [
+            btn("Save Backup", "data:save", {}, { flex: "1", background: C.accent, color: "#fff", fontSize: "11px" }),
+            btn("Load Backup", "data:load", {}, { flex: "1", fontSize: "11px" })
+          ]
         }
       ]
     },
     foldSection("Preview context", previewContextOpen, "toggle:preview", [
       {
         kind: "box",
-        style: { background: C.bg, border: `1px solid ${C.border}`, borderRadius: "6px", padding: "6px" },
+        style: { background: C.bg, border: `1px solid ${C.hairlineSoft}`, borderRadius: "7px", padding: "7px" },
         content: [txt(
           previewMsg.enabled
             ? `Story:\n${previewMsg.body || "(none)"}\n\nChat threads (${previewMsg.threadSections.length}):\n${previewMsg.threadSections.map(s => `[${s.threadId}] ${s.body}`).join("\n") || "(none)"}`
@@ -8482,15 +9169,18 @@ async function renderApp(forceOpen = false): Promise<void> {
   });
 }
 
-async function renderQuickModal(): Promise<void> {
+async function renderQuickModal(updateOnly = false): Promise<void> {
   if (!passesAdultGate()) {
-    await extClient.openModal({
-      modalId: "tether_quick",
-      title: "⛓️ Tether",
-      size: "small",
-      replaceExisting: true,
+    const lockWrap: ExtUiNode = {
+      kind: "column",
+      style: { background: C.bg, color: C.text, padding: "8px", borderRadius: "8px", gap: "8px" },
       content: [buildLockScreen()]
-    });
+    };
+    if (updateOnly) {
+      await extClient.updateModal({ modalId: "tether_quick", title: "⛓️ Tether", content: [lockWrap] });
+    } else {
+      await extClient.openModal({ modalId: "tether_quick", title: "⛓️ Tether", size: "small", replaceExisting: true, content: [lockWrap] });
+    }
     return;
   }
   const p = ensurePersona(activePersonaId);
@@ -8509,8 +9199,19 @@ async function renderQuickModal(): Promise<void> {
     modalActiveWearerId = participants[0];
   }
   const worn = getEquippedRestraints(p, modalActiveWearerId);
+  const ws = deriveWearerState(p, modalActiveWearerId);
   const isMuted = params.threadId ? p.mutedThreads.indexOf(params.threadId) >= 0 : false;
   const content: ExtUiNode[] = [];
+  const banner = noticeBanner();
+  if (banner) content.push(banner);
+
+  if (isMuted) {
+    content.push({
+      kind: "box",
+      style: { padding: "5px 7px", borderRadius: "7px", background: "rgba(245,158,11,0.14)", border: `1px solid ${C.warn}` },
+      content: [txt("Tether is muted for this chat. Safeword detection stays on.", { color: C.warn, fontSize: "10.5px" })]
+    });
+  }
 
   if (participants.length > 1) {
     content.push({
@@ -8520,59 +9221,111 @@ async function renderQuickModal(): Promise<void> {
         getCharacterName(pid),
         "modal:wearer",
         { wearerId: pid },
-        modalActiveWearerId === pid ? { background: C.accent, color: "#fff", fontSize: "11px" } : { fontSize: "11px" }
+        modalActiveWearerId === pid ? { background: C.accent, color: "#fff", fontSize: "11px", fontWeight: "600" } : { fontSize: "11px" }
       ))
     });
   }
 
+  const hasBlindfold = worn.some(r => r.archetype === "blindfold");
+  const hasGag = worn.some(r => r.archetype === "gag");
+  const hasLeash = worn.some(r => r.archetype === "collar" && r.leashAttached) || Boolean(ws.anchor && ws.anchor.kind === "leash");
+
   if (worn.length === 0) {
-    content.push(
-      {
-        kind: "box",
-        style: sectionStyle(),
-        content: [
-          txt(`${getCharacterName(modalActiveWearerId)} has no active restraints.`, { color: C.subtext, fontSize: "12px" }),
-          btn(`+ Apply Quick Set / Equip gear for ${getCharacterName(modalActiveWearerId)}`, "modal:open_app", { wearerId: modalActiveWearerId }, { background: C.accent, color: "#fff", width: "100%", fontSize: "11px" })
-        ]
-      }
-    );
-  } else {
-    const first = worn[0];
     content.push({
       kind: "column",
       style: sectionStyle(),
       content: [
-        txt(`${getCharacterName(modalActiveWearerId)}: ${worn.map(r => r.name).join(", ")}`, { fontSize: "11px", color: C.text }),
+        txt(`${getCharacterName(modalActiveWearerId)} has no active restraints.`, { color: C.subtext, fontSize: "12px" }),
         {
           kind: "row",
           style: { gap: "4px", flexWrap: "wrap" },
           content: [
-            btn("Tighten", "modal:tighten", { id: first.restraintId }, { fontSize: "11px" }),
-            btn("Loosen", "modal:loosen", { id: first.restraintId }, { fontSize: "11px" }),
-            btn("Reassure", "modal:reassure", { wearerId: modalActiveWearerId }, { fontSize: "11px" }),
-            btn("Release All", "modal:release_all", { wearerId: modalActiveWearerId }, { background: C.danger, color: "#fff", fontSize: "11px" })
+            btn("+ Blindfold", "modal:toggle_blindfold", { wearerId: modalActiveWearerId }, { fontSize: "11px" }),
+            btn("+ Gag", "modal:toggle_gag", { wearerId: modalActiveWearerId }, { fontSize: "11px" })
           ]
-        }
+        },
+        btn(`+ Apply Quick Set / Equip gear for ${getCharacterName(modalActiveWearerId)}`, "modal:open_app", { wearerId: modalActiveWearerId }, { background: C.accent, color: "#fff", width: "100%", fontSize: "11px", fontWeight: "600" })
       ]
     });
+  } else {
+    const target = worn.find(r => r.restraintId === modalSelectedRestraintId) || worn[0];
+    modalSelectedRestraintId = target.restraintId;
+    const targetCard: ExtUiNode[] = [
+      txt(`${getCharacterName(modalActiveWearerId)} (${worn.length} worn)`, { fontSize: "11.5px", fontWeight: "700", color: C.text })
+    ];
+    if (worn.length > 1) {
+      targetCard.push({
+        kind: "row",
+        style: { gap: "4px", flexWrap: "wrap" },
+        content: worn.map(r => btn(
+          r.name,
+          "modal:select_restraint",
+          { id: r.restraintId },
+          r.restraintId === target.restraintId
+            ? { background: C.info, color: "#0f172a", fontSize: "10px", padding: "3px 6px", fontWeight: "700" }
+            : { fontSize: "10px", padding: "3px 6px" }
+        ))
+      });
+    }
+    const statusParts: string[] = [target.name, target.tightness];
+    if (target.lockMode !== "none") {
+      if (target.timerReady) statusParts.push("timer ready");
+      else if (target.unlockAtTs !== null) statusParts.push(`${formatDuration(Math.max(0, target.unlockAtTs - currentNowTs()))} left`);
+      else statusParts.push(target.lockMode.replace(/_/g, " "));
+    }
+    targetCard.push(txt(statusParts.join(" • "), { fontSize: "10.5px", color: C.subtext }));
+    const actionBtns: ExtUiNode[] = [
+      btn("Tighten", "modal:tighten", { id: target.restraintId }, { fontSize: "11px" }, target.tightness === "strict"),
+      btn("Loosen", "modal:loosen", { id: target.restraintId }, { fontSize: "11px" }, target.tightness === "light"),
+      btn("Reassure", "modal:reassure", { wearerId: modalActiveWearerId }, { fontSize: "11px" })
+    ];
+    if (hasLeash) actionBtns.push(btn("Tug Leash", "modal:tug_leash", { wearerId: modalActiveWearerId }, { fontSize: "11px", color: C.accentBright }));
+    if (target.lockMode === "timed" || target.lockMode === "timed_keyholder") {
+      actionBtns.push(btn("+1h", "modal:add_hour", { id: target.restraintId }, { fontSize: "11px" }));
+    }
+    targetCard.push({ kind: "row", style: { gap: "4px", flexWrap: "wrap" }, content: actionBtns });
+    targetCard.push({
+      kind: "row",
+      style: { gap: "4px", flexWrap: "wrap" },
+      content: [
+        btn(hasBlindfold ? "Remove Blindfold" : "+ Blindfold", "modal:toggle_blindfold", { wearerId: modalActiveWearerId }, hasBlindfold ? { fontSize: "10.5px", background: C.accent, color: "#fff" } : { fontSize: "10.5px" }),
+        btn(hasGag ? "Remove Gag" : "+ Gag", "modal:toggle_gag", { wearerId: modalActiveWearerId }, hasGag ? { fontSize: "10.5px", background: C.accent, color: "#fff" } : { fontSize: "10.5px" })
+      ]
+    });
+    content.push({ kind: "column", style: sectionStyle(), content: targetCard });
   }
 
   content.push({
     kind: "row",
-    style: { gap: "6px", width: "100%" },
+    style: { gap: "5px", width: "100%", flexWrap: "wrap" },
     content: [
-      btn(isMuted ? "Unmute Tether for this chat" : "Mute Tether for this chat", "modal:toggle_mute", {}, { flex: "1", fontSize: "10px" }),
-      btn("Open full Tether app ›", "modal:open_app", {}, { flex: "1", fontSize: "10px", background: C.surfaceAlt })
+      btn("🛑 Release All", "modal:release_all", {}, { background: C.danger, border: `1px solid ${C.dangerText}`, color: "#fff", fontSize: "10.5px", fontWeight: "700" }),
+      btn(isMuted ? "Unmute chat" : "Mute chat", "modal:toggle_mute", {}, { flex: "1", fontSize: "10.5px" }),
+      btn("Open full Tether app ›", "modal:open_app", { wearerId: modalActiveWearerId }, { flex: "1", fontSize: "10.5px", background: C.surfaceAlt })
     ]
   });
 
-  await extClient.openModal({
-    modalId: "tether_quick",
-    title: "⛓️ Quick Restraints",
-    size: "small",
-    replaceExisting: true,
+  const wrapped: ExtUiNode = {
+    kind: "column",
+    style: { background: C.bg, color: C.text, padding: "8px", borderRadius: "8px", gap: "8px" },
     content
-  });
+  };
+
+  if (updateOnly) {
+    await extClient.updateModal({
+      modalId: "tether_quick",
+      title: "⛓️ Quick Restraints",
+      content: [wrapped]
+    });
+  } else {
+    await extClient.openModal({
+      modalId: "tether_quick",
+      title: "⛓️ Quick Restraints",
+      size: "small",
+      replaceExisting: true,
+      content: [wrapped]
+    });
+  }
 }
 
 // ============================================================================
@@ -8589,15 +9342,30 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   // Capture typed drafts so unrelated chip clicks never wipe unsaved fields
   if (d.form_name !== undefined) formDraft.name = String(d.form_name);
   if (d.form_key_location !== undefined) formDraft.keyLocation = String(d.form_key_location);
-  if (d.form_timer_min !== undefined) formDraft.timerMinutes = String(d.form_timer_min);
+  if (d.form_timer_min !== undefined) {
+    const tm = Number(d.form_timer_min);
+    formDraft.timerMinutes = Number.isFinite(tm) && tm > 0 ? Math.floor(tm) : 60;
+  }
   if (d.form_note !== undefined) formDraft.note = String(d.form_note);
   if (d.form_accessory_slot !== undefined) formDraft.accessorySlot = String(d.form_accessory_slot);
-  if (d.custom_add_minutes !== undefined) customTimeMinutesDraft = String(d.custom_add_minutes);
+  if (d.form_v5_tags !== undefined) formDraft.v5Tags = String(d.form_v5_tags);
+  if (d.conn_note !== undefined) connDraft.note = String(d.conn_note);
+  if (d.anchor_label !== undefined) anchorDraft.label = String(d.anchor_label);
+  if (d.custom_add_minutes !== undefined) {
+    const cm = Number(d.custom_add_minutes);
+    customTimeMinutesDraft = Number.isFinite(cm) && cm > 0 ? Math.floor(cm) : 60;
+  }
   if (d.custom_set_name !== undefined) customSetNameDraft = String(d.custom_set_name);
   if (d.prof_safeword !== undefined) profileDraft.safeword = String(d.prof_safeword);
   if (d.prof_safe_signal !== undefined) profileDraft.safeSignal = String(d.prof_safe_signal);
   if (d.prof_limits !== undefined) profileDraft.limits = String(d.prof_limits);
+  if (d.prof_owns !== undefined) profileDraft.owns = String(d.prof_owns);
   if (d.prof_note !== undefined) profileDraft.note = String(d.prof_note);
+
+  // Clear armed two-step deletes when user clicks any unrelated action
+  if (id !== "act:unequip") pendingDeleteRestraintId = null;
+  if (id !== "set:delete") pendingDeleteSetId = null;
+  if (id !== "inv:delete") pendingDeleteInvId = null;
 
   if (id === "nav:tab") {
     currentTab = pl.tab || "home";
@@ -8606,85 +9374,42 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     return;
   }
   if (id === "toggle:quicksets") { quickSetsOpen = !quickSetsOpen; await renderApp(); return; }
+  if (id === "toggle:inventory") { inventoryOpen = !inventoryOpen; await renderApp(); return; }
   if (id === "toggle:connections") { connectionsOpen = !connectionsOpen; await renderApp(); return; }
   if (id === "toggle:anchor") { anchorOpen = !anchorOpen; await renderApp(); return; }
   if (id === "toggle:preview") { previewContextOpen = !previewContextOpen; await renderApp(); return; }
 
   // Tactical actions
   if (id === "act:release_all") {
-    const affectedWearers = Object.keys(p.wearerState || {});
-    for (const rid of Object.keys(p.restraints || {})) {
-      const rr = p.restraints[rid];
-      if (rr && (rr.inOutfitApp || (Array.isArray(rr.replacedItems) && rr.replacedItems.length > 0))) {
-        await syncRestraintRemoveFromDressr(rr, { force: true, restoreReplaced: true });
-      }
-    }
-    const n = releaseAllGlobal(p);
-    for (let wi = 0; wi < affectedWearers.length; wi++) {
-      if (state.settings.integrations.pulse) await clearPulseModifier(affectedWearers[wi], activePersonaId);   // 1.1.1: not when Pulse is off
-      dropHeldTier1ForWearer(affectedWearers[wi]);
-    }
-    await stopVibesForWearers(affectedWearers);
-    slipFreeOfferId = null;
+    const n = await performReleaseAllGlobal(p);
     setNotice(n > 0 ? `Released ${n} restraint${n === 1 ? "" : "s"}.` : "All restraints already released.", "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
   if (id === "act:release_wearer") {
     const wid = String(pl.wearerId || activePersonaId);
-    const worn = getEquippedRestraints(p, wid);
-    for (let wi = 0; wi < worn.length; wi++) {
-      await syncRestraintRemoveFromDressr(worn[wi], { force: true, restoreReplaced: true });
-    }
-    const n = releaseAllForWearer(p, wid);
-    if (state.settings.integrations.pulse) await clearPulseModifier(wid, activePersonaId);   // 1.1.1: not when Pulse is off
-    await stopVibesForWearers([wid]);
-    dropHeldTier1ForWearer(wid);
+    const n = await performReleaseWearer(p, wid);
     setNotice(`Released ${n} restraint${n === 1 ? "" : "s"}.`, "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
   if (id === "act:comfort_ok" || id === "act:reassure") {
     const wid = String(pl.wearerId || activePersonaId);
-    const r = reassureWearer(p, wid);
-    if (r.ok) await sendPulseEvent(p, wid, { event: "brake_release", brakeKind: "focus", delta: -15, reason: "reassured" });
+    const r = await performReassure(p, wid);
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:tug_leash") {
     const wid = String(pl.wearerId || activePersonaId);
-    const r = tugLeashForWearer(p, wid);
-    if (r.ok) {
-      dropHeldTier1ForWearer(wid);
-      await sendPulseEvent(p, wid, { event: "excitation_delta", delta: 10, composureDelta: -12, reason: "leash tug" });
-    }
+    const r = await performTugLeash(p, wid);
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:tighten" && p.restraints[pl.id]) {
-    const tr = p.restraints[pl.id];
-    const r = tightenRestraint(p, tr);
-    if (r.ok) {
-      dropHeldTier1ForWearer(tr.wearerId);
-      const prof = getEffectiveProfile(tr.wearerId);
-      if (isWearerReceptive(tr.wearerId) || isPainToPleasure(tr.wearerId)) {
-        await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 8, composureDelta: -8, reason: "restraints tightened" });
-      } else if (prof.wearAttitude === "reluctant") {
-        await sendPulseEvent(p, tr.wearerId, { event: "brake_delta", brakeKind: "focus", delta: 10, reason: "uncomfortable tightness" });
-      } else {
-        await sendPulseEvent(p, tr.wearerId, { event: "excitation_delta", delta: 3, composureDelta: -4, reason: "restraints tightened" });
-      }
-      await syncPulseModifierForWearer(p, tr.wearerId);
-    }
+    const r = await performTighten(p, p.restraints[pl.id]);
     setNotice(r.reason, r.ok ? "ok" : "error");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:loosen" && p.restraints[pl.id]) {
-    const tr = p.restraints[pl.id];
-    const r = loosenRestraint(p, tr);
-    if (r.ok) {
-      dropHeldTier1ForWearer(tr.wearerId);
-      await sendPulseEvent(p, tr.wearerId, { event: "brake_release", brakeKind: "focus", delta: -8, reason: "restraints loosened" });
-      await syncPulseModifierForWearer(p, tr.wearerId);
-    }
+    const r = await performLoosen(p, p.restraints[pl.id]);
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await renderApp(); return;
   }
@@ -8698,12 +9423,16 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "act:slip_free" && p.restraints[pl.id]) {
     const tr = p.restraints[pl.id];
-    await syncRestraintRemoveFromDressr(tr, { force: true, restoreReplaced: true });
-    unequipRestraint(p, tr, true);
-    await syncPulseModifierForWearer(p, tr.wearerId);
+    await performUnequip(p, tr, true);
     slipFreeOfferId = null;
     setNotice("Slipped free.", "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
+  }
+  if (id === "act:edit_restraint" && p.restraints[pl.id]) {
+    loadRestraintIntoFormDraft(p.restraints[pl.id]);
+    currentTab = "gear";
+    statusNotice = "";
+    await renderApp(); return;
   }
   if (id === "act:add_time" && p.restraints[pl.id]) {
     const r = addTimeToRestraint(p, p.restraints[pl.id], Number(pl.minutes) || 0);
@@ -8711,8 +9440,10 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "act:add_time_custom") {
-    const mins = parseInt(customTimeMinutesDraft, 10) || 0;
-    const timed = Object.keys(p.restraints).map(k => p.restraints[k]).find(r => r.equipped && (r.lockMode === "timed" || r.lockMode === "timed_keyholder"));
+    const mins = typeof customTimeMinutesDraft === "number" ? customTimeMinutesDraft : (parseInt(String(customTimeMinutesDraft), 10) || 0);
+    const timed = (pl.id && p.restraints[pl.id] && p.restraints[pl.id].equipped)
+      ? p.restraints[pl.id]
+      : Object.keys(p.restraints).map(k => p.restraints[k]).find(r => r.equipped && (r.lockMode === "timed" || r.lockMode === "timed_keyholder"));
     if (!timed) { setNotice("No timed restraint is currently equipped.", "warn"); await renderApp(); return; }
     const r = addTimeToRestraint(p, timed, mins);
     setNotice(r.reason, r.ok ? "ok" : "error");
@@ -8742,27 +9473,61 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "act:unequip" && p.restraints[pl.id]) {
     if (pendingDeleteRestraintId !== pl.id) {
       pendingDeleteRestraintId = pl.id;
-      setNotice(`Tap Remove again to remove ${p.restraints[pl.id].name}.`, "warn");
+      setNotice(`Tap "Confirm Remove?" to remove ${p.restraints[pl.id].name}.`, "warn");
       await renderApp();
       return;
     }
     pendingDeleteRestraintId = null;
     const tr = p.restraints[pl.id];
     const name = tr.name;
-    await syncRestraintRemoveFromDressr(tr, { force: true, restoreReplaced: true });
-    unequipRestraint(p, tr, true);
-    await syncPulseModifierForWearer(p, tr.wearerId);
-    dropHeldTier1ForWearer(tr.wearerId);
+    await performUnequip(p, tr, true);
     setNotice(`Removed ${name}.`, "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
 
+  // Inventory actions
+  if (id === "inv:reequip" && p.restraints[pl.id]) {
+    const ir = p.restraints[pl.id];
+    const res = await equipNewRestraint(ir.wearerId, { ...ir, equipped: true }, false);
+    if (res.ok) {
+      delete (p.restraints[ir.restraintId]);
+      setNotice(`Equipped ${res.restraint!.name}.${res.reply ? " — " + res.reply : ""}`, "ok");
+    } else {
+      setNotice(res.reason, "error");
+    }
+    await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
+  }
+  if (id === "inv:delete" && p.restraints[pl.id] && !p.restraints[pl.id].equipped) {
+    if (pendingDeleteInvId !== pl.id) {
+      pendingDeleteInvId = pl.id;
+      setNotice(`Tap "Confirm Delete?" to delete ${p.restraints[pl.id].name} from inventory.`, "warn");
+      await renderApp();
+      return;
+    }
+    pendingDeleteInvId = null;
+    const nm = p.restraints[pl.id].name;
+    delete (p.restraints[pl.id]);
+    setNotice(`Deleted ${nm} from inventory.`, "ok");
+    await saveState(); await renderApp(); return;
+  }
+
   // Gear form actions
-  if (id === "gear:wearer") { selectedWearerId = String(pl.wearerId || activePersonaId); await renderApp(); return; }
+  if (id === "gear:wearer") {
+    selectedWearerId = String(pl.wearerId || activePersonaId);
+    editingRestraintId = null;
+    await renderApp(); return;
+  }
   if (id === "gear:pick_own") {
     const owns = getEffectiveProfile(selectedWearerId).owns;
     const entry = owns[pl.idx];
+    editingRestraintId = null;
     if (entry) initFormDraftForArchetype(entry.archetype, entry.subtype, entry.material);
+    await renderApp(); return;
+  }
+  if (id === "form:cancel_edit") {
+    editingRestraintId = null;
+    initFormDraftForArchetype("wrist_cuffs");
+    setNotice("Cancelled edit.", "info");
     await renderApp(); return;
   }
   if (id === "form:arch") { initFormDraftForArchetype(pl.archetype); await renderApp(); return; }
@@ -8776,11 +9541,15 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "form:vision") { formDraft.visionLevel = pl.val; await renderApp(); return; }
   if (id === "form:hood_style") { formDraft.hoodStyle = pl.val; await renderApp(); return; }
   if (id === "form:hearing") { formDraft.hearingLevel = pl.val; await renderApp(); return; }
+  if (id === "form:concealment") { formDraft.concealment = pl.val; await renderApp(); return; }
   if (id === "form:lock") { formDraft.lockMode = pl.val; await renderApp(); return; }
   if (id === "form:keyholder") { formDraft.keyholderId = String(pl.val || activePersonaId); await renderApp(); return; }
   if (id === "form:conn_mode") { formDraft.connectionMode = pl.val; await renderApp(); return; }
   if (id === "form:toggle" && pl.field) { formDraft[pl.field] = !formDraft[pl.field]; await renderApp(); return; }
   if (id === "form:equip") {
+    const parsedTimer = typeof formDraft.timerMinutes === "number"
+      ? formDraft.timerMinutes
+      : (parseInt(String(formDraft.timerMinutes || ""), 10) || undefined);
     const opts = {
       archetype: formDraft.archetype,
       name: formDraft.name || undefined,
@@ -8798,19 +9567,27 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       hoodCoversEars: formDraft.hoodCoversEars,
       leashAttached: formDraft.leashAttached,
       orgasmLockModifier: formDraft.orgasmLockModifier,
-      connectionMode: formDraft.connectionMode || "wifi",
-    hookAEnabled: formDraft.hookAEnabled !== false,
-    accessorySlot: formDraft.accessorySlot || "",
-    concealment: formDraft.concealment || "auto",
+      concealment: formDraft.concealment || "auto",
       lockMode: formDraft.lockMode || "none",
       connectionMode: formDraft.connectionMode || "wifi",
       hookAEnabled: formDraft.hookAEnabled !== false,
       accessorySlot: formDraft.accessorySlot || "",
+      v5Tags: formDraft.v5Tags || "",
       keyholderId: formDraft.lockMode === "none" ? null : (formDraft.keyholderId || activePersonaId),
+      knowsKeyholder: formDraft.knowsKeyholder !== false,
       keyLocation: formDraft.keyLocation || "",
-      timerDurationMin: parseInt(formDraft.timerMinutes, 10) || undefined,
+      timerDurationMin: parsedTimer,
       note: formDraft.note || ""
     };
+    if (editingRestraintId && p.restraints[editingRestraintId]) {
+      const editRes = await editExistingRestraint(p, editingRestraintId, opts);
+      if (editRes.ok) {
+        editingRestraintId = null;
+        initFormDraftForArchetype("wrist_cuffs");
+      }
+      setNotice(editRes.reason, editRes.ok ? "ok" : "error");
+      await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
+    }
     const col = checkZoneCollisions(p, selectedWearerId, makeRestraintRecord(selectedWearerId, { ...opts, equipped: true }));
     if (!col.ok && col.conflictId && p.restraints[col.conflictId]) {
       pendingSwap = { conflictId: col.conflictId, conflictName: p.restraints[col.conflictId].name, candidateOpts: opts };
@@ -8826,7 +9603,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     const sw = pendingSwap;
     pendingSwap = null;
     const oldR = p.restraints[sw.conflictId];
-    if (oldR) unequipRestraint(p, oldR, false);
+    if (oldR) await performUnequip(p, oldR, false);
     const res = await equipNewRestraint(selectedWearerId, sw.candidateOpts);
     setNotice(res.ok ? `Swapped for ${res.restraint!.name}.` : res.reason, res.ok ? "ok" : "error");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
@@ -8841,16 +9618,22 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "conn:to") { connDraft.toId = pl.id; await renderApp(); return; }
   if (id === "conn:type") { connDraft.linkType = pl.val; await renderApp(); return; }
   if (id === "conn:slack") { connDraft.slack = pl.val; await renderApp(); return; }
+  if (id === "conn:toggle_locked") { connDraft.locked = !connDraft.locked; await renderApp(); return; }
   if (id === "conn:add") {
     const res = addConnection(p, selectedWearerId, connDraft.fromId, connDraft.toId, connDraft.linkType || "chain", connDraft.slack || "short", connDraft.locked === true, connDraft.note || "");
+    if (res.ok) {
+      connDraft.note = "";
+      await syncPulseModifierForWearer(p, selectedWearerId);
+    }
     setNotice(res.reason, res.ok ? "ok" : "error");
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "conn:delete") {
-    const before = p.connections.length;
-    p.connections = p.connections.filter(c => c.connectionId !== pl.id);
-    if (p.connections.length !== before) {
-      deriveWearerState(p, selectedWearerId);
+    const targetConn = p.connections.find(c => c.connectionId === pl.id);
+    if (targetConn) {
+      p.connections = p.connections.filter(c => c.connectionId !== pl.id);
+      deriveWearerState(p, targetConn.wearerId);
+      await syncPulseModifierForWearer(p, targetConn.wearerId);
       setNotice("Connection removed.", "ok");
       await saveState(); await pushContext();
     }
@@ -8872,6 +9655,20 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     await renderApp(); return;
   }
+  if (id === "anchor:kind") { anchorDraft.kind = pl.val; await renderApp(); return; }
+  if (id === "anchor:slack") { anchorDraft.slack = pl.val; await renderApp(); return; }
+  if (id === "anchor:restraint") { anchorDraft.attachedRestraintId = String(pl.id || ""); await renderApp(); return; }
+  if (id === "anchor:holder") { anchorDraft.holderId = String(pl.id || activePersonaId); await renderApp(); return; }
+  if (id === "anchor:apply") {
+    const kind = (anchorDraft.kind || "furniture") as TetherAnchorKind;
+    const slack = (anchorDraft.slack || "short") as TetherSlack;
+    const label = String(anchorDraft.label || "").trim() || kind.replace(/_/g, " ");
+    const holderId = (kind === "leash" || kind === "partner_hold") ? (anchorDraft.holderId || activePersonaId) : null;
+    const attachedId = anchorDraft.attachedRestraintId || null;
+    const res = setWearerAnchor(p, selectedWearerId, { kind, label, slack, attachedRestraintId: attachedId, holderId });
+    setNotice(res.reason, res.ok ? "ok" : "error");
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
   if (id === "anchor:clear") {
     const res = setWearerAnchor(p, selectedWearerId, null);
     setNotice(res.reason, "ok");
@@ -8884,17 +9681,21 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     quickSetOptionalState = {};
     quickSetAltState = {};
     quickSetKeyholderRole = "player";
+    const firstAdult = getAdultContacts().find(c => c.lorebookId !== activePersonaId && c.lorebookId !== PROTAGONIST_ID);
+    quickSetKeyholderContactId = firstAdult ? firstAdult.lorebookId : "";
     await renderApp(); return;
   }
   if (id === "set:cancel_confirm") { quickSetConfirmId = null; await renderApp(); return; }
   if (id === "set:kh_role") { quickSetKeyholderRole = pl.role; await renderApp(); return; }
+  if (id === "set:kh_contact") { quickSetKeyholderContactId = String(pl.contactId || ""); await renderApp(); return; }
   if (id === "set:toggle_opt") { quickSetOptionalState[pl.idx] = quickSetOptionalState[pl.idx] === false ? true : false; await renderApp(); return; }
   if (id === "set:toggle_alt") { quickSetAltState[pl.idx] = quickSetAltState[pl.idx] !== true; await renderApp(); return; }
   if (id === "set:apply_confirmed" && quickSetConfirmId && p.sets[quickSetConfirmId]) {
     const res = await applyQuickSet(p, selectedWearerId, p.sets[quickSetConfirmId], {
       optionalEnabled: quickSetOptionalState,
       useAlt: quickSetAltState,
-      keyholderRole: quickSetKeyholderRole
+      keyholderRole: quickSetKeyholderRole,
+      keyholderContactId: quickSetKeyholderContactId
     });
     if (res.ok) quickSetConfirmId = null;
     setNotice(res.reason + (res.skipped.length ? ` Skipped: ${res.skipped.join("; ")}` : ""), res.ok ? "ok" : "error");
@@ -8940,12 +9741,12 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "set:delete" && p.sets[pl.setId] && !p.sets[pl.setId].builtIn) {
     if (pendingDeleteSetId !== pl.setId) {
       pendingDeleteSetId = pl.setId;
-      setNotice(`Tap Delete again to delete "${p.sets[pl.setId].name}".`, "warn");
+      setNotice(`Tap "Confirm Delete?" to delete "${p.sets[pl.setId].name}".`, "warn");
       await renderApp();
       return;
     }
     pendingDeleteSetId = null;
-    delete p.sets[pl.setId];
+    delete (p.sets[pl.setId]);
     setNotice("Deleted custom set.", "ok");
     await saveState(); await renderApp(); return;
   }
@@ -8956,14 +9757,39 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     profileDraft = {};
     await renderApp(); return;
   }
+  if (id === "prof:role") {
+    getProfileOverrides(selectedProfileId).role = pl.val;
+    setNotice("Updated role.", "ok");
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "prof:style") {
+    getProfileOverrides(selectedProfileId).style = pl.val;
+    setNotice("Updated keyholder style.", "ok");
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
   if (id === "prof:attitude") {
     getProfileOverrides(selectedProfileId).wearAttitude = pl.val;
     setNotice("Updated wear attitude.", "ok");
-    await saveState(); await renderApp(); return;
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "prof:reaction") {
+    getProfileOverrides(selectedProfileId).reaction = pl.val;
+    setNotice("Updated reaction.", "ok");
+    await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "prof:public_play") {
     getProfileOverrides(selectedProfileId).publicPlay = pl.val;
     setNotice("Updated public play.", "ok");
+    await saveState(); await pushContext(); await renderApp(); return;
+  }
+  if (id === "prof:material") {
+    getProfileOverrides(selectedProfileId).material = pl.val as TetherMaterial | "";
+    setNotice("Updated preferred material.", "ok");
+    await saveState(); await renderApp(); return;
+  }
+  if (id === "prof:gag_style") {
+    getProfileOverrides(selectedProfileId).gagStyle = pl.val as TetherGagStyle;
+    setNotice("Updated preferred gag style.", "ok");
     await saveState(); await renderApp(); return;
   }
   if (id === "prof:save") {
@@ -8974,6 +9800,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       ov.safeSignal = (low === "none" || low === "n/a" || low === "-") ? "" : normalizeTextToken(profileDraft.safeSignal, 40, false);
     }
     if (profileDraft.limits !== undefined) ov.limits = normalizeLimitList(profileDraft.limits);
+    if (profileDraft.owns !== undefined) ov.owns = parseOwnsToken(profileDraft.owns);
     if (profileDraft.note !== undefined) ov.note = normalizeTextToken(profileDraft.note, 120, true);
     profileDraft = {};
     // Decision #15: warn without auto-removing if newly added limits conflict with worn gear
@@ -8990,19 +9817,25 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await saveState(); await pushContext(); await renderApp(); return;
   }
   if (id === "prof:remove_conflicts") {
-    for (let i = 0; i < limitConflictIds.length; i++) {
-      const r = p.restraints[limitConflictIds[i]];
-      if (r && r.equipped) unequipRestraint(p, r, true);
+    const wid = String(pl.wearerId || limitConflictWearerId || selectedProfileId);
+    const conflictIds = findLimitConflictsForWearer(p, wid);
+    for (let i = 0; i < conflictIds.length; i++) {
+      const r = p.restraints[conflictIds[i]];
+      if (r && r.equipped) await performUnequip(p, r, true);
     }
-    limitConflictWearerId = null;
-    limitConflictIds = [];
-    dismissedLimitConflictSig = "";
+    if (limitConflictWearerId === wid) {
+      limitConflictWearerId = null;
+      limitConflictIds = [];
+    }
+    delete (dismissedLimitConflictSigByWearer[wid]);
     setNotice("Removed conflicting gear.", "ok");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
   if (id === "prof:keep_conflicts") {
-    if (limitConflictWearerId && limitConflictIds.length > 0) {
-      dismissedLimitConflictSig = computeLimitConflictSignature(p, limitConflictWearerId, limitConflictIds);
+    const wid = String(pl.wearerId || limitConflictWearerId || selectedProfileId);
+    const conflictIds = findLimitConflictsForWearer(p, wid);
+    if (conflictIds.length > 0) {
+      dismissedLimitConflictSigByWearer[wid] = computeLimitConflictSignature(p, wid, conflictIds);
     }
     setNotice("Kept worn gear. Warning hidden until gear or limits change.", "info");
     await renderApp(); return;
@@ -9151,17 +9984,70 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
 
   // Quick modal actions
-  if (id === "modal:wearer") { modalActiveWearerId = String(pl.wearerId || activePersonaId); await renderQuickModal(); return; }
-  if (id === "modal:tighten" && p.restraints[pl.id]) { tightenRestraint(p, p.restraints[pl.id]); await saveState(); await pushContext(); await renderQuickModal(); return; }
-  if (id === "modal:loosen" && p.restraints[pl.id]) { loosenRestraint(p, p.restraints[pl.id]); await saveState(); await pushContext(); await renderQuickModal(); return; }
-  if (id === "modal:reassure") { reassureWearer(p, String(pl.wearerId || modalActiveWearerId)); await saveState(); await pushContext(); await renderQuickModal(); return; }
-  if (id === "modal:release_all") { releaseAllForWearer(p, String(pl.wearerId || modalActiveWearerId)); await saveState(); await pushContext(); await syncChatButton(); await renderQuickModal(); return; }
+  if (id === "modal:wearer") {
+    modalActiveWearerId = String(pl.wearerId || activePersonaId);
+    modalSelectedRestraintId = "";
+    statusNotice = "";
+    await renderQuickModal(true); return;
+  }
+  if (id === "modal:select_restraint") {
+    modalSelectedRestraintId = String(pl.id || "");
+    await renderQuickModal(true); return;
+  }
+  if (id === "modal:tighten" && p.restraints[pl.id]) {
+    const r = await performTighten(p, p.restraints[pl.id]);
+    setNotice(r.reason, r.ok ? "ok" : "error");
+    await saveState(); await pushContext(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:loosen" && p.restraints[pl.id]) {
+    const r = await performLoosen(p, p.restraints[pl.id]);
+    setNotice(r.reason, r.ok ? "ok" : "warn");
+    await saveState(); await pushContext(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:reassure") {
+    const r = await performReassure(p, String(pl.wearerId || modalActiveWearerId));
+    setNotice(r.reason, r.ok ? "ok" : "warn");
+    await saveState(); await pushContext(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:tug_leash") {
+    const r = await performTugLeash(p, String(pl.wearerId || modalActiveWearerId));
+    setNotice(r.reason, r.ok ? "ok" : "warn");
+    await saveState(); await pushContext(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:add_hour" && p.restraints[pl.id]) {
+    const r = addTimeToRestraint(p, p.restraints[pl.id], 60);
+    setNotice(r.reason, r.ok ? "ok" : "error");
+    await saveState(); await pushContext(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:toggle_blindfold" || id === "modal:toggle_gag") {
+    const wid = String(pl.wearerId || modalActiveWearerId || activePersonaId);
+    const arch: TetherArchetype = id === "modal:toggle_blindfold" ? "blindfold" : "gag";
+    const existing = getEquippedRestraints(p, wid).find(r => r.archetype === arch);
+    if (existing) {
+      await performUnequip(p, existing, true);
+      setNotice(`Removed ${existing.name}.`, "ok");
+    } else {
+      const res = await equipNewRestraint(wid, { archetype: arch }, false);
+      setNotice(res.ok ? `Equipped ${res.restraint!.name}.${res.reply ? " — " + res.reply : ""}` : res.reason, res.ok ? "ok" : "error");
+    }
+    await saveState(); await pushContext(); await syncChatButton(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:release_all") {
+    const n = await performReleaseAllGlobal(p);
+    setNotice(n > 0 ? `Released ${n} restraint${n === 1 ? "" : "s"}.` : "All restraints already released.", "ok");
+    await saveState(); await pushContext(); await syncChatButton(); await renderQuickModal(true); return;
+  }
   if (id === "modal:toggle_mute" && lastModalParams && lastModalParams.threadId) {
     const tid = lastModalParams.threadId;
     const idx = p.mutedThreads.indexOf(tid);
-    if (idx >= 0) p.mutedThreads.splice(idx, 1);
-    else p.mutedThreads.push(tid);
-    await saveState(); await pushContext(); await renderQuickModal(); return;
+    if (idx >= 0) {
+      p.mutedThreads.splice(idx, 1);
+      setNotice("Unmuted Tether for this chat.", "ok");
+    } else {
+      p.mutedThreads.push(tid);
+      setNotice("Muted Tether for this chat.", "info");
+    }
+    await saveState(); await pushContext(); await renderQuickModal(true); return;
   }
   if (id === "modal:open_app") {
     if (pl.wearerId) selectedWearerId = String(pl.wearerId);
@@ -9191,13 +10077,32 @@ extClient.onHostConnected(async (hostCtx) => {
   void queryVibesIfNeeded();
 });
 
-extClient.onOpen(async (_reason, hostCtx) => {
+extClient.onOpen(async (reason, hostCtx, params) => {
   await loadState();
   const ctxChanged = await refreshHostContext(hostCtx);
   await refreshContacts();
   await refreshLoreTags();
   if ((await cleanupContactsAndSync()) || ctxChanged) await saveState();
   if (await reconcileStoryUndo()) await saveState();
+  if (reason === "deep_link" && params && typeof params === "object") {
+    const p = ensurePersona(activePersonaId);
+    let targetId = "";
+    const cid = normalizeId(params.contactId || "");
+    if (cid && cid !== LOCATION_CHAT_ID && cid !== activePersonaId && isEntityAdult(cid)) {
+      targetId = cid;
+    } else if (Array.isArray(params.memberIds)) {
+      for (let i = 0; i < params.memberIds.length; i++) {
+        const mid = normalizeId(params.memberIds[i]);
+        if (mid && mid !== SYSTEM_ID && mid !== activePersonaId && isEntityAdult(mid)) {
+          targetId = mid;
+          break;
+        }
+      }
+    }
+    selectedWearerId = targetId || activePersonaId;
+    const hasWorn = getEquippedRestraints(p, selectedWearerId).length > 0;
+    currentTab = hasWorn ? "home" : "gear";
+  }
   await pushContext();
   await syncChatButton();
   scheduleRealTimer();
