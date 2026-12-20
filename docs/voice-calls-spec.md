@@ -593,15 +593,16 @@ The groups follow [test-spec.md](test-spec.md), which points here. Every test ru
 | H-CALL-14 | The passage of a call | `inPerson: false`, `channel: "call"`, `callId` set |
 | H-CALL-15 | `channelChanged` with an app that does not answer | the reply starts after 1 second |
 | H-CALL-16 | A minor in the player's room, on a call | in `nearbyIds`, and no `adultOnly` context in the prompt |
+| H-CALL-17 | Cancel while the answer is in progress (delayed `generate`) | no late message appears |
 
 ### Offline sandbox
 
 | ID | Test | Expected |
 | --- | --- | --- |
 | S-CALL-01 | Tap the phone button, then hang up | the bar shows each state, and the chat has both lines |
-| S-CALL-02 | Hang up by the character, then Redo | the end line goes away, and the call is live |
-| S-CALL-03 | A declined call with a text, then Redo | the end line first, then a normal text bubble. Redo removes both and rings again |
-| S-CALL-04 | Cancel while the answer is in progress | no late message appears |
+| S-CALL-02 | Set **Mock LLM Response** to end with `CALL: ended`. Let the character hang up, then click Redo | the end line goes away, and the call is live |
+| S-CALL-03 | Set **Mock LLM Response** to a text plus `CALL: declined`. Let the call decline, then click Redo | the end line first, then a normal text bubble. Redo removes both and rings again |
+| S-CALL-04 | Cancel while the answer is in progress (in the sandbox, `generate` resolves immediately, so test Cancel during the `handlesChannelChange` wait. Use `H-CALL-17` for the in-flight `generate` race.) | no late message appears |
 | S-CALL-05 | Undo and Redo in the story around a call | the bar follows |
 | S-CALL-06 | Open another chat and call there | the toast, and no second call |
 | S-CALL-07 | "Voice Messages Only" off, then on | no play button, then the play button with the full text |
