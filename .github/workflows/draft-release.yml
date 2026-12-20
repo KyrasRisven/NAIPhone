@@ -41,6 +41,8 @@ on:
           - ourspace
           - discard
           - planr
+          - pulse
+          - vibes
           - helper
 
 permissions:

@@ -58,6 +58,24 @@
       "about": "Calendar: plans, birthdays and deadlines on the phone's clock, with reminders. The story knows the plans that come soon."
     },
     {
+      "id": "pulse",
+      "name": "Pulse",
+      "emoji": "💓",
+      "version": "1.1.0",
+      "file": "apps/pulse/NAIPhone-ExtApp-Pulse.naiscript",
+      "about": "Intimate scenes: arousal, stamina and chemistry for each adult character, so texting and in-person scenes keep their pace.",
+      "adultOnly": true
+    },
+    {
+      "id": "vibes",
+      "name": "Vibes",
+      "emoji": "📳",
+      "version": "1.1.0",
+      "file": "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript",
+      "about": "Remote control for virtual toys: pair them with adult characters, ask for consent, and set intensity, patterns and programs.",
+      "adultOnly": true
+    },
+    {
       "id": "helper",
       "kind": "helper",
       "name": "Generation Helper",
