@@ -51,6 +51,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `rp_base_difficulty` (app cache, -2 to 2, 0 = standard) multiplies the odds of each breakpoint in `actionRollsFor` by 0.4, 0.65, 1, 1.6 or 2.5. The breakpoints 0 and 100 do not move.
 - `setRpSwitch` saves one switch at a time (`_rpSwitchQueue`). Two quick ticks both read the old cache before, so the second save removed the first tick.
 
+### Discard 1.1.3 and OurSpace 1.12.2: RPC timers
+- Discard 1.1.3: `clearPendingTimer` waits for the timer id before it calls `clearTimeout`. `setTimeout` returns a Promise of the id, so each RPC answer caused the error "timerId must be a number, got object", and the timer stayed active.
+- OurSpace 1.12.2: the same fix.
+
 ## 9.1.11
 
 ### Cold-open performance

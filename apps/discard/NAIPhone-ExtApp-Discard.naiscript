@@ -4,7 +4,7 @@ id: naiphone-ext-discard
 name: NAIPhone External App - Discard (Card Games)
 createdAt: 1796950000000
 updatedAt: 1796950000000
-version: 1.1.2
+version: 1.1.3
 author: Shizuku / External Port
 description: Standalone Discard card games app for NAIPhone v9.2.0+ (naiphone-ext v1.1). Includes Texas Hold'em, Blackjack, Durak, and Strip Poker (adult content only) with full character dialogue, dynamic wardrobe generation, companion bridge portrait & card animations, Clickr credit wagers, and Instructions Manager integration.
 memoryLimit: 12
@@ -101,6 +101,15 @@ function getOwnScriptId(): string {
     if (typeof sid === "string" && sid.trim()) return sid.trim();
   } catch {}
   return "naiphone-ext-discard";
+}
+
+// 1.1.3: api.v1.timers.setTimeout returns a Promise of the id, not the id. Passing that
+// Promise to clearTimeout rejects ("timerId must be a number, got object"), and the
+// rejection escapes a plain try/catch, so wait for the id first.
+function clearPendingTimer(timer: any): void {
+  void Promise.resolve(timer).then((id: any) => {
+    if (typeof id === "number") return api.v1.timers.clearTimeout(id);
+  }).catch(() => {});
 }
 
 class NAIPhoneExternalAppClient {
@@ -373,9 +382,7 @@ class NAIPhoneExternalAppClient {
       const pending = this.pendingRpcs.get(reqId);
       if (!pending) return;
       this.pendingRpcs.delete(reqId);
-      try {
-        api.v1.timers.clearTimeout(pending.timer);
-      } catch {}
+      clearPendingTimer(pending.timer);
       if (data.ok) pending.resolve(data.result);
       else pending.reject(new Error(String(data.error || "RPC failed")));
       return;
@@ -423,7 +430,7 @@ class NAIPhoneExternalAppClient {
 
 const extClient = new NAIPhoneExternalAppClient({
   appId: "discard",
-  version: "1.1.2",
+  version: "1.1.3",
   label: "Discard",
   emoji: "♦️",
   homePartId: "chat-sim-home-app-icon-discard",

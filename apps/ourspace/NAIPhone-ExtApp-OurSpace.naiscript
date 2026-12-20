@@ -4,7 +4,7 @@ id: naiphone-ext-ourspace
 name: NAIPhone ExtApp - OurSpace
 createdAt: 1796850000000
 updatedAt: 1797529275981
-version: 1.12.1
+version: 1.12.2
 author: NAIPhone Community
 description: "OurSpace: a PG-13 retro social network inspired by classic MySpace. Customize profile themes, profile songs, candid Photo Albums, Top 8 Friends, About Me blurbs, moods, Bulletins, and Friends Comments walls. No age restrictions — PG-13 content only (strictly no sexual or explicit content)."
 memoryLimit: 8
@@ -331,6 +331,15 @@ type PendingRpc = {
     timeoutMs?: number;
 };
 
+// 1.12.2: api.v1.timers.setTimeout returns a Promise of the id, not the id. Passing that
+// Promise to clearTimeout rejects ("timerId must be a number, got object"), and the
+// rejection escapes a plain try/catch, so wait for the id first.
+function clearPendingTimer(timer: any): void {
+    void Promise.resolve(timer).then((id: any) => {
+        if (typeof id === "number") return api.v1.timers.clearTimeout(id);
+    }).catch(() => {});
+}
+
 class NAIPhoneExternalAppClient {
     hostScriptId: string = "";
     registered: boolean = false;
@@ -567,7 +576,7 @@ class NAIPhoneExternalAppClient {
             const pending = this.pendingRpcs.get(reqId);
             if (!pending) return;
             this.pendingRpcs.delete(reqId);
-            try { api.v1.timers.clearTimeout(pending.timer); } catch {}
+            clearPendingTimer(pending.timer);
             if (data.ok) pending.resolve(data.result);
             else pending.reject(new Error(String(data.error || "Host RPC error")));
             return;
@@ -4726,7 +4735,7 @@ async function handleUiEvent(evt: {
 
 const client = new NAIPhoneExternalAppClient({
     appId: APP_ID,
-    version: "1.12.1",
+    version: "1.12.2",
     label: "OurSpace",
     emoji: "🌟",
     iconBg: "linear-gradient(135deg, #003399, #1d5fd6, #4ea1ff)",
