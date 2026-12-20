@@ -954,6 +954,8 @@ type TetherSettings = {
   autoReleaseOnOverstim: boolean;
   stopVibesOnReleaseAll: boolean;
   fantasyTraits: boolean;
+  // 1.1.1: true after the player hides the hint about the ⛓️ chat button on the Active tab.
+  chatButtonHintDismissed?: boolean;
   keyholderAiMode: "off" | "manual" | "auto";
   allowExternalCommands: boolean;
   chatStatusBarButton: "off" | "modal" | "app";
@@ -1096,7 +1098,9 @@ function defaultSettings(): TetherSettings {
     fantasyTraits: false,
     keyholderAiMode: "manual",
     allowExternalCommands: true,
-    chatStatusBarButton: "off",
+    // 1.1.1: "modal" for new stories, so players find the Quick modal. Before, the default was "off".
+    // A story that saved "off" keeps it, and the Active tab offers a hint there.
+    chatStatusBarButton: "modal",
     storyContext: true,
     chatContext: true,
     integrations: { pulse: true, dressr: true, mapr: true, vibes: true, teasr: true }
@@ -1208,6 +1212,13 @@ let pulseSupportsLimitsByChar: Record<string, boolean> = {};
 let pendingDeleteRestraintId: string | null = null;
 let pendingDeleteSetId: string | null = null;
 let pendingDeleteInvId: string | null = null;
+// 1.1.1: two-step confirms. Unlock asks twice when a timer still runs or another person holds the
+// key. Load Backup asks twice and shows what the backup holds. A profile switch asks twice when typed
+// profile text is not saved.
+let pendingUnlockRestraintId: string | null = null;
+let pendingLoadBackup = false;
+let pendingLoadBackupSummary = "";
+let pendingProfileSwitchId: string | null = null;
 let pendingSwap: { conflictId: string; conflictName: string; candidateOpts: any } | null = null;
 let lastModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[]; nearbyIds?: string[]; inPerson?: boolean } | null = null;
 let modalActiveWearerId = "";
@@ -7081,7 +7092,7 @@ async function saveTetherDataToLorebook(): Promise<void> {
   }
 }
 
-async function loadTetherDataFromLorebook(): Promise<void> {
+async function fetchTetherDataEntries(): Promise<any[]> {
   let list: any[] = [];
   try {
     const lRes = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: true }, 8000);
@@ -7090,6 +7101,60 @@ async function loadTetherDataFromLorebook(): Promise<void> {
   if (!list.length) {
     try { list = (await api.v1.lorebook.entries()) || []; } catch {}
   }
+  return list;
+}
+
+// 1.1.1: counts the sections in all <<<TETHER_DATA>>> blocks, without a change to the state. The
+// Load Backup confirm shows these counts.
+function countTetherDataSections(entries: any[]): Record<string, number> {
+  const out: Record<string, number> = { SETTINGS: 0, PROFILE: 0, RESTRAINT: 0, CONNECTION: 0, SET: 0 };
+  const list = Array.isArray(entries) ? entries : [];
+  for (let ei = 0; ei < list.length; ei++) {
+    const raw = String((list[ei] && (list[ei].text || list[ei].content)) || "");
+    let pos = 0;
+    while (pos < raw.length) {
+      const sIdx = raw.indexOf(TETHER_DATA_START, pos);
+      if (sIdx < 0) break;
+      const eIdx = raw.indexOf(TETHER_DATA_END, sIdx + TETHER_DATA_START.length);
+      if (eIdx < 0) break;
+      const lines = raw.slice(sIdx + TETHER_DATA_START.length, eIdx).split(/\r?\n/);
+      for (let li = 0; li < lines.length; li++) {
+        const hm = /^\[(SETTINGS|PROFILE|RESTRAINT|CONNECTION|SET)(?:\s*:\s*(.+))?\]$/i.exec(lines[li].trim());
+        if (hm) out[hm[1].toUpperCase()]++;
+      }
+      pos = eIdx + TETHER_DATA_END.length;
+    }
+  }
+  return out;
+}
+
+function describeTetherDataCounts(c: Record<string, number>): string {
+  const parts: string[] = [];
+  const add = (n: number, one: string, many: string) => { if (n > 0) parts.push(`${n} ${n === 1 ? one : many}`); };
+  add(c.RESTRAINT || 0, "piece", "pieces");
+  add(c.CONNECTION || 0, "connection", "connections");
+  add(c.SET || 0, "set", "sets");
+  add(c.PROFILE || 0, "profile", "profiles");
+  if ((c.SETTINGS || 0) > 0) parts.push("settings");
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+// 1.1.1: the reason to ask twice before Unlock, or "" when one tap is enough.
+function unlockNeedsConfirm(r: TetherRestraint): string {
+  if (!r || r.lockMode === "none") return "";
+  const nowTs = currentNowTs();
+  if ((r.lockMode === "timed" || r.lockMode === "timed_keyholder") && !r.timerReady && r.unlockAtTs !== null && r.unlockAtTs > nowTs) {
+    return `${formatDuration(r.unlockAtTs - nowTs)} is left on the timer.`;
+  }
+  if (r.keyholderId && r.keyholderId !== activePersonaId) {
+    return `${getCharacterName(r.keyholderId)} holds the key.`;
+  }
+  return "";
+}
+
+async function loadTetherDataFromLorebook(): Promise<void> {
+  const list = await fetchTetherDataEntries();
   const res = importTetherLorebookData(list);
   await saveState();
   await syncAllPulseModifiersForActivePersona();
@@ -7804,6 +7869,20 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
     ]
   });
 
+  // 1.1.1: a story that saved the chat button as "off" gets a hint once a contact wears gear, because
+  // the Quick modal is the main control in a chat. "Hide" stops the hint for this story.
+  if (isModernHost() && state.settings.chatStatusBarButton === "off" && !state.settings.chatButtonHintDismissed && wearerIds.some(w => w !== activePersonaId)) {
+    nodes.push({
+      kind: "row",
+      style: { gap: "5px", alignItems: "center", background: C.surfaceAlt, padding: "6px 8px", borderRadius: "8px", flexWrap: "wrap" },
+      content: [
+        txt("Turn on the ⛓️ button in Messenger to change gear from a chat.", { fontSize: "11px", color: C.info, flex: "1" }),
+        btn("Turn on", "set:chat_btn", { mode: "modal" }, { fontSize: "10.5px", padding: "4px 7px", background: C.accent, color: "#fff" }),
+        btn("Hide", "set:chat_btn_hint_hide", {}, { fontSize: "10.5px", padding: "4px 7px" })
+      ]
+    });
+  }
+
   // Render limit-conflict banners across all wearers (visible even before opening Profiles)
   for (let wi = 0; wi < wearerIds.length; wi++) {
     const wid = wearerIds[wi];
@@ -8073,7 +8152,15 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       }
       rowBtns.push(btn("Edit", "act:edit_restraint", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", color: C.info }));
       if (r.lockMode !== "none") {
-        rowBtns.push(btn("Unlock", "act:unlock", { id: r.restraintId }, { fontSize: "10.5px", padding: "4px 7px", color: C.ok }));
+        const unlockArmed = pendingUnlockRestraintId === r.restraintId;
+        rowBtns.push(btn(
+          unlockArmed ? "Confirm Unlock?" : "Unlock",
+          "act:unlock",
+          { id: r.restraintId },
+          unlockArmed
+            ? { fontSize: "10.5px", padding: "4px 7px", background: C.ok, color: "#0f172a", fontWeight: "700" }
+            : { fontSize: "10.5px", padding: "4px 7px", color: C.ok }
+        ));
       }
       rowBtns.push(btn(
         removeArmed ? "Confirm Remove?" : "Remove",
@@ -8814,13 +8901,29 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
   return nodes;
 }
 
+function formatOwnsText(owns: { archetype: string; subtype?: string; material?: string }[]): string {
+  return owns.map(o => `${o.archetype}${o.subtype ? ":" + o.subtype : ""}${o.material ? "@" + o.material : ""}`).join(", ");
+}
+
+// 1.1.1: true when the typed profile text differs from the saved profile. Before, any tap on the
+// Profiles tab filled profileDraft, so the button showed "(unsaved)" with no change at all.
+function profileDraftChanged(charId: string): boolean {
+  const prof = getEffectiveProfile(charId);
+  const differs = (draft: string | undefined, saved: string) => draft !== undefined && String(draft).trim() !== String(saved || "").trim();
+  return differs(profileDraft.safeword, prof.safeword) ||
+    differs(profileDraft.safeSignal, prof.safeSignal) ||
+    differs(profileDraft.limits, prof.limits.join(", ")) ||
+    differs(profileDraft.owns, formatOwnsText(prof.owns)) ||
+    differs(profileDraft.note, prof.note);
+}
+
 function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
   const nodes: ExtUiNode[] = [];
   const opts = getAdultWearerOptions();
   if (!opts.some(o => o.id === selectedProfileId)) selectedProfileId = activePersonaId;
   const prof = getEffectiveProfile(selectedProfileId);
-  const ownsText = prof.owns.map(o => `${o.archetype}${o.subtype ? ":" + o.subtype : ""}${o.material ? "@" + o.material : ""}`).join(", ");
-  const hasUnsaved = Object.keys(profileDraft).length > 0;
+  const ownsText = formatOwnsText(prof.owns);
+  const hasUnsaved = profileDraftChanged(selectedProfileId);
 
   nodes.push({
     kind: "row",
@@ -9106,9 +9209,18 @@ function buildSettingsScreen(): ExtUiNode[] {
           style: { gap: "6px" },
           content: [
             btn("Save Backup", "data:save", {}, { flex: "1", background: C.accent, color: "#fff", fontSize: "11px" }),
-            btn("Load Backup", "data:load", {}, { flex: "1", fontSize: "11px" })
+            btn(
+              pendingLoadBackup ? "Confirm Load" : "Load Backup",
+              "data:load",
+              {},
+              pendingLoadBackup
+                ? { flex: "1", fontSize: "11px", background: C.danger, color: "#fff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
+                : { flex: "1", fontSize: "11px" }
+            )
           ]
-        }
+        },
+        // 1.1.1: the summary also shows next to the button, because the banner is at the top of the tab.
+        ...(pendingLoadBackup && pendingLoadBackupSummary ? [txt(pendingLoadBackupSummary, { fontSize: "10.5px", color: C.warn })] : [])
       ]
     },
     foldSection("Preview context", previewContextOpen, "toggle:preview", [
@@ -9169,6 +9281,21 @@ async function renderApp(forceOpen = false): Promise<void> {
   });
 }
 
+// 1.1.1: the Quick modal opens on a person who wears gear: first the chat contact, then another member,
+// then the player. With no gear on anyone, it opens on the chat contact. Before, it always opened on the
+// player, so a 1-on-1 chat with a bound contact showed "Player has no active restraints".
+function pickDefaultModalWearer(p: TetherPersonaState, participants: string[], params: { contactId: string; isGroup: boolean }): string {
+  const contact = !params.isGroup ? normalizeId(params.contactId || "") : "";
+  const hasGear = (id: string) => getEquippedRestraints(p, id).length > 0;
+  if (contact && participants.indexOf(contact) >= 0 && hasGear(contact)) return contact;
+  const others = participants.filter(id => id !== activePersonaId);
+  const otherWithGear = others.find(hasGear);
+  if (otherWithGear) return otherWithGear;
+  if (hasGear(activePersonaId) && participants.indexOf(activePersonaId) >= 0) return activePersonaId;
+  if (contact && participants.indexOf(contact) >= 0) return contact;
+  return participants[0];
+}
+
 async function renderQuickModal(updateOnly = false): Promise<void> {
   if (!passesAdultGate()) {
     const lockWrap: ExtUiNode = {
@@ -9196,7 +9323,7 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     }
   }
   if (!modalActiveWearerId || participants.indexOf(modalActiveWearerId) < 0) {
-    modalActiveWearerId = participants[0];
+    modalActiveWearerId = pickDefaultModalWearer(p, participants, params);
   }
   const worn = getEquippedRestraints(p, modalActiveWearerId);
   const ws = deriveWearerState(p, modalActiveWearerId);
@@ -9366,6 +9493,9 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id !== "act:unequip") pendingDeleteRestraintId = null;
   if (id !== "set:delete") pendingDeleteSetId = null;
   if (id !== "inv:delete") pendingDeleteInvId = null;
+  if (id !== "act:unlock") pendingUnlockRestraintId = null;
+  if (id !== "data:load") { pendingLoadBackup = false; pendingLoadBackupSummary = ""; }
+  if (id !== "prof:select") pendingProfileSwitchId = null;
 
   if (id === "nav:tab") {
     currentTab = pl.tab || "home";
@@ -9451,6 +9581,14 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "act:unlock" && p.restraints[pl.id]) {
     const tr = p.restraints[pl.id];
+    const why = unlockNeedsConfirm(tr);
+    if (why && pendingUnlockRestraintId !== tr.restraintId) {
+      pendingUnlockRestraintId = tr.restraintId;
+      setNotice(`${why} Tap Unlock again to open ${tr.name}.`, "warn");
+      await renderApp();
+      return;
+    }
+    pendingUnlockRestraintId = null;
     const lockedMin = tr.lockedSinceTs !== null ? Math.max(0, currentNowTs() - tr.lockedSinceTs) : 0;
     const r = unlockRestraint(p, tr);
     if (r.ok) {
@@ -9753,7 +9891,15 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
 
   // Profiles
   if (id === "prof:select") {
-    selectedProfileId = String(pl.charId || activePersonaId);
+    const target = String(pl.charId || activePersonaId);
+    // 1.1.1: ask twice before a switch drops typed profile text that is not saved.
+    if (target !== selectedProfileId && profileDraftChanged(selectedProfileId) && pendingProfileSwitchId !== target) {
+      pendingProfileSwitchId = target;
+      setNotice(`${getCharacterName(selectedProfileId)} has profile changes that are not saved. Tap Save Profile Overrides to keep them, or tap ${getCharacterName(target)} again to drop them.`, "warn");
+      await renderApp(); return;
+    }
+    pendingProfileSwitchId = null;
+    selectedProfileId = target;
     profileDraft = {};
     await renderApp(); return;
   }
@@ -9850,6 +9996,10 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     state.settings.keyholderAiMode = pl.mode;
     await saveState(); await renderApp(); return;
   }
+  if (id === "set:chat_btn_hint_hide") {
+    state.settings.chatButtonHintDismissed = true;
+    await saveState(); await renderApp(); return;
+  }
   if (id === "set:integration" && pl.name) {
     const k = pl.name as keyof typeof state.settings.integrations;
     state.settings.integrations[k] = !state.settings.integrations[k];
@@ -9866,6 +10016,20 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await renderApp(); return;
   }
   if (id === "data:load") {
+    if (!pendingLoadBackup) {
+      const counts = countTetherDataSections(await fetchTetherDataEntries());
+      const summary = describeTetherDataCounts(counts);
+      if (!summary) {
+        setNotice("No <<<TETHER_DATA>>> blocks found.", "info");
+      } else {
+        pendingLoadBackup = true;
+        pendingLoadBackupSummary = `The backup holds ${summary}. Pieces, sets, and profiles with the same name get the values from the backup. Tap Confirm Load to load it.`;
+        setNotice(pendingLoadBackupSummary, "warn");
+      }
+      await renderApp(); return;
+    }
+    pendingLoadBackup = false;
+    pendingLoadBackupSummary = "";
     await loadTetherDataFromLorebook();
     await renderApp(); return;
   }

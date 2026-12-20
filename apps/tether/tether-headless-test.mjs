@@ -2543,6 +2543,116 @@ await test("ui/ux: edit restraint in-place, conn:delete derives correct wearer, 
   assert.ok(g1 && g2);
 });
 
+// ---- 1.1.1: UI confirms and defaults ----
+const btnTexts = (h) => {
+  const out = [];
+  const walk = (n) => { if (!n || typeof n !== "object") return; if (Array.isArray(n)) { n.forEach(walk); return; } if (n.kind === "button") out.push(n.text); for (const k of Object.keys(n)) if (typeof n[k] === "object") walk(n[k]); };
+  walk(h.host.lastRender.root);
+  return out;
+};
+
+await test("plan 2.3 Unlock asks twice when a timer runs or another person holds the key", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await h.open();
+  const timed = await equip(h, "char_mira", { archetype: "wrist_cuffs", lockMode: "timed_keyholder", keyholderId: P, timerDurationMin: 120 });
+  const theirs = await equip(h, "char_mira", { archetype: "ankle_cuffs", lockMode: "keyholder", keyholderId: "char_nora" });
+  const mine = await equip(h, "char_mira", { archetype: "collar", lockMode: "keyholder", keyholderId: P });
+  await h.act("act:unlock", { id: timed });
+  assert.notEqual(rec(h, timed).lockMode, "none", "first tap: still locked");
+  assert.ok(btnTexts(h).includes("Confirm Unlock?"));
+  assert.ok(h.eval("statusNotice").includes("left on the timer"));
+  await h.act("act:unlock", { id: timed });
+  assert.equal(rec(h, timed).lockMode, "none", "second tap opens it");
+  await h.act("act:unlock", { id: theirs });
+  assert.ok(h.eval("statusNotice").includes("holds the key"));
+  await h.act("nav:tab", { tab: "home" });
+  await h.act("act:unlock", { id: theirs });
+  assert.notEqual(rec(h, theirs).lockMode, "none", "another tap between: the confirm starts again");
+  await h.act("act:unlock", { id: mine });
+  assert.equal(rec(h, mine).lockMode, "none", "the player's own lock with no timer opens with one tap");
+});
+
+await test("plan 2.10 Load Backup shows what the backup holds and asks twice", async () => {
+  const block = ["## APP IGNORE", "<<<TETHER_DATA>>>", "[RESTRAINT: Red Cuffs]", "archetype: wrist_cuffs", "wearer_lorebook_id: char_mira", "equipped: true",
+    "[RESTRAINT: Red Gag]", "archetype: gag", "wearer_lorebook_id: char_mira", "[SET: Evening]", "items: collar@leather", "<<<END_TETHER_DATA>>>"].join("\n");
+  const h = createHarness({ loreEntries: [{ id: "tdata", name: "Tether Data", text: block }] });
+  await h.connect();
+  await h.open();
+  await h.act("nav:tab", { tab: "settings" });
+  await h.act("data:load");
+  assert.ok(!Object.values(persona(h).restraints).some(r => r.name === "Red Cuffs"), "first tap changes nothing");
+  const txt = collectText(h.host.lastRender.root).join(" ");
+  assert.ok(txt.includes("The backup holds 2 pieces and 1 set."), txt.slice(0, 300));
+  assert.ok(btnTexts(h).includes("Confirm Load"));
+  await h.act("data:load");
+  assert.ok(Object.values(persona(h).restraints).some(r => r.name === "Red Cuffs"), "second tap loads");
+  // No blocks: one tap gives the notice, and nothing waits for a confirm.
+  const h2 = createHarness();
+  await h2.connect();
+  await h2.open();
+  await h2.act("data:load");
+  assert.ok(h2.eval("statusNotice").includes("No <<<TETHER_DATA>>> blocks"));
+  assert.equal(h2.eval("pendingLoadBackup"), false);
+});
+
+await test("plan 2.6 Quick modal opens on the bound chat contact, not on the player", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: MIRA_TID, isGroup: false, memberIds: [] });
+  await h.flush(20);
+  assert.equal(h.eval("modalActiveWearerId"), "char_mira");
+  assert.ok(collectText({ content: h.host.modals.tether_quick.content }).join(" ").includes("Mira (1 worn)"));
+  // Group: the member with gear comes first. The player with gear wins only when no one else wears any.
+  await h.command("chat_status_bar", { contactId: "grp", threadId: "grp", isGroup: true, memberIds: [P, "char_nora", "char_mira"] });
+  await h.flush(20);
+  assert.equal(h.eval("modalActiveWearerId"), "char_mira");
+  const h2 = createHarness();
+  await h2.connect();
+  await equip(h2, P, { archetype: "blindfold" });
+  await h2.command("chat_status_bar", { contactId: "char_mira", threadId: MIRA_TID, isGroup: false, memberIds: [] });
+  await h2.flush(20);
+  assert.equal(h2.eval("modalActiveWearerId"), P, "only the player wears gear");
+});
+
+await test("plan 2.6 the chat button is on for a new story, and an old story with Off gets a hint", async () => {
+  const h = createHarness();
+  await h.connect();
+  assert.equal(h.eval("state.settings.chatStatusBarButton"), "modal");
+  h.eval(`state.settings.chatStatusBarButton = "off"`);
+  await h.eval("saveState()");
+  await h.open();
+  assert.ok(!collectText(h.host.lastRender.root).join(" ").includes("Turn on the ⛓️ button"), "no hint while no contact wears gear");
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await h.open();
+  assert.ok(collectText(h.host.lastRender.root).join(" ").includes("Turn on the ⛓️ button"), "hint");
+  await h.act("set:chat_btn_hint_hide");
+  assert.ok(!collectText(h.host.lastRender.root).join(" ").includes("Turn on the ⛓️ button"), "Hide removes it");
+  h.eval(`state.settings.chatButtonHintDismissed = false`);
+  await h.eval("saveState()");
+  await h.act("set:chat_btn", { mode: "modal" });
+  assert.equal(h.host.chatButton.enabled, true, "Turn on shows the button");
+});
+
+await test("plan 2.3 a profile switch asks twice before it drops typed profile text", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.open();
+  await h.act("nav:tab", { tab: "profiles" });
+  await h.act("prof:select", { charId: "char_mira" });
+  assert.equal(h.eval("selectedProfileId"), "char_mira", "no typed text: one tap");
+  await h.act("prof:role", { val: "sub" }, { prof_safeword: "", prof_note: "" });
+  assert.ok(!btnTexts(h).includes("Save Profile Overrides (unsaved)"), "unchanged drafts do not count as unsaved");
+  await h.act("prof:select", { charId: "char_nora" }, { prof_safeword: "amber" });
+  assert.equal(h.eval("selectedProfileId"), "char_mira", "typed text: the first tap stays");
+  assert.ok(h.eval("statusNotice").includes("not saved"));
+  assert.ok(btnTexts(h).includes("Save Profile Overrides (unsaved)"));
+  await h.act("prof:select", { charId: "char_nora" }, { prof_safeword: "amber" });
+  assert.equal(h.eval("selectedProfileId"), "char_nora", "second tap switches");
+  assert.notEqual(h.eval(`getEffectiveProfile("char_mira").safeword`), "amber", "the typed text was dropped");
+});
+
 if (failed.length > 0) {
   console.log(`\n${failed.length} TETHER HEADLESS TESTS FAILED, ${passed} PASSED:\n  ${failed.join("\n  ")}`);
   process.exit(1);
