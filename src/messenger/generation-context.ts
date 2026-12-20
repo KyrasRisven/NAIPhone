@@ -47,6 +47,7 @@ interface ChatGenerationContext {
     call: CallState | null;           // 9.1.12: this reply is spoken on a voice call (messenger/calls.ts)
     sameSpot: boolean;                // 9.1.12: they can see each other: in person, or the location app has both in one place
     images: boolean;                  // 9.1.12: this reply can hold an image prompt
+    photoStep: boolean;               // 9.1.12: a photo comes as a PHOTO line, and a second call writes its tags
 }
 
 type ChatContextBuildOptions = {
@@ -211,6 +212,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const allowImagePromptInReply = !enableChatImages || _call ? false : (forceRequireImagePrompt ? true : (forceDisableImagePrompt ? false : (forceImgReq || enableChatImages)));
     // 9.1.12: in person there is no photo to send, so the reply format does not offer one either (Location Chat).
     const _emitImagesNow = allowImagePromptInReply && !(_inPerson && !_mustIncludeImage);
+    // 9.1.12: a short note takes the place of the image rules, and a second call writes the tags (chat-photo-two-step.ts).
+    const _photoStep = _emitImagesNow && (await getConfigValue("chat_photo_two_step")) === true;
     const imageGenInstructionRaw = await getLlmInstructionText("image_gen_prompt");
     let imageGenInstruction = "";
     if (allowImagePromptInReply) {
@@ -244,7 +247,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         maxOutputTokens += cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit);
     }
     if (allowImagePromptInReply && _mustIncludeImage) {
-        maxOutputTokens += 220;
+        maxOutputTokens += _photoStep ? 60 : 220;
     }
 
     const genParams = await getEffectiveGenParams();
@@ -254,7 +257,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     if (isXialongModelCode(String(genParams.model || ""))) {
         maxOutputTokens = XIALONG_REPLY_BASE_TOKENS
             + ((effectiveEnableCoT && cotPromptBase) ? cotOutputTokenExtraFromThoughtWordLimit(thoughtWordLimit) : 0)
-            + (allowImagePromptInReply ? (_mustIncludeImage ? 220 : 120) : 0);
+            + (allowImagePromptInReply ? (_photoStep ? 60 : _mustIncludeImage ? 220 : 120) : 0);
     }
     const contextMode: ContextMode = contact.isGroup ? 'group' : 'dm';
     const totalContextBudget = await resolveContextTokenBudget(options?.backgroundActivity === true);
@@ -462,12 +465,16 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             : "";
         const _groupImageClause = !_emitImagesNow
             ? ""
-            : (_mustIncludeImage
-                ? " It must include an image prompt."
-                : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
+            : _photoStep
+                ? (_mustIncludeImage ? " It must end with a PHOTO line." : " It may end with a PHOTO line if the character's last message mentions a photo or the context implies one.")
+                : (_mustIncludeImage
+                    ? " It must include an image prompt."
+                    : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
         const _groupImageFormat = !_emitImagesNow
             ? ""
-            : (_mustIncludeImage ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘");
+            : _photoStep
+                ? (_mustIncludeImage ? "\nPHOTO: what the photo shows" : "\nPHOTO: optional, what the photo shows")
+                : (_mustIncludeImage ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘");
         const _groupCotMiddle = effectiveEnableCoT ? "their thought block followed by " : "";
         const _groupCotFormat = effectiveEnableCoT ? "\n⟅THOUGHT: ...⟆\n" : " ";
         const _groupReplyTemplate = _isLocChat
@@ -854,9 +861,10 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // and global override for groups when overridePreferableLanguage is on.
     const _emitFallbackGlobalLang = messengerLanguage && !chatLanguage && !contact.isGroup;
     const messengerLanguageBlock = _emitFallbackGlobalLang ? `[ Use following language: ${messengerLanguage} ]` : "";
-    const _effectiveImageGenInstruction = _emitImagesNow ? imageGenInstruction : "";
+    const _effectiveImageGenInstruction = !_emitImagesNow ? "" : _photoStep ? photoStepNote() : imageGenInstruction;
     // 9.1.12: the image rules above say the same. The reminder is for a reply that must have a photo.
-    const reinforcementRaw = _emitImagesNow && _mustIncludeImage ? await getLlmInstructionText("messenger_image_reinforcement") : "";
+    // The reminder is about tags, so it does not apply to a PHOTO line.
+    const reinforcementRaw = _emitImagesNow && _mustIncludeImage && !_photoStep ? await getLlmInstructionText("messenger_image_reinforcement") : "";
     const reinforcement = reinforcementRaw ? `\n\n${reinforcementRaw}` : "";
     // 9.1.10: the Location Chat line said only "no emoji standing in for words", so the model still
     // added emoji to speech. It now bans them all.
@@ -1062,9 +1070,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         : "";
     const _imageClause = !_emitImagesNow
         ? ""
-        : (_mustIncludeImage
-            ? " It must include an image prompt."
-            : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
+        : _photoStep
+            ? (_mustIncludeImage ? " It must end with a PHOTO line." : " It may end with a PHOTO line if the character's last message mentions a photo or the context implies one.")
+            : (_mustIncludeImage
+                ? " It must include an image prompt."
+                : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
     const _replyVerbosityContact = replyAsPersona
         ? (state.contacts.find(c => c.lorebookId === currentPersonaId) || contact)
         : contact;
@@ -1172,7 +1182,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         inPerson: _inPerson,
         call: _call,
         sameSpot: _inPerson || !!_togetherLine,
-        images: _emitImagesNow
+        images: _emitImagesNow,
+        photoStep: _photoStep
     };
 }
 

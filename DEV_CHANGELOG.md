@@ -12,6 +12,13 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `withoutCallPartner` removes both lines of a call when one of them goes. Without it, a deleted end line starts the old call again.
 - A declined or missed call runs no reply commits, so a whisper, a beat and the timers wait for the next reply.
 
+### Two-step photos
+- The config `chat_photo_two_step` is off at first. When it is on, `buildChatGenerationContext` sets `photoStep`. Then `photoStepNote()` takes the place of `image_gen_prompt`, and the reply clauses ask for a `PHOTO:` line. The `messenger_image_reinforcement` reminder is left out.
+- In the reply loop of `generateChatReply`, `extractPhotoLine` takes out the line. Then `writePhotoTags` in `src/images/chat-photo-two-step.ts` makes the second call with glm-4-6. It sends the unchanged `image_gen_prompt`, the line, the message text, the place, the last 6 messages and the lore of up to 3 people.
+- The tags go into the reply text before the ban tags, the force tags and the bracket repair. So the rest of the photo path needs no change.
+- `prepareChatPhotoPrompt` has `fromTwoStep`, which skips `chat_photo_story_pass`.
+- If the second call gives no ⦗ block, the message keeps its text and has no photo. A reply that held only the photo is not saved.
+
 ### One set of rules in the chat prompt
 - In person and in the Location Chat, `messenger_in_person_context`, `_persona` and `_constraint` take the place of the texting ones. A one-to-one chat also uses `messenger_in_person_mode` and `messenger_in_person_reply`. Before, a later block had to override the texting rules.
 - `emojiFrequencyFor(contact)` gives 0 when the texting rules or the lorebook say "never". `asteriskActions(contact)` tells if `*sighs*` is allowed. With "Actions as blurbs" on, only the narration note gives the rule for actions.

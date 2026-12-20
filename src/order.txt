@@ -200,6 +200,7 @@ camera/sets.ts
 camera/continuity.ts
 camera/adjustments.ts
 images/chat-photo-refinement.ts
+images/chat-photo-two-step.ts
 images/chat-photo-adjustments.ts
 camera/retake.ts
 camera/screen.ts

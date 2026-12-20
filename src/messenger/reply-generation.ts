@@ -392,7 +392,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     const v = (value || "").trim();
                     if (!v) return true;
                     if (/[⦗⦘⟬⟭⟨⟩\[\]]/.test(v)) return true;
-                    if (/^(rating|subject_tags|scene_desc|angle|location_tags)$/i.test(v)) return true;
+                    if (/^(rating|subject_tags|scene_desc|angle|location_tags|photo)$/i.test(v)) return true;
                     return false;
                 };
 
@@ -1086,6 +1086,31 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             }
 
+            // 9.1.12: a PHOTO line becomes the image tags here, in a second AI call (chat-photo-two-step.ts).
+            // The tags go in before every clean-up below, as if the reply wrote them.
+            var _photoFromStepVar = false;
+            if (ctx.photoStep) {
+                const _pl = extractPhotoLine(finalText);
+                if (_pl.ask) {
+                    finalText = _pl.text;
+                    if (!(await chatImagesBlocked())) {
+                        api.v1.log(`[Photo] two steps: ${_pl.ask}`);
+                        const _tags = await writePhotoTags(_pl.ask, finalSenderId, finalText, contactId, threadId, _replaceMsgId || undefined);
+                        if (_tags) {
+                            finalText = finalText ? `${finalText}\n${_tags}` : _tags;
+                            _photoFromStepVar = true;
+                        } else {
+                            api.v1.ui.toast("The photo could not be made. The message comes without it.", { type: "warning" });
+                        }
+                    }
+                    // A reply that was only the photo, and the photo failed: nothing to save.
+                    if (!finalText.trim()) {
+                        if (_replyIdx === _repliesToCommit.length - 1) await _applyReplyMarkers();
+                        continue;
+                    }
+                }
+            }
+
             if (await chatImagesBlocked()) {
                 const _hadPrompt = /[\u2997\u27ec]|\uFEFF\[/.test(finalText);
                 finalText = stripImagePromptsForNoImages(finalText);
@@ -1471,7 +1496,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     const _senderName = _senderForImg
                         ? (_senderForImg.displayName || await resolveDisplayName(finalSenderId))
                         : await resolveDisplayName(finalSenderId);
-                    const _prepared = await prepareChatPhotoPrompt(_rawPrompt, _senderName, markedText);
+                    const _prepared = await prepareChatPhotoPrompt(_rawPrompt, _senderName, markedText, _photoFromStepVar);
                     await upsertImgRequest(aiMsgObj.id, _prepared, lastUsedAspect, false, false, _senderForImg, { chatContactId: contactId });
                 }
             }
