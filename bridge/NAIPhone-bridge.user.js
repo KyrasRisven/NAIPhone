@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.38
+// @version      8.4.39
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
-// @match        https://novelai.net/stories*
+// @match        https://novelai.net/*
 // @grant        none
 // @license      MIT
 // @require      https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js
@@ -37,6 +37,25 @@
 
     if (window.__naiBridgeLoaded) { console.log('[NAI Bridge] Already loaded.'); return; }
     window.__naiBridgeLoaded = true;
+
+    // 8.4.39: @match covers novelai.net/* so SPA navigation from home/login into /stories
+    // still loads the bridge on mobile Firefox. Wait until the URL is /stories* before booting.
+    function runOnStories(fn) {
+        const onStories = () => /^\/stories(?:\/|$)/i.test(String(location.pathname || ''));
+        if (onStories()) { fn(); return; }
+        let started = false;
+        const check = () => {
+            if (started || !onStories()) return;
+            started = true;
+            clearInterval(timer);
+            window.removeEventListener('popstate', check);
+            fn();
+        };
+        const timer = setInterval(check, 500);
+        window.addEventListener('popstate', check);
+    }
+
+    runOnStories(function () {
 
     // Survive re-injection by storing state on window
     if (!window.__naiBridgeInProgress)   window.__naiBridgeInProgress   = new Set();
@@ -1101,7 +1120,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.38';
+    const BRIDGE_VERSION = '8.4.39';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8237,7 +8256,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
     window.addEventListener('change', (e) => {
         const input = e.target;
-        if (!(input instanceof HTMLInputElement) || input.type !== 'file') return;
+        if (!input || input.nodeType !== 1 || String(input.tagName || '').toUpperCase() !== 'INPUT' || input.type !== 'file') return;
         if (!String(input.accept || '').split(',').some(a => a.trim() === WEBP_ACCEPT_MARK)) return;
         // The second "change" (fired below) goes through to NovelAI.
         if (input.dataset.naiWebp === 'done') return;
@@ -8272,12 +8291,67 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         let _feeding = false;   // true while the bridge itself fires "change"
         let _running = false;
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        const isScriptInput = (el) => el instanceof HTMLInputElement && el.type === 'file'
-            && /naiscript/.test(el.accept || '') && !!el.closest('[role="dialog"]');
+        const isElement = (el) => !!(el && el.nodeType === 1);
+        const isFileInput = (el) => isElement(el) && String(el.tagName || '').toUpperCase() === 'INPUT' && el.type === 'file';
+        const DIALOG_SEL = '[role="dialog"], [aria-modal="true"], dialog';
+        const isImportBtn = (b) => {
+            if (!isElement(b) || b.hasAttribute('data-nai-release-btn') || b.classList.contains('modal-close')) return false;
+            const t = String(b.title || '').trim(), a = String(b.getAttribute('aria-label') || '').trim(), txt = String(b.textContent || '').trim();
+            return /^import(\s+script)?$/i.test(t) || /^import(\s+script)?$/i.test(a) || /^import(\s+script)?$/i.test(txt);
+        };
+        const hasScriptsHeadings = (root) => {
+            if (!isElement(root)) return false;
+            const leaves = root.querySelectorAll('h1,h2,h3,div,span');
+            for (let i = 0; i < leaves.length; i++) {
+                const el = leaves[i];
+                if (el.children.length) continue;
+                const t = String(el.textContent || '').trim();
+                if (t === 'Account Scripts' || t === 'Story Scripts' || t === 'User Scripts') return true;
+            }
+            return false;
+        };
+        const isScriptsHost = (root) => isElement(root) && root !== document.body && root !== document.documentElement && root.id !== '__next'
+            && (!!root.querySelector('button[title="Import Script"], button[aria-label="Import Script"]') || hasScriptsHeadings(root));
+        const scriptDialogOf = (el) => {
+            if (!isElement(el)) return null;
+            const d = el.closest(DIALOG_SEL);
+            if (d) return d;
+            let cur = el.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement && cur.id !== '__next') {
+                if (isScriptsHost(cur)) return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        };
+        const isScriptInput = (el) => {
+            if (!isFileInput(el)) return false;
+            const host = scriptDialogOf(el);
+            if (!host) return false;
+            const acc = String(el.accept || '').trim();
+            if (/naiscript/i.test(acc)) return true;
+            return (!acc || acc === '*/*') && isScriptsHost(host);
+        };
+        const findImportButton = (host, input) => {
+            if (!isElement(host)) return null;
+            const direct = host.querySelector('button[title="Import Script"], button[aria-label="Import Script"]');
+            if (direct) return direct;
+            const byText = Array.from(host.querySelectorAll('button')).find(isImportBtn);
+            if (byText) return byText;
+            // Fallback for icon-only or browser-translated mobile buttons next to the file input.
+            if (input && input.parentElement && input.parentElement !== host) {
+                const isUsable = (b) => isElement(b) && String(b.tagName || '').toUpperCase() === 'BUTTON'
+                    && !b.hasAttribute('data-nai-release-btn') && !b.classList.contains('modal-close');
+                const sib = [input.previousElementSibling, input.nextElementSibling].find(isUsable);
+                if (sib) return sib;
+                const btns = Array.from(input.parentElement.querySelectorAll('button')).filter(isUsable);
+                if (btns.length >= 1 && btns.length <= 3) return btns[0];
+            }
+            return null;
+        };
         const findScriptInput = () => Array.from(document.querySelectorAll('input[type="file"]')).find(isScriptInput) || null;
         // Open NovelAI prompts: every visible dialog except the User Scripts window.
-        const openPrompts = (host) => Array.from(document.querySelectorAll('[role="dialog"]'))
-            .filter(d => d !== host && !d.querySelector('input[type="file"]') && String(d.innerText || '').trim());
+        const openPrompts = (host) => Array.from(document.querySelectorAll(DIALOG_SEL))
+            .filter(d => d !== host && !d.contains(host) && !host.contains(d) && !d.querySelector('input[type="file"]') && String(d.innerText || '').trim());
         const isChoicePrompt = (d) => {
             const btns = d.querySelectorAll('button');
             if (btns.length !== 2) return false;
@@ -8375,7 +8449,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 toast('Wait until the script import ends', '#78350f');
                 return;
             }
-            const host = input.closest('[role="dialog"]');
+            const host = scriptDialogOf(input);
             const files = Array.from(input.files || []);
             if (files.some(isZip)) {
                 e.stopImmediatePropagation();
@@ -8401,7 +8475,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         const isZip = (f) => /\.zip$/i.test(f.name) || /^application\/(x-)?zip/i.test(f.type || '');
         window.addEventListener('click', (e) => {
             const el = e.target;
-            if (isScriptInput(el) && !/\.zip/i.test(el.accept)) el.accept += ',.zip';
+            if (isScriptInput(el) && el.accept && !/\.zip/i.test(el.accept)) el.accept += ',.zip';
         }, true);
         async function readZipScripts(files) {
             const found = [];
@@ -8914,7 +8988,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         };
         const typeIntoStore = (input, text) => {
             // Through the setter of the prototype, so that NovelAI's page sees the change.
-            const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            const proto = String(input.tagName || '').toUpperCase() === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, text);
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -9005,7 +9079,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             else toast('Script import done: ' + picked.map(s => s.name + ' ' + s.version).join(', ') + '.', '#166534', 9000);
         }
         async function openScriptsWindow() {
-            const hostNow = () => { const i = findScriptInput(); return i && i.closest('[role="dialog"]'); };
+            const hostNow = () => { const i = findScriptInput(); return i && scriptDialogOf(i); };
             let host = hostNow();
             if (host) return { host, opened: false };
             const btn = findEditScriptsButton();
@@ -9102,7 +9176,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         }
         // Only a real tap starts an install or a check, not a click from a script.
         window.addEventListener('click', (e) => {
-            if (!e.isTrusted || !(e.target instanceof Element)) return;
+            if (!e.isTrusted || !isElement(e.target)) return;
             const btn = e.target.closest('[data-partid^="' + INSTALL_PART + '"]');
             if (btn) installFromStore(btn.getAttribute('data-partid').slice(INSTALL_PART.length));
             else if (e.target.closest('[data-partid="' + CHECK_NOW_PART + '"]')) checkNow();
@@ -9113,13 +9187,13 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             try {
                 readRepoPart();
                 const input = findScriptInput();
-                const host = input && input.closest('[role="dialog"]');
+                const host = (input && scriptDialogOf(input))
+                    || Array.from(document.querySelectorAll(DIALOG_SEL)).find(isScriptsHost) || null;
                 if (!host || host.querySelector('[data-nai-release-btn]')) return;
-                const imp = host.querySelector('button[title="Import Script"]')
-                    || Array.from(host.querySelectorAll('button')).find(b => String(b.textContent || '').trim() === 'Import');
+                const imp = findImportButton(host, input);
                 if (!imp || !imp.parentElement) return;
                 const wrap = document.createElement('div');
-                wrap.style.cssText = 'display:flex;margin:6px 0;';
+                wrap.style.cssText = 'display:flex;flex-shrink:0;width:100%;box-sizing:border-box;margin:6px 0;';
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.setAttribute('data-nai-release-btn', '1');
@@ -11299,6 +11373,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     injectStyles();
     console.log('[NAI Bridge] v' + ((typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) || '8.4.3') + ' loaded.');
 
+    }); // end runOnStories
+
 })();
 
 
@@ -11350,6 +11426,23 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
 
     if (window.__naiCamPainterLoaded) { console.log('[NAI Cam] already loaded'); return; }
     window.__naiCamPainterLoaded = true;
+
+    function runOnStories(fn) {
+        const onStories = () => /^\/stories(?:\/|$)/i.test(String(location.pathname || ''));
+        if (onStories()) { fn(); return; }
+        let started = false;
+        const check = () => {
+            if (started || !onStories()) return;
+            started = true;
+            clearInterval(timer);
+            window.removeEventListener('popstate', check);
+            fn();
+        };
+        const timer = setInterval(check, 500);
+        window.addEventListener('popstate', check);
+    }
+
+    runOnStories(function () {
 
     // Stamped into the boot log and __naiCamDiag(). Tampermonkey does not
     // auto-update a pasted script, so "is the new one actually running" is a
@@ -11974,4 +12067,6 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     } else {
         start();
     }
+
+    }); // end runOnStories
 })();

@@ -27,6 +27,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - It replaces the daily bridge check (8.4.30) and its box in the corner of the page.
 - Check now (bridge 8.4.38): the button on the Updates page has the part id `nai-update-check-now`. The bridge sees a real tap on it, as for `nai-app-install-`. `checkNow` calls `askForUpdates` (the download part of `updateCheck`) without the timer, and shows the result in a toast. After an answer it clears `naiphone_update_dismissed_v1`. After a failure the last answer stays.
 
+### Mobile Firefox & SPA bridge loading (bridge 8.4.39)
+- Broadened `@match` from `https://novelai.net/stories*` to `https://novelai.net/*` and deferred both the main bridge and Story Painter IIFEs with a local `runOnStories` guard (`/^\/stories(?:\/|$)/i`, 500 ms interval + `popstate`) so SPA navigation from home/login into `/stories` boots the bridge without a reload and non-story pages do no setup work.
+- Replaced cross-realm `instanceof` checks (`HTMLInputElement`, `HTMLTextAreaElement`, `Element`) in the WebP upload listener, `scriptBatchImport`, `typeIntoStore`, and trusted click listener with `nodeType`/`tagName` checks.
+- Made User Scripts detection resilient on mobile layouts: `DIALOG_SEL` matches `[role="dialog"], [aria-modal="true"], dialog`, `scriptDialogOf` falls back to climbing for `isScriptsHost` (stopping before `#__next`, `body`, `documentElement`), `isScriptInput` accepts empty/`*/*` `accept` inside a confirmed User Scripts host (and the `click` listener only appends `,.zip` when `el.accept` is non-empty), `findImportButton` checks `title`/`aria-label`/text plus adjacent icon-only buttons, and the injected button wrapper sets `flex-shrink:0;width:100%;box-sizing:border-box;`.
+
 ### Phone window and full page (bridge 8.4.37)
 - NovelAI no longer writes a window id into `data-partid`, so `[data-partid="chat-sim-main-window"]` matches nothing. `applyFullPage` now uses `fitFrame`, which finds the window by `nai-required-bridge`.
 - `markPhoneWindow` replaces `applyMainWindowPaddingOverride` and its class name guesses. It sets `data-nai-phone-bar` on the title bar and `data-nai-phone-screen` on the box of the screen, and the CSS uses these marks. The chat part of `applyMainLayoutCompensation` is gone, because the CSS already had the same rules.
