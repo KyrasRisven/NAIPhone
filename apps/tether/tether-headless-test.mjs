@@ -2462,9 +2462,11 @@ await test("ui/ux: numberInput uses numeric initialValue, getWearerKeyholderIds 
     if (Array.isArray(node.content)) node.content.forEach(c => findNodes(c, pred, out));
     return out;
   };
-  const numInputs = findNodes(h.host.lastRender.root, n => n.kind === "numberInput");
-  assert.ok(numInputs.length >= 1, "timed lock shows numberInput");
-  for (const ni of numInputs) {
+  // 1.1.1: the timer is a text field that takes days, hours, and minutes.
+  const timerInputs = findNodes(h.host.lastRender.root, n => n.fieldKey === "form_timer");
+  assert.equal(timerInputs.length, 1, "timed lock shows the timer field");
+  assert.equal(timerInputs[0].initialValue, "1h");
+  for (const ni of findNodes(h.host.lastRender.root, n => n.kind === "numberInput")) {
     assert.equal(typeof ni.initialValue, "number", `numberInput ${ni.fieldKey} initialValue must be number`);
   }
 
@@ -2651,6 +2653,140 @@ await test("plan 2.3 a profile switch asks twice before it drops typed profile t
   await h.act("prof:select", { charId: "char_nora" }, { prof_safeword: "amber" });
   assert.equal(h.eval("selectedProfileId"), "char_nora", "second tap switches");
   assert.notEqual(h.eval(`getEffectiveProfile("char_mira").safeword`), "amber", "the typed text was dropped");
+});
+
+// ---- 1.1.1: medium-priority UI fixes ----
+const screenText = (h) => collectText(h.host.lastRender.root).join(" ");
+const findAll = (node, pred, out = []) => {
+  if (!node || typeof node !== "object") return out;
+  if (pred(node)) out.push(node);
+  if (Array.isArray(node.content)) node.content.forEach(c => findAll(c, pred, out));
+  return out;
+};
+
+await test("plan 2.4 chips, badges, and buttons use plain words, and each lock mode has a help line", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", handPosition: "behind_back", lockMode: "keyholder", keyholderId: "char_nora" });
+  await h.open();
+  await h.act("gear:wearer", { wearerId: "char_mira" });
+  await h.act("nav:tab", { tab: "home" });
+  const t = screenText(h);
+  assert.ok(t.includes("Hands: tied behind back"), t.slice(0, 400));
+  assert.ok(t.includes("Key lock") && t.includes("Key: Nora"), "lock badge names the lock and the keyholder");
+  assert.ok(!/\b(dex|mob|hear): /.test(t) && !t.includes("Locked 0m"), "no code words, no Locked 0m");
+  assert.ok(btnTexts(h).includes("Default"), "AI buttons");
+  await h.act("nav:tab", { tab: "gear" });
+  await h.act("form:lock", { val: "timed_keyholder" });
+  assert.ok(btnTexts(h).includes("Timer + key"));
+  assert.ok(screenText(h).includes("After the timer ends, the keyholder must still open it."));
+  await h.act("nav:tab", { tab: "settings" });
+  assert.ok(!btnTexts(h).some(b => /\((ON|OFF)\)/.test(b)), "switches show only the box");
+  assert.ok(btnTexts(h).includes("☑ Mapr (not found)"), "an app that never answered");
+  await h.hook("naiphone:provider:register", { providerId: "mapr", capability: "location_provider" });
+  await h.act("nav:tab", { tab: "settings" });
+  assert.ok(btnTexts(h).includes("☑ Mapr"));
+});
+
+await test("plan 2.4 time fields take days, hours, and minutes", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  const cases = { "3d": 4320, "2h 30m": 150, "90": 90, "1.5h": 90, "2 days and 4 hours": 3120, "1w": 10080, "abc": null, "5x": null, "0": null, "": null };
+  for (const [text, want] of Object.entries(cases)) assert.equal(h.eval(`parseDurationText(${JSON.stringify(text)})`), want, text);
+  assert.equal(h.eval("durationInputText(1470)"), "1d 30m");
+  await h.open();
+  await h.act("nav:tab", { tab: "gear" });
+  await h.act("form:arch", { archetype: "wrist_cuffs" });
+  await h.act("form:lock", { val: "timed" });
+  await h.act("form:equip", {}, { form_timer: "soon" });
+  assert.ok(h.eval("statusNotice").includes("Type a timer"));
+  assert.equal(Object.values(persona(h).restraints).filter(r => r.equipped).length, 0, "bad text: nothing equipped");
+  await h.act("form:equip", {}, { form_timer: "3d" });
+  const cuffs = Object.values(persona(h).restraints).find(r => r.equipped);
+  assert.equal(cuffs.timerDurationMin, 4320);
+  // Add time: a picker when more than one timer runs.
+  const second = await equip(h, P, { archetype: "collar", lockMode: "timed", timerDurationMin: 60 });
+  await h.act("nav:tab", { tab: "home" });
+  assert.ok(hasAction(h.host.lastRender.root, "act:custom_time_target"), "picker for two timers");
+  const before = rec(h, second).unlockAtTs;
+  await h.act("act:custom_time_target", { id: second });
+  await h.act("act:add_time_custom", { id: second }, { custom_add_time: "1d" });
+  assert.equal(rec(h, second).unlockAtTs - before, 1440);
+  await h.act("act:add_time_custom", { id: second }, { custom_add_time: "later" });
+  assert.ok(h.eval("statusNotice").includes("Type a time"));
+});
+
+await test("plan 2.4 owned gear and limits take plain words and name the words Tether does not know", async () => {
+  const h = createHarness();
+  await h.connect();
+  const res = plain(h.eval(`parseOwnsText("steel collar, silicone ball gag, collar:posture@leather, Leather Wrist Cuffs (behind back), flying saucer")`));
+  assert.deepEqual(res.owns, [
+    { archetype: "collar", material: "steel" },
+    { archetype: "gag", subtype: "ball", material: "silicone" },
+    { archetype: "collar", subtype: "posture", material: "leather" },
+    { archetype: "wrist_cuffs", subtype: "behind_back", material: "leather" }
+  ]);
+  assert.deepEqual(res.unknown, ["flying saucer"]);
+  const shown = h.eval(`formatOwnsText(${JSON.stringify(res.owns)})`);
+  assert.deepEqual(plain(h.eval(`parseOwnsText(${JSON.stringify(shown)})`)).owns, res.owns, "the shown text reads back the same");
+  assert.equal(h.eval(`limitTermKnown("neck_pressure")`), true);
+  assert.equal(h.eval(`limitTermKnown("cuffs")`), true);
+  assert.equal(h.eval(`limitTermKnown("neck presure")`), false);
+  await h.open();
+  await h.act("nav:tab", { tab: "profiles" });
+  await h.act("prof:select", { charId: "char_mira" });
+  await h.act("prof:add_limit", { term: "breath" });
+  assert.ok(String(h.eval("profileDraft.limits")).includes("breath"));
+  await h.act("prof:save", {}, { prof_limits: "breath, neck presure", prof_owns: "steel collar, flying saucer" });
+  const note = h.eval("statusNotice");
+  assert.ok(note.includes(`"neck presure"`) && note.includes(`"flying saucer"`), note);
+  assert.deepEqual(plain(h.eval(`getEffectiveProfile("char_mira").owns`)), [{ archetype: "collar", material: "steel" }]);
+});
+
+await test("plan 2.4 Gear form: rare fields in More options, Dressr slot picker, swap prompt above Equip", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.open();
+  await h.act("nav:tab", { tab: "gear" });
+  await h.act("form:arch", { archetype: "wrist_cuffs" });
+  const fieldKeys = () => findAll(h.host.lastRender.root, n => !!n.fieldKey).map(n => n.fieldKey);
+  assert.ok(!fieldKeys().includes("form_v5_tags") && !fieldKeys().includes("form_note"), "closed by default");
+  await h.act("form:more");
+  assert.ok(fieldKeys().includes("form_v5_tags") && !fieldKeys().includes("form_accessory_slot"));
+  assert.ok(btnTexts(h).includes("Auto (wrist)"));
+  await h.act("form:slot", { mode: "custom" });
+  assert.ok(fieldKeys().includes("form_accessory_slot"));
+  await h.act("form:tight", { tightness: "tight" }, { form_accessory_slot: "left wrist" });
+  assert.equal(h.eval("formDraft.accessorySlot"), "left wrist");
+  await h.act("form:slot", { mode: "auto" }, { form_accessory_slot: "left wrist" });
+  await h.act("form:tight", { tightness: "snug" }, { form_accessory_slot: "left wrist" });
+  assert.equal(h.eval("formDraft.accessorySlot"), "", "old typed text does not come back after Auto");
+  await h.act("form:slot", { mode: "none" });
+  assert.equal(h.eval("formDraft.accessorySlot"), "none");
+  assert.ok(btnTexts(h).some(b => b.startsWith("▾ More options (in use)")));
+  // Swap prompt
+  await h.act("form:equip");
+  await h.act("form:arch", { archetype: "wrist_cuffs" });
+  await h.act("form:equip");
+  const order = findAll(h.host.lastRender.root, n => n.actionId === "form:confirm_swap" || n.actionId === "form:equip").map(n => n.actionId);
+  assert.deepEqual(order, ["form:confirm_swap", "form:equip"]);
+});
+
+await test("plan 2.4 comfort and Pulse badges offer Loosen and Check in, and say what happened", async () => {
+  const h = createHarness();
+  await h.connect();
+  const strict = await equip(h, "char_mira", { archetype: "wrist_cuffs", tightness: "strict" });
+  await equip(h, "char_mira", { archetype: "collar", tightness: "snug" });
+  h.eval(`pulseNoticeByWearer["char_mira"] = { overstimBadge: true, tensionBroke: true }`);
+  h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira").comfortWarned = true`);
+  await h.eval("saveState()");
+  await h.open();
+  const t = screenText(h);
+  assert.ok(t.includes("Mira is overwhelmed") && t.includes("stopped holding back") && t.includes("worn the gear for a long time"), t.slice(0, 500));
+  assert.equal(findAll(h.host.lastRender.root, n => n.actionId === "act:loosen_wearer").length, 2);
+  await h.act("act:loosen_wearer", { wearerId: "char_mira" });
+  assert.equal(rec(h, strict).tightness, "tight", "the tightest piece loosens one step");
+  assert.equal(h.eval(`pulseNoticeByWearer["char_mira"].overstimBadge`), false);
 });
 
 if (failed.length > 0) {
