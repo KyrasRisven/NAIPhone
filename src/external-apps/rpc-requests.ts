@@ -599,6 +599,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             await reply(true, {
                 active,
+                dials: active ? { ...(hx.dials || {}) } : {},
                 readout,
                 looks,
                 looksNoRef: hx.looksNoRef === true,

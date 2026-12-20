@@ -822,6 +822,11 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         : _inPerson
         ? `[ IN-PERSON SCENE: ${currentPersonaName} and ${String(contact.displayName || contactName)} are face to face, not texting. This overrides the texting rules above: ${_speaker}'s reply is what ${_speaker} says out loud, plus at most one short action. No texting style (no SMS shorthand, no "lol", no emoji standing in for words), and no mention of typing, phones or messages unless a phone is actually picked up. The length limit still applies. ]`
         : "";
+    let _extChatSystemBlocks: string[] = [];
+    try {
+        const _extMembers = contact.isGroup ? (contact.memberIds || []) : [contactId];
+        _extChatSystemBlocks = await getActiveExternalChatContextBlocks(threadId, "system", _extMembers, currentPersonaId);
+    } catch {}
     const systemBlocks = [
         loreText.trim(),
         personaInstruction,
@@ -831,6 +836,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         providerLocationBlock.trim(),
         chatModeInstruction.trim(),
         _inPersonSystem,
+        ..._extChatSystemBlocks,
         cotBlock.trim(),
         reinforcement.trim()
     ].filter(Boolean);

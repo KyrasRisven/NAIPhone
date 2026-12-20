@@ -106,6 +106,7 @@ async function generateAltReply(contactId: string, msgId: string) {
                     s.threadThoughts[tid] = { thought: alt.thought, sender: who ? (cleanNameForContext(who.displayName) || who.displayName) : undefined, msgId };
                 }
                 await saveChatState(s, { fastPath: true });
+                if (alt.text) void broadcastThreadMessagesRemoved(contactId, tid, [msgId], "swipe");
                 await pruneStaleMessengerImageRequests(s);
             }
             await clearAltRecovery();

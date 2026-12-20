@@ -168,7 +168,12 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             return;
         _externalApps.delete(appId);
         _externalRenderCache.delete(appId);
-        _externalContextBlocks.delete(appId);
+        for (const [k, blk] of Array.from(_externalContextBlocks.entries())) {
+            if (blk.appId === appId) _externalContextBlocks.delete(k);
+        }
+        const hadChatBtn = _externalChatButtons.has(appId);
+        _externalChatButtons.delete(appId);
+        _externalVisualTags.delete(appId);
         // 9.1.7: its live stream ends too.
         await clearActiveStreamState(fromId, { appId });
         // 9.1.6: an app that leaves stops being a location provider, and its places go with it.
@@ -182,6 +187,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         await removeOutfitProvidersOfApp(appId, fromId);
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {
             await renderPhoneHome();
+        } else if (hadChatBtn && currentWindowId === "chat-sim-main-window" && _activeChatContactId && _currentScreen === _activeChatContactId && !anyGenerationInProgress()) {
+            await renderChatWindow(_activeChatContactId, false);
         }
         return;
     }
@@ -379,25 +386,118 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const appId = sanitizeExtAppId(data.appId);
         if (!appId)
             return;
+        const _known = _externalApps.get(appId);
+        if (_known && _known.ownerScriptId !== fromId)
+            return;
+        const slot = sanitizeExtSlot(data.slot);
+        const key = `${appId}:${slot}`;
+        const target: ExternalContextTarget = (data.target === "chat" || data.target === "both") ? data.target : "story";
+        const chatPlacement: ExternalContextChatPlacement = data.chatPlacement === "reply_note" ? "reply_note" : "system";
         // 9.1.11 (API 1.9): with sections, body is the fallback for an older
         // host, and sharedBody is the text that always goes in.
+        // API 1.13: threadSections scopes chat blocks to specific threadIds.
         const sections = Array.isArray(data.sections)
             ? (data.sections as any[]).slice(0, 200)
                 .map(s => ({ characterId: String(s?.characterId || "").trim(), body: String(s?.body || "").trim() }))
                 .filter(s => s.characterId && s.body)
             : null;
-        const body = String((sections ? data.sharedBody : data.body) || "").trim();
-        const enabled = data.enabled !== false && (!!body || !!sections?.length);
+        const threadSections = Array.isArray(data.threadSections)
+            ? (data.threadSections as any[]).slice(0, 200)
+                .map(s => ({ threadId: String(s?.threadId || "").trim(), body: String(s?.body || "").trim() }))
+                .filter(s => s.threadId && s.body)
+            : null;
+        const body = String(((sections || threadSections) ? data.sharedBody : data.body) || "").trim();
+        const enabled = data.enabled !== false && (!!body || !!sections?.length || !!threadSections?.length);
         if (!enabled) {
-            _externalContextBlocks.delete(appId);
+            _externalContextBlocks.delete(key);
             return;
         }
-        _externalContextBlocks.set(appId, {
-            header: String(data.header || `[ 📱 ${_externalApps.get(appId)?.label || appId} ]`),
+        _externalContextBlocks.set(key, {
+            appId,
+            slot,
+            header: String(data.header || `[ 📱 ${_known?.label || appId} ]`),
             body,
             enabled: true,
             priority: typeof data.priority === "number" ? data.priority : 50,
-            ...(sections ? { sections } : {})
+            target,
+            chatPlacement,
+            ...(data.adultOnly === true ? { adultOnly: true } : {}),
+            ...(sections ? { sections } : {}),
+            ...(threadSections ? { threadSections } : {})
+        });
+        return;
+    }
+    if (t === "app:set-chat-button") {
+        const appId = sanitizeExtAppId(data.appId);
+        if (!appId)
+            return;
+        const _known = _externalApps.get(appId);
+        if (_known && _known.ownerScriptId !== fromId)
+            return;
+        const prev = _externalChatButtons.get(appId);
+        let changed = false;
+        if (data.enabled !== true) {
+            changed = !!prev;
+            _externalChatButtons.delete(appId);
+        } else {
+            const next: ExternalChatButtonConfig = {
+                appId,
+                enabled: true,
+                ...(typeof data.iconId === "string" && data.iconId.trim() ? { iconId: data.iconId.trim().slice(0, 32) } : {}),
+                ...(typeof data.emoji === "string" && data.emoji.trim() ? { emoji: data.emoji.trim().slice(0, 8) } : {}),
+                ...(typeof data.label === "string" && data.label.trim() ? { label: data.label.trim().slice(0, 20) } : {}),
+                active: data.active === true,
+                openMode: data.openMode === "app" ? "app" : "modal",
+                ...(data.adultOnly === true ? { adultOnly: true } : {})
+            };
+            changed = !prev ||
+                prev.enabled !== next.enabled ||
+                prev.active !== next.active ||
+                prev.iconId !== next.iconId ||
+                prev.emoji !== next.emoji ||
+                prev.label !== next.label ||
+                prev.openMode !== next.openMode ||
+                prev.adultOnly !== next.adultOnly;
+            _externalChatButtons.set(appId, next);
+        }
+        if (changed && currentWindowId === "chat-sim-main-window" && _activeChatContactId && _currentScreen === _activeChatContactId && !anyGenerationInProgress()) {
+            await renderChatWindow(_activeChatContactId, false);
+        }
+        return;
+    }
+    if (t === "app:set-character-visual-tags") {
+        const appId = sanitizeExtAppId(data.appId);
+        if (!appId)
+            return;
+        const _known = _externalApps.get(appId);
+        if (_known && _known.ownerScriptId !== fromId)
+            return;
+        const rawMap = data.tagsByCharacterId;
+        if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) {
+            _externalVisualTags.delete(appId);
+            return;
+        }
+        const clean: Record<string, { tags: string; updatedAt: number }> = {};
+        let count = 0;
+        for (const [rawId, val] of Object.entries(rawMap)) {
+            if (count >= 200) break;
+            const cid = String(rawId || "").trim();
+            if (!cid || !val || typeof val !== "object") continue;
+            const tags = String((val as any).tags || "").trim().slice(0, 300);
+            if (!tags) continue;
+            const rawTs = Number((val as any).updatedAt);
+            const updatedAt = Number.isFinite(rawTs) ? rawTs : Date.now();
+            clean[cid] = { tags, updatedAt };
+            count++;
+        }
+        if (count === 0) {
+            _externalVisualTags.delete(appId);
+            return;
+        }
+        _externalVisualTags.set(appId, {
+            appId,
+            adultOnly: data.adultOnly === true || _known?.adultOnly === true,
+            tagsByCharacterId: clean
         });
         return;
     }

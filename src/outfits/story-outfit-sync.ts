@@ -65,7 +65,18 @@ let _narrativeOutfitQueue: Promise<void> = Promise.resolve();
 // 9.1.5: new story text and chat batches go to external apps as
 // naiphone:narrative:passage, whatever the outfit sync settings are. Mapr reads
 // moves from them ("she went into the kitchen").
-async function broadcastNarrativePassage(text: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+// API 1.13: chat batches also include msgIds, contactId, threadId, isGroup,
+// memberIds, and inPerson. Story passages omit those chat fields.
+type NarrativePassageMeta = {
+    msgIds?: string[];
+    contactId?: string;
+    threadId?: string;
+    isGroup?: boolean;
+    memberIds?: string[];
+    inPerson?: boolean;
+};
+
+async function broadcastNarrativePassage(text: string, priorText: string, source: NarrativeScanMode, focusIds: string[], meta?: NarrativePassageMeta): Promise<void> {
     const t = stripImagePromptsForNoImages(String(text || "")).trim().slice(-4000);
     if (!t) return;
     let personaId = "";
@@ -77,6 +88,12 @@ async function broadcastNarrativePassage(text: string, priorText: string, source
         priorText: stripImagePromptsForNoImages(String(priorText || "")).trim().slice(-1500),
         characterIds: (focusIds || []).slice(0, 12),
         personaId,
+        ...(meta && Array.isArray(meta.msgIds) ? { msgIds: meta.msgIds.slice(0, 40) } : {}),
+        ...(meta && typeof meta.contactId === "string" && meta.contactId ? { contactId: meta.contactId } : {}),
+        ...(meta && typeof meta.threadId === "string" && meta.threadId ? { threadId: meta.threadId } : {}),
+        ...(meta && typeof meta.isGroup === "boolean" ? { isGroup: meta.isGroup } : {}),
+        ...(meta && Array.isArray(meta.memberIds) ? { memberIds: meta.memberIds.slice(0, 40) } : {}),
+        ...(meta && typeof meta.inPerson === "boolean" ? { inPerson: meta.inPerson } : {}),
         updatedAt: Date.now()
     });
 }
@@ -355,7 +372,7 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
 // extractor reads the turn, with the line as a help (SceneWearing).
 type SceneWearing = { contactId: string; wearing: string; changed: boolean; at: number };
 const _narrativeSceneWearing = new Map<string, SceneWearing>();
-const _narrativePhoneBuffers = new Map<string, { texts: { senderId: string; text: string }[]; mode: NarrativeScanMode; startedAt: number; timerId: any }>();
+const _narrativePhoneBuffers = new Map<string, { texts: { senderId: string; text: string; msgId?: string }[]; mode: NarrativeScanMode; startedAt: number; timerId: any }>();
 const _narrativeSceneSyncedAt = new Map<string, number>();
 
 async function isNarrativeTextingSyncEnabled(): Promise<boolean> {
@@ -365,7 +382,7 @@ async function isNarrativeTextingSyncEnabled(): Promise<boolean> {
     } catch { return true; }
 }
 
-function queueNarrativeOutfitText(contactId: string, text: string, mode: NarrativeScanMode = "rp", senderId: string = ""): void {
+function queueNarrativeOutfitText(contactId: string, text: string, mode: NarrativeScanMode = "rp", senderId: string = "", msgId: string = ""): void {
     const t = String(text || "").trim();
     if (!t || !contactId) return;
     let b = _narrativePhoneBuffers.get(contactId);
@@ -375,7 +392,7 @@ function queueNarrativeOutfitText(contactId: string, text: string, mode: Narrati
         b = { texts: [], mode, startedAt: Date.now(), timerId: null };
         _narrativePhoneBuffers.set(contactId, b);
     }
-    b.texts.push({ senderId, text: t });
+    b.texts.push({ senderId, text: t, ...(msgId ? { msgId } : {}) });
     b.timerId = api.v1.timers.setTimeout(() => { void flushNarrativePhoneBuffer(contactId); }, 1200);
 }
 
@@ -393,9 +410,51 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
     let passage = "";
     let prior = "";
     const focus: string[] = [];
+    const msgIds = Array.from(new Set(b.texts.map(x => x.msgId).filter((id): id is string => !!id)));
+    const meta: NarrativePassageMeta = { msgIds, contactId };
     try {
         const state = await getChatState();
         const contact = state.contacts.find(c => c.lorebookId === contactId);
+        const isGroup = !!contact?.isGroup;
+        const threadId = contact ? getThreadId(state.currentPersonaId, contactId, isGroup) : "";
+        if (threadId) meta.threadId = threadId;
+        meta.isGroup = isGroup;
+        if (contactId === LOCATION_CHAT_ID) {
+            const liveMembers: string[] = [state.currentPersonaId];
+            try {
+                if (await locationChatAvailable()) {
+                    const place = await locationChatPlace();
+                    if (place.id) {
+                        for (const c of state.contacts) {
+                            const id = c.lorebookId;
+                            if (c.isGroup || id === state.currentPersonaId || id === SYSTEM_ID || c.inContacts === false) continue;
+                            if (!(await hasOwnLocationSnapshot(id))) continue;
+                            if ((await getEffectiveOnlineState(c)).contactOffline) continue;
+                            const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+                            if (areLocationsCoLocated(place.loc, loc) && liveMembers.indexOf(id) === -1) liveMembers.push(id);
+                        }
+                    }
+                }
+            } catch {
+                for (const id of (contact?.memberIds || [])) {
+                    if (id && id !== SYSTEM_ID && liveMembers.indexOf(id) === -1) liveMembers.push(id);
+                }
+            }
+            meta.memberIds = liveMembers.filter(id => id && id !== SYSTEM_ID);
+            meta.inPerson = true;
+        } else if (isGroup) {
+            meta.memberIds = Array.from(new Set((contact?.memberIds || []).filter(id => id && id !== SYSTEM_ID)));
+            meta.inPerson = false;
+        } else {
+            meta.memberIds = Array.from(new Set([contactId, state.currentPersonaId].filter(id => id && id !== SYSTEM_ID)));
+            let inPerson = false;
+            try {
+                if (contact && roleplayOn(contact) && threadId) {
+                    inPerson = (await getSceneCard(threadId)).together === true;
+                }
+            } catch { }
+            meta.inPerson = inPerson;
+        }
         const meName = state.contacts.find(c => c.lorebookId === state.currentPersonaId)?.displayName || String((await getPrefs()).protagonistName || "Player");
         const nameOf = (id: string): string => {
             if (!id || id === SYSTEM_ID) return "";
@@ -423,7 +482,7 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
         passage = b.texts.map(x => x.text).join("\n");
         focus.push(contactId);
     }
-    void broadcastNarrativePassage(passage, prior, b.mode, focus);
+    void broadcastNarrativePassage(passage, prior, b.mode, focus, meta);
     if (sceneSynced) return;
     if (b.mode === "texting" && !(await isNarrativeTextingSyncEnabled())) return;
     if (!scene?.changed && !narrativeOutfitGate(passage, b.mode, prior)) return;

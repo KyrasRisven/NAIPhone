@@ -123,7 +123,9 @@ async function confirmHideLocationChat(): Promise<void> {
             api.v1.ui.part.button({ text: "Wipe Conversation", iconId: "wind", style: { backgroundColor: "#374151", borderColor: "#4b5563" }, callback: async () => {
                 const st = await getChatState();
                 const tid = getThreadId(st.currentPersonaId, LOCATION_CHAT_ID, true);
+                const _wipedIds = (st.threads[tid] || []).map(m => m.id);
                 delete st.threads[tid];
+                if (_wipedIds.length) void broadcastThreadMessagesRemoved(LOCATION_CHAT_ID, tid, _wipedIds, "wipe");
                 if (st.threadThoughts && st.threadThoughts[tid]) delete st.threadThoughts[tid];
                 resetThreadRealismDefaults(st, tid);
                 await saveChatState(st);

@@ -549,6 +549,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                 const thread = s.threads[tid];
                                 const isLast = thread[thread.length - 1]?.id === delMsgId;
                                 s.threads[tid] = thread.filter(m => m.id !== delMsgId);
+                                void broadcastThreadMessagesRemoved(contactId, tid, [delMsgId], "delete");
                                 if (isLast) {
                                     const newLast = s.threads[tid][s.threads[tid].length - 1];
                                     await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
@@ -1296,6 +1297,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                 const isLast = thread[thread.length - 1]?.id === msg.id;
                                                 s.threads[tid] = thread.filter(x => x.id !== msg.id);
                                                 void emitInRoomRevert(contactId, [msg.id]);
+                                                void broadcastThreadMessagesRemoved(contactId, tid, [msg.id], "delete");
                                                 if (isLast) {
                                                     const newLast = s.threads[tid][s.threads[tid].length - 1];
                                                     await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
@@ -1335,7 +1337,9 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                                                                     if (thread) {
                                                                         const idx = thread.findIndex(x => x.id === msg.id);
                                                                         if (idx !== -1) {
-                                                                            void emitInRoomRevert(contactId, thread.slice(idx + 1).map(x => x.id));
+                                                                            const _rewoundIds = thread.slice(idx + 1).map(x => x.id);
+                                                                            void emitInRoomRevert(contactId, _rewoundIds);
+                                                                            void broadcastThreadMessagesRemoved(contactId, tid, _rewoundIds, "rewind");
                                                                             s.threads[tid] = thread.slice(0, idx + 1);
                                                                             const newLast = s.threads[tid][s.threads[tid].length - 1];
                                                                             await rollbackClockToMessage(newLast?.displayTime, s, thread[thread.length - 1].timestamp);
@@ -1684,11 +1688,13 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                             if ((m.current ?? 0) === 0) {
                                 // Promote attempts[0] into the canonical slot, then remove it
                                 const promoted = m.attempts[0];
+                                const _droppedId = m.id;
                                 m.text = promoted.text;
                                 m.id   = promoted.id;
                                 m.attempts.splice(0, 1);
                                 if (m.attempts.length === 0) { delete m.attempts; delete m.current; }
                                 else { m.current = 0; }
+                                void broadcastThreadMessagesRemoved(contactId, tid, [_droppedId], "swipe");
                             } else {
                                 m.attempts.splice((m.current ?? 1) - 1, 1);
                                 if (m.attempts.length === 0) { delete m.attempts; delete m.current; }
@@ -1711,8 +1717,10 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                             if (!m) return;
                             if ((m.current ?? 0) > 0 && m.attempts && m.attempts[(m.current ?? 1) - 1]) {
                                 const chosen = m.attempts[(m.current ?? 1) - 1];
+                                const _replacedId = m.id;
                                 m.text = chosen.text;
                                 m.id = chosen.id;
+                                void broadcastThreadMessagesRemoved(contactId, tid, [_replacedId], "swipe");
                             }
                             delete m.attempts; delete m.current;
                             await saveChatState(s);
@@ -1887,6 +1895,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                         const st = await getChatState();
                         if (Array.isArray(st.threads[threadId])) {
                             st.threads[threadId] = st.threads[threadId].filter(m => m && m.id !== _badId);
+                            if (_badId) void broadcastThreadMessagesRemoved(contactId, threadId, [_badId], "delete");
                             await saveChatState(st);
                         }
                         await renderChatWindow(contactId, false);
@@ -2172,6 +2181,8 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     };
     // buildPhoneStatusBar now returns a single-element array (separator removed).
     const _chatWeatherIconId = await getTempestShortcutIconId();
+    const _extBtnMembers = contact.isGroup ? (contact.memberIds || []) : [contactId];
+    const _extChatButtons = await buildExternalChatStatusButtons(contactId, threadId, !!contact.isGroup, _extBtnMembers, state.currentPersonaId, _stripIconBtn);
     const [topStrip] = await buildPhoneStatusBar({
         showClock:     true,
         showHome:      true,
@@ -2222,6 +2233,7 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                     await renderChatWindow(contactId, isTyping);
                 }
             }),
+            ..._extChatButtons,
             // 9.0: compact view and swipe controls are in Settings \u203a Chats.
             // Scrollr inbox bell: dismissable notification when a DM arrived
             ...(() => {

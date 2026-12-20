@@ -44,7 +44,9 @@ async function confirmDeleteContact(contactId: string) {
                         const targetContact = latestState.contacts.find(c => c.lorebookId === contactId);
                         const threadId = getThreadId(latestState.currentPersonaId, contactId, !!targetContact?.isGroup);
                         // Clear thread log
+                        const _wipedIds = (latestState.threads[threadId] || []).map(m => m.id);
                         if (latestState.threads[threadId]) delete latestState.threads[threadId];
+                        if (_wipedIds.length) void broadcastThreadMessagesRemoved(contactId, threadId, _wipedIds, "wipe");
                         // Clear cached thought for this thread
                         if (latestState.threadThoughts && latestState.threadThoughts[threadId]) {
                             delete latestState.threadThoughts[threadId];

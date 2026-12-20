@@ -161,7 +161,10 @@ async function deleteLastMessage(contactId: string) {
 
     if (state.threads[threadId] && state.threads[threadId].length > 0) {
         const removed = state.threads[threadId].pop();
-        if (removed) void emitInRoomRevert(contactId, [removed.id]);
+        if (removed) {
+            void emitInRoomRevert(contactId, [removed.id]);
+            void broadcastThreadMessagesRemoved(contactId, threadId, [removed.id], "delete");
+        }
         // Only consume realismAttempt if message is from AI (not from player and not from system)
         if (removed && removed.senderId !== state.currentPersonaId && removed.senderId !== SYSTEM_ID) {
             await consumeRealismAttempt(state, threadId);

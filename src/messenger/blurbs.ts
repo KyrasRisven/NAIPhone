@@ -81,7 +81,7 @@ async function insertBlurbMessage(contactId: string, text: string, source: strin
     state.threads[threadId] = history;
     await saveChatState(state);
     // 9.1.5: narration can undress someone too.
-    if (story && roleplayOn(contact)) queueNarrativeOutfitText(contactId, t);
+    if (story && roleplayOn(contact)) queueNarrativeOutfitText(contactId, t, "rp", replyBy || "", id);
     // 9.1.7: a Do or Narrate line in the Location Chat reaches a live stream in the room.
     void emitLocationChatToStreamr(contactId, [history[history.length - 1]]);
     const _cache = await getAppCache();

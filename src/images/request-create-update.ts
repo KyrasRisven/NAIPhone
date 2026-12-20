@@ -512,6 +512,19 @@ async function upsertImgRequest(
         api.v1.log("[Props] skipped (" + String((e as any)?.message || e) + ")");
     }
     // 8.67.0: how their current conditions look (wet hair, blush).
+    // API 1.13: external app live-scene visual tags apply only to live-scene surfaces.
+    const _extVisAdultOn = await readAdultContentEnabled();
+    const _isLiveSceneSurface = !msgId.startsWith("pin-") && (effectiveAppId === "messenger" || effectiveAppId === "camera" || effectiveAppId === "streamr");
+    let _extVisAdultSources: AdultCheckSources | undefined;
+    let _extVisSceneAdultOk = false;
+    if (_isLiveSceneSurface && _externalVisualTags.size > 0 && _extVisAdultOn) {
+        try {
+            _extVisAdultSources = await loadAdultCheckSources();
+            _extVisSceneAdultOk = !_ccIds.some(id => !!id && !isContactKnownAdultSync(id, _extVisAdultSources!));
+        } catch {
+            _extVisSceneAdultOk = false;
+        }
+    }
     if (_ccIds.length === charCaptions.length) {
         for (let i = 0; i < charCaptions.length; i++) {
             if (!_ccIds[i]) continue;
@@ -519,6 +532,12 @@ async function upsertImgRequest(
                 const _ct = (await getConditions(_ccIds[i])).map(c => c.tags.trim()).filter(Boolean).join(", ");
                 if (_ct) charCaptions[i].charPrompt = charCaptions[i].charPrompt.replace(/[\s,]+$/, "") + ", " + _ct;
             } catch {}
+            if (_isLiveSceneSurface && _externalVisualTags.size > 0) {
+                try {
+                    const _vt = await getExternalCharacterVisualTags(_ccIds[i], _extVisSceneAdultOk, _extVisAdultSources);
+                    if (_vt) charCaptions[i].charPrompt = charCaptions[i].charPrompt.replace(/[\s,]+$/, "") + ", " + _vt;
+                } catch {}
+            }
         }
     }
     // 8.64.0: the action sentence goes on last, after everything that edits tags.

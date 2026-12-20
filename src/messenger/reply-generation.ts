@@ -36,7 +36,9 @@ async function takeOutReplacedMessage(state: ChatStorage, threadId: string, msgI
         const _hx = await getHex(personaId);
         if (hexIsActive(_hx) && _hx.cause === `c:${contactId}`) await setHex(personaId, { ...await hexEndPatch(personaId, _hx, "undone"), aftermath: null });
     }
-    void emitInRoomRevert(contactId, old.map(m => m.id));
+    const _oldIds = old.map(m => m.id);
+    void emitInRoomRevert(contactId, _oldIds);
+    void broadcastThreadMessagesRemoved(contactId, threadId, _oldIds, "redo");
     return true;
 }
 
@@ -72,6 +74,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     const _alt = contextOptions?.altReply;
     let _replaceMsgId = contextOptions?.replaceMsgId || "";
     if (_replaceMsgId) _redoMsgId = _replaceMsgId;
+    let _userMsgId = "";
     // 9.1.7: set when the reply holds the stream sign-off marker.
     let _streamEndAsked = false;
     // Group turn-taking: decide the speaker unless someone already did.
@@ -188,6 +191,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     timestamp: Date.now(),
                     displayTime: displayTime 
                 };
+                _userMsgId = userMsgObj.id;
                 
                 const saveState = await getChatState();
                 const threadHistory = saveState.threads[threadId] || [];
@@ -1349,8 +1353,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // The texting outfit setting is checked when the batch is read.
                     if (_isRp ? !_isBackgroundActivity : true) {
                         const _mode: NarrativeScanMode = _isRp ? "rp" : "texting";
-                        if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId);
-                        queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId);
+                        if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId, _userMsgId);
+                        queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId, aiMsgObj.id);
                     }
                 }
             } catch { }

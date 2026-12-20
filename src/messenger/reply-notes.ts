@@ -180,6 +180,18 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
         }
     } catch (e) { /* direction is optional, never a blocker */ }
 
+    // API 1.13: external app chat reply_note blocks (scoped by threadId, adult-gated).
+    try {
+        const _extMembers = contact.isGroup ? (contact.memberIds || []) : [contactId];
+        const _extReplyNotes = await getActiveExternalChatContextBlocks(o.ctx.threadId, "reply_note", _extMembers, currentPersonaId);
+        if (_extReplyNotes.length > 0) {
+            const _extNoteText = _extReplyNotes.join("\n\n");
+            _trimmedTransientInstruction = _trimmedTransientInstruction
+                ? `${_trimmedTransientInstruction}\n\n${_extNoteText}`
+                : _extNoteText;
+        }
+    } catch (e) { /* external reply notes are optional, never a blocker */ }
+
     // Xialong leash: who it is and what matters, as the very last thing it reads.
     try {
         if (!contact.isGroup && !replyAsPersona && isXialongModelCode(String(chatParams?.model || ""))) {

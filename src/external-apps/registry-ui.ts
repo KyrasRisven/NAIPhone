@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.12";  // 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.13";  // 9.1.12: 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalAppManifest = {
     appId: string;
@@ -128,18 +128,107 @@ const _externalModals = new Map<string, any>();
 // character each. The story context gets a section only while that character
 // is in the scene (see sceneCharacterIdsFor). body then goes in with them as
 // shared text. A block without sections goes in whole, as before.
-const _externalContextBlocks = new Map<string, {
+// API 1.13: blocks are keyed by `${appId}:${slot}` and can target story, chat, or both.
+type ExternalContextTarget = "story" | "chat" | "both";
+type ExternalContextChatPlacement = "system" | "reply_note";
+type ExternalContextBlock = {
+    appId: string;
+    slot: string;
     header: string;
     body: string;
     enabled: boolean;
     priority: number;
+    target: ExternalContextTarget;
+    chatPlacement: ExternalContextChatPlacement;
+    adultOnly?: boolean;
     sections?: { characterId: string; body: string }[];
-}>();
+    threadSections?: { threadId: string; body: string }[];
+};
+const _externalContextBlocks = new Map<string, ExternalContextBlock>();
+
+type ExternalChatButtonConfig = {
+    appId: string;
+    enabled: boolean;
+    iconId?: string;
+    emoji?: string;
+    label?: string;
+    active?: boolean;
+    openMode: "modal" | "app";
+    adultOnly?: boolean;
+};
+const _externalChatButtons = new Map<string, ExternalChatButtonConfig>();
+
+type ExternalVisualTagsEntry = {
+    appId: string;
+    adultOnly: boolean;
+    tagsByCharacterId: Record<string, { tags: string; updatedAt: number }>;
+};
+const _externalVisualTags = new Map<string, ExternalVisualTagsEntry>();
 
 let _extMessagingInitialized = false;
 let _lastHostReadyBroadcastAt = 0;
 const _lastHostReadyUnicastAt = new Map<string, number>();
 const _lastExtAppAckAt = new Map<string, number>();
+let _lastKnownAdultContentEnabled: boolean | null = null;
+
+function sanitizeExtSlot(raw: unknown): string {
+    const s = String(raw || "default").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+    return s || "default";
+}
+
+async function broadcastHostAdultChanged(adultContentEnabled: boolean): Promise<void> {
+    const msgApi = (api.v1 as any).messaging;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    try {
+        await msgApi.broadcast({
+            protocol: NAIPHONE_EXT_PROTOCOL,
+            apiVersion: NAIPHONE_EXT_API_VERSION,
+            senderScriptId: getNaiphoneHostScriptId(),
+            type: "host:adult-changed",
+            adultContentEnabled,
+            updatedAt: Date.now()
+        });
+    } catch (e) {
+        api.v1.error(`[ExtHost] broadcast host:adult-changed failed: ${formatExtHostError(e)}`);
+    }
+}
+
+async function readAdultContentEnabled(): Promise<boolean> {
+    let enabled = false;
+    try {
+        enabled = (await getConfigValue("enable_adult_content")) === true;
+    } catch { }
+    if (_lastKnownAdultContentEnabled !== null && _lastKnownAdultContentEnabled !== enabled) {
+        _lastKnownAdultContentEnabled = enabled;
+        void broadcastHostAdultChanged(enabled);
+    } else if (_lastKnownAdultContentEnabled === null) {
+        _lastKnownAdultContentEnabled = enabled;
+    }
+    return enabled;
+}
+
+type ThreadMessagesRemovedReason = "delete" | "rewind" | "redo" | "swipe" | "wipe";
+
+async function broadcastThreadMessagesRemoved(
+    contactId: string,
+    threadId: string,
+    msgIds: string[],
+    reason: ThreadMessagesRemovedReason
+): Promise<void> {
+    const cleanIds = Array.from(new Set((msgIds || []).map(x => String(x || "").trim()).filter(Boolean))).slice(0, 200);
+    if (!contactId || !threadId || !cleanIds.length) return;
+    let personaId = "";
+    try { personaId = (await getChatState()).currentPersonaId || ""; } catch { }
+    await _broadcastHookMessage({
+        type: "naiphone:thread:messagesRemoved",
+        contactId,
+        threadId,
+        personaId,
+        msgIds: cleanIds,
+        reason,
+        updatedAt: Date.now()
+    });
+}
 
 function formatExtHostError(err: unknown): string {
     if (err instanceof Error) {
@@ -248,23 +337,184 @@ function buildExternalHomeAppDefs(adultContentEnabled: boolean): Record<string, 
     return out;
 }
 
+async function storyHasNonAdultInScene(sources: AdultCheckSources, tail: string, entries: any[]): Promise<boolean> {
+    const st = await getChatState();
+    const me = st.currentPersonaId;
+    if (!isContactKnownAdultSync(me, sources)) return true;
+    const nonAdultContacts = st.contacts.filter(c =>
+        !c.isGroup &&
+        c.lorebookId !== SYSTEM_ID &&
+        c.lorebookId !== me &&
+        !isDeletedContact(st, c.lorebookId) &&
+        !isContactKnownAdultSync(c.lorebookId, sources)
+    );
+    if (!nonAdultContacts.length) return false;
+    for (const c of nonAdultContacts) {
+        const e = entries.find(x => x && x.id === c.lorebookId);
+        let keys = normalizeLorebookActivationKeys(e?.keys);
+        let wholeWord = false;
+        if (!keys.length) {
+            const name = String(c.displayName || e?.displayName || "").trim().toLowerCase();
+            keys = name ? [name.split(/\s+/)[0]] : [];
+            wholeWord = true;
+        }
+        if (keys.length && lorebookEntryKeysMentionedInText(tail, keys, wholeWord)) return true;
+    }
+    if (hasLocationProvider()) {
+        const place = await locationChatPlace();
+        if (place.id) {
+            for (const c of nonAdultContacts) {
+                if (!(await hasOwnLocationSnapshot(c.lorebookId))) continue;
+                const loc = await resolveEffectiveLocation(c.lorebookId, { appId: "messenger", allowLiveQuery: false });
+                if (areLocationsCoLocated(place.loc, loc)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 async function getActiveExternalContextBlocks(): Promise<string[]> {
-    const list = Array.from(_externalContextBlocks.entries())
-        .filter(([appId, entry]) => entry.enabled && (!!entry.body.trim() || !!entry.sections) && _externalApps.has(appId))
-        .sort((a, b) => a[1].priority - b[1].priority);
-    const scene = list.some(([, e]) => !!e.sections) ? await sceneCharacterIds() : null;
+    const adultOn = await readAdultContentEnabled();
+    let list = Array.from(_externalContextBlocks.values())
+        .filter(entry => entry.enabled && (entry.target === "story" || entry.target === "both") && (!!entry.body.trim() || !!entry.sections?.length) && _externalApps.has(entry.appId))
+        .sort((a, b) => a.priority - b.priority);
+    if (!adultOn) {
+        list = list.filter(entry => !(entry.adultOnly === true || _externalApps.get(entry.appId)?.adultOnly === true));
+    }
+    if (!list.length) return [];
+    const needScene = list.some(e => !!e.sections);
+    const hasAdultBlock = adultOn && list.some(e => e.adultOnly === true || _externalApps.get(e.appId)?.adultOnly === true);
+    let adultSources: AdultCheckSources | null = null;
+    let skipAdult = false;
+    if (hasAdultBlock) {
+        adultSources = await loadAdultCheckSources();
+        const tail = await getStoryTailText(SCENE_SCAN_CHARS);
+        let entries: any[] = [];
+        try { entries = (await api.v1.lorebook.entries()) || []; } catch { }
+        skipAdult = await storyHasNonAdultInScene(adultSources, tail, entries);
+    }
+    const scene = needScene ? await sceneCharacterIds() : null;
     const out: string[] = [];
-    for (const [appId, entry] of list) {
+    for (const entry of list) {
+        const isAdultOnly = entry.adultOnly === true || _externalApps.get(entry.appId)?.adultOnly === true;
+        if (isAdultOnly && skipAdult) continue;
         let body = entry.body.trim();
         if (entry.sections && scene) {
-            const kept = await sceneCharacterIdsFor(appId, scene);
-            body = [body, ...entry.sections.filter(s => kept.has(s.characterId)).map(s => s.body)].filter(Boolean).join("\n");
+            const kept = await sceneCharacterIdsFor(entry.appId, scene);
+            const secLines = entry.sections
+                .filter(s => kept.has(s.characterId) && (!isAdultOnly || !adultSources || isContactKnownAdultSync(s.characterId, adultSources)))
+                .map(s => s.body);
+            body = [body, ...secLines].filter(Boolean).join("\n");
         }
         if (!body) continue;
         const hdr = entry.header.trim() || "[ External Phone App Context ]";
         out.push(`${hdr}\n${body}\n[ End of external app block ]`);
     }
     return out;
+}
+
+async function getActiveExternalChatContextBlocks(
+    threadId: string,
+    placement: ExternalContextChatPlacement,
+    memberIds: string[],
+    personaId: string
+): Promise<string[]> {
+    const adultOn = await readAdultContentEnabled();
+    const list = Array.from(_externalContextBlocks.values())
+        .filter(entry => entry.enabled && (entry.target === "chat" || entry.target === "both") && entry.chatPlacement === placement && _externalApps.has(entry.appId))
+        .sort((a, b) => a.priority - b.priority);
+    if (!list.length) return [];
+    const hasAdultBlock = list.some(e => e.adultOnly === true || _externalApps.get(e.appId)?.adultOnly === true);
+    let chatAllAdult = false;
+    if (hasAdultBlock && adultOn) {
+        const sources = await loadAdultCheckSources();
+        const everyone = Array.from(new Set([...memberIds, personaId])).filter(id => id && id !== SYSTEM_ID);
+        chatAllAdult = everyone.length > 0 && everyone.every(id => isContactKnownAdultSync(id, sources));
+    }
+    const memberSet = new Set([...memberIds, personaId].filter(Boolean));
+    const out: string[] = [];
+    for (const entry of list) {
+        const isAdultOnly = entry.adultOnly === true || _externalApps.get(entry.appId)?.adultOnly === true;
+        if (isAdultOnly && !chatAllAdult) continue;
+        let body = entry.body.trim();
+        if (entry.threadSections) {
+            body = [body, ...entry.threadSections.filter(s => s.threadId === threadId).map(s => s.body)].filter(Boolean).join("\n");
+        } else if (entry.sections) {
+            body = [body, ...entry.sections.filter(s => memberSet.has(s.characterId)).map(s => s.body)].filter(Boolean).join("\n");
+        }
+        if (!body) continue;
+        const hdr = entry.header.trim() || "[ External Phone App Context ]";
+        out.push(`${hdr}\n${body}\n[ End of external app block ]`);
+    }
+    return out;
+}
+
+async function buildExternalChatStatusButtons(
+    contactId: string,
+    threadId: string,
+    isGroup: boolean,
+    memberIds: string[],
+    personaId: string,
+    iconBtnStyle: Record<string, string>
+): Promise<UIPart[]> {
+    const adultOn = await readAdultContentEnabled();
+    const btns = Array.from(_externalChatButtons.values()).filter(b => b.enabled && _externalApps.has(b.appId));
+    if (!btns.length) return [];
+    const cleanMembers = Array.from(new Set([...memberIds, personaId])).filter(id => id && id !== SYSTEM_ID);
+    const hasAdultBtn = btns.some(b => b.adultOnly === true || _externalApps.get(b.appId)?.adultOnly === true);
+    let chatAllAdult = false;
+    if (hasAdultBtn && adultOn) {
+        const sources = await loadAdultCheckSources();
+        chatAllAdult = cleanMembers.length > 0 && cleanMembers.every(id => isContactKnownAdultSync(id, sources));
+    }
+    const out: UIPart[] = [];
+    for (const btn of btns) {
+        const manifest = _externalApps.get(btn.appId);
+        if (!manifest) continue;
+        const isAdultOnly = btn.adultOnly === true || manifest.adultOnly === true;
+        if (isAdultOnly && !chatAllAdult) continue;
+        const btnParams = { contactId, threadId, isGroup, memberIds: cleanMembers };
+        const style: Record<string, string> = {
+            ...iconBtnStyle,
+            ...(btn.label ? { width: "auto", minWidth: "16px", padding: "0 3px", fontSize: "11px" } : { fontSize: "12px", lineHeight: "1" }),
+            opacity: btn.active ? "1" : "0.65"
+        };
+        const labelSuffix = btn.label ? ` ${btn.label}` : "";
+        out.push(api.v1.ui.part.button({
+            ...(btn.iconId ? { iconId: btn.iconId as any, text: labelSuffix } : { text: `${btn.emoji || manifest.emoji || "🧩"}${labelSuffix}` }),
+            style,
+            callback: async () => {
+                if (btn.openMode === "app") {
+                    await launchExternalPhoneApp(btn.appId, "deep_link", btnParams);
+                } else {
+                    await sendExternalAppCommand(btn.appId, "chat_status_bar", btnParams);
+                }
+            }
+        }));
+    }
+    return out;
+}
+
+async function getExternalCharacterVisualTags(
+    characterId: string,
+    adultContentEnabled: boolean,
+    adultSources?: AdultCheckSources
+): Promise<string> {
+    if (!characterId || _externalVisualTags.size === 0) return "";
+    const parts: string[] = [];
+    for (const entry of _externalVisualTags.values()) {
+        if (!_externalApps.has(entry.appId)) continue;
+        const rec = entry.tagsByCharacterId[characterId];
+        if (!rec || !rec.tags) continue;
+        const isAdultOnly = entry.adultOnly === true || _externalApps.get(entry.appId)?.adultOnly === true;
+        if (isAdultOnly) {
+            if (!adultContentEnabled) continue;
+            const ok = adultSources ? isContactKnownAdultSync(characterId, adultSources) : await isContactKnownAdult(characterId);
+            if (!ok) continue;
+        }
+        parts.push(rec.tags);
+    }
+    return parts.join(", ");
 }
 
 // 9.1.11: how much of the story end the name scan reads. NovelAI reads about
@@ -393,11 +643,7 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
             return;
         _lastHostReadyBroadcastAt = now;
     }
-    let adult = false;
-    try {
-        adult = (await getConfigValue("enable_adult_content")) === true;
-    }
-    catch { }
+    const adult = await readAdultContentEnabled();
     const readyPayload = {
         type: "host:ready",
         hostScriptId: getNaiphoneHostScriptId(),
@@ -442,7 +688,7 @@ function extAppIdForScript(scriptId: string): string {
 async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<string, any>> {
     const state = await getChatState();
     const prefs = await getPrefs();
-    const adult = (await getConfigValue("enable_adult_content")) === true;
+    const adult = await readAdultContentEnabled();
     const personaName = await resolveDisplayName(state.currentPersonaId);
     return {
         hostVersion: SCRIPT_VERSION,
@@ -798,11 +1044,17 @@ async function renderCachedExternalAppScreen(appId: string): Promise<void> {
     currentWindowId = "chat-sim-main-window";
 }
 
-async function launchExternalPhoneApp(appId: string, reason: "launch" | "rerender" | "back" = "launch", openParams?: Record<string, any>): Promise<void> {
+async function launchExternalPhoneApp(appId: string, reason: "launch" | "rerender" | "back" | "deep_link" = "launch", openParams?: Record<string, any>): Promise<void> {
     const m = _externalApps.get(appId);
     if (!m) {
         api.v1.ui.toast(`External app "${appId}" is not loaded.`, { type: "warning" });
         await renderPhoneHome();
+        return;
+    }
+    const adultOn = await readAdultContentEnabled();
+    if (m.adultOnly === true && !adultOn) {
+        api.v1.ui.toast("Adult content is disabled.", { type: "warning" });
+        if (_currentScreen === `ext:${appId}`) await renderPhoneHome();
         return;
     }
     await notifyActiveExternalAppOnLeave(`ext:${appId}`);
@@ -826,6 +1078,11 @@ async function sendExternalAppCommand(appId: string, command: string, params: Re
     const m = _externalApps.get(appId);
     if (!m) {
         api.v1.ui.toast(`External app "${appId}" is not loaded.`, { type: "warning" });
+        return;
+    }
+    const adultOn = await readAdultContentEnabled();
+    if (m.adultOnly === true && !adultOn) {
+        api.v1.ui.toast("Adult content is disabled.", { type: "warning" });
         return;
     }
     const snapshot = await buildExternalHostSnapshot();
@@ -860,6 +1117,11 @@ async function requestExternalAppSettings(appId: string, source: "status_bar" | 
     const m = _externalApps.get(appId);
     if (!m)
         return;
+    const adultOn = await readAdultContentEnabled();
+    if (m.adultOnly === true && !adultOn) {
+        api.v1.ui.toast("Adult content is disabled.", { type: "warning" });
+        return;
+    }
     const snapshot = await buildExternalHostSnapshot();
     await sendToExternalScript(m.ownerScriptId, {
         type: "app:open-settings",
