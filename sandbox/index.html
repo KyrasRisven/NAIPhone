@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NovelAI NAIScript Sandbox</title>
+    <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+    <div id="sandbox-root">
+        <aside id="inspector-panel">
+            <div class="inspector-header">
+                <div class="brand">NAIScript Sandbox</div>
+                <button id="btn-theme" class="btn" type="button" title="Toggle theme">Theme</button>
+            </div>
+            <nav class="inspector-tabs">
+                <button class="tab-btn active" data-tab="scripts" type="button">Scripts</button>
+                <button class="tab-btn" data-tab="story" type="button">Story &amp; Lore</button>
+                <button class="tab-btn" data-tab="console" type="button">Console</button>
+                <button class="tab-btn" data-tab="storage" type="button">Storage</button>
+            </nav>
+            <div id="inspector-body"></div>
+        </aside>
+
+        <main id="story-shell">
+            <header class="story-topbar">
+                <span class="story-title">Sampleton (Sandbox Story)</span>
+                <span id="story-node-badge" class="badge">Node #1</span>
+            </header>
+
+            <div class="story-canvas-wrap">
+                <textarea id="story-editor" spellcheck="false"></textarea>
+                <div id="story-decorations"></div>
+            </div>
+
+            <div id="nai-script-toolbar" class="nai-script-toolbar"></div>
+
+            <footer class="nai-send-bar">
+                <button id="btn-undo" class="btn" type="button">Undo</button>
+                <button id="btn-redo" class="btn" type="button">Redo</button>
+                <button id="btn-send" class="btn btn-primary" type="button">Send (Simulate Gen)</button>
+            </footer>
+        </main>
+    </div>
+
+    <div id="nai-windows-layer"></div>
+    <div id="nai-modals-layer"></div>
+    <div id="nai-toast-layer"></div>
+
+    <script src="/client/app.js"></script>
+</body>
+</html>

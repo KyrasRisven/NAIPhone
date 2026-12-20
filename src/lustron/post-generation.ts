@@ -284,7 +284,7 @@ async function lustronBuildChatTranscripts(authorId: string, chatState: ChatStor
     const _lusLine = async (m: ChatMessage): Promise<string> => {
         if (m.senderId === SYSTEM_ID) {
             // Narration reads as narration; photo prompts and notes stay out.
-            return blurbContextLine(m) || "";
+            return callContextLine(m) || blurbContextLine(m) || "";
         }
         const mTxt = getActiveMsgText(m).trim();
         return mTxt ? `${m.senderNameFallback || await resolveDisplayName(m.senderId)}: ${mTxt}` : "";

@@ -122,5 +122,10 @@ config:
     type: boolean
     default: false
     description: When a character texts a photo, rewrite the quick inline prompt using the story — where they are, what they are wearing, what just happened. Costs one extra generation per photo. Chevron repair and reference priority are applied either way.
+  - name: chat_photo_two_step
+    prettyName: ――― Texted Photos In Two Steps ―――
+    type: boolean
+    default: false
+    description: Characters write only a short photo description in their reply, and a second AI call turns it into image tags. Each reply prompt is about 1,100 tokens shorter, and each photo costs one extra generation. The story rewrite above is skipped for these photos.
 ---*/
 

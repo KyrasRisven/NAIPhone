@@ -328,6 +328,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         if (msgId) await upsertImgRequest(msgId, prompt, "V", false, false, subject, {
             cfgRescale: 0.5,
             chatContactId: contactId,
+            ...(!_isRecentMoment ? { skipLiveVisualTags: true } : {}),
             ...(_snapLoc ? { resolvedLocation: _snapLoc } : { skipLocation: true })
         });
     } catch (e) {
@@ -345,7 +346,7 @@ async function generateSceneShotPrompt(
     const context = prebuiltContext || await buildSceneShotGenerationContext(contactId);
     if (!context) throw new Error("Could not build scene shot context.");
     const hasRecentTranscript = context.messages.some((m) =>
-        m.role === 'user' && /\[\s*Recent Messages Transcript\s*\]/.test(m.content || "")
+        m.role === 'user' && /\[\s*Recent Messages Transcript\b/.test(m.content || "")
     );
     if (!hasRecentTranscript) {
         const state = await getChatState();

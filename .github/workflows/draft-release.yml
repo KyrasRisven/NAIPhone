@@ -41,6 +41,9 @@ on:
           - ourspace
           - discard
           - planr
+          - pulse
+          - vibes
+          - tether
           - helper
 
 permissions:

@@ -144,7 +144,7 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
     if (_rollNow - _lastBackgroundRollAt < BACKGROUND_ROLL_MIN_GAP_MS) return;
     _lastBackgroundRollAt = _rollNow;
     const prefs = await getPrefs();
-    const adultContentEnabled = (await getConfigValue("enable_adult_content")) === true;
+    const adultContentEnabled = await readAdultContentEnabled();
     const scrollrOn = !NAIPHONE_LITE && (prefs as any).enableScrollrActivity !== false;
     const messengerOn = (prefs as any).messengerActivity !== false;
     const lustronOn = !NAIPHONE_LITE && adultContentEnabled && (prefs as any).enableLustronActivity !== false;

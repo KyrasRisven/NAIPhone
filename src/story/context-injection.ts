@@ -9,9 +9,11 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const _storyPrefs = await getPrefs();
     if (_storyPrefs.autoStoryInjection === false) return;
     // 9.1.0: external apps can add their own context blocks.
-    const _extCtxBlocks = await getActiveExternalContextBlocks();
-    const _extOnly = () => _extCtxBlocks.length === 0 ? undefined : {
-        temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: _extCtxBlocks.join("\n\n"), appearWithPermanent: true, active: true }]
+    const _extOnly = async () => {
+        const blocks = await getActiveExternalContextBlocks();
+        return blocks.length === 0 ? undefined : {
+            temporaryLorebookEntries: [{ name: "📱 Phone History (Omniscient)", content: blocks.join("\n\n"), appearWithPermanent: true, active: true }]
+        };
     };
     // 9.1.11: a copy without deleted contacts (group member names). Do not save it.
     const state = await withoutDeletedContacts(await getChatState());
@@ -23,7 +25,7 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const formatMessageEntry = async (msg: ChatMessage): Promise<string> => {
         // 9.1.11: a system block goes in as its text alone. The old
         // "[ system block ]" header line only cost tokens.
-        if (msg.senderId === SYSTEM_ID) return getActiveMsgText(msg).trim();
+        if (msg.senderId === SYSTEM_ID) return callContextLine(msg) || getActiveMsgText(msg).trim();
 
         const speakerName = msg.senderNameFallback
             ? cleanNameForContext(msg.senderNameFallback) || msg.senderNameFallback
@@ -46,6 +48,7 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
     const selectMessagesForThread = async (messages: ChatMessage[], maxTokens: number): Promise<string[]> => {
         const selected: string[] = [];
         let usedTokens = 0;
+        let first: ChatMessage | undefined;
 
         for (let i = messages.length - 1; i >= 0; i--) {
             const entry = await formatMessageEntry(messages[i]);
@@ -54,9 +57,11 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
             if (usedTokens + entryTokens > maxTokens && selected.length > 0) break;
             selected.unshift(entry);
             usedTokens += entryTokens;
+            first = messages[i];
         }
+        const lead = callLeadLine(first);
 
-        return selected;
+        return lead ? [lead, ...selected] : selected;
     };
 
     const candidateThreads = state.contacts
@@ -109,12 +114,13 @@ const _phoneHistoryContextBuild: OnBeforeContextBuild = async (params) => {
 
         threadBlocks.push([
             header,
-            `(Context: The following is an objective transcript of recent text messages. Use this to inform the narrative.)`,
+            // 9.1.12: "and phone calls" only when the lines have a call, so a chat without one keeps its text.
+            `(Context: The following is an objective transcript of recent text messages${messages.some(m => !!m.call || !!m.callId) ? " and phone calls" : ""}. Use this to inform the narrative.)`,
             ...lines,
             `[ End of the thread ]`
         ].join("\n"));
     }
-    for (const _eb of _extCtxBlocks) threadBlocks.push(_eb);
+    for (const _eb of await getActiveExternalContextBlocks(threadBlocks.join("\n\n"))) threadBlocks.push(_eb);
 
     if (threadBlocks.length === 0) return;
 
@@ -155,7 +161,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
         if (arcEntry) {
             // 9.1.11: used up when the story text arrives (off-screen-activity.ts), not here.
             const pn = await peekStoryPlixNote();
-            if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`;
+            if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it. Never mention this note. ]`;
         }
     } catch (e) { arcEntry = null; }
     if (!arcEntry && !timeEntry) return base;

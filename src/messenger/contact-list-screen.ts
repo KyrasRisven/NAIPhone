@@ -3,8 +3,32 @@
 // Builds the contact list screen: persona header, add/group/import buttons, and per-contact rows
 // with avatar thumbnails, message/image counts, online status, and navigation controls.
 var _contactListShown = 40;
+let _contactMoveInFlight = false;
 
 const CONTACT_LIST_PAGE = 40;
+
+// 9.1.12: serialize contact arrow moves and resolve array indices by reference.
+async function moveVisibleContact(contactId: string, delta: -1 | 1): Promise<void> {
+    if (_contactMoveInFlight) return;
+    _contactMoveInFlight = true;
+    try {
+        const s = await getChatState();
+        // 8.71.0: the same list as on screen, and the position looked up now.
+        const allVisible = s.contacts.filter(c => isContactShownInList(c, s.currentPersonaId));
+        const curIdx = allVisible.findIndex(c => c.lorebookId === contactId);
+        const target = curIdx >= 0 ? allVisible[curIdx + delta] : null;
+        if (!target) return;
+        const ri = s.contacts.indexOf(allVisible[curIdx]);
+        const rt = s.contacts.indexOf(target);
+        if (ri >= 0 && rt >= 0 && ri !== rt) {
+            [s.contacts[ri], s.contacts[rt]] = [s.contacts[rt], s.contacts[ri]];
+            await saveChatState(s);
+            await renderChatWindow(null, false);
+        }
+    } finally {
+        _contactMoveInFlight = false;
+    }
+}
 
 // 8.71.0: one rule for which contacts the list shows (the arrows used another).
 function isContactShownInList(c: ChatContact, personaId: string): boolean {
@@ -61,7 +85,7 @@ async function getContactListView(): Promise<UIPart[]> {
                         api.v1.ui.part.image({ src: _protoAvatarSrc, style: { width: "32px", height: "32px", borderRadius: "50%", objectFit: "cover", flexShrink: "0", border: "none", boxShadow: "0 2px 8px rgba(0,0,0,0.35)", margin: "0" } }),
             api.v1.ui.part.button({
                 text: currentPersonaName,
-                style: { padding: "6px 10px", margin: "0", background: "rgba(0,100,200,0.2)", border: "none", flexGrow: 1, textAlign: "left", fontWeight: "bold", opacity: 0.5, pointerEvents: "none" },
+                style: { padding: "6px 10px", margin: "0", background: "rgba(0,100,200,0.2)", border: "none", display: "block", flex: "1 1 0", minWidth: "0", width: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left", fontWeight: "bold", opacity: 0.5, pointerEvents: "none" },
                 callback: async () => {}
             }),
             api.v1.ui.part.button({
@@ -155,7 +179,8 @@ async function getContactListView(): Promise<UIPart[]> {
         }
     }
     const locationChatRow: UIPart | null = _locShown ? api.v1.ui.part.row({
-        style: { margin: "0", padding: "0", gap: "4px", border: "none" },
+        // 9.1.12: 8px, the same as the rows around it (the bridge removes the window's own border).
+        style: { margin: "0", padding: "0 8px", gap: "4px", border: "none" },
         content: [
             api.v1.ui.part.button({
                 text: _locBtnText,
@@ -324,6 +349,8 @@ async function getContactListView(): Promise<UIPart[]> {
             });
         }
 
+        // 9.1.12: a live call stays open when you leave the chat.
+        const _onCall = !contact.isGroup && readCall(state.threads[getThreadId(state.currentPersonaId, contact.lorebookId, false)] || [], contact.lorebookId)?.state === "live";
         const idx = visibleContacts.indexOf(contact);
         const isFirst = idx === 0;
         const isLast  = idx === visibleContacts.length - 1;
@@ -333,18 +360,19 @@ async function getContactListView(): Promise<UIPart[]> {
             api.v1.ui.part.button({
                 text: "",
                 iconId,
+                disabled,
                 style: { width: "16px", minWidth: "16px", height: "32px", padding: "0", fontSize: "0.7em",
-                    display: "flex", alignItems: "center", justifyContent: "center",
+                    display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
                     opacity: disabled ? "0.3" : "1", margin: "0", border: "none" },
                 callback: disabled ? () => {} : cb
             });
 
         contactParts.push(api.v1.ui.part.row({
-            style: { margin: "0", padding: "0", alignItems: "center", gap: "4px" },
+            style: { margin: "0", padding: "0", alignItems: "center", gap: "4px", width: "100%", minWidth: "0" },
             content: [
                 avatarControl,
                 api.v1.ui.part.button({
-                    text: contact.displayName,
+                    text: _onCall ? `${contact.displayName} \u00b7 ${CALL_MARK} On a call` : contact.displayName,
                     callback: async () => {
                         const _c = await getAppCache();
                         if (!_c.chat_sim_force_scroll_bottom) _c.chat_sim_force_scroll_bottom = {};
@@ -352,7 +380,7 @@ async function getContactListView(): Promise<UIPart[]> {
                         await saveAppCache(_c);
                         await renderChatWindow(contact.lorebookId, false);
                     },
-                    style: { flexGrow: 1, textAlign: "left", height: "32px", margin: "0", padding: "8px 36px 8px 12px", border: "none", color: isThreadRealismEnabled(state, threadId) ? "#f59e0b" : undefined }
+                    style: { display: "block", flex: "1 1 0", minWidth: "0", width: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left", height: "32px", lineHeight: "16px", margin: "0", padding: "8px 36px 8px 12px", border: "none", color: isThreadRealismEnabled(state, threadId) ? "#f59e0b" : undefined }
                 }),
                 // Vertical badge column: ✉️ count on top, 🖼️ count below
                 api.v1.ui.part.column({
@@ -394,30 +422,8 @@ async function getContactListView(): Promise<UIPart[]> {
                     callback: async () => { await openStoryHubModal(contact); }
                 
                 }),
-                miniBtn("arrow-up", isFirst, async () => {
-                    const s = await getChatState();
-                    // 8.71.0: the same list as on screen, and the position looked up now.
-                    const allVisible = s.contacts.filter(c => isContactShownInList(c, s.currentPersonaId));
-                    const _curIdx = allVisible.findIndex(c => c.lorebookId === contact.lorebookId);
-                    const ri = s.contacts.indexOf(s.contacts.find(c => c.lorebookId === contact.lorebookId)!);
-                    const prevVisible = _curIdx > 0 ? allVisible[_curIdx - 1] : null;
-                    if (!prevVisible) return;
-                    const rp = s.contacts.indexOf(s.contacts.find(c => c.lorebookId === prevVisible.lorebookId)!);
-                    if (ri >= 0 && rp >= 0) { [s.contacts[ri], s.contacts[rp]] = [s.contacts[rp], s.contacts[ri]]; }
-                    await saveChatState(s); await renderChatWindow(null, false);
-                }),
-                miniBtn("arrow-down", isLast, async () => {
-                    const s = await getChatState();
-                    // 8.71.0: the same list as on screen, and the position looked up now.
-                    const allVisible = s.contacts.filter(c => isContactShownInList(c, s.currentPersonaId));
-                    const _curIdx = allVisible.findIndex(c => c.lorebookId === contact.lorebookId);
-                    const ri = s.contacts.indexOf(s.contacts.find(c => c.lorebookId === contact.lorebookId)!);
-                    const nextVisible = _curIdx >= 0 ? allVisible[_curIdx + 1] : null;
-                    if (!nextVisible) return;
-                    const rn = s.contacts.indexOf(s.contacts.find(c => c.lorebookId === nextVisible.lorebookId)!);
-                    if (ri >= 0 && rn >= 0) { [s.contacts[ri], s.contacts[rn]] = [s.contacts[rn], s.contacts[ri]]; }
-                    await saveChatState(s); await renderChatWindow(null, false);
-                }),
+                miniBtn("arrow-up", isFirst, () => moveVisibleContact(contact.lorebookId, -1)),
+                miniBtn("arrow-down", isLast, () => moveVisibleContact(contact.lorebookId, 1)),
                 // 💾 / 🗑️ stacked action buttons, centred in the row
                 api.v1.ui.part.column({
                     style: { gap: "4px", flexShrink: 0, alignSelf: "center", alignItems: "center" },
@@ -447,6 +453,7 @@ async function getContactListView(): Promise<UIPart[]> {
             flexDirection: "column",
             flexGrow: 1,
             minHeight: 0,
+            overflowX: "hidden",
             overflowY: "auto",
             margin: "-2px 0 0 0",
             padding: "2px 8px 8px 8px",

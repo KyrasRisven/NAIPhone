@@ -2,6 +2,163 @@
 
 Newest first. Backend, API, storage, repo and tooling changes that players don't see. Player-facing changes go in [CHANGELOG.md](CHANGELOG.md) and the in-script `updateNote`.
 
+## 9.1.12
+
+### Voice calls
+- The design is in `docs/voice-calls-spec.md`. Phases 1 and 2 are done. The code is in `src/messenger/calls.ts`.
+- The call state is not stored by itself. `readCall` reads it from the chat: a start line and an end line (`ChatMessage.call`), and `callId` on each spoken message. So Undo, Redo and Rewind need no extra code.
+- `getChatChannel` gives `text`, `call` or `in_person`. The prompt, the reply notes, the reply steps and the passages all use it. For a Redo or a Swipe, pass the history that the model sees.
+- Each place that writes chat lines into a prompt must use `callContextLine` for a message with `call`.
+- `withoutCallPartner` removes both lines of a call when one of them goes. Without it, a deleted end line starts the old call again.
+- A declined or missed call runs no reply commits, so a whisper, a beat and the timers wait for the next reply.
+
+### Two-step photos
+- The config `chat_photo_two_step` is off at first. When it is on, `buildChatGenerationContext` sets `photoStep`. Then `photoStepNote()` takes the place of `image_gen_prompt`, and the reply clauses ask for a `PHOTO:` line. The `messenger_image_reinforcement` reminder is left out.
+- In the reply loop of `generateChatReply`, `extractPhotoLine` takes out the line. Then `writePhotoTags` in `src/images/chat-photo-two-step.ts` makes the second call with glm-4-6. It sends the unchanged `image_gen_prompt`, the line, the message text, the place, the last 6 messages and the lore of up to 3 people.
+- The tags go into the reply text before the ban tags, the force tags and the bracket repair. So the rest of the photo path needs no change.
+- `prepareChatPhotoPrompt` has `fromTwoStep`, which skips `chat_photo_story_pass`.
+- If the second call gives no ⦗ block, the message keeps its text and has no photo. A reply that held only the photo is not saved.
+- `OLD PHOTO:` (or `PHOTO (old):`) asks for an old photo. `writePhotoTags` then sends no place and no "just them" rule, and it adds `photo:old` at the end of the ⦗⦘ block. The tag stays in the message text, so View, Retake, Adjust Photo and swipes keep it.
+- `upsertImgRequest` takes `photo:old` out of the prompt (`hasOldPhotoTag`, `stripOldPhotoTag`). Then it skips the place, the outfit, the conditions, the live tags of apps, the hex look and the "just them" filter. The saved `noLocation` and `noLiveVisualTags` do not include it, so a photo without the tag is live again.
+- `writePhotoTags` also finds a person by a first name with a capital letter ("Priya" for Priya Nair).
+
+### One set of rules in the chat prompt
+- In person and in the Location Chat, `messenger_in_person_context`, `_persona` and `_constraint` take the place of the texting ones. A one-to-one chat also uses `messenger_in_person_mode` and `messenger_in_person_reply`. Before, a later block had to override the texting rules.
+- `emojiFrequencyFor(contact)` gives 0 when the texting rules or the lorebook say "never". `asteriskActions(contact)` tells if `*sighs*` is allowed. With "Actions as blurbs" on, only the narration note gives the rule for actions.
+- `replyNotesFor` collects the marker lines (`LEAVE`, `MODE`, `HEX`, `CALL`, SCENE) as items in `_opts` and adds one `[ OPTIONAL LINES ]` list. `leaveInstruction`, `callHangUpInstruction`, `sceneSwitchInstruction` and `sceneChangeItem` return one item each, with no brackets. A new marker must be such an item. `extractLeaveMarker` accepts other markers after it.
+- `stripAppTagLines` removes the tag lines of add-on apps (`## mapr:`) from the lore of a chat prompt. It uses the ids in `apps/apps.json` and of the connected apps. Other places that build lore still send these lines.
+- `_storyIsNew` in `buildChatGenerationContext` decides two texts: the note under the story text, and "Latest in the story" or "Order in time". The texts of `messenger_narrative_awareness` and `online_persona_prompt` are changed with `replace`, so a change to their default text needs the same change there.
+- The heading of a one-to-one transcript is `[ Recent Messages Transcript: private SMS thread of A & B ]` (or in-person conversation, or voice call). Code that looks for the transcript must match the start of the heading only.
+- `buildRelationshipContextLines(ids, rels, prose)`: with `prose`, one `[ Relationships: … ]` block. Only the chat prompt uses it, and the RPC for apps keeps one line for each pair.
+- Scrollr posts in a prompt are `Name posted: …` and `Name commented: …`, with no `[ Start Post ]` markers.
+- With the default `messenger_narrative_awareness`, "Order in time" says who knows the story text and the note goes. The default `messenger_context` line is left out of text chats. The Director beat and note for one message are one block, after the story arc.
+- `blurbInstruction` has `apart`. `replyNotesFor` sets it when the scene card says apart. With roleplay off, it uses `sameSpot`.
+- The `[ EXTRA LINES ]` note says that the marker lines are optional and rare. The single notes do not repeat it.
+- `ChatGenerationContext` has `sameSpot` (they can see each other) and `images` (the reply can hold an image prompt).
+- `arcInstructionBlock` has `movesOn`. With pacing, a beat, "Their move" or the turning point, the arc holds back only its own next beat.
+- If the scene card has clothes, the `[ Today: … ]` line leaves out the outfit of that character.
+- Lorebook keys of 3 and 4 characters need a whole word, with a plural "s" allowed. Keys with letters outside ASCII need only the start of a word, because names get endings there.
+
+### External apps API 1.14: voice calls
+- `naiphone:narrative:passage` has `channel` and `callId`. `naiphone:thread:channelChanged` tells each change of the channel. While a call rings, `askScriptsAndWait` waits 1 second at most for apps with `handlesChannelChange`. The wait for `replyRewrite` uses the same code now.
+- New RPC `getChatChannel`. `getRecentThreadMessages` gives `callId` and `call`. `nearbyIds` and the age check for `adultOnly` context count the people on both ends of a call.
+- Vibes 1.4.0 and Pulse 1.3.0 use it, and both still work with API 1.13. In Pulse, use `isApartMode(mode)` and not `mode === "sexting"` to ask if two people are apart.
+
+### Test specification and test lorebook
+- `docs/test-spec.md` lists the tests for the main script in four layers: headless, offline sandbox, online with no AI calls, and online with AI calls.
+- `Sampleton.lorebook` has made-up test data for the phone and the external apps. The sandbox and `sandbox/test-smoke.mjs` load it by default. Before, they needed `Larkfield.lorebook`, which is not in the repo.
+
+### Texting rules in person
+- `buildChatGenerationContext` returns `inPerson`. `replyNotesFor` uses it and no longer reads the scene card itself, so the notes and the prompt always agree. With local context, the two could differ before.
+- In person, the prompt has no "HOW ... TEXTS" block, and the reply and the old lines of the chat get only `{ emoji: "never" }`. Xialong gets a length rule for speech.
+
+### External apps API 1.13: TTS voices
+- External apps can call the `getTtsVoices` RPC to read the phone TTS defaults (`browser`, `voice`, `rate`, `pitch`) and non-group contact voice settings (`ttsVoice`, `ttsRate`, `ttsPitch`).
+
+### External apps API 1.13: contact list signal
+- `naiphone:contacts:changed` (`{ updatedAt }`) goes to all apps after a save that adds, removes or renames a contact or group, or changes the members of a group. Before, an app with a copy of `getContacts` did not know a new group until the player opened the app. `announceContactListChange` compares a small signature of the list, so other saves send nothing.
+
+### Streamr 1.45.1
+- `naiphone:stream:pushState` has `recentTips`: the last 8 Superchats with `id`. `recentChat` holds six lines, and the viewer lines of the same beat come after the tip, so an app could miss it.
+
+### Streamr 1.45.0
+- Added `extClient.updateParts` (`app:update-parts`) and per-message 🔊 TTS playback using `getTtsVoices` and `nai-tts-cue` (QuickJS-safe regexes with no `/u` flag; debug toasts gated on `enableDebug`).
+- Added `"pov"` to `StreamCameraRig` (planner prompts, image protocol, camera tags, Director, Go Live, presence, IRL encounters, `hideCameraGearInImagePrompt`) and host-only `body_cam` camera angle preset.
+- Added `"not_streaming"` category and `isRolePlayMode` flow (`🎭 Role Play` button in Lobby; skips profile overwrite, `recordChannelHistory`, payout, stats, and recap modal).
+- Added opt-in `spiceColorTheme` setting (default `false`) applying `SPICE_THEMES` (levels 1–5) across Lobby, Go Live, Watch, and Host dock.
+
+### Adult-only story blocks
+- `getActiveExternalContextBlocks` takes the phone history text of the same context build. The age check (`storyHasNonAdultInScene`) reads its last 3000 characters together with the story tail. Before, a character under 18 who was named only in a recent chat did not stop the block.
+
+### External apps API 1.13: Redo and Swipe
+- `takeOutReplacedMessage` and `generateAltReply` send `naiphone:thread:messagesRemoved` only after the new reply exists, so app context in the Redo or Swipe prompt still counted the old reply. `announceReplyRewrite` now sends `naiphone:thread:replyRewrite` (`phase: "start"`) to apps with `handlesReplyRewrite` in the manifest, and waits 1 second at most for `naiphone:thread:replyRewriteReady`. `endReplyRewrite` sends `phase: "end"` in the `finally` of `generateChatReply`. Without such an app there is no wait.
+- Chat batches in `naiphone:narrative:passage` carry `messages` (`msgId`, `senderId`, `text`), so an app can keep the part of the player's message when a Redo replaces the reply.
+
+### Same place and the age check
+- Mapr's `areaName` is the room, or the district when no room is set. `areLocationsCoLocated` compared the two, so a player with no room was with nobody in the house. Location snapshots now have optional `roomName` and `districtName` (Mapr 1.0.59 sends both), and `areLocationsCoLocated` compares `roomName`. It compares `areaName` only when a snapshot has no `roomName`.
+- The age check of `adultOnly` apps used the chat members only. `isExternalChatAllAdult` also counts everybody in the player's room (`contactsInPersonaRoom`, also offline. When a snapshot has no `roomName`, everybody at the place counts) for the Location Chat and for a chat in person. `storyHasNonAdultInScene` uses the same list. A tap on an `adultOnly` chat button checks again.
+- `naiphone:narrative:passage` has `nearbyIds` for a chat in person and for the story.
+
+### NAIPhone Lite header
+- The colon in "NAIPhone Lite: the full phone" broke the YAML header, and NovelAI refused the file. `tools/join.js` writes a comma now.
+
+### Update notification (bridge 8.4.37)
+- The hidden part `nai-bridge-versions` on every phone screen holds the versions in this story: `versions:main=9.1.12 mapr=1.0.58`. NAIPhone Lite writes `lite` in place of `main`, because a nightly Lite can have a version of its own. `onInstalledVersionsChanged` updates the part when an app or a helper registers. Left out: adult-only apps that the App Store hides, and several Helper copies.
+- The bridge (`updateCheck`) reads `latest.json` through `loadRelease` every 4 hours. The time is 5 minutes when the phone runs a nightly version, or when the repo that answered has nightly builds. After a failed check, the next try comes after an hour at most. A hidden tab does not check.
+- The result is in `localStorage` (`naiphone_update_check_v1`), so a reload or a second tab asks no new question. Another repo list starts a new check.
+- `drawUpdateNotice` puts the notification into the window frame, not into the screen that NovelAI draws, and only over the home screen. **Update** calls `installFromStore('all')`. `naiphone_update_dismissed_v1` holds the hidden versions.
+- It replaces the daily bridge check (8.4.30) and its box in the corner of the page.
+- Check now (bridge 8.4.38): the button on the Updates page has the part id `nai-update-check-now`. The bridge sees a real tap on it, as for `nai-app-install-`. `checkNow` calls `askForUpdates` (the download part of `updateCheck`) without the timer, and shows the result in a toast. After an answer it clears `naiphone_update_dismissed_v1`. After a failure the last answer stays.
+
+### Mobile Firefox & SPA bridge loading (bridge 8.4.39–8.4.40)
+- Broadened `@match` from `https://novelai.net/stories*` to `https://novelai.net/*` and deferred both the main bridge and Story Painter IIFEs with a local `runOnStories` guard (`/^\/stories(?:\/|$)/i`, 500 ms interval + `popstate`) so SPA navigation from home/login into `/stories` boots the bridge without a reload and non-story pages do no setup work.
+- Replaced cross-realm `instanceof` checks (`HTMLInputElement`, `HTMLTextAreaElement`, `Element`) in the WebP upload listener, `scriptBatchImport`, `typeIntoStore`, and trusted click listener with `nodeType`/`tagName` checks.
+- Made User Scripts detection resilient on mobile layouts: `DIALOG_SEL` matches `[role="dialog"], [aria-modal="true"], dialog`, `scriptDialogOf` falls back to climbing for `isScriptsHost` (stopping before `#__next`, `body`, `documentElement`, `.ProseMirror`, and any ancestor containing `DIALOG_SEL`), `isScriptInput` accepts empty/`*/*` `accept` inside a confirmed User Scripts host (and the `click` listener only appends `,.zip` when `el.accept` is non-empty), `findImportButton` checks `title`/`aria-label`/text plus adjacent icon-only buttons, and the injected button wrapper sets `flex-shrink:0;width:100%;box-sizing:border-box;`.
+- `8.4.40`: fixed a desktop regression where NovelAI's page-level `.naiscript` file input climbed into the app shell (which also contained the `"User Scripts"` sidebar heading or the modal) and shadowed the modal input. `hasScriptsSections` now checks only `"Account Scripts"` and `"Story Scripts"`, `isScriptsHost` excludes containers with `.ProseMirror`, and `findScriptInput` prioritizes explicit dialog `.naiscript` inputs, then explicit dialog empty/`*/*` inputs, and only then falls back to non-dialog mobile panels.
+
+### Phone window and full page (bridge 8.4.37)
+- NovelAI no longer writes a window id into `data-partid`, so `[data-partid="chat-sim-main-window"]` matches nothing. `applyFullPage` now uses `fitFrame`, which finds the window by `nai-required-bridge`.
+- `markPhoneWindow` replaces `applyMainWindowPaddingOverride` and its class name guesses. It sets `data-nai-phone-bar` on the title bar and `data-nai-phone-screen` on the box of the screen, and the CSS uses these marks. The chat part of `applyMainLayoutCompensation` is gone, because the CSS already had the same rules.
+- Chat header: the buttons at the right use `flex-start`. The badge has a negative margin, and the default layout moved the bookmark 10px past its space.
+- The full page layer is 299, under NovelAI's pop-ups (300). Esc ignores the hidden dialogs of the cookie banner.
+
+### Nightly builds on the Pages site
+- `tools/nightly-site.mjs` builds the branch in the Actions variable `NIGHTLY_BRANCH`, and writes `nightly/latest/` next to `latest/`, with the same kind of `latest.json`. Both site workflows run it, because each publish replaces the whole site. `backup-site.yml` now also runs in a repo that has only `NIGHTLY_BRANCH`.
+- Version: the last released version plus the UTC time of the last commit that changed the script (`9.1.11.20261219.1432`). The version in the source does not count, or the build would hide the next release. `needsNaiphone` and `REQUIRED_BRIDGE_VERSION` go down to the last release for the same reason.
+- A script gets a nightly version only when its built code differs from the released file, its source version is not lower, and its last commit is newer than the commit of the release. Otherwise the folder holds the released file. The app versions in the App Store list do not count as a change of NAIPhone.
+- `latest.json` holds `code` (a hash of the code without the version stamp). The same code keeps its version, and other code always gets a higher one.
+- `.github/workflows/nightly-on-push.yml` starts `backup-site.yml` on the default branch after a push to `NIGHTLY_BRANCH`. A `push` trigger in `backup-site.yml` itself would run on the pushed branch, and the `github-pages` environment blocks its deploy.
+- With the same commit, release and tool as on the live site, there is no build. With a failed build, the live nightly files stay, and the normal site is still published.
+- `from` in `latest.json` holds the version in the source of a nightly build. The page shows it next to the nightly version: `0.0.0.20261220.528 (from 1.1.0)`.
+- Bridge 8.4.41 and nightly defaults: `tools/nightly-site.mjs` now stamps `NIGHTLY_REPO` in the nightly bridge and `UPDATE_REPO_DEFAULTS` in nightly NAIPhone and NAIPhone Lite with `<PAGES_URL>/nightly` (and `<PAGES_URL>` as secondary). When `NIGHTLY_REPO` is empty, the bridge falls back to `@updateURL`/`@downloadURL` via `GM_info` or detects a nightly `BRIDGE_VERSION`, and `updateRepoDefaults()` does the same for `SCRIPT_VERSION`. The hidden `nai-bridge-update-repos` part appends `custom` when `prefs.updateRepos` is explicitly saved, so the nightly bridge overrides unmodified stable defaults from `localStorage` or an open stable phone while honoring explicit user overrides. `TRUSTED_RELEASE_REPOS` includes the nightly default so App Store installs skip the confirmation prompt. `updateCheck` uses the 5-minute interval when `EFFECTIVE_NIGHTLY_REPO` is set, and the App Store sync refreshes immediately when the repo list changes.
+
+### Chat prompt: outfits with the tier "intimate"
+- `outfitFor` always asked `resolveEffectiveOutfit` with `allowIntimate: false`, so the "Today: ... is wearing" line was empty when the provider snapshot had the tier `intimate`. Dressr sets this tier for the whole outfit, for example for a bikini bottom with no top.
+- `buildChatGenerationContext` passes `allowIntimate` now for the members from `chatMembersWithIntimateOutfitLine`: adult content on, a known adult (`isContactKnownAdultSync`, which honors age 18+ and the "Treat as adult" `adultOverride` box), and no one under 18 in the chat (the persona included). All other callers of `outfitFor` are unchanged.
+
+### Scene card clothes and the wardrobe app
+- A SCENE `wearing:` line marked the turn as read (`_narrativeSceneSyncedAt`), also when `_wardrobeOwnsOutfit` was true and the line was not used. So no `removeItem` went to the wardrobe app. `applySceneWearingToNarrative` now clears the mark in that case and keeps the line in `_narrativeSceneWearing`.
+- `flushNarrativePhoneBuffer` then runs the extractor, with the line as `SCENE NOTE` in the prompt. When the card had other clothes before (`changed`), the extractor runs without the regex gate. The first line of a card and the same line again do not open the gate.
+
+### Dressr 1.15.1: undo for hook commands
+- `removeItem`, `addItem` (`wear`, `wear_keep`) and `discardItem` record an undo step through `commitHookUndo`. Messages with `reason: "narrative"` and the same verb within 5 seconds (`UNDO_JOIN_MS`) become one step, because Core sends one message for each piece. A piece that gets a lock makes no step.
+- The undo of a story-only wardrobe pushes with the reason `undo` and `clearExternalOverride: true`, so the wardrobe stays story-only and Core still drops its `narrative_sync` layer.
+- Dressr 1.15.2: a word such as "scarf" in `removeItem` or `discardItem` resolved to the whole `accessory` slot. `accessoriesForQuery` now picks the accessories by name, or by kind (`ACCESSORY_KINDS`: "necklace" finds a pendant). `accessory` alone still means all of them, and `accessory_2` means that key. `piecesForQuery` keeps `bestPieceMatch` inside the kind.
+- Dressr 1.16.0: no accessory limit. `WearKey` is now `DressrSlot | accessory_N`, and `ACCESSORY_KEYS` and `WEAR_KEYS` grow with the most accessories in use (`growAccessoryKeys`). Each place that reads stored slot maps calls `growForStoredKeys` first, which takes 3 digits at most. `freeAccessoryKey` and `setAccessoryIds` do the writes by position. `accessoryToBump` and the limit messages are gone. An older Dressr that loads this data drops the accessories after the sixth. The snapshot's `slots` can now hold `accessory_7` and higher.
+- Dressr 1.17.0: `DressrItem.accessorySlot`, a free lower-case tag on accessories (`""` is None). `wearInMap` puts a piece on in a worn map and takes the unlocked accessories with the same tag off. Use it for what a character wears, and `putInWearMap` only for the piece map of an outfit. `lockBlockerFor` returns a locked one with the same tag. An outfit can hold two with one tag: `outfitAccessoryIds` gives those that can be on (the later one wins), and `isSavedOutfitCurrentlyEquipped` uses it, so Auto-equip does not repeat. `normalizeState` fills a missing tag once (`fillMissingAccessorySlots`): by the name, or None when a piece that is used together with it has that tag. New pieces get theirs from `newAccessorySlot`. Dressr Data has `accessory_slot:` and `accessory (neck): ...`. Live Sync writes the line only when an import would not guess the same tag, so the update does not rewrite every section. New message `naiphone:outfit:queryAccessories`, and `accessorySlot` in the item commands.
+
+### Offline sandbox
+- `npm run sandbox` serves a mock NovelAI story page at `http://127.0.0.1:47322/stories`. It runs the scripts of `dist/` and `apps/` in QuickJS (`quickjs-emscripten`), one worker for each script, with storage, windows, messages and lorebook. Build first. Replies of the AI are a fixed text.
+- It refuses what NovelAI refuses: wrong UI parts, browser globals and, as an option, more memory than the header allows. A second `window.open` with the same id does not resolve `closed` of the first one, as in NovelAI.
+- `node sandbox/test-smoke.mjs` is its own test. It needs `Larkfield.lorebook` in the repo folder, which is not in git.
+
+### Context Preview: the notes after the reply instruction
+- The code that adds these notes moved from `generateChatReply` to `replyNotesFor` (new part `src/messenger/reply-notes.ts`). `buildDebugContext` calls it too, so the preview has the same text as a reply that the player asks for now.
+- Whispers, beats and timers change only through the returned `commits`. A saved reply runs them, and the preview does not.
+- In a group, the speaker is not chosen yet, so the preview has the notes of all members.
+- When the AI chooses the speaker, the texting notes of all members are sent. The player is a member too, so the prompt had "reply only as Player's own messages". These notes leave out the current persona now, and so do the crushes (`directorInstructionFor`). A hex on the persona stays in the group prompt.
+
+### Chat replies: old story text as the newest event
+- The chat prompt repeats the end of the story after the transcript ("Latest in the story"). It did this also when the chat was much newer than the story text, so the model went back to that old scene.
+- `storyIsNewerThanChat` (`src/messenger/generation-context.ts`) keeps the repeat only until a character answers in the chat after the story text changed. After that, the prompt has one line about the order in time instead. A redo counts the same as the first try.
+- App cache: `story_seen[threadId] = { h, at }` (hash of the end of the story, time of the last message when the phone first saw it).
+
+### Do mode: difficulty from the AI
+- New switch `rp_ai_difficulty` (app cache, off by default), only read when `rp_uncertain` is on.
+- `rateActionDifficulty` (`src/roleplay/switches.ts`) asks for one word. The prompt holds `doContext` and the last 6 messages.
+- `doContext` collects the persona and the other characters of the chat (the contact, or up to 8 group members, the ones named in the action first): gender, lorebook text, abilities, conditions and hex facts. It also holds the scene card, or the place for the Location Chat. `actionToProse` gets it too, for every Do action.
+- `ACTION_DIFFICULTY_ROLLS` maps each difficulty to its breakpoints, and the AI never sees the numbers.
+- No usable answer gives the `normal` breakpoints, which are the odds without the switch. `trivial` has no roll and no outcome note.
+- `actionToProse` has a new `rated` argument. With a rated action, the text model can no longer ignore the outcome.
+- `rp_base_difficulty` (app cache, -2 to 2, 0 = standard) multiplies the odds of each breakpoint in `actionRollsFor` by 0.4, 0.65, 1, 1.6 or 2.5. The breakpoints 0 and 100 do not move.
+- Sheet fields `goodAt` and `badAt` (lorebook: `sheet.good_at`, `sheet.bad_at`). With one of them filled in, the same question also asks for GOOD, BAD or NEITHER (`parseActionFit`), so there is no extra generation. The script moves the difficulty one step (`difficultyForFit`), between `easy` and `very hard`. `trivial` and `impossible` do not move. `rateActionDifficulty` now returns `{ difficulty, fit }`.
+- The two fields do not count in `sheetCanReplaceEntry`.
+- `setRpSwitch` saves one switch at a time (`_rpSwitchQueue`). Two quick ticks both read the old cache before, so the second save removed the first tick.
+
+### Discard 1.1.3 and OurSpace 1.12.2: RPC timers
+- Discard 1.1.3: `clearPendingTimer` waits for the timer id before it calls `clearTimeout`. `setTimeout` returns a Promise of the id, so each RPC answer caused the error "timerId must be a number, got object", and the timer stayed active.
+- OurSpace 1.12.2: the same fix.
+
 ## 9.1.11
 
 ### Cold-open performance

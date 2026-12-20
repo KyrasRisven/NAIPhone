@@ -11,7 +11,7 @@
 //   3. whatever is still broken on the second try is cleaned out.
 
 // The last thing Xialong reads: who it is and what matters for this reply.
-async function xialongAnchor(contact: ChatContact, contactName: string, personaName: string, opts?: { inPerson?: boolean; enableCoT?: boolean }): Promise<string> {
+async function xialongAnchor(contact: ChatContact, contactName: string, personaName: string, opts?: { inPerson?: boolean; onCall?: boolean; enableCoT?: boolean; extraLines?: boolean; actionOnly?: boolean }): Promise<string> {
     let core = "";
     try {
         const e = (await getLorebookEntriesBrief()).find((x: any) => x.id === contact.lorebookId);
@@ -22,13 +22,14 @@ async function xialongAnchor(contact: ChatContact, contactName: string, personaN
     // description as the last thing read pulled them back. Point to the hex instead.
     let hexed = false;
     try { hexed = hexIsActive(await getHex(contact.lorebookId)); } catch { }
-    const _inPerson = opts?.inPerson === true;
+    const _onCall = opts?.onCall === true;   // 9.1.12
+    const _inPerson = opts?.inPerson === true || _onCall;
     const _hasCoT = opts?.enableCoT === true;
     return [
-        `[ FINAL CHECK. You are ${contactName}, ${_inPerson ? `speaking face to face with ${personaName}` : `texting ${personaName}`}.`,
+        `[ FINAL CHECK. You are ${contactName}, ${_onCall ? `on a voice call with ${personaName}` : _inPerson ? `speaking face to face with ${personaName}` : `texting ${personaName}`}.`,
         hexed ? `${contactName} is under the HEX described above: play who they are now, at full strength, not their usual self.` : core ? `${contactName}: ${core}` : "",
         `Stay in ${contactName}'s voice and keep everything that has happened in the story and this chat in mind. Follow the direction notes above.`,
-        `Output ONLY ${_inPerson ? "what they say out loud" : "the text message itself"}: no name, no time,${_hasCoT ? "" : " no thoughts,"} no notes,${_inPerson ? "" : " no image tags unless sending a picture,"} and nothing from ${personaName}. ]`
+        `Output ONLY ${opts?.actionOnly ? "the one action line" : _inPerson ? "what they say out loud" : "the text message itself"}${opts?.extraLines ? ", and an extra line if a note above needs it" : ""}: no name, no time,${_hasCoT ? "" : " no thoughts,"} no notes,${_inPerson ? "" : " no image tags unless sending a picture,"} and nothing from ${personaName}. ]`
     ].filter(Boolean).join("\n");
 }
 

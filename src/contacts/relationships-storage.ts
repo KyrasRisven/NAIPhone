@@ -57,9 +57,12 @@ function collectRelationshipContextParticipantIds(
     return Array.from(ids).filter(id => id && id !== SYSTEM_ID && !isDeletedContact(state, id));
 }
 
+// prose (9.1.12): one [ Relationships: ... ] block of short sentences, for the chat prompt. The
+// RPC for apps and the other prompts keep one line for each pair.
 async function buildRelationshipContextLines(
     participantIds: string[],
-    relationships: Relationship[]
+    relationships: Relationship[],
+    prose = false
 ): Promise<string[]> {
     const ids: string[] = [];
     {
@@ -93,7 +96,13 @@ async function buildRelationshipContextLines(
 
             const aName = nameById.get(a) || a;
             const bName = nameById.get(b) || b;
-            if (valAB && valBA && valAB.toLowerCase() === valBA.toLowerCase()) {
+            if (prose) {
+                if (valAB && valBA && valAB.toLowerCase() === valBA.toLowerCase()) lines.push(`${aName} and ${bName}: ${valAB} (both ways).`);
+                else {
+                    if (valAB) lines.push(`${aName} sees ${bName} as ${valAB}.`);
+                    if (valBA) lines.push(`${bName} sees ${aName} as ${valBA}.`);
+                }
+            } else if (valAB && valBA && valAB.toLowerCase() === valBA.toLowerCase()) {
                 lines.push(`[ ${aName} has the following relation to ${bName}: ${valAB} ]`);
             } else {
                 if (valAB) lines.push(`[ ${aName} has the following relation to ${bName}: ${valAB} ]`);
@@ -102,6 +111,7 @@ async function buildRelationshipContextLines(
             pairSeen.add(pairKey);
         }
     }
+    if (prose && lines.length) return [`[ Relationships: ${lines.join(" ")} ]`];
     return lines;
 }
 

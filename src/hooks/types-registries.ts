@@ -144,6 +144,11 @@ type ExtLocationSnapshot = {
     locationId: string;
     locationName: string;
     areaName: string;
+    // 9.1.12: the room and the district, apart. areaName holds the room, or the district when there
+    // is no room, so two areaNames can differ in one place. roomName "" means that the provider
+    // knows of no room. Left out by a provider that does not send them.
+    roomName?: string;
+    districtName?: string;
     v5Tags: string;
     suppressTags: string;
     proseSummary: string;
@@ -177,6 +182,11 @@ type ResolvedEffectiveLocation = {
     locationId: string;
     locationName: string;
     areaName: string;
+    // 9.1.12: the room and the district, apart. areaName holds the room, or the district when there
+    // is no room, so two areaNames can differ in one place. roomName "" means that the provider
+    // knows of no room. Left out by a provider that does not send them.
+    roomName?: string;
+    districtName?: string;
     v5Tags: string;
     suppressTags: string;
     proseSummary: string;

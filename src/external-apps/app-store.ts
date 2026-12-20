@@ -20,6 +20,13 @@
 // needsNaiphone: the lowest NAIPhone version that the app works with.
 type AppCatalogEntry = { id: string; name: string; emoji: string; version: string; file: string; about: string; kind?: string; adultOnly?: boolean; needsNaiphone?: string; url?: string };
 const APP_CATALOG_DATA: { apps?: AppCatalogEntry[] } = /*@apps.json*/{};
+// 9.1.12: lorebook text without the tag lines of the add-on apps ("## mapr:likes=park"). Only the apps read
+// them, and a tag such as "never_lewd" can look like a rule for the character. Only known app names count,
+// so a heading of the player ("## Personality: shy") stays.
+function stripAppTagLines(text: string): string {
+    const ids = new Set<string>([...(APP_CATALOG_DATA.apps || []).map(a => String(a.id || "")), ..._externalApps.keys()].map(x => x.toLowerCase()).filter(Boolean));
+    return String(text || "").replace(/^[ \t]*##[ \t]*([\w-]+)[ \t]*:[^\n]*(?:\n|$)/gm, (m: string, id: string) => ids.has(id.toLowerCase()) ? "" : m);
+}
 const APP_STORE_DOWNLOAD_URL = "https://github.com/MPotts93/NAIPhone/releases/latest";
 
 const APP_VERSIONS_PART_ID = "nai-app-versions";

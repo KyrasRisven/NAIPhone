@@ -236,7 +236,7 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
                     const m    = slice.msgs[i];
                     const mTxt = getActiveMsgText(m).trim();
                     const line = m.senderId === SYSTEM_ID
-                        ? `${mTxt}\n`
+                        ? `${callContextLine(m) || mTxt}\n`
                         : `${m.senderNameFallback || await resolveDisplayName(m.senderId)}: ${mTxt}\n`;
                     if (chars + line.length > charsPerThread) break;
                     fragment = line + fragment;

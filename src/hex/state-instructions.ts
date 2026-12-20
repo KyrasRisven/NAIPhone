@@ -425,11 +425,11 @@ async function hexInstructionFor(contactId: string, name: string, consume: boole
             const who = id === casterId ? me : await resolveDisplayName(id);
             const base = usual[id] || 0;
             _anyCrush = _anyCrush || (id in set ? set[id] : base) >= 3;
-            if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base)} (as usual).${styled(base)}`); continue; }
+            if (!(id in set)) { lines.push(`- Crush on ${who}: ${base}/10, ${crushWords(base, _traitsNow)} (as usual).${styled(base)}`); continue; }
             const now = Math.round(base + (set[id] - base) * frac);
             if (now >= HEX_BEYOND) beyond = true;
             if (now <= 0) lines.push(base ? `- Crush on ${who}: they usually have one (${base}/10). Now it is gone: no romantic pull toward ${who} at all.` : `- No crush on ${who}.`);
-            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now >= HEX_BEYOND ? "11, beyond reason" : now + "/10"}, ${crushWords(now)}.${styled(now)}` + (now >= HEX_BEYOND ? "" : " It is a feeling: they still decide for themselves what to do about it."));
+            else lines.push(`- Crush on ${who}: ${base ? `normally ${base}/10` : "normally none"}; now ${now >= HEX_BEYOND ? "11, beyond reason" : now + "/10"}, ${crushWords(now, _traitsNow)}.${styled(now)}` + (now >= HEX_BEYOND ? "" : " It is a feeling: they still decide for themselves what to do about it."));
         }
     }
     // 9.1.10: pairs of traits the hex has moved, and drink on top of it all.

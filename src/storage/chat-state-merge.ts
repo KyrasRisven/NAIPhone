@@ -44,10 +44,43 @@ function csListKeys(list: any[]): string[] | null {
 function csMergeList(base: any[], mine: any[], theirs: any[]): any[] {
     const bk = csListKeys(base), mk = csListKeys(mine), tk = csListKeys(theirs);
     if (!bk || !mk || !tk) return mine;
-    const bi = new Map<string, any>(), mi = new Map<string, any>(), ti = new Set<string>(tk);
+    const bi = new Map<string, any>(), mi = new Map<string, any>(), ti = new Map<string, any>();
     bk.forEach((k, i) => bi.set(k, base[i]));
     mk.forEach((k, i) => mi.set(k, mine[i]));
+    tk.forEach((k, i) => ti.set(k, theirs[i]));
+    // 9.1.12: follow mine's order when mine explicitly reordered common items
+    // (such as moving contacts up/down), while keeping field merges, deletions
+    // on both sides, and items added by theirs.
+    const mineCommon = mk.filter(k => bi.has(k) && ti.has(k));
+    const baseCommon = bk.filter(k => mi.has(k) && ti.has(k));
+    let mineReordered = false;
+    for (let i = 0; i < mineCommon.length; i++) {
+        if (mineCommon[i] !== baseCommon[i]) { mineReordered = true; break; }
+    }
     const outKeys: string[] = [], out: any[] = [];
+    if (mineReordered) {
+        mk.forEach((k, i) => {
+            if (ti.has(k)) { outKeys.push(k); out.push(csMerge(bi.get(k), mine[i], ti.get(k), "")); }
+            else if (!bi.has(k)) { outKeys.push(k); out.push(mine[i]); }
+            // else: deleted on theirs's side
+        });
+        let tail = tk.length;
+        while (tail > 0 && !bi.has(tk[tail - 1]) && !mi.has(tk[tail - 1])) tail--;
+        let at = 0;
+        for (let i = 0; i < tk.length; i++) {
+            const k = tk[i];
+            if (bi.has(k) || mi.has(k)) {
+                const p = outKeys.indexOf(k);
+                if (p !== -1) at = p + 1;
+            } else if (i >= tail) {
+                outKeys.push(k); out.push(theirs[i]);
+            } else {
+                outKeys.splice(at, 0, k); out.splice(at, 0, theirs[i]);
+                at++;
+            }
+        }
+        return out;
+    }
     tk.forEach((k, i) => {
         if (mi.has(k)) { outKeys.push(k); out.push(csMerge(bi.get(k), mi.get(k), theirs[i], "")); }
         else if (!bi.has(k)) { outKeys.push(k); out.push(theirs[i]); }

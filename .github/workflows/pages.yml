@@ -82,6 +82,17 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: node tools/pages-site.mjs site
 
+      # Each publish replaces the whole site, so the nightly builds must be in it too.
+      # backup-site.yml updates them once an hour. A problem in this step gives a
+      # warning, and never stops the rest of the site.
+      - name: Add the nightly builds
+        if: vars.NIGHTLY_BRANCH != ''
+        env:
+          NIGHTLY_BRANCH: ${{ vars.NIGHTLY_BRANCH }}
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/nightly-site.mjs site
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

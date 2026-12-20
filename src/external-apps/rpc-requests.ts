@@ -36,6 +36,38 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             });
             return;
         }
+        // 9.1.12 (API 1.13): per-contact TTS voice settings and phone-wide TTS defaults for external apps.
+        if (method === "getTtsVoices") {
+            const st = await getChatState();
+            const prefs = await getPrefs();
+            const contacts = [];
+            for (const c of st.contacts) {
+                if (!c || c.isGroup)
+                    continue;
+                let disp = "";
+                try { disp = await resolveDisplayName(c.lorebookId); } catch {}
+                contacts.push({
+                    lorebookId: String(c.lorebookId || ""),
+                    displayName: String(disp || c.displayName || ""),
+                    rawName: String(c.displayName || ""),
+                    fullName: String(c.fullName || ""),
+                    charId: String(c.charId || ""),
+                    ttsVoice: String(c.ttsVoice || ""),
+                    ttsRate: c.ttsRate,
+                    ttsPitch: c.ttsPitch
+                });
+            }
+            await reply(true, {
+                defaults: {
+                    browser: prefs.ttsBrowser === true,
+                    voice: String(prefs.ttsBrowserVoice || ""),
+                    rate: prefs.ttsRate,
+                    pitch: prefs.ttsPitch
+                },
+                contacts
+            });
+            return;
+        }
         if (method === "getContacts") {
             const st = await getChatState();
             const prefs = await getPrefs();
@@ -438,10 +470,18 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     senderId: msg.senderId,
                     senderName: msg.senderId === SYSTEM_ID ? "System" : await resolveDisplayName(msg.senderId),
                     text: getActiveMsgText(msg),
-                    timestamp: msg.timestamp || 0
+                    timestamp: msg.timestamp || 0,
+                    ...(msg.callId ? { callId: msg.callId } : {}),
+                    ...(msg.call ? { call: msg.call } : {})
                 });
             }
             await reply(true, { threadId: tid, messages: out });
+            return;
+        }
+        // 9.1.12 (API 1.14): texting, a voice call or in person. An app asks this after host:ready.
+        if (method === "getChatChannel") {
+            const now = await chatChannelForApp(String(params.contactId || ""));
+            if (now) await reply(true, now); else await reply(false, undefined, "Unknown contact");
             return;
         }
         // 9.1.6: lets an app record a talk that happened in the app (a Mapr invite and its answer)
@@ -474,6 +514,36 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 added++;
             }
             await reply(true, { added });
+            return;
+        }
+        if (method === "sendThreadRoleplay") {
+            const st = await getChatState();
+            const contactId = String(params.contactId || "").trim();
+            const contact = st.contacts.find(c => c.lorebookId === contactId);
+            const text = String(params.text || "").trim().slice(0, 1000);
+            const triggerReply = params.triggerReply !== false;
+            if (!contact || !text) { await reply(false, undefined, "Unknown contact or empty message"); return; }
+            const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
+            const manifest = appId ? _externalApps.get(appId) : null;
+            const threadId = getThreadId(st.currentPersonaId, contact.lorebookId, !!contact.isGroup);
+            const members = contact.isGroup ? (Array.isArray(contact.memberIds) ? contact.memberIds : []) : [contact.lorebookId];
+            if (manifest?.adultOnly === true) {
+                if (!(await readAdultContentEnabled()) || !(await isExternalChatAllAdult(contact.lorebookId, threadId, members, st.currentPersonaId))) {
+                    await reply(false, undefined, "Adult content blocked for this chat");
+                    return;
+                }
+            }
+            if (triggerReply && isGeneratingChat) {
+                await reply(false, undefined, "A reply is already generating");
+                return;
+            }
+            const source = String(params.source || manifest?.label || "Narration").trim().slice(0, 40) || "Narration";
+            const msgId = await insertBlurbMessage(contact.lorebookId, text, source, true, false, false);
+            if (!msgId) { await reply(false, undefined, "Failed to insert roleplay message"); return; }
+            if (triggerReply) {
+                void generateChatReply(contact.lorebookId, null);
+            }
+            await reply(true, { msgId, triggered: triggerReply });
             return;
         }
         if (method === "upsertImageRequest") {
@@ -599,6 +669,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             }
             await reply(true, {
                 active,
+                dials: active ? { ...(hx.dials || {}) } : {},
                 readout,
                 looks,
                 looksNoRef: hx.looksNoRef === true,

@@ -358,15 +358,18 @@ async function openMainPhoneWindow(options: WindowOptions): Promise<PhoneWindowH
             const _needKeepPng = !_has("nai-bridge-keep-png");
             const _needFitWin = !_has(FIT_WINDOW_PART_ID);
             const _needUpdateRepos = !_has(UPDATE_REPOS_PART_ID);
-            if (_needKeepPng || _needFitWin || _needUpdateRepos) {
-                const [_keepPngP, _fitWinP, _updateReposP] = await Promise.all([
+            const _needVersions = !_has(PHONE_VERSIONS_PART_ID);
+            if (_needKeepPng || _needFitWin || _needUpdateRepos || _needVersions) {
+                const [_keepPngP, _fitWinP, _updateReposP, _versionsP] = await Promise.all([
                     _needKeepPng ? bridgeKeepPngPart() : Promise.resolve(null),
                     _needFitWin ? bridgeFitWindowPart() : Promise.resolve(null),
-                    _needUpdateRepos ? bridgeUpdateReposPart() : Promise.resolve(null)
+                    _needUpdateRepos ? bridgeUpdateReposPart() : Promise.resolve(null),
+                    _needVersions ? bridgePhoneVersionsPart() : Promise.resolve(null)
                 ]);
                 if (_keepPngP) _add.push(_keepPngP);
                 if (_fitWinP) _add.push(_fitWinP);
                 if (_updateReposP) _add.push(_updateReposP);
+                if (_versionsP) _add.push(_versionsP);
             }
             if (!_has(TTS_CUE_PART_ID)) _add.push(ttsCuePart());
             if (!_has("nai-purge-image-ids")) {

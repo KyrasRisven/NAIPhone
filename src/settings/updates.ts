@@ -6,6 +6,16 @@ const UPDATE_REPO_LABELS = ["Primary", "Secondary", "Tertiary"];
 const UPDATE_REPO_DEFAULTS = ["https://mpotts93.github.io/NAIPhone", "https://kyrasrisven.github.io/NAIPhone", ""];
 const UPDATE_REPOS_PART_ID = "nai-bridge-update-repos";
 
+// 9.1.12: a nightly build uses the nightly site by default. tools/nightly-site.mjs
+// rewrites UPDATE_REPO_DEFAULTS for each site; the SCRIPT_VERSION check covers a
+// nightly build made before the workflow on main has the updated tool.
+function updateRepoDefaults(): string[] {
+    if (!/\/nightly$/i.test(UPDATE_REPO_DEFAULTS[0] || "") && /^\d+\.\d+\.\d+\.\d{8}\.\d+$/.test(SCRIPT_VERSION)) {
+        return ["https://kyrasrisven.github.io/NAIPhone/nightly", "https://kyrasrisven.github.io/NAIPhone", ""];
+    }
+    return UPDATE_REPO_DEFAULTS;
+}
+
 // Takes "owner/repo", a github.com link or a web address. Returns the GitHub Pages
 // address with no slash at the end, "" for an empty field, or null when it is no
 // valid address. Pages needs https, and a space would split the list for the bridge.
@@ -29,21 +39,55 @@ function normalizeUpdateRepo(raw: unknown): string | null {
 // A missing entry means the default. A stored "" means that the player cleared the field.
 function updateReposOf(prefs: any): string[] {
     const stored = Array.isArray(prefs?.updateRepos) ? prefs.updateRepos : [];
-    return UPDATE_REPO_DEFAULTS.map((d, i) => typeof stored[i] === "string" ? stored[i] : d);
+    return updateRepoDefaults().map((d, i) => typeof stored[i] === "string" ? stored[i] : d);
 }
 
 // "repos:" plus the addresses with a space between them. The bridge remembers the
 // last value it saw, because the User Scripts window also opens with no phone open.
-function updateReposPartText(repos: string[]): string {
-    return `repos:${repos.filter(Boolean).join(" ")}`;
+function updateReposPartText(repos: string[], custom: boolean = false): string {
+    const list = repos.filter(Boolean);
+    return `repos:${list.join(" ")}${custom ? (list.length ? " " : "") + "custom" : ""}`;
 }
 
 async function bridgeUpdateReposPart(): Promise<UIPart> {
+    const prefs = await getPrefs();
     return api.v1.ui.part.text({
         id: UPDATE_REPOS_PART_ID,
-        text: updateReposPartText(updateReposOf(await getPrefs())),
+        text: updateReposPartText(updateReposOf(prefs), Array.isArray(prefs?.updateRepos)),
         style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
     });
+}
+
+// 9.1.12: the versions in this story, for the update notification that the bridge (8.4.37+)
+// puts on the home screen: "versions:main=9.1.12 mapr=1.0.58". "lite" stands in for "main"
+// in NAIPhone Lite, because a nightly Lite can have a version of its own.
+// Left out: adult-only apps that the App Store hides, and several Helper copies, which
+// the bridge cannot update (canInstallApp).
+const PHONE_VERSIONS_PART_ID = "nai-bridge-versions";
+async function phoneVersionsPartText(): Promise<string> {
+    const hideAdult = shouldHideAdultApps(await getPrefs(), (await getConfigValue("enable_adult_content")) === true);
+    const list: string[] = [`${NAIPHONE_LITE ? "lite" : "main"}=${SCRIPT_VERSION}`];
+    const add = (id: string, version: unknown) => { if (/^\d+(\.\d+)*$/.test(String(version || ""))) list.push(`${id}=${version}`); };
+    for (const m of _externalApps.values()) if (!(hideAdult && m.adultOnly === true)) add(m.appId, m.version);
+    if (_phoneHelpers.size === 1) for (const h of _phoneHelpers.values()) add("helper", h.version);
+    return `versions:${list.join(" ")}`;
+}
+
+async function bridgePhoneVersionsPart(): Promise<UIPart> {
+    return api.v1.ui.part.text({
+        id: PHONE_VERSIONS_PART_ID,
+        text: await phoneVersionsPartText(),
+        style: { fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", opacity: "0" }
+    });
+}
+
+// An app or a helper can register while the phone is open.
+function onInstalledVersionsChanged(): void {
+    _appStoreRefresh?.();
+    if (!_phoneWindowHandle) return;
+    void (async () => {
+        try { await api.v1.ui.updateParts([{ id: PHONE_VERSIONS_PART_ID, text: await phoneVersionsPartText() } as any]); } catch { }
+    })();
 }
 
 async function openSettingsUpdates(refresh: () => void): Promise<void> {
@@ -53,13 +97,17 @@ async function openSettingsUpdates(refresh: () => void): Promise<void> {
     const save = async (repos: string[] | undefined, message: string) => {
         await savePrefs({ ...(await getPrefs()), updateRepos: repos });
         // The hidden part sits in the phone window behind this page.
-        try { await api.v1.ui.updateParts([{ id: UPDATE_REPOS_PART_ID, text: updateReposPartText(updateReposOf({ updateRepos: repos })) } as any]); } catch { }
+        try { await api.v1.ui.updateParts([{ id: UPDATE_REPOS_PART_ID, text: updateReposPartText(updateReposOf({ updateRepos: repos }), Array.isArray(repos)) } as any]); } catch { }
         api.v1.ui.toast(message, { type: "success" });
         try { await handle?.close(); } catch { }
         await openSettingsUpdates(refresh);
     };
     handle = await navModalOpen({ title: "\u{1F504} Updates", size: "small", content: [
         note("The bridge looks here for the newest NAIPhone and apps when you tap Install or Update in the App Store, or \u2B07 Latest release in NovelAI's User Scripts window. It tries the repos in this order, and uses the first one that answers."),
+        // 9.1.12: the bridge (8.4.38+) sees the tap through the part id, asks the repos and shows
+        // the result. The script cannot read the web, and it does not know if the bridge answered.
+        api.v1.ui.part.button({ id: "nai-update-check-now", text: "\u{1F504} Check now", style: { width: "100%", justifyContent: "center", textAlign: "center", margin: "0 0 4px" }, callback: () => { } }),
+        note("Looks for new versions of NAIPhone, your apps and the bridge right now. If no message shows after a tap, install the bridge 8.4.38 or newer."),
         ...UPDATE_REPO_LABELS.flatMap((label, i): UIPart[] => [
             api.v1.ui.part.text({ text: `${label} repo`, style: { fontSize: "0.85em", fontWeight: "bold", margin: "4px 0 2px" } }),
             api.v1.ui.part.textInput({
@@ -84,6 +132,6 @@ async function openSettingsUpdates(refresh: () => void): Promise<void> {
                 }
             })
         ] }),
-        note("Needs the bridge 8.4.30 or newer. Once a day, the bridge also looks here for a newer bridge and shows an install link. Tampermonkey updates the bridge by itself only from the repo that you installed it from.")
+        note("Needs the bridge 8.4.30 or newer. The bridge 8.4.37 or newer also looks here by itself, every 4 hours, or every 5 minutes with a nightly build. When NAIPhone, an app or the bridge has an update, the home screen shows it. Tampermonkey updates the bridge by itself only from the repo that you installed it from.")
     ] }, () => openSettingsUpdates(refresh));
 }

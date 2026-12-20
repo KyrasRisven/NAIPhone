@@ -297,7 +297,8 @@ async function resolveContextName(id: string): Promise<string> {
 }
 
 // Appends a SYSTEM_ID message (context block) to the thread and re-renders the chat.
-async function insertSystemMessage(contactId: string, text: string, inThread = ""): Promise<string | null> {
+// 9.1.12: with afterId, the message goes right after that message. If that message is gone, it goes to the end.
+async function insertSystemMessage(contactId: string, text: string, inThread = "", afterId = "", extra?: Partial<ChatMessage>): Promise<string | null> {
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
     if (!contact) return null;
@@ -306,21 +307,29 @@ async function insertSystemMessage(contactId: string, text: string, inThread = "
     const history = state.threads[threadId] || [];
 
     const newId = api.v1.uuid();
-    history.push({
+    const _at = afterId ? history.findIndex(m => m.id === afterId) : -1;
+    const _inMiddle = _at >= 0 && _at < history.length - 1;
+    const _note: ChatMessage = {
+        ...(extra || {}),
         id: newId,
         senderId: SYSTEM_ID,
         text: text,
-        timestamp: Date.now()
-    });
+        // The time of the message before it, so a sort by time keeps the place.
+        timestamp: _inMiddle ? (history[_at].timestamp || Date.now()) : Date.now()
+    };
+    if (_inMiddle) history.splice(_at + 1, 0, _note);
+    else history.push(_note);
 
     state.threads[threadId] = history;
     await saveChatState(state);
 
     // One-shot autoscroll request for system insertions from Context Menu.
-    const _cache = await getAppCache();
-    if (!_cache.chat_sim_force_scroll_bottom) _cache.chat_sim_force_scroll_bottom = {};
-    _cache.chat_sim_force_scroll_bottom[contactId] = true;
-    await saveAppCache(_cache);
+    if (!_inMiddle) {
+        const _cache = await getAppCache();
+        if (!_cache.chat_sim_force_scroll_bottom) _cache.chat_sim_force_scroll_bottom = {};
+        _cache.chat_sim_force_scroll_bottom[contactId] = true;
+        await saveAppCache(_cache);
+    }
 
     if (_currentScreen === contactId) {
         await renderChatWindow(contactId, false);

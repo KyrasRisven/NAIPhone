@@ -65,7 +65,26 @@ let _narrativeOutfitQueue: Promise<void> = Promise.resolve();
 // 9.1.5: new story text and chat batches go to external apps as
 // naiphone:narrative:passage, whatever the outfit sync settings are. Mapr reads
 // moves from them ("she went into the kitchen").
-async function broadcastNarrativePassage(text: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+// API 1.13: chat batches also include msgIds, contactId, threadId, isGroup,
+// memberIds, inPerson, and messages (the batch split by message, without the name
+// labels, so an app can tell the player's line from the reply). Story passages omit
+// those chat fields.
+// 9.1.12: nearbyIds are the contacts in the player's room who are not in memberIds (such as
+// an offline one), for a chat in person and for the story. An app with an age check needs them.
+type NarrativePassageMeta = {
+    msgIds?: string[];
+    contactId?: string;
+    threadId?: string;
+    isGroup?: boolean;
+    memberIds?: string[];
+    inPerson?: boolean;
+    channel?: ChatChannel;   // 9.1.12 (API 1.14): "text", "call" or "in_person"
+    callId?: string;
+    nearbyIds?: string[];
+    messages?: { msgId: string; senderId: string; text: string }[];
+};
+
+async function broadcastNarrativePassage(text: string, priorText: string, source: NarrativeScanMode, focusIds: string[], meta?: NarrativePassageMeta): Promise<void> {
     const t = stripImagePromptsForNoImages(String(text || "")).trim().slice(-4000);
     if (!t) return;
     let personaId = "";
@@ -77,13 +96,27 @@ async function broadcastNarrativePassage(text: string, priorText: string, source
         priorText: stripImagePromptsForNoImages(String(priorText || "")).trim().slice(-1500),
         characterIds: (focusIds || []).slice(0, 12),
         personaId,
+        ...(meta && Array.isArray(meta.msgIds) ? { msgIds: meta.msgIds.slice(0, 40) } : {}),
+        ...(meta && typeof meta.contactId === "string" && meta.contactId ? { contactId: meta.contactId } : {}),
+        ...(meta && typeof meta.threadId === "string" && meta.threadId ? { threadId: meta.threadId } : {}),
+        ...(meta && typeof meta.isGroup === "boolean" ? { isGroup: meta.isGroup } : {}),
+        ...(meta && Array.isArray(meta.memberIds) ? { memberIds: meta.memberIds.slice(0, 40) } : {}),
+        ...(meta && typeof meta.inPerson === "boolean" ? { inPerson: meta.inPerson } : {}),
+        ...(meta && meta.channel ? { channel: meta.channel } : {}),
+        ...(meta && meta.callId ? { callId: meta.callId } : {}),
+        ...(meta && Array.isArray(meta.nearbyIds) ? { nearbyIds: meta.nearbyIds.slice(0, 200) } : {}),
+        ...(meta && Array.isArray(meta.messages) ? {
+            messages: meta.messages.slice(0, 40)
+                .map(m => ({ ...m, text: stripImagePromptsForNoImages(m.text).trim().slice(-4000) }))
+                .filter(m => m.text)
+        } : {}),
         updatedAt: Date.now()
     });
 }
 
 // Serialized: one extractor call at a time, in the order the text arrived.
-function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[] = []): Promise<void> {
-    const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds);
+function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[] = [], scene?: SceneWearing): Promise<void> {
+    const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds, scene);
     _narrativeOutfitQueue = _narrativeOutfitQueue.then(run, run).catch(e => {
         api.v1.error("[NarrativeOutfit] scan failed:", e);
     });
@@ -104,11 +137,11 @@ function _nameInText(lowerText: string, name: string): boolean {
     return false;
 }
 
-async function _runNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+async function _runNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[], scene?: SceneWearing): Promise<void> {
     if (!(await isNarrativeOutfitSyncEnabled())) return;
     const passage = stripImagePromptsForNoImages(newText).trim().slice(-6000);
-    if (!passage || !narrativeOutfitGate(passage, source, priorText)) return;
-    if (source !== "texting") return await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds);
+    if (!passage || !(scene?.changed || narrativeOutfitGate(passage, source, priorText))) return;
+    if (source !== "texting") return await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds, scene);
     _narrativeScanDayKey = await phoneDayKey();
     try {
         await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds);
@@ -117,7 +150,7 @@ async function _runNarrativeOutfitScan(newText: string, priorText: string, sourc
     }
 }
 
-async function _scanNarrativeOutfitPassage(passage: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+async function _scanNarrativeOutfitPassage(passage: string, priorText: string, source: NarrativeScanMode, focusIds: string[], scene?: SceneWearing): Promise<void> {
     const prior = stripImagePromptsForNoImages(priorText || "").trim().slice(-1800);
     const contacts = await _cameraContacts();
     if (!contacts.length) return;
@@ -148,6 +181,8 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
         outfitLines.join("\n"),
         prior ? `PRIOR CONTEXT (only to tell who is who and what "it" / "them" means; do not report changes from it):\n"""\n${prior}\n"""` : "",
         `[NEW PASSAGE]\n"""\n${passage}\n"""`,
+        // 9.1.12: a help for the read. The line is often short or says the same clothes in other words.
+        scene ? `SCENE NOTE after the NEW PASSAGE: ${contacts.find(c => c.lorebookId === scene.contactId)?.displayName || "the character"} is wearing: ${scene.wearing.slice(0, 400)}\nUse it only to understand a change that the NEW PASSAGE shows. It can be short or use other words, so a piece that it leaves out did not come off for that reason alone.` : "",
         "Output rules:",
         "- If no one's clothing changes in the NEW PASSAGE, output exactly: NONE",
         "- Otherwise one line per changed character, exactly:",
@@ -340,7 +375,9 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
     await _writeNarrativeCursor(end);
     const delta = deltaParts.join("\n").trim();
     if (!delta) return;
-    void broadcastNarrativePassage(delta, priorParts.join("\n"), "story", []);
+    let nearbyIds: string[] = [];
+    try { nearbyIds = await contactsInPersonaRoom(); } catch { }
+    void broadcastNarrativePassage(delta, priorParts.join("\n"), "story", [], { nearbyIds });
     if (!(await isNarrativeOutfitSyncEnabled())) return;
     await enqueueNarrativeOutfitScan(delta, priorParts.join("\n"), "story");
 }
@@ -349,7 +386,11 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
 // message, blurbs) and scanned together, each labelled with who sent it.
 // RP: a SCENE "wearing:" line already set the outfit for free, so that turn
 // skips the extractor. 9.1.5: texting-only chats use the "texting" mode.
-const _narrativePhoneBuffers = new Map<string, { texts: { senderId: string; text: string }[]; mode: NarrativeScanMode; startedAt: number; timerId: any }>();
+// 9.1.12: not when a wardrobe app dresses them. That app never got the line, so the
+// extractor reads the turn, with the line as a help (SceneWearing).
+type SceneWearing = { contactId: string; wearing: string; changed: boolean; at: number };
+const _narrativeSceneWearing = new Map<string, SceneWearing>();
+const _narrativePhoneBuffers = new Map<string, { texts: { senderId: string; text: string; msgId?: string }[]; mode: NarrativeScanMode; startedAt: number; timerId: any }>();
 const _narrativeSceneSyncedAt = new Map<string, number>();
 
 async function isNarrativeTextingSyncEnabled(): Promise<boolean> {
@@ -359,7 +400,7 @@ async function isNarrativeTextingSyncEnabled(): Promise<boolean> {
     } catch { return true; }
 }
 
-function queueNarrativeOutfitText(contactId: string, text: string, mode: NarrativeScanMode = "rp", senderId: string = ""): void {
+function queueNarrativeOutfitText(contactId: string, text: string, mode: NarrativeScanMode = "rp", senderId: string = "", msgId: string = ""): void {
     const t = String(text || "").trim();
     if (!t || !contactId) return;
     let b = _narrativePhoneBuffers.get(contactId);
@@ -369,7 +410,7 @@ function queueNarrativeOutfitText(contactId: string, text: string, mode: Narrati
         b = { texts: [], mode, startedAt: Date.now(), timerId: null };
         _narrativePhoneBuffers.set(contactId, b);
     }
-    b.texts.push({ senderId, text: t });
+    b.texts.push({ senderId, text: t, ...(msgId ? { msgId } : {}) });
     b.timerId = api.v1.timers.setTimeout(() => { void flushNarrativePhoneBuffer(contactId); }, 1200);
 }
 
@@ -381,12 +422,70 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
     // 9.1.5: a SCENE "wearing:" line skips only the outfit read, not the broadcast.
     const sceneSynced = !!(synced && synced >= b.startedAt - 5000);
     if (sceneSynced) _narrativeSceneSyncedAt.delete(contactId);
+    const sceneLine = _narrativeSceneWearing.get(contactId);
+    _narrativeSceneWearing.delete(contactId);
+    const scene = sceneLine && sceneLine.at >= b.startedAt - 5000 ? sceneLine : undefined;
     let passage = "";
     let prior = "";
     const focus: string[] = [];
+    const msgIds = Array.from(new Set(b.texts.map(x => x.msgId).filter((id): id is string => !!id)));
+    const meta: NarrativePassageMeta = {
+        msgIds, contactId,
+        messages: b.texts.map(x => ({ msgId: x.msgId || "", senderId: x.senderId, text: x.text }))
+    };
     try {
         const state = await getChatState();
         const contact = state.contacts.find(c => c.lorebookId === contactId);
+        const isGroup = !!contact?.isGroup;
+        const threadId = contact ? getThreadId(state.currentPersonaId, contactId, isGroup) : "";
+        if (threadId) meta.threadId = threadId;
+        meta.isGroup = isGroup;
+        if (contactId === LOCATION_CHAT_ID) {
+            const liveMembers: string[] = [state.currentPersonaId];
+            try {
+                if (await locationChatAvailable()) {
+                    const place = await locationChatPlace();
+                    if (place.id) {
+                        for (const c of state.contacts) {
+                            const id = c.lorebookId;
+                            if (c.isGroup || id === state.currentPersonaId || id === SYSTEM_ID || c.inContacts === false) continue;
+                            if (!(await hasOwnLocationSnapshot(id))) continue;
+                            if ((await getEffectiveOnlineState(c)).contactOffline) continue;
+                            const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+                            if (areLocationsCoLocated(place.loc, loc) && liveMembers.indexOf(id) === -1) liveMembers.push(id);
+                        }
+                    }
+                }
+            } catch {
+                for (const id of (contact?.memberIds || [])) {
+                    if (id && id !== SYSTEM_ID && liveMembers.indexOf(id) === -1) liveMembers.push(id);
+                }
+            }
+            meta.memberIds = liveMembers.filter(id => id && id !== SYSTEM_ID);
+            meta.inPerson = true;
+        } else if (isGroup) {
+            meta.memberIds = Array.from(new Set((contact?.memberIds || []).filter(id => id && id !== SYSTEM_ID)));
+            meta.inPerson = false;
+        } else {
+            meta.memberIds = Array.from(new Set([contactId, state.currentPersonaId].filter(id => id && id !== SYSTEM_ID)));
+            // 9.1.12: what the messages say counts first, because a call can start or end before this runs.
+            meta.callId = (state.threads[threadId] || []).find(m => !!m.callId && msgIds.indexOf(m.id) !== -1)?.callId;
+            let channel: ChatChannel = "text";
+            try { if (threadId) channel = meta.callId ? "call" : await getChatChannel(contactId, threadId); } catch { }
+            if (channel === "call" && !meta.callId) {
+                // Only narration on a call has no callId. A text from before the call stays a text.
+                const inBatch = (state.threads[threadId] || []).filter(m => msgIds.indexOf(m.id) !== -1);
+                if (inBatch.length && inBatch.every(m => m.senderId === SYSTEM_ID)) meta.callId = readCall(state.threads[threadId] || [], contactId)?.id;
+                else channel = "text";
+            }
+            meta.channel = channel;
+            meta.inPerson = channel === "in_person";
+        }
+        if (!meta.channel) meta.channel = meta.inPerson ? "in_person" : "text";
+        if (meta.channel !== "text") {
+            const members = meta.memberIds || [];
+            meta.nearbyIds = (await contactsNearChat(contactId, threadId, meta.channel)).filter(id => members.indexOf(id) === -1);
+        }
         const meName = state.contacts.find(c => c.lorebookId === state.currentPersonaId)?.displayName || String((await getPrefs()).protagonistName || "Player");
         const nameOf = (id: string): string => {
             if (!id || id === SYSTEM_ID) return "";
@@ -414,15 +513,16 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
         passage = b.texts.map(x => x.text).join("\n");
         focus.push(contactId);
     }
-    void broadcastNarrativePassage(passage, prior, b.mode, focus);
+    void broadcastNarrativePassage(passage, prior, b.mode, focus, meta);
     if (sceneSynced) return;
     if (b.mode === "texting" && !(await isNarrativeTextingSyncEnabled())) return;
-    if (!narrativeOutfitGate(passage, b.mode, prior)) return;
-    await enqueueNarrativeOutfitScan(passage, prior, b.mode, focus);
+    if (!scene?.changed && !narrativeOutfitGate(passage, b.mode, prior)) return;
+    await enqueueNarrativeOutfitScan(passage, prior, b.mode, focus, scene);
 }
 
 // SCENE fast path: the reply's own "wearing:" line goes straight in, no extra generation.
-async function applySceneWearingToNarrative(contactId: string, wearing: string): Promise<void> {
+// before: what the scene card said until now ("" when it said nothing).
+async function applySceneWearingToNarrative(contactId: string, wearing: string, before: string = ""): Promise<void> {
     const w = String(wearing || "").trim();
     if (!w || !contactId || !(await isNarrativeOutfitSyncEnabled())) return;
     _narrativeSceneSyncedAt.set(contactId, Date.now());
@@ -431,9 +531,17 @@ async function applySceneWearingToNarrative(contactId: string, wearing: string):
     const undressed = OUTFIT_UNDRESSED_FULL_RE.test(_cleanTagForSlotScan(w)) || /^(?:nothing|none)(?:\s+(?:on|at\s+all))?\s*[.!]*$/i.test(w);
     if (!undressed && /^(?:nothing|none|no\s+change|unchanged|same)\b/i.test(w)) return;
     if (await _wardrobeOwnsOutfit(contactId)) {
-        // Only "nothing on" can be told to the wardrobe app; other outfits stay its call.
-        if (undressed) await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");
-        else return;
+        // Only "nothing on" can be told to the wardrobe app from this line alone.
+        if (!undressed) {
+            // 9.1.12: the extractor reads this turn instead (flushNarrativePhoneBuffer). Before, it was
+            // skipped here too, so the app never heard that a piece came off. The first line of a card
+            // only says what they wear already, so it does not open the gate.
+            _narrativeSceneSyncedAt.delete(contactId);
+            const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            _narrativeSceneWearing.set(contactId, { contactId, wearing: w, changed: !!norm(before) && norm(before) !== norm(w), at: Date.now() });
+            return;
+        }
+        await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");
     }
     if (undressed) await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: "nude", proseSummary: "naked", tier: "intimate", note });
     else await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: w, proseSummary: w, note });

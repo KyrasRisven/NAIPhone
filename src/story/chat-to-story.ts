@@ -45,7 +45,7 @@ async function openStoryHubModal(contact: ChatContact): Promise<void> {
                 "The messages themselves, as a context block. Pick how many and whether to keep timestamps.",
                 async () => { await openInsertTranscriptModal(contact); }),
             option("\u270E", "Write as prose",
-                "Narrates the exchange in the story's own voice and appends it. Remembers where it last stamped, so a second run only covers what is new.",
+                "Narrates the exchange in the story's own voice and appends it. Remembers where it last stamped, so a second run only covers what is new. A long chat can start from its oldest messages and go on part by part.",
                 async () => { await stampChatToStory(contact.lorebookId); }),
             option("\u21AA", "Hand off",
                 "Picks the story up at the exact moment this conversation leaves off \u2014 no summary, no jump ahead. What happens next.",
@@ -99,7 +99,7 @@ async function openInsertTranscriptModal(contact: ChatContact): Promise<void> {
                                 if (_m.senderId === SYSTEM_ID) {
                                     // 8.74.0: narration, time skips and summaries are kept as
                                     // what they say; scene-shot prompts are left out.
-                                    const _bl = blurbContextLine(_m);
+                                    const _bl = callContextLine(_m) || blurbContextLine(_m);
                                     const _st = String(getActiveMsgText(_m) || "").trim();
                                     if (_bl) _lines += `${_bl}\n`;
                                     else if (_st && !/[\u2997\u27EC\u2E28]/.test(_st) && !/^\{/.test(_st)) _lines += `${_st}\n`;

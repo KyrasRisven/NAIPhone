@@ -50,6 +50,8 @@ Then make the release:
 4. Read the draft on the Releases page. To change it, commit the change and run **Draft release** again.
 5. Click **Publish release**. The workflow `pages.yml` then builds the GitHub Pages site again from all releases, with the newest version of each script, and writes the address of that Pages site into the copied bridge. Tampermonkey updates the bridge from there (`@updateURL`, since bridge 8.4.29), and the bridge's "Latest release" button reads the scripts from there. The bridge itself comes only from a full release. `pages.yml` also gives the "Latest" mark on GitHub back to the newest full release.
 
+Testers can also get nightly builds of a branch, with no release. See part 4 of [docs/release-setup.md](docs/release-setup.md#part-4-nightly-builds-optional).
+
 The one-time setup of GitHub Pages is in [docs/release-setup.md](docs/release-setup.md), for the main repo and for a backup repo. The backup repo holds a copy of the Pages site, and the bridge reads it when the main site does not answer.
 
 ## Things that have bitten us

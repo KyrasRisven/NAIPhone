@@ -43,7 +43,9 @@ function crushBlendWords(level: number, t: HexTraits): string[] {
     // confidence line below says it, not the pursuing one.
     const timidDom = _lo(t.confidence) && _hi(t.dominance);
     if (level >= 5 && level < 11 && _hi(t.dominance) && !timidDom) out.push(obsessed
-        ? "Being dominant, it comes out as possessiveness: they think of them as theirs, pursue them openly, want to be the one in charge of them, and are jealous and protective of anyone else near them."
+        ? "Being dominant, it comes out as possessiveness: they think of them as theirs, pursue them openly, want to be the one in charge of them, and are "
+            // 9.1.12: not jealous when that trait is low, as the jealousy line below says.
+            + (_lo(t.jealousy) ? "protective of them." : "jealous and protective of anyone else near them.")
         : "Being dominant, it comes out as pursuit: they make the first move, take the lead with them, and are protective of them.");
     // Confidence, and confidence against dominance.
     if (timidDom) out.push(obsessed

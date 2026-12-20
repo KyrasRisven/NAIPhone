@@ -1,8 +1,18 @@
 // ── Messenger: voice bubbles ────────────────────────────────────────────────
+// 9.1.12: how long these words take out loud, in seconds. The call length (calls.ts) uses it too.
+function speechSeconds(text: string): number {
+    const letters    = (text.match(/[^\s.,!?*]/g) || []).length;
+    const ellipsis   = (text.match(/\.\.\./g) || []).length;
+    const loneDots   = (text.match(/(?<!\.)\.\s|(?<!\.)\.$/g) || []).length;
+    const commas     = (text.match(/,/g) || []).length;
+    return Math.max(1, Math.round(letters / 5.3 + ellipsis + loneDots * 0.6 + commas * 0.3));
+}
+
 // Builds the play-button + waveform row and italic text parts for a voice bubble.
 // rawText: the message text with *actions* and image prompts already stripped.
 // Returns an array of UIParts to push into msgContent.
-function buildVoiceBubbleParts(rawText: string, onPlay: () => void): UIPart[] {
+// showWords = false: the caller shows the words itself (9.1.12: a message on a voice call).
+function buildVoiceBubbleParts(rawText: string, onPlay: () => void, showWords = true): UIPart[] {
     // 9.1.11: the same clean-up as the spoken text. The old one here kept only Latin and
     // Cyrillic letters, and read the "8p" of "8pm" as a smiley.
     const cleanedText = (() => {
@@ -17,11 +27,7 @@ function buildVoiceBubbleParts(rawText: string, onPlay: () => void): UIPart[] {
     })();
 
     // Duration
-    const letters    = (rawText.match(/[^\s.,!?*]/g) || []).length;
-    const ellipsis   = (rawText.match(/\.\.\./g) || []).length;
-    const loneDots   = (rawText.match(/(?<!\.)\.\s|(?<!\.)\.$/g) || []).length;
-    const commas     = (rawText.match(/,/g) || []).length;
-    const durationSec = Math.max(1, Math.round(letters / 5.3 + ellipsis + loneDots * 0.6 + commas * 0.3));
+    const durationSec = speechSeconds(rawText);
     const durStr = durationSec >= 60
         ? `${Math.floor(durationSec / 60)}:${String(durationSec % 60).padStart(2, '0')}`
         : `0:${String(durationSec).padStart(2, '0')}`;
@@ -117,7 +123,7 @@ function buildVoiceBubbleParts(rawText: string, onPlay: () => void): UIPart[] {
             })
         ]
     }));
-    if (cleanedText) {
+    if (cleanedText && showWords) {
         parts.push(api.v1.ui.part.text({
             text: `*( ${cleanedText} )*`, markdown: true,
             style: { marginTop: "2px", fontSize: "0.88em", opacity: "0.75", lineHeight: "1.2" }

@@ -7,6 +7,33 @@ let _chatStateWriteCorruptionWarned = false;
 // 9.1.11: true after the message store was missing on two reads in a row.
 let _messengerMissingConfirmed = false;
 
+function normalizeLoadedContacts(contacts: ChatContact[], fallbackPersonaId: string): void {
+    for (const c of contacts) {
+        // 9.1.11: a value that waits for the lorebook block (npdLb, storage/lorebook-data.ts) stays
+        // missing. An empty one here was saved over it, and the block did not bring it back.
+        const _waits: string[] = Array.isArray((c as any).npdLb) ? (c as any).npdLb : [];
+        for (const k of ["avatarPrompt", "banWords", "banTags", "forceTags"]) {
+            if (typeof (c as any)[k] !== "string" && _waits.indexOf(k) < 0) (c as any)[k] = "";
+        }
+        if (c.isGroup) {
+            const rawMembers = Array.isArray(c.memberIds) ? c.memberIds : [];
+            const normalizedMembers = Array.from(new Set(rawMembers
+                .map((id: any) => typeof id === "string" ? id.trim() : "")
+                .filter((id: string) => !!id)));
+            c.memberIds = normalizedMembers.length > 0
+                ? normalizedMembers
+                : [fallbackPersonaId];
+        }
+        if (c.lorebookAwareness || _waits.indexOf("lorebookAwareness") < 0) c.lorebookAwareness = normalizeAwarenessIds(c.lorebookAwareness);
+        if (c.chatsAwareness || _waits.indexOf("chatsAwareness") < 0) c.chatsAwareness = normalizeAwarenessIds(c.chatsAwareness);
+        // 9.1.11: a short name that the old rule cut wrong ("The", "Dr", "O").
+        if (c.charId && c.displayName && (!/^[A-Za-z]{4,}$/.test(c.charId) || NAME_LEAD_RE.test(c.charId)) && c.charId === oldCleanNameForContext(c.displayName)) {
+            c.charId = cleanNameForContext(c.displayName) || c.charId;
+        }
+        syncGroupMemberOfflineStates(c);
+    }
+}
+
 async function getChatState(): Promise<ChatStorage> {
     const _snapNow = _chatStateSnap;
     if (_snapNow && Date.now() - _snapNow.at < CHAT_STATE_SNAP_TTL_MS) {
@@ -108,30 +135,7 @@ async function getChatState(): Promise<ChatStorage> {
     }
     if (!stored.currentPersonaId) stored.currentPersonaId = pickDefaultPersonaId(stored.contacts);
     if (!stored.virtualClock) stored.virtualClock = { hour: 9, minute: 0, enabled: true };
-    for (const c of stored.contacts) {
-        // 9.1.11: a value that waits for the lorebook block (npdLb, storage/lorebook-data.ts) stays
-        // missing. An empty one here was saved over it, and the block did not bring it back.
-        const _waits: string[] = Array.isArray((c as any).npdLb) ? (c as any).npdLb : [];
-        for (const k of ["avatarPrompt", "banWords", "banTags", "forceTags"]) {
-            if (typeof (c as any)[k] !== "string" && _waits.indexOf(k) < 0) (c as any)[k] = "";
-        }
-        if (c.isGroup) {
-            const rawMembers = Array.isArray(c.memberIds) ? c.memberIds : [];
-            const normalizedMembers = Array.from(new Set(rawMembers
-                .map((id: any) => typeof id === "string" ? id.trim() : "")
-                .filter((id: string) => !!id)));
-            c.memberIds = normalizedMembers.length > 0
-                ? normalizedMembers
-                : [stored.currentPersonaId || PROTAGONIST_ID];
-        }
-        if (c.lorebookAwareness || _waits.indexOf("lorebookAwareness") < 0) c.lorebookAwareness = normalizeAwarenessIds(c.lorebookAwareness);
-        if (c.chatsAwareness || _waits.indexOf("chatsAwareness") < 0) c.chatsAwareness = normalizeAwarenessIds(c.chatsAwareness);
-        // 9.1.11: a short name that the old rule cut wrong ("The", "Dr", "O").
-        if (c.charId && c.displayName && (!/^[A-Za-z]{4,}$/.test(c.charId) || NAME_LEAD_RE.test(c.charId)) && c.charId === oldCleanNameForContext(c.displayName)) {
-            c.charId = cleanNameForContext(c.displayName) || c.charId;
-        }
-        syncGroupMemberOfflineStates(c);
-    }
+    normalizeLoadedContacts(stored.contacts, stored.currentPersonaId || PROTAGONIST_ID);
 
     if (migrateLegacyContactRealism(stored)) shouldPersistSplit = true;
     if (migrateLegacyThreadRealismKeys(stored)) shouldPersistSplit = true;
@@ -153,7 +157,9 @@ async function getChatState(): Promise<ChatStorage> {
                 avatarPrompt: "",
                 banWords: "",
                 banTags: "",
-                forceTags: ""
+                forceTags: "",
+                lorebookAwareness: [],
+                chatsAwareness: []
             });
             stored.currentPersonaId = PROTAGONIST_ID;
         }
@@ -234,6 +240,22 @@ async function saveChatState(state: ChatStorage, options?: { fastPath?: boolean 
     } finally {
         invalidateChatStateSnap();
     }
+}
+
+// 9.1.12 (API 1.13): apps keep a copy of the contact list, and they heard of a new group only when
+// the player opened them. This signature holds what such a copy needs.
+let _lastContactListSig: string | null = null;
+
+function contactListSignature(contacts: ChatContact[] | undefined): string {
+    return JSON.stringify((contacts || []).map(c => [c.lorebookId, c.displayName || "", c.isGroup === true, c.inContacts !== false, c.isGroup ? c.memberIds || [] : 0]));
+}
+
+function announceContactListChange(contacts: ChatContact[], stored: ChatContact[] | undefined): void {
+    const sig = contactListSignature(contacts);
+    const before = _lastContactListSig ?? (stored ? contactListSignature(stored) : null);
+    _lastContactListSig = sig;
+    if (before === null || before === sig) return;
+    void _broadcastHookMessage({ type: "naiphone:contacts:changed", updatedAt: Date.now() });
 }
 
 async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boolean }): Promise<void> {
@@ -344,12 +366,18 @@ async function saveChatStateInner(state: ChatStorage, options?: { fastPath?: boo
                 }
             }
             // 9.1.11: put only the changes of this state onto what is stored now.
+            // 9.1.12: apply the same load-time contact defaults to stored contacts before
+            // comparing with base, so unnormalized stored contacts do not trigger a false
+            // merge conflict against base on every save.
             const _storedContacts = _tracked ? tryParseContactsStorage(await guardedStoryStorageGet(STORAGE_KEY_CONTACTS)) : null;
-            const merged = mergeChatStateForSave(state, _storedContacts, _storedParsed);
+            const _mergeContacts = _storedContacts ? cloneChatStateTree(_storedContacts) : null;
+            if (_mergeContacts) normalizeLoadedContacts(_mergeContacts.contacts, _mergeContacts.currentPersonaId || PROTAGONIST_ID);
+            const merged = mergeChatStateForSave(state, _mergeContacts, _storedParsed);
             const _savedCopy = _tracked ? cloneChatStateTree(state) : null;
             const split = splitChatState(merged);
             await guardedStoryStorageSet(STORAGE_KEY_CONTACTS, split.contactsData);
             await guardedHistoryStorageSet(STORAGE_KEY_DATA, split.messengerData);
+            announceContactListChange(merged.contacts, _storedContacts?.contacts);
             // The caller can change and save the same object again later.
             if (_savedCopy) _chatStateBases.set(state, _savedCopy);
             if (fastPath || skipSafety) {

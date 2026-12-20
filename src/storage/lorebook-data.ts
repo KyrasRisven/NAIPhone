@@ -407,12 +407,17 @@ async function npdImport(auto: boolean): Promise<boolean> {
     if (sheetsDirty) await guardedStoryStorageSet(STORAGE_KEY_SHEETS, sheets);
     if (cnt[1].size) await saveBloomrData(bl);
     if (cnt[2].size) await saveLustronData(lu);
-    ac.npd_hash = hash;
-    await saveAppCache(ac);
+    // 9.1.12: re-read app_cache so concurrent writes during import (such as location_chat_place_key) stay.
+    const acFresh = await getAppCache();
+    acFresh.npd_hash = hash;
+    await saveAppCache(acFresh);
     api.v1.ui.toast(`Loaded from the lorebook: ${cnt[0].size} contacts, ${cnt[1].size} Bloomr profiles, ${cnt[2].size} Lustron creators.` + (skipped.length ? ` Skipped (no lorebook entry or under 18): ${skipped.join(", ")}.` : ""), { type: skipped.length ? "warning" : "success" });
     // 9.1.11: the blocks changed, so read them again and write the data against them.
     invalidateNpdReadCache();
     if (await npdMemIsOn()) await npdMemRebase(true);
+    if ((cnt[0].size > 0 || meDirty) && await locationChatAvailable()) {
+        try { await syncLocationChat(); } catch {}
+    }
     return cnt[0].size > 0 || meDirty || sheetsDirty || cnt[1].size > 0 || cnt[2].size > 0;
 }
 

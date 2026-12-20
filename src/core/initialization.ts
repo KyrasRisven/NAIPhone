@@ -88,6 +88,8 @@ const enableDebug = false;
                 if (await npdMemIsOn()) await npdMemSnap();
                 await Promise.all([getChatState(), getPrefs(), getAppCache(), getUnreadSeen()]);
             } catch {}
+            // 9.1.12: a voice call can be open from before the reload.
+            try { await rememberChannels(); await settleOpenCalls(); } catch (e) { api.v1.error("[Calls] load", e); }
         })();
     }, 200);
 })();

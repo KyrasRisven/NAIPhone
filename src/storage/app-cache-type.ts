@@ -20,6 +20,8 @@ type AppCache = {
     stamp_tone?:                number;           // Stamp: index into EPILOGUE_TONES
     stamp_length?:              number;           // Stamp: index into STAMP_LENGTHS
     stamp_range?:               number;           // Stamp: index into STAMP_RANGES (8.36.0)
+    stamp_oldest?:              boolean;          // Stamp: start from the oldest messages (9.1.12)
+    summary_oldest?:            boolean;          // Summarize Chat: start from the oldest messages (9.1.12)
     camera_focus?:              string;           // Camera app: '' auto, '__blend__' send all, else a character name
     camera_angle?:              string;           // Camera app: pinned camera angle
     camera_shot?:               string;           // Camera app: pinned shot size

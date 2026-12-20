@@ -93,26 +93,36 @@ async function syncSceneCardFromLocation(threadId: string, contactId: string, pe
 async function saveSceneCard(threadId: string, card: SceneCard | null): Promise<void> {
     const cache = await getAppCache() as any;
     const all = cache.scene_cards && typeof cache.scene_cards === "object" ? cache.scene_cards : {};
+    const wasTogether = all[threadId]?.together === true, wasAuto = all[threadId]?.auto;
     if (card) all[threadId] = { ...card, at: Date.now() }; else delete all[threadId];
     cache.scene_cards = all;
     await saveAppCache(cache);
+    // 9.1.12: ends a voice call when the two meet, and tells the apps (messenger/calls.ts).
+    if (wasTogether !== (card?.together === true) || (wasTogether && wasAuto !== card?.auto)) {
+        try { await onSceneTogetherChanged(threadId, card); } catch (e) { api.v1.error("[Calls] scene change", e); }
+    }
 }
-function sceneCardInstruction(card: SceneCard, name: string, userName = "the other person"): string {
+function sceneCardInstruction(card: SceneCard, name: string, userName = "the other person", onCall = false, askChanges = true): string {
     const lines: string[] = [];
-    if (card.together === true) lines.push(`IN PERSON: ${name} and ${userName} are together, face to face. ${name}'s lines are what they say out loud and do, not text messages: no texting shorthand, no sending photos, no mention of typing or phones unless one is actually picked up. They can see and hear each other.`);
-    if (card.together === false) lines.push(`APART: ${name} and ${userName} are in different places, texting. ${name} cannot see or hear ${userName}; ${name} only knows what ${userName} texts. Narration about ${userName}'s side is not something ${name} witnessed.`);
+    if (onCall) lines.push(`ON A CALL: ${name} and ${userName} are in different places and talk on the phone. They hear each other. ${name} cannot see ${userName} or ${userName}'s place.`);
+    if (card.together === true && !onCall) lines.push(`IN PERSON: ${name} and ${userName} are together, face to face. They can see and hear each other.`);
+    if (card.together === false && !onCall) lines.push(`APART: ${name} and ${userName} are in different places, texting. ${name} knows only what ${userName} texts, not what narration says about ${userName}'s side.`);
     if (card.place.trim()) lines.push(`Place: ${card.place.trim()}`);
     if (card.present.trim()) lines.push(`Present: ${card.present.trim()}`);
     if (card.wearing.trim()) lines.push(`${name} is wearing: ${card.wearing.trim()}`);
     if (card.also.trim()) lines.push(`Also true: ${card.also.trim()}`);
     const head = lines.length
-        ? `[ SCENE CARD: what is true right now. Stay consistent with it; it overrides anything said earlier about place or clothes.\n${lines.join("\n")} ]`
+        ? `[ SCENE CARD: what is true right now. It beats anything said earlier about place or clothes.\n${lines.join("\n")} ]`
         : "";
-    if (!card.auto) return head;
-    const rule = lines.length
-        ? `[ Only if your reply changes the scene (you go somewhere else, someone arrives or leaves, ${name}'s clothing changes, the two of you meet up or part ways, something else lasting changes), end the reply with ONE extra line in exactly this form, listing only the parts that changed:\n⟪SCENE place: ...; present: ...; wearing: ...; also: ...; together: yes or no⟫\nIf nothing changed, do not write that line at all. ]`
-        : `[ There is no scene card yet. If the story so far makes it clear where ${name} is right now, end your reply with ONE extra line in exactly this form (leave out any part the story has not said):\n⟪SCENE place: ...; present: ...; wearing: ...; together: yes or no\u27eb\nIf it is not clear, do not write that line. ]`;
-    return head ? `${head}\n${rule}` : rule;
+    if (!card.auto || !askChanges) return head;
+    const rule = sceneChangeItem(card, name);
+    return head ? `${head}\n[ ${rule} ]` : `[ ${rule} ]`;
+}
+// 9.1.12: the SCENE line as one item of the OPTIONAL LINES list (reply-notes.ts).
+function sceneChangeItem(card: SceneCard, name: string): string {
+    return sceneCardHasContent(card)
+        ? `⟪SCENE place: ...; present: ...; wearing: ...; also: ...; together: yes or no⟫: only when the reply changes the scene (someone goes somewhere, arrives or leaves, ${name}'s clothes change, the two meet up or part ways, or something else lasting changes). List only the parts that changed.`
+        : `⟪SCENE place: ...; present: ...; wearing: ...; together: yes or no⟫: there is no scene card yet. Write it only when the story makes clear where ${name} is right now, and leave out any part the story has not said.`;
 }
 // Takes the SCENE marker lines out of a reply and returns what they change.
 // 9.1.11: all of them. A second line stayed in the chat. The last value wins.
@@ -159,6 +169,7 @@ async function fillSceneCardFromStory(contactId: string): Promise<Partial<SceneC
     const _tx = _hist.map(m => {
         const t = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim();
         if (!t) return "";
+        if (m.call) return callContextLine(m) || "";
         const who = m.senderId === SYSTEM_ID ? "(note)" : (m.senderNameFallback || state.contacts.find(c => c.lorebookId === m.senderId)?.displayName || _me);
         return `${who}: ${t.slice(0, 400)}`;
     }).filter(Boolean).join("\n").slice(-8000);
@@ -270,10 +281,13 @@ async function openSceneCardModal(contactId: string, threadId: string): Promise<
 // switch the chat themselves. They end their reply with a line "MODE: in person"
 // or "MODE: texting"; extractModeMarker takes it out and reply-generation.ts
 // calls setChatSceneMode once the reply is saved.
-function sceneSwitchInstruction(name: string, me: string, inPerson: boolean): string {
+function sceneSwitchInstruction(name: string, me: string, inPerson: boolean, onCall = false): string {
+    // 9.1.12: the same offer on a voice call, with no word about texts.
+    // 9.1.12: items of the OPTIONAL LINES list (reply-notes.ts), not notes of their own.
+    if (onCall) return `MODE: in person: ${name} comes over, turns up where ${me} is or comes to find them, because of who they are, what they feel or what was just said. This ends the call. Not for plans to meet later. Write their last words on the call first, if any (like "open the door").`;
     return inPerson
-        ? `[ ENDING THE SCENE (optional). If ${name} leaves or ends this in-person time on their own, because of who they are or what just happened (they walk out, go home, send ${me} away), write that, then add one last line on its own: MODE: texting. Never just because this note exists; most replies stay in person. ]`
-        : `[ TAKING IT IN PERSON (optional). ${name} doesn't have to stay on the phone. If ${name} decides to act in person, because of who they are, what they feel or what just happened (they come over, turn up where ${me} is, come to find them), they can take over and start an in-person scene. Not for plans to meet later, and never just because this note exists; most replies stay texts. To do it, send their last text, if any (like "open the door"), then add one last line on its own: MODE: in person ]`;
+        ? `MODE: texting: ${name} leaves or ends this in-person time on their own, because of who they are or what just happened (they walk out, go home, send ${me} away). Write that first.`
+        : `MODE: in person: ${name} comes over, turns up where ${me} is or comes to find them, because of who they are, what they feel or what just happened. Not for plans to meet later. Send their last text first, if any (like "open the door").`;
 }
 function extractModeMarker(text: string): { text: string; inPerson: boolean | null } {
     const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*MODE[ \t]*:[ \t]*(in[ -]?person|together|texting|text|apart)[ \t]*[\u27eb\])]?[ \t]*\.?[ \t]*(?=\n|$)/i;

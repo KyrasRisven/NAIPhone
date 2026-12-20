@@ -15,15 +15,74 @@ async function locationChatPlace(): Promise<{ id: string; name: string; area: st
 async function locationChatAvailable(): Promise<boolean> {
     return hasLocationProvider() && !(await isHookDLocationDisabledForApp("messenger"));
 }
+// 9.1.12: every contact in the player's room, also offline (mayShareRoom). The Location Chat
+// leaves out an offline contact, so an age check on its members alone missed a minor in the room.
+// 9.1.12: of = another person, for the far end of a voice call.
+async function contactsInPersonaRoom(of = ""): Promise<string[]> {
+    if (!hasLocationProvider()) return [];
+    const place = of ? await placeOfContact(of) : await locationChatPlace();
+    if (!place.id) return [];
+    const st = await getChatState();
+    const out: string[] = [];
+    for (const c of st.contacts) {
+        const id = c.lorebookId;
+        if (c.isGroup || id === st.currentPersonaId || id === SYSTEM_ID || id === of || isDeletedContact(st, id)) continue;
+        if (!(await hasOwnLocationSnapshot(id))) continue;
+        const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+        if (mayShareRoom(place.loc, loc)) out.push(id);
+    }
+    return out;
+}
+// 9.1.12: the same list for one chat. Empty for a chat by text, where the place does not matter.
+async function contactsNearChat(contactId: string, threadId: string, channel?: ChatChannel): Promise<string[]> {
+    let inPerson = contactId === LOCATION_CHAT_ID;
+    if (!inPerson) {
+        const c = (await getChatState()).contacts.find(x => x.lorebookId === contactId);
+        if (c && !c.isGroup && roleplayOn(c) && threadId) inPerson = (await getSceneCard(threadId)).together === true;
+    }
+    if (inPerson) return contactsInPersonaRoom();
+    // 9.1.12: on a voice call, the people on both ends can overhear.
+    if (!threadId || (channel || await getChatChannel(contactId, threadId)) !== "call") return [];
+    return Array.from(new Set([...await contactsInPersonaRoom(), ...await contactsInPersonaRoom(contactId)]));
+}
+async function placeOfContact(id: string): Promise<{ id: string; loc: ResolvedEffectiveLocation | null }> {
+    if (!(await hasOwnLocationSnapshot(id))) return { id: "", loc: null };
+    const loc = await resolveEffectiveLocation(id, { appId: "messenger", allowLiveQuery: false });
+    return loc.source === "provider" && loc.locationId && loc.locationId.indexOf("travel:") !== 0 ? { id: loc.locationId, loc } : { id: "", loc: null };
+}
 let _locChatSyncing = false;
 // 9.1.6: set when new places arrive or a sync was asked for while one ran. The running sync then
 // runs once more at its end. Before, those changes were lost until the next push.
 let _locChatDirty = false;
+let _locChatSyncPromise: Promise<boolean> | null = null;
 async function syncLocationChat(): Promise<boolean> {
     if (!(await locationChatAvailable())) return false;
-    if (_locChatSyncing) { _locChatDirty = true; return false; }
-    _locChatSyncing = true;
-    _locChatDirty = false;
+    if (_locChatSyncPromise) {
+        _locChatDirty = true;
+        await _locChatSyncPromise;
+        if (!_locChatDirty) return false;
+        return syncLocationChat();
+    }
+    let changedAny = false;
+    const job = (async (): Promise<boolean> => {
+        _locChatSyncing = true;
+        try {
+            do {
+                _locChatDirty = false;
+                if (await _syncLocationChatOnce()) changedAny = true;
+            } while (_locChatDirty && await locationChatAvailable());
+            return changedAny;
+        } finally {
+            _locChatSyncing = false;
+            _locChatSyncPromise = null;
+            // 9.1.7: tell a stream app whether the player is now with its streamer.
+            void notifyStreamPresence().catch(() => { });
+        }
+    })();
+    _locChatSyncPromise = job;
+    return job;
+}
+async function _syncLocationChatOnce(): Promise<boolean> {
     try {
         const place = await locationChatPlace();
         const here: string[] = [];
@@ -65,6 +124,7 @@ async function syncLocationChat(): Promise<boolean> {
         g.memberIds = here.concat(me);
         syncGroupMemberOfflineStates(g);
         g.displayName = name;
+        g.charId = cleanNameForContext(name);
         // Written here, not with insertSystemMessage: that one redraws the chat, and this runs inside a redraw.
         const tid = getThreadId(me, LOCATION_CHAT_ID, true);
         const hist = st.threads[tid] || [];
@@ -98,11 +158,9 @@ async function syncLocationChat(): Promise<boolean> {
             await saveAppCache(_c2);
         }
         return true;
-    } catch { return false; } finally {
-        _locChatSyncing = false;
-        if (_locChatDirty) scheduleLocationChatSync();
-        // 9.1.7: tell a stream app whether the player is now with its streamer.
-        void notifyStreamPresence().catch(() => { });
+    } catch (e) {
+        api.v1.error("[LocationChat] sync failed", e);
+        return false;
     }
 }
 async function locationChatHasOthers(): Promise<boolean> {
@@ -123,7 +181,9 @@ async function confirmHideLocationChat(): Promise<void> {
             api.v1.ui.part.button({ text: "Wipe Conversation", iconId: "wind", style: { backgroundColor: "#374151", borderColor: "#4b5563" }, callback: async () => {
                 const st = await getChatState();
                 const tid = getThreadId(st.currentPersonaId, LOCATION_CHAT_ID, true);
+                const _wipedIds = (st.threads[tid] || []).map(m => m.id);
                 delete st.threads[tid];
+                if (_wipedIds.length) void broadcastThreadMessagesRemoved(LOCATION_CHAT_ID, tid, _wipedIds, "wipe");
                 if (st.threadThoughts && st.threadThoughts[tid]) delete st.threadThoughts[tid];
                 resetThreadRealismDefaults(st, tid);
                 await saveChatState(st);

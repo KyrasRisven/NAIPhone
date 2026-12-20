@@ -35,6 +35,7 @@ async function chatLeftFor(contactId: string): Promise<{ threadId: string; left:
 async function leaveChatAsYou(contactId: string): Promise<void> {
     const { threadId, contact } = await chatLeftFor(contactId);
     if (!contact || !threadId) return;
+    await endOpenCall(contactId, "hangup");   // 9.1.12
     const me = await resolveDisplayName((await getChatState()).currentPersonaId);
     await setChatLeft(threadId, { by: "you", at: Date.now() });
     await insertSystemMessage(contactId, `\u{1F6AA} ${me} left the chat.`);
@@ -68,12 +69,15 @@ async function chatLeftGate(contactId: string, userMessage: string | null, trans
     return "stop";
 }
 
+// 9.1.12: one item of the OPTIONAL LINES list (reply-notes.ts), not a note of its own.
 function leaveInstruction(name: string): string {
-    return `[ LEAVING (optional, rare). If ${name} would end this conversation now, because of who they are or what just happened (done talking, upset, busy, going to sleep, storming off), they can. Write their last message, then add one last line on its own: LEAVE. They can come back to it later. Never just because this note exists; most conversations go on. ]`;
+    return `LEAVE: ${name} ends this conversation now, because of who they are or what just happened (done talking, upset, busy, going to sleep, storming off). Write their last message first. They can come back to it later.`;
 }
-// 9.1.11: only the last line. A MODE line can come after it. A shouted "LEAVE." above other text is a message.
+// 9.1.11: only the last line. A shouted "LEAVE." above other text is a message.
+// 9.1.12: other marker lines (MODE, HEX, CALL) can come after it, in any order.
+const OTHER_MARKERS_TO_END = "(?=(?:\\s*\\n[^\\n]*\\b(?:MODE|HEX|CALL)[ \\t]*:[^\\n]*)*\\s*$)";
 function extractLeaveMarker(text: string): { text: string; leave: boolean } {
-    const re = /(^|\n)[ \t]*[\u27ea\[(]?[ \t]*LEAVE[ \t]*[\u27eb\])]?[ \t]*\.?[ \t]*(?=\s*$|\s*\n[^\n]*MODE[ \t]*:[^\n]*\s*$)/;
+    const re = new RegExp("(^|\\n)[ \\t]*[\\u27ea\\[(]?[ \\t]*LEAVE[ \\t]*[\\u27eb\\])]?[ \\t]*\\.?[ \\t]*" + OTHER_MARKERS_TO_END);
     if (!re.test(text)) return { text, leave: false };
     return { text: text.replace(re, "$1").replace(/\n{3,}/g, "\n\n").trim(), leave: true };
 }

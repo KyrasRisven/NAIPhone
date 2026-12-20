@@ -101,12 +101,6 @@ async function _settingsRoleplayDefaultsPart(): Promise<UIPart> {
                 onChange: async (val) => { await setRpSwitch("rp_npc_leave", !!val); }
             }),
             api.v1.ui.part.checkboxInput({
-                label: "Do mode: actions can fail or only partly work",
-                initialValue: await getRpSwitch("rp_uncertain"),
-                style: { background: "transparent", border: "none" },
-                onChange: async (val) => { await setRpSwitch("rp_uncertain", !!val); }
-            }),
-            api.v1.ui.part.checkboxInput({
                 label: "Snapshots: add a sentence saying what they are doing (off = tags only)",
                 initialValue: await getSnapshotSentence(),
                 style: { background: "transparent", border: "none" },
@@ -115,7 +109,46 @@ async function _settingsRoleplayDefaultsPart(): Promise<UIPart> {
             api.v1.ui.part.text({
                 text: "Roleplay itself, actions as blurbs and the snapshot point of view are set per character, on their page.",
                 style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" }
-            })
+            }),
+            await _settingsDoRollsPart()
+        ]
+    });
+}
+// 9.1.12: everything about the roll of a Do action (src/roleplay/switches.ts).
+const DO_ROLL_ODDS_PART_ID = "settings-do-roll-odds";
+async function _settingsDoRollsPart(): Promise<UIPart> {
+    let base = await getBaseDifficulty(), aiRates = await getRpSwitch("rp_ai_difficulty");
+    const showOdds = async () => { try { await api.v1.ui.updateParts([{ id: DO_ROLL_ODDS_PART_ID, text: doRollOddsText(base, aiRates) } as any]); } catch { } };
+    const small = { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 6px", lineHeight: "1.4" } as any;
+    return api.v1.ui.part.collapsibleSection({
+        id: "settings-do-rolls-section",
+        title: "\u{1F3B2} Do rolls",
+        initialCollapsed: false,
+        style: { padding: "0" },
+        content: [
+            api.v1.ui.part.checkboxInput({
+                label: "Do actions can fail or only partly work",
+                initialValue: await getRpSwitch("rp_uncertain"),
+                style: { background: "transparent", border: "none" },
+                onChange: async (val) => { await setRpSwitch("rp_uncertain", !!val); }
+            }),
+            api.v1.ui.part.text({ text: "The options below need this one.", style: small }),
+            api.v1.ui.part.checkboxInput({
+                label: "The AI rates how hard the action is, and that sets the odds",
+                initialValue: aiRates,
+                style: { background: "transparent", border: "none" },
+                onChange: async (val) => { aiRates = !!val; await setRpSwitch("rp_ai_difficulty", aiRates); await showOdds(); }
+            }),
+            api.v1.ui.part.text({ text: "Each Do action then uses one more short generation. An action that cannot fail, such as a smile, has no roll. \"Good at\" and \"Bad at\" on your character sheet make an action one step easier or harder.", style: small }),
+            api.v1.ui.part.sliderInput({
+                label: "Base difficulty",
+                initialValue: base,
+                min: -2, max: 2, step: 1,
+                style: { width: "100%", margin: "6px 0 0" },
+                onChange: async (v: number) => { base = cleanBaseDifficulty(v); void showOdds(); await setRpSwitch("rp_base_difficulty", base); }
+            }),
+            api.v1.ui.part.text({ id: DO_ROLL_ODDS_PART_ID, text: doRollOddsText(base, aiRates), style: { fontSize: "0.75em", opacity: "0.8", margin: "0 0 2px", lineHeight: "1.5", whiteSpace: "pre-line" } }),
+            api.v1.ui.part.text({ text: "Makes every roll easier or harder, for a light story or a harsh one.", style: small })
         ]
     });
 }

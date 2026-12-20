@@ -38,7 +38,9 @@ Merge the pull request that holds these files:
 - `.github/workflows/draft-release.yml`
 - `.github/workflows/pages.yml`
 - `.github/workflows/backup-site.yml`
+- `.github/workflows/nightly-on-push.yml`
 - `tools/pages-site.mjs`
+- `tools/nightly-site.mjs`
 
 GitHub shows the "Run workflow" button only for workflows on the default branch.
 
@@ -71,7 +73,7 @@ You can do this before the next release, because the site can use the last one.
 
 ### 5. Turn off the backup workflow (optional)
 
-"Backup site" does nothing in the main repo, but it adds a skipped run to the list each hour. To stop this, open **Actions › Backup site**, open the **…** menu, and click **Disable workflow**.
+Without nightly builds (part 4), "Backup site" does nothing in the main repo, but it adds a skipped run to the list each hour. To stop this, open **Actions › Backup site**, open the **…** menu, and click **Disable workflow**.
 
 ## Part 2: the backup repo (KyrasRisven)
 
@@ -125,6 +127,55 @@ This test needs the bridge 8.4.31 or newer.
 
 Each player must install the bridge 8.4.29 or newer once by hand. After that, Tampermonkey updates it.
 
+## Part 4: nightly builds (optional)
+
+A nightly build is the newest code of a branch, for testers. It needs no release and no tag. It sits in the folder `nightly` of the same Pages site, so the normal updates do not change.
+
+### 1. Turn it on
+
+Do this in the repo that holds the branch. The backup repo works well for this, and the main repo then needs no change.
+
+1. Make sure that `tools/nightly-site.mjs` and the newest workflow files are on `main`.
+2. Open **Settings › Secrets and variables › Actions**, and click the **Variables** tab.
+3. Click **New repository variable**.
+4. Name: `NIGHTLY_BRANCH`. Value: the name of the branch, for example `after-9.1.11`.
+5. Open **Actions › Backup site**, click **Run workflow**, keep the branch `main`, and start it.
+6. When the run is green, open <https://kyrasrisven.github.io/NAIPhone/nightly/latest/latest.json>. It must show your branch at `"branch"`.
+
+From now on, each push to this branch starts "Backup site" by itself, through the workflow "Nightly on push". For this, the branch must hold the file `nightly-on-push.yml`. "Backup site" also runs once an hour, to find new releases of the main repo. It builds the branch only when there is a new commit or a new release.
+
+Always run "Backup site" on `main`. The other branches are not allowed to publish the site.
+
+When you start a new branch, change the value of `NIGHTLY_BRANCH`. To stop the nightly builds, delete the variable.
+
+### 2. What a tester does
+
+1. Install the nightly bridge from <https://kyrasrisven.github.io/NAIPhone/nightly/latest/NAIPhone-bridge.user.js>, or install a nightly NAIPhone build. Both use `https://kyrasrisven.github.io/NAIPhone/nightly` as the default primary repo and `https://kyrasrisven.github.io/NAIPhone` as the default secondary repo.
+2. If you saved custom repos before, open the phone, go to **Settings › Updates**, and tap **↺ Defaults** (or set "Primary repo" to `https://kyrasrisven.github.io/NAIPhone/nightly` and "Secondary repo" to `https://kyrasrisven.github.io/NAIPhone`, and save).
+3. Tap **⬇ Latest release** in the User Scripts window, the same as for a release.
+4. If the list shows a newer bridge, click its install link.
+
+A nightly build replaces the normal script and uses the same data. Test with a copy of your story, because a bug can damage the data.
+
+To go back to the releases, install the bridge from the normal site again, or save the normal repo address in **Settings › Updates**. The next release is then a normal update. To go back earlier, tick the release by hand in the list.
+
+### 3. The version numbers
+
+The workflow makes the version from the last release and the time (UTC) of the last commit that changed the script:
+
+| Version | Meaning |
+|---|---|
+| `9.1.11` | the last release |
+| `9.1.11.20261219.1432` | a nightly build, commit of December 19, 2026 at 14:32 |
+| `9.1.12` | the next release, which replaces each nightly build of 9.1.11 |
+
+- The nightly build uses the version of the last release, also when the source already says 9.1.12.
+- A script with no release yet starts with `0.0.0`, for example `0.0.0.20261220.528`.
+- The Pages site shows the version in the source next to the nightly version, for example `0.0.0.20261220.528 (from 1.1.0)`.
+- An app with no change since its last release keeps its normal version.
+- Two builds with different code never have the same version. If the new commit has an older time, the version goes up by one minute.
+- If the build or its check fails, the last nightly builds stay. The run shows a warning, and the normal site is not affected.
+
 ## After the setup
 
 **For each release, in the main repo:** run **Draft release**, read the draft, and click **Publish release**. You need write access to the main repo for this.
@@ -140,7 +191,11 @@ Each player must install the bridge 8.4.29 or newer once by hand. After that, Ta
 | `Tag "…" is not allowed to deploy to github-pages` | The tag rule is missing | Add `v*` and `*-v*` (part 1, step 3), then run the failed jobs again |
 | `Branch "main" is not allowed to deploy to github-pages` | The branch rule is missing | Add the branch `main` to the same list |
 | No "Run workflow" button | The file is not on the default branch | Merge it into `main`, or sync the fork |
-| "Backup site" is always skipped | `BACKUP_OF` is missing, or it is a secret | Add it on the "Variables" tab |
+| "Backup site" is always skipped | `BACKUP_OF` and `NIGHTLY_BRANCH` are missing, or they are secrets | Add them on the "Variables" tab |
+| The warning `Nightly: the branch … did not build` | The branch does not exist, or `npm run check` fails there | Read the log of the step "Add the nightly builds", then correct the variable or the code |
+| `Branch "after-…" is not allowed to deploy to github-pages` | "Backup site" ran on the nightly branch | Run it again, with the branch `main` |
+| A push does not start "Backup site" | The branch does not hold `nightly-on-push.yml`, or its name differs from `NIGHTLY_BRANCH` | Merge `main` into the branch, or correct the variable |
+| No nightly build for a change | The branch does not hold the last release yet | Merge the release into the branch |
 | `The release … has no .zip file` | The release has no attached file | Attach the zip, then run "Publish release to Pages" by hand |
 | `No published full release` | The main repo has no release with a tag such as `v9.1.11` and a zip | Publish a full release first |
 | `… does not name version …` in "Draft release" | The first line of the release notes has an old version | Correct the notes file and commit it |

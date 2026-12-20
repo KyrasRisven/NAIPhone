@@ -43,9 +43,11 @@ async function liveConditions(lorebookId: string, commits: ReplyCommits | null):
     });
     return kept;
 }
-function conditionsInstruction(name: string, list: Condition[]): string {
+// 9.1.12: where: what the other one gets of them. Nobody sees a move over text or on a call.
+function conditionsInstruction(name: string, list: Condition[], where: "text" | "call" | "person" = "person"): string {
     if (!list.length) return "";
-    return `[ ${name}'s condition right now: ${list.map(c => c.name.trim()).join("; ")}. It shows in how ${name} talks, moves and acts in every reply until it changes. Do not announce it; just let it show. ]`;
+    const how = where === "call" ? `how ${name} sounds and talks` : where === "text" ? `what ${name} writes and does` : `how ${name} talks, moves and acts`;
+    return `[ ${name}'s condition right now: ${list.map(c => c.name.trim()).join("; ")}. It shows in ${how} in every reply until it changes. Do not announce it; just let it show. ]`;
 }
 async function openConditionsModal(lorebookId: string, name: string, onClose?: () => Promise<void>): Promise<void> {
     const draft = await getConditions(lorebookId);

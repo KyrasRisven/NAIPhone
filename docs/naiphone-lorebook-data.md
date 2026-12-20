@@ -40,7 +40,7 @@ The buttons are in **Settings › Data › Data Management**, under "Lorebook da
 - Load never deletes a contact or a profile.
 - A contact needs a lorebook entry. If the story has no entry with that id or name, Load makes one from the `lore` and `keys` fields. Without `lore`, Load skips the contact.
 - A Bloomr profile or Lustron creator needs a contact or a lorebook entry in this story. Otherwise, Load skips it.
-- Load skips Bloomr profiles and Lustron creators under 18. The age comes from the Bloomr `age`, the character sheet or the lorebook entry.
+- Load skips Bloomr profiles and Lustron creators without a known age of 18 or more, unless `sheet.adult_override: true` is set. The age comes from the character sheet or the lorebook entry.
 - A new or changed Bloomr `image` prompt takes a new photo.
 - If several blocks name the same record, the later block wins. Blocks are read in the order of their entry ids.
 
@@ -119,7 +119,7 @@ NAIPhone uses the sheet in these places:
 
 - **Pictures:** the appearance fields become image tags. For example, `sheet.hair_color: red` becomes the tag `red hair`. For this reason, write short tag-like phrases in the appearance fields, not full sentences.
 - **Outfits:** daily outfits and outfit fixes read `age`, `gender`, `occupation`, `personality` and `clothing`.
-- **Age checks:** an age under 18 keeps the character out of Bloomr, Lustron and adult content.
+- **Age checks:** an age under 18 or an unknown age keeps the character out of Bloomr, Lustron and adult content, unless `sheet.adult_override: true` ("Treat as adult") is set.
 - **Hex:** the stats give the starting point of each dial.
 - **AI context:** with `sheet.replace: true`, the phone's AI calls (texts, posts, profiles) see the sheet in place of the lorebook text. Without it, the AI reads the lorebook text and not the sheet text.
 
@@ -147,6 +147,8 @@ When `sheet.replace` is `true`, NAIPhone builds the text for the AI from the fie
 | `sheet.vices` | Vices and quirks. | `sugar, doomscrolling` | "Vices and quirks:" |
 | `sheet.kinks` | Kinks. The phone shows and uses this field only with adult content on. | | "Kinks:" |
 | `sheet.abilities` | Skills and special abilities. | `knows every plant by its Latin name` | "Abilities:" |
+| `sheet.good_at` | What the character is good at, as a comma list. When you play this character, an action that fits is one step easier in Do rolls (with the AI rating on). | `picking locks, climbing` | "Good at:" |
+| `sheet.bad_at` | What the character is bad at, as a comma list. An action that fits is one step harder in Do rolls. | `lying, swimming` | "Bad at:" |
 | `sheet.fears` | Fears. | `deep water` | "Fears:" |
 | `sheet.motivations` | What drives the character. | `wants her shop to outlast her` | "Motivations:" |
 | `sheet.goals` | Concrete goals. | `open a second shop` | "Goals:" |
@@ -154,6 +156,8 @@ When `sheet.replace` is `true`, NAIPhone builds the text for the AI from the fie
 | `sheet.notes` | Anything else: backstory, relationships. Use several lines if needed. | | Added as its own paragraph. |
 | `sheet.replace` | `true` makes the AI read the sheet in place of the lorebook text. | `false` | |
 | `sheet.daily_outfit` | `true` gives the character a new outfit each phone day, in the style of `sheet.clothing`. | `true` | |
+| `sheet.adult_override` | `true` ticks "Treat as adult", for adult characters with an unknown, ageless or non-standard age. | `false` | |
+| `sheet.crushes` | The crushes of the character, as JSON on one line. See below. | `{"__PROTAGONIST__": 4}` | With the name of each person and a description of the feeling. |
 
 The stats are whole numbers from 1 to 10. Load ignores other values. A value of 3 or lower uses the "low" description, 8 or higher uses the "high" description, and 4 to 7 means "between the two".
 
@@ -162,9 +166,12 @@ The stats are whole numbers from 1 to 10. Load ignores other values. A value of 
 | `stat.warmth` | cold, distant and curt | warm, affectionate and openly fond |
 | `stat.temper` | patient and almost impossible to rile | volatile, irritable and quick to snap |
 | `stat.confidence` | timid and hesitant | cocky and sure of themselves |
+| `stat.dominance` | submissive: defers to others and follows | dominant: takes charge and leads |
 | `stat.jealousy` | secure and unbothered by rivals | possessive and quick to jealousy |
 | `stat.honesty` | evasive and lies easily | compulsively honest |
 | `stat.intellect` | slow and easily confused | brilliant and quick |
+
+In `sheet.crushes`, each key is the `lorebook_id` of the other person, and each value is a whole number from 1 (butterflies) to 10 (absolute obsession). Use `__PROTAGONIST__` for the player. A character can have up to 12 crushes. Load ignores other values. The line replaces the full list of crushes, so write all of them.
 
 If a story already has a sheet for the character, Load changes only the sheet fields in the block. If the character has only an automatic sheet, Load replaces that sheet with a manual sheet.
 

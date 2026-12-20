@@ -36,7 +36,9 @@ async function takeOutReplacedMessage(state: ChatStorage, threadId: string, msgI
         const _hx = await getHex(personaId);
         if (hexIsActive(_hx) && _hx.cause === `c:${contactId}`) await setHex(personaId, { ...await hexEndPatch(personaId, _hx, "undone"), aftermath: null });
     }
-    void emitInRoomRevert(contactId, old.map(m => m.id));
+    const _oldIds = old.map(m => m.id);
+    void emitInRoomRevert(contactId, _oldIds);
+    void broadcastThreadMessagesRemoved(contactId, threadId, _oldIds, "redo");
     return true;
 }
 
@@ -65,6 +67,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 if (_lv === "quiet") skipAI = true;
             } catch { }
         }
+        // 9.1.12: a chat with an open voice call (messenger/calls.ts).
+        if (!isRetry && await callGate(contactId, userMessage, contextOptions?.replyAsPersona === true, contextOptions?.backgroundActivity === true || idleToken !== undefined) === "stop") {
+            isGeneratingChat = false;
+            return false;
+        }
     } catch (e) { isGeneratingChat = false; throw e; }
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;
@@ -72,6 +79,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     const _alt = contextOptions?.altReply;
     let _replaceMsgId = contextOptions?.replaceMsgId || "";
     if (_replaceMsgId) _redoMsgId = _replaceMsgId;
+    let _userMsgId = "";
+    let _rewrite: Record<string, any> | null = null;
     // 9.1.7: set when the reply holds the stream sign-off marker.
     let _streamEndAsked = false;
     // Group turn-taking: decide the speaker unless someone already did.
@@ -99,6 +108,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         
         const currentPersonaId = tempState.currentPersonaId;
         const threadId = getThreadId(currentPersonaId, contactId, !!contact.isGroup);
+        // 9.1.12: the voice call that this message is a part of.
+        const _openCall = contact.isGroup ? null : readCall(tempState.threads[threadId] || [], contactId);
 
         // 8.56.0: narrate toggle: what you send is posted as a blurb, and the
         // character(s) then respond to it as something that happened.
@@ -109,13 +120,26 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 const _pc = tempState.contacts.find(c => c.lorebookId === tempState.currentPersonaId);
                 const _pn = _pc?.displayName || await resolveDisplayName(tempState.currentPersonaId);
                 // 8.67.0: with "actions can fail" on, the outcome is rolled first.
+                // 9.1.12: with the AI rating on, the difficulty sets the odds. A trivial action has no roll.
                 let _outNote = "";
+                let _difficulty: ActionDifficulty | null = null;
+                let _fit: ActionFit = null;
+                let _doCtx: DoContext | null = null;
+                try { _doCtx = await doContext(tempState, threadId, contactId, currentPersonaId, _pn, userMessage); }
+                catch (e) { api.v1.log(`[Do] no notes about the characters: ${String((e as any)?.message || e)}`); }
                 if (await getRpSwitch("rp_uncertain")) {
-                    const _roll = rollActionOutcome();
-                    _outNote = _roll.note;
-                    api.v1.ui.toast(`\u{1F3B2} ${_roll.label}`, { type: "info" });
+                    if (await getRpSwitch("rp_ai_difficulty")) {
+                        const _rated = await rateActionDifficulty(_doCtx, _pn, userMessage);
+                        _difficulty = _rated?.difficulty || null;
+                        _fit = _rated?.fit || null;
+                    }
+                    if (_difficulty !== "trivial") {
+                        const _roll = rollActionOutcome(_difficulty || "normal", await getBaseDifficulty());
+                        _outNote = _roll.note;
+                        api.v1.ui.toast(`\u{1F3B2} ${_difficulty ? `${_difficulty[0].toUpperCase()}${_difficulty.slice(1)}${_fit ? ` (${_fit} at this)` : ""}: ${_roll.label.toLowerCase()}` : _roll.label}`, { type: "info" });
+                    }
                 }
-                const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote);
+                const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote, _difficulty !== null, _doCtx);
                 await insertBlurbMessage(contactId, _prose, _pn, false);
                 // 8.66.0: Do is for one action; the box goes back to Say.
                 _composeMode.delete(contactId);
@@ -167,14 +191,16 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // Player messages do not consume response delay; keep current phone clock value.
                     displayTime = formatClockTime(tempState.virtualClock);
                 }
-                phoneCue("out");
+                if (!_openCall) phoneCue("out");
                 const userMsgObj: ChatMessage = {
                     id: api.v1.uuid(),
                     senderId: currentPersonaId,
                     text: userMessage,
                     timestamp: Date.now(),
-                    displayTime: displayTime 
+                    displayTime: displayTime,
+                    ...(_openCall ? { callId: _openCall.id } : {})
                 };
+                _userMsgId = userMsgObj.id;
                 
                 const saveState = await getChatState();
                 const threadHistory = saveState.threads[threadId] || [];
@@ -227,7 +253,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         // Skip AI generation if: explicitly requested OR contact is offline (persona sim always runs)
         const _effectiveContactOnline = await getEffectiveOnlineState(contact);
-        if (!_replyAsPersona && (skipAI || _effectiveContactOnline.contactOffline || _reactivatedFromOffline)) {
+        // 9.1.12: somebody on a call is there, whatever the online state says.
+        if (!_replyAsPersona && (skipAI || (!_openCall && (_effectiveContactOnline.contactOffline || _reactivatedFromOffline)))) {
             if (!onSuccess) await renderChatWindow(contactId, false);
             return;
         }
@@ -246,7 +273,15 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             ...(_replaceMsgId ? { replaceMsgId: _replaceMsgId } : {})
         };
 
-        // Build full context — identical to Context Preview (buildDebugContext)
+        // 9.1.12: before the context, so an app's blocks no longer count the old reply.
+        const _rewriteId = _alt ? _alt.msgId : _replaceMsgId;
+        if (_rewriteId) {
+            const _oldThread = (await getChatState()).threads[threadId] || [];
+            _rewrite = await announceReplyRewrite(contactId, threadId,
+                _alt ? [_rewriteId] : _oldThread.filter(m => isPartOfReply(m, _rewriteId)).map(m => m.id), _alt ? "swipe" : "redo");
+        }
+
+        // Build the context. Context Preview (buildDebugContext) uses the same two functions.
         _chatGenStage = "build context";
         const ctx = await buildChatGenerationContext(
             contactId,
@@ -266,182 +301,19 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             groupMembersInfo,
             currentPersonaName,
             contactName,
-            replyAsPersona
+            replyAsPersona,
+            call: _call
         } = ctx;
-        let _trimmedTransientInstruction = (transientInstruction || "").trim();
-
-        // Xialong writes to the end of its budget unless told what a reply is.
-        // Short, and said once, because a long rule about length gets copied
-        // into long messages.
-        try {
-            const _gp = await getEffectiveGenParams();
-            if (isXialongModelCode(String(_gp.model || ""))) {
-                const _lenRule = "[ Real texting: usually ONE short message, sometimes two. "
-                    + "Say the one thing, then stop. Never pad, never recap, never write a paragraph. ]";
-                _trimmedTransientInstruction = _trimmedTransientInstruction
-                    ? `${_trimmedTransientInstruction}\n\n${_lenRule}`
-                    : _lenRule;
-            }
-        } catch (e) { /* a missing rule must never block a reply */ }
-
-        // 9.1.6: in an in-person scene (scene card "together") they speak, so the texting
-        // style rule (lowercase, shorthand) is left out and the blurb rule says "out loud".
-        // 9.1.6: the location chat is always in person.
-        let _inPersonTx = contactId === LOCATION_CHAT_ID;
-        try {
-            if (!contact.isGroup && roleplayOn(contact)) {
-                _inPersonTx = (await getSceneCard(getThreadId(currentPersonaId, contactId, false))).together === true;
-            }
-        } catch {}
-        // How they type. Models write immaculate prose by default, which is
-        // wrong for SMS.
-        try {
-            const _tsRule = _inPersonTx ? "" : textingStyleInstruction(await resolveTextingStyle(contact));
-            if (_tsRule) {
-                _trimmedTransientInstruction = _trimmedTransientInstruction
-                    ? `${_trimmedTransientInstruction}\n\n${_tsRule}`
-                    : _tsRule;
-            }
-        } catch (e) { /* style is a preference, never a blocker */ }
-        // 9.1.10: the character may end the conversation (texting only; in person, MODE covers leaving).
-        try {
-            if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && !_inPersonTx && await getRpSwitch("rp_npc_leave")) {
-                const _lvi = leaveInstruction(String(contact.displayName || "They"));
-                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_lvi}` : _lvi;
-            }
-        } catch (e) { /* never block a reply */ }
-        // 9.1.10: the character may move the chat in person or back to texting
-        // (Settings › Roleplay). Works whether or not roleplay is on for this chat.
-        try {
-            if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && await getRpSwitch("rp_npc_scene")) {
-                const _ssi = sceneSwitchInstruction(String(contact.displayName || "They"), await resolveDisplayName(currentPersonaId), _inPersonTx);
-                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ssi}` : _ssi;
-            }
-        } catch (e) { /* never block a reply */ }
-        const _commits: ReplyCommits = [];   // what this reply uses up, once it is saved
-        // 8.66.0: the scene card, for one-to-one roleplay chats.
-        try {
-            if (!contact.isGroup && !replyAsPersona && roleplayOn(contact)) {
-                const _sc = await syncSceneCardFromLocation(getThreadId(currentPersonaId, contactId, false), contactId, currentPersonaId);
-                const _meN = (await getChatState()).contacts.find(x => x.lorebookId === currentPersonaId)?.displayName || await resolveDisplayName(currentPersonaId);
-                const _si = sceneCardInstruction(_sc, String(contact.displayName || "They"), String(_meN || "the other person"));
-                if (_si) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_si}` : _si;
-                // 8.67.0: "Their move": this one reply is theirs to start.
-                if (await getRpSwitch("rp_npc_hex") && !hexIsActive(await getHex(currentPersonaId))) {
-                    const _hm = `[ HEX (optional, rare). If it truly fits who ${contact.displayName} is and where the story has gone (magic, a curse, a bargain, a power they have), ${contact.displayName} may cast a hex on ${_meN}. Never out of nowhere, never just because this note exists; most replies have no hex. To cast one, show it happening in the reply and add one last line on its own: HEX: what changes about ${_meN}, in a few words | looks: image tags for how ${_meN} looks now, or none | lasts: 5, 15 or forever. ${_meN} stays an adult. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_hm}` : _hm;
-                }
-                if (_actOnlyFor === contactId) {
-                    const _am = `[ ACTION ONLY. ${contact.displayName} does not text in this reply. Write ONLY what ${contact.displayName} physically does right now, in the third person and present tense, as one or two sentences on a single line inside ${BLURB_OPEN} ${BLURB_CLOSE} (for example ${BLURB_OPEN}${contact.displayName} crosses the room and takes the phone out of your hand.${BLURB_CLOSE}). A few spoken words may go inside it in quotes. No text message outside it, no asterisks, no "Name:" prefix. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_am}` : _am;
-                }
-                if (_initiativeFor === contactId) {
-                    const _im = `[ THEIR MOVE. In this reply ${contact.displayName} takes the initiative: they do or say something of their own accord that moves things forward (start something, change the subject, make a decision, go somewhere, bring up what is on their mind). Do not simply answer or react to the last message. Stay in character and consistent with the scene. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_im}` : _im;
-                }
-            }
-            // 8.67.0: lasting conditions (tipsy, soaked, hurt), in any one-to-one chat.
-            if (!contact.isGroup && !replyAsPersona) {
-                const _cc = _alt || _replaceMsgId ? null : _commits;
-                const _cl = await liveConditions(contactId, _cc);
-                const _ci = conditionsInstruction(String(contact.displayName || "They"), _cl);
-                if (_ci) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ci}` : _ci;
-                // 8.69.0: the player's own conditions, so the character reacts to them.
-                const _meC = (await getChatState()).contacts.find(x => x.lorebookId === currentPersonaId);
-                const _mcl = await liveConditions(currentPersonaId, _cc);
-                if (_mcl.length) {
-                    const _mi = `[ ${String(_meC?.displayName || "The other person")} (the person ${contact.displayName} is talking to) is right now: ${_mcl.map(x => x.name.trim()).join("; ")}. ${contact.displayName} notices it when it would show. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_mi}` : _mi;
-                }
-            }
-        } catch (e) { /* the card is a help, never a blocker */ }
-        // 8.53.0: their own texting rules and examples, last of all.
-        try {
-            const _st53 = await getChatState();
-            const _who: ChatContact[] = [];
-            if (replyAsPersona) { const _p = _st53.contacts.find(x => x.lorebookId === currentPersonaId); if (_p) _who.push(_p); }
-            else if (contact.isGroup) {
-                const _sp = _forcedGenSenderId ? _st53.contacts.find(x => x.lorebookId === _forcedGenSenderId) : null;
-                if (_sp) _who.push(_sp);
-                else for (const _id of (contact.memberIds || []).slice(0, 6)) { const _m = _st53.contacts.find(x => x.lorebookId === _id); if (_m) _who.push(_m); }
-            } else _who.push(contact);
-            for (const _w of _who) {
-                // 9.1.10: in the Location Chat every speaker puts actions in their own bubble,
-                // whatever their own "Actions as blurbs" and roleplay switches say.
-                if ((contactId === LOCATION_CHAT_ID || (_w.narrateActions === true && roleplayOn(_w))) && !replyAsPersona) {
-                    const _bi = blurbInstruction(String(_w.displayName || "They"), _inPersonTx);
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_bi}` : _bi;
-                } else if (!replyAsPersona) {
-                    // 8.58.1: [ Narration ] lines in the chat are the story's, not a way to reply.
-                    const _nb = `[ Lines marked Narration describe what happens in the story. Do not write narration yourself: reply only as ${_w.displayName}'s own messages. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_nb}` : _nb;
-                }
-                if (_w.soloPhotos === true && !replyAsPersona) {
-                    const _sp = `[ Any photo ${_w.displayName} sends shows only ${_w.displayName}: a selfie or a photo of just them. Nobody else in the frame. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_sp}` : _sp;
-                }
-                const _r = effectiveTextRules(_w, await loreTextFor(_w.lorebookId));
-                const _blk = textRulesInstruction(String(_w.displayName || "They"), _r);
-                if (_blk) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_blk}` : _blk;
-            }
-        } catch (e) { /* rules are a preference, never a blocker */ }
-
-        // 9.1.1: when the player signs off ("good night", "brb", "ttyl"), the
-        // character answers in the same moment instead of jumping ahead to
-        // "good morning". Checks the message just sent, or for an idle reply the
-        // last message in the chat if it was the player's.
-        if (!replyAsPersona) {
-            try {
-                let _soText = userMessage || "";
-                if (!_soText) {
-                    const _soState = await getChatState();
-                    const _soThread = replyHistoryView(_soState.threads[getThreadId(_soState.currentPersonaId, contactId, !!contact.isGroup)] || [], _mergedContextOptions);
-                    const _soLast = _soThread[_soThread.length - 1];
-                    if (_soLast && _soLast.senderId === _soState.currentPersonaId) _soText = String(_soLast.text || "");
-                }
-                if (_soText && isSignOffMessage(_soText)) {
-                    const _so = `[ The player's last message signs off for now. ${contactName} answers, if at all, with a short goodbye in this same moment. Do not skip ahead in time: no "good morning", no next day, no new topic. ]`;
-                    _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_so}` : _so;
-                }
-            } catch (e) { }
-        }
-
-        if (_personaDirectiveHint) {
-            const _hintBlock = `[ Persona direction: ${_personaDirectiveHint} ]`;
-            _trimmedTransientInstruction = _trimmedTransientInstruction
-                ? `${_trimmedTransientInstruction}\n\n${_hintBlock}`
-                : _hintBlock;
-        }
-        // Director: scenario, hidden agenda, and the one-shot whisper.
-        // 9.1.11: a whisper or a beat waits for a reply that the player asked for. onSuccess
-        // means a message out of the blue (Random Ping, a like, a listen-in).
-        try {
-            const _dirBlock = await directorInstructionFor(contact, contactName, !!replyAsPersona,
-                idleToken === undefined && !_isBackgroundActivity && !onSuccess, !_isBackgroundActivity && !onSuccess, _commits, _alt ? _alt.msgId : _replaceMsgId);
-            if (_dirBlock) {
-                _trimmedTransientInstruction = _trimmedTransientInstruction
-                    ? `${_trimmedTransientInstruction}\n\n${_dirBlock}`
-                    : _dirBlock;
-            }
-        } catch (e) { /* direction is optional, never a blocker */ }
-
-        // Xialong leash: who it is and what matters, as the very last thing it reads.
-        try {
-            if (!contact.isGroup && !replyAsPersona && isXialongModelCode(String(chatParams?.model || ""))) {
-                const _xlInPerson = messages.some(m => typeof m.content === "string" && m.content.includes("[ IN-PERSON SCENE:"));
-                const _anchor = await xialongAnchor(contact, contactName, currentPersonaName, { inPerson: _xlInPerson, enableCoT });
-                _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_anchor}` : _anchor;
-            }
-        } catch (e) { /* the anchor is optional */ }
-
-        if (_trimmedTransientInstruction && messages.length > 0) {
-            const _lastIdx = messages.length - 1;
-            const _last = messages[_lastIdx];
-            messages[_lastIdx] = {
-                ..._last,
-                content: `${_last.content || ""}\n\n${_trimmedTransientInstruction}`
-            };
-        }
+        // 9.1.12: the player hung up during the generation, so nobody hears the reply.
+        const _callGone = async (): Promise<boolean> => !!_call && !_alt
+            && readCall(replyHistoryView((await getChatState()).threads[threadId] || [], _mergedContextOptions), contactId)?.id !== _call.id;
+        // 9.1.12: the notes after the reply instruction (messenger/reply-notes.ts).
+        const { text: _notes, inPerson: _inPersonTx, commits: _commits } = await replyNotesFor({
+            contactId, contact, currentPersonaId, ctx, options: _mergedContextOptions, replaceMsgId: _replaceMsgId, userMessage,
+            instruction: transientInstruction || "", personaHint: _personaDirectiveHint,
+            answersPlayer: !_isBackgroundActivity && !onSuccess, isIdle: idleToken !== undefined
+        });
+        addReplyNotes(messages, _notes);
         const freshState = await getChatState();
 
         let replyText = "";
@@ -520,7 +392,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     const v = (value || "").trim();
                     if (!v) return true;
                     if (/[⦗⦘⟬⟭⟨⟩\[\]]/.test(v)) return true;
-                    if (/^(rating|subject_tags|scene_desc|angle|location_tags)$/i.test(v)) return true;
+                    if (/^(rating|subject_tags|scene_desc|angle|location_tags|photo)$/i.test(v)) return true;
                     return false;
                 };
 
@@ -623,6 +495,19 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     if (_lm.leave) { replyText = _lm.text; _leaveVar = true; }
                 }
             } catch (e) { /* never block a reply */ }
+            // 9.1.12: "CALL: declined", "CALL: no answer" and "CALL: ended". On a call, LEAVE means ended.
+            var _callAction: CallAction | null = null;
+            if (_call) {
+                const _cm = extractCallMarker(replyText);
+                replyText = _cm.text;
+                const _asked = _cm.action || (_leaveVar ? "ended" : null);
+                _leaveVar = false;
+                if (_asked && !replyAsPersona && !_alt) {
+                    if (_call.state === "live") _callAction = await getRpSwitch("rp_npc_leave") ? "ended" : null;
+                    else _callAction = _asked === "ended" && !spokenReplyText(replyText) ? "declined" : _asked;
+                }
+                if (_callAction === "no_answer") replyText = "";
+            }
             try {
                 const _mm = extractModeMarker(replyText);
                 if (_mm.text !== replyText) {
@@ -639,7 +524,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 const _hx = extractHexMarker(replyText);
                 if (_hx.text !== replyText) {
                     replyText = _hx.text;
-                    if (_hx.cast && !contact.isGroup && roleplayOn(contact) && !replyAsPersona
+                    if (_hx.cast && !contact.isGroup && roleplayOn(contact) && !replyAsPersona && !_call
                         && await getRpSwitch("rp_npc_hex") && !hexIsActive(await getHex(currentPersonaId))) {
                         const _durIdx = _hx.cast.lasts === null ? 0 : _hx.cast.lasts === 5 ? 1 : 2;
                         _pendingHexPatch = {
@@ -658,6 +543,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             } catch (e) { /* never let a hex break a reply */ }
             replyText = replyText.replace(/(^|\n)[ \t]*\[\s*Narration[^:\]\n]*:\s*([^\]\n]*?)\s*\]?[ \t]*(?=\n|$)/gi,
                 (m: string, lead: string, inner: string) => String(inner || "").trim() ? `${lead}\u27ea${String(inner).trim()}\u27eb` : m);
+            // 9.1.12: a text sent with a declined call is a normal text, without a photo.
+            if (_call) replyText = _callAction === "declined" ? stripImagePromptsForNoImages(replyText) : spokenReplyText(replyText);
+            if (_callAction && !replyText.trim()) break;   // the line alone is the answer: no second try
             const _preStripReply = replyText;
 
             if (isXialongModelCode(_chatModelCode)) {
@@ -886,13 +774,16 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             });
         }
 
+        if (await _callGone()) return;
         // 9.1.11: both tries were empty. A swipe and a refused Xialong reply have their own notice.
-        if (!_repliesToCommit.length && !_xialongChainRejected && !_alt && !_isBackgroundActivity && idleToken === undefined) {
+        if (!_repliesToCommit.length && !_callAction && !_xialongChainRejected && !_alt && !_isBackgroundActivity && idleToken === undefined) {
             api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : extractedThought ? "Character thought, but did not reply." : "No reply came. Try again.", { type: "warning" });
         }
 
         // 9.1.11: what SCENE, HEX, LEAVE, MODE and HEX BROKEN do. Runs only on final accepted replies.
         const _applyReplyMarkers = async () => {
+            let _wornBefore = "";
+            if (_pendingSceneWearing) { try { _wornBefore = (await getSceneCard(threadId)).wearing; } catch { } }
             if (_pendingScenePatch) {
                 try {
                     const _card = await getSceneCard(threadId);
@@ -903,7 +794,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 } catch (e) { /* never let the card break a reply */ }
             }
             if (_pendingSceneWearing) {
-                void applySceneWearingToNarrative(contactId, _pendingSceneWearing).catch(() => {});
+                void applySceneWearingToNarrative(contactId, _pendingSceneWearing, _wornBefore).catch(() => {});
             }
             if (_pendingHexPatch) {
                 try {
@@ -928,7 +819,25 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
         };
 
+        // 9.1.12: they declined, did not answer or hung up without a word. The end line is the whole reply.
+        if (_call && _callAction && !_repliesToCommit.length) {
+            const _cs = await getChatState();
+            if (_replaceMsgId) { await takeOutReplacedMessage(_cs, threadId, _replaceMsgId, currentPersonaId, contactId, false); _replaceMsgId = ""; _redoMsgId = null; }
+            const _endLine = makeCallEndLine(_cs, contactId, _call, _callAction === "ended" ? "hangup" : _callAction, "them", { id: "", by: contactId });
+            _cs.threads[threadId] = [...(_cs.threads[threadId] || []), _endLine];
+            await saveChatState(_cs, { fastPath: true });
+            // Nobody said a word on a declined or missed call, so a Director note or beat for
+            // "the next message" waits for the next reply.
+            if (_callAction === "ended") await runReplyCommits(_commits, _endLine.id);
+            await _applyReplyMarkers();
+            void noteChannelChange(contactId, threadId, { personaId: currentPersonaId });
+            return true;
+        }
+        // 9.1.12: the reply is heard, not read. A text sent with a declined call is read.
+        const _spokenNow = !!_call && _callAction !== "declined";
+
         for (let _replyIdx = 0; _replyIdx < _repliesToCommit.length; _replyIdx++) {
+            if (_replyIdx > 0 && await _callGone()) return _sentOne;
             if (isXialongModelCode(_chatModelCode)) {
                 _repliesToCommit[_replyIdx].text = stripLeadingBracketArtifact(
                     _repliesToCommit[_replyIdx].text,
@@ -955,7 +864,13 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             let aiTime = undefined;
             // 9.1.11: a swipe is a new version of an old message, so no time passes.
             if (freshState.virtualClock.enabled && !_alt) {
-                if (_replyIdx > 0) {
+                if (_spokenNow) {
+                    // 9.1.12: a call takes the time of its words. Time intervals of 0 stop this clock too.
+                    const _cs = await getChatState();
+                    const _min = isRetry || replyAsPersona || CLOCK_ADVANCE_POOL.every(v => v === 0) ? 0
+                        : callMinutesPassed(_cs.threads[threadId] || [], _call!.id, contactId, finalText);
+                    aiTime = _min > 0 ? await advanceClock(_min) : formatClockTime(_cs.virtualClock);
+                } else if (_replyIdx > 0) {
                     aiTime = await advanceClock(CLOCK_ADVANCE_POOL[api.v1.random.int(0, CLOCK_ADVANCE_POOL.length - 1)]);
                 } else if (!isRetry) {
                     aiTime = await advanceClock(CLOCK_ADVANCE_POOL[api.v1.random.int(0, CLOCK_ADVANCE_POOL.length - 1)]);
@@ -1171,6 +1086,31 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             }
 
+            // 9.1.12: a PHOTO line becomes the image tags here, in a second AI call (chat-photo-two-step.ts).
+            // The tags go in before every clean-up below, as if the reply wrote them.
+            var _photoFromStepVar = false;
+            if (ctx.photoStep) {
+                const _pl = extractPhotoLine(finalText);
+                if (_pl.ask) {
+                    finalText = _pl.text;
+                    if (!(await chatImagesBlocked())) {
+                        api.v1.log(`[Photo] two steps${_pl.old ? ", old photo" : ""}: ${_pl.ask}`);
+                        const _tags = await writePhotoTags(_pl.ask, finalSenderId, finalText, contactId, threadId, _replaceMsgId || undefined, _pl.old);
+                        if (_tags) {
+                            finalText = finalText ? `${finalText}\n${_tags}` : _tags;
+                            _photoFromStepVar = true;
+                        } else {
+                            api.v1.ui.toast("The photo could not be made. The message comes without it.", { type: "warning" });
+                        }
+                    }
+                    // A reply that was only the photo, and the photo failed: nothing to save.
+                    if (!finalText.trim()) {
+                        if (_replyIdx === _repliesToCommit.length - 1) await _applyReplyMarkers();
+                        continue;
+                    }
+                }
+            }
+
             if (await chatImagesBlocked()) {
                 const _hadPrompt = /[\u2997\u27ec]|\uFEFF\[/.test(finalText);
                 finalText = stripImagePromptsForNoImages(finalText);
@@ -1190,7 +1130,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // 8.71.0: taken out BEFORE the texting rules, so lowercase or
                     // "no full stop" rules are not applied to story narration; and
                     // unmarked narration is only guessed at with "Actions as blurbs" on.
-                    if (!replyAsPersona) {
+                    // 9.1.12: not on a call. Nobody sees the other end.
+                    if (!replyAsPersona && !_call) {
                         const _actOnly = _actOnlyFor === contactId;
                         const _guess = _actOnly || contactId === LOCATION_CHAT_ID || (_spC.narrateActions === true && roleplayOn(_spC));
                         const _xb = extractReplyBlurb(finalText, [String(_spC.displayName || ""), String(_spC.fullName || "").split(",")[0]], _guess);
@@ -1208,13 +1149,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                             }
                         }
                     }
-                    const _rules = effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
                     // 9.1.10: the Location Chat is speech out loud, so no emoji, whatever the speaker's rules say.
-                    // Before, emoji were taken out only for a character whose own rule said "never".
-                    if (contactId === LOCATION_CHAT_ID) _rules.emoji = "never";
+                    // 9.1.12: the same in person, and speech gets no other texting rule (lowercase, no full stop).
+                    const _rules: TextRules = _inPersonTx || _spokenNow ? { emoji: "never" } : effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
                     const _before = finalText;
                     finalText = enforceTextRules(finalText, _rules);
-                    if (_before !== finalText) api.v1.log(`[Texting] applied ${_spC.displayName}'s rules to the reply`);
+                    if (_before !== finalText) api.v1.log(_inPersonTx || _spokenNow ? "[Texting] took emoji out of speech" : `[Texting] applied ${_spC.displayName}'s rules to the reply`);
                     finalText = finalText.replace(/[\u27ea\u27eb]/g, "");
                 }
             } catch (e) { /* never block a reply */ }
@@ -1402,7 +1342,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 senderNameFallback: finalSenderNameFallback,
                 text: markedText,
                 timestamp: Date.now(),
-                displayTime: aiTime
+                displayTime: aiTime,
+                ...(_spokenNow ? { callId: _call!.id } : {})
             };
             
             let finalState = await getChatState();
@@ -1428,10 +1369,17 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             // 8.56.0: their narration goes in as a blurb, before or after the text.
             const _blurbMsg: ChatMessage | null = _replyBlurbVar ? { id: api.v1.uuid(), senderId: SYSTEM_ID, text: _replyBlurbVar.text, timestamp: Date.now(), displayTime: aiTime, blurb: { source: _replyBlurbVar.source }, replyId: aiMsgObj.id, replyBy: finalSenderId } : null;
             if (_blurbMsg && _replyBlurbVar && _replyBlurbVar.before) finalHistory.push(_blurbMsg);
+            // 9.1.12: declined = the end line, then the text. Hung up = the last words, then the end line.
+            const _endCall = (reason: CallEndReason) => {
+                const _now = readCall(finalHistory, contactId);
+                if (_now) finalHistory.push(makeCallEndLine(finalState, contactId, _now, reason, "them", { id: aiMsgObj.id, by: finalSenderId }));
+            };
+            if (_callAction === "declined" && _replyIdx === 0) _endCall("declined");
             finalHistory.push(aiMsgObj);
+            if (_callAction === "ended" && _replyIdx === _repliesToCommit.length - 1) _endCall("hangup");
             if (_blurbMsg && _replyBlurbVar && !_replyBlurbVar.before) finalHistory.push(_blurbMsg);
             if (_hexCastVar) finalHistory.push({ id: api.v1.uuid(), senderId: SYSTEM_ID, text: _hexCastVar.text, timestamp: Date.now(), displayTime: aiTime, blurb: { source: _hexCastVar.source, hex: true }, replyId: aiMsgObj.id, replyBy: finalSenderId });
-            phoneCue("in");
+            if (!_spokenNow) phoneCue("in");
             finalState.threads[threadId] = finalHistory;
 
             const _finalContact = finalState.contacts.find(c => c.lorebookId === contactId);
@@ -1486,6 +1434,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             await saveChatState(finalState, { fastPath: true });
             _sentOne = true;
             await runReplyCommits(_commits, aiMsgObj.id);
+            if (_call) void noteChannelChange(contactId, threadId, { personaId: currentPersonaId });
             // 9.1.7: the reply (and its narration) reaches a live stream in the room.
             void emitLocationChatToStreamr(contactId, [_blurbMsg && _replyBlurbVar && _replyBlurbVar.before ? _blurbMsg : null, aiMsgObj, _blurbMsg && _replyBlurbVar && !_replyBlurbVar.before ? _blurbMsg : null]);
             if (_streamEndAsked) void emitStreamSignOff(finalSenderId, markedText);
@@ -1501,8 +1450,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // The texting outfit setting is checked when the batch is read.
                     if (_isRp ? !_isBackgroundActivity : true) {
                         const _mode: NarrativeScanMode = _isRp ? "rp" : "texting";
-                        if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId);
-                        queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId);
+                        if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId, _userMsgId);
+                        queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId, aiMsgObj.id);
                     }
                 }
             } catch { }
@@ -1547,7 +1496,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     const _senderName = _senderForImg
                         ? (_senderForImg.displayName || await resolveDisplayName(finalSenderId))
                         : await resolveDisplayName(finalSenderId);
-                    const _prepared = await prepareChatPhotoPrompt(_rawPrompt, _senderName, markedText);
+                    const _prepared = await prepareChatPhotoPrompt(_rawPrompt, _senderName, markedText, _photoFromStepVar);
                     await upsertImgRequest(aiMsgObj.id, _prepared, lastUsedAspect, false, false, _senderForImg, { chatContactId: contactId });
                 }
             }
@@ -1567,6 +1516,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         isGeneratingChat = false;
         _forcedGenSenderId = null;
         _redoMsgId = null;
+        if (_rewrite) void endReplyRewrite(_rewrite);
         {
             const c = await getAppCache();
             c.chat_sim_typing_for = "";

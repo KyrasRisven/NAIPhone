@@ -96,6 +96,10 @@ async function emitClockTick(
     } catch (e) {
         api.v1.error(`[ExtHooks] emitClockTick failed: ${formatExtHostError(e)}`);
     }
+    // 9.1.12: nobody stays on the phone through a big step of the clock. "sync" is an undo, not a step.
+    if (reason !== "sync" && currTimestamp - prevTimestamp >= CALL_TIME_STEP_MINUTES) {
+        try { await endAllOpenCalls("time"); } catch (e) { api.v1.error("[Calls] could not end a call", e); }
+    }
 }
 
 async function handleClockGetState(fromScriptId: string, payload?: any): Promise<Record<string, any> | null> {

@@ -64,6 +64,18 @@ function dropEmojiSentences(text: string): string {
     return String(text || "").replace(/[^.!\n\[\]]*\b(?:emoticons?|emojis?|kaomojis?)\b[^.!\n\]]*[.!]/gi, "")
         .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
 }
+// 9.1.12: how often they use emoticons. 0 when their texting rules or their lorebook say never, so the
+// prompt does not also say "use emoticons rarely".
+async function emojiFrequencyFor(c: ChatContact | null | undefined): Promise<number> {
+    const own = c?.emojiFrequency ?? -1;
+    if (!c || own === 0 || c.isGroup) return own;
+    return effectiveTextRules(c, await loreTextFor(c.lorebookId)).emoji === "never" ? 0 : own;
+}
+// 9.1.12: true when this writer may put an action between asterisks (*sighs*). With "Actions as blurbs" on,
+// a character's action goes on its own line instead (blurbInstruction). The prompt asked for both.
+function asteriskActions(c: ChatContact | null | undefined, asPersona = false): boolean {
+    return roleplayOn(c) && (asPersona || c?.narrateActions !== true);
+}
 // Apply the mechanical rules to message text only, never to image prompts.
 function enforceTextRules(text: string, r: TextRules | null | undefined): string {
     if (!text || !r) return text;
@@ -149,7 +161,7 @@ function textRulesInstruction(name: string, r: TextRules): string {
     if (r.exclaim === "never") lines.push("No exclamation marks.");
     if (r.endPeriod === "drop") lines.push("No full stop at the end of a message.");
     if (r.notes) lines.push(r.notes);
-    let out = `[ HOW ${name.toUpperCase()} TEXTS. These rules beat your own habits and anything the earlier messages did:\n${lines.map(l => "- " + l).join("\n")}`;
+    let out = `[ HOW ${name.toUpperCase()} TEXTS. These rules beat the texting style above, your own habits and anything the earlier messages did:\n${lines.map(l => "- " + l).join("\n")}`;
     const ex = (r.examples || "").split("\n").map(x => x.trim()).filter(Boolean).slice(0, 8);
     if (ex.length) out += `\nReal texts from ${name}. Match their length, capitalisation, punctuation, slang and emoji use exactly (the content will differ):\n${ex.map(e => "> " + e).join("\n")}`;
     return out + " ]";
@@ -239,8 +251,7 @@ async function openTextRulesModal(contactId: string): Promise<void> {
 function textingStyleInstruction(level: number): string {
     const rule = TEXTING_STYLE_RULE[Math.max(0, Math.min(4, level))];
     if (!rule) return "";
-    return `[ Texting style: ${rule} This governs HOW they type, never what they say or how intelligent they are. `
-        + `Someone who texts sloppily can still be sharp, and someone who texts formally can still be foolish. `
-        + `Do not apply it to narration, to thoughts, or to anything inside asterisks. ]`;
+    // 9.1.12: shorter. The two example sentences only said the first one again.
+    return `[ Texting style: ${rule} This is only how they type, not what they say or how smart they are. It does not apply to narration, thoughts or actions. ]`;
 }
 

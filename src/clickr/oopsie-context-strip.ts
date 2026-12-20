@@ -21,7 +21,7 @@ function _stripOopsieContext(
             const filtered = parts.filter(p => {
                 if (p.startsWith('[ Social Media Transcript ]')) return false;
                 if (/^\[ .+?'s Bloomr Dating App Profile \]/.test(p)) return false;
-                if (!keepTranscript && p.startsWith('[ Recent Messages Transcript ]')) return false;
+                if (!keepTranscript && p.startsWith('[ Recent Messages Transcript')) return false;
                 return true;
             });
             const newContent = filtered.join('\n\n').trim();

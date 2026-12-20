@@ -332,6 +332,7 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                         }
                     };
                     const _thisChatViewAtOpen = _chatMenuView;
+                    const _cmSummaryOldest = (await getAppCache()).summary_oldest === true;
                     const _tcGo = (view: string) => async () => {
                         try { thoughtModalHandle?.close(); } catch {}
                         _chatMenuView = view;
@@ -596,7 +597,18 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                             const sumProtagName = await resolveDisplayName(sumState.currentPersonaId);
                                             const sumContactName = await resolveDisplayName(contactId);
                                             const sumThreadId = getThreadId(sumState.currentPersonaId, contactId, !!sumContact.isGroup);
-                                            const sumHistory = (sumState.threads[sumThreadId] || []).slice(-summarization_messages_limit);
+                                            // 9.1.12: from the oldest messages. It starts after the last summary of this kind.
+                                            const sumFromOldest = (await getAppCache()).summary_oldest === true;
+                                            const sumThread = sumState.threads[sumThreadId] || [];
+                                            let sumStart = 0;
+                                            if (sumFromOldest) sumThread.forEach((m, i) => { if (m.sumMark) sumStart = i + 1; });
+                                            if (sumFromOldest && sumStart > 0 && sumStart >= sumThread.length) {
+                                                api.v1.ui.toast("Nothing new after the last summary. Delete that summary to write it again.", { type: "info" });
+                                                return;
+                                            }
+                                            let sumHistory = sumFromOldest
+                                                ? sumThread.slice(sumStart, sumStart + summarization_messages_limit)
+                                                : sumThread.slice(-summarization_messages_limit);
                                             const sumAllEntries = await api.v1.lorebook.entries();
                                             let loreBlock = "";
                                             if (sumContact.isGroup && sumContact.memberIds) {
@@ -609,12 +621,12 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                                 const e = sumAllEntries.find(x => x.id === contactId);
                                                 if (e) loreBlock = e.text + "\n\n";
                                             }
-                                            let sumTranscript = "";
+                                            const sumLines: string[] = [];
                                             for (const m of sumHistory) {
-                                                if (m.senderId === SYSTEM_ID) { sumTranscript += getActiveMsgText(m) + "\n"; continue; }
+                                                if (m.senderId === SYSTEM_ID) { sumLines.push((callContextLine(m) || getActiveMsgText(m)) + "\n"); continue; }
                                                 const spk = m.senderNameFallback || await resolveDisplayName(m.senderId);
                                                 const t = (sumState.virtualClock.enabled && m.displayTime) ? " (" + m.displayTime + ")" : "";
-                                                sumTranscript += spk + t + ": " + getActiveMsgText(m) + "\n";
+                                                sumLines.push(spk + t + ": " + getActiveMsgText(m) + "\n");
                                             }
                                             let threadHeader = "[ Private SMS Thread: " + sumProtagName + " & " + sumContactName + " ]";
                                             if (sumContact.isGroup) {
@@ -628,7 +640,15 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                                 SUMMARY_WORD_LIMIT: String(summarization_words_limit)
                                             });
                                             const sysPrompt = `${loreBlock}[ SYSTEM INSTRUCTION ]\n${summarizationRules}`.trim();
-                                            const userPrompt = `${threadHeader}\n\n${sumTranscript}`.trim();
+                                            // The summary goes where the text ends, so the text must fit in the context as a whole.
+                                            if (sumFromOldest) {
+                                                const _room = Math.floor((await resolveContextTokenBudget()) * 0.85 * 3.2) - sysPrompt.length - threadHeader.length;
+                                                const _fits = countThatFits(sumLines.map(l => l.length), Math.max(6000, _room), true);
+                                                sumHistory = sumHistory.slice(0, _fits);
+                                                sumLines.length = _fits;
+                                            }
+                                            const sumLeft = sumFromOldest ? sumThread.length - sumStart - sumHistory.length : 0;
+                                            const userPrompt = `${threadHeader}\n\n${sumLines.join("")}`.trim();
                                             api.v1.ui.toast("Generating summary...", { type: "info" });
                                             isSummarizingChat = true;
                                             await renderChatWindow(contactId, false);
@@ -651,8 +671,16 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                                 // Strip leading [Summary: ...] wrapper if model added it anyway
                                                 const summaryText = summaryRaw.replace(/^\[?Summary[:\s]+/i, "").replace(/\]$/, "").trim();
                                                 if (!summaryText) { api.v1.ui.toast("Summary generation failed.", { type: "error" }); return; }
-                                                await insertSystemMessage(contactId, "[ \u2757 Summary: " + summaryText + " ]");
-                                                api.v1.ui.toast("Summary inserted.", { type: "success" });
+                                                const _sumNote = "[ \u2757 Summary: " + summaryText + " ]";
+                                                if (sumFromOldest && sumHistory.length > 0) {
+                                                    await insertSystemMessage(contactId, _sumNote, sumThreadId, sumHistory[sumHistory.length - 1].id, { sumMark: true });
+                                                    api.v1.ui.toast(sumLeft > 0
+                                                        ? `Summary of ${sumHistory.length} messages inserted after the last of them. ${sumLeft} newer message${sumLeft === 1 ? " is" : "s are"} left. Summarize again to go on from there.`
+                                                        : "Summary inserted. It reaches the end of the chat.", { type: "success" });
+                                                } else {
+                                                    await insertSystemMessage(contactId, _sumNote);
+                                                    api.v1.ui.toast("Summary inserted.", { type: "success" });
+                                                }
                                             } catch(e) { api.v1.ui.toast("Error generating summary.", { type: "error" }); }
                                             finally {
                                                 isSummarizingChat = false;
@@ -661,6 +689,17 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                         }
                                     })
                                 ]
+                            }),
+                            api.v1.ui.part.button({
+                                id: "this-chat-summary-start",
+                                text: summaryStartLabel(_cmSummaryOldest),
+                                style: { ..._cmHalfBtnStyle, width: "100%", maxWidth: "100%", fontSize: "0.85em" },
+                                callback: async () => {
+                                    const c = await getAppCache();
+                                    c.summary_oldest = c.summary_oldest !== true;
+                                    await saveAppCache(c);
+                                    void api.v1.ui.updateParts([{ id: "this-chat-summary-start", text: summaryStartLabel(c.summary_oldest) } as any]);
+                                }
                             }),
                             ] : []),
                             ...(_chatMenuView === "texting" ? [
@@ -917,6 +956,9 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
 // The chat menu opens to a page of rows; each row shows one part of the old
 // menu. Settings about the person live on their character page.
 let _chatMenuView: string | null = null;
+function summaryStartLabel(oldest: boolean): string {
+    return `\u21C5 Summarize from  \u00b7  ${oldest ? "Oldest messages" : "Newest messages"}`;
+}
 const THIS_CHAT_TITLES: Record<string, string> = {
     situation: "Situation", runs: "Language", know: "What they know", inserts: "Insert into the chat",
     generate: "Picture and summary", texting: "How they text", story: "Into the story", hood: "Under the hood"

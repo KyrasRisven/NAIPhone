@@ -76,9 +76,10 @@ async function rewriteChatPhotoPrompt(raw: string, senderName: string, msgText: 
 
 
 // The whole chain for a chat-initiated photo, in one call.
-async function prepareChatPhotoPrompt(raw: string, senderName: string, msgText: string): Promise<string> {
+// 9.1.12: fromTwoStep = a second call already wrote the tags with the story in view, so no rewrite.
+async function prepareChatPhotoPrompt(raw: string, senderName: string, msgText: string, fromTwoStep: boolean = false): Promise<string> {
     let out = raw;
-    if ((await getConfigValue("chat_photo_story_pass")) === true) {
+    if (!fromTwoStep && (await getConfigValue("chat_photo_story_pass")) === true) {
         out = await rewriteChatPhotoPrompt(out, senderName, msgText);
     }
     return await refineImagePrompt(out);

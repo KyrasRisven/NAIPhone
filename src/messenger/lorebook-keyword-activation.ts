@@ -5,6 +5,9 @@ const LOREBOOK_CASCADE_FROM_CONTACT_ENTRY = false;
 // ("/Mik(e|ey)/i") is a regex. It used to lose its slashes and never match as
 // plain text. Plain keys match inside words ("dragon" in "dragons") like NovelAI.
 // Keys of 1-2 characters still need whole words, so "Al" does not match "also".
+// 9.1.12: so do keys of 3-4 characters: "Tim" matched "time" and "Mark" matched "market", and the
+// entry of that character went into the prompt. A plural or a possessive "s" is allowed ("cats").
+// Other alphabets add endings to names, so there only the start of the word has to fit.
 function normalizeLorebookActivationKeys(keys: string[] | undefined): string[] {
     return (Array.isArray(keys) ? keys : [])
         .map(k => {
@@ -39,14 +42,17 @@ function isLorebookActivationWordChar(ch: string): boolean {
 /** True when the lowercase key appears in the lowercase scan. Short keys, or all keys with wholeWord, need word edges. */
 function lorebookActivationKeyMentionedInText(scan: string, key: string, wholeWord?: boolean): boolean {
     if (!key) return false;
-    if (!wholeWord && key.length > 2) return scan.indexOf(key) !== -1;
+    if (!wholeWord && key.length > 4) return scan.indexOf(key) !== -1;
+    const _short = !wholeWord && key.length > 2;
+    const _latin = /^[\x00-\x7f]*$/.test(key);
     let from = 0;
     while (from <= scan.length - key.length) {
         const idx = scan.indexOf(key, from);
         if (idx === -1) return false;
         const beforeOk = idx === 0 || !isLorebookActivationWordChar(scan[idx - 1]);
         const afterIdx = idx + key.length;
-        const afterOk = afterIdx >= scan.length || !isLorebookActivationWordChar(scan[afterIdx]);
+        const afterOk = (_short && !_latin) || afterIdx >= scan.length || !isLorebookActivationWordChar(scan[afterIdx])
+            || (_short && scan[afterIdx] === "s" && !isLorebookActivationWordChar(scan[afterIdx + 1] || ""));
         if (beforeOk && afterOk) return true;
         from = idx + 1;
     }

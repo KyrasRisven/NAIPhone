@@ -21,6 +21,7 @@ async function upsertImgRequest(
         fallbackCharName?: string;
         preciseReferenceContactIds?: string[];
         skipLocation?: boolean;
+        skipLiveVisualTags?: boolean;
         // 9.1.6: the real app id for Hook A/D checks. An external app's photos are stored under
         // "various", and that id turned off each app's own Hook A/D switch.
         hookAppId?: string;
@@ -50,7 +51,15 @@ async function upsertImgRequest(
     const effectiveAppId = msgId.startsWith("cam_") ? "camera" : (options?.hookAppId || existing.hookAppId || reqCategory);
     // 9.1.6: a retry or a new aspect for the same photo keeps the choices made the first time.
     const chatContactId: string = options?.chatContactId || (typeof existing.chatContactId === "string" ? existing.chatContactId : "");
-    const skipLocation = options?.skipLocation !== undefined ? options.skipLocation === true : existing.noLocation === true;
+    const _skipLocationKept = options?.skipLocation !== undefined ? options.skipLocation === true : existing.noLocation === true;
+    const _skipLiveTagsKept = options?.skipLiveVisualTags !== undefined ? options.skipLiveVisualTags === true : existing.noLiveVisualTags === true;
+    // 9.1.12: "photo:old" = an older photo from a character's camera roll (chat-photo-two-step.ts). It gets
+    // none of the "now" state: place, outfit, conditions, live app tags, hex look, or the "just them" rule.
+    // Only the prompt carries it, so the saved request keeps the flags above without it.
+    const _oldPhoto = !msgId.startsWith("cam_") && hasOldPhotoTag(rawPrompt);
+    if (_oldPhoto) rawPrompt = stripOldPhotoTag(rawPrompt);
+    const skipLocation = _skipLocationKept || _oldPhoto;
+    const skipLiveVisualTags = _skipLiveTagsKept || _oldPhoto;
 
     if (reqCategory === "messenger") {
         lastUsedAspect = aspect;
@@ -115,7 +124,7 @@ async function upsertImgRequest(
     try { if (isNewFormat && (msgId.startsWith("cam_") || await getCastEverywhere())) _castAll = await getCameraCast(); } catch {}
     if (Object.keys(_castAll).length) promptForParse = applyCameraCast(promptForParse, _castAll);   // applying twice changes nothing
     // 8.54.0: a character set to "just them" only ever sends photos of themselves.
-    if (isNewFormat && senderContact && senderContact.soloPhotos === true && !msgId.startsWith("cam_")
+    if (isNewFormat && senderContact && senderContact.soloPhotos === true && !msgId.startsWith("cam_") && !_oldPhoto
         && (!options?.sourceApp || options.sourceApp === "messenger")) {
         const _soloSt = await getChatState();
         const _soloAvoid = _soloSt.contacts.filter(c => !c.isGroup && c.lorebookId !== senderContact.lorebookId && !isDeletedContact(_soloSt, c.lorebookId)).map(c => c.displayName).filter(Boolean);
@@ -243,7 +252,7 @@ async function upsertImgRequest(
             let _charNeg = charNegative;
             // 8.51.0: Cast outfit, external outfit providers, and Never tags.
             const _castE = _castAll[_namePart.toLowerCase()] || (_charContact ? _castAll[String(_charContact.displayName || "").toLowerCase()] : undefined);
-            {
+            if (!_oldPhoto) {
                 const _charIdForOutfit = _charContact ? _charContact.lorebookId : undefined;
                 const _charLabelForOutfit = _charContact ? String(_charContact.displayName || _namePart) : _namePart;
                 const _allowIntimateOutfit = reqCategory === "lustron" || reqCategory === "messenger";
@@ -322,7 +331,7 @@ async function upsertImgRequest(
                     _charNeg = _cur.join(", ");
                 }
             }
-            const _hexTags = await _hexLookFor(_charContact?.lorebookId);
+            const _hexTags = _oldPhoto ? [] : await _hexLookFor(_charContact?.lorebookId);
             if (_hexTags.length) {
                 const _hx = applyHexLookToCaption(charPromptFinal, _charNeg || "", _hexTags);
                 charPromptFinal = _hx.prompt;
@@ -512,13 +521,34 @@ async function upsertImgRequest(
         api.v1.log("[Props] skipped (" + String((e as any)?.message || e) + ")");
     }
     // 8.67.0: how their current conditions look (wet hair, blush).
+    // API 1.13: external app live-scene visual tags apply only to live-scene surfaces.
+    const _extVisAdultOn = await readAdultContentEnabled();
+    const _isLiveSceneSurface = !skipLiveVisualTags && !msgId.startsWith("pin-") && (effectiveAppId === "messenger" || effectiveAppId === "camera" || effectiveAppId === "streamr");
+    let _extVisAdultSources: AdultCheckSources | undefined;
+    let _extVisSceneAdultOk = false;
+    if (_isLiveSceneSurface && _externalVisualTags.size > 0 && _extVisAdultOn) {
+        try {
+            _extVisAdultSources = await loadAdultCheckSources();
+            const _extPersonaId = (await getChatState()).currentPersonaId;
+            _extVisSceneAdultOk = isContactKnownAdultSync(_extPersonaId, _extVisAdultSources!)
+                && !_ccIds.some(id => !!id && !isContactKnownAdultSync(id, _extVisAdultSources!));
+        } catch {
+            _extVisSceneAdultOk = false;
+        }
+    }
     if (_ccIds.length === charCaptions.length) {
         for (let i = 0; i < charCaptions.length; i++) {
             if (!_ccIds[i]) continue;
-            try {
+            if (!_oldPhoto) try {
                 const _ct = (await getConditions(_ccIds[i])).map(c => c.tags.trim()).filter(Boolean).join(", ");
                 if (_ct) charCaptions[i].charPrompt = charCaptions[i].charPrompt.replace(/[\s,]+$/, "") + ", " + _ct;
             } catch {}
+            if (_isLiveSceneSurface && _externalVisualTags.size > 0) {
+                try {
+                    const _vt = await getExternalCharacterVisualTags(_ccIds[i], _extVisSceneAdultOk, _extVisAdultSources);
+                    if (_vt) charCaptions[i].charPrompt = charCaptions[i].charPrompt.replace(/[\s,]+$/, "") + ", " + _vt;
+                } catch {}
+            }
         }
     }
     // 8.64.0: the action sentence goes on last, after everything that edits tags.
@@ -558,7 +588,8 @@ async function upsertImgRequest(
         flexyPrompt:  fixUtf8Mojibake(isNewFormat ? promptForParse : rawPromptBody.trim()),
         status: "pending",
         ...(_sourcePrompt ? { sourcePrompt: _sourcePrompt } : {}),
-        ...(skipLocation ? { noLocation: true } : {}),
+        ...(_skipLocationKept ? { noLocation: true } : {}),
+        ...(_skipLiveTagsKept ? { noLiveVisualTags: true } : {}),
         ...(chatContactId ? { chatContactId } : {}),
         ...(options?.hookAppId ? { hookAppId: options.hookAppId } : (existing.hookAppId ? { hookAppId: existing.hookAppId } : {}))
     };

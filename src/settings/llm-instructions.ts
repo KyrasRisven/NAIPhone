@@ -118,17 +118,11 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             filter: ["global"],
             user: "",
             default: [
+                // 9.1.12: seven numbered rules for a thought of a few dozen words, as prose.
                 "[ INTERNAL MONOLOGUE ]",
-                "Before writing your reply message, you must output a private thought block enclosed in ⟅THOUGHT: ...⟆.",
-                "Inside this block, analyze recent messages and overall discussion spirit, take in consideration character's personality, their motivation, current emotional state, apparel and condition. Rules:",
-                "1. Character's reaction and understanding must be limited by their situational knowledge and intelligence.",
-                "2. Train of thought may become inconsistent if character is drunk, aroused or under a stress e.g. fear, panic or embarrassment.",
-                "3. Thought process must be intense and nontrivial - storm of sudden ideas with optional conclusion.",
-                "4. Do not simply describe the feelings but express them vividly with stronger words.",
-                "5. Do not ponder about form and tone for a response, instead focus on current emotions.",
-                "6. Do not keep back nor use metaphors, terms must be unrestricted and straightforward.",
-                "7. Write this block from character's perspective in first person.",
-                "Keep your thought under ${THOUGHT_WORD_LIMIT} words."
+                "Before the reply, write the character's private thought in ⟅THOUGHT: ...⟆, in the first person and under ${THOUGHT_WORD_LIMIT} words.",
+                "Base it on the recent messages and on their personality, motives, mood, clothes and condition. They know only what they could know, and understand only what their intelligence allows.",
+                "Show their feelings vividly, in plain and direct words, with no metaphors. Think about the feelings, not about how to word the reply. Drink, arousal, fear or panic can make the thoughts jump."
             ].join("\n")
         },
         messenger_context: {
@@ -161,6 +155,75 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: "[ PRIVATE CHAT MODE ]\nThis is a private chat between ${CONTACT_NAME} and ${PERSONA_NAME} (user).\n${REPLY_AS}${STYLE_LINE}${VERBOSITY}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nWrite only the raw message (plus any protocol blocks explicitly requested below, such as thoughts or image prompts).${LANGUAGE_OVERRIDE}"
         },
+        // 9.1.12: face to face. These take the place of the texting ones, as on a call. Before, a later
+        // block had to override the texting rules, and the prompt held both.
+        messenger_in_person_persona: {
+            description: "In person: roleplay voice, in place of the messaging style",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Style: In person ]\n[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud, face to face, based on their age, traits, habits and mood. Avoid cliches. ]"
+        },
+        messenger_in_person_context: {
+            description: "In person: context line for persona block",
+            filter: ["messenger"],
+            user: "",
+            default: "Context: A conversation face to face."
+        },
+        messenger_in_person_constraint: {
+            description: "In person: reply length constraint",
+            filter: ["messenger"],
+            user: "",
+            default: "Constraint: Keep replies short, as people do when they talk."
+        },
+        messenger_in_person_mode: {
+            description: "In person mode header block",
+            filter: ["messenger"],
+            user: "",
+            default: "[ IN-PERSON SCENE ]\n${CONTACT_NAME} and ${PERSONA_NAME} (user) are together, face to face. They see and hear each other.\n${REPLY_AS}Write what ${SPEAKER} says out loud to ${LISTENER} (plus any protocol blocks explicitly requested below, such as thoughts). ${VERBOSITY}${ACTION_RULE}\nNo texting shorthand (no \"lol\"), no emoji, no emoticons,${PHOTO_RULE} and no mention of typing, phones or messages unless someone picks up a phone.${LANGUAGE_OVERRIDE}"
+        },
+        messenger_in_person_reply: {
+            description: "In person: reply instruction",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Instruction:${COT_LEAD} Write what ${SPEAKER} says next to ${LISTENER}, face to face.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the last line also belongs to ${SPEAKER}, continue or complement it without repeating it. Do not prepend the name. ]"
+        },
+        // 9.1.12: a voice call (messenger/calls.ts). These take the place of the texting ones above and below.
+        messenger_call_persona: {
+            description: "Voice call: roleplay voice, in place of the messaging style",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Style: Voice call ]\n[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud on the phone, based on their age, traits, habits and mood. Important: Generate ONE turn ONLY. Exclude name, timestamp and emotion labels from your reply. ]"
+        },
+        messenger_call_context: {
+            description: "Voice call: context line for persona block",
+            filter: ["messenger"],
+            user: "",
+            default: "Context: Voice call on a smartphone."
+        },
+        messenger_call_constraint: {
+            description: "Voice call: reply length constraint",
+            filter: ["messenger"],
+            user: "",
+            default: "Constraint: One turn of speech: one to three short sentences."
+        },
+        messenger_call_mode: {
+            description: "Voice call mode header block",
+            filter: ["messenger"],
+            user: "",
+            default: "[ VOICE CALL ]\n${CONTACT_NAME} and ${PERSONA_NAME} (user) are on a phone call. They are in different places and hear each other live.\n${REPLY_AS}Write only what is said out loud (plus any protocol lines explicitly requested below, such as thoughts). The words must show the mood, because the reader gets only text.\nA sound that the other person can hear may go between asterisks, in four words or fewer, such as *laughs softly* or *a door closes*. Use one at most, and only when it adds something. Never describe a look, a gesture, clothes or anything else that can only be seen.\n${CONTACT_NAME} knows only what can be heard on the call. ${CONTACT_NAME} does not see ${PERSONA_NAME}.\nNo texting shorthand, no emoji, no emoticons, no links, no photos.${LANGUAGE_OVERRIDE}"
+        },
+        messenger_call_reply_npc: {
+            description: "Voice call: reply instruction when NPC speaks",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Instruction: Write what ${CONTACT_NAME} says next on the call to ${PERSONA_NAME}.${REACTION_NOTE}${OTHER_CHATS_NOTE} ]"
+        },
+        messenger_call_reply_persona: {
+            description: "Voice call: reply instruction when player persona speaks",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Instruction:${COT_LEAD} Write what ${PERSONA_NAME} says next on the call to ${CONTACT_NAME}.${OTHER_CHATS_NOTE} ]"
+        },
         messenger_group_mode: {
             description: "Group chat mode header block",
             filter: ["messenger", "group"],
@@ -171,13 +234,13 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "DM reply instruction when NPC writes to player",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. Do not prepend the name, just output the message. Do not reuse emoticons from recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. Do not reuse emoticons from recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_dm_reply_persona: {
             description: "DM reply instruction when player persona writes",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name, just output the message. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
         },
         messenger_group_reply_persona: {
             description: "Group reply instruction when player persona writes",

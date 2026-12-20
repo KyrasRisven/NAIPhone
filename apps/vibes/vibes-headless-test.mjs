@@ -1,0 +1,1970 @@
+// Headless test suite for Vibes 1.2.3 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
+// Run with: node apps/vibes/vibes-headless-test.mjs
+
+import fs from "fs";
+import path from "path";
+import vm from "vm";
+import assert from "assert/strict";
+import { fileURLToPath } from "url";
+import { createRequire } from "module";
+
+const require = createRequire(import.meta.url);
+const { transform } = require("sucrase");
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const VIBES_PATH = path.join(__dirname, "NAIPhone-ExtApp-Vibes.naiscript");
+const rawScript = fs.readFileSync(VIBES_PATH, "utf8");
+const scriptBody = rawScript.slice(rawScript.indexOf("---*/") + 5);
+const transpiledCode = transform(scriptBody, { transforms: ["typescript"] }).code;
+
+function collectText(node, out = []) {
+  if (!node) return out;
+  if (typeof node.text === "string" && node.text) out.push(node.text);
+  if (typeof node.title === "string" && node.title) out.push(node.title);
+  if (typeof node.label === "string" && node.label) out.push(node.label);
+  if (Array.isArray(node.content)) {
+    for (const c of node.content) collectText(c, out);
+  }
+  return out;
+}
+
+// NovelAI refuses a whole screen when one part has an unknown field.
+const INPUT_FIELDS = {
+  numberInput: ["label", "fieldKey", "initialValue", "placeholder", "disabled", "immediate", "changeActionId", "submitActionId", "changePayload", "style", "id", "kind"],
+  sliderInput: ["label", "fieldKey", "initialValue", "min", "max", "step", "disabled", "immediate", "changeActionId", "changePayload", "payload", "style", "id", "kind"]
+};
+function checkUi(node) {
+  if (!node || typeof node !== "object") return;
+  const allowed = INPUT_FIELDS[node.kind];
+  if (allowed) for (const k of Object.keys(node)) assert.ok(allowed.includes(k), `${node.kind} has the field ${k}`);
+  // Without immediate the change action never arrives.
+  if (node.kind === "sliderInput" && node.changeActionId) assert.equal(node.immediate, true);
+  if (Array.isArray(node.content)) node.content.forEach(checkUi);
+}
+function buttons(node, out = []) {
+  if (!node) return out;
+  if (node.kind === "button") out.push(node);
+  if (Array.isArray(node.content)) node.content.forEach(c => buttons(c, out));
+  return out;
+}
+function field(node, key) {
+  if (!node) return null;
+  if (node.fieldKey === key) return node;
+  for (const c of Array.isArray(node.content) ? node.content : []) { const f = field(c, key); if (f) return f; }
+  return null;
+}
+
+function threadIdFor(personaId, contactId, isGroup) {
+  return isGroup ? contactId : [personaId, contactId].sort().join("_");
+}
+
+function createVibesHarness(opts = {}) {
+  const hostState = {
+    apiVersion: opts.apiVersion || "1.13",
+    adultContentEnabled: opts.adultContentEnabled !== undefined ? opts.adultContentEnabled : true,
+    persona: opts.persona || { personaId: "__PROTAGONIST__", displayName: "Alex" },
+    contacts: opts.contacts ? JSON.parse(JSON.stringify(opts.contacts)) : [
+      { lorebookId: "char_mira", displayName: "Mira", isGroup: false, inContacts: true },
+      { lorebookId: "char_nora", displayName: "Nora", isGroup: false, inContacts: true },
+      { lorebookId: "char_kid", displayName: "Toby", isGroup: false, inContacts: true },
+      { lorebookId: "grp_adults", displayName: "Adults Group", isGroup: true, memberIds: ["__PROTAGONIST__", "char_mira", "char_nora"] },
+      { lorebookId: "grp_mixed", displayName: "Mixed Group", isGroup: true, memberIds: ["__PROTAGONIST__", "char_mira", "char_kid"] },
+      { lorebookId: "location-chat", displayName: "Location Chat", isGroup: true, memberIds: ["__PROTAGONIST__", "char_mira", "char_nora"] }
+    ],
+    adultMap: opts.adultMap ? { ...opts.adultMap } : {
+      __PROTAGONIST__: true,
+      persona_b: true,
+      char_mira: true,
+      char_nora: true,
+      char_kid: false
+    },
+    clock: opts.clock ? { ...opts.clock } : { enabled: true, hour: 12, minute: 0, formatted: "12:00", currTimestamp: 1000 },
+    budgetReply: opts.budgetReply !== undefined ? opts.budgetReply : JSON.stringify({ accepted: true, reply: "Okay, fine." }),
+    manifest: null,
+    contextSlots: {},
+    chatButton: null,
+    lastRender: null,
+    modals: {},
+    modalUpdates: [],
+    banners: [],
+    thread: [],
+    instructions: {},
+    generateCalls: [],
+    contextLog: [],
+    ready: [],
+    broadcasts: [],
+    permissionAsks: [],
+    lorebookEdit: opts.lorebookEdit,
+    grant: true,
+    loreEntries: opts.loreEntries ? JSON.parse(JSON.stringify(opts.loreEntries)) : [],
+    locations: opts.locations ? JSON.parse(JSON.stringify(opts.locations)) : {},
+    wardrobes: opts.wardrobes ? JSON.parse(JSON.stringify(opts.wardrobes)) : {},
+    outfitAdds: [],
+    outfitRemoves: [],
+    addOutfitFallback: opts.addOutfitFallback === true,
+    visualTags: null,
+    visualTagsLog: [],
+    generationBusy: false,
+    appendedMessages: [],
+    appendAdded: 1,
+    roleplaySent: [],
+    roleplayError: null
+  };
+
+  const storyStorage = new Map();
+  const historyStorage = new Map();
+  const hooks = new Map();
+  let appListener = null;
+  let timerSeq = 1;
+  const activeTimers = new Map();
+
+  if (opts.initialState) storyStorage.set("vibes_state_v1", JSON.stringify(opts.initialState));
+  if (opts.initialHistoryHashes) historyStorage.set("vibes_passages_v1", opts.initialHistoryHashes.slice());
+
+  function deliver(fromId, payload) {
+    if (appListener) appListener(fromId, payload);
+  }
+
+  function handleAppMessage(fromId, msg) {
+    if (!msg || typeof msg !== "object") return;
+    hostState.broadcasts.push(msg);
+    const t = String(msg.type || "");
+    if (t === "host:discover") {
+      deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "host:ready",
+        hostScriptId: "naiphone-core",
+        adultContentEnabled: hostState.adultContentEnabled
+      });
+      return;
+    }
+    if (t === "app:register") {
+      hostState.manifest = msg.manifest;
+      deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:registered",
+        appId: msg.manifest.appId,
+        hostScriptId: "naiphone-core"
+      });
+      return;
+    }
+    if (t === "app:render") {
+      checkUi(msg.root);
+      hostState.lastRender = msg;
+      return;
+    }
+    if (t === "app:open-modal" || t === "app:update-modal") {
+      checkUi({ content: msg.content });
+      hostState.modals[msg.modalId || "default"] = msg;
+      if (t === "app:update-modal") hostState.modalUpdates.push(msg);
+      return;
+    }
+    if (t === "app:close-modal") {
+      delete hostState.modals[msg.modalId || "default"];
+      return;
+    }
+    if (t === "app:set-context") {
+      hostState.contextSlots[msg.slot || "default"] = msg;
+      hostState.contextLog.push(msg);
+      return;
+    }
+    if (t === "app:set-chat-button") {
+      hostState.chatButton = msg;
+      return;
+    }
+    if (t === "app:set-character-visual-tags") {
+      hostState.visualTags = msg;
+      hostState.visualTagsLog.push(msg);
+      return;
+    }
+    if (t === "naiphone:thread:replyRewriteReady") {
+      hostState.ready.push(msg.requestId);
+      return;
+    }
+    if (t === "rpc:request") {
+      const reply = (ok, result, error) => deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "rpc:response",
+        requestId: msg.requestId,
+        ok,
+        result,
+        error
+      });
+      const m = msg.method;
+      const p = msg.params || {};
+      if (m === "getHostInfo") {
+        reply(true, { apiVersion: hostState.apiVersion, adultContentEnabled: hostState.adultContentEnabled, clock: hostState.clock });
+      } else if (m === "getPersona") {
+        reply(true, hostState.persona);
+      } else if (m === "getContacts") {
+        reply(true, hostState.contacts);
+      } else if (m === "isAdult") {
+        if (Array.isArray(p.contactIds)) {
+          const results = {};
+          for (const id of p.contactIds) results[id] = hostState.adultMap[id] === true;
+          reply(true, { results });
+        } else {
+          reply(true, { contactId: p.contactId, isAdult: hostState.adultMap[p.contactId] === true });
+        }
+      } else if (m === "registerLlmInstructions") {
+        assert.ok(p.categoryFilters.every(f => f && f.id && f.emoji));
+        assert.ok(!Array.isArray(p.instructions));
+        for (const k of Object.keys(p.instructions)) {
+          assert.ok(Array.isArray(p.instructions[k].filter) && p.instructions[k].default);
+          hostState.instructions[k] = p.instructions[k].default;
+        }
+        reply(true, { ok: true });
+      } else if (m === "getLlmInstruction") {
+        const tpl = hostState.instructions[p.key] || "";
+        reply(true, { text: tpl.replace(/\$\{([A-Z_]+)\}/g, (x, k) => (p.vars && p.vars[k] !== undefined ? p.vars[k] : x)) });
+      } else if (m === "getRecentThreadMessages") {
+        reply(true, { threadId: threadIdFor(hostState.persona.personaId, p.contactId, false), messages: hostState.thread });
+      } else if (m === "notifyBanner") {
+        hostState.banners.push(p.label || "");
+        reply(true, { ok: true });
+      } else if (m === "budgetGenerate") {
+        hostState.generateCalls.push(p);
+        const badParam = Object.keys(p.params || {}).find(k => ["max_tokens", "temperature", "top_p", "top_k", "min_p", "stop", "model"].indexOf(k) < 0);
+        if (badParam) reply(false, null, "Unrecognized key: " + badParam);
+        else if (hostState.budgetReply instanceof Error) reply(false, null, hostState.budgetReply.message);
+        else if (typeof hostState.beforeBudgetReply === "function") {
+          Promise.resolve(hostState.beforeBudgetReply(p)).then(() => reply(true, { text: hostState.budgetReply }));
+        }
+        else reply(true, { text: hostState.budgetReply });
+      } else if (m === "getLorebookEntries") {
+        reply(true, { entries: hostState.loreEntries });
+      } else if (m === "getEffectiveLocation") {
+        reply(true, hostState.locations[p.characterId] || { source: "base", locationId: "", locationName: "", areaName: "", placeCategory: "", isPublic: false, locationProvider: { running: false } });
+      } else if (m === "getWardrobe") {
+        reply(true, hostState.wardrobes[p.characterId] || { worn: [], items: [] });
+      } else if (m === "addOutfitItem") {
+        hostState.outfitAdds.push(p);
+        reply(true, { ok: true, fallback: hostState.addOutfitFallback });
+      } else if (m === "removeOutfitItem") {
+        hostState.outfitRemoves.push(p);
+        reply(true, { ok: true });
+      } else if (m === "isGenerationBusy") {
+        reply(true, { busy: hostState.generationBusy === true });
+      } else if (m === "appendThreadMessages") {
+        hostState.appendedMessages.push(p);
+        reply(true, { added: hostState.appendAdded });
+      } else if (m === "sendThreadRoleplay") {
+        if (hostState.roleplayError) {
+          reply(false, null, hostState.roleplayError);
+        } else {
+          hostState.roleplaySent.push(p);
+          reply(true, { msgId: "rp_" + hostState.roleplaySent.length, triggered: p.triggerReply !== false });
+        }
+      } else {
+        reply(true, { ok: true });
+      }
+    }
+  }
+
+  const sandbox = {
+    console,
+    Math,
+    Date,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    Promise,
+    Map,
+    Set,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+    api: {
+      v1: {
+        script: { id: "naiphone-ext-vibes" },
+        storyStorage: {
+          get: async (k) => storyStorage.get(k),
+          set: async (k, v) => { storyStorage.set(k, v); }
+        },
+        historyStorage: {
+          get: async (k) => historyStorage.get(k),
+          set: async (k, v) => { historyStorage.set(k, v); }
+        },
+        permissions: {
+          has: async () => hostState.lorebookEdit !== false,
+          request: async (name) => { hostState.permissionAsks.push(name); return hostState.lorebookEdit = hostState.grant !== false; }
+        },
+        lorebook: {
+          entries: async () => hostState.loreEntries,
+          createEntry: async (e) => {
+            const rec = { id: `lb_${hostState.loreEntries.length + 1}`, ...e };
+            hostState.loreEntries.push(rec);
+            return rec;
+          },
+          updateEntry: async (id, patch) => {
+            const hit = hostState.loreEntries.find(x => x.id === id);
+            if (hit) Object.assign(hit, patch);
+          }
+        },
+        messaging: {
+          onMessage: (fn) => { appListener = fn; },
+          broadcast: async (payload) => { handleAppMessage("naiphone-ext-vibes", payload); },
+          send: async (_target, payload) => { handleAppMessage("naiphone-ext-vibes", payload); }
+        },
+        timers: {
+          // Only the short waits run. The long ones are time limits for RPC answers.
+          setTimeout: async (fn, ms) => {
+            if (ms <= 500) setImmediate(fn);
+            const id = timerSeq++;
+            activeTimers.set(id, true);
+            return id;
+          },
+          clearTimeout: async (id) => { activeTimers.delete(id); }
+        },
+        hooks: {
+          register: (name, fn) => { hooks.set(name, fn); }
+        },
+        log: () => {},
+        error: () => {}
+      }
+    }
+  };
+
+  vm.runInNewContext(transpiledCode, sandbox, { filename: "NAIPhone-ExtApp-Vibes.naiscript" });
+
+  async function flush(n = 8) {
+    for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r));
+  }
+
+  return {
+    hostState,
+    storyStorage,
+    historyStorage,
+    flush,
+    async boot() {
+      const fn = hooks.get("onScriptsLoaded");
+      if (fn) await fn();
+      await flush(12);
+    },
+    async open(reason = "launch", params) {
+      deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:open",
+        appId: "vibes",
+        reason,
+        params,
+        context: { adultContentEnabled: hostState.adultContentEnabled }
+      });
+      await flush(12);
+    },
+    async action(actionId, payload = {}, drafts = {}, value, modalId) {
+      deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:event",
+        appId: "vibes",
+        actionId,
+        eventKind: "click",
+        payload,
+        drafts,
+        value,
+        modalId
+      });
+      await flush(12);
+    },
+    async command(command, params = {}) {
+      deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:command",
+        appId: "vibes",
+        command,
+        params,
+        context: { adultContentEnabled: hostState.adultContentEnabled }
+      });
+      await flush(12);
+    },
+    async adultChanged(enabled) {
+      hostState.adultContentEnabled = enabled;
+      deliver("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "host:adult-changed",
+        adultContentEnabled: enabled
+      });
+      await flush(12);
+    },
+    async tick(currTimestamp, deltaMinutes = 0, enabled = true, reason = "manual_advance") {
+      hostState.clock.enabled = enabled;
+      hostState.clock.currTimestamp = currTimestamp;
+      deliver("naiphone-core", {
+        type: "naiphone:clock:tick",
+        currTimestamp,
+        deltaMinutes,
+        reason,
+        clock: { enabled }
+      });
+      await flush(12);
+    },
+    async passage(msg) {
+      deliver("naiphone-core", { type: "naiphone:narrative:passage", ...msg });
+      await flush(12);
+    },
+    async hook(name) {
+      await hooks.get(name)();
+      await flush(12);
+    },
+    async replyRewrite(msg) {
+      deliver("naiphone-core", { type: "naiphone:thread:replyRewrite", ...msg });
+      await flush(12);
+    },
+    async hostRestart() {
+      deliver("naiphone-core", { protocol: "naiphone-ext/1.0", apiVersion: hostState.apiVersion, type: "host:ready", hostScriptId: "naiphone-core", adultContentEnabled: hostState.adultContentEnabled });
+      await flush(30);
+    },
+    async backgroundTick(probabilityFactor = 1, hostCtx = { adultContentEnabled: hostState.adultContentEnabled }) {
+      deliver("naiphone-core", { protocol: "naiphone-ext/1.0", type: "app:background-tick", appId: "vibes", probabilityFactor, context: hostCtx });
+      await flush(30);
+    },
+    async deliver(fromId, payload) {
+      deliver(fromId, { protocol: "naiphone-ext/1.0", ...payload });
+      await flush(20);
+    },
+    getHashes() {
+      return (historyStorage.get("vibes_passages_v1") || []).slice();
+    },
+    setHashes(arr) {
+      historyStorage.set("vibes_passages_v1", arr.slice());
+    },
+    async navigate() {
+      await hooks.get("onHistoryNavigated")();
+      await flush(20);
+    },
+    dev(name) {
+      const p = this.getState().personas[hostState.persona.personaId];
+      return Object.values(p.devices).find(d => d.name === name);
+    },
+    async addToy(name, wearer, drafts = {}, level = 0, holder) {
+      await this.action("dev_new");
+      if (holder !== undefined) await this.action("dev_pick_ctrl", { controllerId: holder });
+      await this.action("dev_save", {}, { dev_name: name, dev_wearer: wearer, dev_arch: "egg", dev_noise: "whisper", dev_power_max: 100, ...drafts });
+      const id = this.dev(name).deviceId;
+      await this.action("dev_toggle_equip", { deviceId: id });
+      if (level) await this.action("dev_preset", { deviceId: id, value: level });
+      return id;
+    },
+    async messagesRemoved(msg) {
+      deliver("naiphone-core", { type: "naiphone:thread:messagesRemoved", ...msg });
+      await flush(12);
+    },
+    getState() {
+      const raw = storyStorage.get("vibes_state_v1");
+      return raw ? JSON.parse(raw) : null;
+    },
+    getCtx() {
+      return hostState.contextSlots.vibes_live;
+    }
+  };
+}
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed++;
+  console.log(`PASS ${name}`);
+}
+
+await test("1. Manifest registration and persona lock screen", async () => {
+  const h = createVibesHarness({ adultMap: { __PROTAGONIST__: false, char_mira: true } });
+  await h.boot();
+  assert.equal(h.hostState.manifest.appId, "vibes");
+  assert.equal(h.hostState.manifest.adultOnly, true);
+  assert.equal(h.hostState.manifest.version, "1.4.0");
+  assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
+  await h.open();
+  const txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Set your persona's age to 18 or more"));
+  assert.equal(h.getCtx().enabled, false);
+});
+
+await test("2. Add, equip with consent (accept/refuse/limit), zone swap, and max 3 cap", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+
+  // Save hard limit on Mira
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  await h.action("prof_save", {}, { prof_limits: "plug, rear", prof_attitude: "enjoys", prof_reaction: "flustered" });
+
+  // Add egg for Mira -> consent accepts
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Rose Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "whisper", dev_power_max: 100 });
+  let p = h.getState().personas.__PROTAGONIST__;
+  const eggId = Object.keys(p.devices)[0];
+  await h.action("dev_toggle_equip", { deviceId: eggId });
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[eggId].equipped, true);
+
+  // Add plug for Mira -> auto-refused due to limit
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Rear Plug", dev_wearer: "char_mira", dev_arch: "plug", dev_noise: "whisper", dev_power_max: 100 });
+  p = h.getState().personas.__PROTAGONIST__;
+  const plugId = Object.keys(p.devices).find(k => k !== eggId);
+  await h.action("dev_toggle_equip", { deviceId: plugId });
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[plugId].equipped, false);
+  const txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("hard limit"));
+
+  // Add wearable_dual (same zone: internal) -> swaps out egg
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Dual Vibe", dev_wearer: "char_mira", dev_arch: "wearable_dual", dev_noise: "standard", dev_power_max: 100 });
+  p = h.getState().personas.__PROTAGONIST__;
+  const dualId = Object.keys(p.devices).find(k => k !== eggId && k !== plugId);
+  await h.action("dev_toggle_equip", { deviceId: dualId });
+  p = h.getState().personas.__PROTAGONIST__;
+  assert.equal(p.devices[dualId].equipped, true);
+  assert.equal(p.devices[eggId].equipped, false);
+});
+
+await test("3. Audible risk rounding (39 * 0.65 = 25.35 -> silent), Zap, Tease Cut, Stop All", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Whisper Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "whisper", dev_power_max: 100 });
+  const devId = Object.keys(h.getState().personas.__PROTAGONIST__.devices)[0];
+  await h.action("dev_toggle_equip", { deviceId: devId });
+  await h.action("dev_slider", { deviceId: devId }, {}, 39);
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].audibleRisk, "silent");
+
+  // Quick Zap drains 1% battery and sets pendingZap
+  await h.action("dev_zap", { deviceId: devId });
+  let s = h.getState();
+  assert.equal(s.personas.__PROTAGONIST__.devices[devId].battery, 99);
+  assert.equal(s.personas.__PROTAGONIST__.sessions[devId].pendingZap, true);
+  assert.ok(h.getCtx().body.includes("sudden sharp zap"));
+
+  // Verify STOP ALL revokes a non-player contact controller
+  const h2 = createVibesHarness({
+    initialState: {
+      ...h.getState(),
+      personas: {
+        __PROTAGONIST__: {
+          ...h.getState().personas.__PROTAGONIST__,
+          devices: {
+            [devId]: {
+              ...h.getState().personas.__PROTAGONIST__.devices[devId],
+              controllerId: "char_nora",
+              intensity: 65
+            }
+          }
+        }
+      }
+    }
+  });
+  await h2.boot();
+  await h2.open();
+  await h2.action("stop_all");
+  const after = h2.getState().personas.__PROTAGONIST__.devices[devId];
+  assert.equal(after.intensity, 0);
+  assert.equal(after.controllerId, null);
+  assert.equal(after.lastManualStopEpoch, after.controlEpoch);
+});
+
+await test("4. Hook B clock: sync rollback via lastClockTs, phone<->real flip, >=120m shutoff", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "whisper", dev_power_max: 100 });
+  const devId = Object.keys(h.getState().personas.__PROTAGONIST__.devices)[0];
+  await h.action("dev_toggle_equip", { deviceId: devId });
+  await h.action("dev_preset", { deviceId: devId, value: 65 });
+
+  await h.tick(1000, 0, true, "sync");
+  await h.tick(1030, 30, true, "manual_advance");
+  const battAfter30 = h.getState().personas.__PROTAGONIST__.devices[devId].battery;
+  assert.ok(battAfter30 < 100);
+
+  // Undo sends sync with deltaMinutes: 0 and smaller currTimestamp -> no negative drain
+  await h.tick(1010, 0, true, "sync");
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].battery, battAfter30);
+
+  // Flip phone clock off -> switches to real mode cleanly
+  await h.tick(1010, 0, false, "sync");
+  assert.equal(h.getState().clockMode, "real");
+
+  // Flip back on & test large forward jump >= 120 -> shuts off running motor
+  await h.tick(1010, 0, true, "sync");
+  await h.tick(1200, 190, true, "manual_advance");
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].intensity, 0);
+});
+
+await test("5. Standalone context: sections, threadSections, empty sharedBody, mixed group suppressed", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Rose Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "standard", dev_power_max: 100 });
+  const devId = Object.keys(h.getState().personas.__PROTAGONIST__.devices)[0];
+  await h.action("dev_toggle_equip", { deviceId: devId });
+  await h.action("dev_preset", { deviceId: devId, value: 65 });
+
+  const ctx = h.getCtx();
+  assert.equal(ctx.slot, "vibes_live");
+  assert.equal(ctx.sharedBody, "");
+  assert.ok(ctx.sections.some(s => s.characterId === "char_mira"));
+  const miraTid = threadIdFor("__PROTAGONIST__", "char_mira", false);
+  const mixedTid = "grp_mixed";
+  const adultGrpTid = "grp_adults";
+  assert.ok(ctx.threadSections.some(s => s.threadId === miraTid));
+  assert.ok(ctx.threadSections.some(s => s.threadId === adultGrpTid));
+  assert.ok(!ctx.threadSections.some(s => s.threadId === mixedTid));
+});
+
+await test("6. Split undo never restarts toy after manual Stop All", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "whisper", dev_power_max: 100 });
+  const devId = Object.keys(h.getState().personas.__PROTAGONIST__.devices)[0];
+  await h.action("dev_toggle_equip", { deviceId: devId });
+  await h.action("dev_preset", { deviceId: devId, value: 40 });
+
+  // Passage turns it up from 40 -> 60
+  await h.passage({
+    source: "texting",
+    text: "Alex: I turn it up.",
+    threadId: threadIdFor("__PROTAGONIST__", "char_mira", false),
+    msgIds: ["m1"],
+    memberIds: ["__PROTAGONIST__", "char_mira"],
+    inPerson: false
+  });
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].intensity, 60);
+
+  // Player hits STOP ALL
+  await h.action("stop_all");
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].intensity, 0);
+
+  // Remove m1 -> rollback MUST NOT raise intensity back to 40
+  await h.messagesRemoved({ threadId: threadIdFor("__PROTAGONIST__", "char_mira", false), msgIds: ["m1"], reason: "delete" });
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].intensity, 0);
+});
+
+await test("7. adult-changed stops motors, clears context, and disables chat button", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("set_chat_btn", { mode: "modal" });
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "whisper", dev_power_max: 100 });
+  const devId = Object.keys(h.getState().personas.__PROTAGONIST__.devices)[0];
+  await h.action("dev_toggle_equip", { deviceId: devId });
+  await h.action("dev_preset", { deviceId: devId, value: 65 });
+  assert.equal(h.hostState.chatButton.enabled, true);
+
+  await h.adultChanged(false);
+  assert.equal(h.getState().personas.__PROTAGONIST__.devices[devId].intensity, 0);
+  assert.equal(h.getCtx().enabled, false);
+  assert.equal(h.hostState.chatButton.enabled, false);
+});
+
+await test("8. Quick Remote Modal empty state and mute toggle", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const tid = threadIdFor("__PROTAGONIST__", "char_nora", false);
+  await h.command("chat_status_bar", { contactId: "char_nora", threadId: tid, isGroup: false, memberIds: ["__PROTAGONIST__", "char_nora"] });
+  const modal = h.hostState.modals.vibes_quick;
+  assert.ok(modal);
+  assert.ok(collectText({ content: modal.content }).join(" ").includes("Equip / Pair toy for Nora"));
+  await h.action("modal_toggle_mute", { threadId: tid });
+  assert.ok(h.getState().personas.__PROTAGONIST__.mutedThreads.includes(tid));
+});
+
+const ME = "__PROTAGONIST__";
+const TID = threadIdFor(ME, "char_mira", false);
+const chat = (lines, extra = {}) => ({
+  source: "texting",
+  text: lines.map(l => l.text).join("\n"),
+  threadId: TID,
+  msgIds: lines.map(l => l.msgId),
+  memberIds: [ME, "char_mira"],
+  inPerson: false,
+  messages: lines,
+  ...extra
+});
+
+await test("9. Device form draws, keeps typed values, and sets wearer, holder and power limit", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  assert.ok(field(h.hostState.lastRender.root, "dev_power_max"));
+  assert.equal(h.hostState.lastRender.resetDrafts, true);
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" }, { dev_power_max: 60 });
+  assert.equal(field(h.hostState.lastRender.root, "dev_power_max").initialValue, 60);
+  assert.ok(!h.hostState.lastRender.resetDrafts);
+  await h.action("dev_pick_ctrl", { controllerId: "char_nora" }, { dev_power_max: 60, dev_wearer: "char_mira" });
+  const labels = buttons(h.hostState.lastRender.root).map(b => b.text);
+  assert.ok(!labels.includes("Toby"));
+  await h.action("dev_save", {}, { dev_name: "Form Egg", dev_wearer: "char_mira", dev_arch: "egg", dev_noise: "whisper", dev_power_max: 60 });
+  const d = h.dev("Form Egg");
+  assert.equal(d.wearerId, "char_mira");
+  assert.equal(d.controllerId, "char_nora");
+  assert.equal(d.powerMax, 60);
+});
+
+await test("10. Adult content off after a restart of the main script stops every motor", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("set_chat_btn", { mode: "modal" });
+  await h.addToy("Egg", "char_mira", {}, 65);
+  h.hostState.adultContentEnabled = false;
+  await h.hostRestart();
+  assert.equal(h.dev("Egg").intensity, 0);
+  assert.equal(h.getCtx().enabled, false);
+  assert.equal(h.hostState.chatButton.enabled, false);
+});
+
+await test("11. A deleted contact loses toys and profile, and gives up a remote", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("prof_pick", { contactId: "char_nora" });
+  await h.action("prof_save", {}, { prof_limits: "plug" });
+  await h.addToy("Nora Egg", "char_nora", {}, 40);
+  await h.addToy("Mira Egg", "char_mira", {}, 40, "char_nora");
+  h.hostState.contacts.find(c => c.lorebookId === "char_nora").inContacts = false;
+  await h.open();
+  assert.equal(h.dev("Nora Egg"), undefined);
+  assert.equal(h.getState().profiles.char_nora, undefined);
+  assert.equal(h.dev("Mira Egg").controllerId, null);
+  assert.equal(h.dev("Mira Egg").intensity, 0);
+  await h.action("dev_new");
+  assert.ok(!buttons(h.hostState.lastRender.root).some(b => b.text === "Nora"));
+});
+
+await test("12. The consent check runs, fills its instruction, and can refuse", async () => {
+  const h = createVibesHarness({ budgetReply: JSON.stringify({ accepted: false, reply: "Not today." }) });
+  await h.boot();
+  await h.open();
+  await h.addToy("Egg", "char_mira");
+  assert.equal(h.hostState.generateCalls.length, 1);
+  const prompt = JSON.stringify(h.hostState.generateCalls[0]);
+  assert.ok(prompt.includes("Mira") && prompt.includes("Egg") && !prompt.includes("${"));
+  assert.equal(h.dev("Egg").equipped, false);
+});
+
+await test("13. Pattern cues need a control verb", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Egg", "char_mira", {}, 40);
+  const say = async (id, text) => { await h.passage(chat([{ msgId: id, senderId: ME, text }])); return h.dev("Egg").pattern; };
+  assert.equal(await say("a1", "I switch it to pulse."), "pulse");
+  assert.equal(await say("a2", "I turn to wave at her."), "pulse");
+  assert.equal(await say("a3", "She tries to steady herself."), "pulse");
+  assert.equal(await say("a4", "I set it to wave."), "wave");
+  assert.equal(await say("a5", "I change the pattern to escalate"), "escalate");
+  assert.equal(await say("a6", "Pattern: random"), "random");
+  assert.equal(await say("a7", "I flip it to the steady setting."), "steady");
+});
+
+await test("14. Redo of the reply keeps the player's cue, and its prompt does not count the old reply", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("Egg", "char_mira", {}, 40);
+  await h.action("dev_pattern", { deviceId: id, pattern: "escalate" });
+  await h.action("dev_zap", { deviceId: id });
+  await h.passage(chat([{ msgId: "p1", senderId: ME, text: "I turn it up." }, { msgId: "r1", senderId: "char_mira", text: "Oh! I turn it off." }]));
+  assert.equal(h.dev("Egg").intensity, h.dev("Egg").pattern === "escalate" ? 65 : 60);
+  const now = h.dev("Egg").intensity;
+  await h.replyRewrite({ requestId: "q1", phase: "start", contactId: "char_mira", threadId: TID, msgIds: ["r1"], reason: "redo" });
+  assert.deepEqual(h.hostState.ready, ["q1"]);
+  assert.equal(h.dev("Egg").intensity, now);
+  assert.ok(h.getCtx().body.includes("zap"));
+  await h.messagesRemoved({ threadId: TID, msgIds: ["r1"], reason: "redo" });
+  assert.equal(h.dev("Egg").intensity, 60);
+  await h.messagesRemoved({ threadId: TID, msgIds: ["p1"], reason: "delete" });
+  assert.equal(h.dev("Egg").intensity, 40);
+});
+
+await test("15. NovelAI Undo takes the story cue back at once, and keeps a later chat cue", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Egg", "char_mira", {}, 40);
+  const bodyAt40 = h.getCtx().body;
+  const before = h.historyStorage.get("vibes_passages_v1") || [];
+  await h.passage({ source: "story", text: "I turn it up and smile.", memberIds: [ME, "char_mira"] });
+  assert.equal(h.dev("Egg").intensity, 60);
+  h.historyStorage.set("vibes_passages_v1", before);
+  await h.hook("onHistoryNavigated");
+  assert.equal(h.dev("Egg").intensity, 40);
+  assert.equal(h.getCtx().body, bodyAt40);
+
+  await h.passage({ source: "story", text: "I turn it up again.", memberIds: [ME, "char_mira"] });
+  await h.passage(chat([{ msgId: "c1", senderId: ME, text: "I turn it up." }]));
+  assert.equal(h.dev("Egg").intensity, 80);
+  h.historyStorage.set("vibes_passages_v1", before);
+  await h.hook("onHistoryNavigated");
+  assert.equal(h.dev("Egg").intensity, 60);
+  await h.messagesRemoved({ threadId: TID, msgIds: ["c1"], reason: "delete" });
+  assert.equal(h.dev("Egg").intensity, 40);
+});
+
+await test("16. Quick modal: only toys of this chat, forced open, and Take remote", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Mira Egg", "char_mira", {}, 40);
+  const id = await h.addToy("Nora Egg", "char_nora", {}, 40);
+  const open = who => h.command("chat_status_bar", { contactId: who, threadId: threadIdFor(ME, who, false), isGroup: false, memberIds: [ME, who] });
+  const text = () => collectText({ content: h.hostState.modals.vibes_quick.content }).join(" ");
+  await open("char_nora");
+  assert.ok(text().includes("Nora Egg") && !text().includes("Mira Egg"));
+  await h.action("modal_disconnect", { deviceId: id }, {}, undefined, "vibes_quick");
+  assert.equal(h.dev("Nora Egg").controllerId, null);
+  await h.action("dev_take", { deviceId: id }, {}, undefined, "vibes_quick");
+  assert.equal(h.dev("Nora Egg").controllerId, ME);
+  await h.action("modal_open_app", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.lastRender.forceOpen, true);
+});
+
+await test("17. A contact who holds the remote controls the toy in chat and story", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("My Egg", ME, {}, 40, "char_mira");
+  await h.passage(chat([{ msgId: "x1", senderId: ME, text: "I turn it up." }, { msgId: "x2", senderId: "char_mira", text: "Mira turns it down." }]));
+  assert.equal(h.dev("My Egg").intensity, 20);
+  await h.passage({ source: "story", text: "I turn it off. Then Mira turns it up.", memberIds: [ME, "char_mira"] });
+  assert.equal(h.dev("My Egg").intensity, 40);
+});
+
+await test("18. Profile text does not move to the next contact, and the battery banner names the toy", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  assert.equal(h.hostState.lastRender.resetDrafts, true);
+  const id = await h.addToy("Banner Egg", "char_mira", {}, 100);
+  await h.tick(1000, 0, true, "sync");
+  for (let t = 1060; t <= 2200 && h.dev("Banner Egg").battery > 0; t += 60) {
+    await h.tick(t, 60);
+    if (h.dev("Banner Egg").battery > 0) await h.action("dev_preset", { deviceId: id, value: 100 });
+  }
+  assert.equal(h.dev("Banner Egg").battery, 0);
+  assert.ok(h.hostState.banners.some(b => b.includes("Banner Egg")));
+});
+
+await test("19. A swiped reply counts with its new text, also after the check button", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("My Egg", ME, {}, 40, "char_mira");
+  await h.passage(chat([{ msgId: "p", senderId: ME, text: "Hi." }, { msgId: "r", senderId: "char_mira", text: "Mira turns it up." }]));
+  assert.equal(h.dev("My Egg").intensity, 60);
+  h.hostState.thread = [{ id: "p", senderId: ME, text: "Hi." }, { id: "r", senderId: "char_mira", text: "Mira turns it down." }];
+  await h.messagesRemoved({ contactId: "char_mira", threadId: TID, msgIds: ["r"], reason: "swipe" });
+  assert.equal(h.dev("My Egg").intensity, 20);
+  h.hostState.thread[1].id = "r2";
+  await h.messagesRemoved({ contactId: "char_mira", threadId: TID, msgIds: ["r"], reason: "swipe" });
+  assert.equal(h.dev("My Egg").intensity, 20);
+  await h.messagesRemoved({ contactId: "char_mira", threadId: TID, msgIds: ["r2"], reason: "delete" });
+  assert.equal(h.dev("My Egg").intensity, 40);
+});
+
+await test("20. Nobody underage near the chat or the story", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Egg", "char_mira", {}, 40);
+  await h.passage(chat([{ msgId: "n1", senderId: ME, text: "I turn it up." }], { nearbyIds: ["char_kid"] }));
+  await h.passage({ source: "story", text: "I turn it up.", nearbyIds: ["char_kid"] });
+  assert.equal(h.dev("Egg").intensity, 40);
+});
+
+await test("21. Pulse bus: ready, setStimulus, live-queried tease_cut, Quick Zap + revert", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("Pulse Egg", "char_mira", {}, 65);
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const setMsg = h.hostState.broadcasts.find(b => b.type === "naiphone:intimacy:setStimulus" && b.stimulusId === `vibes:${id}`);
+  assert.ok(setMsg, "Expected setStimulus on Pulse ready");
+  assert.equal(setMsg.intensity, 65);
+  assert.equal(/[0-9]/.test(setMsg.label), false, "Pulse label must have no digits");
+
+  // Quick Zap emits applyEvent excitation_delta; undo emits revert
+  await h.action("dev_zap", { deviceId: id });
+  const zapEv = h.hostState.broadcasts.find(b => b.type === "naiphone:intimacy:applyEvent" && b.event === "excitation_delta");
+  assert.ok(zapEv && zapEv.eventId, "Expected Quick Zap applyEvent");
+  await h.passage({ source: "story", text: "A brief moment passes in silence.", characterIds: ["char_mira"] });
+  const hashes = h.getHashes();
+  h.setHashes(hashes.slice(0, -1));
+  await h.navigate();
+  const revEv = h.hostState.broadcasts.find(b => b.type === "naiphone:intimacy:applyEvent" && b.event === "revert" && b.eventId === zapEv.eventId);
+  assert.ok(revEv, "Expected revert event on undo");
+
+  // Live-queried Tease Cut at arousal 78 sends clearStimulus(tease_cut) + applyEvent(tease_cut)
+  await h.action("dev_preset", { deviceId: id, value: 65 });
+  await h.deliver("naiphone-ext-pulse", {
+    type: "naiphone:intimacy:result",
+    providerId: "pulse",
+    snapshots: { char_mira: { arousal: 78, arousalBand: "high", composure: 40, profileSummary: { toyResponse: "strong", riskThrill: false } } },
+    mutedThreadIds: []
+  });
+  await h.action("dev_cut", { deviceId: id });
+  const cutClear = h.hostState.broadcasts.find(b => b.type === "naiphone:intimacy:clearStimulus" && b.reason === "tease_cut");
+  assert.ok(cutClear, "Expected clearStimulus with reason tease_cut");
+});
+
+await test("22. Pulse events: Auto-Edge loop, Overstim Guard gentle_hold vs overstimulated stop", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.deliver("naiphone-ext-pulse", {
+    type: "naiphone:intimacy:result",
+    snapshots: { char_mira: { arousal: 50, arousalBand: "high", composure: 50, profileSummary: {} } },
+    mutedThreadIds: []
+  });
+  const id = await h.addToy("Edge Toy", "char_mira", {}, 65);
+  await h.action("nav", { screen: "programs" });
+  await h.action("prog_pick_dev", { deviceId: id });
+  await h.action("ae_toggle", { deviceId: id });
+  assert.equal(h.dev("Edge Toy").edgingCap, true);
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:event", characterId: "char_mira", kind: "edge_reached" });
+  assert.equal(h.dev("Edge Toy").intensity, 0, "Auto-Edge should cut on edge_reached");
+  // Pause is 2 turns -> resume after 2 passages
+  await h.passage({ source: "story", text: "Turn one passes calmly." });
+  assert.equal(h.dev("Edge Toy").intensity, 0);
+  await h.passage({ source: "story", text: "Turn two passes calmly." });
+  assert.equal(h.dev("Edge Toy").intensity, 65, "Auto-Edge should resume after pause");
+
+  // Overstim Guard: climax in gentle_hold drops to 10; overstimulated always stops to 0
+  await h.action("set_hold_mode", { mode: "gentle_hold" });
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:event", characterId: "char_mira", kind: "climax" });
+  assert.equal(h.dev("Edge Toy").intensity, 10);
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:event", characterId: "char_mira", kind: "overstimulated" });
+  assert.equal(h.dev("Edge Toy").intensity, 0);
+});
+
+await test("23. Pulse-connected context anti-duplication and pulseMutedThreads fallback", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Mira Vibe", "char_mira", {}, 65);
+  await h.deliver("naiphone-ext-pulse", {
+    type: "naiphone:intimacy:result",
+    snapshots: { char_mira: { arousal: 60, arousalBand: "high", composure: 50, profileSummary: {} } },
+    mutedThreadIds: []
+  });
+  const ctx = h.getCtx();
+  const ts = ctx.threadSections.find(s => s.threadId === TID);
+  assert.equal(ts, undefined, "Running device should not duplicate Pulse stimulus context");
+
+  // When Pulse mutes the thread, Vibes falls back to standalone context for that thread
+  await h.deliver("naiphone-ext-pulse", {
+    type: "naiphone:intimacy:result",
+    snapshots: {},
+    mutedThreadIds: [TID]
+  });
+  const ts2 = h.getCtx().threadSections.find(s => s.threadId === TID);
+  assert.ok(ts2 && ts2.body.includes("Mira Vibe"), "Should emit standalone context when Pulse muted thread");
+});
+
+await test("24. Timed programs multi-step wrap (repeat) and completion (non-repeat)", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.tick(1000, 0, true, "sync");
+  const id = await h.addToy("Prog Toy", "char_mira", {}, 0);
+  await h.action("nav", { screen: "programs" });
+  await h.action("prog_pick_dev", { deviceId: id });
+  await h.action("prog_start", { programId: "slow_warmup" });
+  assert.equal(h.dev("Prog Toy").intensity, 20);
+  // Advance 22m -> should skip step 0 (10m) and step 1 (10m) into step 2 (65 wave)
+  await h.tick(1022, 22);
+  assert.equal(h.dev("Prog Toy").intensity, 65);
+  assert.equal(h.dev("Prog Toy").pattern, "wave");
+  // Moving slider cancels program
+  await h.action("dev_preset", { deviceId: id, value: 40 });
+  const p = h.getState().personas[ME];
+  assert.equal(p.sessions[id].activeProgramId, null);
+});
+
+await test("25. Synced twin toys: mirror mode and haptic_link Pulse-offline fallback", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const idA = await h.addToy("Alex Ring", ME, { dev_arch: "ring", dev_power_max: 100 }, 0);
+  const idB = await h.addToy("Mira Egg", "char_mira", { dev_arch: "egg", dev_power_max: 80 }, 0);
+  await h.action("dev_edit", { deviceId: idA });
+  await h.action("dev_pick_sync", { deviceId: idB });
+  await h.action("dev_pick_sync_mode", { mode: "mirror" });
+  await h.action("dev_save", {}, { dev_name: "Alex Ring", dev_wearer: ME, dev_arch: "ring", dev_noise: "standard", dev_power_max: 100 });
+  await h.action("dev_preset", { deviceId: idA, value: 90 });
+  assert.equal(h.dev("Mira Egg").intensity, 80, "Mirror should independently clamp to partner powerMax");
+  await h.action("stop_all");
+  assert.equal(h.dev("Alex Ring").syncWithDeviceId, idB, "Stop All must preserve sync link");
+
+  // haptic_link sends setLink when Pulse connected and does not double-send setStimulus
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.action("dev_edit", { deviceId: idA });
+  await h.action("dev_pick_sync", { deviceId: idB });
+  await h.action("dev_pick_sync_mode", { mode: "haptic_link" });
+  await h.action("dev_save", {}, { dev_name: "Alex Ring", dev_wearer: ME, dev_arch: "ring", dev_noise: "standard", dev_power_max: 100 });
+  const linkMsg = h.hostState.broadcasts.find(b => b.type === "naiphone:intimacy:setLink");
+  assert.ok(linkMsg && linkMsg.direction === "two_way", "Expected setLink for haptic_link");
+});
+
+await test("26. Hook A: concealed never writes, fallback removes, locked self-removal guard", async () => {
+  const h = createVibesHarness({ addOutfitFallback: true });
+  await h.boot();
+  await h.open();
+  // Concealed egg never calls addOutfitItem even if dev_hook_a passed
+  const eggId = await h.addToy("Hidden Egg", "char_mira", { dev_arch: "egg", dev_hook_a: true }, 0);
+  assert.equal(h.hostState.outfitAdds.length, 0);
+
+  // Exposed wand with hookAEnabled writes and removes even when fallback: true
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_save", {}, { dev_name: "Silver Wand", dev_wearer: "char_mira", dev_arch: "wand", dev_noise: "loud", dev_power_max: 100, dev_hook_a: true });
+  const wandId = h.dev("Silver Wand").deviceId;
+  await h.action("dev_toggle_equip", { deviceId: wandId });
+  assert.equal(h.hostState.outfitAdds.length, 1);
+  assert.equal(h.dev("Silver Wand").inOutfitApp, true);
+  assert.equal(h.dev("Silver Wand").outfitFallback, true);
+  await h.action("dev_toggle_equip", { deviceId: wandId });
+  assert.equal(h.hostState.outfitRemoves.length, 1);
+  assert.equal(h.dev("Silver Wand").inOutfitApp, false);
+
+  // Locked plug ignores wearer self-removal cue
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_pick_keyholder", { id: ME });
+  await h.action("dev_save", {}, { dev_name: "Locked Plug", dev_wearer: "char_mira", dev_arch: "plug", dev_noise: "whisper", dev_power_max: 100 });
+  const plugId = h.dev("Locked Plug").deviceId;
+  await h.action("dev_toggle_equip", { deviceId: plugId });
+  await h.passage(chat([{ msgId: "l1", senderId: "char_mira", text: "Mira pulls it out." }]));
+  assert.equal(h.dev("Locked Plug").equipped, true, "Locked toy must ignore self-removal");
+  void eggId;
+});
+
+await test("27. Hook D: ordered ambient noise masking and Bluetooth range", async () => {
+  const h = createVibesHarness({
+    locations: {
+      __PROTAGONIST__: { source: "mapr", locationId: "loc_club", locationName: "Neon Club", placeCategory: "nightlife", isPublic: true, locationProvider: { running: true }, enabledForApp: true },
+      char_mira: { source: "mapr", locationId: "loc_club", locationName: "Neon Club", placeCategory: "nightlife", isPublic: true, locationProvider: { running: true }, enabledForApp: true }
+    }
+  });
+  await h.boot();
+  await h.open();
+  // standard noise 80 - 25 (nightlife) = 55 -> quiet (would be audible without masking)
+  const id = await h.addToy("Club Vibe", "char_mira", { dev_arch: "wearable_dual", dev_noise: "standard" }, 80);
+  assert.equal(h.dev("Club Vibe").audibleRisk, "quiet");
+
+  // Switch to Bluetooth and move Mira to a different location -> pauses outOfRange
+  await h.action("dev_edit", { deviceId: id });
+  await h.action("dev_pick_conn", { mode: "bluetooth" });
+  await h.action("dev_save", {}, { dev_name: "Club Vibe", dev_wearer: "char_mira", dev_arch: "wearable_dual", dev_noise: "standard", dev_power_max: 100 });
+  h.hostState.locations.char_mira = { source: "mapr", locationId: "loc_home", locationName: "Home", placeCategory: "home", isPublic: false, locationProvider: { running: true }, enabledForApp: true };
+  await h.deliver("mapr", { type: "naiphone:location:invalidated" });
+  assert.equal(h.dev("Club Vibe").outOfRange, true);
+  assert.equal(h.dev("Club Vibe").intensity, 0);
+});
+
+await test("28. Streamr Tip-Vibe direct intercept, dedupe, goalBurst, and stream clear", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.tick(1000, 0, true, "sync");
+  await h.addToy("Stream Egg", "char_mira", {}, 20, "stream");
+  await h.deliver("naiphone-ext-streamr", {
+    type: "naiphone:stream:pushState",
+    appId: "streamr",
+    targetScriptId: "naiphone-core",
+    streamId: 101,
+    streamerId: "char_mira",
+    guestIds: [],
+    recentChat: [{ kind: "superchat", authorName: "Fan1", amount: 250, text: "Go!" }],
+    goal: { label: "Goal", currentCredits: 100, targetCredits: 500 }
+  });
+  assert.equal(h.dev("Stream Egg").intensity, 80, "Big tip tier should trigger 80% burst");
+  // Burst expires while live -> restores 20%
+  await h.tick(1004, 4);
+  assert.equal(h.dev("Stream Egg").intensity, 20);
+  // Goal completion triggers goalBurst (100%)
+  await h.deliver("naiphone-ext-streamr", {
+    type: "naiphone:stream:pushState",
+    appId: "streamr",
+    targetScriptId: "naiphone-core",
+    streamId: 101,
+    streamerId: "char_mira",
+    guestIds: [],
+    recentChat: [{ kind: "superchat", authorName: "Fan1", amount: 250, text: "Go!" }],
+    goal: { label: "Goal", currentCredits: 500, targetCredits: 500 }
+  });
+  assert.equal(h.dev("Stream Egg").intensity, 100, "Goal completion should trigger goalBurst");
+  // Stream end stops at 0
+  await h.deliver("naiphone-ext-streamr", { type: "naiphone:stream:clear", appId: "streamr", targetScriptId: "naiphone-core" });
+  assert.equal(h.dev("Stream Egg").intensity, 0);
+});
+
+await test("29. ## vibes: lore tags, risk_thrill conflict, and <<<VIBES_DATA>>> round-trip", async () => {
+  const h = createVibesHarness({
+    loreEntries: [{
+      id: "char_mira",
+      displayName: "Mira",
+      text: "## vibes:owns=egg,panty vibes:style=strict vibes:public_play=thrill vibes:limits=public_removal\n## pulse:risk_thrill=false"
+    }]
+  });
+  await h.boot();
+  await h.open();
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  const profText = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(profText.includes("Conflict: Vibes public_play is 'thrill'"), "Expected risk_thrill conflict warning");
+
+  await h.addToy("Export Egg", "char_mira", {}, 0);
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  assert.ok(saved, "Expected <<<VIBES_DATA>>> entry saved");
+
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("nav", { screen: "settings" });
+  await h2.action("data_load");
+  assert.ok(h2.dev("Export Egg"), "Expected Export Egg imported from <<<VIBES_DATA>>>");
+});
+
+await test("30. naiphone:vibes:* bus (ready, query, command authorization, stop, ttlMinutes)", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.tick(1000, 0, true, "sync");
+  const id = await h.addToy("Bus Egg", "char_mira", {}, 0, "char_nora");
+  assert.ok(h.hostState.broadcasts.some(b => b.type === "naiphone:vibes:ready"));
+
+  await h.deliver("other-app", { type: "naiphone:vibes:query", requestId: "vq1", wearerIds: ["char_mira"] });
+  const qRes = h.hostState.broadcasts.find(b => b.type === "naiphone:vibes:result" && b.requestId === "vq1");
+  assert.ok(qRes && qRes.devices.length === 1 && qRes.devices[0].deviceId === id);
+
+  // Wrong controller rejected
+  await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "vc1", source: "other", controllerId: "char_mira", action: "set", deviceId: id, intensity: 50 });
+  const ackBad = h.hostState.broadcasts.find(b => b.type === "naiphone:vibes:commandAck" && b.requestId === "vc1");
+  assert.equal(ackBad.ok, false);
+
+  // Matching controller allowed with ttlMinutes
+  await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "vc2", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 55, ttlMinutes: 10 });
+  const ackOk = h.hostState.broadcasts.find(b => b.type === "naiphone:vibes:commandAck" && b.requestId === "vc2");
+  assert.equal(ackOk.ok, true);
+  assert.equal(h.dev("Bus Egg").intensity, 55);
+  await h.tick(1010, 10);
+  assert.equal(h.dev("Bus Egg").intensity, 0, "External command ttlMinutes should auto-stop");
+
+  // Stop is always allowed regardless of controllerId
+  await h.action("dev_preset", { deviceId: id, value: 40 });
+  await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "vc3", source: "other", action: "stop", deviceId: id });
+  const ackStop = h.hostState.broadcasts.find(b => b.type === "naiphone:vibes:commandAck" && b.requestId === "vc3");
+  assert.equal(ackStop.ok, true);
+  assert.equal(h.dev("Bus Egg").intensity, 0);
+});
+
+await test("31. Theme safety, Settings public-only integrations, Overstim disabled state, Lock Re-check", async () => {
+  const hLock = createVibesHarness({ adultMap: { __PROTAGONIST__: false } });
+  await hLock.boot();
+  await hLock.open();
+  assert.ok(buttons(hLock.hostState.lastRender.root).some(b => b.text === "Re-check"));
+  assert.equal(hLock.hostState.lastRender.bodyStyle.background, "#111018");
+
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  assert.equal(h.hostState.lastRender.bodyStyle.background, "#111018");
+  await h.action("nav", { screen: "settings" });
+  const setBtns = buttons(h.hostState.lastRender.root);
+  for (const name of ["pulse: on", "dressr: on", "mapr: on", "streamr: on"]) {
+    assert.ok(setBtns.some(b => b.text === name), `Settings must include ${name}`);
+  }
+  const toggles = setBtns.map(b => String(b.text || "")).filter(t => /^[a-z]+: (on|off)$/.test(t));
+  assert.deepEqual(toggles.sort(), ["dressr: on", "mapr: on", "pulse: on", "streamr: on"], "Settings must list only these apps");
+  await h.action("set_toggle", {}, { set_overstim: false });
+  const holdBtns = buttons(h.hostState.lastRender.root).filter(b => b.actionId === "set_hold_mode");
+  assert.ok(holdBtns.length === 2 && holdBtns.every(b => b.disabled === true), "Overstim hold buttons must disable when guard is off");
+
+  await h.action("set_chat_btn", { mode: "modal" });
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  const modalRoot = h.hostState.modals.vibes_quick.content[0];
+  assert.equal(modalRoot.style.background, "#111018", "Quick Modal should wrap content in dark theme-safe container");
+});
+
+await test("32. Live archetype picker, haptic_link config controls, and 2-step delete confirm", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const idA = await h.addToy("Partner Ring", ME, { dev_arch: "ring" }, 0);
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_fold_adv");
+  await h.action("dev_pick_arch", { archetype: "chastity_vibe" });
+  const formText = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(formText.includes("Hook A outfit sync") && formText.includes("Keyholder"), "Hook A and Keyholder should show before saving new chastity_vibe");
+  await h.action("dev_pick_sync", { deviceId: idA });
+  await h.action("dev_pick_sync_mode", { mode: "haptic_link" });
+  await h.action("dev_pick_sync_str", { strength: 1.5 });
+  await h.action("dev_pick_sync_climax", { mode: "can_climax" });
+  await h.action("dev_save", {}, { dev_name: "Cage Vibe", dev_power_max: 100 });
+  const saved = h.dev("Cage Vibe");
+  assert.equal(saved.archetype, "chastity_vibe");
+  assert.equal(saved.syncConfig.strength, 1.5);
+  assert.equal(saved.syncConfig.climaxMode, "can_climax");
+
+  // 2-step delete confirm
+  await h.action("dev_delete", { deviceId: saved.deviceId });
+  assert.ok(h.dev("Cage Vibe"), "First Delete tap must ask for confirmation");
+  assert.ok(buttons(h.hostState.lastRender.root).some(b => b.text === "Confirm delete?"));
+  await h.action("dev_delete_confirm", { deviceId: saved.deviceId });
+  assert.equal(h.dev("Cage Vibe"), undefined, "Confirm delete must remove the device");
+});
+
+await test("33. Profile case-insensitive save, Auto-Edge controls, and single-preset highlight", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  await h.action("prof_save", {}, { prof_style: "Tease", prof_attitude: "Shy", prof_limits: "pain" });
+  const txtAfter = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txtAfter.includes("Profile saved."), "Profile save should show confirmation banner");
+  const ov = h.getState().profiles.char_mira.overrides;
+  assert.equal(ov.style, "tease");
+  assert.equal(ov.wearAttitude, "shy");
+
+  // Single-preset highlight when powerMax is 60 and intensity is 60
+  const id = await h.addToy("Low Max Egg", "char_mira", { dev_power_max: 60 }, 60);
+  await h.action("nav", { screen: "remote" });
+  const presets = buttons(h.hostState.lastRender.root).filter(b => b.actionId === "dev_preset");
+  const activePresets = presets.filter(b => b.style && b.style.background === "#be185d");
+  assert.equal(activePresets.length, 1, "Only one preset button should highlight at powerMax");
+  assert.equal(activePresets[0].text, "Max");
+
+  // Auto-Edge parameter adjustments
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.action("nav", { screen: "programs" });
+  await h.action("prog_pick_dev", { deviceId: id });
+  await h.action("ae_adj", { deviceId: id, field: "targetEdges", delta: 2 });
+  await h.action("ae_pattern", { deviceId: id, pattern: "pulse" });
+  const ae = h.getState().personas[ME].sessions[id].autoEdge;
+  assert.equal(ae.targetEdges, 5);
+  assert.equal(ae.resumePattern, "pulse");
+});
+
+const OWN_LORE = [
+  { id: "char_mira", displayName: "Mira", text: "## vibes:owns=egg,panty" },
+  { id: ME, displayName: "Alex", text: "## vibes:owns=plug" }
+];
+const chips = (node, actionId) => buttons(node).filter(b => b.actionId === actionId && (b.payload || {}).archetype).map(b => b.text);
+
+await test("34. Device form: the chosen wearer's toys and your toys are options", async () => {
+  const h = createVibesHarness({ loreEntries: OWN_LORE });
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "My Ring", dev_wearer: ME, dev_arch: "ring", dev_power_max: 60 });
+  const ringId = h.dev("My Ring").deviceId;
+  const form = () => h.hostState.lastRender.root;
+
+  await h.action("dev_new");
+  assert.equal(chips(form(), "dev_pick_toy").length, 2, "My Ring and my plug");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  const txt = collectText(form()).join("|");
+  assert.ok(txt.includes("Mira's toys") && txt.includes("Your toys"));
+  assert.equal(chips(form(), "dev_pick_toy").length, 4, "Mira's egg and panty, my ring and plug");
+  await h.action("dev_pick_wearer", { wearerId: "char_nora" });
+  assert.ok(!collectText(form()).join("|").includes("Nora's toys"));
+  assert.equal(chips(form(), "dev_pick_toy").length, 2);
+
+  // A stored toy of mine goes to Mira and stays mine.
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_pick_toy", { wearerId: "char_mira", ownerId: ME, deviceId: ringId, archetype: "ring" });
+  assert.equal(field(form(), "dev_name").initialValue, "My Ring");
+  assert.equal(field(form(), "dev_power_max").initialValue, 60);
+  await h.action("dev_save", {}, { dev_name: "My Ring", dev_power_max: 60 });
+  assert.equal(h.dev("My Ring").deviceId, ringId);
+  assert.equal(h.dev("My Ring").wearerId, "char_mira");
+  assert.equal(h.dev("My Ring").ownerId, ME);
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_nora" });
+  assert.ok(chips(form(), "dev_pick_toy").includes("My Ring"), "My toy is an option for the next wearer too");
+
+  // An owned type makes a toy with the right owner. A new wearer drops the toy of the last wearer.
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_pick_toy", { wearerId: "char_mira", ownerId: "char_mira", deviceId: "", archetype: "panty" });
+  await h.action("dev_pick_wearer", { wearerId: "char_nora" });
+  await h.action("dev_save", {}, { dev_name: "Nora Panty", dev_power_max: 100 });
+  assert.equal(h.dev("Nora Panty").ownerId, "char_nora");
+
+  // Edit shows its one toy only.
+  await h.action("dev_edit", { deviceId: ringId });
+  assert.equal(chips(form(), "dev_pick_toy").length, 0);
+});
+
+await test("35. Quick modal: give their toy or your toy, refusal, and the owner after a delete", async () => {
+  const h = createVibesHarness({ loreEntries: OWN_LORE });
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_save", {}, { dev_name: "My Ring", dev_wearer: ME, dev_arch: "ring", dev_power_max: 100 });
+  const ringId = h.dev("My Ring").deviceId;
+  const modal = () => ({ content: h.hostState.modals.vibes_quick.content });
+  const give = payload => h.action("modal_give_toy", { wearerId: "char_mira", ...payload }, {}, undefined, "vibes_quick");
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  assert.equal(chips(modal(), "modal_give_toy").length, 4);
+
+  h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: "No way." });
+  await give({ ownerId: ME, deviceId: ringId, archetype: "ring" });
+  assert.equal(h.dev("My Ring").wearerId, ME, "A refused toy stays with its owner");
+  assert.ok(collectText(modal()).join("|").includes("No way."));
+  const count = Object.keys(h.getState().personas[ME].devices).length;
+  await give({ ownerId: "char_mira", deviceId: "", archetype: "egg" });
+  assert.equal(Object.keys(h.getState().personas[ME].devices).length, count, "A refused type makes no toy");
+
+  h.hostState.budgetReply = JSON.stringify({ accepted: true, reply: "Okay." });
+  await give({ ownerId: ME, deviceId: ringId, archetype: "ring" });
+  assert.ok(h.dev("My Ring").equipped && h.dev("My Ring").wearerId === "char_mira" && h.dev("My Ring").ownerId === ME);
+  await give({ ownerId: "char_mira", deviceId: "", archetype: "egg" });
+  const worn = Object.values(h.getState().personas[ME].devices).filter(d => d.equipped);
+  assert.equal(worn.length, 2);
+  assert.equal(worn.find(d => d.archetype === "egg").ownerId, "char_mira");
+  assert.equal(chips(modal(), "modal_give_toy").length, 2, "Worn toys are no longer options");
+
+  // A toy that I wear is an option too. It moves only after a yes.
+  const eggId = await h.addToy("My Nipple", ME, { dev_arch: "nipple" }, 40);
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  await h.action("modal_wearer", { wearerId: "char_mira" }, {}, undefined, "vibes_quick");
+  assert.ok(chips(modal(), "modal_give_toy").includes("My Nipple (on you)"));
+  h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: "No." });
+  await give({ ownerId: ME, deviceId: eggId, archetype: "nipple" });
+  assert.ok(h.dev("My Nipple").equipped && h.dev("My Nipple").wearerId === ME && h.dev("My Nipple").intensity === 40);
+  h.hostState.budgetReply = JSON.stringify({ accepted: true, reply: "Okay." });
+  await give({ ownerId: ME, deviceId: eggId, archetype: "nipple" });
+  assert.ok(h.dev("My Nipple").equipped && h.dev("My Nipple").wearerId === "char_mira" && h.dev("My Nipple").intensity === 0);
+
+  // Group: a tab for each member.
+  await h.command("chat_status_bar", { contactId: "grp_adults", threadId: "grp_adults", isGroup: true, memberIds: [ME, "char_mira", "char_nora"] });
+  await h.action("modal_wearer", { wearerId: "char_nora" }, {}, undefined, "vibes_quick");
+  assert.ok(collectText(modal()).join("|").includes("Nora wears no toy yet."));
+  assert.deepEqual(chips(modal(), "modal_give_toy").sort(), ["My Nipple (on Mira)", "My Ring (on Mira)", "Vibrating Plug"]);
+
+  // The owner stays in the data block.
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("data_load");
+  assert.equal(h2.dev("My Ring").ownerId, ME);
+  assert.equal(h2.dev("My Ring").wearerId, "char_mira");
+
+  // Mira is deleted: my ring comes back, her egg goes.
+  h.hostState.contacts.find(c => c.lorebookId === "char_mira").inContacts = false;
+  await h.open();
+  assert.equal(h.dev("My Ring").wearerId, ME);
+  assert.equal(h.dev("My Ring").equipped, false);
+  assert.equal(Object.keys(h.getState().personas[ME].devices).length, 2);
+});
+
+await test("36. The player's toy, on or off: hidden from contacts who are apart, not from the controller", async () => {
+  const place = (locationId, areaName = "Room") => ({ source: "provider", locationId, locationName: locationId, areaName, placeCategory: "home", isPublic: false });
+  const ready = h => h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const body = (h, tid) => (h.getCtx()?.threadSections || []).find(s => s.threadId === tid)?.body || "";
+  const note = "Alex is wearing a paired My Egg (currently off";
+
+  for (const pulse of [true, false]) {
+    const h = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+    await h.boot();
+    await h.open();
+    if (pulse) await ready(h);
+    await h.addToy("My Egg", ME);
+    assert.equal(body(h, TID), "", "apart");
+    assert.equal(body(h, "grp_adults"), "", "a text group");
+    assert.ok(h.getCtx().sections.some(s => s.characterId === ME), "the story keeps it");
+
+    // The same house, but another room. Then the same room.
+    h.hostState.locations.char_mira = place("home", "Kitchen");
+    await h.deliver("mapr", { type: "naiphone:location:invalidated" });
+    assert.equal(body(h, TID), "", "another room");
+    h.hostState.locations.char_mira = place("home");
+    await h.deliver("mapr", { type: "naiphone:location:invalidated" });
+    assert.ok(body(h, TID).includes(pulse ? note : "My Egg"), "the same room");
+  }
+
+  // A running toy, when Vibes describes it: without Pulse, and in a chat that is muted in Pulse.
+  for (const pulse of [false, true]) {
+    const r = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+    await r.boot();
+    await r.open();
+    if (pulse) {
+      await ready(r);
+      await r.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", snapshots: {}, mutedThreadIds: [TID] });
+    }
+    await r.addToy("My Egg", ME, {}, 65);
+    assert.equal(body(r, TID), "", "running, apart");
+    r.hostState.locations.char_mira = place("home");
+    await r.deliver("mapr", { type: "naiphone:location:invalidated" });
+    assert.ok(body(r, TID).includes("My Egg"), "running, the same room");
+  }
+  const rc = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+  await rc.boot();
+  await rc.open();
+  await rc.addToy("My Egg", ME, {}, 65, "char_mira");
+  assert.ok(body(rc, TID).includes("You control Alex's My Egg."), "running, the controller is apart");
+
+  // Mira controls the toy, and she is apart.
+  const c = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
+  await c.boot();
+  await c.open();
+  await ready(c);
+  await c.addToy("My Egg", ME, {}, 0, "char_mira");
+  assert.ok(body(c, TID).includes("You control Alex's My Egg. Current setting: currently off."));
+
+  // Places are unknown: the last message decides. The toy of Mira herself always shows.
+  const u = createVibesHarness();
+  await u.boot();
+  await u.open();
+  await ready(u);
+  await u.addToy("My Egg", ME);
+  await u.addToy("Her Egg", "char_mira");
+  const say = inPerson => u.passage({ source: "chat", text: "Hello there.", threadId: TID, contactId: "char_mira", memberIds: [ME, "char_mira"], inPerson });
+  assert.ok(!body(u, TID).includes("My Egg") && body(u, TID).includes("Her Egg"));
+  await say(true);
+  assert.ok(body(u, TID).includes(note));
+  await say(false);
+  assert.ok(!body(u, TID).includes("My Egg"));
+});
+
+await test("37. Advanced stays open, a closed section keeps its values, and no part takes a theme color", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const root = () => h.hostState.lastRender.root;
+  const kinds = (n, out = []) => { out.push(n.kind); (n.content || []).forEach(c => kinds(c, out)); return out; };
+  await h.action("dev_new");
+  assert.equal(field(root(), "dev_note"), null, "closed at first");
+  await h.action("dev_fold_adv");
+  assert.ok(field(root(), "dev_note"));
+  await h.action("dev_pick_conn", { mode: "bluetooth" }, { dev_note: "Pink", dev_drain_hr: 33, dev_push_ref: true });
+  assert.ok(field(root(), "dev_note"), "a chip keeps the section open");
+  await h.action("dev_fold_adv", {}, { dev_note: "Pink one", dev_drain_hr: 33, dev_push_ref: true, dev_knows_ctrl: false });
+  assert.equal(field(root(), "dev_note"), null);
+  // The host sends no values of a closed section.
+  await h.action("dev_save", {}, { dev_name: "Keep Egg", dev_power_max: 90 });
+  const d = h.dev("Keep Egg");
+  assert.deepEqual([d.note, d.batteryDrainPerHour, d.pushThroughRefractory, d.knowsController, d.connectionMode, d.powerMax], ["Pink one", 33, true, false, "bluetooth", 90]);
+  await h.action("dev_edit", { deviceId: d.deviceId });
+  assert.equal(field(root(), "dev_note").initialValue, "Pink one", "open, because a value is set");
+  assert.ok(!kinds(root()).includes("collapsibleSection"));
+  await h.action("nav", { screen: "settings" });
+  assert.ok(!collectText(root()).join("|").includes("no equipped eligible"));
+  await h.action("set_fold_preview");
+  assert.ok(collectText(root()).join("|").includes("no equipped eligible"));
+  assert.ok(!kinds(root()).includes("collapsibleSection"));
+});
+
+await test("38. A new group gets its text at once, also from a host without the signal", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.addToy("Egg", "char_mira", {}, 40);
+  const has = id => h.getCtx().threadSections.some(s => s.threadId === id);
+  h.hostState.contacts.push({ lorebookId: "grp_new", displayName: "New", isGroup: true, memberIds: [ME, "char_mira"] });
+  await h.deliver("naiphone-core", { type: "naiphone:contacts:changed" });
+  assert.ok(has("grp_new"));
+  h.hostState.contacts.push({ lorebookId: "grp_old", displayName: "Old host", isGroup: true, memberIds: [ME, "char_mira"] });
+  await h.passage({ source: "texting", threadId: "grp_old", contactId: "grp_old", isGroup: true, memberIds: [ME, "char_mira"], text: "Hello.", messages: [{ msgId: "g1", senderId: ME, text: "Hello." }] });
+  assert.ok(has("grp_old"));
+});
+
+await test("39. Story: each person takes off only the own toy", async () => {
+  const run = async (text, priorText = "") => {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.addToy("My Egg", ME);
+    await h.addToy("Her Egg", "char_mira");
+    await h.passage({ source: "story", text, priorText, characterIds: [] });
+    return [h.dev("My Egg").equipped, h.dev("Her Egg").equipped];
+  };
+  const none = [true, true], mine = [false, true], hers = [true, false];
+  assert.deepEqual(await run("Mira feels the egg stop. She pulls it out."), hers);
+  assert.deepEqual(await run("She pulls it out.", "Mira feels the egg stop."), hers);
+  assert.deepEqual(await run("Mira looks at you and slowly pulls it out, and the egg is still warm."), hers);
+  assert.deepEqual(await run("I look at Mira and pull it out."), mine);
+  assert.deepEqual(await run("Mira watches the egg as I pull it out."), mine);
+  assert.deepEqual(await run("You pull it out."), mine);
+  assert.deepEqual(await run("Alex smiles. She pulls it out."), mine);
+  assert.deepEqual(await run("Nora holds an egg. She pulls it out."), none, "Nora wears no toy");
+  assert.deepEqual(await run("Mira opens her coat. She takes it off."), none, "a coat");
+  assert.deepEqual(await run("Mira feels the egg. She does not pull it out."), none);
+  assert.deepEqual(await run("Mira points at the egg. \"I pull it out when I want,\" she says."), none, "spoken words");
+  assert.deepEqual(await run("She pulls it out."), none, "nobody has a name");
+  assert.deepEqual(await run("I remove the plate."), none);
+  assert.deepEqual(await run("Mira locks the door. She pulls the egg out and puts it in her bag."), hers);
+  assert.deepEqual(await run("Mira sighs and takes out the small egg."), hers);
+  assert.deepEqual(await run("You slip your egg out."), mine);
+  assert.deepEqual(await run("Mira feels the egg. She takes her coat off."), none, "a coat");
+  assert.deepEqual(await run("Mira pulls the plug out of the wall."), none, "a wall plug");
+});
+
+await test("40. Undo of a Pulse zap: story without a character list, a reply that changes no toy, and Redo", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("Egg", "char_mira", {}, 40);
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const events = ev => h.hostState.broadcasts.filter(b => b.type === "naiphone:intimacy:applyEvent" && b.event === ev);
+  const zap = async () => { await h.action("dev_zap", { deviceId: id }); return events("excitation_delta").pop().eventId; };
+  const back = e => events("revert").filter(b => b.eventId === e);
+
+  const z1 = await zap();
+  await h.passage({ source: "story", text: "A quiet moment.", characterIds: [] });
+  h.setHashes(h.getHashes().slice(0, -1));
+  await h.navigate();
+  assert.equal(back(z1).length, 1);
+  assert.equal(back(z1)[0].characterId, "char_mira", "Pulse ignores an event without a character");
+
+  const z2 = await zap();
+  await h.passage(chat([{ msgId: "a1", senderId: ME, text: "Hi." }, { msgId: "a2", senderId: "char_mira", text: "Hello." }]));
+  await h.replyRewrite({ requestId: "q", phase: "start", contactId: "char_mira", threadId: TID, msgIds: ["a2"], reason: "redo" });
+  await h.messagesRemoved({ threadId: TID, msgIds: ["a2"], reason: "redo" });
+  assert.equal(back(z2).length, 0, "the new reply reacts to the same zap");
+  await h.passage(chat([{ msgId: "a3", senderId: "char_mira", text: "Hello again." }]));
+  await h.messagesRemoved({ threadId: TID, msgIds: ["a3"], reason: "delete" });
+  assert.equal(back(z2).length, 1);
+});
+
+await test("41. The goal burst editor keeps the typed numbers", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("nav", { screen: "programs" });
+  await h.action("tip_toggle_editor");
+  await h.action("goal_pick_pat", { pattern: "wave" }, { goal_intensity: 70, goal_duration: 9 });
+  const root = h.hostState.lastRender.root;
+  assert.equal(field(root, "goal_intensity").initialValue, 70);
+  assert.equal(field(root, "goal_duration").initialValue, 9);
+  await h.action("goal_save", {}, { goal_intensity: 70, goal_duration: 9 });
+  assert.deepEqual(h.getState().personas[ME].goalBurst, { intensity: 70, pattern: "wave", durationMinutes: 9 });
+});
+
+await test("42. A Superchat with viewer lines after it, the same tip twice, and an old tip", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.tick(1000, 0, true, "sync");
+  const id = await h.addToy("Egg", "char_mira", {}, 20);
+  const push = tips => h.deliver("naiphone-ext-streamr", { type: "naiphone:stream:pushState", streamId: 7, streamerId: "char_mira", guestIds: [],
+    recentChat: Array.from({ length: 6 }, (x, i) => ({ kind: "viewer", authorName: "V" + i, amount: 0, text: "Hi" })), recentTips: tips });
+  const tip = n => ({ id: "sc_" + n, authorName: "Alex", amount: 250, text: "Go!" });
+  await push([tip(1)]);
+  await h.action("dev_edit", { deviceId: id });
+  await h.action("dev_pick_ctrl", { controllerId: "stream" });
+  await h.action("dev_save", {}, { dev_name: "Egg", dev_power_max: 100 });
+  await push([tip(1)]);
+  assert.equal(h.dev("Egg").intensity, 20, "a tip from before the stream held the remote");
+  await push([tip(1), tip(2)]);
+  assert.equal(h.dev("Egg").intensity, 80);
+  await h.tick(1004, 4);
+  assert.equal(h.dev("Egg").intensity, 20);
+  await push([tip(1), tip(2), tip(3)]);
+  assert.equal(h.dev("Egg").intensity, 80, "the same amount and text again");
+});
+
+await test("43. Save asks for the permission, and the keyholder comes back", async () => {
+  const h = createVibesHarness({ lorebookEdit: false });
+  await h.boot();
+  await h.open();
+  await h.action("dev_new");
+  await h.action("dev_pick_arch", { archetype: "plug" });
+  await h.action("dev_pick_keyholder", { id: "char_nora" });
+  await h.action("dev_pick_ai", { mode: "manual" });
+  await h.action("dev_save", {}, { dev_name: "Plug", dev_wearer: "char_mira", dev_power_max: 100, dev_lock_mod: true });
+  await h.action("nav", { screen: "settings" });
+  h.hostState.grant = false;
+  await h.action("data_save");
+  assert.equal(h.hostState.loreEntries.length, 0);
+  assert.ok(collectText(h.hostState.lastRender.root).join("|").includes("Not saved."));
+  h.hostState.grant = true;
+  await h.action("data_save");
+  assert.deepEqual([...h.hostState.permissionAsks], ["lorebookEdit", "lorebookEdit"]);
+  const h2 = createVibesHarness({ loreEntries: h.hostState.loreEntries });
+  await h2.boot();
+  await h2.open();
+  await h2.action("data_load");
+  const d = h2.dev("Plug");
+  assert.deepEqual([d.lockedById, d.chastityLockModifier, d.controllerAiOverride], ["char_nora", true, "manual"]);
+});
+
+await test("44. Undo of a Tease Cut at the edge: a tap, a cue in the reply, and Redo", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("Egg", "char_mira", {}, 65, "char_mira");
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", snapshots: { char_mira: { arousal: 92, arousalBand: "edge", composure: 20, profileSummary: {} } }, mutedThreadIds: [] });
+  const cuts = () => h.hostState.broadcasts.filter(b => b.type === "naiphone:intimacy:clearStimulus" && b.reason === "tease_cut");
+  const back = e => h.hostState.broadcasts.filter(b => b.type === "naiphone:intimacy:applyEvent" && b.event === "revert" && b.eventId === e).length;
+  const reply = (msgId, text) => h.passage(chat([{ msgId, senderId: "char_mira", text }]));
+  const redo = async msgId => {
+    await h.replyRewrite({ requestId: "q" + msgId, phase: "start", contactId: "char_mira", threadId: TID, msgIds: [msgId], reason: "redo" });
+    await h.messagesRemoved({ threadId: TID, msgIds: [msgId], reason: "redo" });
+  };
+
+  // A tap: the cut waits for the new reply on Redo, and goes away with the last reply.
+  await h.action("dev_cut", { deviceId: id });
+  const tap = cuts().pop().eventId;
+  assert.ok(tap);
+  await reply("b1", "Hello.");
+  await redo("b1");
+  assert.equal(back(tap), 0, "the new reply reacts to the same cut");
+  await reply("b2", "Hello again.");
+  await h.messagesRemoved({ threadId: TID, msgIds: ["b2"], reason: "delete" });
+  assert.equal(back(tap), 1);
+
+  // A cue in the reply: the cut goes away with that reply, also on Redo.
+  await h.action("dev_preset", { deviceId: id, value: 65 });
+  await reply("b3", "So close. I turn it off to tease you.");
+  assert.equal(h.dev("Egg").intensity, 0);
+  const cue = cuts().pop().eventId;
+  assert.ok(cue && cue !== tap);
+  await h.replyRewrite({ requestId: "qx", phase: "start", contactId: "char_mira", threadId: TID, msgIds: ["b3"], reason: "redo" });
+  assert.equal(back(cue), 0, "the Redo can still fail");
+  await h.messagesRemoved({ threadId: TID, msgIds: ["b3"], reason: "redo" });
+  assert.equal(back(cue), 1);
+  await reply("b4", "Hello.");
+  await h.messagesRemoved({ threadId: TID, msgIds: ["b4"], reason: "delete" });
+  assert.equal(back(cue), 1, "only once");
+});
+
+await test("45. Visual cue tags in standalone mode (tiers, zap, public audible, edgingCap, clear)", async () => {
+  const h = createVibesHarness({
+    locations: { __PROTAGONIST__: { source: "mapr", locationName: "Cafe", placeCategory: "public", isPublic: true, locationProvider: { running: true } } }
+  });
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("LoudEgg", "__PROTAGONIST__", { dev_noise: "loud" }, 0, "char_mira");
+
+  await h.action("dev_preset", { deviceId: id, value: 30 });
+  let entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry && entry.tags.includes("slight blush"), "low tier cue");
+  assert.ok(entry.tags.includes("trying to stay composed"), "public audible cue");
+
+  await h.action("dev_preset", { deviceId: id, value: 75 });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("heavy blush") && entry.tags.includes("biting lip"), "high tier cue");
+
+  await h.action("dev_preset", { deviceId: id, value: 95 });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("deep blush") && entry.tags.includes("sweat"), "peak tier cue");
+
+  await h.action("dev_edge", { deviceId: id });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("restrained expression"), "edgingCap cue");
+
+  await h.action("dev_zap", { deviceId: id });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("startled expression") && entry.tags.includes("gasping"), "pendingZap cue");
+
+  await h.action("stop_all");
+  assert.equal(Object.keys(h.hostState.visualTags.tagsByCharacterId).length, 0, "Stop All clears visual tags");
+
+  await h.action("dev_preset", { deviceId: id, value: 50 });
+  assert.ok(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, "re-emits when restarted");
+  await h.action("set_toggle", {}, { set_visual_tags: false });
+  assert.equal(Object.keys(h.hostState.visualTags.tagsByCharacterId).length, 0, "turning off visualTags clears tags");
+
+  await h.action("set_toggle", {}, { set_visual_tags: true });
+  assert.ok(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, "turning on visualTags re-emits tags");
+  await h.deliver("naiphone-core", { type: "host:adult-changed", adultContentEnabled: false });
+  assert.equal(Object.keys(h.hostState.visualTags.tagsByCharacterId).length, 0, "adultChanged(false) clears tags");
+});
+
+await test("46. Visual cue tags Pulse anti-duplication and Streamr mood yield", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("PulseEgg", "__PROTAGONIST__", { dev_noise: "whisper" }, 65, "char_mira");
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.action("dev_preset", { deviceId: id, value: 80 });
+  const pulseEntry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(pulseEntry && pulseEntry.tags.includes("biting lip"), "Vibes distinctive cue emitted with Pulse");
+  assert.ok(!pulseEntry.tags.includes("blush") && !pulseEntry.tags.includes("sweat"), "does not duplicate Pulse blush/sweat tags");
+
+  // Streamr mood yield: streamer wearing active toy with Streamr mood active clears Vibes visual tags, even when not controlled by "stream".
+  await h.deliver("naiphone-ext-streamr", {
+    type: "naiphone:stream:pushState",
+    streamId: 1,
+    streamerId: "__PROTAGONIST__",
+    mood: "flustered"
+  });
+  assert.equal(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, undefined, "yields visual tags when Streamr owns mood");
+
+  await h.deliver("naiphone-ext-streamr", { type: "naiphone:stream:clear" });
+  assert.ok(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, "restores visual tags when Streamr clears");
+});
+
+await test("47. Background contact mischief (off by default, Stealth, cooldown, epoch abort, muted, busy)", async () => {
+  const origRandom = Math.random;
+  try {
+    Math.random = () => 0;
+    const h = createVibesHarness({
+      locations: { __PROTAGONIST__: { source: "mapr", locationName: "Library", placeCategory: "public", isPublic: true, locationProvider: { running: true } } },
+      budgetReply: "Mira: Check your phone. Turning it up just a little."
+    });
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("HiddenEgg", "__PROTAGONIST__", { dev_noise: "loud" }, 0, "char_mira");
+
+    // Off by default.
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 0, "disabled by default");
+
+    // Enable background mischief and Public Stealth.
+    await h.action("set_toggle", {}, { set_bg_mischief: true });
+    await h.action("dev_stealth", { deviceId: id });
+
+    // Busy guard blocks mischief.
+    h.hostState.generationBusy = true;
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 0, "skips when generation is busy");
+    h.hostState.generationBusy = false;
+
+    // Muted thread blocks mischief.
+    await h.action("modal_toggle_mute", { threadId: TID });
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 0, "skips when controller thread is muted");
+    await h.action("modal_toggle_mute", { threadId: TID });
+
+    // Active mischief sends message and turns motor on (respecting Public Stealth cap).
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 1, "appends one contact text");
+    assert.equal(h.hostState.appendedMessages[0].contactId, "char_mira");
+    assert.equal(h.hostState.appendedMessages[0].messages[0].from, "contact");
+    assert.equal(h.dev("HiddenEgg").intensity, 35, "motor started at tease preset (35%)");
+    assert.notEqual(h.dev("HiddenEgg").audibleRisk, "audible", "Public Stealth keeps noise risk below audible");
+
+    // Cooldown prevents immediate second mischief tick.
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 1, "respects 2h persona cooldown");
+
+    // Advance clock past 3h, recharge after the >=120m shutoff drained battery, and test mid-generation Stop All / controlEpoch abort.
+    await h.tick(1240, 240, true, "delta");
+    await h.action("dev_charge", { deviceId: id });
+    h.hostState.beforeBudgetReply = async () => {
+      h.hostState.beforeBudgetReply = null;
+      await h.action("stop_all");
+    };
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.beforeBudgetReply, null, "mid-generation hook fired");
+    assert.equal(h.hostState.appendedMessages.length, 1, "mid-generation Stop All aborts delivery");
+    assert.equal(h.dev("HiddenEgg").controllerId, null, "Stop All removes controller");
+  } finally {
+    Math.random = origRandom;
+  }
+});
+
+await test("48. <<<VIBES_DATA>>> round-trip preserves visual_tags and background_mischief settings", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("set_toggle", {}, { set_visual_tags: false, set_bg_mischief: true });
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  assert.ok(saved, "Expected <<<VIBES_DATA>>> entry saved");
+  assert.ok(saved.text.includes("visual_tags: false"));
+  assert.ok(saved.text.includes("background_mischief: true"));
+
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("nav", { screen: "settings" });
+  await h2.action("data_load");
+  assert.equal(h2.getState().settings.visualTags, false);
+  assert.equal(h2.getState().settings.backgroundMischief, true);
+});
+
+await test("49. Let contact act now redraws on success, hold, invalid JSON, error, and updates modal", async () => {
+  const h = createVibesHarness({
+    budgetReply: JSON.stringify({ intensity: 60, pattern: "wave", edgingCap: true, action: "set" })
+  });
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("ActEgg", "__PROTAGONIST__", { dev_noise: "whisper" }, 20, "char_mira");
+
+  // 1. Valid JSON updates device, replaces "Asking ...", and redraws lastRender.
+  await h.action("dev_contact_act", { deviceId: id });
+  assert.equal(h.dev("ActEgg").intensity, 60);
+  assert.equal(h.dev("ActEgg").pattern, "wave");
+  assert.equal(h.dev("ActEgg").edgingCap, true);
+  let txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(!txt.includes("Asking "), "clears Asking notice on success");
+  assert.ok(txt.includes("Mira set ActEgg to 60% (wave)."), "shows updated result notice");
+
+  // 2. "action": "hold" updates statusNotice and redraws.
+  h.hostState.budgetReply = JSON.stringify({ action: "hold" });
+  await h.action("dev_contact_act", { deviceId: id });
+  txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Mira kept ActEgg at 60% (wave)."), "shows hold notice");
+
+  // 3. Empty/non-JSON reply clears "Asking ..." and redraws.
+  h.hostState.budgetReply = "";
+  await h.action("dev_contact_act", { deviceId: id });
+  txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Mira did not return a valid remote action for ActEgg."), "shows invalid JSON notice");
+
+  // 4. RPC error clears "Asking ..." and redraws.
+  h.hostState.budgetReply = new Error("timeout");
+  await h.action("dev_contact_act", { deviceId: id });
+  txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Could not reach Mira for ActEgg."), "shows error notice");
+
+  // 5. Triggering from vibes_quick updates via app:update-modal instead of reopening.
+  h.hostState.budgetReply = JSON.stringify({ action: "hold" });
+  const prevUpdates = h.hostState.modalUpdates.length;
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  await h.action("dev_contact_act", { deviceId: id }, {}, undefined, "vibes_quick");
+  assert.ok(h.hostState.modalUpdates.length > prevUpdates, "updates modal via app:update-modal");
+  assert.equal(h.hostState.modalUpdates[h.hostState.modalUpdates.length - 1].type, "app:update-modal");
+  const modalTxt = collectText(h.hostState.modalUpdates[h.hostState.modalUpdates.length - 1]).join(" ");
+  assert.ok(modalTxt.includes("Mira kept ActEgg at 60% (wave)."), "modal shows updated notice");
+});
+
+await test("50. Quick Remote Modal roleplay message (preview, send, error retry, Auto-RP, mute, round-trip)", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("ModalEgg", "char_mira", { dev_noise: "whisper" }, 0, "__PROTAGONIST__");
+
+  // Open Quick Remote Modal for Mira.
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  assert.ok(h.hostState.modals.vibes_quick, "modal opened");
+
+  // Preset, pattern, and edge changes inside vibes_quick show RP preview without auto-sending.
+  await h.action("dev_preset", { deviceId: id, value: 65 }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 0, "Auto-RP is off by default");
+  let mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
+  assert.ok(mTxt.includes("RP:") && mTxt.includes("Send to chat & react"), "shows RP preview and send button");
+  assert.ok(mTxt.includes("65%"), "preview includes intensity");
+
+  await h.action("dev_pattern", { deviceId: id, pattern: "pulse" }, {}, undefined, "vibes_quick");
+  await h.action("dev_edge", { deviceId: id }, {}, undefined, "vibes_quick");
+  mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
+  assert.ok(mTxt.includes("edge cap on"), "edge toggle updates RP preview");
+
+  // Host error preserves pending RP and keeps modal open with warning.
+  h.hostState.roleplayError = "A reply is already generating";
+  await h.action("modal_send_rp", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 0, "error prevents send");
+  assert.ok(h.hostState.modals.vibes_quick, "modal stays open on error");
+  mTxt = collectText(h.hostState.modals.vibes_quick).join(" ");
+  assert.ok(mTxt.includes("A reply is already generating") && mTxt.includes("Send to chat & react"), "keeps RP ready for retry");
+
+  // Retry succeeds, sends roleplay with source Vibes and triggerReply true, and closes modal.
+  h.hostState.roleplayError = null;
+  await h.action("modal_send_rp", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 1);
+  assert.equal(h.hostState.roleplaySent[0].contactId, "char_mira");
+  assert.equal(h.hostState.roleplaySent[0].source, "Vibes");
+  assert.equal(h.hostState.roleplaySent[0].triggerReply, true);
+  assert.equal(h.hostState.modals.vibes_quick, undefined, "closes modal after send");
+
+  // Reopen, toggle Auto-RP On, and verify dev_zap sends immediately and closes modal.
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  await h.action("modal_toggle_autorp", {}, {}, undefined, "vibes_quick");
+  assert.equal(h.getState().settings.modalAutoSendRp, true);
+  await h.action("dev_zap", { deviceId: id }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 2, "Auto-RP sends zap immediately");
+  assert.ok(h.hostState.roleplaySent[1].text.includes("zap"), "zap RP text mentions zap");
+  assert.equal(h.hostState.modals.vibes_quick, undefined, "Auto-RP closes modal");
+
+  // Muted thread suppresses Auto-RP even when Auto-RP is On.
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  await h.action("modal_toggle_mute", { threadId: TID }, {}, undefined, "vibes_quick");
+  await h.action("dev_preset", { deviceId: id, value: 40 }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.roleplaySent.length, 2, "muted thread skips Auto-RP");
+  assert.ok(h.hostState.modals.vibes_quick, "modal stays open when muted");
+
+  // <<<VIBES_DATA>>> round-trip preserves modal_auto_send_rp.
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  assert.ok(saved && saved.text.includes("modal_auto_send_rp: true"), "exported modal_auto_send_rp");
+
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("nav", { screen: "settings" });
+  await h2.action("data_load");
+  assert.equal(h2.getState().settings.modalAutoSendRp, true, "imported modal_auto_send_rp");
+});
+
+await test("51. A voice call: what the contact hears, from the remote or without it", async () => {
+  const ready = h => h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const body = (h, tid) => (h.getCtx()?.threadSections || []).find(s => s.threadId === tid)?.body || "";
+  const call = (h, channel, extra = {}) => h.deliver("naiphone-core", { type: "naiphone:thread:channelChanged", requestId: "ch1", contactId: "char_mira", threadId: TID, memberIds: ["char_mira", ME], nearbyIds: [], channel, callId: "k1", callState: channel === "call" ? "live" : "ended", ...extra });
+  const start = async () => { const h = createVibesHarness({ apiVersion: "1.14" }); await h.boot(); await h.open(); await ready(h); return h; };
+  const buzz = "[ On the call: a low buzz is audible on Alex's end. Mira does not know what it is. ]";
+  for (const [level, noise, risk] of [[20, "whisper", "silent"], [40, "standard", "quiet"], [80, "loud", "audible"]]) {
+    const h = await start();
+    await h.addToy("My Egg", ME, { dev_noise: noise }, level);
+    assert.equal(h.dev("My Egg").audibleRisk, risk);
+    await call(h, "call");
+    assert.equal(body(h, TID).includes(buzz), risk === "audible", risk);
+    assert.ok(!body(h, TID).includes("My Egg"), "the contact does not learn about the toy");
+    await call(h, "text");
+    assert.ok(!body(h, TID).includes("On the call"), "a text chat has no line about the call");
+  }
+  const c = await start();
+  await c.addToy("My Egg", ME, { dev_noise: "loud" }, 80, "char_mira");
+  await call(c, "call");
+  assert.ok(body(c, TID).includes("(audible buzz over the call)") && !body(c, TID).includes("does not know what it is"));
+  const q = await start();
+  await q.addToy("My Egg", ME, { dev_noise: "standard" }, 40, "char_mira");
+  await call(q, "call");
+  assert.ok(body(q, TID).includes("You control Alex's My Egg.") && !body(q, TID).includes("buzz nearby") && !body(q, TID).includes("over the call"));
+
+  const w = await start();
+  await w.addToy("Her Egg", "char_mira", {}, 60);
+  await call(w, "call");
+  assert.ok(body(w, TID).includes("On the call, Mira can hide it only as well as the voice allows."));
+  assert.ok(w.hostState.broadcasts.some(m => m.type === "naiphone:thread:channelChangedReady" && m.requestId === "ch1"), "the host gets its answer");
+  // The command of a spoken line counts. A sound between asterisks does not.
+  const say = text => w.passage({ source: "texting", text: "Alex: " + text, threadId: TID, contactId: "char_mira", msgIds: ["s" + text.length], memberIds: [ME, "char_mira"], inPerson: false, channel: "call", callId: "k1", messages: [{ msgId: "s" + text.length, senderId: ME, text }] });
+  const was = w.dev("Her Egg").intensity;
+  await say("*I turn it up* hello");
+  assert.equal(w.dev("Her Egg").intensity, was);
+  await say("I turn it up.");
+  assert.ok(w.dev("Her Egg").intensity > was);
+  // A host before API 1.14 sends no channel.
+  await w.passage({ source: "texting", text: "Alex: Hi.", threadId: TID, contactId: "char_mira", memberIds: [ME, "char_mira"], inPerson: false });
+  assert.ok(!body(w, TID).includes("On the call"));
+});
+
+console.log(`\nALL ${passed} VIBES TESTS PASSED`);

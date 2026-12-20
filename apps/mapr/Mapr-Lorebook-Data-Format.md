@@ -216,7 +216,7 @@ Mapr finds the character of a tag line with these rules, in this order:
 1. **`mapr:for=Name` on the line.** The tags of the line are for this character, in any entry. A comma list names more characters: `mapr:for=Maya,Harper`. Use `_` for a space in a name: `mapr:for=Maya_Castellano`.
 2. **Inside a `[CHARACTER]` section of a map data block.** The tags are for the character of this section. The section starts at the `[CHARACTER: name]` line and ends at the next `[CHARACTER]`, `[LOCATION]`, `[DISTRICT]` or `[WORLD]` line.
 3. **Below a `mapr:for=` line.** A tag line with no `for=` takes the names of the last `mapr:for=` line above it in the same entry.
-4. **An entry with one `[CHARACTER]` section.** A tag line anywhere in this entry is for this character, also above the section or below the block.
+4. **An entry with one `[CHARACTER]` section.** A tag line anywhere in this entry is for this character, also above the section or below the block. The own entry of a contact is an exception: there, a tag line outside the section is for that contact.
 5. **The character's own entry.** A tag line there is for this character, as before.
 
 ```text

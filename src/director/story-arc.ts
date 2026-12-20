@@ -97,7 +97,8 @@ function arcBeatProgress(arc: StoryArc): number {
     return min <= 0 ? 1 : Math.min(1, arc.sinceBeat / min);
 }
 
-function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "story"): string {
+// movesOn (9.1.12): another Director note wants something to happen now, so only this beat waits.
+function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "story", movesOn = false): string {
     const cur = arcCurrentBeat(arc);
     const lines: string[] = [];
     const unit = where === "chat" ? "messages" : "passages";
@@ -106,7 +107,9 @@ function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "stor
         if (prog < 0.5) {
             // Early: the beat is a distant destination. Nothing decisive.
             lines.push(`Far ahead, the story is heading toward: ${cur.text}`);
-            lines.push(`That is NOT for now. It is a slow burn: in these ${unit}, only small, ordinary moments that drift a little closer (a look, a hesitation, a passing thought, a detail that sticks). Nothing decisive happens, nothing is confessed or resolved, and no one names it. Let the present moment play out on its own terms.`);
+            lines.push(movesOn
+                ? `It does not happen yet, and no one names it. Other things can happen in these ${unit}.`
+                : `Not for now. In these ${unit}, only small moments drift a little closer to it (a look, a hesitation, a passing thought). Nothing decisive happens, and no one names it.`);
         } else if (prog < 1) {
             // Middle: tension builds, still no payoff.
             lines.push(`The story is getting closer to: ${cur.text}`);
@@ -124,22 +127,22 @@ function arcInstructionBlock(arc: StoryArc, label: string, where: "chat" | "stor
             ? `Where the story must eventually end: ${arc.ending.trim()} That is far off; do not move toward it yet unless every beat is done.`
             : `Where the story is heading in the long run: ${arc.ending.trim()} This is a direction, not the next step.`);
     }
-    return `[ ${label} (the author's outline; never mention it, never treat it as dialogue):\n${lines.join("\n")} ]`;
+    return `[ ${label} (the author's outline; never mention it):\n${lines.join("\n")} ]`;
 }
 
 // Called from directorInstructionFor. Story arc first, then the chat's own.
 // consumeNote is false for background and idle messages, so Plix's note waits
 // for a reply the player asked for, like a whisper.
-async function storyArcInstructionFor(contact: ChatContact, replyAsPersona: boolean, consumeNote: boolean, commits: ReplyCommits): Promise<string> {
+async function storyArcInstructionFor(contact: ChatContact, replyAsPersona: boolean, consumeNote: boolean, commits: ReplyCommits, movesOn = false): Promise<string> {
     if (replyAsPersona) return "";
     const out: string[] = [];
     const sa = await getArc("story");
-    if (arcIsActive(sa) && sa.inChats) out.push(arcInstructionBlock(sa, "Story direction", "chat"));
+    if (arcIsActive(sa) && sa.inChats) out.push(arcInstructionBlock(sa, "Story direction", "chat", movesOn));
     const ca = await getArc(contact.lorebookId);
-    if (arcIsActive(ca)) out.push(arcInstructionBlock(ca, "Direction for this chat", "chat"));
+    if (arcIsActive(ca)) out.push(arcInstructionBlock(ca, "Direction for this chat", "chat", movesOn));
     const pn = consumeNote ? await peekPlixNote() : "";
     if (pn) commits.push(async () => { if ((await peekPlixNote()) === pn) await consumePlixNote(); });
-    if (pn) out.push(`[ The author's note for what comes next: ${pn} Follow it without mentioning it. ]`);
+    if (pn) out.push(`[ The author's note for what comes next: ${pn} Follow it. Never mention this note. ]`);
     return out.join("\n\n");
 }
 
@@ -205,6 +208,7 @@ async function chatTranscriptForArc(contactId: string): Promise<string> {
     for (const m of msgs) {
         const t = stripImagePromptsForNoImages(String(getActiveMsgText(m) || "")).replace(/\s+/g, " ").trim();
         if (!t) continue;
+        if (m.call) { lines.push(callContextLine(m) || ""); continue; }
         const who = m.senderId === SYSTEM_ID ? "(scene)" : (m.senderNameFallback || (s.contacts.find(x => x.lorebookId === m.senderId) || {} as any).displayName || "Someone");
         lines.push(`${who}: ${t.slice(0, 400)}`);
     }

@@ -5,7 +5,7 @@
       "id": "dressr",
       "name": "Dressr",
       "emoji": "👗",
-      "version": "1.15.0",
+      "version": "1.17.1",
       "file": "apps/dressr/NAIPhone-ExtApp-Dressr.naiscript",
       "about": "Closets and outfits: what each character owns and wears, saved outfits for different occasions, and try-on photos."
     },
@@ -13,7 +13,7 @@
       "id": "mapr",
       "name": "Mapr",
       "emoji": "🗺️",
-      "version": "1.0.58",
+      "version": "1.0.60",
       "file": "apps/mapr/NAIPhone-ExtApp-Mapr.naiscript",
       "about": "Places: characters have locations and schedules, move around, and can turn down your invites because they're busy."
     },
@@ -29,7 +29,7 @@
       "id": "streamr",
       "name": "Streamr",
       "emoji": "📺",
-      "version": "1.44.1",
+      "version": "1.45.1",
       "file": "apps/streamr/NAIPhone-ExtApp-Streamr.naiscript",
       "about": "Livestreams: watch characters broadcast live with webcam pictures and a chat you can join."
     },
@@ -37,7 +37,7 @@
       "id": "ourspace",
       "name": "OurSpace",
       "emoji": "🌟",
-      "version": "1.12.1",
+      "version": "1.12.2",
       "file": "apps/ourspace/NAIPhone-ExtApp-OurSpace.naiscript",
       "about": "A retro, all-ages social network: profiles, pictures, Top 8 friends, bulletins and comments."
     },
@@ -45,7 +45,7 @@
       "id": "discard",
       "name": "Discard",
       "emoji": "♦️",
-      "version": "1.1.2",
+      "version": "1.1.3",
       "file": "apps/discard/NAIPhone-ExtApp-Discard.naiscript",
       "about": "Card games with your characters: Texas Hold'em, Blackjack, Durak, with dialogue and portraits. Strip Poker too, when adult content is on."
     },
@@ -56,6 +56,33 @@
       "version": "1.7.1",
       "file": "apps/planr/NAIPhone-ExtApp-Planr.naiscript",
       "about": "Calendar: plans, birthdays and deadlines on the phone's clock, with reminders. The story knows the plans that come soon."
+    },
+    {
+      "id": "pulse",
+      "name": "Pulse",
+      "emoji": "💓",
+      "version": "1.3.1",
+      "file": "apps/pulse/NAIPhone-ExtApp-Pulse.naiscript",
+      "about": "Intimate scenes: arousal, stamina and chemistry for each adult character, so texting and in-person scenes keep their pace.",
+      "adultOnly": true
+    },
+    {
+      "id": "vibes",
+      "name": "Vibes",
+      "emoji": "📳",
+      "version": "1.4.0",
+      "file": "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript",
+      "about": "Remote control for virtual toys: pair them with adult characters, ask for consent, and set intensity, patterns and programs.",
+      "adultOnly": true
+    },
+    {
+      "id": "tether",
+      "name": "Tether",
+      "emoji": "⛓️",
+      "version": "1.1.1",
+      "file": "apps/tether/NAIPhone-ExtApp-Tether.naiscript",
+      "about": "Virtual restraints and sensory deprivation for adult characters: track gear, locks, timers, connections, hard limits, and consent.",
+      "adultOnly": true
     },
     {
       "id": "helper",

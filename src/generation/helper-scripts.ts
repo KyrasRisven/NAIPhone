@@ -100,10 +100,10 @@ function _handlePhoneHelperMessage(message: any): void {
                 // and swapping in a copy would leave that copy marked busy for good.
                 const newVersion = prev.version !== fresh.version;
                 Object.assign(prev, fresh);
-                if (newVersion) _appStoreRefresh?.();
+                if (newVersion) onInstalledVersionsChanged();
             } else {
                 _phoneHelpers.set(from, { ...fresh, busy: false, served: 0 });
-                _appStoreRefresh?.();
+                onInstalledVersionsChanged();
             }
             return;
         }

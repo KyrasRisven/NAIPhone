@@ -27,11 +27,13 @@ type CharacterSheet = {
 
 // 9.1.10: crushes, on the sheet (how they normally feel) and in Hex (a change).
 const CRUSH_MAX = 12;
-function crushWords(level: number): string {
+// t = their traits. 9.1.12: a jealousy trait at either end has its own sentence (crushBlendWords), so
+// the "pang of jealousy" went against a low one ("not jealous over them") and repeated a high one.
+function crushWords(level: number, t: HexTraits): string {
     if (level >= 11) return "a deranged obsession: nothing else matters, and they would lie, steal, stalk or break the law to have them or keep them";
     if (level <= 2) return "butterflies: a little flutter around them, a bit flustered, notices them more than they let on";
     if (level <= 4) return "a real crush: thinks about them often, looks for reasons to talk to them, a little shy about it";
-    if (level <= 6) return "smitten: hard to hide, easily flustered by them, a pang of jealousy when they mention someone else";
+    if (level <= 6) return "smitten: hard to hide, easily flustered by them" + (_lo(t.jealousy) || _hi(t.jealousy) ? "" : ", a pang of jealousy when they mention someone else");
     if (level <= 8) return "infatuated: thinks about them constantly, plans around them and reads into every word they say";
     if (level <= 9) return "consumed: can hardly think about anything else; everything comes back to them";
     return "absolute obsession: they are the centre of their world, and every thought circles back to them";
@@ -79,10 +81,10 @@ async function crushBlockFor(contactId: string, name: string): Promise<string> {
     const traits = hexTraitsNow(sh);
     for (const id of Object.keys(cr)) if (known.has(id)) {
         const style = crushBlendWords(cr[id], traits).join(" ");
-        bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id])}${style ? ". " + style.replace(/\.$/, "") : ""})`);
+        bits.push(`on ${await resolveDisplayName(id)} (${cr[id]}/10: ${crushWords(cr[id], traits)}${style ? ". " + style.replace(/\.$/, "") : ""})`);
     }
     if (!bits.length) return "";
-    return `[ ${name} has a crush ${bits.join("; ")}. Let it show in how they talk to or about them, without forcing it into every message. It is a feeling: they are still themselves and decide for themselves what to do about it. ]`;
+    return `[ ${name} has a crush ${bits.join("; ")}. Let it show now and then, not in every message. They still decide for themselves what to do about it. ]`;
 }
 const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; multi?: boolean; ph?: string }[] }[] = [
     { title: "Basic information", fields: [
@@ -110,6 +112,9 @@ const SHEET_SECTIONS: { title: string; fields: { key: string; label: string; mul
         { key: "vices", label: "Vices & quirks", ph: "gambling, nail biting, sugar, doomscrolling" },
         { key: "kinks", label: "Kinks / fetishes", ph: "only shown with adult content on" },
         { key: "abilities", label: "Abilities" },
+        // 9.1.12: the two lists for Do rolls (rateActionDifficulty in src/roleplay/switches.ts).
+        { key: "goodAt", label: "Good at", ph: "picking locks, climbing, reading people" },
+        { key: "badAt", label: "Bad at", ph: "lying, swimming, staying calm" },
         { key: "fears", label: "Fears" },
         { key: "motivations", label: "Motivations" },
         { key: "goals", label: "Goals" },
@@ -178,7 +183,7 @@ function compileCharacterSheet(sh: CharacterSheet, fallbackName: string): string
     if (stats.length) out.push(`Temperament: ${stats.join("; ")}.`);
     // 9.1.10: pairs of traits that read differently together (src/hex/blends.ts).
     for (const line of traitBlendLines(hexTraitsNow(sh))) out.push(line);
-    const misc: [string, string][] = [["Habits", "habits"], ["Smokes", "smoke"], ["Drinks", "drink"], ["Vices and quirks", "vices"], ["Kinks", "kinks"], ["Abilities", "abilities"], ["Fears", "fears"], ["Motivations", "motivations"], ["Goals", "goals"], ["Hobbies", "hobbies"]];
+    const misc: [string, string][] = [["Habits", "habits"], ["Smokes", "smoke"], ["Drinks", "drink"], ["Vices and quirks", "vices"], ["Kinks", "kinks"], ["Abilities", "abilities"], ["Good at", "goodAt"], ["Bad at", "badAt"], ["Fears", "fears"], ["Motivations", "motivations"], ["Goals", "goals"], ["Hobbies", "hobbies"]];
     for (const [label, k] of misc) if (f(k)) out.push(`${label}: ${f(k)}.`);
     if (f("notes")) out.push(f("notes"));
     return out.join("\n").replace(/\.\./g, ".");
@@ -226,6 +231,7 @@ async function loreEntriesForContext(): Promise<any[]> {
 }
 
 // True when the sheet says who the character is, not only how they look.
+// 9.1.12: goodAt and badAt do not count. Two short lists must not replace a whole entry.
 function sheetCanReplaceEntry(sh: CharacterSheet): boolean {
     const f = sh.fields || {};
     return ["personality", "notes", "habits", "smoke", "drink", "vices", "kinks", "abilities", "fears", "motivations", "goals", "hobbies"]
@@ -674,6 +680,12 @@ async function openCharacterSheetModal(lorebookId: string, name: string, parentR
                 }));
                 content.push(api.v1.ui.part.text({
                     text: "For adult characters whose age is unknown, ageless, or not a standard human number.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 4px", lineHeight: "1.4" }
+                }));
+            }
+            if (fd.key === "badAt") {
+                content.push(api.v1.ui.part.text({
+                    text: "When you play this character, these two lists change the odds of Do rolls. An action they are good at is one step easier, and an action they are bad at is one step harder. It needs \"The AI rates how hard the action is\" in Settings › Chats › Roleplay › Do rolls.",
                     style: { fontSize: "0.72em", opacity: "0.6", margin: "2px 0 4px", lineHeight: "1.4" }
                 }));
             }

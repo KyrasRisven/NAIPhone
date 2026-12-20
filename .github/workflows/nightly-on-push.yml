@@ -1,0 +1,31 @@
+# Starts "Backup site" (backup-site.yml) after each push to the nightly branch, so
+# testers do not wait for the next hourly run. The branch is the one in the variable
+# NIGHTLY_BRANCH. A push to another branch, or no variable, does nothing.
+#
+# This workflow only starts the other one, on the default branch. A push runs the
+# workflows of the pushed branch, and the github-pages environment does not let that
+# branch publish the site ("Branch ... is not allowed to deploy to github-pages").
+#
+# GitHub reads this file from the pushed branch, so the file must be there too.
+name: Nightly on push
+
+on:
+  push:
+    branches: ["**"]
+
+permissions: {}
+
+jobs:
+  start:
+    if: vars.NIGHTLY_BRANCH != '' && github.ref_name == vars.NIGHTLY_BRANCH
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # A run that a workflow starts with the default token normally starts no other
+      # workflow. "workflow_dispatch", which this command uses, is an exception.
+      - name: Start "Backup site"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: gh workflow run backup-site.yml --repo "$GITHUB_REPOSITORY" --ref "$MAIN"
