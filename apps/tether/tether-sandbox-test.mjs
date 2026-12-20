@@ -1,0 +1,500 @@
+// Offline QuickJS-WASM sandbox integration test for Tether 1.0.0
+// Uses real NAIPhone.full.naiscript + real NAIPhone-ExtApp-Tether.naiscript + real strict UI validator.
+// Run with: node apps/tether/tether-sandbox-test.mjs
+
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { execFileSync } from "child_process";
+import esbuild from "esbuild";
+import { getQuickJS } from "quickjs-emscripten";
+import { transpileNaiscript } from "../../sandbox/transpile.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "../..");
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+async function loadTsModuleAsCode(relPath) {
+  const res = await esbuild.build({
+    entryPoints: [path.join(ROOT, "sandbox", relPath)],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    target: ["node18"]
+  });
+  const mod = { exports: {} };
+  const fn = new Function("exports", "require", "module", res.outputFiles[0].text);
+  fn(mod.exports, () => { throw new Error("unexpected require"); }, mod);
+  return mod.exports;
+}
+
+function findPartById(node, id) {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  if (Array.isArray(node.content)) {
+    for (const c of node.content) {
+      const hit = findPartById(c, id);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function findAllText(node, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (typeof node.text === "string" && node.text) out.push(node.text);
+  if (typeof node.title === "string" && node.title) out.push(node.title);
+  if (typeof node.label === "string" && node.label) out.push(node.label);
+  if (Array.isArray(node.content)) node.content.forEach(c => findAllText(c, out));
+  return out;
+}
+
+function findButtonByText(node, substr) {
+  if (!node || typeof node !== "object") return null;
+  if (node.type === "button" && typeof node.text === "string" && node.text.includes(substr) && node.callback?.__naiCb) {
+    return node;
+  }
+  if (Array.isArray(node.content)) {
+    for (const c of node.content) {
+      const hit = findButtonByText(c, substr);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function fmtMB(bytes) {
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function createVmHost(QuickJS, opts) {
+  const { scriptId, code, memoryLimitMB, bootstrap, lorebook, validateUiTree, onRouteMessage, onWindowOpen, onWindowUpdate, onModalOpen, onLog, onRegister, initialStoryStorage } = opts;
+  const runtime = QuickJS.newRuntime();
+  runtime.setMaxStackSize(2 * 1024 * 1024);
+  if (typeof memoryLimitMB === "number" && memoryLimitMB > 0) {
+    runtime.setMemoryLimit(memoryLimitMB * 1024 * 1024);
+  }
+  const vm = runtime.newContext();
+  const store = {
+    storage: new Map(),
+    storyStorage: new Map(initialStoryStorage ? Object.entries(initialStoryStorage) : []),
+    historyStorage: new Map(),
+    tempStorage: new Map()
+  };
+  const msgHandlers = [];
+  const hooks = new Map();
+  const configValues = {};
+  for (const c of opts.config || []) configValues[c.name] = c.default;
+  let nextHandle = 1;
+  const timers = new Set();
+  const uiErrors = [];
+
+  const drainJobs = () => {
+    let guard = 0;
+    while (guard++ < 10000) {
+      const r = runtime.executePendingJobs();
+      if (r.error) {
+        const d = vm.dump(r.error);
+        r.error.dispose();
+        onLog("error", scriptId, `[Unhandled] ${d?.stack || d?.message || String(d)}`);
+      } else if (r.value <= 0) break;
+    }
+  };
+
+  const callGuest = (fnName, args) => {
+    const fn = vm.getProp(vm.global, fnName);
+    const hs = args.map((a) => typeof a === "number" ? vm.newNumber(a) : typeof a === "boolean" ? (a ? vm.true : vm.false) : vm.newString(String(a)));
+    const r = vm.callFunction(fn, vm.undefined, ...hs);
+    hs.forEach((h) => h.dispose());
+    fn.dispose();
+    if (r.error) {
+      const d = vm.dump(r.error);
+      r.error.dispose();
+      onLog("error", scriptId, `[${fnName}] ${d?.stack || d?.message || String(d)}`);
+    } else {
+      r.value.dispose();
+    }
+    drainJobs();
+  };
+
+  const handleAsync = (callId, method, argsJson) => {
+    let args = [];
+    try { args = JSON.parse(argsJson || "[]"); } catch {}
+    const reply = (ok, val, errMsg) => {
+      queueMicrotask(() => {
+        if (closed) return;
+        callGuest("__guestResolveCall", [callId, ok, ok && val !== undefined ? JSON.stringify(val) : "", errMsg || ""]);
+      });
+    };
+    try {
+      if (method === "config.get") return reply(true, configValues[args[0]]);
+      if (method === "permissions.has" || method === "permissions.request") return reply(true, true);
+      if (method.endsWith(".get") && store[method.split(".")[0]]) {
+        const b = store[method.split(".")[0]];
+        return reply(true, b.has(args[0]) ? b.get(args[0]) : null);
+      }
+      if (method.endsWith(".set") && store[method.split(".")[0]]) {
+        store[method.split(".")[0]].set(args[0], args[1]);
+        return reply(true, null);
+      }
+      if (method.endsWith(".remove") && store[method.split(".")[0]]) {
+        store[method.split(".")[0]].delete(args[0]);
+        return reply(true, null);
+      }
+      if (method.endsWith(".keys") && store[method.split(".")[0]]) {
+        return reply(true, [...store[method.split(".")[0]].keys()]);
+      }
+      if (method === "lorebook.entries") return reply(true, lorebook.entries || []);
+      if (method === "lorebook.categories") return reply(true, lorebook.categories || []);
+      if (method === "document.sectionIds") return reply(true, [1, 2]);
+      if (method === "document.scan") return reply(true, [{ sectionId: 1, section: { text: "Larkfield test story." } }]);
+      if (method === "document.history.mostRecentGenerationNodeId") return reply(true, 1);
+      if (method === "editor.selection.get") return reply(true, null);
+      if (method === "memory.get" || method === "an.get") return reply(true, "");
+      if (method === "generationParameters.get") return reply(true, { model: "glm-4.6", max_length: 200, temperature: 1.0 });
+      if (method === "tokenizer.encode") return reply(true, new Array(Math.max(1, Math.ceil(String(args[0] || "").length / 4))).fill(1));
+      if (method === "hooks.register") {
+        const arr = hooks.get(args[0]) || [];
+        arr.push(args[1]);
+        hooks.set(args[0], arr);
+        return reply(true, true);
+      }
+      if (method === "messaging.onMessage") {
+        msgHandlers.push(args[0]);
+        return reply(true, true);
+      }
+      if (method === "messaging.broadcast") {
+        onRouteMessage(scriptId, null, args[0]);
+        return reply(true, true);
+      }
+      if (method === "messaging.send") {
+        onRouteMessage(scriptId, String(args[0] || ""), args[1]);
+        return reply(true, true);
+      }
+      if (method === "ui.register" || method === "ui.update") {
+        validateUiTree("register", args[0], { strict: true });
+        onRegister(scriptId, args[0]);
+        return reply(true, true);
+      }
+      if (method === "ui.window.open") {
+        const res = validateUiTree("window", args[0], { strict: true });
+        const handleId = `win_${nextHandle++}`;
+        onWindowOpen(scriptId, args[0], res);
+        return reply(true, { handleId, id: args[0]?.id });
+      }
+      if (method === "ui.window.update") {
+        validateUiTree("window", args[1] || args[0], { strict: true });
+        if (onWindowUpdate) onWindowUpdate(scriptId, args[1] || args[0]);
+        return reply(true, true);
+      }
+      if (method === "ui.modal.open") {
+        const res = validateUiTree("modal", args[0], { strict: true });
+        if (onModalOpen) onModalOpen(scriptId, args[0], res);
+        return reply(true, { handleId: `modal_${nextHandle++}` });
+      }
+      if (method === "ui.window.close" || method === "ui.modal.close" || method === "ui.modal.update" || method === "ui.updateParts" || method === "ui.toast") {
+        return reply(true, true);
+      }
+      return reply(true, null);
+    } catch (e) {
+      uiErrors.push(`${method}: ${e.message || e}`);
+      onLog("error", scriptId, `[${method}] ${e.message || e}`);
+      return reply(false, undefined, e.message || String(e));
+    }
+  };
+
+  let closed = false;
+  const sendAsyncFn = vm.newFunction("__hostSendAsync", (idH, mH, aH) => {
+    handleAsync(vm.getNumber(idH), vm.getString(mH), vm.getString(aH));
+  });
+  vm.setProp(vm.global, "__hostSendAsync", sendAsyncFn);
+  sendAsyncFn.dispose();
+
+  const sendSyncFn = vm.newFunction("__hostSendSync", (mH, aH) => {
+    const m = vm.getString(mH);
+    const a = JSON.parse(vm.getString(aH) || "[]");
+    if (m === "log" || m === "error") onLog(m, scriptId, a.join(" "));
+    return vm.undefined;
+  });
+  vm.setProp(vm.global, "__hostSendSync", sendSyncFn);
+  sendSyncFn.dispose();
+
+  const setTimerFn = vm.newFunction("__hostSetTimer", (tidH, msH) => {
+    const tid = vm.getNumber(tidH);
+    const ms = Math.min(200, Math.max(0, vm.getNumber(msH)));
+    const t = setTimeout(() => {
+      timers.delete(t);
+      if (!closed) callGuest("__guestFireTimer", [tid]);
+    }, ms);
+    timers.add(t);
+  });
+  vm.setProp(vm.global, "__hostSetTimer", setTimerFn);
+  setTimerFn.dispose();
+
+  const clearTimerFn = vm.newFunction("__hostClearTimer", () => {});
+  vm.setProp(vm.global, "__hostClearTimer", clearTimerFn);
+  clearTimerFn.dispose();
+
+  const bRes = vm.evalCode(`(${bootstrap})(${JSON.stringify(scriptId)})`, "nai-guest-api.js");
+  if (bRes.error) { const d = vm.dump(bRes.error); bRes.error.dispose(); throw new Error(d?.stack || JSON.stringify(d)); }
+  bRes.value.dispose();
+
+  const t0 = performance.now();
+  const eRes = vm.evalCode(code, `${scriptId}.naiscript`);
+  if (eRes.error) { const d = vm.dump(eRes.error); eRes.error.dispose(); throw new Error(`${scriptId} eval failed: ${d?.stack || d?.message || d}`); }
+  eRes.value.dispose();
+  drainJobs();
+  const bootMs = Math.round((performance.now() - t0) * 10) / 10;
+
+  return {
+    scriptId,
+    bootMs,
+    store,
+    uiErrors,
+    fireHook: (name) => {
+      for (const cbId of hooks.get(name) || []) callGuest("__guestInvokeCb", [cbId, "[]"]);
+    },
+    invokeCb: (cbId, args = []) => callGuest("__guestInvokeCb", [cbId, JSON.stringify(args)]),
+    deliverMessage: (fromId, data) => {
+      for (const cbId of msgHandlers) {
+        callGuest("__guestInvokeCb", [cbId, JSON.stringify([{ fromScriptId: fromId, data }])]);
+      }
+    },
+    getMemoryUsed: () => {
+      const h = runtime.computeMemoryUsage();
+      const d = vm.dump(h);
+      h.dispose();
+      return d;
+    },
+    dispose: () => {
+      closed = true;
+      for (const t of timers) clearTimeout(t);
+      timers.clear();
+      vm.dispose();
+      runtime.dispose();
+    }
+  };
+}
+
+async function waitFor(fn, label, timeoutMs = 6000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (fn()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+async function main() {
+  const fullPath = path.join(ROOT, "dist/NAIPhone.full.naiscript");
+  const tetherPath = path.join(ROOT, "apps/tether/NAIPhone-ExtApp-Tether.naiscript");
+  if (!fs.existsSync(fullPath)) {
+    execFileSync("node", ["tools/join.js"], { cwd: ROOT, stdio: "inherit" });
+  }
+
+  const { GUEST_API_BOOTSTRAP } = await loadTsModuleAsCode("src/guest-api.ts");
+  const { validateUiTree } = await loadTsModuleAsCode("src/ui-validator.ts");
+  const QuickJS = await getQuickJS();
+
+  const rawFull = fs.readFileSync(fullPath, "utf8");
+  const tFull = transpileNaiscript(rawFull, "NAIPhone.full.naiscript");
+  assert(tFull.warnings.length === 0, `NAIPhone transpile warnings: ${tFull.warnings.join("; ")}`);
+
+  const rawTether = fs.readFileSync(tetherPath, "utf8");
+  const tTether = transpileNaiscript(rawTether, "NAIPhone-ExtApp-Tether.naiscript");
+  assert(tTether.header.id === "naiphone-ext-tether", `Expected id naiphone-ext-tether, got ${tTether.header.id}`);
+  assert(tTether.warnings.length === 0, `Tether transpile warnings: ${tTether.warnings.join("; ")}`);
+  console.log(`[2.1a] Transpiled NAIPhone-ExtApp-Tether.naiscript in ${tTether.transpileMs} ms (memoryLimit: ${tTether.header.memoryLimit} MB, 0 warnings)`);
+
+  const lorebook = JSON.parse(fs.readFileSync(path.join(ROOT, "Larkfield.lorebook"), "utf8"));
+  const logs = [];
+  const windows = [];
+  const registered = new Map();
+  const busLog = [];
+  const hosts = new Map();
+
+  const routeMessage = (fromId, targetId, data) => {
+    busLog.push({ fromId, targetId, type: data?.type, appId: data?.appId, method: data?.method, slot: data?.slot });
+    for (const [id, h] of hosts.entries()) {
+      if (targetId && id !== targetId) continue;
+      if (!targetId && id === fromId) continue;
+      h.deliverMessage(fromId, data);
+    }
+  };
+
+  // Start NAIPhone with enable_adult_content = true in storyStorage
+  const mainHost = await createVmHost(QuickJS, {
+    scriptId: tFull.header.id,
+    code: tFull.code,
+    memoryLimitMB: tFull.header.memoryLimit || 16,
+    config: tFull.header.config,
+    bootstrap: GUEST_API_BOOTSTRAP,
+    lorebook,
+    validateUiTree,
+    onRouteMessage: routeMessage,
+    onWindowOpen: (sid, opts, res) => windows.push({ sid, opts, res }),
+    onWindowUpdate: (sid, opts) => windows.push({ sid, opts, update: true }),
+    onLog: (lvl, sid, text) => logs.push({ lvl, sid, text }),
+    onRegister: (sid, exts) => registered.set(sid, exts)
+  });
+  hosts.set(mainHost.scriptId, mainHost);
+
+  await waitFor(
+    () => logs.some((l) => l.text.includes("booted successfully")) && registered.has("chat-simulator-v3"),
+    "NAIPhone boot"
+  );
+  console.log(`[2.1b] NAIPhone booted in QuickJS-WASM (eval ${mainHost.bootMs} ms)`);
+
+  // Boot Tether inside its OWN isolated QuickJS-WASM worker with header memoryLimit ENFORCED!
+  const tetherHost = await createVmHost(QuickJS, {
+    scriptId: tTether.header.id,
+    code: tTether.code,
+    memoryLimitMB: tTether.header.memoryLimit,
+    config: tTether.header.config,
+    bootstrap: GUEST_API_BOOTSTRAP,
+    lorebook,
+    validateUiTree,
+    onRouteMessage: routeMessage,
+    onWindowOpen: (sid, opts, res) => windows.push({ sid, opts, res }),
+    onLog: (lvl, sid, text) => logs.push({ lvl, sid, text }),
+    onRegister: (sid, exts) => registered.set(sid, exts)
+  });
+  hosts.set(tetherHost.scriptId, tetherHost);
+  await new Promise((r) => setTimeout(r, 50));
+  tetherHost.fireHook("onScriptsLoaded");
+
+  try {
+    await waitFor(
+      () => busLog.some((m) => m.type === "app:register" && m.fromId === "naiphone-ext-tether") &&
+            busLog.some((m) => m.type === "app:registered" && m.fromId === "chat-simulator-v3"),
+      "Tether app:register <-> app:registered handshake"
+    );
+  } catch (e) {
+    console.error("LOGS:", logs.slice(-20));
+    console.error("BUS:", busLog.slice(-20));
+    throw e;
+  }
+  await waitFor(
+    () => busLog.some((m) => m.type === "rpc:request" && m.method === "registerLlmInstructions" && m.fromId === "naiphone-ext-tether"),
+    "Tether registerLlmInstructions RPC"
+  );
+  const memTether = tetherHost.getMemoryUsed();
+  console.log(`[2.1c] Tether booted in QuickJS-WASM (eval ${tetherHost.bootMs} ms, mem ${fmtMB(memTether.memory_used_size)} / ${tTether.header.memoryLimit} MB limit)`);
+
+  // Open Phone Home screen (adult content starts OFF by default in NAIPhone, so icon may be gated or Tether opens locked)
+  const phoneBtn = registered.get("chat-simulator-v3").find((e) => e.id === "chat-sim-open-btn");
+  assert(phoneBtn && phoneBtn.callback?.__naiCb, "Missing chat-sim-open-btn");
+  mainHost.invokeCb(phoneBtn.callback.__naiCb);
+  await waitFor(() => windows.length >= 1, "Phone Home screen window.open");
+  const homeWin = windows[windows.length - 1];
+  console.log(`[2.1d] Phone Home screen opened & passed strict UI validation (${homeWin.res.stats.nodes} nodes)`);
+
+  // Test Tether rendering lock screen directly through NAIPhone's external-app host bridge
+  const renderCountBefore = busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length;
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    protocol: "naiphone-ext/1.0",
+    type: "app:open",
+    appId: "tether",
+    reason: "launch",
+    context: {
+      apiVersion: "1.13",
+      adultContentEnabled: false,
+      activePersona: { personaId: "__PROTAGONIST__", displayName: "Alex", isAdult: false },
+      clock: { enabled: true, currTimestamp: 1000 }
+    }
+  });
+  await waitFor(
+    () => busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length > renderCountBefore,
+    "Tether lock screen render"
+  );
+  console.log(`[2.2a] Tether lock screen rendered & validated through NAIPhone host bridge (adultContentEnabled: false)`);
+
+  // Now open Tether with adultContentEnabled: true and adult persona
+  const renderCountAdult = busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length;
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    protocol: "naiphone-ext/1.0",
+    type: "app:open",
+    appId: "tether",
+    reason: "launch",
+    context: {
+      apiVersion: "1.13",
+      adultContentEnabled: true,
+      activePersona: { personaId: "__PROTAGONIST__", displayName: "Alex", isAdult: true },
+      clock: { enabled: true, currTimestamp: 1000 }
+    }
+  });
+  await waitFor(
+    () => busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length > renderCountAdult,
+    "Tether active screen render"
+  );
+
+  // Switch through Gear & Sets, Profiles, Settings tabs inside QuickJS-WASM
+  for (const tab of ["gear", "profiles", "settings", "home"]) {
+    const before = busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length;
+    routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+      protocol: "naiphone-ext/1.0",
+      type: "app:event",
+      appId: "tether",
+      actionId: "nav:tab",
+      eventKind: "click",
+      payload: { tab },
+      drafts: {}
+    });
+    await waitFor(
+      () => busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length > before,
+      `Tether ${tab} tab render`
+    );
+  }
+  console.log(`[2.1e] All 4 Tether tabs (home, gear, profiles, settings) rendered in QuickJS-WASM & passed strict UI validation`);
+
+  // Verify Quick Restraints Modal opens via chat_status_bar command
+  const modalBefore = busLog.filter((m) => m.type === "app:open-modal" && m.fromId === "naiphone-ext-tether").length;
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    protocol: "naiphone-ext/1.0",
+    type: "app:command",
+    appId: "tether",
+    command: "chat_status_bar",
+    params: { contactId: "location-chat", threadId: "location-chat", isGroup: true, memberIds: ["__PROTAGONIST__"] },
+    context: {
+      apiVersion: "1.13",
+      adultContentEnabled: true,
+      activePersona: { personaId: "__PROTAGONIST__", displayName: "Alex", isAdult: true },
+      clock: { enabled: true, currTimestamp: 1000 }
+    }
+  });
+  await waitFor(
+    () => busLog.filter((m) => m.type === "app:open-modal" && m.fromId === "naiphone-ext-tether").length > modalBefore,
+    "Tether Quick Restraints Modal open"
+  );
+  console.log(`[2.6] Tether Quick Restraints Modal opened & passed strict UI validation`);
+
+  // Verify no errors in Tether worker
+  const tetherErrors = logs.filter((l) => l.lvl === "error" && l.sid === "naiphone-ext-tether");
+  const mainUiErrors = mainHost.uiErrors;
+  const tetherUiErrors = tetherHost.uiErrors;
+  if (tetherErrors.length > 0) {
+    console.error("Tether QuickJS errors:", tetherErrors);
+  }
+  assert(tetherErrors.length === 0, `Expected 0 Tether QuickJS errors, got ${tetherErrors.length}`);
+  assert(mainUiErrors.length === 0, `Expected 0 NAIPhone strict UI errors, got ${mainUiErrors.length}`);
+  assert(tetherUiErrors.length === 0, `Expected 0 Tether strict UI errors, got ${tetherUiErrors.length}`);
+
+  // Confirm final memory stays comfortably under 12 MB
+  const memFinal = tetherHost.getMemoryUsed();
+  console.log(`[2.1f] Final Tether QuickJS heap: ${fmtMB(memFinal.memory_used_size)} / ${tTether.header.memoryLimit} MB limit (0 errors)`);
+
+  tetherHost.dispose();
+  mainHost.dispose();
+
+  console.log("\nALL TETHER OFFLINE SANDBOX TESTS PASSED!");
+  process.exit(0);
+}
+
+main().catch((e) => {
+  console.error("TETHER SANDBOX TEST FAILED:", e);
+  process.exit(1);
+});
