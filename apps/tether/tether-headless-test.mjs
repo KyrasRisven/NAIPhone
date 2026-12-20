@@ -1,4 +1,4 @@
-// Headless test suite for Tether 1.0.1 (apps/tether/NAIPhone-ExtApp-Tether.naiscript)
+// Headless test suite for Tether 1.1.1 (apps/tether/NAIPhone-ExtApp-Tether.naiscript)
 // Run with: node apps/tether/tether-headless-test.mjs
 
 import fs from "fs";
@@ -113,7 +113,16 @@ function createHarness(opts = {}) {
     channelReady: [],
     broadcasts: [],
     activeTimers: new Map(),
-    clearedTimerIds: []
+    clearedTimerIds: [],
+    // 1.1.1: a test can hold the AI reply (holdBudget) and answer it later with releaseBudget().
+    holdBudget: false,
+    heldBudget: [],
+    // 1.1.1: ids for which isAdult gives no answer, every RPC call, and a custom Dressr reply.
+    adultNoAnswer: new Set(opts.adultNoAnswer || []),
+    rpcCalls: [],
+    outfitReply: null,
+    // 1.1.1: a mock Pulse that answers each query at once, as the real Pulse does. pulseOn() turns it on.
+    pulseAutoAnswer: false
   };
 
   const storyStorage = new Map();
@@ -183,6 +192,8 @@ function createHarness(opts = {}) {
       host.channelReady.push(msg.requestId);
     } else if (msg.type === "naiphone:thread:replyRewriteReady") {
       host.rewriteReady.push(msg.requestId);
+    } else if (msg.type === "naiphone:intimacy:query" && host.pulseAutoAnswer) {
+      Promise.resolve().then(() => deliver({ type: "naiphone:intimacy:result", requestId: msg.requestId, characters: {} }));
     } else if (msg.type && msg.type.indexOf("naiphone:tether:") === 0) {
       host.broadcasts.push(msg);
     } else if (msg.type === "rpc:request") {
@@ -202,6 +213,7 @@ function createHarness(opts = {}) {
     };
     const m = msg.method;
     const p = msg.params || {};
+    host.rpcCalls.push({ method: m, params: p });
     if (m === "registerLlmInstructions") {
       host.registeredInstructions = p;
       reply(true, { ok: true });
@@ -212,13 +224,17 @@ function createHarness(opts = {}) {
     } else if (m === "isAdult") {
       assert.ok(typeof p.contactId === "string" && p.contactId.trim(), "isAdult RPC requires contactId");
       const id = String(p.contactId || "");
-      reply(true, { isAdult: host.adultMap[id] === true });
+      if (host.adultNoAnswer.has(id)) reply(true, {});
+      else reply(true, { isAdult: host.adultMap[id] === true });
     } else if (m === "getLorebookEntries") {
       reply(true, { entries: host.loreEntries });
     } else if (m === "budgetGenerate") {
       assert.ok(Array.isArray(p.messages) && p.messages.length > 0, "budgetGenerate RPC requires non-empty messages[]");
       host.budgetCalls++;
-      reply(true, host.budgetReply);
+      if (host.holdBudget) host.heldBudget.push({ requestId: msg.requestId, reply });
+      else reply(true, host.budgetReply);
+    } else if (m === "addOutfitItem" && host.outfitReply) {
+      reply(true, host.outfitReply(p));
     } else if (m === "notifyBanner") {
       assert.ok(typeof p.label === "string", "notifyBanner RPC requires label");
       host.banners.push(p);
@@ -335,6 +351,28 @@ function createHarness(opts = {}) {
         }
       }
     },
+    // Answers the oldest held AI call. A string becomes { text }.
+    async releaseBudget(result) {
+      const b = host.heldBudget.shift();
+      assert.ok(b, "no held AI call");
+      b.reply(true, typeof result === "string" ? { text: result } : result);
+      await flush(200);
+    },
+    async progress(stage) {
+      const b = host.heldBudget[0];
+      assert.ok(b, "no held AI call");
+      deliver({ type: "rpc:progress", requestId: b.requestId, stage });
+      await flush(20);
+    },
+    // Runs the timers that wait exactly ms milliseconds.
+    async fireTimersMs(ms) {
+      for (const [id, t] of [...host.activeTimers.entries()]) {
+        if (t.ms !== ms) continue;
+        host.activeTimers.delete(id);
+        await t.fn();
+        await flush(200);
+      }
+    },
     async command(command, params = {}) {
       deliver({
         type: "app:command",
@@ -354,13 +392,21 @@ function createHarness(opts = {}) {
 }
 
 let passed = 0;
+// 1.1.1: a failed test no longer stops the run. The run lists every failure and exits with code 1.
+const failed = [];
 async function test(name, fn) {
-  await fn();
+  try {
+    await fn();
+  } catch (e) {
+    failed.push(name);
+    console.log(`  FAIL: ${name}\n    ${String(e && e.stack || e).split("\n").slice(0, 3).join("\n    ")}`);
+    return;
+  }
   passed++;
   console.log(`  PASS: ${name}`);
 }
 
-console.log("Running Tether 1.0.1 headless test suite...");
+console.log("Running Tether 1.1.1 headless test suite...");
 
 // ----------------------------------------------------------------------------
 // 1.1 Adult gate, multi-partner safety, deleted contacts & persona switch
@@ -960,6 +1006,8 @@ await test("1.9a Draft 10 handsState/phoneAccess (straightjacket, sleep_sack, mi
 
 await test("1.9b Offline consent rules (shy & reluctant), tug leash limit check, Locked Chastity cage vs belt", async () => {
   const h = createHarness({
+    // 1.1.1: the offline rules decide only without a usable AI answer, so the AI gives no JSON here.
+    budgetReply: { text: "no json here" },
     loreEntries: [
       { id: "char_mira", name: "Mira", text: "## tether:wear_attitude=shy" },
       { id: "char_nora", name: "Nora", text: "## tether:wear_attitude=reluctant tether:limits=neck_pressure" }
@@ -1254,6 +1302,16 @@ await test("1.1 Tier 1 passage scan (equip + before:null undo, keyholder unlock 
   });
   assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${col.restraint.restraintId}"].equipped`), true, "stays worn on unknown opener");
   assert.equal(h.eval(`pendingUnlockChips.length`), 1, "shows Unlock/Keep locked chip");
+
+  // 1.1.1: bound-hands guard. Mira cannot take off her own unlocked ankle cuffs with her hands behind her back.
+  await h.eval(`equipNewRestraint("char_mira", { archetype: "wrist_cuffs", handPosition: "behind_back", selfLink: "short" }, true)`);
+  const ank = await h.eval(`equipNewRestraint("char_mira", { archetype: "ankle_cuffs" }, true)`);
+  await h.eval(`saveState()`);
+  await h.hook("naiphone:narrative:passage", { source: "story", text: "Mira takes off the ankle cuffs." });
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${ank.restraint.restraintId}"].equipped`), true, "a wearer with bound hands cannot free herself");
+  // Another person can.
+  await h.hook("naiphone:narrative:passage", { source: "story", text: "Nora takes off Mira's ankle cuffs." });
+  assert.equal(h.eval(`ensurePersona("__PROTAGONIST__").restraints["${ank.restraint.restraintId}"].equipped`), false, "another person can take them off");
 });
 
 await test("1.1 naiphone:tether:* bus: query/result, release always allowed, auth & omitted restraintId", async () => {
@@ -1375,4 +1433,1019 @@ await test("1.0 call: a minor near the call, and a host before API 1.14", async 
   assert.ok(callBody(o) && !/other person has to guess|write the sounds/.test(callBody(o)));
 });
 
+// ============================================================================
+// 1.1.1: tests for TEST_PLAN items that had no test
+// ============================================================================
+
+const P = "__PROTAGONIST__";
+const persona = (h) => h.eval(`ensurePersona(activePersonaId)`);
+const equip = async (h, wearer, spec) => {
+  const r = await h.eval(`equipNewRestraint("${wearer}", ${JSON.stringify(spec)}, true)`);
+  assert.equal(r.ok, true, r.reason);
+  await h.eval("saveState()");
+  return r.restraint.restraintId;
+};
+const rec = (h, id) => h.eval(`ensurePersona(activePersonaId).restraints["${id}"]`);
+const wsOf = (h, wid) => h.eval(`ensureWearerState(ensurePersona(activePersonaId), "${wid}")`);
+const sent = (h, type, pred = () => true) => h.host.broadcasts.filter(b => b && b.type === type && pred(b));
+const rpcs = (h, method) => h.host.rpcCalls.filter(c => c.method === method);
+const hasAction = (node, actionId) => !!node && (node.actionId === actionId || (Array.isArray(node.content) && node.content.some(c => hasAction(c, actionId))));
+const pulseOn = async (h) => {
+  h.host.pulseAutoAnswer = true;
+  await h.hook("naiphone:intimacy:result", { requestId: "pq0", characters: {} });
+};
+
+// ---- Plan 1.2: adult gate and cleanup ----
+
+await test("plan 1.2 adult-off: full lock reset, anchor, posture, cue, epochs, Pulse clear, Dressr remove", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  const col = await equip(h, P, { archetype: "collar", lockMode: "keyholder", keyholderId: "char_mira", leashAttached: true });
+  await equip(h, P, { archetype: "wrist_cuffs" });
+  h.eval(`setWearerAnchor(ensurePersona(activePersonaId), activePersonaId, { kind: "leash", label: "Mira", slack: "short", attachedRestraintId: "${col}", holderId: "char_mira" })`);
+  h.eval(`ensureWearerState(ensurePersona(activePersonaId), activePersonaId).posture = "kneeling"`);
+  h.eval(`ensureWearerState(ensurePersona(activePersonaId), activePersonaId).pendingCue = "x"`);
+  h.eval(`ensurePersona(activePersonaId).restraints["${col}"].inOutfitApp = true`);
+  await h.eval("saveState()");
+  const epoch0 = wsOf(h, P).controlEpoch;
+  h.host.adultContentEnabled = false;
+  await h.hook("host:adult-changed", { adultContentEnabled: false });
+  const r = rec(h, col);
+  assert.equal(r.equipped, false);
+  assert.equal(r.lockMode, "none");
+  assert.equal(r.keyholderId, null);
+  assert.equal(r.lockedSinceTs, null);
+  const ws = wsOf(h, P);
+  assert.equal(ws.anchor, null);
+  assert.equal(ws.posture, "standing");
+  assert.equal(ws.pendingCue, null);
+  assert.ok(ws.controlEpoch > epoch0);
+  assert.equal(ws.lastManualReleaseEpoch, ws.controlEpoch);
+  assert.ok(sent(h, "naiphone:intimacy:clearModifier", b => b.characterId === P).length > 0, "clearModifier sent");
+  assert.ok(rpcs(h, "removeOutfitItem").some(c => c.params.force === true), "Dressr removeItem with force");
+  assert.equal(Object.keys(persona(h).restraints).length, 2, "the inventory stays");
+});
+
+await test("plan 1.2 persona fails isAdult: cleanup for that persona only, with Pulse and Dressr", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await pulseOn(h);
+  // Persona B has gear too.
+  h.host.persona = { personaId: "persona_b", displayName: "Blake", isAdult: true };
+  await h.open();
+  await equip(h, "persona_b", { archetype: "wrist_cuffs" });
+  h.host.persona = { personaId: P, displayName: "Alex", isAdult: true };
+  await h.open();
+  const cuffs = await equip(h, P, { archetype: "wrist_cuffs" });
+  h.eval(`ensurePersona(activePersonaId).restraints["${cuffs}"].inOutfitApp = true`);
+  await h.eval("saveState()");
+  h.host.broadcasts.length = 0;
+  // The age is removed: the host answers false.
+  h.host.adultMap[P] = false;
+  h.host.persona = { personaId: P, displayName: "Alex" };
+  await h.open();
+  assert.equal(rec(h, cuffs).equipped, false, "the persona's gear comes off");
+  const st = h.getState();
+  assert.ok(Object.values(st.personas.persona_b.restraints).some(r => r.equipped), "other personas keep their gear");
+  assert.ok(sent(h, "naiphone:intimacy:clearModifier", b => b.characterId === P).length > 0, "Pulse modifier cleared");
+  assert.ok(rpcs(h, "removeOutfitItem").length > 0, "Dressr item removed");
+  const txt = collectText(h.host.lastRender.root).join(" ");
+  assert.ok(txt.includes("Set your persona's age to 18 or more"));
+});
+
+await test("plan 1.2 persona isAdult has no answer: gear stays, context, button and modifiers go, then come back", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  await h.act("set:chat_btn", { mode: "modal" });
+  const cuffs = await equip(h, P, { archetype: "wrist_cuffs" });
+  await h.eval("pushContext()");
+  assert.equal(h.host.contextSlots.tether_live.enabled, true);
+  h.host.broadcasts.length = 0;
+  h.host.adultNoAnswer.add(P);
+  h.host.persona = { personaId: P, displayName: "Alex" };
+  await h.open();
+  assert.equal(rec(h, cuffs).equipped, true, "gear stays");
+  assert.equal(h.host.contextSlots.tether_live.enabled, false, "context goes");
+  assert.equal(h.host.chatButton.enabled, false, "button goes");
+  assert.ok(sent(h, "naiphone:intimacy:clearModifier", b => b.characterId === P).length > 0, "Pulse modifier goes");
+  assert.ok(collectText(h.host.lastRender.root).join(" ").includes("Set your persona's age"));
+  h.host.adultNoAnswer.delete(P);
+  h.host.broadcasts.length = 0;
+  await h.open();
+  assert.equal(h.host.contextSlots.tether_live.enabled, true, "context comes back");
+  assert.equal(h.host.chatButton.enabled, true, "button comes back");
+  assert.ok(sent(h, "naiphone:intimacy:setModifier", b => b.characterId === P).length > 0, "modifier comes back");
+});
+
+await test("plan 1.2 multi-partner: nearbyIds and Location Chat members with a minor block the chat", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  const tid = threadIdFor(P, "char_mira", false);
+  h.eval(`channelByThread["${tid}"] = "in_person"`);
+  await h.eval("pushContext()");
+  assert.ok(h.host.contextSlots.tether_live.threadSections.some(s => s.threadId === tid));
+  h.host.contacts.find(c => c.lorebookId === "char_mira").nearbyIds = ["char_kid"];
+  await h.hook("naiphone:contacts:changed", {});
+  assert.ok(!h.host.contextSlots.tether_live.threadSections.some(s => s.threadId === tid), "a minor nearby blocks the chat");
+  h.host.contacts.find(c => c.lorebookId === "location-chat").memberIds.push("char_kid");
+  await h.hook("naiphone:contacts:changed", {});
+  assert.ok(!h.host.contextSlots.tether_live.threadSections.some(s => s.threadId === "location-chat"), "a minor in Location Chat blocks it");
+});
+
+await test("plan 1.2 deleted contact: timed lock keeps its time, Pulse and Dressr hear about it", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await pulseOn(h);
+  const belt = await equip(h, P, { archetype: "chastity_belt", lockMode: "timed_keyholder", keyholderId: "char_mira", timerDurationMin: 60 });
+  h.eval(`ensurePersona(activePersonaId).restraints["${belt}"].inOutfitApp = true`);
+  await h.eval("saveState()");
+  await equip(h, "char_mira", { archetype: "gag" });
+  h.host.broadcasts.length = 0;
+  h.host.contacts = h.host.contacts.filter(c => c.lorebookId !== "char_mira");
+  delete h.host.adultMap.char_mira;
+  await h.hook("naiphone:contacts:changed", {});
+  const r = rec(h, belt);
+  assert.equal(r.keyholderId, null);
+  assert.equal(r.lockMode, "timed", "an unexpired timed_keyholder lock becomes timed");
+  assert.equal(r.unlockAtTs, 1060);
+  assert.ok(sent(h, "naiphone:intimacy:clearModifier", b => b.characterId === "char_mira").length > 0, "the deleted contact's modifier goes");
+  assert.ok(sent(h, "naiphone:outfit:lockItem", b => b.locked === false && b.force === true).length > 0, "Dressr unlocks the piece");
+});
+
+// ---- Plan 1.3: limits and consent ----
+
+await test("plan 1.3 limit aliases: immobilization, pain, chastity, sensory_deprivation, hogtie, and normalization", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:limits=Immobilization,PAIN" }, { id: "char_nora", name: "Nora", text: "## tether:limits=sensory-deprivation,chastity" }] });
+  await h.connect();
+  const lim = (w, spec) => h.eval(`checkHardLimitsForRestraint("${w}", ${JSON.stringify(spec)}).ok`);
+  assert.equal(lim("char_mira", { archetype: "sleep_sack" }), false);
+  assert.equal(lim("char_mira", { archetype: "straightjacket" }), false);
+  assert.equal(lim("char_mira", { archetype: "armbinder" }), false);
+  assert.equal(lim("char_mira", { archetype: "clamps" }), false);
+  assert.equal(lim("char_mira", { archetype: "wrist_cuffs", tightness: "strict" }), false);
+  assert.equal(lim("char_mira", { archetype: "wrist_cuffs", tightness: "snug" }), true);
+  assert.equal(lim("char_nora", { archetype: "blindfold" }), false);
+  assert.equal(lim("char_nora", { archetype: "ear_plugs" }), false);
+  assert.equal(lim("char_nora", { archetype: "hood", hoodStyle: "full_hood" }), false);
+  assert.equal(lim("char_nora", { archetype: "hood", hoodStyle: "open_harness" }), true);
+  assert.equal(lim("char_nora", { archetype: "chastity_cage" }), false);
+  assert.equal(lim("char_nora", { archetype: "wrist_cuffs", orgasmLockModifier: true }), false);
+  // immobilization also blocks wrists to knees and a rigid anchor.
+  const w = await equip(h, "char_mira", { archetype: "wrist_cuffs", selfLink: "unlinked" });
+  const k = await equip(h, "char_mira", { archetype: "knee_cuffs" });
+  assert.equal(h.eval(`addConnection(ensurePersona(activePersonaId), "char_mira", "${w}", "${k}", "chain", "short", false, "", true).ok`), false);
+  assert.equal(h.eval(`addConnection(ensurePersona(activePersonaId), "char_mira", "${w}", "${k}", "chain", "long", false, "", true).ok`), true);
+  assert.equal(h.eval(`checkHardLimitsForAnchor("char_mira", "none").ok`), false);
+  assert.equal(h.eval(`checkHardLimitsForAnchor("char_mira", "short").ok`), true);
+});
+
+await test("plan 1.3 neck_pressure: connections and anchors on a collar", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:limits=neck_pressure" }] });
+  await h.connect();
+  const col = await equip(h, "char_mira", { archetype: "collar", tightness: "light", leashAttached: true });
+  const w = await equip(h, "char_mira", { archetype: "wrist_cuffs", selfLink: "unlinked" });
+  const conn = (slack, type) => h.eval(`checkHardLimitsForConnection("char_mira", ensurePersona(activePersonaId).restraints["${w}"], ensurePersona(activePersonaId).restraints["${col}"], "${slack}", "${type}").ok`);
+  assert.equal(conn("short", "chain"), false);
+  assert.equal(conn("none", "chain"), false);
+  assert.equal(conn("long", "bar"), false);
+  assert.equal(conn("long", "chain"), true);
+  assert.equal(h.eval(`checkHardLimitsForAnchor("char_mira", "short", true).ok`), false);
+  assert.equal(h.eval(`checkHardLimitsForAnchor("char_mira", "long", true).ok`), true);
+});
+
+await test("plan 1.3 Keep hides the limit chip until the limit changes", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, P, { archetype: "gag" });
+  await h.act("nav:tab", { tab: "profiles" });
+  await h.act("prof:select", { charId: P });
+  await h.act("prof:save", {}, { prof_limits: "gag" });
+  const shows = () => hasAction(h.host.lastRender.root, "prof:keep_conflicts");
+  assert.ok(shows(), "the chip shows");
+  await h.act("prof:keep_conflicts");
+  assert.ok(!shows(), "Keep hides the chip");
+  assert.equal(Object.values(persona(h).restraints).filter(r => r.equipped).length, 1, "the gear stays");
+  await h.act("prof:save", {}, { prof_limits: "gag, pain" });
+  assert.ok(shows(), "a changed limit shows the chip again");
+});
+
+await test("plan 1.3 Pulse query before the limits check is skipped when Pulse is off", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  h.host.broadcasts.length = 0;
+  const p1 = h.eval(`ensureFreshPulseLimitsForContact("char_nora")`);
+  await h.flush(20);
+  assert.equal(sent(h, "naiphone:intimacy:query").length, 1, "Pulse on: one query");
+  await h.fireTimersMs(300);
+  await p1;
+  h.host.broadcasts.length = 0;
+  h.eval(`state.settings.integrations.pulse = false`);
+  await h.eval(`ensureFreshPulseLimitsForContact("char_nora")`);
+  assert.equal(sent(h, "naiphone:intimacy:query").length, 0, "Pulse off: no query");
+});
+
+await test("plan 1.3 consent: unusable JSON and a timeout after 'started' fall back to the offline rules", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:wear_attitude=reluctant" }] });
+  await h.connect();
+  h.host.budgetReply = { text: "Sure, why not!" };
+  let r = await h.eval(`checkContactConsent("char_mira", "a gag", { candidates: [{ archetype: "gag" }] })`);
+  assert.equal(r.accepted, false, "non-JSON: reluctant refuses a gag offline");
+  r = await h.eval(`checkContactConsent("char_mira", "wrist cuffs", { candidates: [{ archetype: "wrist_cuffs" }] })`);
+  assert.equal(r.accepted, true, "non-JSON: reluctant accepts plain cuffs offline");
+  h.host.holdBudget = true;
+  const pending = h.eval(`checkContactConsent("char_mira", "a gag", { candidates: [{ archetype: "gag" }] }).then(x => { globalThis.__c = x; })`);
+  await h.flush(40);
+  await h.progress("started");
+  await h.fireTimersMs(20000);
+  await pending;
+  assert.equal(h.eval("globalThis.__c.accepted"), false, "timeout: offline rules decide");
+});
+
+await test("plan 1.3 shy refuses everything that leads to immobilized, but accepts a lock", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:wear_attitude=shy" }] });
+  await h.connect();
+  const off = (spec, o = {}) => h.eval(`checkOfflineRuleForRestraint("char_mira", ${JSON.stringify(spec)}, "x", ${JSON.stringify(o)}).accepted`);
+  for (const a of ["armbinder", "straightjacket", "sleep_sack"]) assert.equal(off({ archetype: a }), false, a);
+  assert.equal(off({ archetype: "hood", hoodStyle: "full_hood" }), false);
+  assert.equal(off({ archetype: "wrist_cuffs", tightness: "strict" }), false);
+  assert.equal(off({ archetype: "wrist_cuffs" }, { leadsToImmobilized: true }), false);
+  assert.equal(off({ archetype: "collar", lockMode: "keyholder" }, { isLock: true }), true);
+});
+
+await test("plan 1.3 Put back on, undo and Load never bring back a piece against a limit", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:limits=gag" }] });
+  await h.connect();
+  // Load
+  const res = h.eval(`importTetherLorebookData([{ id: "e1", text: ${JSON.stringify(["## APP IGNORE", "<<<TETHER_DATA>>>", "[RESTRAINT: Ball]", "archetype: gag", "wearer_lorebook_id: char_mira", "equipped: true", "<<<END_TETHER_DATA>>>"].join("\n"))} }])`);
+  assert.ok(res.warnings.length >= 1);
+  assert.ok(!Object.values(persona(h).restraints).some(r => r.archetype === "gag" && r.equipped), "Load keeps it off");
+  // Put back on after Dressr removed it
+  h.host.loreEntries = [];
+  await h.hook("naiphone:contacts:changed", {});
+  const g = await equip(h, "char_mira", { archetype: "gag" });
+  h.eval(`dressrRemovedChips.push({ restraintId: "${g}", wearerId: "char_mira", name: "Gag" })`);
+  h.eval(`ensurePersona(activePersonaId).restraints["${g}"].inOutfitApp = false`);
+  await h.eval("saveState()");
+  h.host.loreEntries = [{ id: "char_mira", name: "Mira", text: "## tether:limits=gag" }];
+  await h.hook("naiphone:contacts:changed", {});
+  const before = rpcs(h, "addOutfitItem").length;
+  await h.act("dressr:put_back", { id: g });
+  assert.equal(rpcs(h, "addOutfitItem").length, before, "Put back on refuses it");
+});
+
+await test("plan 1.3 an AI that accepts wins over the offline rules", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:wear_attitude=reluctant" }] });
+  await h.connect();
+  h.host.budgetReply = JSON.stringify({ accepted: true, reply: "Fine, put it in." });
+  const r = await h.eval(`equipNewRestraint("char_mira", { archetype: "gag" })`);
+  assert.equal(r.ok, true, "the AI answer decides");
+});
+
+// ---- Plan 1.5 and 1.6: locks, clock, timers, comfort ----
+
+await test("plan 1.5 Add Time on a ready timed_keyholder lock starts the new time from now", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  const id = await equip(h, P, { archetype: "ankle_cuffs", lockMode: "timed_keyholder", keyholderId: "char_mira", timerDurationMin: 30 });
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1100, clock: { enabled: true, currTimestamp: 1100 } });
+  assert.equal(rec(h, id).timerReady, true);
+  const res = h.eval(`addTimeToRestraint(ensurePersona(activePersonaId), ensurePersona(activePersonaId).restraints["${id}"], 60)`);
+  assert.equal(res.ok, true);
+  assert.equal(rec(h, id).timerReady, false);
+  assert.equal(rec(h, id).unlockAtTs, 1160, "the new time starts now");
+  assert.ok(rec(h, id).timerDurationMin >= 60);
+});
+
+await test("plan 1.6 very long timers: 365 days and 100 years", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  const y = await equip(h, P, { archetype: "chastity_belt", lockMode: "timed", timerDurationMin: 525600 });
+  assert.equal(rec(h, y).unlockAtTs, 1000 + 525600);
+  const c = await equip(h, "char_mira", { archetype: "collar", lockMode: "timed", timerDurationMin: 52560000 });
+  assert.equal(rec(h, c).unlockAtTs, 1000 + 52560000);
+  h.eval(`addTimeToRestraint(ensurePersona(activePersonaId), ensurePersona(activePersonaId).restraints["${y}"], 1440)`);
+  assert.equal(rec(h, y).timerDurationMin, 525600 + 1440, "timerDurationMin grows");
+});
+
+await test("plan 1.6 forward skip: cue cleared, switches for auto-release and long-term pieces", async () => {
+  const run = async (settings) => {
+    const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+    await h.connect();
+    const cuffs = await equip(h, P, { archetype: "wrist_cuffs" });
+    const col = await equip(h, P, { archetype: "collar" });
+    h.eval(`Object.assign(state.settings, ${JSON.stringify(settings)}); ensureWearerState(ensurePersona(activePersonaId), activePersonaId).pendingCue = "old cue"`);
+    await h.eval("saveState()");
+    await h.hook("naiphone:clock:tick", { currTimestamp: 1120, clock: { enabled: true, currTimestamp: 1120 } });
+    return { cuffs: rec(h, cuffs).equipped, col: rec(h, col).equipped, cue: wsOf(h, P).pendingCue };
+  };
+  const a = await run({});
+  assert.deepEqual(a, { cuffs: false, col: true, cue: null }, "defaults: 120 minutes releases scene gear only");
+  const b = await run({ persistWearablesOnSkip: false });
+  assert.equal(b.col, false, "persistWearablesOnSkip off: the collar comes off too");
+  const c = await run({ autoReleaseOnTimeSkip: false });
+  assert.equal(c.cuffs, true, "autoReleaseOnTimeSkip off: nothing comes off");
+  assert.equal(c.cue, null, "the cue still clears");
+  // 119 minutes is not a large skip.
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  const cf = await equip(h, P, { archetype: "wrist_cuffs" });
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1119, clock: { enabled: true, currTimestamp: 1119 } });
+  assert.equal(rec(h, cf).equipped, true);
+});
+
+await test("plan 1.6 autoDropOnUnlock takes the piece off when its timer ends", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  h.eval(`state.settings.autoDropOnUnlock = true`);
+  const id = await equip(h, P, { archetype: "wrist_cuffs", lockMode: "timed", timerDurationMin: 30 });
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1030, clock: { enabled: true, currTimestamp: 1030 } });
+  assert.equal(rec(h, id).equipped, false);
+  assert.equal(rec(h, id).lockMode, "none");
+  assert.ok(h.host.banners.some(b => /timer expired/.test(b.label)));
+});
+
+await test("plan 1.6 remote_smart over wifi is never out of range", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "collar", lockMode: "remote_smart", keyholderId: P, connectionMode: "wifi" });
+  h.eval(`locationByChar["${P}"] = { locationId: "loc_a", privacy: "private" }; locationByChar["char_mira"] = { locationId: "loc_b", privacy: "private" }`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona(activePersonaId))`);
+  assert.equal(rec(h, id).outOfRange, false);
+});
+
+await test("plan 1.6 timer end sends brake_release: -20 for long chastity, -10 only when heated", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await pulseOn(h);
+  await equip(h, "char_mira", { archetype: "chastity_cage", lockMode: "timed", timerDurationMin: 400 });
+  await equip(h, "char_nora", { archetype: "wrist_cuffs", lockMode: "timed", timerDurationMin: 400 });
+  await equip(h, P, { archetype: "ankle_cuffs", lockMode: "timed", timerDurationMin: 400 });
+  h.eval(`pulseByChar["char_nora"] = { arousal: 30, arousalBand: "heated", composure: 50, fetchedAt: Date.now() }`);
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1400, clock: { enabled: true, currTimestamp: 1400 } });
+  const ev = (cid) => sent(h, "naiphone:intimacy:applyEvent", b => b.characterId === cid && b.event === "brake_release");
+  assert.equal(ev("char_mira")[0]?.delta, -20, "chastity after 360 minutes");
+  assert.equal(ev("char_nora")[0]?.delta, -10, "other gear when heated");
+  assert.equal(ev(P).length, 0, "no event when calm");
+});
+
+await test("plan 1.6 comfort: posture collar at tight counts, Reassure restarts, reminders off, interval limits", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await equip(h, P, { archetype: "collar", collarStyle: "posture", tightness: "tight" });
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1060, clock: { enabled: true, currTimestamp: 1060 } });
+  assert.equal(wsOf(h, P).comfortWarned, true, "a tight posture collar counts");
+  const n = h.host.banners.length;
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1100, clock: { enabled: true, currTimestamp: 1100 } });
+  assert.equal(h.host.banners.length, n, "one banner per interval");
+  await h.act("act:reassure", { wearerId: P });
+  assert.equal(wsOf(h, P).comfortWarned, false, "Reassure starts the interval again");
+  h.eval(`state.settings.comfortReminders = false`);
+  await h.eval("saveState()");
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1300, clock: { enabled: true, currTimestamp: 1300 } });
+  assert.equal(wsOf(h, P).comfortWarned, false, "reminders off: no banner");
+  await h.act("set:comfort_interval", {}, {}, 500);
+  assert.equal(h.getState().settings.comfortIntervalMinutes, 180);
+  await h.act("set:comfort_interval", {}, {}, 5);
+  assert.equal(h.getState().settings.comfortIntervalMinutes, 30);
+  // A light posture collar does not count.
+  const h2 = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h2.connect();
+  await equip(h2, P, { archetype: "collar", collarStyle: "posture", tightness: "snug" });
+  await h2.hook("naiphone:clock:tick", { currTimestamp: 1100, clock: { enabled: true, currTimestamp: 1100 } });
+  assert.equal(wsOf(h2, P).comfortWarned, false);
+});
+
+// ---- Plan 1.8: context output ----
+
+const ctxOf = (h) => h.host.contextSlots.tether_live;
+const tsec = (h, tid) => (ctxOf(h).threadSections || []).find(s => s.threadId === tid)?.body || "";
+const MIRA_TID = threadIdFor(P, "char_mira", false);
+
+await test("plan 1.8 no gear and no cue: no context, and the release cue goes after the next passage", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.eval("pushContext()");
+  assert.equal(ctxOf(h).enabled, false);
+  assert.equal(ctxOf(h).body, "");
+  await equip(h, P, { archetype: "wrist_cuffs" });
+  await h.act("act:release_all");
+  assert.ok(ctxOf(h).body.includes("released"));
+  await h.hook("naiphone:narrative:passage", { source: "story", text: "The evening went on." });
+  assert.equal(ctxOf(h).enabled, false, "the cue is gone after one passage");
+});
+
+await test("plan 1.8 hidden gear: contacts in the same place read the hidden phrase, the keyholder does not", async () => {
+  const h = createHarness();
+  await h.connect();
+  const belt = await equip(h, P, { archetype: "chastity_belt", lockMode: "keyholder", keyholderId: "char_mira" });
+  h.eval(`ensurePersona(activePersonaId).restraints["${belt}"].effectiveConcealed = true`);
+  h.eval(`channelByThread["${MIRA_TID}"] = "in_person"; channelByThread["${threadIdFor(P, "char_nora", false)}"] = "in_person"`);
+  await h.eval("saveState()");
+  await h.eval("pushContext()");
+  assert.ok(tsec(h, threadIdFor(P, "char_nora", false)).includes("hidden under clothes; others do not know unless told"));
+  assert.ok(!tsec(h, MIRA_TID).includes("hidden under clothes"), "the keyholder knows");
+});
+
+await test("plan 1.8 phone phrases: dictation, short texts, in person, and enforcePhoneCue off", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", handPosition: "behind_back", selfLink: "short" });
+  await h.eval("pushContext()");
+  assert.ok(tsec(h, MIRA_TID).includes("dictates texts by voice"), "apart: dictation");
+  await equip(h, "char_mira", { archetype: "gag", gagStyle: "ball" });
+  await h.eval("pushContext()");
+  assert.ok(tsec(h, MIRA_TID).includes("only very short, clumsy texts"), "gagged: short texts");
+  h.eval(`channelByThread["${MIRA_TID}"] = "in_person"`);
+  await h.eval("pushContext()");
+  assert.ok(tsec(h, MIRA_TID).includes("cannot operate a phone"), "in person: cannot use phone");
+  assert.ok(!tsec(h, MIRA_TID).includes("dictates"));
+  h.eval(`channelByThread["${MIRA_TID}"] = "text"`);
+  await h.act("set:toggle", { key: "enforcePhoneCue" });
+  assert.ok(!/dictat|clumsy texts|operate a phone|voice-dictated/.test(tsec(h, MIRA_TID)), "enforcePhoneCue off: no phone phrase");
+});
+
+await test("plan 1.8 story and chat context switches stop only their own output", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await h.eval("pushContext()");
+  assert.ok(ctxOf(h).sections.length > 0 && ctxOf(h).threadSections.length > 0);
+  await h.act("set:toggle", { key: "storyContext" });
+  assert.equal(ctxOf(h).sections.length, 0);
+  assert.ok(ctxOf(h).threadSections.length > 0);
+  await h.act("set:toggle", { key: "storyContext" });
+  await h.act("set:toggle", { key: "chatContext" });
+  assert.ok(ctxOf(h).sections.length > 0);
+  assert.equal(ctxOf(h).threadSections.length, 0);
+});
+
+await test("plan 1.8 safeword line: both, only a safeword, only a signal, none", async () => {
+  const line = async (tags, gagged) => {
+    const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: tags }] });
+    await h.connect();
+    await equip(h, "char_mira", { archetype: gagged ? "gag" : "wrist_cuffs" });
+    await h.eval("pushContext()");
+    return (ctxOf(h).sections[0]?.body || "").split("\n").find(l => /^Safe/.test(l)) || "";
+  };
+  assert.equal(await line("## tether:safeword=red", true), 'Safeword: "red" / Safe signal: "three short hums".');
+  assert.equal(await line("## tether:safeword=red", false), 'Safeword: "red".');
+  assert.equal(await line("## tether:safeword=red tether:safe_signal=none", true), 'Safeword: "red".');
+  assert.equal(await line("## tether:safe_signal=two_taps", true), 'Safe signal: "two taps".');
+  assert.equal(await line("## tether:note=x", true), "");
+});
+
+await test("plan 1.8 lock line: time locked and key location", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "chastity_cage", lockMode: "keyholder", keyholderId: P, keyLocation: "the drawer" });
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1090, clock: { enabled: true, currTimestamp: 1090 } });
+  const body = ctxOf(h).sections[0].body;
+  assert.match(body, /Lock: locked 1h 30m, key: the drawer\./);
+  assert.match(body, /locked in chastity/);
+});
+
+await test("plan 1.8 host with API 1.12: no error, status line and Copy restraint note", async () => {
+  const h = createHarness({ apiVersion: "1.12" });
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await h.open({ apiVersion: "1.12" });
+  const txt = collectText(h.host.lastRender.root).join(" ");
+  assert.ok(txt.includes("Host API 1.12 detected"));
+  assert.ok(txt.includes("Copy restraint note"));
+  await h.eval("pushContext()");
+  assert.ok(ctxOf(h).body.includes("Restraints: Mira"), "the story gets the body");
+});
+
+await test("plan 1.10 Pulse-muted chat gets the standalone block with Style, Limits and Note", async () => {
+  const h = createHarness({ loreEntries: [{ id: "char_mira", name: "Mira", text: "## tether:wear_attitude=shy tether:limits=pain tether:note=likes_silk" }] });
+  await h.connect();
+  h.host.pulseAutoAnswer = true;
+  await h.hook("naiphone:intimacy:result", { requestId: "pq1", mutedThreadIds: [MIRA_TID], characters: {} });
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await h.eval("pushContext()");
+  const b = tsec(h, MIRA_TID);
+  assert.match(b, /Style: shy wearing/);
+  assert.match(b, /Limits: pain/);
+  assert.match(b, /Note: likes silk/);
+  assert.ok(!/Style:/.test(ctxOf(h).sections[0].body), "Pulse mode elsewhere: no Style line");
+});
+
+// ---- Plan 1.9: held Tier 1 action, Tier 2 timing, undo ----
+
+// The persona wears snug wrist cuffs, locked by Mira, with the keyholder AI in "auto".
+const autoSetup = async (opts = {}) => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 }, ...opts });
+  await h.connect();
+  h.eval(`state.settings.keyholderAiMode = "auto"`);
+  const id = await equip(h, P, { archetype: "wrist_cuffs", tightness: "snug", lockMode: "keyholder", keyholderId: "char_mira" });
+  h.host.holdBudget = true;
+  return { h, id };
+};
+const tight = (h, id) => rec(h, id).tightness;
+const storyPassage = (h, text) => h.hook("naiphone:narrative:passage", { source: "story", text });
+
+await test("plan 1.9 held Tier 1 action: dropped when Tier 2 succeeds, also with hold", async () => {
+  const { h, id } = await autoSetup();
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  assert.equal(tight(h, id), "snug", "Tier 1 waits for Tier 2");
+  assert.equal(h.host.heldBudget.length, 1, "Tier 2 started");
+  await h.releaseBudget('{"action": "hold", "reason": "not yet"}');
+  assert.equal(tight(h, id), "snug", "hold: the held action is dropped");
+  await storyPassage(h, "Mira tightens the wrist cuffs again.");
+  await h.releaseBudget('{"action": "loosen"}');
+  assert.equal(tight(h, id), "light", "Tier 2 replaces Tier 1");
+});
+
+await test("plan 1.9 held Tier 1 action: applied after a failure, a timeout, or a newer passage", async () => {
+  let { h, id } = await autoSetup();
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await h.releaseBudget("no json");
+  assert.equal(tight(h, id), "tight", "failure: Tier 1 applies");
+
+  ({ h, id } = await autoSetup());
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await h.progress("started");
+  await h.fireTimersMs(20000);
+  assert.equal(tight(h, id), "tight", "20 seconds after started: Tier 1 applies");
+
+  ({ h, id } = await autoSetup());
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await h.progress("queued");
+  await h.fireTimersMs(20000);
+  assert.equal(tight(h, id), "snug", "queued: 20 seconds is not the limit");
+  await h.fireTimersMs(15 * 60 * 1000);
+  assert.equal(tight(h, id), "tight", "15 minutes while queued: Tier 1 applies");
+
+  ({ h, id } = await autoSetup());
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await storyPassage(h, "The rain goes on outside, and Alex waits.");
+  assert.equal(tight(h, id), "tight", "a newer passage applies the held action");
+  await h.releaseBudget('{"action": "tighten"}');
+  assert.equal(tight(h, id), "tight", "the old Tier 2 result is stale");
+});
+
+await test("plan 1.9 held Tier 1 action: dropped after a manual edit, Release All, persona switch, adult-off", async () => {
+  let { h, id } = await autoSetup();
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await h.act("act:loosen", { id });
+  assert.equal(tight(h, id), "light");
+  await h.releaseBudget("no json");
+  assert.equal(tight(h, id), "light", "manual edit: the held action and the late result go");
+
+  ({ h, id } = await autoSetup());
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await h.act("act:release_all");
+  await h.releaseBudget('{"action": "tighten"}');
+  assert.equal(rec(h, id).equipped, false, "Release All: the late result is dropped");
+  assert.equal(tight(h, id), "snug");
+
+  ({ h, id } = await autoSetup());
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  h.host.persona = { personaId: "persona_b", displayName: "Blake", isAdult: true };
+  await h.open();
+  await h.releaseBudget("no json");
+  assert.equal(h.getState().personas[P].restraints[id].tightness, "snug", "persona switch: dropped");
+});
+
+await test("plan 1.9 undo or delete while Tier 2 runs drops the held action and the late result", async () => {
+  let { h, id } = await autoSetup();
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  const hashes = await h.eval("getPassageHashes()");
+  await h.eval(`setPassageHashes(${JSON.stringify(hashes.slice(0, -1))})`);
+  await h.eval("reconcileStoryUndo()");
+  await h.releaseBudget('{"action": "tighten"}');
+  assert.equal(tight(h, id), "snug", "story undo");
+
+  ({ h, id } = await autoSetup());
+  await h.hook("naiphone:narrative:passage", { source: "texting", threadId: MIRA_TID, messages: [{ msgId: "m1", senderId: "char_mira", text: "Mira tightens the wrist cuffs." }] });
+  await h.hook("naiphone:thread:messagesRemoved", { threadId: MIRA_TID, msgIds: ["m1"], reason: "delete" });
+  await h.releaseBudget("no json");
+  assert.equal(tight(h, id), "snug", "chat delete");
+});
+
+await test("plan 1.9 Redo while Tier 2 runs: the result waits, then continues or goes", async () => {
+  let { h, id } = await autoSetup();
+  await h.hook("naiphone:narrative:passage", { source: "texting", threadId: MIRA_TID, messages: [{ msgId: "m1", senderId: "char_mira", text: "Mira tightens the wrist cuffs." }] });
+  await h.hook("naiphone:thread:replyRewrite", { phase: "start", requestId: "rw1", threadId: MIRA_TID, msgIds: ["m1"] });
+  await h.releaseBudget('{"action": "tighten"}');
+  assert.equal(tight(h, id), "snug", "the result waits during the rewrite");
+  await h.hook("naiphone:thread:replyRewrite", { phase: "end", requestId: "rw1", threadId: MIRA_TID, msgIds: ["m1"] });
+  assert.equal(tight(h, id), "tight", "the old reply stays: the result continues");
+
+  ({ h, id } = await autoSetup());
+  await h.hook("naiphone:narrative:passage", { source: "texting", threadId: MIRA_TID, messages: [{ msgId: "m1", senderId: "char_mira", text: "Mira tightens the wrist cuffs." }] });
+  await h.hook("naiphone:thread:replyRewrite", { phase: "start", requestId: "rw1", threadId: MIRA_TID, msgIds: ["m1"] });
+  await h.releaseBudget('{"action": "tighten"}');
+  await h.hook("naiphone:thread:messagesRemoved", { threadId: MIRA_TID, msgIds: ["m1"], reason: "redo" });
+  await h.hook("naiphone:thread:replyRewrite", { phase: "end", requestId: "rw1", threadId: MIRA_TID, msgIds: ["m1"] });
+  assert.equal(tight(h, id), "snug", "the reply is gone: the result goes");
+});
+
+await test("plan 1.9 the deltas of a late Tier 2 action go into the record of their own passage", async () => {
+  const { h, id } = await autoSetup();
+  await storyPassage(h, "Mira tightens the wrist cuffs.");
+  await h.releaseBudget('{"action": "tighten"}');
+  assert.equal(tight(h, id), "tight");
+  const hashes = await h.eval("getPassageHashes()");
+  await h.eval(`setPassageHashes(${JSON.stringify(hashes.slice(0, -1))})`);
+  await h.eval("reconcileStoryUndo()");
+  assert.equal(tight(h, id), "snug", "undo of that passage takes the late change back");
+});
+
+await test("plan 1.9 a second request for the same wearer replaces the waiting one", async () => {
+  const { h, id } = await autoSetup();
+  h.eval(`runKeyholderTurnForWearer("${P}", { manual: true })`);
+  await h.flush(40);
+  h.eval(`runKeyholderTurnForWearer("${P}", { manual: true, passageText: "second" })`);
+  h.eval(`runKeyholderTurnForWearer("${P}", { manual: true, passageText: "third" })`);
+  await h.flush(40);
+  assert.equal(h.host.budgetCalls, 1, "one call runs at a time");
+  await h.releaseBudget('{"action": "hold"}');
+  assert.equal(h.host.heldBudget.length, 1, "only the latest waiting request runs next");
+  await h.releaseBudget('{"action": "hold"}');
+  assert.equal(h.host.budgetCalls, 2);
+  assert.equal(tight(h, id), "snug");
+});
+
+await test("plan 1.9 bad Tier 2 answers change nothing, and add_time stays in its limits", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  const id = await equip(h, P, { archetype: "wrist_cuffs", lockMode: "timed_keyholder", keyholderId: "char_mira", timerDurationMin: 60 });
+  const run = async (json) => { h.host.budgetReply = { text: json }; return h.eval(`runKeyholderTurnForWearer("${P}", { manual: true })`); };
+  assert.equal((await run('{"action": "tighten", "targetId": "nope"}')).ok, false);
+  assert.equal((await run('{"action": "set_posture", "posture": "flying"}')).ok, false);
+  assert.equal(wsOf(h, P).posture, "standing");
+  assert.equal((await run('{"action": "add_time", "minutes": 5000}')).ok, false, "cuffs: at most 1440 minutes");
+  assert.equal((await run('{"action": "add_time", "minutes": 0}')).ok, false);
+  assert.equal(rec(h, id).unlockAtTs, 1060);
+  assert.equal((await run('{"action": "add_time", "minutes": 30}')).ok, true);
+  assert.equal(rec(h, id).unlockAtTs, 1090);
+});
+
+await test("plan 1.9 keyholderAiMode off, manual, auto, and the per-wearer override", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, P, { archetype: "wrist_cuffs", lockMode: "keyholder", keyholderId: "char_mira" });
+  h.host.budgetCalls = 0;
+  for (const mode of ["off", "manual"]) {
+    h.eval(`state.settings.keyholderAiMode = "${mode}"`);
+    await h.eval("saveState()");
+    await storyPassage(h, `Mira tightens the wrist cuffs (${mode}).`);
+  }
+  assert.equal(h.host.budgetCalls, 0, "off and manual: no call after a passage");
+  h.eval(`state.settings.keyholderAiMode = "auto"`);
+  h.eval(`ensureWearerState(ensurePersona(activePersonaId), activePersonaId).keyholderAiOverride = "off"`);
+  await h.eval("saveState()");
+  await storyPassage(h, "Mira tightens the wrist cuffs (override).");
+  assert.equal(h.host.budgetCalls, 0, "the override wins");
+  await h.act("keyholder:set_override", { wearerId: P, mode: "inherit" });
+  await storyPassage(h, "Mira tightens the wrist cuffs (auto).");
+  assert.equal(h.host.budgetCalls, 1, "auto: one call");
+});
+
+await test("plan 1.9 several keyholders: the contact of the open chat acts, else the last controlled piece", async () => {
+  const h = createHarness();
+  await h.connect();
+  const a = await equip(h, P, { archetype: "wrist_cuffs", lockMode: "keyholder", keyholderId: "char_mira" });
+  const b = await equip(h, P, { archetype: "ankle_cuffs", lockMode: "keyholder", keyholderId: "char_nora" });
+  h.eval(`ensurePersona(activePersonaId).restraints["${a}"].lastControlledAt = 1; ensurePersona(activePersonaId).restraints["${b}"].lastControlledAt = 2`);
+  assert.equal(h.eval(`pickKeyholderForWearer(ensurePersona(activePersonaId), "${P}")`), "char_nora");
+  assert.equal(h.eval(`pickKeyholderForWearer(ensurePersona(activePersonaId), "${P}", "char_mira")`), "char_mira");
+});
+
+await test("plan 1.9 undo order follows undoSeq, and Release All is never undone", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "wrist_cuffs", tightness: "light" });
+  await storyPassage(h, "Alex tightens Mira's wrist cuffs.");
+  await storyPassage(h, "Alex tightens Mira's wrist cuffs once more.");
+  assert.equal(tight(h, id), "tight");
+  let hashes = await h.eval("getPassageHashes()");
+  await h.eval(`setPassageHashes(${JSON.stringify(hashes.slice(0, -1))})`);
+  await h.eval("reconcileStoryUndo()");
+  assert.equal(tight(h, id), "snug", "only the last passage goes back");
+  await h.act("act:release_all");
+  hashes = await h.eval("getPassageHashes()");
+  await h.eval(`setPassageHashes(${JSON.stringify(hashes.slice(0, -1))})`);
+  await h.eval("reconcileStoryUndo()");
+  assert.equal(rec(h, id).equipped, false, "after Release All, an undo puts nothing back");
+});
+
+await test("plan 1.9 pendingPulseEvents go into the undo record and expire after 15 minutes", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  await equip(h, "char_mira", { archetype: "collar", leashAttached: true });
+  await h.act("act:tug_leash", { wearerId: "char_mira" });
+  assert.equal(persona(h).pendingPulseEvents.length, 1);
+  await storyPassage(h, "Alex tugs the leash and Mira follows.");
+  const entry = h.eval("state.appliedStory[state.appliedStory.length - 1]");
+  assert.ok(entry && entry.pulseEventIds.length >= 1, "the event goes into the record");
+  await h.act("act:tug_leash", { wearerId: "char_mira" });
+  h.advanceRealMinutes(16);
+  h.eval("prunePendingPulseEvents(ensurePersona(activePersonaId))");
+  assert.equal(persona(h).pendingPulseEvents.length, 0, "old events expire");
+});
+
+await test("plan 1.3 a hook during the consent call does not lose the new piece", async () => {
+  const h = createHarness({ clock: { enabled: true, currTimestamp: 1000 } });
+  await h.connect();
+  h.host.holdBudget = true;
+  const pending = h.eval(`equipNewRestraint("char_mira", { archetype: "wrist_cuffs" }).then(x => { globalThis.__eq = x; return saveState(); })`);
+  await h.flush(40);
+  await h.hook("naiphone:clock:tick", { currTimestamp: 1001, clock: { enabled: true, currTimestamp: 1001 } });
+  await h.releaseBudget(JSON.stringify({ accepted: true, reply: "Okay." }));
+  await pending;
+  assert.equal(h.eval("globalThis.__eq.ok"), true);
+  assert.ok(Object.values(h.getState().personas[P].restraints).some(r => r.wearerId === "char_mira" && r.equipped), "the piece is saved");
+});
+
+await test("plan 1.3 equip asks Pulse for fresh limits and uses them", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  h.host.pulseAutoAnswer = false;
+  h.host.broadcasts.length = 0;
+  h.eval(`pulseByChar["char_mira"] = undefined`);
+  const pending = h.eval(`equipNewRestraint("char_mira", { archetype: "clamps" }, true).then(x => { globalThis.__eq = x; })`);
+  await h.flush(20);
+  const q = sent(h, "naiphone:intimacy:query");
+  assert.equal(q.length, 1, "one query before the limits check");
+  await h.hook("naiphone:intimacy:result", { requestId: q[0].requestId, characters: { char_mira: { arousal: 0, arousalBand: "calm", composure: 80, brakeReasons: [], profileSummary: { limits: ["pain"] } } } });
+  await pending;
+  assert.equal(h.eval("globalThis.__eq.ok"), false, "the fresh Pulse limit blocks the clamps");
+});
+
+// ---- Plan 1.10: messages to other apps ----
+
+await test("plan 1.10 Pulse modifier: limits 0.25 to 2.5, focus sign with a blindfold, isReceptive, fantasyTraits", async () => {
+  const h = createHarness({ loreEntries: [
+    { id: "char_mira", name: "Mira", text: "## tether:wear_attitude=reluctant tether:role=sub" },
+    { id: "char_nora", name: "Nora", text: "## tether:reaction=bratty" }
+  ] });
+  await h.connect();
+  const mod = (w) => plain(h.eval(`computePulseModifierPayload(ensurePersona(activePersonaId), "${w}")`));
+  await equip(h, "char_nora", { archetype: "blindfold" });
+  assert.equal(mod("char_nora").scaleMods.focus, 0.9, "blindfold: focus -0.10");
+  await equip(h, "char_mira", { archetype: "blindfold" });
+  assert.equal(mod("char_mira").scaleMods.focus, 1.15, "reluctant with a blindfold: focus +0.15");
+  assert.equal(h.eval(`isWearerReceptive("char_mira")`), false, "reluctant wins over role: sub");
+  assert.equal(h.eval(`isWearerReceptive("char_nora")`), false, "bratty is not receptive, and not reluctant");
+  assert.equal(mod("char_mira").scaleMods.sensitivity, 1.25);
+  for (const a of ["gag", "ear_plugs", "clamps", "crotch_rope", "sleep_sack"]) await equip(h, "char_mira", { archetype: a });
+  const big = mod("char_mira");
+  assert.ok(big.scaleMods.sensitivity <= 2.5 && big.scaleMods.sensitivity > 1.5, "clamped to 2.5 at most");
+  assert.ok(!big.traitsAdd.includes("mind_fog"), "fantasyTraits off: no extra traits");
+  h.eval(`state.settings.fantasyTraits = true`);
+  assert.ok(mod("char_mira").traitsAdd.includes("mind_fog"), "fantasyTraits on");
+  const none = mod("char_kid");
+  assert.deepEqual(none.scaleMods, {}, "no key at 1.0");
+});
+
+await test("plan 1.10 Pulse events: each tactical control sends its own event with a new eventId", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  const col = await equip(h, "char_mira", { archetype: "collar", tightness: "light", leashAttached: true });
+  const cuffs = await equip(h, "char_mira", { archetype: "wrist_cuffs", material: "silk", tightness: "light" });
+  h.host.broadcasts.length = 0;
+  await h.act("act:tighten", { id: cuffs });
+  await h.act("act:loosen", { id: cuffs });
+  await h.act("act:tug_leash", { wearerId: "char_mira" });
+  await h.act("act:reassure", { wearerId: "char_mira" });
+  await h.act("act:struggle", { id: cuffs });
+  const evs = sent(h, "naiphone:intimacy:applyEvent", b => b.characterId === "char_mira");
+  assert.ok(evs.length >= 5, `five controls, ${evs.length} events: ${evs.map(e => e.event).join(",")}`);
+  assert.equal(new Set(evs.map(e => e.eventId)).size, evs.length, "every eventId is new");
+  // A Pulse older than 1.1.6 gets no reason with brake_release.
+  h.eval(`pulseSupportsV116 = false`);
+  await h.eval(`sendPulseEvent(ensurePersona(activePersonaId), "char_mira", { event: "brake_release", brakeKind: "focus", delta: -10, reason: "x" })`);
+  const last = sent(h, "naiphone:intimacy:applyEvent").pop();
+  assert.equal("reason" in last, false);
+  void col;
+});
+
+await test("plan 1.10 Pulse reactions: autoReleaseOnOverstim loosens only when on, brake_surge shows its notice", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "wrist_cuffs", tightness: "tight" });
+  await h.hook("naiphone:intimacy:event", { characterId: "char_mira", event: "overstimulated" });
+  assert.equal(rec(h, id).tightness, "tight", "off: nothing changes");
+  h.eval(`state.settings.autoReleaseOnOverstim = true`);
+  await h.eval("saveState()");
+  await h.hook("naiphone:intimacy:event", { characterId: "char_mira", event: "overstimulated" });
+  assert.equal(rec(h, id).tightness, "snug", "on: the tightest piece loosens");
+  await h.hook("naiphone:intimacy:event", { characterId: "char_mira", event: "brake_surge" });
+  await h.open();
+  assert.ok(collectText(h.host.lastRender.root).join(" ").includes("Tension broke"));
+});
+
+await test("plan 1.10 Dressr: Tether ignores coverage updates that it caused itself", async () => {
+  const h = createHarness();
+  await h.connect();
+  const bf = await equip(h, "char_mira", { archetype: "blindfold", concealment: "auto" });
+  await h.hook("naiphone:outfit:coverageUpdated", { characterId: "char_mira", zones: { eyes: { state: "covered", topItemId: "mask_1" } }, diff: { sourceApp: "tether", slotChanges: [] } });
+  assert.equal(rec(h, bf).effectiveConcealed, false, "own update ignored");
+  await h.hook("naiphone:outfit:coverageUpdated", { characterId: "char_mira", zones: { eyes: { state: "covered", topItemId: "mask_1" } }, diff: { sourceApp: "dressr", slotChanges: [] } });
+  assert.equal(rec(h, bf).effectiveConcealed, true, "other updates count");
+});
+
+// A Dressr that replaces the glasses when the blindfold goes on.
+const glassesDressr = (p) => ({ ok: true, items: [{ itemId: "it_" + p.itemName.replace(/\W/g, ""), worn: true, replaced: p.itemName === "Glasses" ? [] : (/blindfold/i.test(p.itemName) ? [{ itemId: "gl1", name: "Glasses", slot: "accessory", accessorySlot: "eyes" }] : []) }] });
+const glassesBack = (h) => rpcs(h, "addOutfitItem").filter(c => c.params.itemName === "Glasses").length;
+
+await test("plan 1.10 replaced pieces come back after Release All, an undo, and adult-off", async () => {
+  // Release All
+  let h = createHarness();
+  await h.connect();
+  h.host.outfitReply = glassesDressr;
+  await equip(h, "char_mira", { archetype: "blindfold", name: "Silk Blindfold" });
+  await h.act("act:release_all");
+  assert.equal(glassesBack(h), 1, "Release All");
+  // Undo of a passage that put the blindfold on
+  h = createHarness();
+  await h.connect();
+  h.host.outfitReply = glassesDressr;
+  await storyPassage(h, "Alex ties a silk blindfold over Mira's eyes.");
+  assert.ok(Object.values(persona(h).restraints).some(r => r.archetype === "blindfold" && r.equipped), "the passage put it on");
+  const hashes = await h.eval("getPassageHashes()");
+  await h.eval(`setPassageHashes(${JSON.stringify(hashes.slice(0, -1))})`);
+  await h.eval("reconcileStoryUndo()");
+  assert.equal(glassesBack(h), 1, "undo");
+  // Adult-off
+  h = createHarness();
+  await h.connect();
+  h.host.outfitReply = glassesDressr;
+  await equip(h, "char_mira", { archetype: "blindfold", name: "Silk Blindfold" });
+  await h.hook("host:adult-changed", { adultContentEnabled: false });
+  assert.equal(glassesBack(h), 1, "adult-off");
+});
+
+await test("plan 1.10 replaced pieces do not come back when clothes only hide the restraint", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.host.outfitReply = glassesDressr;
+  await equip(h, "char_mira", { archetype: "blindfold", name: "Silk Blindfold", concealment: "auto" });
+  await h.hook("naiphone:outfit:coverageUpdated", { characterId: "char_mira", zones: { eyes: { state: "covered", topItemId: "mask_1" } }, diff: { sourceApp: "dressr", slotChanges: [] } });
+  assert.ok(rpcs(h, "removeOutfitItem").length >= 1, "the hidden blindfold leaves Dressr");
+  assert.equal(glassesBack(h), 0, "the glasses stay off");
+});
+
+await test("plan 1.10 ballet_boots store the shoes first and give them back", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.host.outfitReply = (p) => ({ ok: true, items: [{ itemId: "it_" + p.itemName.replace(/\W/g, ""), worn: true }] });
+  await h.hook("naiphone:outfit:coverageResult", { characterId: "char_mira", snapshot: { slots: { footwear: { itemId: "sn1", name: "Sneakers" } }, zones: {} } });
+  const id = await equip(h, "char_mira", { archetype: "ballet_boots" });
+  assert.equal(rec(h, id).replacedItems[0].name, "Sneakers");
+  await h.hook("naiphone:outfit:coverageResult", { characterId: "char_mira", snapshot: { slots: { footwear: { itemId: "it_BalletBoots", name: "Ballet Boots" } }, zones: {} } });
+  h.eval(`coverageSnapshots["char_mira"].slots.footwear = null`);
+  await h.act("act:unequip", { id });
+  await h.act("act:unequip", { id });   // Remove asks for a second tap.
+  assert.ok(rpcs(h, "addOutfitItem").some(c => c.params.itemName === "Sneakers" && c.params.slot === "footwear"), "the sneakers come back");
+});
+
+await test("plan 1.10 Dressr answers: blockedBy gives a notice and a retry, fallback pieces are sent again after a move", async () => {
+  const h = createHarness();
+  await h.connect();
+  let blocked = true;
+  h.host.outfitReply = (p) => blocked
+    ? { ok: true, items: [{ itemId: "x", worn: false, blockedBy: [{ itemId: "gloves1", name: "Gloves" }] }] }
+    : { ok: true, fallback: true, items: [{ itemId: "it_cuffs", worn: true }] };
+  const id = await equip(h, "char_mira", { archetype: "wrist_cuffs", name: "Cuffs" });
+  await h.open();
+  assert.ok(collectText(h.host.lastRender.root).join(" ").includes("blocked by Gloves"));
+  blocked = false;
+  const n = rpcs(h, "addOutfitItem").length;
+  await h.hook("naiphone:outfit:coverageUpdated", { characterId: "char_mira", zones: {}, diff: { sourceApp: "dressr", slotChanges: [{ action: "removed", prevItemId: "gloves1" }] } });
+  assert.equal(rpcs(h, "addOutfitItem").length, n + 1, "retry after the blocker goes");
+  assert.equal(rec(h, id).outfitFallback, true);
+  h.eval(`locationByChar["char_mira"] = { locationId: "loc_a", privacy: "private" }`);
+  h.host.rpcCalls.length = 0;
+  // The move: Mapr now reports another place.
+  const origRpc = h.host.outfitReply;
+  h.host.outfitReply = origRpc;
+  h.eval(`locationByChar["char_mira"] = { locationId: "loc_b", privacy: "private" }`);
+  await h.eval(`(async () => { const prev = { char_mira: "loc_a" }; const p = ensurePersona(activePersonaId); for (const r of getEquippedRestraints(p, "char_mira")) if (r.outfitFallback && r.hookAEnabled && !r.effectiveConcealed && getKnownLocationId("char_mira") !== prev.char_mira) await syncRestraintAddToDressr(r); })()`);
+  assert.equal(rpcs(h, "addOutfitItem").length, 1, "sent again after the move");
+});
+
+await test("plan 1.10 Mapr: unknown place shows Range unverified, a leash goes when the holder is elsewhere", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", name: "BT Cuffs", lockMode: "remote_smart", keyholderId: P, connectionMode: "bluetooth" });
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona(activePersonaId))`);
+  await h.open();
+  let txt = collectText(h.host.lastRender.root).join(" ");
+  assert.ok(txt.includes("BT Cuffs: Range unverified"), "unknown place");
+  h.eval(`locationByChar["${P}"] = { locationId: "loc_a", privacy: "private" }; locationByChar["char_mira"] = { locationId: "loc_b", privacy: "private" }`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona(activePersonaId))`);
+  await h.eval("saveState()");
+  await h.open();
+  txt = collectText(h.host.lastRender.root).join(" ");
+  assert.ok(txt.includes("BT Cuffs: Out of range"), "known places apart");
+  const col = await equip(h, "char_mira", { archetype: "collar", leashAttached: true });
+  h.eval(`setWearerAnchor(ensurePersona(activePersonaId), "char_mira", { kind: "leash", label: "Alex", slack: "short", attachedRestraintId: "${col}", holderId: "${P}" })`);
+  // The equip step asked the mock Mapr again, so set the two places again.
+  h.eval(`locationByChar["${P}"] = { locationId: "loc_a", privacy: "private" }; locationByChar["char_mira"] = { locationId: "loc_b", privacy: "private" }`);
+  h.eval(`refreshBluetoothRangesAndAnchors(ensurePersona(activePersonaId))`);
+  assert.equal(wsOf(h, "char_mira").anchor, null, "the leash goes");
+});
+
+await test("plan 1.10 outside lock badge: shows for a chastity piece from another app, not with Tether's own", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.eval(`dressrSupportsAccessorySlots = true; selectedWearerId = "char_mira"`);
+  // Opening the app asks Dressr for the accessories of the selected wearer.
+  const answer = async (items) => {
+    const n = sent(h, "naiphone:outfit:queryAccessories").length;
+    await h.open();
+    await h.flush(20);
+    const qs = sent(h, "naiphone:outfit:queryAccessories");
+    assert.ok(qs.length > n, "the open sends a query");
+    await h.hook("naiphone:outfit:accessoriesResult", { requestId: qs[qs.length - 1].requestId, accessories: items });
+    await h.flush(20);
+  };
+  await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await answer([{ itemId: "ext1", name: "Steel Cage", accessorySlot: "groin", locked: true, keyholderName: "Nora" }]);
+  assert.equal(h.eval(`externalGroinLockByWearer["char_mira"].name`), "Steel Cage");
+  await equip(h, "char_mira", { archetype: "chastity_belt" });
+  await answer([{ itemId: "ext1", name: "Steel Cage", accessorySlot: "groin", locked: true }]);
+  assert.equal(h.eval(`externalGroinLockByWearer["char_mira"]`), null);
+});
+
+await test("plan 1.10 Tether bus: an unlocked piece with an old keyholderId counts as unassigned, outside commands off", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "wrist_cuffs", tightness: "light", lockMode: "keyholder", keyholderId: "char_nora" });
+  h.eval(`unlockRestraint(ensurePersona(activePersonaId), ensurePersona(activePersonaId).restraints["${id}"])`);
+  await h.eval("saveState()");
+  assert.equal(rec(h, id).keyholderId, "char_nora");
+  await h.hook("naiphone:tether:command", { requestId: "c1", action: "tighten", wearerId: "char_mira", keyholderId: "char_kid" }, "ext_other");
+  const ack = h.host.broadcasts.find(b => b && b.type === "naiphone:tether:commandAck" && b.requestId === "c1");
+  assert.equal(ack && ack.ok, true, "anyone may tighten an unlocked piece");
+  h.eval(`state.settings.allowExternalCommands = false`);
+  await h.eval("saveState()");
+  await h.hook("naiphone:tether:command", { requestId: "c2", action: "tighten", wearerId: "char_mira" }, "ext_other");
+  const ack2 = h.host.broadcasts.find(b => b && b.type === "naiphone:tether:commandAck" && b.requestId === "c2");
+  assert.equal(ack2.ok, false, "outside commands off");
+});
+
+await test("plan 1.10 each integration switch stops the messages to its app", async () => {
+  const h = createHarness();
+  await h.connect();
+  await pulseOn(h);
+  for (const name of Object.keys(plain(h.eval("state.settings.integrations")))) await h.act("set:integration", { name });
+  assert.ok(Object.values(h.getState().settings.integrations).every(v => v === false));
+  h.host.broadcasts.length = 0;
+  h.host.rpcCalls.length = 0;
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", handPosition: "behind_back" });
+  await h.act("act:release_all");
+  await h.eval(`refreshLocationsForCharacters()`);
+  await h.eval(`queryVibesIfNeeded()`);
+  const types = h.host.broadcasts.map(b => b && b.type).filter(Boolean);
+  assert.ok(!types.some(t => /^naiphone:(intimacy|outfit|vibes|location):/.test(t)), types.join(","));
+  assert.ok(!h.host.rpcCalls.some(c => /OutfitItem|getEffectiveLocation/.test(c.method)), h.host.rpcCalls.map(c => c.method).join(","));
+});
+
+await test("plan 2.6 chat button: Open Tether opens the app, Off hides the button", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.act("set:chat_btn", { mode: "app" });
+  assert.equal(h.host.chatButton.enabled, true);
+  assert.equal(h.host.chatButton.openMode, "app");
+  await h.act("set:chat_btn", { mode: "off" });
+  assert.equal(h.host.chatButton.enabled, false);
+});
+
+await test("plan 1.9 a passage that names two people puts gear only on the clear wearer", async () => {
+  const h = createHarness();
+  await h.connect();
+  await storyPassage(h, "Alex ties a silk blindfold over Mira's eyes.");
+  const bf = Object.values(persona(h).restraints).filter(r => r.archetype === "blindfold" && r.equipped);
+  assert.deepEqual(bf.map(r => r.wearerId), ["char_mira"], "only Mira, not the actor");
+  await storyPassage(h, "Alex watches as the guard puts a gag on Mira and Nora.");
+  assert.equal(Object.values(persona(h).restraints).filter(r => r.archetype === "gag").length, 0, "no clear wearer: no gear");
+});
+
+await test("plan 1.4 a new chastity piece has the orgasm lock on by default", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "chastity_cage", lockMode: "keyholder", keyholderId: P });
+  assert.equal(rec(h, id).orgasmLockModifier, true);
+  assert.ok(plain(h.eval(`computePulseModifierPayload(ensurePersona(activePersonaId), "char_mira")`)).traitsAdd.includes("orgasm_lock"));
+  h.eval(`initFormDraftForArchetype("chastity_belt")`);
+  assert.equal(h.eval("formDraft.orgasmLockModifier"), true, "the form starts with it on");
+  h.eval(`initFormDraftForArchetype("wrist_cuffs")`);
+  assert.equal(h.eval("formDraft.orgasmLockModifier"), false);
+});
+
+if (failed.length > 0) {
+  console.log(`\n${failed.length} TETHER HEADLESS TESTS FAILED, ${passed} PASSED:\n  ${failed.join("\n  ")}`);
+  process.exit(1);
+}
 console.log(`\nALL ${passed} TETHER HEADLESS TESTS PASSED!`);

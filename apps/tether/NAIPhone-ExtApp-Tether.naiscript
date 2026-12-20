@@ -3,19 +3,19 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-tether
 name: NAIPhone ExtApp — Tether
 description: Virtual bondage, restraints, and sensory deprivation tracker for NAIPhone (18+ adult-only).
-version: 1.1.0
+version: 1.1.1
 author: NAIPhone
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Tether 1.1.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Tether 1.1.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Pulse/Dressr/Mapr/Vibes, Tier 1/2 AI, <<<TETHER_DATA>>>, naiphone:tether:*
 // Falls back to story-only context / copy box on API 1.12.
 // ============================================================================
 
 const APP_ID = "tether";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.1.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1486,6 +1486,7 @@ async function refreshHostContext(hostCtx: any): Promise<boolean> {
 }
 
 async function refreshContacts(): Promise<void> {
+  const prevAdultStatus = personaAdultStatus;
   try {
     const res = await extClient.rpc("getContacts", {}, 8000);
     const list = Array.isArray(res) ? res : (res && Array.isArray(res.contacts) ? res.contacts : []);
@@ -1525,17 +1526,23 @@ async function refreshContacts(): Promise<void> {
         adultMap[activePersonaId] = pCheck.isAdult;
         if (!pCheck.isAdult) {
           // Explicit isAdult === false: clean up active persona ONLY (other personas stay)
-          handlePersonaAdultOff(activePersonaId);
+          // 1.1.1: also clear the Pulse modifiers and the Dressr items, as adult-off does.
+          await cleanupPersonaForAdultFail(activePersonaId, false, true);
           await saveState();
+        } else if (prevAdultStatus !== "adult") {
+          // 1.1.1: the persona passes again, so the modifiers that a missing answer cleared come back.
+          void syncAllPulseModifiersForActivePersona();
         }
       } else {
         // Unknown / no answer: keep gear intact, show lock screen, suppress context
         activePersonaIsAdult = false;
         personaAdultStatus = "unknown";
+        await clearAllPulseModifiersForPersona(activePersonaId, false);   // 1.1.1: section 2 clears them too
       }
     } catch {
       activePersonaIsAdult = false;
       personaAdultStatus = "unknown";
+      await clearAllPulseModifiersForPersona(activePersonaId, false);
     }
   } catch {}
 }
@@ -1571,6 +1578,7 @@ function cleanupInvalidContacts(): boolean {
     if (!isPersona && !knownIds[wid]) {
       removedRestraintIds[rid] = true;
       affectedWearers[wid] = true;
+      if (contactCleanupPulse.indexOf(wid) < 0) contactCleanupPulse.push(wid);
       resetRestraintLock(r, true);
       delete p.restraints[rid];
       changed = true;
@@ -1587,6 +1595,7 @@ function cleanupInvalidContacts(): boolean {
       } else {
         resetRestraintLock(r, true);
       }
+      if (r.equipped) contactCleanupUnlocked.push(r);
       affectedWearers[wid] = true;
       changed = true;
     }
@@ -1612,6 +1621,7 @@ function cleanupInvalidContacts(): boolean {
   for (const wid of Object.keys(p.wearerState)) {
     const isPersona = wid === PROTAGONIST_ID || wid === activePersonaId;
     if (!isPersona && !knownIds[wid]) {
+      if (p.wearerState[wid] && p.wearerState[wid].activeModifierId && contactCleanupPulse.indexOf(wid) < 0) contactCleanupPulse.push(wid);
       delete p.wearerState[wid];
       changed = true;
       continue;
@@ -1706,6 +1716,45 @@ function handlePersonaAdultOff(pid: string): void {
     fresh.lastManualReleaseEpoch = fresh.controlEpoch;
     p.wearerState[wid] = fresh;
   }
+}
+
+// 1.1.1: the full cleanup of one persona with Pulse and Dressr, for adult-off and for a failed isAdult.
+// Before, a failed isAdult reset only the state, so the Pulse modifiers and the Dressr items stayed.
+async function cleanupPersonaForAdultFail(pid: string, trackForAdultOn: boolean, resetState: boolean): Promise<void> {
+  dropAllHeldTier1();
+  await clearAllPulseModifiersForPersona(pid, trackForAdultOn);
+  const p = state.personas[pid];
+  if (p) {
+    for (const rid of Object.keys(p.restraints || {})) {
+      const r = p.restraints[rid];
+      if (r && (r.inOutfitApp || (Array.isArray(r.replacedItems) && r.replacedItems.length > 0))) {
+        await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+      }
+    }
+  }
+  if (resetState) handlePersonaAdultOff(pid);
+}
+
+// 1.1.1: cleanupInvalidContacts() fills these lists, and cleanupContactsAndSync() sends them to Pulse and
+// Dressr (section 9, "Deleted contacts"). Before, a deleted contact kept its Pulse modifier, and Dressr
+// kept the lock of the pieces whose keyholder it was.
+let contactCleanupPulse: string[] = [];
+let contactCleanupUnlocked: TetherRestraint[] = [];
+
+async function cleanupContactsAndSync(): Promise<boolean> {
+  const changed = cleanupInvalidContacts();
+  const pulseIds = contactCleanupPulse;
+  const unlocked = contactCleanupUnlocked;
+  contactCleanupPulse = [];
+  contactCleanupUnlocked = [];
+  if (state.settings.integrations.pulse) {
+    for (let i = 0; i < pulseIds.length; i++) await clearPulseModifier(pulseIds[i], activePersonaId);
+  }
+  for (let i = 0; i < unlocked.length; i++) {
+    await syncRestraintLockToDressr(unlocked[i], false, true);
+    await syncPulseModifierForWearer(ensurePersona(activePersonaId), unlocked[i].wearerId);
+  }
+  return changed;
 }
 
 function handleAdultOffResetAll(): void {
@@ -2696,7 +2745,10 @@ async function checkContactConsent(
   if (opts && opts.isExposed !== false && prof.publicPlay === "avoids" && (privacy === "semi_private" || privacy === "public")) {
     return { accepted: false, reply: `${name} refuses to wear exposed restraints in public.` };
   }
-  if (opts && opts.candidates && opts.candidates.length > 0) {
+  // 1.1.1: the offline rules decide only without a usable AI answer (section 3). Before, they ran
+  // first, so the AI could never accept a piece that an offline rule refuses.
+  const offlineCandidates = (): { accepted: boolean; reply: string } | null => {
+    if (!opts || !opts.candidates || opts.candidates.length === 0) return null;
     for (let i = 0; i < opts.candidates.length; i++) {
       const rule = checkOfflineRuleForRestraint(wearerId, opts.candidates[i], gearDesc, {
         isLock: opts.isLock,
@@ -2704,8 +2756,14 @@ async function checkContactConsent(
       });
       if (!rule.accepted) return rule;
     }
-  }
+    return {
+      accepted: true,
+      reply: prof.wearAttitude === "shy" ? `${name} blushes, then agrees quietly.` : `${name} agrees.`
+    };
+  };
   if (opts && opts.offlineOnly) {
+    const byRule = offlineCandidates();
+    if (byRule) return byRule;
     return checkOfflineEscalationConsent(wearerId, gearDesc, opts.isSevere === true, undefined, {
       isLock: opts.isLock,
       leadsToImmobilized: opts.leadsToImmobilized
@@ -2739,6 +2797,8 @@ async function checkContactConsent(
       }
     }
   } catch {}
+  const byRule = offlineCandidates();
+  if (byRule) return byRule;
   if (prof.wearAttitude === "reluctant") {
     return { accepted: false, reply: `${name} hesitates and declines right now.` };
   }
@@ -3059,7 +3119,8 @@ function makeRestraintRecord(wearerId: string, opts: Partial<TetherRestraint> & 
     hoodCoversMouth: opts.hoodCoversMouth === true,
     hoodCoversEars: opts.hoodCoversEars === true,
     leashAttached: opts.leashAttached === true,
-    orgasmLockModifier: opts.orgasmLockModifier === true,
+    // 1.1.1: default true for chastity pieces, as section 2 says. Before, every new record had false.
+    orgasmLockModifier: (opts.archetype === "chastity_belt" || opts.archetype === "chastity_cage") ? opts.orgasmLockModifier !== false : opts.orgasmLockModifier === true,
     concealment: opts.concealment === "under_clothes" || opts.concealment === "exposed" ? opts.concealment : "auto",
     effectiveConcealed: false,
     lockMode: (opts.lockMode && includesValue(VALID_LOCK_MODES, opts.lockMode)) ? opts.lockMode : "none",
@@ -3114,7 +3175,12 @@ async function equipNewRestraint(
   if (opts.keyholderId && !isValidKnownAdultEntity(opts.keyholderId)) {
     return { ok: false, reason: "Selected keyholder must be an adult." };
   }
-  const p = ensurePersona(activePersonaId);
+  // 1.1.1: ask Pulse for fresh limits before the limits check (section 3). Before, nothing called this.
+  await ensureFreshPulseLimitsForContact(wearerId);
+  // 1.1.1: "let", because the consent call can take seconds, and a hook in that time replaces the
+  // state object. Before, the new piece went into the old object and was lost.
+  let p = ensurePersona(activePersonaId);
+  const personaAtStart = activePersonaId;
   const candidate = makeRestraintRecord(wearerId, { ...opts, equipped: true });
 
   // 1. Always-on Hard Limits check (runs even when consentCheck === false)
@@ -3139,6 +3205,10 @@ async function equipNewRestraint(
       return { ok: false, reason: consent.reply || "Consent declined." };
     }
     consentReply = consent.reply || "";
+    if (activePersonaId !== personaAtStart || !passesAdultGate()) return { ok: false, reason: "The persona changed during the consent check." };
+    p = ensurePersona(activePersonaId);
+    const col2 = checkZoneCollisions(p, wearerId, candidate);
+    if (!col2.ok) return { ok: false, reason: col2.reason };
   }
   p.restraints[candidate.restraintId] = candidate;
   const ws = ensureWearerState(p, wearerId);
@@ -3450,6 +3520,9 @@ async function applyQuickSet(
 ): Promise<{ ok: boolean; reason: string; added: string[]; skipped: string[] }> {
   if (!passesAdultGate()) return { ok: false, reason: LOCK_HELP_TEXT, added: [], skipped: [] };
   if (!isValidKnownAdultEntity(wearerId)) return { ok: false, reason: "Selected wearer must be an adult.", added: [], skipped: [] };
+  await ensureFreshPulseLimitsForContact(wearerId);   // 1.1.1: as in equipNewRestraint()
+  p = ensurePersona(activePersonaId);
+  const personaAtStart = activePersonaId;
 
   const planned: TetherRestraint[] = [];
   const skipped: string[] = [];
@@ -3526,6 +3599,9 @@ async function applyQuickSet(
   if (!consent.accepted) {
     return { ok: false, reason: consent.reply || "Consent declined for this set.", added: [], skipped };
   }
+  // 1.1.1: a hook during the consent call can replace the state object, so look it up again.
+  if (activePersonaId !== personaAtStart || !passesAdultGate()) return { ok: false, reason: "The persona changed during the consent check.", added: [], skipped };
+  p = ensurePersona(activePersonaId);
 
   const added: string[] = [];
   const byArchAdded: Record<string, TetherRestraint> = {};
@@ -5447,18 +5523,26 @@ function detectMaterialInText(text: string): TetherMaterial | null {
   return null;
 }
 
+// 1.1.1: the actor is the name that comes first in the text. Before, the persona always won, and
+// then the first match in the contact list, so "Nora takes off Mira's cuffs" named Mira as the actor.
 function findNamedActorId(text: string): string | null {
-  const lower = String(text || "");
-  if (activePersonaName && new RegExp(`\\b${escapeRegExp(activePersonaName)}\\b`, "i").test(lower)) {
-    return activePersonaId;
-  }
+  const src = String(text || "");
+  let bestId: string | null = null;
+  let bestPos = -1;
+  const consider = (id: string, name: string) => {
+    if (!name) return;
+    const m = new RegExp(`\\b${escapeRegExp(name)}\\b`, "i").exec(src);
+    if (m && (bestPos < 0 || m.index < bestPos)) {
+      bestPos = m.index;
+      bestId = id;
+    }
+  };
+  consider(activePersonaId, activePersonaName);
   for (let i = 0; i < contactsCache.length; i++) {
     const c = contactsCache[i];
-    if (!c.isGroup && c.displayName && new RegExp(`\\b${escapeRegExp(c.displayName)}\\b`, "i").test(lower)) {
-      return c.lorebookId;
-    }
+    if (!c.isGroup && c.displayName) consider(c.lorebookId, c.displayName);
   }
-  return null;
+  return bestId;
 }
 
 function resolveTier1Targets(p: TetherPersonaState, wearerId: string, text: string): TetherRestraint[] {
@@ -5613,6 +5697,11 @@ async function applyPassageEquip(
 }
 
 // Split story/chat undo (Section 9.5) — handles restraint, connection, and state deltas
+// 1.1.1: true while the start of a reply rewrite builds its preview on a copy of the state. Then
+// rollbackEntry() sends nothing to Pulse or Dressr. Before, the preview reverted Pulse events and
+// changed Dressr items for real, although the spec says that the start changes no state.
+let rollbackPreview = false;
+
 async function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): Promise<boolean> {
   if (entry.personaId !== activePersonaId) return false;
   const p = state.personas[entry.personaId];
@@ -5620,7 +5709,7 @@ async function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): Pro
   let changed = false;
   const affectedWearers: Record<string, boolean> = {};
 
-  if (Array.isArray(entry.pulseEventIds) && entry.pulseEventIds.length > 0) {
+  if (!rollbackPreview && Array.isArray(entry.pulseEventIds) && entry.pulseEventIds.length > 0) {
     const anyWearer = entry.deltas.length > 0 ? entry.deltas[0].wearerId : activePersonaId;
     await revertPulseEvents(anyWearer, entry.personaId, entry.pulseEventIds);
   }
@@ -5645,7 +5734,7 @@ async function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): Pro
       const r = p.restraints[d.id];
       if (d.before === null) {
         if (r) {
-          await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+          if (!rollbackPreview) await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
           delete p.restraints[d.id];
           affectedWearers[d.wearerId] = true;
           changed = true;
@@ -5663,7 +5752,9 @@ async function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): Pro
             : d.before[k];
         }
         r.effectiveConcealed = computeEffectiveConcealed(p, r);
-        if (prevEq && !r.equipped) {
+        if (rollbackPreview) {
+          // Nothing leaves Tether during a preview.
+        } else if (prevEq && !r.equipped) {
           await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
         } else if (!prevEq && r.equipped && r.hookAEnabled && !r.effectiveConcealed) {
           await syncRestraintAddToDressr(r);
@@ -5710,7 +5801,7 @@ async function rollbackEntry(entry: TetherAppliedStory | TetherAppliedChat): Pro
 
   for (const wid of Object.keys(affectedWearers)) {
     deriveWearerState(p, wid);
-    await syncPulseModifierForWearer(p, wid);
+    if (!rollbackPreview) await syncPulseModifierForWearer(p, wid);
   }
   return changed;
 }
@@ -5929,7 +6020,10 @@ async function runKeyholderTurnForWearer(
   opts: { manual?: boolean; preferredContactId?: string; passageText?: string; passageSeq?: number; isChat?: boolean; threadId?: string; msgIds?: string[] }
 ): Promise<{ ok: boolean; summary: string }> {
   if (!passesAdultGate()) return { ok: false, summary: "Adult gate not passed." };
-  const p = ensurePersona(activePersonaId);
+  // 1.1.1: "let", because every hook runs loadState(), which replaces the state object. After the AI
+  // call, the code looks up the persona again. Before, it changed and checked a copy that was gone.
+  let p = ensurePersona(activePersonaId);
+  const personaAtStart = activePersonaId;
   const keyholderId = pickKeyholderForWearer(p, wearerId, opts.preferredContactId);
   if (!keyholderId) return { ok: false, summary: "No active keyholder assigned." };
   const ws = ensureWearerState(p, wearerId);
@@ -5985,6 +6079,11 @@ async function runKeyholderTurnForWearer(
       rawText = "";
     }
 
+    if (activePersonaId !== personaAtStart) {
+      heldTier1ByWearer[wearerId] = null;
+      return { ok: false, summary: "Discarded keyholder turn after a persona switch." };
+    }
+    p = ensurePersona(activePersonaId);
     const curWs = ensureWearerState(p, wearerId);
     if (curWs.controlEpoch !== capturedEpoch || !passesAdultGate()) {
       heldTier1ByWearer[wearerId] = null;
@@ -6035,7 +6134,7 @@ async function runKeyholderTurnForWearer(
     tier2RunningByWearer[wearerId] = false;
     const queued = tier2QueueByWearer[wearerId];
     tier2QueueByWearer[wearerId] = null;
-    if (queued && ensureWearerState(p, wearerId).controlEpoch === queued.epoch) {
+    if (queued && activePersonaId === personaAtStart && ensureWearerState(ensurePersona(activePersonaId), wearerId).controlEpoch === queued.epoch) {
       void runKeyholderTurnForWearer(wearerId, queued.req);
     }
   }
@@ -6068,18 +6167,37 @@ async function scanPassageForRestraintCues(
       if (candidateWearers.indexOf(c.lorebookId) < 0) candidateWearers.push(c.lorebookId);
     }
   }
-  if (candidateWearers.length === 0) {
-    const bound = Object.keys(p.wearerState || {}).filter(wid => getEquippedRestraints(p, wid).length > 0);
-    if (bound.length === 1) candidateWearers.push(bound[0]);
-  }
-  if (candidateWearers.length === 0) return false;
-
-  let changed = false;
   const isUnlockOrRemove = /\b(unties?|unlocks?|unfastens?|unclips?|unbuckles?|removes?|takes?\s+off|slips?\s+off|frees?)\b/i.test(text);
   const isLoosen = /\b(loosens?|eases?|gives?\s+slack)\b/i.test(text);
   const isTighten = /\b(tightens?|cinches?|pulls?\s+tighter)\b/i.test(text);
   const isTug = /\b(tugs?|yanks?|pulls?)\s+(?:on\s+)?(?:the\s+)?leash\b/i.test(text);
   const isEquip = /\b(clips?|buckles?|fastens?|puts?\s+on|slips?\s+on|binds?|ties?|cuffs?|gags?|blindfolds?|collars?|straps?)\b/i.test(text);
+
+  // 1.1.1: a change to worn gear also falls back to the one wearer with gear when no named person
+  // wears any. Before, "Mira tightens the cuffs" named only the actor, so the persona's cuffs did not
+  // change. A passage that puts gear on gets no fallback, because it must name its wearer.
+  const bound = Object.keys(p.wearerState || {}).filter(wid => getEquippedRestraints(p, wid).length > 0);
+  const namedWithGear = candidateWearers.some(wid => bound.indexOf(wid) >= 0);
+  const changesWornGear = isUnlockOrRemove || isLoosen || isTighten || isTug;
+  if (bound.length === 1 && candidateWearers.indexOf(bound[0]) < 0 && (candidateWearers.length === 0 || (!namedWithGear && changesWornGear))) {
+    candidateWearers.push(bound[0]);
+  }
+  if (candidateWearers.length === 0) return false;
+  // 1.1.1: when a passage names more than one person, the wearer is the one who does not act, or the
+  // one named with "'s". Before, "Alex ties a blindfold over Mira's eyes" put a blindfold on both.
+  if (candidateWearers.length > 1) {
+    const others = candidateWearers.filter(w => w !== actorId);
+    const possessive = others.filter(w => new RegExp(`\\b${escapeRegExp(getCharacterName(w))}'s\\b`, "i").test(text));
+    const clear = others.length === 1 ? others[0] : (possessive.length === 1 ? possessive[0] : null);
+    if (clear) {
+      candidateWearers.length = 0;
+      candidateWearers.push(clear);
+    }
+  }
+  // Section 6: Tether puts gear on only when the wearer is clear.
+  const equipWearerClear = candidateWearers.length === 1;
+
+  let changed = false;
 
   for (let wi = 0; wi < candidateWearers.length; wi++) {
     const wid = candidateWearers[wi];
@@ -6145,6 +6263,10 @@ async function scanPassageForRestraintCues(
     const aiMode = getEffectiveKeyholderAiMode(p, wid);
     const hasContactKh = getWearerKeyholderIds(p, wid).some(k => k !== activePersonaId);
     const runTier1Apply = async (targetEntry: TetherAppliedStory | TetherAppliedChat | null) => {
+      // 1.1.1: a held action runs later, after other hooks replaced the state object. So it looks up
+      // the persona and the wearer state again, and does not use the ones from the scan.
+      const p = ensurePersona(activePersonaId);
+      const ws = ensureWearerState(p, wid);
       const localDeltas: TetherDelta[] = [];
       let didApply = false;
       if (isTug) {
@@ -6161,7 +6283,7 @@ async function scanPassageForRestraintCues(
             didApply = true;
           }
         }
-      } else if (isEquip) {
+      } else if (isEquip && equipWearerClear) {
         for (let si = 0; si < TIER1_EQUIP_SYNONYMS.length; si++) {
           if (TIER1_EQUIP_SYNONYMS[si].re.test(text)) {
             if (await applyPassageEquip(p, wid, TIER1_EQUIP_SYNONYMS[si].arch, text, actorId, localDeltas)) {
@@ -6189,6 +6311,9 @@ async function scanPassageForRestraintCues(
         threadId: tid,
         apply: async (targetEntry) => { await runTier1Apply(targetEntry); }
       };
+      // 1.1.1: the passage record must be saved, so that a later undo or delete finds the held action.
+      // Before, a chat passage with only a held action was not saved, and the next hook lost its record.
+      changed = true;
       void runKeyholderTurnForWearer(wid, {
         manual: false,
         passageText: text,
@@ -6819,7 +6944,7 @@ async function handleTetherBusMessage(type: string, data: any, fromId: string): 
             await syncRestraintRemoveFromDressr(worn[j], { force: true, restoreReplaced: true });
           }
           releaseAllForWearer(p, targets[i]);
-          await clearPulseModifier(targets[i], pid);
+          if (state.settings.integrations.pulse) await clearPulseModifier(targets[i], pid);   // 1.1.1: not when Pulse is off
           dropHeldTier1ForWearer(targets[i]);
         }
         await saveState();
@@ -7181,13 +7306,20 @@ async function handleReplyRewrite(data: any): Promise<void> {
     if (tid && msgIds.length > 0) activeReplyRewritesByThread[tid] = msgIds;
     await loadState();
     const real = state;
+    // 1.1.1: removeChatEntries() also clears held actions, which live outside the state. The preview
+    // works on a copy of that map too, so the real held action stays.
+    const realHeld = heldTier1ByWearer;
     let message: ReturnType<typeof buildContextMessage>;
     state = safeClone(real);
+    heldTier1ByWearer = { ...realHeld };
+    rollbackPreview = true;
     try {
       await removeChatEntries(tid, msgIds, false);
       message = buildContextMessage();
     } finally {
       state = real;
+      heldTier1ByWearer = realHeld;
+      rollbackPreview = false;
     }
     await extClient.setContext(message);
   } catch {}
@@ -7454,6 +7586,12 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
       chip(`posture: ${ws.posture.replace(/_/g, " ")}`)
     ];
     if (ws.anchor) chips.push(chip(`anchor: ${ws.anchor.label} (${ws.anchor.slack})`, C.warn));
+    // 1.1.1: Bluetooth range notes (section 4.6). Before this, the card showed neither note.
+    const btWorn = getEquippedRestraints(p, wid).filter(r => r.lockMode === "remote_smart" && r.connectionMode === "bluetooth");
+    for (let bi = 0; bi < btWorn.length; bi++) {
+      if (btWorn[bi].outOfRange) chips.push(chip(`📡 ${btWorn[bi].name}: Out of range`, C.warn));
+      else if (rangeUnverifiedByRestraint[btWorn[bi].restraintId]) chips.push(chip(`📡 ${btWorn[bi].name}: Range unverified`, C.muted));
+    }
     // Vibes active synergy pill (Section 9.3)
     const vActive = vibesActiveByWearer[wid];
     if (state.settings.integrations.vibes && vActive && vActive.length > 0 && (ws.handsState !== "free" || ws.chastityState === "locked")) {
@@ -7713,7 +7851,8 @@ function initFormDraftForArchetype(arch: TetherArchetype, subtype?: string, mate
     hoodCoversMouth: false,
     hoodCoversEars: false,
     leashAttached: false,
-    orgasmLockModifier: false,
+    // 1.1.1: on by default for chastity pieces (section 2). Before, the form always started with it off.
+    orgasmLockModifier: arch === "chastity_belt" || arch === "chastity_cage",
     concealment: "auto",
     lockMode: "none",
     keyholderId: activePersonaId,
@@ -8482,7 +8621,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     }
     const n = releaseAllGlobal(p);
     for (let wi = 0; wi < affectedWearers.length; wi++) {
-      await clearPulseModifier(affectedWearers[wi], activePersonaId);
+      if (state.settings.integrations.pulse) await clearPulseModifier(affectedWearers[wi], activePersonaId);   // 1.1.1: not when Pulse is off
       dropHeldTier1ForWearer(affectedWearers[wi]);
     }
     await stopVibesForWearers(affectedWearers);
@@ -8497,7 +8636,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       await syncRestraintRemoveFromDressr(worn[wi], { force: true, restoreReplaced: true });
     }
     const n = releaseAllForWearer(p, wid);
-    await clearPulseModifier(wid, activePersonaId);
+    if (state.settings.integrations.pulse) await clearPulseModifier(wid, activePersonaId);   // 1.1.1: not when Pulse is off
     await stopVibesForWearers([wid]);
     dropHeldTier1ForWearer(wid);
     setNotice(`Released ${n} restraint${n === 1 ? "" : "s"}.`, "ok");
@@ -9039,7 +9178,7 @@ extClient.onHostConnected(async (hostCtx) => {
   await registerTetherPrompts();
   await refreshContacts();
   await refreshLoreTags();
-  if (cleanupInvalidContacts() || ctxChanged) await saveState();
+  if ((await cleanupContactsAndSync()) || ctxChanged) await saveState();
   await reconcileStoryUndo();
   await broadcastTetherReady();
   await pushContext();
@@ -9057,7 +9196,7 @@ extClient.onOpen(async (_reason, hostCtx) => {
   const ctxChanged = await refreshHostContext(hostCtx);
   await refreshContacts();
   await refreshLoreTags();
-  if (cleanupInvalidContacts() || ctxChanged) await saveState();
+  if ((await cleanupContactsAndSync()) || ctxChanged) await saveState();
   if (await reconcileStoryUndo()) await saveState();
   await pushContext();
   await syncChatButton();
@@ -9106,17 +9245,7 @@ extClient.onAdultChanged(async (enabled) => {
   await loadState();
   adultContentEnabled = enabled === true;
   if (!adultContentEnabled) {
-    dropAllHeldTier1();
-    await clearAllPulseModifiersForPersona(activePersonaId, true);
-    const p = state.personas[activePersonaId];
-    if (p) {
-      for (const rid of Object.keys(p.restraints || {})) {
-        const r = p.restraints[rid];
-        if (r && (r.inOutfitApp || (Array.isArray(r.replacedItems) && r.replacedItems.length > 0))) {
-          await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
-        }
-      }
-    }
+    await cleanupPersonaForAdultFail(activePersonaId, true, false);
     handleAdultOffResetAll();
     await saveState();
     await extClient.setContext({
@@ -9153,7 +9282,7 @@ extClient.onHookMessage(async (type, data, fromId) => {
     await loadState();
     await refreshContacts();
     await refreshLoreTags();
-    if (cleanupInvalidContacts()) await saveState();
+    if (await cleanupContactsAndSync()) await saveState();
     await pushContext();
     await syncChatButton();
   } else if (type === "naiphone:thread:messagesRemoved") {
