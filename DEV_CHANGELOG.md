@@ -159,6 +159,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Discard 1.1.3: `clearPendingTimer` waits for the timer id before it calls `clearTimeout`. `setTimeout` returns a Promise of the id, so each RPC answer caused the error "timerId must be a number, got object", and the timer stayed active.
 - OurSpace 1.12.2: the same fix.
 
+### Plans bus 1.1: add a plan (Mapr 1.0.61, Planr 1.8.0)
+- New messages `naiphone:plans:add` and `naiphone:plans:addResult` (section 10 of `apps/planr/Planr-Plans-Bus.md`). `handlePlanAdd` in Planr adds a confirmed plan with `source: "app"` and `fromApp`, or adds the characters to a confirmed plan of the same kind at the same place within `ADD_MERGE_MIN` (30). The gate is the setting `sharePlans`.
+- Mapr: the prompt `invite_response` asks for `laterTime` (HH:MM). `inviteLaterTs` turns it into a clock time. Without a usable time, it takes `freeAfterTs` of `buildUpcomingScheduleForInvite` (end of the next work or school block) plus the walk, else 120 minutes. `addPlanrPlan` broadcasts the add and waits `PLAN_ADD_WAIT_MS` (2.5 s). The new plan comes back in the snapshot, so `applyPlanrPlans` moves the character. Setting `laterInvitePlans` (default on).
+- A saved prompt override of `invite_response` has no `laterTime`, so Mapr then uses the fallback time.
+
 ## 9.1.11
 
 ### Cold-open performance

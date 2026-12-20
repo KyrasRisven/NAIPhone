@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-planr
 name: NAIPhone ExtApp — Planr
 createdAt: 1797500000000
-updatedAt: 1798500000000
-version: 1.7.1
+updatedAt: 1798586400000
+version: 1.8.0
 author: Kyras
 description: Calendar external app for NAIPhone. Keeps plans, birthdays, anniversaries and deadlines on the phone's clock, reminds the player before a plan, reads birthdays from the lorebook, and tells the story AI about the plans that come soon.
 memoryLimit: 8
@@ -80,6 +80,9 @@ memoryLimit: 8
 //
 // 1.7.1: the editor shows in NovelAI (see numField in buildEditScreen).
 //
+// 1.8.0: other apps can add a plan over the plans bus (naiphone:plans:add,
+// plans bus 1.1). Mapr adds one when a character answers "later" to an invite.
+//
 // Time model (read this before a change to any timestamp code):
 // - The phone's clock (Hook B) is the only source of time. One day is 1440.
 // - With the clock date ON, the host timestamp is dayOfYear * 1440 + minutes.
@@ -97,7 +100,7 @@ memoryLimit: 8
 //   does not fire a notice again. A set-back of more than a day starts anew.
 
 const APP_ID = "planr";
-const APP_VERSION = "1.7.1";
+const APP_VERSION = "1.8.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.8";
 const HOOKS_API_VERSION = "1.7";
@@ -105,7 +108,13 @@ const STORAGE_KEY_STATE = "planr_state_v1";
 const SCHEMA_VERSION = 1;
 // Plans bus (apps/planr/Planr-Plans-Bus.md). Bump when a message changes shape.
 // The field is plansApiVersion: the envelope already uses apiVersion for the host API.
-const PLANS_API_VERSION = "1.0";
+// 1.8.0: 1.1 adds naiphone:plans:add and naiphone:plans:addResult.
+const PLANS_API_VERSION = "1.1";
+// 1.8.0: a plan from another app joins a plan of the same kind at the same
+// place that starts this many minutes or less apart, so two "later" answers
+// to one invite make one plan.
+const ADD_MERGE_MIN = 30;
+const ADD_KINDS = ["meetup", "date", "call", "deadline", "reminder"];
 // The snapshot holds plans from now to this far ahead (spec section 8).
 const SNAPSHOT_AHEAD_MIN = 2 * 1440;
 const MAX_QUERY_DAYS = 60;
@@ -473,6 +482,8 @@ function normalizeEvent(raw) {
         locationId: yearly ? "" : String(r.locationId || "").slice(0, 80),
         subZoneId: yearly || !r.locationId ? "" : String(r.subZoneId || "").slice(0, 80),
         source: typeof r.source === "string" && r.source ? r.source : "player",
+        // 1.8.0: for source "app", the name of the app that added the plan.
+        fromApp: r.source === "app" ? String(r.fromApp || "").slice(0, 30) : "",
         // 1.7.0: "proposed" is a plan that Planr found in a chat or the story, and
         // that waits for the player. Such a plan is on no screen but "Proposed",
         // and it gives no notice, no context line and no bus record.
@@ -1285,6 +1296,75 @@ async function handlePlansQuery(d, fromId) {
             includeDone: d.includeDone === true
         });
         reply.byCharacter = groupByCharacter(reply.plans);
+    }
+    if (fromId) await sendDirect(fromId, reply);
+    else await broadcastBus(reply);
+}
+
+// 1.8.0: another app adds a plan (section 10 of apps/planr/Planr-Plans-Bus.md).
+// The plan is confirmed at once, because the characters agreed to it. A plan of
+// the same kind at the same place that starts ADD_MERGE_MIN or less apart gets
+// the new characters instead. The setting "Share plans with other apps" also
+// allows this message.
+async function handlePlanAdd(d, fromId) {
+    const state = await loadState();
+    const now = _clock.currTs || 0;
+    const reply = {
+        type: "naiphone:plans:addResult",
+        requestId: String(d.requestId || ""),
+        providerId: APP_ID,
+        plansApiVersion: PLANS_API_VERSION,
+        ok: false,
+        planId: "",
+        merged: false
+    };
+    const ts = typeof d.atTs === "number" && isFinite(d.atTs) ? Math.round(d.atTs) : NaN;
+    const ids = [];
+    (Array.isArray(d.attendeeIds) ? d.attendeeIds : []).forEach(function (x) {
+        const cid = String(x || "");
+        if (cid && cid !== _persona.personaId && isKnownContact(cid) && ids.indexOf(cid) === -1) ids.push(cid);
+    });
+    if (!state.settings.sharePlans) reply.error = "sharing_off";
+    else if (!_clock.known) reply.error = "clock_unknown";
+    else if (!(ts > now)) reply.error = "time_past";
+    else if (state.events.length >= MAX_EVENTS) reply.error = "calendar_full";
+    else {
+        const kind = ADD_KINDS.indexOf(d.kind) !== -1 ? d.kind : "meetup";
+        const placeText = String(d.placeText || "").trim().slice(0, 80);
+        const locationId = String(d.locationId || "").slice(0, 80);
+        const samePlace = function (ev) {
+            if (locationId && ev.locationId) return ev.locationId === locationId;
+            return !!placeText && ev.placeText.toLowerCase() === placeText.toLowerCase();
+        };
+        const near = state.events.find(function (ev) {
+            return ev.repeat === "none" && ev.status === "confirmed" && ev.kind === kind && !ev.community &&
+                Math.abs(ev.atTs - ts) <= ADD_MERGE_MIN && samePlace(ev);
+        });
+        if (near) {
+            ids.forEach(function (cid) {
+                if (near.attendeeIds.indexOf(cid) === -1 && near.attendeeIds.length < 12) near.attendeeIds.push(cid);
+            });
+            reply.ok = true;
+            reply.planId = near.id;
+            reply.merged = true;
+        } else {
+            const ev = normalizeEvent({
+                id: newEventId(), kind: kind,
+                title: String(d.title || "").trim() || KIND_META[kind].label,
+                note: String(d.note || ""), atTs: ts,
+                durationMin: typeof d.durationMin === "number" && isFinite(d.durationMin) ? d.durationMin : KIND_META[kind].duration,
+                repeat: "none", attendeeIds: ids, placeText: placeText,
+                locationId: locationId, subZoneId: String(d.subZoneId || ""),
+                source: "app", fromApp: String(d.appName || d.requesterId || ""),
+                status: "confirmed", remindMin: state.settings.defaultRemind, createdTs: now
+            });
+            if (ev) {
+                state.events.push(ev);
+                reply.ok = true;
+                reply.planId = ev.id;
+            } else reply.error = "bad_plan";
+        }
+        if (reply.ok) await afterChange(state);
     }
     if (fromId) await sendDirect(fromId, reply);
     else await broadcastBus(reply);
@@ -2420,6 +2500,7 @@ function occurrenceRow(occ) {
     if (ev.placeText) subParts.push("📍 " + ev.placeText);
     if (REPEAT_LABEL[ev.repeat] && ev.repeat !== "none") subParts.push(REPEAT_LABEL[ev.repeat].toLowerCase());
     if (ev.source === "lorebook") subParts.push("lorebook");
+    if (ev.source === "app") subParts.push("from " + (ev.fromApp || "an app"));
     if (STATUS_NOTE[st] && !(occ.allDay && st !== "cancelled")) subParts.push(STATUS_NOTE[st]);
     const timeText = occ.allDay ? "all day" : formatTime(occ.ts);
     const avatars = occAttendeeIds(occ).slice(0, 2).map(function (cid) {
@@ -3055,7 +3136,7 @@ function buildSettingsScreen(state) {
         chk("Find plans in chats and the story", "detectPlans", "One small generation for each new text that names a time. Found plans wait under \"Proposed\" in the agenda."),
         chk("Confirm found plans at once", "autoConfirm", "Found plans go on the calendar with no question."),
         chk("Characters text first", "textFirst", "After a missed plan, at the start of a call and on your birthday. One small generation for each message, at most " + TEXT_MAX_PER_TICK + " for each clock step and " + TEXT_MAX_PER_DAY + " for each day."),
-        chk("Share plans with other apps", "sharePlans", "Other apps can read who is expected where and when, so that characters know their plans."),
+        chk("Share plans with other apps", "sharePlans", "Other apps can read who is expected where and when, so that characters know their plans. Other apps can also add plans: Mapr adds one when a character answers \"later\" to an invite."),
         uiText("Order of a date in numbers, in a \"Birthday:\" line", { fontSize: "0.76em", fontWeight: "700", color: COLOR_TEXT, margin: "4px 0 4px" }),
         pick("dateOrder", [["mdy", "Month first (03/14)"], ["dmy", "Day first (14/03)"]]),
         chk("Read birthdays from the lorebook", "loreTags", "Reads \"## planr:birthday=03-14\" and \"## planr:anniversary=06-02\" lines, and \"Birthday:\" lines, from character entries."),
@@ -3444,6 +3525,7 @@ async function handleIncomingMessage(arg0, arg1) {
     }
 
     if (t === "naiphone:plans:query") { await handlePlansQuery(data, fromId); return; }
+    if (t === "naiphone:plans:add") { await handlePlanAdd(data, fromId); return; }
 
     if (t === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
