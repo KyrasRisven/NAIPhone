@@ -6,10 +6,12 @@
     "join": "node tools/join.js",
     "build": "node tools/join.js && node tools/minify.js dist/NAIPhone.full.naiscript dist/NAIPhone.naiscript && node tools/join.js --lite && node tools/minify.js dist/NAIPhone-Lite.full.naiscript dist/NAIPhone-Lite.naiscript",
     "build:readable": "node tools/join.js && node tools/slim.js dist/NAIPhone.full.naiscript dist/NAIPhone.readable.naiscript",
-    "check": "node tools/check.mjs"
+    "check": "node tools/check.mjs",
+    "sandbox": "node sandbox/server.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.24.2",
+    "quickjs-emscripten": "^0.32.0",
     "sucrase": "^3.35.0",
     "typescript": "~5.9.3"
   }

@@ -1,0 +1,188 @@
+import http from "http";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { createRequire } from "module";
+import esbuild from "esbuild";
+import { transpileNaiscript } from "./transpile.mjs";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const SANDBOX_DIR = __dirname;
+const PORT = Number(process.argv[2] || process.env.PORT || 47322);
+
+const WASM_PATH = path.join(ROOT, "node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm");
+
+const nodeStubPlugin = {
+    name: "node-empty-stubs",
+    setup(build) {
+        build.onResolve({ filter: /^(node:)?(fs|path|module|crypto|url)$/ }, (args) => ({
+            path: args.path,
+            namespace: "empty-stub"
+        }));
+        build.onLoad({ filter: /.*/, namespace: "empty-stub" }, () => ({
+            contents: "export default {}; export const readFileSync = () => null;",
+            loader: "js"
+        }));
+    }
+};
+
+async function bundleEntry(entryFile, isWorker) {
+    const res = await esbuild.build({
+        entryPoints: [path.join(SANDBOX_DIR, "src", entryFile)],
+        bundle: true,
+        write: false,
+        platform: "browser",
+        target: ["es2020"],
+        format: "iife",
+        sourcemap: "inline",
+        plugins: isWorker ? [nodeStubPlugin] : [],
+        define: {
+            "process.env.NODE_ENV": '"production"'
+        }
+    });
+    return res.outputFiles[0].contents;
+}
+
+function resolveSafePath(relPath) {
+    const full = path.resolve(ROOT, relPath);
+    if (!full.startsWith(ROOT + path.sep)) return null;
+    return full;
+}
+
+function readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            } catch (e) {
+                reject(e);
+            }
+        });
+        req.on("error", reject);
+    });
+}
+
+function sendJson(res, status, obj) {
+    const body = JSON.stringify(obj);
+    res.writeHead(status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store"
+    });
+    res.end(body);
+}
+
+const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
+    const p = url.pathname;
+
+    try {
+        if (p === "/") {
+            res.writeHead(302, { Location: "/stories" });
+            return res.end();
+        }
+        if (p === "/stories" || p === "/stories/") {
+            const html = fs.readFileSync(path.join(SANDBOX_DIR, "index.html"));
+            res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(html);
+        }
+        if (p === "/styles.css") {
+            const css = fs.readFileSync(path.join(SANDBOX_DIR, "styles.css"));
+            res.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(css);
+        }
+        if (p === "/client/app.js") {
+            const js = await bundleEntry("app.ts", false);
+            res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(js);
+        }
+        if (p === "/client/worker.js") {
+            const js = await bundleEntry("worker.ts", true);
+            res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(js);
+        }
+        if (p === "/wasm/emscripten-module.wasm") {
+            const wasm = fs.readFileSync(WASM_PATH);
+            res.writeHead(200, { "Content-Type": "application/wasm", "Cache-Control": "public, max-age=3600" });
+            return res.end(wasm);
+        }
+        if (p === "/api/scripts") {
+            const mainCandidates = [
+                { label: "NAIPhone Full (dist)", path: "dist/NAIPhone.full.naiscript" },
+                { label: "NAIPhone Slim (dist)", path: "dist/NAIPhone.naiscript" },
+                { label: "NAIPhone Lite Full (dist)", path: "dist/NAIPhone-Lite.full.naiscript" },
+                { label: "NAIPhone Lite Slim (dist)", path: "dist/NAIPhone-Lite.naiscript" }
+            ];
+            const mainScripts = [];
+            for (const c of mainCandidates) {
+                const full = path.join(ROOT, c.path);
+                if (fs.existsSync(full)) {
+                    mainScripts.push({ ...c, size: fs.statSync(full).size });
+                }
+            }
+            let externalApps = [];
+            const appsJson = path.join(ROOT, "apps/apps.json");
+            if (fs.existsSync(appsJson)) {
+                const cat = JSON.parse(fs.readFileSync(appsJson, "utf8"));
+                externalApps = (cat.apps || []).map((a) => ({
+                    id: a.id,
+                    name: a.name || a.id,
+                    version: a.version || "?",
+                    file: a.file || "",
+                    exists: !!a.file && fs.existsSync(path.join(ROOT, a.file))
+                }));
+            }
+            return sendJson(res, 200, { mainScripts, externalApps });
+        }
+        if (p === "/api/script") {
+            const rel = url.searchParams.get("path") || "";
+            const full = resolveSafePath(rel);
+            if (!full || !fs.existsSync(full)) {
+                return sendJson(res, 404, { error: "Script not found" });
+            }
+            const raw = fs.readFileSync(full, "utf8");
+            const out = transpileNaiscript(raw, path.basename(full));
+            return sendJson(res, 200, out);
+        }
+        if (p === "/api/transpile" && req.method === "POST") {
+            const body = await readJsonBody(req);
+            const out = transpileNaiscript(String(body.source || ""), String(body.filename || "script.naiscript"));
+            return sendJson(res, 200, out);
+        }
+        if (p === "/api/lorebooks") {
+            const files = fs.readdirSync(ROOT).filter((f) => f.endsWith(".lorebook"));
+            return sendJson(res, 200, files);
+        }
+        if (p === "/api/lorebook") {
+            const file = path.basename(url.searchParams.get("file") || "");
+            const full = path.join(ROOT, file);
+            if (!file.endsWith(".lorebook") || !fs.existsSync(full)) {
+                return sendJson(res, 404, { error: "Lorebook not found" });
+            }
+            const raw = fs.readFileSync(full, "utf8");
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(raw);
+        }
+        if (p === "/api/bridge") {
+            const full = path.join(ROOT, "bridge/NAIPhone-bridge.user.js");
+            if (!fs.existsSync(full)) {
+                return sendJson(res, 404, { error: "Bridge not found" });
+            }
+            const js = fs.readFileSync(full);
+            res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
+            return res.end(js);
+        }
+
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Not found");
+    } catch (e) {
+        sendJson(res, 500, { error: e?.stack || e?.message || String(e) });
+    }
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+    console.log(`NAIScript Sandbox listening at http://127.0.0.1:${PORT}/stories`);
+});
