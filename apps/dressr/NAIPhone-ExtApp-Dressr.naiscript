@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.17.1
+version: 1.17.2
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
@@ -17,7 +17,7 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.17.1";
+const DRESSR_VERSION = "1.17.2";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
@@ -4481,7 +4481,7 @@ const _lastLocationCategory: Record<string, OutfitCategory> = {};
 
 // =============================================================================
 // 1.15.0: Follow the time and the weather (setting followTimeAndWeather, off by default)
-// Night at home (or at no known place): a saved Sleepwear outfit goes on, and
+// Night at home: a saved Sleepwear outfit goes on, and
 // the earlier clothes come back in the morning or when they leave. Outdoors in
 // wet or cold weather: a coat or jacket from the closet goes on over the
 // clothes, and comes off again. Both happen once: after the player changes the
@@ -4564,7 +4564,9 @@ async function ambientCheckFor(state: DressrState, cid: string): Promise<boolean
     if (on && loc.known && !loc.isHome && badWeather && loc.outdoors === undefined) loc = await fetchCharacterLocationStatus(cid, true);
     const away = loc.known && !loc.isHome;
     const wantCoat = on && away && badWeather && loc.outdoors === true;
-    const wantSleepwear = on && clock.night && !away;
+    // 1.17.2: only at a known home. Before, a character at no known place (no
+    // location app, or a place that the app does not know) also went to bed.
+    const wantSleepwear = on && clock.night && loc.known && loc.isHome;
     const amb: AmbientWear = { ...(w.ambient || {}) };
     const store = () => { if (amb.night || amb.coat) w.ambient = amb; else delete w.ambient; };
     let changed = false;
