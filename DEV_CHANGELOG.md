@@ -10,6 +10,7 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - The result is in `localStorage` (`naiphone_update_check_v1`), so a reload or a second tab asks no new question. Another repo list starts a new check.
 - `drawUpdateNotice` puts the notification into the window frame, not into the screen that NovelAI draws, and only over the home screen. **Update** calls `installFromStore('all')`. `naiphone_update_dismissed_v1` holds the hidden versions.
 - It replaces the daily bridge check (8.4.30) and its box in the corner of the page.
+- Check now (bridge 8.4.38): the button on the Updates page has the part id `nai-update-check-now`. The bridge sees a real tap on it, as for `nai-app-install-`. `checkNow` calls `askForUpdates` (the download part of `updateCheck`) without the timer, and shows the result in a toast. After an answer it clears `naiphone_update_dismissed_v1`. After a failure the last answer stays.
 
 ### Phone window and full page (bridge 8.4.37)
 - NovelAI no longer writes a window id into `data-partid`, so `[data-partid="chat-sim-main-window"]` matches nothing. `applyFullPage` now uses `fitFrame`, which finds the window by `nai-required-bridge`.

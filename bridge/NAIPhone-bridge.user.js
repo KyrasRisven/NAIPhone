@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.37
+// @version      8.4.38
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/stories*
 // @grant        none
@@ -1101,7 +1101,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.37';
+    const BRIDGE_VERSION = '8.4.38';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8754,17 +8754,47 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 const age = Date.now() - c.at;
                 if (age >= 0 && age < (c.failed ? Math.min(period, UPDATE_RETRY_MS) : period)) return;
             }
+            try { await askForUpdates(c, repos); } catch (_) {}
+        }
+        // Asks the repos now, and keeps the answer. c: the last answer, which stays after a failure.
+        async function askForUpdates(c, repos) {
             _updateBusy = true;
             // Before the download, so that a second tab does not ask too.
             writeStored(UPDATE_CHECK_KEY, { ...c, repos, at: Date.now(), failed: true });
             try {
                 const rel = await loadRelease();
-                writeStored(UPDATE_CHECK_KEY, {
+                const now = {
                     repos, at: Date.now(), base: rel.base, repo: rel.repo, bridge: rel.bridgeVersion,
                     nightly: rel.scripts.some(s => isNightlyVersion(s.version)) || /\/nightly$/i.test(rel.repo),
                     scripts: rel.scripts.map(s => ({ id: s.id, app: String(s.app || ''), name: s.name, version: s.version, needs: String(s.needsNaiphone || '') }))
-                });
-            } catch (_) {} finally { _updateBusy = false; }
+                };
+                writeStored(UPDATE_CHECK_KEY, now);
+                return now;
+            } finally { _updateBusy = false; }
+        }
+        // 8.4.38: the "Check now" button in the phone, Settings > Updates. It does not wait for
+        // the timer, always says what it found, and shows updates that you hid with ✕ again.
+        const CHECK_NOW_PART = 'nai-update-check-now';
+        let _checkNowBusy = false;
+        async function checkNow() {
+            if (_checkNowBusy) return;
+            _checkNowBusy = true;
+            try {
+                toast('Looking for updates…', '#1e3a5f', 2000);
+                while (_updateBusy) await sleep(100);
+                readRepoPart();
+                const repos = releaseRepos().join(' ');
+                const last = readStored(UPDATE_CHECK_KEY);
+                const c = await askForUpdates(last && last.repos === repos ? last : null, repos);
+                try { localStorage.removeItem(UPDATE_DISMISS_KEY); } catch (_) {}
+                const list = pendingUpdates(c);
+                if (list.length) toast((list.length === 1 ? 'Update available: ' : list.length + ' updates available: ')
+                    + list.map(u => u.label + ' ' + u.version + ' (you have ' + u.have + ')').join(', ')
+                    + '. The home screen of the phone has the button for it.', '#166534', 10000);
+                else toast('Everything is up to date.', '#166534', 6000);
+            } catch (e) {
+                toast('Cannot look for updates: ' + String(e && e.message || e).slice(0, 160), '#7f1d1d', 10000);
+            } finally { _checkNowBusy = false; }
         }
         // What can be updated now: [{ key, label, version, have }]. The bridge comes last.
         function pendingUpdates(c) {
@@ -9070,11 +9100,12 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 _installBusy = false;
             }
         }
-        // Only a real tap starts an install, not a click from a script.
+        // Only a real tap starts an install or a check, not a click from a script.
         window.addEventListener('click', (e) => {
             if (!e.isTrusted || !(e.target instanceof Element)) return;
             const btn = e.target.closest('[data-partid^="' + INSTALL_PART + '"]');
             if (btn) installFromStore(btn.getAttribute('data-partid').slice(INSTALL_PART.length));
+            else if (e.target.closest('[data-partid="' + CHECK_NOW_PART + '"]')) checkNow();
         }, true);
 
         let _releaseBusy = false;

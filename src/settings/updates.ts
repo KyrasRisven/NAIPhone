@@ -92,6 +92,10 @@ async function openSettingsUpdates(refresh: () => void): Promise<void> {
     };
     handle = await navModalOpen({ title: "\u{1F504} Updates", size: "small", content: [
         note("The bridge looks here for the newest NAIPhone and apps when you tap Install or Update in the App Store, or \u2B07 Latest release in NovelAI's User Scripts window. It tries the repos in this order, and uses the first one that answers."),
+        // 9.1.12: the bridge (8.4.38+) sees the tap through the part id, asks the repos and shows
+        // the result. The script cannot read the web, and it does not know if the bridge answered.
+        api.v1.ui.part.button({ id: "nai-update-check-now", text: "\u{1F504} Check now", style: { width: "100%", justifyContent: "center", textAlign: "center", margin: "0 0 4px" }, callback: () => { } }),
+        note("Looks for new versions of NAIPhone, your apps and the bridge right now. If no message shows after a tap, install the bridge 8.4.38 or newer."),
         ...UPDATE_REPO_LABELS.flatMap((label, i): UIPart[] => [
             api.v1.ui.part.text({ text: `${label} repo`, style: { fontSize: "0.85em", fontWeight: "bold", margin: "4px 0 2px" } }),
             api.v1.ui.part.textInput({
