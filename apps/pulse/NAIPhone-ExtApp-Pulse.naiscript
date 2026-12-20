@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797743617966
-version: 1.1.0
+updatedAt: 1797744482566
+version: 1.1.1
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.1.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.1.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.1.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -522,7 +522,9 @@ class NAIPhoneExternalAppClient {
     if (data.protocol !== NAIPHONE_EXT_PROTOCOL && !isHook) return;
     const selfId = getOwnScriptId();
     if (fromId === selfId) return;
-    if (data.targetScriptId && data.targetScriptId !== selfId) return;
+    // 1.1.1: Streamr marks its stream state for NAIPhone, but every script gets it. Pulse reads it too.
+    const isStreamState = t === "naiphone:stream:pushState" || t === "naiphone:stream:clear";
+    if (!isStreamState && data.targetScriptId && data.targetScriptId !== selfId) return;
 
     if (isHook && this.hookHandler) {
       await this.hookHandler(t, data, fromId);
@@ -6091,7 +6093,11 @@ extClient.onHookMessage(async (type, data, fromId) => {
     const cid = String(data?.characterId || "");
     if (cid) _needrCache[cid] = { levels: data.levels || {}, soloOutlet: data.soloOutlet, asleep: data.asleep === true, updatedAt: Date.now() };
   } else if (type === "naiphone:stream:pushState") {
-    if (data?.streamerId && data?.mood) _streamrOwners.add(String(data.streamerId));
+    // 1.1.1: there is only one stream at a time, so each state replaces the last one. Only an adult
+    // stream sends the arousal of the streamer. Any other stream leaves the meters to Pulse.
+    _streamrOwners.clear();
+    const arousal = data?.mood?.arousal;
+    if (data?.streamerId && data.endedByStreamer !== true && typeof arousal === "number") _streamrOwners.add(String(data.streamerId));
   } else if (type === "naiphone:stream:clear") {
     _streamrOwners.clear();
   } else if (type.indexOf("naiphone:intimacy:") === 0) {

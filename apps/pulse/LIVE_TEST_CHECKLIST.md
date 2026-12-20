@@ -1,4 +1,4 @@
-# Pulse 1.1.0 — Live Test Checklist (NovelAI)
+# Pulse 1.1.1 — Live Test Checklist (NovelAI)
 
 Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into a NovelAI story.
 
@@ -7,7 +7,7 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Paste the built NAIPhone script and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into the story script settings.
 - [ ] Open the browser console and confirm zero QuickJS errors or parse errors during script load.
 - [ ] Open the phone home screen and confirm the `💓 Pulse` icon appears when adult content is on.
-- [ ] Open **Settings › Debug info** and confirm Pulse reports version `1.1.0` and Host API reports `1.13`.
+- [ ] Open **Settings › Debug info** and confirm Pulse reports version `1.1.1` and Host API reports `1.13`.
 
 ## 2. Adult Gate and Live Lock Screen
 
@@ -77,6 +77,7 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Switch to a second adult persona and confirm zero meters, scenes, or pair chemistry carry over from the first persona.
 - [ ] Reload the browser tab and confirm profiles, pair chemistry, settings, and live scenes persist.
 - [ ] Hide a contact (if applicable) versus deleting a contact and confirm only deleted contacts are pruned.
+- [ ] Start an adult Streamr stream with an adult contact, send a heated text to that contact, and confirm their Pulse meters do not rise. End the stream, send another one, and confirm the meters rise again.
 
 ## 10. Stock NAIPhone 9.1.11 Fallback and NAIPhone Lite
 

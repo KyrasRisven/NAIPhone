@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.1.0 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.1.1 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -500,7 +500,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.1.0");
+    assert.equal(h.host.manifest.version, "1.1.1");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, false);
@@ -1640,7 +1640,7 @@ test("20. Needr deduped climax sync, Streamr yield, Hex dials, and a locked devi
     assert.match(bodyTexts, /locked in chastity/);
 
     // Streamr ownership yields passage updates for streamer
-    await h.sendHook({ type: "naiphone:stream:pushState", streamerId: "char_nyx", mood: "teasing" });
+    await h.sendHook(streamState({ streamerId: "char_nyx" }));
     await h.sendHook({
       type: "naiphone:narrative:passage",
       source: "rp",
@@ -1995,6 +1995,49 @@ test("27. Delete takes back what the analyzer wrote, and unknown characters are 
     assert.deepEqual(after.phy, before.phy);
     assert.deepEqual(after.pairs, before.pairs);
     assert.deepEqual(after.sc.byParticipant, before.sc.byParticipant);
+  } finally {
+    h.dispose();
+  }
+});
+
+// What Streamr sends: a broadcast that is marked for NAIPhone.
+function streamState(extra = {}) {
+  return {
+    protocol: "naiphone-ext/1.0", senderScriptId: "naiphone-ext-streamr", targetScriptId: "naiphone-core",
+    type: "naiphone:stream:pushState", appId: "streamr", streamerId: "char_mira", endedByStreamer: false,
+    mood: { arousal: 60, composure: 40, flags: [] }, ...extra
+  };
+}
+
+test("28. Streamr owns the meters of the streamer only during an adult stream", async () => {
+  const h = createPulseHarness();
+  let n = 0;
+  const rises = async () => {
+    const at = () => h.getState()?.personas[ME]?.physiology.char_mira?.arousal || 0;
+    const was = at();
+    n += 1;
+    await h.sendHook(dm([{ msgId: "s" + n, senderId: "char_mira", text: "I kiss you hard and moan." }]));
+    return at() > was;
+  };
+  try {
+    await h.boot();
+    await h.sendHook(streamState({ mood: { composure: 40, flags: [] } }));
+    assert.equal(await rises(), true, "a stream without adult content");
+    await h.sendHook(streamState());
+    assert.equal(await rises(), false, "an adult stream");
+    await h.sendHook(streamState({ streamerId: "char_nyx" }));
+    assert.equal(await rises(), true, "the next stream has another streamer");
+    await h.sendHook(streamState());
+    assert.equal(await rises(), false);
+    await h.sendHook(streamState({ endedByStreamer: true }));
+    assert.equal(await rises(), true, "the streamer ended the stream");
+    await h.sendHook(streamState());
+    await h.sendHook({ protocol: "naiphone-ext/1.0", targetScriptId: "naiphone-core", type: "naiphone:stream:clear", appId: "streamr" });
+    assert.equal(await rises(), true, "no stream is live");
+    // Other messages for another script stay unread.
+    const before = h.getState();
+    await h.sendHook({ ...dm([{ msgId: "other", senderId: "char_mira", text: "I kiss you hard." }]), targetScriptId: "another-script" });
+    assert.deepEqual(h.getState(), before);
   } finally {
     h.dispose();
   }
