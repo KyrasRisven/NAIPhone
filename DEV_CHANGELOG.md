@@ -35,6 +35,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - A SCENE `wearing:` line marked the turn as read (`_narrativeSceneSyncedAt`), also when `_wardrobeOwnsOutfit` was true and the line was not used. So no `removeItem` went to the wardrobe app. `applySceneWearingToNarrative` now clears the mark in that case and keeps the line in `_narrativeSceneWearing`.
 - `flushNarrativePhoneBuffer` then runs the extractor, with the line as `SCENE NOTE` in the prompt. When the card had other clothes before (`changed`), the extractor runs without the regex gate. The first line of a card and the same line again do not open the gate.
 
+### Dressr 1.15.1: undo for hook commands
+- `removeItem`, `addItem` (`wear`, `wear_keep`) and `discardItem` record an undo step through `commitHookUndo`. Messages with `reason: "narrative"` and the same verb within 5 seconds (`UNDO_JOIN_MS`) become one step, because Core sends one message for each piece. A piece that gets a lock makes no step.
+- The undo of a story-only wardrobe pushes with the reason `undo` and `clearExternalOverride: true`, so the wardrobe stays story-only and Core still drops its `narrative_sync` layer.
+
 ### Context Preview: the notes after the reply instruction
 - The code that adds these notes moved from `generateChatReply` to `replyNotesFor` (new part `src/messenger/reply-notes.ts`). `buildDebugContext` calls it too, so the preview has the same text as a reply that the player asks for now.
 - Whispers, beats and timers change only through the returned `commits`. A saved reply runs them, and the preview does not.
