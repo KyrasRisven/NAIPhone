@@ -31,6 +31,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `outfitFor` always asked `resolveEffectiveOutfit` with `allowIntimate: false`, so the "Today: ... is wearing" line was empty when the provider snapshot had the tier `intimate`. Dressr sets this tier for the whole outfit, for example for a bikini bottom with no top.
 - `buildChatGenerationContext` passes `allowIntimate` now for the members from `chatMembersWithIntimateOutfitLine`: adult content on, a known adult (`isContactKnownAdultSync`, which honors age 18+ and the "Treat as adult" `adultOverride` box), and no one under 18 in the chat (the persona included). All other callers of `outfitFor` are unchanged.
 
+### Scene card clothes and the wardrobe app
+- A SCENE `wearing:` line marked the turn as read (`_narrativeSceneSyncedAt`), also when `_wardrobeOwnsOutfit` was true and the line was not used. So no `removeItem` went to the wardrobe app. `applySceneWearingToNarrative` now clears the mark in that case and keeps the line in `_narrativeSceneWearing`.
+- `flushNarrativePhoneBuffer` then runs the extractor, with the line as `SCENE NOTE` in the prompt. When the card had other clothes before (`changed`), the extractor runs without the regex gate. The first line of a card and the same line again do not open the gate.
+
 ### Context Preview: the notes after the reply instruction
 - The code that adds these notes moved from `generateChatReply` to `replyNotesFor` (new part `src/messenger/reply-notes.ts`). `buildDebugContext` calls it too, so the preview has the same text as a reply that the player asks for now.
 - Whispers, beats and timers change only through the returned `commits`. A saved reply runs them, and the preview does not.

@@ -739,6 +739,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         // 9.1.11: what SCENE, HEX, LEAVE, MODE and HEX BROKEN do. Runs only on final accepted replies.
         const _applyReplyMarkers = async () => {
+            let _wornBefore = "";
+            if (_pendingSceneWearing) { try { _wornBefore = (await getSceneCard(threadId)).wearing; } catch { } }
             if (_pendingScenePatch) {
                 try {
                     const _card = await getSceneCard(threadId);
@@ -749,7 +751,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 } catch (e) { /* never let the card break a reply */ }
             }
             if (_pendingSceneWearing) {
-                void applySceneWearingToNarrative(contactId, _pendingSceneWearing).catch(() => {});
+                void applySceneWearingToNarrative(contactId, _pendingSceneWearing, _wornBefore).catch(() => {});
             }
             if (_pendingHexPatch) {
                 try {

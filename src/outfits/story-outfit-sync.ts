@@ -82,8 +82,8 @@ async function broadcastNarrativePassage(text: string, priorText: string, source
 }
 
 // Serialized: one extractor call at a time, in the order the text arrived.
-function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[] = []): Promise<void> {
-    const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds);
+function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[] = [], scene?: SceneWearing): Promise<void> {
+    const run = () => _runNarrativeOutfitScan(newText, priorText, source, focusIds, scene);
     _narrativeOutfitQueue = _narrativeOutfitQueue.then(run, run).catch(e => {
         api.v1.error("[NarrativeOutfit] scan failed:", e);
     });
@@ -104,11 +104,11 @@ function _nameInText(lowerText: string, name: string): boolean {
     return false;
 }
 
-async function _runNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+async function _runNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[], scene?: SceneWearing): Promise<void> {
     if (!(await isNarrativeOutfitSyncEnabled())) return;
     const passage = stripImagePromptsForNoImages(newText).trim().slice(-6000);
-    if (!passage || !narrativeOutfitGate(passage, source, priorText)) return;
-    if (source !== "texting") return await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds);
+    if (!passage || !(scene?.changed || narrativeOutfitGate(passage, source, priorText))) return;
+    if (source !== "texting") return await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds, scene);
     _narrativeScanDayKey = await phoneDayKey();
     try {
         await _scanNarrativeOutfitPassage(passage, priorText, source, focusIds);
@@ -117,7 +117,7 @@ async function _runNarrativeOutfitScan(newText: string, priorText: string, sourc
     }
 }
 
-async function _scanNarrativeOutfitPassage(passage: string, priorText: string, source: NarrativeScanMode, focusIds: string[]): Promise<void> {
+async function _scanNarrativeOutfitPassage(passage: string, priorText: string, source: NarrativeScanMode, focusIds: string[], scene?: SceneWearing): Promise<void> {
     const prior = stripImagePromptsForNoImages(priorText || "").trim().slice(-1800);
     const contacts = await _cameraContacts();
     if (!contacts.length) return;
@@ -148,6 +148,8 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
         outfitLines.join("\n"),
         prior ? `PRIOR CONTEXT (only to tell who is who and what "it" / "them" means; do not report changes from it):\n"""\n${prior}\n"""` : "",
         `[NEW PASSAGE]\n"""\n${passage}\n"""`,
+        // 9.1.12: a help for the read. The line is often short or says the same clothes in other words.
+        scene ? `SCENE NOTE after the NEW PASSAGE: ${contacts.find(c => c.lorebookId === scene.contactId)?.displayName || "the character"} is wearing: ${scene.wearing.slice(0, 400)}\nUse it only to understand a change that the NEW PASSAGE shows. It can be short or use other words, so a piece that it leaves out did not come off for that reason alone.` : "",
         "Output rules:",
         "- If no one's clothing changes in the NEW PASSAGE, output exactly: NONE",
         "- Otherwise one line per changed character, exactly:",
@@ -349,6 +351,10 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
 // message, blurbs) and scanned together, each labelled with who sent it.
 // RP: a SCENE "wearing:" line already set the outfit for free, so that turn
 // skips the extractor. 9.1.5: texting-only chats use the "texting" mode.
+// 9.1.12: not when a wardrobe app dresses them. That app never got the line, so the
+// extractor reads the turn, with the line as a help (SceneWearing).
+type SceneWearing = { contactId: string; wearing: string; changed: boolean; at: number };
+const _narrativeSceneWearing = new Map<string, SceneWearing>();
 const _narrativePhoneBuffers = new Map<string, { texts: { senderId: string; text: string }[]; mode: NarrativeScanMode; startedAt: number; timerId: any }>();
 const _narrativeSceneSyncedAt = new Map<string, number>();
 
@@ -381,6 +387,9 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
     // 9.1.5: a SCENE "wearing:" line skips only the outfit read, not the broadcast.
     const sceneSynced = !!(synced && synced >= b.startedAt - 5000);
     if (sceneSynced) _narrativeSceneSyncedAt.delete(contactId);
+    const sceneLine = _narrativeSceneWearing.get(contactId);
+    _narrativeSceneWearing.delete(contactId);
+    const scene = sceneLine && sceneLine.at >= b.startedAt - 5000 ? sceneLine : undefined;
     let passage = "";
     let prior = "";
     const focus: string[] = [];
@@ -417,12 +426,13 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
     void broadcastNarrativePassage(passage, prior, b.mode, focus);
     if (sceneSynced) return;
     if (b.mode === "texting" && !(await isNarrativeTextingSyncEnabled())) return;
-    if (!narrativeOutfitGate(passage, b.mode, prior)) return;
-    await enqueueNarrativeOutfitScan(passage, prior, b.mode, focus);
+    if (!scene?.changed && !narrativeOutfitGate(passage, b.mode, prior)) return;
+    await enqueueNarrativeOutfitScan(passage, prior, b.mode, focus, scene);
 }
 
 // SCENE fast path: the reply's own "wearing:" line goes straight in, no extra generation.
-async function applySceneWearingToNarrative(contactId: string, wearing: string): Promise<void> {
+// before: what the scene card said until now ("" when it said nothing).
+async function applySceneWearingToNarrative(contactId: string, wearing: string, before: string = ""): Promise<void> {
     const w = String(wearing || "").trim();
     if (!w || !contactId || !(await isNarrativeOutfitSyncEnabled())) return;
     _narrativeSceneSyncedAt.set(contactId, Date.now());
@@ -431,9 +441,17 @@ async function applySceneWearingToNarrative(contactId: string, wearing: string):
     const undressed = OUTFIT_UNDRESSED_FULL_RE.test(_cleanTagForSlotScan(w)) || /^(?:nothing|none)(?:\s+(?:on|at\s+all))?\s*[.!]*$/i.test(w);
     if (!undressed && /^(?:nothing|none|no\s+change|unchanged|same)\b/i.test(w)) return;
     if (await _wardrobeOwnsOutfit(contactId)) {
-        // Only "nothing on" can be told to the wardrobe app; other outfits stay its call.
-        if (undressed) await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");
-        else return;
+        // Only "nothing on" can be told to the wardrobe app from this line alone.
+        if (!undressed) {
+            // 9.1.12: the extractor reads this turn instead (flushNarrativePhoneBuffer). Before, it was
+            // skipped here too, so the app never heard that a piece came off. The first line of a card
+            // only says what they wear already, so it does not open the gate.
+            _narrativeSceneSyncedAt.delete(contactId);
+            const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            _narrativeSceneWearing.set(contactId, { contactId, wearing: w, changed: !!norm(before) && norm(before) !== norm(w), at: Date.now() });
+            return;
+        }
+        await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");
     }
     if (undressed) await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: "nude", proseSummary: "naked", tier: "intimate", note });
     else await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: w, proseSummary: w, note });
