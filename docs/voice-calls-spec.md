@@ -270,7 +270,7 @@ The marker is a line of its own, such as `CALL: ended`. The function accepts the
 
 ## 6. The prompt on a call
 
-In person, one block near the end overrides the texting rules. A call must not add a second override. Instead, Core replaces the texting parts, so that the prompt does not contradict itself.
+Core replaces the texting parts, so that the prompt does not contradict itself. A chat in person works in the same way (`messenger_in_person_*`).
 
 ### 6.1 New instructions
 
@@ -278,7 +278,7 @@ All of them are in the Instructions manager with the filter `messenger`.
 
 | Key | Takes the place of | Default text |
 | --- | --- | --- |
-| `messenger_call_persona` | `online_persona_prompt` | `[ Style: Voice call ]` and `[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud on the phone, based on their age, traits, habits and mood. Important: Generate ONE turn ONLY. Exclude name, timestamp, emotion and any other addendum from your reply. ]` |
+| `messenger_call_persona` | `online_persona_prompt` | `[ Style: Voice call ]` and `[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud on the phone, based on their age, traits, habits and mood. Important: Generate ONE turn ONLY. Exclude name, timestamp and emotion labels from your reply. ]` |
 | `messenger_call_context` | `messenger_context` | `Context: Voice call on a smartphone.` |
 | `messenger_call_constraint` | `messenger_sms_constraint` | `Constraint: One turn of speech: one to three short sentences.` |
 | `messenger_call_mode` | `messenger_private_mode` | Section 6.2 |
@@ -292,7 +292,7 @@ Default text of `messenger_call_mode`:
 ```
 [ VOICE CALL ]
 ${CONTACT_NAME} and ${PERSONA_NAME} (user) are on a phone call. They are in different places and hear each other live.
-${REPLY_AS}Write only what is said out loud. The words must show the mood, because the reader gets only text.
+${REPLY_AS}Write only what is said out loud (plus any protocol lines explicitly requested below, such as thoughts). The words must show the mood, because the reader gets only text.
 A sound that the other person can hear may go between asterisks, in four words or fewer, such as *laughs softly* or *a door closes*. Use one at most, and only when it adds something. Never describe a look, a gesture, clothes or anything else that can only be seen.
 ${CONTACT_NAME} knows only what can be heard on the call. ${CONTACT_NAME} does not see ${PERSONA_NAME}.
 No texting shorthand, no emoji, no emoticons, no links, no photos.
@@ -328,7 +328,7 @@ While the call rings (the first try and each Redo of the answer):
 While the call is live, with the switch `rp_npc_leave` on:
 
 ```
-[ HANGING UP (optional). If ${name} would end the call now, because of who they are or what was just said (a goodbye, an interruption, anger), write their last words, then add one last line on its own: CALL: ended. Never just because this note exists. ]
+[ HANGING UP (optional). If ${name} would end the call now, because of who they are or what was just said (a goodbye, an interruption, anger), write their last words, then add this line: CALL: ended. Never just because this note exists. ]
 ```
 
 ### 6.5 Old lines in the transcript

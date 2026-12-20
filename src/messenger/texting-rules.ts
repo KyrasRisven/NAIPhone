@@ -64,6 +64,18 @@ function dropEmojiSentences(text: string): string {
     return String(text || "").replace(/[^.!\n\[\]]*\b(?:emoticons?|emojis?|kaomojis?)\b[^.!\n\]]*[.!]/gi, "")
         .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
 }
+// 9.1.12: how often they use emoticons. 0 when their texting rules or their lorebook say never, so the
+// prompt does not also say "use emoticons rarely".
+async function emojiFrequencyFor(c: ChatContact | null | undefined): Promise<number> {
+    const own = c?.emojiFrequency ?? -1;
+    if (!c || own === 0 || c.isGroup) return own;
+    return effectiveTextRules(c, await loreTextFor(c.lorebookId)).emoji === "never" ? 0 : own;
+}
+// 9.1.12: true when this writer may put an action between asterisks (*sighs*). With "Actions as blurbs" on,
+// a character's action goes on its own line instead (blurbInstruction). The prompt asked for both.
+function asteriskActions(c: ChatContact | null | undefined, asPersona = false): boolean {
+    return roleplayOn(c) && (asPersona || c?.narrateActions !== true);
+}
 // Apply the mechanical rules to message text only, never to image prompts.
 function enforceTextRules(text: string, r: TextRules | null | undefined): string {
     if (!text || !r) return text;

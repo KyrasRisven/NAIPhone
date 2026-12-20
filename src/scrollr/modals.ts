@@ -197,7 +197,7 @@ async function triggerScrollrInboxDM(
 
     const _dmStyleLine = buildPersonaStyleLine(
         authorContact.emojiType ?? null,
-        authorContact.emojiFrequency ?? -1,
+        await emojiFrequencyFor(authorContact),
         roleplayOn(authorContact)
     );
     const _dmVerbosityLine = buildPersonaVerbosityLine(authorContact.replyVerbosity);

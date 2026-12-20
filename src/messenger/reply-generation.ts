@@ -826,7 +826,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             const _endLine = makeCallEndLine(_cs, contactId, _call, _callAction === "ended" ? "hangup" : _callAction, "them", { id: "", by: contactId });
             _cs.threads[threadId] = [...(_cs.threads[threadId] || []), _endLine];
             await saveChatState(_cs, { fastPath: true });
-            await runReplyCommits(_commits, _endLine.id);
+            // Nobody said a word on a declined or missed call, so a Director note or beat for
+            // "the next message" waits for the next reply.
+            if (_callAction === "ended") await runReplyCommits(_commits, _endLine.id);
             await _applyReplyMarkers();
             void noteChannelChange(contactId, threadId, { personaId: currentPersonaId });
             return true;

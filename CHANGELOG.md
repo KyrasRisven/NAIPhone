@@ -37,6 +37,12 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: Streamr › First-Person POV camera option in planners, Director, and Go Live, plus a host-only Body Cam camera angle (Streamr 1.45.0).
 - New: Streamr › Not Streaming (off-air) category and a 🎭 Role Play button in the Lobby that starts with Body Cam and Not Streaming and skips stream stats and payouts (Streamr 1.45.0).
 - New: Streamr › optional Spiciness color theme in Settings › Display & Chat that tints Streamr screens from cyan (1) to pink (5). Off by default (Streamr 1.45.0).
+- Fixed: Messenger › a character with a short name no longer joins a chat by accident. For example, the word "time" brought in the lorebook entry of Tim, and "market" the entry of Mark. Lorebook keys of 3 or 4 letters now need the whole word, also in Scrollr, Lustron and Bloomr.
+- Fixed: Messenger › a reply that the AI writes for you now follows your own texting style and emoji settings, not those of the contact.
+- Fixed: Messenger › a Director note or beat for the next message now waits when nobody answers your call.
+- Fixed: Messenger › in person, the AI now gets its own instructions for speech and no texting instructions. You can edit them in the Instructions manager. If you changed the instruction for the messaging style, that change no longer applies in person.
+- Fixed: Messenger › the AI no longer gets rules that do not agree, such as "use emoticons rarely" together with "no emojis, ever". The same goes for photos, actions between asterisks, what a character can see from another place, and Director pacing together with a story arc.
+- Fixed: Mapr › a visitor in your home no longer thinks that it is their own home (Mapr 1.0.60), and the clothes in their closet are out of reach there (Dressr 1.17.1). If a character lives with you, set your place as their home in Mapr.
 
 ## 9.1.11
 - New: Settings › Data Management › Convert uploaded contact pictures to WebP. A picture that you upload for a contact or for yourself becomes a smaller WebP file, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.

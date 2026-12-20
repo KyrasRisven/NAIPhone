@@ -161,12 +161,44 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: "[ PRIVATE CHAT MODE ]\nThis is a private chat between ${CONTACT_NAME} and ${PERSONA_NAME} (user).\n${REPLY_AS}${STYLE_LINE}${VERBOSITY}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nWrite only the raw message (plus any protocol blocks explicitly requested below, such as thoughts or image prompts).${LANGUAGE_OVERRIDE}"
         },
+        // 9.1.12: face to face. These take the place of the texting ones, as on a call. Before, a later
+        // block had to override the texting rules, and the prompt held both.
+        messenger_in_person_persona: {
+            description: "In person: roleplay voice, in place of the messaging style",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Style: In person ]\n[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud, face to face, based on their age, traits, habits and mood. Avoid cliches. ]"
+        },
+        messenger_in_person_context: {
+            description: "In person: context line for persona block",
+            filter: ["messenger"],
+            user: "",
+            default: "Context: A conversation face to face."
+        },
+        messenger_in_person_constraint: {
+            description: "In person: reply length constraint",
+            filter: ["messenger"],
+            user: "",
+            default: "Constraint: Keep replies short, as people do when they talk."
+        },
+        messenger_in_person_mode: {
+            description: "In person mode header block",
+            filter: ["messenger"],
+            user: "",
+            default: "[ IN-PERSON SCENE ]\n${CONTACT_NAME} and ${PERSONA_NAME} (user) are together, face to face. They see and hear each other.\n${REPLY_AS}Write what ${SPEAKER} says out loud to ${LISTENER} (plus any protocol blocks explicitly requested below, such as thoughts). ${VERBOSITY}${ACTION_RULE}\nNo texting shorthand (no \"lol\"), no emoji, no emoticons,${PHOTO_RULE} and no mention of typing, phones or messages unless someone picks up a phone.${LANGUAGE_OVERRIDE}"
+        },
+        messenger_in_person_reply: {
+            description: "In person: reply instruction",
+            filter: ["messenger"],
+            user: "",
+            default: "[ Instruction:${COT_LEAD} Write what ${SPEAKER} says next to ${LISTENER}, face to face.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the last line also belongs to ${SPEAKER}, continue or complement it without repeating it. Do not prepend the name. ]"
+        },
         // 9.1.12: a voice call (messenger/calls.ts). These take the place of the texting ones above and below.
         messenger_call_persona: {
             description: "Voice call: roleplay voice, in place of the messaging style",
             filter: ["messenger"],
             user: "",
-            default: "[ Style: Voice call ]\n[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud on the phone, based on their age, traits, habits and mood. Important: Generate ONE turn ONLY. Exclude name, timestamp, emotion and any other addendum from your reply. ]"
+            default: "[ Style: Voice call ]\n[ Instruction: Roleplay as the character defined in the Lorebook/Memory. Translate their personality into the way they speak out loud on the phone, based on their age, traits, habits and mood. Important: Generate ONE turn ONLY. Exclude name, timestamp and emotion labels from your reply. ]"
         },
         messenger_call_context: {
             description: "Voice call: context line for persona block",
@@ -184,7 +216,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Voice call mode header block",
             filter: ["messenger"],
             user: "",
-            default: "[ VOICE CALL ]\n${CONTACT_NAME} and ${PERSONA_NAME} (user) are on a phone call. They are in different places and hear each other live.\n${REPLY_AS}Write only what is said out loud. The words must show the mood, because the reader gets only text.\nA sound that the other person can hear may go between asterisks, in four words or fewer, such as *laughs softly* or *a door closes*. Use one at most, and only when it adds something. Never describe a look, a gesture, clothes or anything else that can only be seen.\n${CONTACT_NAME} knows only what can be heard on the call. ${CONTACT_NAME} does not see ${PERSONA_NAME}.\nNo texting shorthand, no emoji, no emoticons, no links, no photos.${LANGUAGE_OVERRIDE}"
+            default: "[ VOICE CALL ]\n${CONTACT_NAME} and ${PERSONA_NAME} (user) are on a phone call. They are in different places and hear each other live.\n${REPLY_AS}Write only what is said out loud (plus any protocol lines explicitly requested below, such as thoughts). The words must show the mood, because the reader gets only text.\nA sound that the other person can hear may go between asterisks, in four words or fewer, such as *laughs softly* or *a door closes*. Use one at most, and only when it adds something. Never describe a look, a gesture, clothes or anything else that can only be seen.\n${CONTACT_NAME} knows only what can be heard on the call. ${CONTACT_NAME} does not see ${PERSONA_NAME}.\nNo texting shorthand, no emoji, no emoticons, no links, no photos.${LANGUAGE_OVERRIDE}"
         },
         messenger_call_reply_npc: {
             description: "Voice call: reply instruction when NPC speaks",

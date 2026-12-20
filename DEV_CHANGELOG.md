@@ -10,7 +10,16 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `getChatChannel` gives `text`, `call` or `in_person`. The prompt, the reply notes, the reply steps and the passages all use it. For a Redo or a Swipe, pass the history that the model sees.
 - Each place that writes chat lines into a prompt must use `callContextLine` for a message with `call`.
 - `withoutCallPartner` removes both lines of a call when one of them goes. Without it, a deleted end line starts the old call again.
-- The prompts of text chats and of chats in person did not change.
+- A declined or missed call runs no reply commits, so a whisper, a beat and the timers wait for the next reply.
+
+### One set of rules in the chat prompt
+- In person and in the Location Chat, `messenger_in_person_context`, `_persona` and `_constraint` take the place of the texting ones. A one-to-one chat also uses `messenger_in_person_mode` and `messenger_in_person_reply`. Before, a later block had to override the texting rules.
+- `emojiFrequencyFor(contact)` gives 0 when the texting rules or the lorebook say "never". `asteriskActions(contact)` tells if `*sighs*` is allowed. With "Actions as blurbs" on, only the narration note gives the rule for actions.
+- `replyNotesFor` collects the marker lines that the notes offer (`LEAVE`, `MODE`, `HEX`, `CALL`, SCENE) and adds one `[ EXTRA LINES ]` note. A new marker must go into `_lines`, and its own note must not ask for "the last line". `extractLeaveMarker` accepts other markers after it.
+- `ChatGenerationContext` has `sameSpot` (they can see each other) and `images` (the reply can hold an image prompt).
+- `arcInstructionBlock` has `movesOn`. With pacing, a beat, "Their move" or the turning point, the arc holds back only its own next beat.
+- If the scene card has clothes, the `[ Today: … ]` line leaves out the outfit of that character.
+- Lorebook keys of 3 and 4 characters need a whole word, with a plural "s" allowed. Keys with letters outside ASCII need only the start of a word, because names get endings there.
 
 ### External apps API 1.14: voice calls
 - `naiphone:narrative:passage` has `channel` and `callId`. `naiphone:thread:channelChanged` tells each change of the channel. While a call rings, `askScriptsAndWait` waits 1 second at most for apps with `handlesChannelChange`. The wait for `replyRewrite` uses the same code now.

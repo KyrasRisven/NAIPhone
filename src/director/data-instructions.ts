@@ -68,7 +68,7 @@ async function runReplyCommits(commits: ReplyCommits, replyMsgId: string): Promi
 // background and idle messages, so a whisper waits for the reply it was meant for.
 // redoOf: the message that this reply replaces (Redo, swipe). It does not count
 // again for a hex, and it plays the same beat again.
-async function directorInstructionFor(contact: ChatContact, contactName: string, replyAsPersona: boolean, consumeWhisper: boolean, playBeat: boolean, commits: ReplyCommits, redoOf: string): Promise<string> {
+async function directorInstructionFor(contact: ChatContact, contactName: string, replyAsPersona: boolean, consumeWhisper: boolean, playBeat: boolean, commits: ReplyCommits, redoOf: string, movesOn = false): Promise<string> {
     const _countHex = !redoOf;
     const d = await getDirectorData(contact.lorebookId);
     const out: string[] = [];
@@ -146,6 +146,9 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
             }
         }
     }
+    // 9.1.12: pacing, a beat, "Their move" and the turning point ask for something new now. The story
+    // arc then holds back only its own next beat. It said "nothing decisive happens" before.
+    let _movesOn = movesOn || !!DIRECTOR_PACING_RULE[_pacing];
     // Beats: a queue of things that should happen. Each reply plays the next.
     // 9.1.11: a message out of the blue does not play one.
     if (!replyAsPersona && playBeat) {
@@ -154,6 +157,7 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
         const _again = !!redoOf && !!_lastBeat && _lastBeat.msgId === redoOf;
         const _beat = _again ? String(_lastBeat.text || "") : beats[0];
         if (_beat) {
+            _movesOn = true;
             out.push(`[ Director's beat, for this next message: ${_beat} Play it now, naturally, without mentioning it. ]`);
             commits.push(async (msgId) => {
                 // Read again: the player can change the beats while the reply is written.
@@ -164,7 +168,7 @@ async function directorInstructionFor(contact: ChatContact, contactName: string,
         }
     }
     // Story arc and the chat's own arc, plus a waiting note from Plix.
-    try { const _arcBlock = await storyArcInstructionFor(contact, replyAsPersona, consumeWhisper, commits); if (_arcBlock) out.push(_arcBlock); } catch (e) { }
+    try { const _arcBlock = await storyArcInstructionFor(contact, replyAsPersona, consumeWhisper, commits, _movesOn); if (_arcBlock) out.push(_arcBlock); } catch (e) { }
     if (!replyAsPersona && consumeWhisper && d.whisper.trim()) {
         out.push(`[ Director's note, for this next message only: ${d.whisper.trim()} Follow it without mentioning it. ]`);
         const _used = d.whisper.trim();

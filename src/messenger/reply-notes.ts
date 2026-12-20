@@ -32,6 +32,9 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     const _call = o.ctx.call;
     const _ringing = _call?.state === "ringing" && !replyAsPersona && !o.options?.altReply;   // a Swipe changes only the words
     const _spoken = _inPersonTx || !!_call;
+    // 9.1.12: "Act": the reply is one action and no words, so the rules for words stay out.
+    const _actOnly = _actOnlyFor === contactId && !contact.isGroup && !replyAsPersona && !_call && roleplayOn(contact);
+    const _lines: string[] = [];   // 9.1.12: the marker lines that the notes offer (LEAVE, MODE, HEX, SCENE)
 
     // Xialong writes to the end of its budget unless told what a reply is.
     // Short, and said once, because a long rule about length gets copied
@@ -39,11 +42,11 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     try {
         const _gp = await getEffectiveGenParams();
         if (isXialongModelCode(String(_gp.model || ""))) {
-            const _lenRule = _call ? "[ A real phone call: one to three short sentences, then stop. ]" : (_inPersonTx
+            const _lenRule = _actOnly ? "" : _call ? "[ A real phone call: one to three short sentences, then stop. ]" : (_inPersonTx
                 ? "[ Real talk: usually one or two short sentences out loud. "
                 : "[ Real texting: usually ONE short message, sometimes two. ")
                 + "Say the one thing, then stop. Never pad, never recap, never write a paragraph. ]";
-            _trimmedTransientInstruction = _trimmedTransientInstruction
+            if (_lenRule) _trimmedTransientInstruction = _trimmedTransientInstruction
                 ? `${_trimmedTransientInstruction}\n\n${_lenRule}`
                 : _lenRule;
         }
@@ -52,7 +55,9 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     // How they type. Models write immaculate prose by default, which is
     // wrong for SMS.
     try {
-        const _tsRule = _spoken ? "" : textingStyleInstruction(await resolveTextingStyle(contact));
+        // 9.1.12: a reply written as the player follows the player's own style, not the contact's.
+        const _tsWho = replyAsPersona ? (await getChatState()).contacts.find(x => x.lorebookId === currentPersonaId) : contact;
+        const _tsRule = _spoken || _actOnly ? "" : textingStyleInstruction(await resolveTextingStyle(_tsWho));
         if (_tsRule) {
             _trimmedTransientInstruction = _trimmedTransientInstruction
                 ? `${_trimmedTransientInstruction}\n\n${_tsRule}`
@@ -64,6 +69,7 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
         if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && !_inPersonTx && !_ringing && await getRpSwitch("rp_npc_leave")) {
             const _lvi = (_call ? callHangUpInstruction : leaveInstruction)(String(contact.displayName || "They"));
             _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_lvi}` : _lvi;
+            _lines.push(_call ? "CALL" : "LEAVE");
         }
     } catch (e) { /* never block a reply */ }
     // 9.1.12: the answer to a call: they talk, decline, or do not hear the phone.
@@ -77,6 +83,7 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
         if (!contact.isGroup && !replyAsPersona && contactId !== LOCATION_CHAT_ID && !_ringing && await getRpSwitch("rp_npc_scene")) {
             const _ssi = sceneSwitchInstruction(String(contact.displayName || "They"), await resolveDisplayName(currentPersonaId), _inPersonTx, !!_call);
             _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ssi}` : _ssi;
+            _lines.push("MODE");
         }
     } catch (e) { /* never block a reply */ }
     const _commits: ReplyCommits = [];   // what this reply uses up, once it is saved
@@ -85,16 +92,18 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
         if (!contact.isGroup && !replyAsPersona && roleplayOn(contact)) {
             const _sc = await syncSceneCardFromLocation(getThreadId(currentPersonaId, contactId, false), contactId, currentPersonaId);
             const _meN = (await getChatState()).contacts.find(x => x.lorebookId === currentPersonaId)?.displayName || await resolveDisplayName(currentPersonaId);
-            const _si = sceneCardInstruction(_sc, String(contact.displayName || "They"), String(_meN || "the other person"), !!_call);
+            const _si = sceneCardInstruction(_sc, String(contact.displayName || "They"), String(_meN || "the other person"), !!_call, !_ringing);
             if (_si) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_si}` : _si;
+            if (_sc.auto && !_ringing) _lines.push("\u27eaSCENE\u27eb");
             // 8.67.0: "Their move": this one reply is theirs to start.
             // 9.1.12: no hex and no "Action only" on a call: both need eyes.
             if (!_call && await getRpSwitch("rp_npc_hex") && !hexIsActive(await getHex(currentPersonaId))) {
-                const _hm = `[ HEX (optional, rare). If it truly fits who ${contact.displayName} is and where the story has gone (magic, a curse, a bargain, a power they have), ${contact.displayName} may cast a hex on ${_meN}. Never out of nowhere, never just because this note exists; most replies have no hex. To cast one, show it happening in the reply and add one last line on its own: HEX: what changes about ${_meN}, in a few words | looks: image tags for how ${_meN} looks now, or none | lasts: 5, 15 or forever. ${_meN} stays an adult. ]`;
+                const _hm = `[ HEX (optional, rare). If it truly fits who ${contact.displayName} is and where the story has gone (magic, a curse, a bargain, a power they have), ${contact.displayName} may cast a hex on ${_meN}. Never out of nowhere, never just because this note exists; most replies have no hex. To cast one, show it happening in the reply and add this line: HEX: what changes about ${_meN}, in a few words | looks: image tags for how ${_meN} looks now, or none | lasts: 5, 15 or forever. ${_meN} stays an adult. ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_hm}` : _hm;
+                _lines.push("HEX");
             }
-            if (_actOnlyFor === contactId && !_call) {
-                const _am = `[ ACTION ONLY. ${contact.displayName} does not text in this reply. Write ONLY what ${contact.displayName} physically does right now, in the third person and present tense, as one or two sentences on a single line inside ${BLURB_OPEN} ${BLURB_CLOSE} (for example ${BLURB_OPEN}${contact.displayName} crosses the room and takes the phone out of your hand.${BLURB_CLOSE}). A few spoken words may go inside it in quotes. No text message outside it, no asterisks, no "Name:" prefix. ]`;
+            if (_actOnly) {
+                const _am = `[ ACTION ONLY. This takes the place of the reply instruction above: ${contact.displayName} ${_inPersonTx ? "acts in this reply and does not make conversation" : "does not text in this reply"}. Write ONLY what ${contact.displayName} physically does right now, in the third person and present tense, as one or two sentences on a single line inside ${BLURB_OPEN} ${BLURB_CLOSE} (for example ${BLURB_OPEN}${contact.displayName} crosses the room and takes the phone out of your hand.${BLURB_CLOSE}). A few spoken words may go inside it in quotes. No text message outside it, no asterisks, no "Name:" prefix. ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_am}` : _am;
             }
             if (_initiativeFor === contactId) {
@@ -102,17 +111,25 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_im}` : _im;
             }
         }
+        // 9.1.12: each note claimed the last line for itself. One rule for all of them.
+        if (_lines.length) {
+            const _lb = `[ EXTRA LINES. The notes above offer ${_lines.length > 1 ? "extra lines" : "one extra line"} (${_lines.join(", ")}). Put each line that you use on a line of its own, after everything else in the reply. The order does not matter. Most replies use none. ]`;
+            _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_lb}` : _lb;
+        }
         // 8.67.0: lasting conditions (tipsy, soaked, hurt), in any one-to-one chat.
         if (!contact.isGroup && !replyAsPersona) {
             const _cc = _alt || _replaceMsgId ? null : _commits;
             const _cl = await liveConditions(contactId, _cc);
-            const _ci = conditionsInstruction(String(contact.displayName || "They"), _cl);
+            const _ci = conditionsInstruction(String(contact.displayName || "They"), _cl, _call ? "call" : o.ctx.sameSpot ? "person" : "text");
             if (_ci) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_ci}` : _ci;
             // 8.69.0: the player's own conditions, so the character reacts to them.
             const _meC = (await getChatState()).contacts.find(x => x.lorebookId === currentPersonaId);
             const _mcl = await liveConditions(currentPersonaId, _cc);
             if (_mcl.length) {
-                const _mi = `[ ${String(_meC?.displayName || "The other person")} (the person ${contact.displayName} is talking to) is right now: ${_mcl.map(x => x.name.trim()).join("; ")}. ${contact.displayName} notices it when it would show. ]`;
+                const _mi = `[ ${String(_meC?.displayName || "The other person")} (the person ${contact.displayName} is talking to) is right now: ${_mcl.map(x => x.name.trim()).join("; ")}. ${o.ctx.sameSpot && !_call ? `${contact.displayName} notices it when it would show.`
+                    // 9.1.12: from another place they do not see it.
+                    : _call ? `${contact.displayName} cannot see it, and notices only what the voice gives away.`
+                    : `${contact.displayName} cannot see it, and knows it only if the chat says it.`} ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_mi}` : _mi;
             }
         }
@@ -139,21 +156,23 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
                 }
                 continue;
             }
-            if ((contactId === LOCATION_CHAT_ID || (_w.narrateActions === true && roleplayOn(_w))) && !replyAsPersona) {
+            if (_actOnly) {
+                // 9.1.12: ACTION ONLY above says what to write.
+            } else if ((contactId === LOCATION_CHAT_ID || (_w.narrateActions === true && roleplayOn(_w))) && !replyAsPersona) {
                 const _bi = blurbInstruction(String(_w.displayName || "They"), _inPersonTx);
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_bi}` : _bi;
             } else if (!replyAsPersona) {
                 // 8.58.1: [ Narration ] lines in the chat are the story's, not a way to reply.
-                const _nb = `[ Lines marked Narration describe what happens in the story. Do not write narration yourself: reply only as ${_w.displayName}'s own messages. ]`;
+                const _nb = `[ Lines marked Narration describe what happens in the story. Do not write such lines yourself: reply only ${_inPersonTx ? `with ${_w.displayName}'s own words` : `as ${_w.displayName}'s own messages`}. ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_nb}` : _nb;
             }
-            if (_w.soloPhotos === true && !replyAsPersona) {
+            if (_w.soloPhotos === true && !replyAsPersona && o.ctx.images) {   // 9.1.12: only when a photo is possible
                 const _sp = `[ Any photo ${_w.displayName} sends shows only ${_w.displayName}: a selfie or a photo of just them. Nobody else in the frame. ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_sp}` : _sp;
             }
             // 9.1.12: not in person. "HOW ... TEXTS" said that it beats everything, with real texts to
             // copy, so it won over the in-person note and speech read like texts.
-            if (_inPersonTx) continue;
+            if (_inPersonTx || _actOnly) continue;
             const _r = effectiveTextRules(_w, await loreTextFor(_w.lorebookId));
             const _blk = textRulesInstruction(String(_w.displayName || "They"), _r);
             if (_blk) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_blk}` : _blk;
@@ -191,7 +210,8 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     // means a message out of the blue (Random Ping, a like, a listen-in).
     try {
         const _dirBlock = await directorInstructionFor(contact, contactName, !!replyAsPersona,
-            o.answersPlayer && !o.isIdle, o.answersPlayer, _commits, _alt ? _alt.msgId : _replaceMsgId);
+            o.answersPlayer && !o.isIdle, o.answersPlayer, _commits, _alt ? _alt.msgId : _replaceMsgId,
+            _initiativeFor === contactId || o.instruction.indexOf(DIRECTOR_CLIMAX_INSTRUCTION) >= 0);
         if (_dirBlock) {
             _trimmedTransientInstruction = _trimmedTransientInstruction
                 ? `${_trimmedTransientInstruction}\n\n${_dirBlock}`
@@ -214,7 +234,7 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     // Xialong leash: who it is and what matters, as the very last thing it reads.
     try {
         if (!contact.isGroup && !replyAsPersona && isXialongModelCode(String(chatParams?.model || ""))) {
-            const _anchor = await xialongAnchor(contact, contactName, currentPersonaName, { inPerson: _inPersonTx, onCall: !!_call, enableCoT });
+            const _anchor = await xialongAnchor(contact, contactName, currentPersonaName, { inPerson: _inPersonTx, onCall: !!_call, enableCoT, extraLines: _lines.length > 0, actionOnly: _actOnly });
             _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_anchor}` : _anchor;
         }
     } catch (e) { /* the anchor is optional */ }
