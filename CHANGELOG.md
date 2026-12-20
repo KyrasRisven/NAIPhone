@@ -51,6 +51,11 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - Change: Instructions manager › the default thought instructions are shorter and in plain sentences. If you changed them, your version stays.
 - Fixed: Character sheet › Crushes: with a low Jealousy trait, the AI no longer gets "a pang of jealousy" together with "not jealous". The same goes for Hex.
 - Fixed: Pulse › over text, the AI no longer gets a request for eye contact, grip or breath (Pulse 1.3.1).
+- Change: Pulse › Log climax asks for a second tap, in the app and in the 💓 chat window, because a climax cannot be undone (Pulse 1.3.2).
+- Change: Pulse › the 💓 button in Messenger chats is on by default in a new story. Taps in the 💓 chat window respond faster (Pulse 1.3.2).
+- Change: Pulse › Links is now one screen. Links in a scene and Shared links on a profile open it with that character chosen. From and To open one name list at a time, and the less common link options are under More link options (Pulse 1.3.2).
+- Change: Pulse › short lines now explain the profile and link options, the Gas and brake line, pace lock, self-touch and the three end buttons. Settings use plain words, and the text is a little larger (Pulse 1.3.2).
+- Fixed: Pulse › the Profiles list shows the name in bold with the details on a second line, like the Scene list. A group scene shows the name of the group, and + New scene lists every adult contact (Pulse 1.3.2).
 - Fixed: Mapr › a visitor in your home no longer thinks that it is their own home (Mapr 1.0.60), and the clothes in their closet are out of reach there (Dressr 1.17.1). If a character lives with you, set your place as their home in Mapr.
 
 ## 9.1.11

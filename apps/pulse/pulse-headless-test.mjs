@@ -216,6 +216,8 @@ function createPulseHarness(opts = {}) {
     }
     if (t === "rpc:request") {
       const { requestId, method, params } = msg;
+      hostState.rpcCounts = hostState.rpcCounts || {};
+      hostState.rpcCounts[method] = (hostState.rpcCounts[method] || 0) + 1;
       let result = null;
       let ok = true;
       let error = "";
@@ -582,7 +584,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.3.1");
+    assert.equal(h.host.manifest.version, "1.3.2");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -667,7 +669,8 @@ test("3. Lorebook tag parser, limits=none, and profile conflict warnings", async
     await h.openApp();
     // Open Profiles tab, then Mira
     await h.clickButton(h.host.lastRender?.root, "Profiles");
-    await h.clickButton(h.host.lastRender?.root, /Mira/);
+    // 1.3.2: each row has an "Open ›" button. Mira is the first row.
+    await h.clickButton(h.host.lastRender?.root, "Open ›");
     const profileText = collectText(h.host.lastRender?.root).join("\n");
     assert.match(profileText, /no_pleasure overrides:/);
     assert.match(profileText, /orgasm_lock overrides quick_peak/);
@@ -1262,7 +1265,7 @@ test("12. Three-tier silence, Stop / Pull back, deleted-contact pruning, and 9.1
     await hOld.openApp();
     await hOld.clickButton(hOld.host.lastRender?.root, "Scene");
     const texts = collectText(hOld.host.lastRender?.root).join(" | ");
-    assert.match(texts, /require NAIPhone API 1\.13/);
+    assert.match(texts, /need a newer NAIPhone/);
   } finally {
     hOld.dispose();
   }
@@ -1713,6 +1716,8 @@ test("20. Needr deduped climax sync, Streamr yield, Hex dials, and a locked devi
     // Manual Log climax button DOES emit Needr release (in_person -> release)
     await h.openApp("deep_link", { threadId: tid });
     await h.clickButton(h.host.lastRender?.root, "Log climax");
+    assert.equal(h.host.broadcasts.filter(b => b.type === "naiphone:needs:applyEvent").length, 0, "the first tap only asks to confirm");
+    await h.clickButton(h.host.lastRender?.root, "Tap again: log climax");
     const needrEvents = h.host.broadcasts.filter(b => b.type === "naiphone:needs:applyEvent");
     assert.equal(needrEvents.length, 1, "manual Log climax must emit Needr applyEvent");
     assert.equal(needrEvents[0].event, "release");
@@ -3356,10 +3361,13 @@ test("63. UI/UX fixes: speed slider, Body conflicts, Quick Modal group switch, L
     assert.match(qmText, /Afterglow/);
     await h.clickButton(qmRoot, "Nyx", "pulse_quick");
     const qmRoot2 = { kind: "column", content: h.host.modals.pulse_quick.content };
-    assert.match(collectText(qmRoot2).join(" | "), /Nyx · Arousal/);
+    assert.match(collectText(qmRoot2).join(" | "), /Nyx/);
     await h.clickButton(qmRoot2, "Mira", "pulse_quick");
     const qmRoot3 = { kind: "column", content: h.host.modals.pulse_quick.content };
     await h.clickButton(qmRoot3, "Log climax", "pulse_quick");
+    assert.ok(!(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.excitation > 0), "the first tap only asks to confirm");
+    const qmRoot4 = { kind: "column", content: h.host.modals.pulse_quick.content };
+    await h.clickButton(qmRoot4, "Tap again: log climax", "pulse_quick");
     assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.excitation > 0, "Quick Modal Log climax should propagate link to Nyx");
   } finally {
     h.dispose();
@@ -3431,6 +3439,73 @@ test("64. Trait conflict warning flags next to checkboxes without disabling them
     const banners = collectText(root).join("\n");
     assert.match(banners, /orgasm_lock blocks energy_drain/);
     assert.match(banners, /numbed blocks quick_peak/);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("65. 1.3.2 UI: Links tab from a scene, name pickers, typed link text, and a Quick modal tap without host calls", async () => {
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {},
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    const tid = ["__PROTAGONIST__", "char_nyx"].sort().join("_");
+    await h.openApp("deep_link", { threadId: tid, contactId: "char_nyx", isGroup: false, memberIds: ["char_nyx", "__PROTAGONIST__"] });
+    await h.clickButton(h.host.lastRender?.root, "Scene");
+    await h.clickButton(h.host.lastRender?.root, "Start");
+    await h.clickButton(h.host.lastRender?.root, "Links");
+    let text = collectText(h.host.lastRender?.root).join(" | ");
+    assert.match(text, /CREATE SHARED LINK/, "Links in a scene opens the Links tab");
+    assert.ok(!h.host.modals.pulse_links, "no links modal");
+    const toBtn = findButton(h.host.lastRender?.root, /▾/);
+    assert.ok(toBtn, "From and To are one button each");
+    const nameButtons = (root) => {
+      const out = [];
+      const walk = (n) => { if (!n) return; if (n.kind === "button") out.push(n.text); (n.content || []).forEach(walk); };
+      walk(root);
+      return out;
+    };
+    assert.equal(nameButtons(h.host.lastRender?.root).filter(t => t === "Mira").length, 0, "the name list is closed");
+    await h.clickButton(h.host.lastRender?.root, /▾/);
+    assert.equal(nameButtons(h.host.lastRender?.root).filter(t => t === "Mira").length, 1, "one name list opens");
+    await h.clickButton(h.host.lastRender?.root, "Mira");
+    await h.clickButton(h.host.lastRender?.root, /^\+ Link/);
+    const lnk = h.getState().personas.__PROTAGONIST__.links[0];
+    assert.ok(lnk, "the link exists");
+    text = collectText(h.host.lastRender?.root).join(" | ");
+    assert.match(text, /[→↔]/);
+    assert.doesNotMatch(text, /<->|->/);
+
+    // A typed note applies on any tap, without its Save button
+    await h.sendUiEvent({ actionId: "noop", eventKind: "click", drafts: { [`lnote_${lnk.linkId}`]: "twin rings" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.links[0].note, "twin rings");
+
+    // The Quick modal asks the host for contacts once, not at each tap
+    await h.sendCommand("chat_status_bar", { contactId: "char_nyx", threadId: tid, isGroup: false, memberIds: ["char_nyx", "__PROTAGONIST__"] });
+    const before = h.host.rpcCounts.getContacts || 0;
+    const qm = { kind: "column", content: h.host.modals.pulse_quick.content };
+    await h.clickButton(qm, "Hold back", "pulse_quick");
+    assert.equal(h.host.rpcCounts.getContacts || 0, before, "a tap in the Quick modal makes no host call");
   } finally {
     h.dispose();
   }

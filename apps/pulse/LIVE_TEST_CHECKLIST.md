@@ -1,4 +1,4 @@
-# Pulse 1.3.0 — Live Test Checklist (NovelAI)
+# Pulse 1.3.2 — Live Test Checklist (NovelAI)
 
 Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into a NovelAI story.
 
@@ -37,11 +37,11 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 ## 5. Messenger Status Bar Button and Quick Modal
 
-- [ ] In **Pulse › Settings**, set **Messenger status bar button** to `Quick modal`, return to an adult chat, and confirm the `💓` button sits beside Director and CoT.
-- [ ] Tap `💓` and confirm the Quick Modal shows partner meters, Gas / Brake balance, pace lock, self-touch, nudges, **Stop / Pull back**, **Log climax**, **Cool down**, **Mute this chat**, and **Open Pulse ›**.
+- [ ] In a new story, confirm **Pulse › Settings › 💓 button in Messenger chats** is on `Quick modal`, return to an adult chat, and confirm the `💓` button sits beside Director and CoT.
+- [ ] Tap `💓` and confirm the Quick Modal shows partner meters, Gas / Brake balance, pace lock, self-touch, nudges, **Stop / Pull back**, **Log climax**, **Cool down**, **Mute this chat**, and **Open Pulse ›**. Confirm **Log climax** asks for a second tap, and that taps in the modal respond without a delay.
 - [ ] Tap **Mute this chat** and confirm Pulse context vanishes from Context Preview for that thread.
 - [ ] Tap **Unmute Pulse** in the Quick Modal banner and confirm context returns.
-- [ ] Switch **Messenger status bar button** to `Open Pulse` and confirm tapping `💓` opens the full Pulse app directly on that chat scene (`deep_link`).
+- [ ] Switch **💓 button in Messenger chats** to `Open Pulse` and confirm tapping `💓` opens the full Pulse app directly on that chat scene (`deep_link`).
 - [ ] Open a chat with an underage or unknown-age contact and confirm the `💓` button does not render.
 
 ## 6. Live AI Simulation Quality
@@ -92,12 +92,12 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 ## 11. Shared Sensation Links
 
-- [ ] Open the **Links** modal from **Scene** or **Profile**, add and remove a link, and change `delay` (`instant`, `next_turn`, `5m`–`120m`), `anatomyMap` (`vague`, `converted`, `actual`), and `climaxMode` (`edge_only`, `can_climax`, `force_sync`, `mutual_lock`).
+- [ ] Tap **Links** in a scene or **Shared links** on a profile, confirm the **Links** tab opens with that character as **To**, confirm **From** and **To** open one name list at a time, add and remove a link, and change `delay` (`instant`, `next_turn`, `5m`–`120m`), `anatomyMap` (`vague`, `converted`, `actual`), and `climaxMode` (`edge_only`, `can_climax`, `force_sync`, `mutual_lock`).
 - [ ] Confirm conflict warnings appear when combining `mutual_lock` with `orgasm_lock` or a non-instant delay.
-- [ ] Add a `## pulse:link=` tag to a character's lorebook entry, confirm it syncs into Pulse, delete it in the **Links** modal, and reload to confirm `dismissedLoreLinks` keeps it dismissed.
+- [ ] Add a `## pulse:link=` tag to a character's lorebook entry, confirm it syncs into Pulse, delete it in the **Links** tab, and reload to confirm `dismissedLoreLinks` keeps it dismissed.
 - [ ] Verify `mirror`, `steal`, and `split` transfer scaling and `anatomyMap` wording in **Context Preview**.
 - [ ] Queue a `next_turn` or phone-clock-minute delayed echo, confirm it delivers on time, and confirm Undo / Redo / Delete cancels pending echoes from the undone passage.
-- [ ] Trigger a link while the receiving contact is off-screen and confirm the hit appears in the **Links** modal and as a calm ambient whisper, flips to `[seen]` when the contact returns on-screen, and reverts to `[new]` on Undo.
+- [ ] Trigger a link while the receiving contact is off-screen and confirm the hit appears in the **Links** tab and as a calm ambient whisper, flips to `[seen]` when the contact returns on-screen, and reverts to `[new]` on Undo.
 - [ ] Confirm links cannot target or propagate to an underage or unknown-age contact.
 
 ## 12. Cross-App Integrations

@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797793298000
-version: 1.3.1
+updatedAt: 1797806660530
+version: 1.3.2
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
@@ -16,7 +16,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.3.1";
+const APP_VERSION = "1.3.2";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1062,7 +1062,9 @@ function defaultSettings(): PulseSettings {
     chatContext: true,
     visualTags: true,
     backgroundCheckIns: false,
-    chatStatusBarButton: "off",
+    // 1.3.2: on by default. The Quick modal is the main control inside a chat, and "off" hid it from new players.
+    // A story that already stored "off" keeps "off".
+    chatStatusBarButton: "modal",
     integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true }
   };
 }
@@ -1164,7 +1166,7 @@ function normalizeState(raw: any): PulseState {
     chatContext: rs.chatContext !== false,
     visualTags: rs.visualTags !== false,
     backgroundCheckIns: rs.backgroundCheckIns === true,
-    chatStatusBarButton: (rs.chatStatusBarButton === "modal" || rs.chatStatusBarButton === "app") ? rs.chatStatusBarButton : "off",
+    chatStatusBarButton: rs.chatStatusBarButton === "off" ? "off" : (rs.chatStatusBarButton === "app" ? "app" : "modal"),
     integrations: { ...defS.integrations, ...(rs.integrations && typeof rs.integrations === "object" ? rs.integrations : {}) }
   };
   return {
@@ -3854,7 +3856,7 @@ const PUI = {
   borderSoft: "rgba(255,255,255,0.06)",
   text: "rgba(255,255,255,0.96)",
   textDim: "rgba(255,255,255,0.68)",
-  textFaint: "rgba(255,255,255,0.46)",
+  textFaint: "rgba(255,255,255,0.58)",
   accent: "#ec4899",
   blue: "#38bdf8",
   green: "#22c55e",
@@ -3881,11 +3883,13 @@ let _linkDraftFromId = "";
 let _linkDraftToId = "";
 let _linkDraftDir: "one_way" | "two_way" = "two_way";
 let _customNudgeDraft = "";
+// 1.3.2: which name list of the link form is open. Only one list shows at a time.
+let _linkPickerOpen: "" | "from" | "to" = "";
 
 function chipStyle(active: boolean, accent: string = PUI.accent, disabled: boolean = false): Record<string, any> {
   return {
     padding: "5px 9px",
-    fontSize: "0.76em",
+    fontSize: "0.8em",
     fontFamily: PUI.font,
     margin: "0",
     borderRadius: "8px",
@@ -3912,10 +3916,10 @@ function sectionHeader(text: string): ExtUiNode {
   return vui.part.text({
     text: text.toUpperCase(),
     style: {
-      fontSize: "0.66em",
+      fontSize: "0.72em",
       fontWeight: "bold",
       letterSpacing: "0.08em",
-      color: PUI.textFaint,
+      color: PUI.textDim,
       margin: "10px 0 4px",
       paddingLeft: "2px"
     }
@@ -3936,7 +3940,7 @@ function labeledInput(opts: {
   return vui.part.column({
     style: { gap: "3px", margin: "0" },
     content: [
-      vui.part.text({ text: opts.label, style: { fontSize: "0.74em", color: PUI.textDim, margin: "0" } }),
+      vui.part.text({ text: opts.label, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
       vui.part.textInput({
         fieldKey: opts.fieldKey,
         initialValue: opts.initialValue,
@@ -3952,6 +3956,14 @@ function labeledInput(opts: {
     ]
   });
 }
+
+// 1.3.2: one short line that says what a control does.
+function hintText(text: string): ExtUiNode {
+  return vui.part.text({ text, style: { fontSize: "0.74em", color: PUI.textFaint, margin: "0", lineHeight: "1.35" } });
+}
+
+const SAVE_TEXT_HINT = "Typed text saves when you tap Save, press Enter, or tap any other button.";
+const CHEMISTRY_HINT = "Fam: how well they know you. Tension: desire left from scenes that ended without a climax.";
 
 function avatarSrc(c: any): string {
   if (c && typeof c.avatar === "string" && c.avatar) return c.avatar;
@@ -4032,8 +4044,8 @@ function meterBar(label: string, value: number, color: string): ExtUiNode {
       vui.part.row({
         style: { justifyContent: "space-between", alignItems: "center", margin: "0" },
         content: [
-          vui.part.text({ text: label, style: { fontSize: "0.73em", color: PUI.textDim, margin: "0" } }),
-          vui.part.text({ text: `${pct}%`, style: { fontSize: "0.73em", fontWeight: "bold", color, margin: "0" } })
+          vui.part.text({ text: label, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
+          vui.part.text({ text: `${pct}%`, style: { fontSize: "0.78em", fontWeight: "bold", color, margin: "0" } })
         ]
       }),
       vui.part.box({
@@ -4067,7 +4079,7 @@ function buildNavBar(): ExtUiNode {
     },
     content: tabs.map(t => vui.part.button({
       text: t.label,
-      style: { ...chipStyle(_screen === t.id || (_screen === "profile" && t.id === "contacts")), flex: "1", textAlign: "center", justifyContent: "center", padding: "6px 3px", fontSize: "0.75em" },
+      style: { ...chipStyle(_screen === t.id || (_screen === "profile" && t.id === "contacts")), flex: "1", textAlign: "center", justifyContent: "center", padding: "6px 3px", fontSize: "0.8em" },
       callback: async () => {
         _confirmAction = "";
         _showStartScenePicker = false;
@@ -4091,7 +4103,7 @@ function buildBanner(text: string, color: string = PUI.amber, actionBtn?: ExtUiN
       marginBottom: "6px"
     },
     content: [
-      vui.part.text({ text, style: { fontSize: "0.75em", color: bannerTextColor(color), margin: "0", flex: "1", lineHeight: "1.35" } }),
+      vui.part.text({ text, style: { fontSize: "0.8em", color: bannerTextColor(color), margin: "0", flex: "1", lineHeight: "1.35" } }),
       ...(actionBtn ? [actionBtn] : [])
     ]
   });
@@ -4121,7 +4133,8 @@ function suppressionBannerForScene(state: PulseState, sceneKey: string, nowTs: n
   if (!sceneKey) return null;
   const ctx = buildThreadContext(state, _persona.personaId, sceneKey, nowTs);
   if (ctx.status === "unsafe") return buildBanner("Pulse silent: Thread has underage or unknown-age member", "#ef4444");
-  if (ctx.status === "silent") return buildBanner("Calm (below warmed threshold)", "#94a3b8");
+  // 1.3.2: a plain line. The banner style looked like a warning or a text field.
+  if (ctx.status === "silent") return vui.part.text({ text: "Calm: Pulse adds nothing to this chat until arousal reaches 20%.", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0 0 6px" } });
   return null;
 }
 
@@ -4151,6 +4164,7 @@ function buildGasBrakeLine(state: PulseState, personaId: string, entityId: strin
     })
   ];
   if (expanded) {
+    nodes.push(hintText("Gas: how much the body wants more. Focus: nerves or distraction. Risk: fear of being seen or heard. A high brake slows arousal."));
     const chips: ExtUiNode[] = [];
     for (const r of phy.brakeReasons) {
       chips.push(vui.part.button({
@@ -4181,9 +4195,10 @@ function buildGasBrakeLine(state: PulseState, personaId: string, entityId: strin
 }
 
 function buildLockScreen(): ExtUiNode {
+  // 1.3.2: the exact path. An app cannot open these screens for the player.
   const msg = !_adultContent
-    ? "Adult content is turned off in NAIPhone Settings. Enable it to use Pulse."
-    : "Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Pulse.";
+    ? "Adult content is turned off. In NovelAI, open the NAIPhone script settings, turn on Display Adult Content, then tap Re-check."
+    : "Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Pulse.\nOpen phone Settings › You › Character sheet, save, then tap Re-check.";
   return vui.part.column({
     style: { padding: "14px", gap: "10px", alignItems: "center" },
     content: [
@@ -4246,6 +4261,17 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
     await renderActiveScreen();
   };
 
+  // 1.3.2: two taps. A climax cannot be undone, and it also reaches Needr and the shared links.
+  const climaxButton = (key: string, extra: Record<string, any>, run: () => Promise<void>): ExtUiNode => vui.part.button({
+    text: _confirmAction === key ? "Tap again: log climax" : "Log climax",
+    style: { ...chipStyle(_confirmAction === key, PUI.accent), ...extra },
+    callback: async () => {
+      if (_confirmAction !== key) { _confirmAction = key; await renderActiveScreen(); return; }
+      _confirmAction = "";
+      await run();
+    }
+  });
+
   const logClimaxFor = async (sc: PulseScene, eid: string, activeIds: string[]) => {
     triggerClimax(state, personaId, eid, sc, nowTs);
     await emitManualClimaxToNeedr(state, personaId, eid, sc);
@@ -4259,7 +4285,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
 
   const items: ExtUiNode[] = [];
   if (!supportsV113) {
-    items.push(buildBanner("Main story context active; chat context, status bar button, and full undo require NAIPhone API 1.13.", PUI.blue));
+    items.push(buildBanner("Pulse works in the main story only. Chat notes, the 💓 chat button and full undo need a newer NAIPhone (after 9.1.11).", PUI.blue));
   }
   const sup = suppressionBannerForScene(state, _selectedSceneKey, nowTs);
   if (sup) items.push(sup);
@@ -4270,7 +4296,8 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
       content: [
         ...sceneKeys.map(k => {
           const sc = pData.scenes[k];
-          const lbl = k === "story" ? "Story" : (sc.contactId ? getContactName(sc.contactId) : "Group");
+          const grp = sc.contactId ? null : _contacts.find(c => c && c.lorebookId === k);
+          const lbl = k === "story" ? "Story" : (sc.contactId ? getContactName(sc.contactId) : String((grp && grp.displayName) || "Group"));
           return vui.part.button({
             text: lbl,
             style: chipStyle(_selectedSceneKey === k),
@@ -4295,7 +4322,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
           style: { gap: "4px", flexWrap: "wrap" },
           content: [
             vui.part.button({ text: "Story scene", style: chipStyle(false, PUI.purple), callback: startStoryScene }),
-            ...adults.slice(0, 12).map(c => vui.part.button({
+            ...adults.map(c => vui.part.button({
               text: c.displayName || c.lorebookId,
               style: chipStyle(false, PUI.accent),
               callback: async () => { await startContactScene(c.lorebookId); }
@@ -4320,7 +4347,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
         content: [
           vui.part.text({ text: `${modeLabel} · ${sc.stage.replace(/_/g, " ")}`, style: { fontSize: "0.8em", fontWeight: "bold", color: "#f472b6", margin: "0" } }),
           vui.part.button({
-            text: pData.mutedThreads.indexOf(_selectedSceneKey) !== -1 ? "Unmute" : "Mute chat",
+            text: pData.mutedThreads.indexOf(_selectedSceneKey) !== -1 ? "Unmute" : (_selectedSceneKey === "story" ? "Mute story" : "Mute chat"),
             style: chipStyle(pData.mutedThreads.indexOf(_selectedSceneKey) !== -1, PUI.amber),
             callback: async () => {
               if (pData.mutedThreads.indexOf(_selectedSceneKey) !== -1) {
@@ -4373,7 +4400,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
         await pushAllContexts(state);
         await renderActiveScreen();
       },
-      { accent: PUI.purple }
+      { accent: PUI.purple, hint: PACE_LOCK_HINT }
     ));
 
     items.push(vui.part.column({ style: cardStyle(), content: headerContent }));
@@ -4449,13 +4476,10 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
               await renderActiveScreen();
             }
           })),
-          ...(partIds.length > 1 ? [vui.part.button({
-            text: "Log climax",
-            style: { ...chipStyle(true, PUI.accent), marginLeft: "auto" },
-            callback: async () => { await logClimaxFor(sc, eid, activeIds); }
-          })] : [])
+          ...(partIds.length > 1 ? [climaxButton(`confirm_climax:${eid}`, { marginLeft: "auto" }, async () => { await logClimaxFor(sc, eid, activeIds); })] : [])
         ]
       }));
+      if (eid === partIds[0]) cardNodes.push(hintText("Self-touch: Hidden is out of sight of others. Open means the other person can see it."));
 
       cardNodes.push(vui.part.collapsibleSection({
         title: "Continuity & marks",
@@ -4499,8 +4523,9 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
               await pushAllContexts(state);
             }
           }),
+          hintText(SAVE_TEXT_HINT),
           vui.part.button({
-            text: "Save continuity",
+            text: "Save",
             style: chipStyle(true, PUI.green),
             callback: async () => {
               await saveState(state);
@@ -4590,18 +4615,11 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
                 await renderActiveScreen();
               }
             }),
-            ...(partIds.length === 1 ? [vui.part.button({
-              text: "Log climax",
-              style: chipStyle(true, PUI.accent),
-              callback: async () => {
-                _confirmAction = "";
-                await logClimaxFor(sc, partIds[0], activeIds);
-              }
-            })] : []),
+            ...(partIds.length === 1 ? [climaxButton(`confirm_climax:${partIds[0]}`, {}, async () => { await logClimaxFor(sc, partIds[0], activeIds); })] : []),
             vui.part.button({
               text: "Links",
               style: chipStyle(false, PUI.purple),
-              callback: async () => { await openLinksModal(partIds[0] || personaId); }
+              callback: async () => { await openLinksTab(partIds[0] || personaId); }
             })
           ]
         }),
@@ -4646,7 +4664,8 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
               }
             })
           ]
-        })
+        }),
+        hintText("Cool down: the meters go back to rest. End scene: the scene stops and the tension stays for later. Clear scene: the scene is deleted.")
       ]
     }));
 
@@ -4666,11 +4685,11 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
     items.push(vui.part.row({
       style: { gap: "6px", flexWrap: "wrap", marginBottom: "6px" },
       content: [
-        vui.part.button({ text: "Start Story scene", style: chipStyle(true, PUI.purple), callback: startStoryScene }),
-        vui.part.button({ text: "Shared links", style: chipStyle(false, PUI.blue), callback: async () => { _screen = "links"; await renderActiveScreen(); } })
+        vui.part.button({ text: "Start Story scene", style: chipStyle(true, PUI.purple), callback: startStoryScene })
       ]
     }));
-    items.push(vui.part.text({ text: "No active heated scenes. Tap a contact to start a scene or inspect chemistry.", style: { fontSize: "0.78em", color: PUI.textDim, marginBottom: "6px" } }));
+    items.push(vui.part.text({ text: "No active heated scenes. Tap a contact to start a scene or inspect chemistry.", style: { fontSize: "0.78em", color: PUI.textDim, marginBottom: "2px" } }));
+    if (adults.length) items.push(hintText(CHEMISTRY_HINT));
     if (!adults.length) {
       items.push(buildBanner("No contacts pass the 18+ age check yet. Set a contact's age to 18+ or tick 'Treat as adult' on their character sheet.", PUI.blue));
     }
@@ -4684,7 +4703,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
             style: { flex: "1", gap: "1px", margin: "0 0 0 6px", minWidth: "0" },
             content: [
               vui.part.text({ text: c.displayName || c.lorebookId, style: { fontWeight: "bold", fontSize: "0.84em", margin: "0", color: PUI.text } }),
-              vui.part.text({ text: `Fam ${Math.round(pair.familiarity)} · Tension ${Math.round(pair.tension)}`, style: { fontSize: "0.71em", color: PUI.textDim, margin: "0" } })
+              vui.part.text({ text: `Fam\u00a0${Math.round(pair.familiarity)} · Tension\u00a0${Math.round(pair.tension)}`, style: { fontSize: "0.76em", color: PUI.textDim, margin: "0" } })
             ]
           }),
           vui.part.row({
@@ -4724,7 +4743,10 @@ function buildContactsScreen(state: PulseState): ExtUiNode[] {
   const filterQ = _contactsFilter.trim().toLowerCase();
   const adults = filterQ ? allAdults.filter(c => String(c.displayName || c.lorebookId).toLowerCase().indexOf(filterQ) !== -1) : allAdults;
   const items: ExtUiNode[] = [sectionHeader("Adult Contact Profiles")];
+  if (allAdults.length) items.push(hintText(CHEMISTRY_HINT));
   if (allAdults.length > 6) {
+    // 1.3.2: the host sends typed text only on Enter or a tap. A filter at each key would redraw the field and lose the cursor.
+    items.push(hintText("Type a name, then press Enter or tap Filter."));
     items.push(vui.part.row({
       style: { gap: "4px", alignItems: "center", marginBottom: "6px" },
       content: [
@@ -4755,13 +4777,21 @@ function buildContactsScreen(state: PulseState): ExtUiNode[] {
       const sc = pData.scenes[k];
       return sc && sc.active && (sc.contactId === c.lorebookId || (sc.participantIds || []).indexOf(c.lorebookId) !== -1);
     });
+    // 1.3.2: the same layout as the list on the Scene screen. One long button text wrapped badly.
     items.push(vui.part.row({
-      style: { ...cardStyle(), alignItems: "center", padding: "6px 8px", marginBottom: "5px" },
+      style: { ...cardStyle(), alignItems: "center", justifyContent: "space-between", marginBottom: "5px" },
       content: [
-        avatarNode(c.lorebookId, 32),
+        avatarNode(c.lorebookId, 30),
+        vui.part.column({
+          style: { flex: "1", gap: "1px", margin: "0 0 0 6px", minWidth: "0" },
+          content: [
+            vui.part.text({ text: c.displayName || c.lorebookId, style: { fontWeight: "bold", fontSize: "0.86em", margin: "0", color: PUI.text } }),
+            vui.part.text({ text: `${prof.dynamic} · ${prof.pacing.replace(/_/g, " ")} · Fam\u00a0${Math.round(pair.familiarity)} · Tension\u00a0${Math.round(pair.tension)}${inActive ? " · in a scene" : ""}`, style: { fontSize: "0.76em", color: PUI.textDim, margin: "0" } })
+          ]
+        }),
         vui.part.button({
-          text: `${c.displayName}  —  ${prof.dynamic} · ${prof.pacing} · Fam ${Math.round(pair.familiarity)} · Tension ${Math.round(pair.tension)}${inActive ? " · Active" : ""} ›`,
-          style: { flex: "1", textAlign: "left", justifyContent: "flex-start", padding: "6px 8px", fontSize: "0.78em", background: "transparent", border: "none", color: PUI.text, fontFamily: PUI.font, margin: "0" },
+          text: "Open ›",
+          style: chipStyle(false),
           callback: async () => {
             _selectedContactId = c.lorebookId;
             _confirmAction = "";
@@ -4780,14 +4810,15 @@ function buildLabeledChoiceRow(
   options: { value: string; label: string }[],
   current: string,
   onPick: (v: string) => Promise<void>,
-  opts?: { accent?: string; disabled?: boolean; clearLabel?: string; onClear?: () => Promise<void> }
+  opts?: { accent?: string; disabled?: boolean; clearLabel?: string; onClear?: () => Promise<void>; hint?: string }
 ): ExtUiNode {
   const accent = opts?.accent || PUI.accent;
   const disabled = opts?.disabled === true;
   return vui.part.column({
     style: { gap: "3px", marginBottom: "4px" },
     content: [
-      vui.part.text({ text: label, style: { fontSize: "0.73em", color: PUI.textDim, margin: "0" } }),
+      vui.part.text({ text: label, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
+      ...(opts?.hint ? [hintText(opts.hint)] : []),
       vui.part.row({
         style: { gap: "4px", flexWrap: "wrap" },
         content: [
@@ -4809,14 +4840,42 @@ function buildLabeledChoiceRow(
   });
 }
 
-function buildChoiceRow(label: string, values: string[], current: string, onPick: (v: string) => Promise<void>): ExtUiNode {
+function buildChoiceRow(label: string, values: string[], current: string, onPick: (v: string) => Promise<void>, hint?: string): ExtUiNode {
   return buildLabeledChoiceRow(
     label,
     values.map(v => ({ value: v, label: v.replace(/_/g, " ") })),
     current,
-    onPick
+    onPick,
+    hint ? { hint } : undefined
   );
 }
+
+const PACE_LOCK_HINT = "Build slow: arousal stays below the climax and sensitivity grows. Let peak: the last part before the climax goes faster.";
+// 1.3.2: one line for each profile and link option, so that the player knows what each word does.
+const FIELD_HINTS: Record<string, string> = {
+  body: "Pulse uses this for the words about anatomy.",
+  dynamic: "How they act in a scene: take the lead, follow, switch, push back for fun, stay shy, or tease.",
+  pacing: "How fast arousal rises. Glacier is the slowest, instant the fastest.",
+  poise: "How well they keep their composure.",
+  voice: "How much they talk and make sounds in a scene.",
+  sexting: "How they write in texts.",
+  vocab: "The words of the Pulse notes. Inherit uses the choice in Settings.",
+  afterglow: "How they act after a climax.",
+  drive: "How easily desire starts.",
+  focusBrake: "How much nerves or distraction slow them.",
+  riskBrake: "How much the chance of being seen or heard slows them.",
+  toyResponse: "How strongly they react to toys and remote stimulation.",
+  refractory: "The rest time after a climax. Sensitive: touch during the rest is too much. Cascade: more climaxes can follow.",
+  stamina: "How fast stamina drains. Endless never drains.",
+  linkFeel: "Phantom touch: they feel a touch at the same place. Vague arousal: they feel only heat and want.",
+  linkTransfer: "Mirror: both feel it. Steal: the receiver takes almost all of it. Split: both feel a part.",
+  linkScope: "Which touches carry over to the receiver.",
+  linkClimax: "Edge only: the receiver can get close but not finish from the link. Can climax: a climax can carry over. Force sync: a climax always carries over. Mutual lock: neither finishes before both are close.",
+  linkAnatomy: "Only for two different bodies. Vague: only heat. Converted: the touch lands on the matching part. Actual: the receiver feels the exact part they do not have.",
+  linkBleed: "Physical only: only touch. Mood bleed: feelings carry over too. Thought flash: short thoughts carry over at high arousal.",
+  linkPolarity: "Pain to pleasure: rough touch arrives as pleasure. Pleasure to ache: pleasure arrives as aching want.",
+  linkWhen: "Same place: only when both are in one place. High only: only when the source is at 50% arousal or more."
+};
 
 function buildProfileScreen(state: PulseState): ExtUiNode[] {
   const personaId = _persona.personaId;
@@ -4867,7 +4926,7 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
       vui.part.button({
         text: "Shared links",
         style: chipStyle(false, PUI.purple),
-        callback: async () => { await openLinksModal(cid); }
+        callback: async () => { await openLinksTab(cid); }
       })
     ]
   }));
@@ -4888,8 +4947,9 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
         placeholder: "loses poise when the neck is kissed",
         onChange: async (v) => { pair.learned = v.split(";").map(x => x.trim()).filter(Boolean).slice(0, MAX_LEARNED); await saveState(state); await pushAllContexts(state); }
       }),
+      hintText(CHEMISTRY_HINT),
       vui.part.button({
-        text: "Save notes",
+        text: "Save",
         style: chipStyle(true, PUI.green),
         callback: async () => { await saveAndDraw(); await pulseToast("Notes saved.", "success"); }
       })
@@ -4905,15 +4965,15 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
         VALID_BODY.map(v => ({ value: v, label: v })),
         prof.body || "",
         async (v) => { ov.body = v as any; await saveAndDraw(); },
-        { clearLabel: "Clear", onClear: async () => { delete ov.body; await saveAndDraw(); } }
+        { clearLabel: "Clear", onClear: async () => { delete ov.body; await saveAndDraw(); }, hint: FIELD_HINTS.body }
       ),
-      buildChoiceRow(lbl("Dynamic", "dynamic"), VALID_DYNAMIC, prof.dynamic, async (v) => { ov.dynamic = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Pacing", "pacing"), VALID_PACING, prof.pacing, async (v) => { ov.pacing = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Poise", "poise"), VALID_POISE, prof.poise, async (v) => { ov.poise = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Voice", "voice"), VALID_VOICE, prof.voice, async (v) => { ov.voice = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Sexting style", "sexting"), VALID_SEXTING, prof.sexting, async (v) => { ov.sexting = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Vocabulary", "vocab"), VALID_VOCAB, prof.vocab, async (v) => { ov.vocab = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Afterglow", "afterglow"), VALID_AFTERGLOW, prof.afterglow, async (v) => { ov.afterglow = v; await saveAndDraw(); })
+      buildChoiceRow(lbl("Dynamic", "dynamic"), VALID_DYNAMIC, prof.dynamic, async (v) => { ov.dynamic = v; await saveAndDraw(); }, FIELD_HINTS.dynamic),
+      buildChoiceRow(lbl("Pacing", "pacing"), VALID_PACING, prof.pacing, async (v) => { ov.pacing = v; await saveAndDraw(); }, FIELD_HINTS.pacing),
+      buildChoiceRow(lbl("Poise", "poise"), VALID_POISE, prof.poise, async (v) => { ov.poise = v; await saveAndDraw(); }, FIELD_HINTS.poise),
+      buildChoiceRow(lbl("Voice", "voice"), VALID_VOICE, prof.voice, async (v) => { ov.voice = v; await saveAndDraw(); }, FIELD_HINTS.voice),
+      buildChoiceRow(lbl("Sexting style", "sexting"), VALID_SEXTING, prof.sexting, async (v) => { ov.sexting = v; await saveAndDraw(); }, FIELD_HINTS.sexting),
+      buildChoiceRow(lbl("Vocabulary", "vocab"), VALID_VOCAB, prof.vocab, async (v) => { ov.vocab = v; await saveAndDraw(); }, FIELD_HINTS.vocab),
+      buildChoiceRow(lbl("Afterglow", "afterglow"), VALID_AFTERGLOW, prof.afterglow, async (v) => { ov.afterglow = v; await saveAndDraw(); }, FIELD_HINTS.afterglow)
     ]
   }));
 
@@ -4921,11 +4981,11 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
   items.push(vui.part.column({
     style: cardStyle(),
     content: [
-      buildChoiceRow(lbl("Drive", "drive"), VALID_DRIVE, prof.drive, async (v) => { ov.drive = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Focus brake", "focusBrakeSens"), VALID_FOCUS, prof.focusBrakeSens, async (v) => { ov.focusBrakeSens = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Risk brake", "riskBrakeSens"), VALID_RISK, prof.riskBrakeSens, async (v) => { ov.riskBrakeSens = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Toy response", "toyResponse"), VALID_TOY_RESPONSE, prof.toyResponse, async (v) => { ov.toyResponse = v; await saveAndDraw(); }),
-      buildChoiceRow(lbl("Refractory", "refractory"), VALID_REFRACTORY, prof.refractory, async (v) => { ov.refractory = v; await saveAndDraw(); }),
+      buildChoiceRow(lbl("Drive", "drive"), VALID_DRIVE, prof.drive, async (v) => { ov.drive = v; await saveAndDraw(); }, FIELD_HINTS.drive),
+      buildChoiceRow(lbl("Focus brake", "focusBrakeSens"), VALID_FOCUS, prof.focusBrakeSens, async (v) => { ov.focusBrakeSens = v; await saveAndDraw(); }, FIELD_HINTS.focusBrake),
+      buildChoiceRow(lbl("Risk brake", "riskBrakeSens"), VALID_RISK, prof.riskBrakeSens, async (v) => { ov.riskBrakeSens = v; await saveAndDraw(); }, FIELD_HINTS.riskBrake),
+      buildChoiceRow(lbl("Toy response", "toyResponse"), VALID_TOY_RESPONSE, prof.toyResponse, async (v) => { ov.toyResponse = v; await saveAndDraw(); }, FIELD_HINTS.toyResponse),
+      buildChoiceRow(lbl("Refractory", "refractory"), VALID_REFRACTORY, prof.refractory, async (v) => { ov.refractory = v; await saveAndDraw(); }, FIELD_HINTS.refractory),
       vui.part.checkboxInput({
         fieldKey: `riskthrill_${cid}`,
         label: "Thrill from public / semi-private risk",
@@ -4974,8 +5034,9 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
         placeholder: "Short factual note for scene context",
         onChange: async (v) => { ov.anatomy = v.slice(0, 120); await saveState(state); await pushAllContexts(state); }
       }),
+      hintText(SAVE_TEXT_HINT),
       vui.part.button({
-        text: "Save text fields",
+        text: "Save",
         style: chipStyle(true, PUI.green),
         callback: async () => { await saveAndDraw(); await pulseToast("Profile fields saved.", "success"); }
       })
@@ -4986,7 +5047,7 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
     title: "Fantasy / Unrealistic",
     initialCollapsed: true,
     content: [
-      buildChoiceRow(lbl("Stamina", "stamina"), VALID_STAMINA, prof.stamina, async (v) => { ov.stamina = v; await saveAndDraw(); }),
+      buildChoiceRow(lbl("Stamina", "stamina"), VALID_STAMINA, prof.stamina, async (v) => { ov.stamina = v; await saveAndDraw(); }, FIELD_HINTS.stamina),
       ...buildTraitCheckboxes(prof.traits, `tr_${cid}`, async (trId, b) => {
         const next = (ov.traits ? ov.traits.slice() : prof.traits.slice());
         const idx = next.indexOf(trId);
@@ -5007,7 +5068,7 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
         onChange: async (v) => { ov.fantasyNote = v.slice(0, 160); await saveState(state); await pushAllContexts(state); }
       }),
       vui.part.button({
-        text: "Save note",
+        text: "Save",
         style: chipStyle(true, PUI.green),
         callback: async () => { await saveAndDraw(); await pulseToast("Fantasy note saved.", "success"); }
       })
@@ -5069,17 +5130,17 @@ function buildPersonaScreen(state: PulseState): ExtUiNode[] {
     ]
   }));
 
-  items.push(sectionHeader("Dual-Control Tendencies"));
+  items.push(sectionHeader("How your body responds"));
   items.push(vui.part.column({
     style: cardStyle(),
     content: [
-      buildChoiceRow("Poise", VALID_POISE, b.poise, async (v) => { b.poise = v; await saveAndDraw(); }),
-      buildChoiceRow("Pacing", VALID_PACING, b.pacing, async (v) => { b.pacing = v; await saveAndDraw(); }),
-      buildChoiceRow("Drive", VALID_DRIVE, b.drive, async (v) => { b.drive = v; await saveAndDraw(); }),
-      buildChoiceRow("Focus brake", VALID_FOCUS, b.focusBrakeSens, async (v) => { b.focusBrakeSens = v; await saveAndDraw(); }),
-      buildChoiceRow("Risk brake", VALID_RISK, b.riskBrakeSens, async (v) => { b.riskBrakeSens = v; await saveAndDraw(); }),
-      buildChoiceRow("Toy response", VALID_TOY_RESPONSE, b.toyResponse, async (v) => { b.toyResponse = v; await saveAndDraw(); }),
-      buildChoiceRow("Refractory", VALID_REFRACTORY, b.refractory, async (v) => { b.refractory = v; await saveAndDraw(); }),
+      buildChoiceRow("Poise", VALID_POISE, b.poise, async (v) => { b.poise = v; await saveAndDraw(); }, FIELD_HINTS.poise),
+      buildChoiceRow("Pacing", VALID_PACING, b.pacing, async (v) => { b.pacing = v; await saveAndDraw(); }, FIELD_HINTS.pacing),
+      buildChoiceRow("Drive", VALID_DRIVE, b.drive, async (v) => { b.drive = v; await saveAndDraw(); }, FIELD_HINTS.drive),
+      buildChoiceRow("Focus brake", VALID_FOCUS, b.focusBrakeSens, async (v) => { b.focusBrakeSens = v; await saveAndDraw(); }, FIELD_HINTS.focusBrake),
+      buildChoiceRow("Risk brake", VALID_RISK, b.riskBrakeSens, async (v) => { b.riskBrakeSens = v; await saveAndDraw(); }, FIELD_HINTS.riskBrake),
+      buildChoiceRow("Toy response", VALID_TOY_RESPONSE, b.toyResponse, async (v) => { b.toyResponse = v; await saveAndDraw(); }, FIELD_HINTS.toyResponse),
+      buildChoiceRow("Refractory", VALID_REFRACTORY, b.refractory, async (v) => { b.refractory = v; await saveAndDraw(); }, FIELD_HINTS.refractory),
       vui.part.checkboxInput({
         fieldKey: "persona_riskthrill",
         label: "Thrill from public / semi-private risk",
@@ -5093,7 +5154,7 @@ function buildPersonaScreen(state: PulseState): ExtUiNode[] {
     title: "Fantasy / Unrealistic",
     initialCollapsed: true,
     content: [
-      buildChoiceRow("Stamina", VALID_STAMINA, b.staminaPref, async (v) => { b.staminaPref = v; await saveAndDraw(); }),
+      buildChoiceRow("Stamina", VALID_STAMINA, b.staminaPref, async (v) => { b.staminaPref = v; await saveAndDraw(); }, FIELD_HINTS.stamina),
       ...buildTraitCheckboxes(b.traits, "ptr", async (trId, val) => {
         const idx = b.traits.indexOf(trId);
         if (val && idx === -1) {
@@ -5112,7 +5173,7 @@ function buildPersonaScreen(state: PulseState): ExtUiNode[] {
         onChange: async (v) => { b.fantasyNote = v.slice(0, 160); await saveState(state); await pushAllContexts(state); }
       }),
       vui.part.button({
-        text: "Save note",
+        text: "Save",
         style: chipStyle(true, PUI.green),
         callback: async () => { await saveAndDraw(); await pulseToast("Fantasy note saved.", "success"); }
       })
@@ -5122,8 +5183,19 @@ function buildPersonaScreen(state: PulseState): ExtUiNode[] {
   return items;
 }
 
+// 1.3.2: the Links tab is the one link editor. Scene and Profile open it with their character as "To".
+let _linksFocusId = "";
+async function openLinksTab(targetId: string): Promise<void> {
+  _linksFocusId = targetId;
+  _linkDraftToId = "";
+  _linkPickerOpen = "";
+  _confirmAction = "";
+  _screen = "links";
+  await renderActiveScreen();
+}
+
 function buildLinksScreen(state: PulseState): ExtUiNode[] {
-  return buildLinksContent(state, "", "screen", renderActiveScreen);
+  return buildLinksContent(state, _linksFocusId, "screen", renderActiveScreen);
 }
 
 function buildSettingsScreen(state: PulseState): ExtUiNode[] {
@@ -5136,15 +5208,15 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
   };
   const items: ExtUiNode[] = [
     vui.part.text({ text: `Pulse v${APP_VERSION} · Host API ${extClient.hostApiVersion}`, style: { fontSize: "0.73em", color: PUI.textFaint, margin: "0 0 2px" } }),
-    ...(!supportsV113 ? [buildBanner("Chat context and status bar button require NAIPhone API 1.13.", PUI.blue)] : [])
+    ...(!supportsV113 ? [buildBanner("Chat notes and the 💓 chat button need a newer NAIPhone (after 9.1.11).", PUI.blue)] : [])
   ];
 
   items.push(sectionHeader("Simulation"));
   items.push(vui.part.column({
     style: cardStyle(),
     content: [
-      buildLabeledChoiceRow("Vocabulary tone", [{ value: "sensual", label: "Sensual" }, { value: "natural", label: "Natural" }, { value: "crude", label: "Crude" }], s.vocab, async (v) => { s.vocab = v as any; await saveAndDraw(); }),
-      buildLabeledChoiceRow("AI scene analyzer", [{ value: "off", label: "Off" }, { value: "heated", label: "Heated only" }, { value: "always", label: "Always" }], s.analyzer, async (v) => { s.analyzer = v as any; await saveAndDraw(); }),
+      buildLabeledChoiceRow("Vocabulary tone", [{ value: "sensual", label: "Sensual" }, { value: "natural", label: "Natural" }, { value: "crude", label: "Crude" }], s.vocab, async (v) => { s.vocab = v as any; await saveAndDraw(); }, { hint: "The words of the Pulse notes, for characters without their own choice." }),
+      buildLabeledChoiceRow("AI scene analyzer", [{ value: "off", label: "Off" }, { value: "heated", label: "Heated only" }, { value: "always", label: "Always" }], s.analyzer, async (v) => { s.analyzer = v as any; await saveAndDraw(); }, { hint: "An extra AI call after a reply reads the scene more exactly. Each call costs one generation." }),
       vui.part.text({ id: "pulse_speed_label", text: `Simulation speed: ${s.speed.toFixed(1)}x`, style: { fontSize: "0.74em", color: PUI.textDim, margin: "2px 0 0" } }),
       vui.part.sliderInput({
         fieldKey: "pulse_speed",
@@ -5158,9 +5230,10 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
           await extClient.updateParts([{ id: "pulse_speed_label", text: `Simulation speed: ${s.speed.toFixed(1)}x` }]);
         }
       }),
+      hintText("Speed: how fast all meters change."),
       vui.part.checkboxInput({
         fieldKey: "set_anticliche",
-        label: "Anti-cliche realism cues",
+        label: "Ask the AI for concrete detail, not stock phrases",
         initialValue: s.antiCliche,
         onChange: async (v) => { s.antiCliche = v; await saveAndDraw(); }
       })
@@ -5171,37 +5244,37 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
   items.push(vui.part.column({
     style: cardStyle(),
     content: [
-      buildLabeledChoiceRow("Static profile timing", [{ value: "when_heated", label: "When heated" }, { value: "always", label: "Always" }], s.staticProfileTiming, async (v) => { s.staticProfileTiming = v as any; await saveAndDraw(); }),
+      buildLabeledChoiceRow("Send character profiles", [{ value: "when_heated", label: "When heated" }, { value: "always", label: "Always" }], s.staticProfileTiming, async (v) => { s.staticProfileTiming = v as any; await saveAndDraw(); }, { hint: "When heated: the AI gets the profile only once a scene warms up. Always: in every chat with an adult contact." }),
       buildLabeledChoiceRow(
-        "Messenger status bar button",
+        "💓 button in Messenger chats",
         [{ value: "off", label: "Off" }, { value: "modal", label: "Quick modal" }, { value: "app", label: "Open Pulse" }],
         s.chatStatusBarButton,
         async (v) => { s.chatStatusBarButton = v as any; await saveAndDraw(); },
-        { disabled: !supportsV113 }
+        { disabled: !supportsV113, hint: "Quick modal: the meters and controls open on top of the chat." }
       ),
       vui.part.checkboxInput({
         fieldKey: "set_storyctx",
-        label: "Inject main story context",
+        label: "Add Pulse notes to the main story",
         initialValue: s.storyContext,
         onChange: async (v) => { s.storyContext = v; await saveAndDraw(); }
       }),
       vui.part.checkboxInput({
         fieldKey: "set_chatctx",
-        label: "Inject Messenger / RP chat context (API 1.13+)",
+        label: "Add Pulse notes to chats",
         initialValue: s.chatContext,
         disabled: !supportsV113,
         onChange: async (v) => { s.chatContext = v; await saveAndDraw(); }
       }),
       vui.part.checkboxInput({
         fieldKey: "set_visualtags",
-        label: "Push live-scene visual cue tags (API 1.13+)",
+        label: "Add heat cues to live photos",
         initialValue: s.visualTags,
         disabled: !supportsV113,
         onChange: async (v) => { s.visualTags = v; await saveAndDraw(); }
       }),
       vui.part.checkboxInput({
         fieldKey: "set_bgcheckins",
-        label: "Background lingering-tension check-in texts",
+        label: "Texts from contacts with unresolved tension",
         initialValue: s.backgroundCheckIns,
         onChange: async (v) => { s.backgroundCheckIns = v; await saveState(state); }
       })
@@ -5213,12 +5286,12 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
     title: "Connected apps",
     initialCollapsed: true,
     content: [
-      vui.part.checkboxInput({ fieldKey: "int_dressr", label: "Dressr (exposure diffs)", initialValue: s.integrations.dressr, onChange: async (v) => { s.integrations.dressr = v; await saveState(state); } }),
-      vui.part.checkboxInput({ fieldKey: "int_mapr", label: "Mapr (auto-privacy & bath)", initialValue: s.integrations.mapr, onChange: async (v) => { s.integrations.mapr = v; await saveState(state); } }),
-      vui.part.checkboxInput({ fieldKey: "int_needr", label: "Needr (deduped sync)", initialValue: s.integrations.needr, onChange: async (v) => { s.integrations.needr = v; await saveState(state); } }),
-      vui.part.checkboxInput({ fieldKey: "int_streamr", label: "Streamr (yield during streams)", initialValue: s.integrations.streamr, onChange: async (v) => { s.integrations.streamr = v; await saveState(state); } }),
-      vui.part.checkboxInput({ fieldKey: "int_hex", label: "Hex (dial reads)", initialValue: s.integrations.hex, onChange: async (v) => { s.integrations.hex = v; await saveState(state); } }),
-      vui.part.checkboxInput({ fieldKey: "int_chastity", label: "Locked device (from your outfit)", initialValue: s.integrations.chastity, onChange: async (v) => { s.integrations.chastity = v; await saveState(state); await refreshChastityNote(state); await pushAllContexts(state); } })
+      vui.part.checkboxInput({ fieldKey: "int_dressr", label: "Dressr: clothes that come off", initialValue: s.integrations.dressr, onChange: async (v) => { s.integrations.dressr = v; await saveState(state); } }),
+      vui.part.checkboxInput({ fieldKey: "int_mapr", label: "Mapr: room privacy from the place", initialValue: s.integrations.mapr, onChange: async (v) => { s.integrations.mapr = v; await saveState(state); } }),
+      vui.part.checkboxInput({ fieldKey: "int_needr", label: "Needr: climaxes also count as needs", initialValue: s.integrations.needr, onChange: async (v) => { s.integrations.needr = v; await saveState(state); } }),
+      vui.part.checkboxInput({ fieldKey: "int_streamr", label: "Streamr: Pulse waits during a stream", initialValue: s.integrations.streamr, onChange: async (v) => { s.integrations.streamr = v; await saveState(state); } }),
+      vui.part.checkboxInput({ fieldKey: "int_hex", label: "Hex: spells change desire", initialValue: s.integrations.hex, onChange: async (v) => { s.integrations.hex = v; await saveState(state); } }),
+      vui.part.checkboxInput({ fieldKey: "int_chastity", label: "Locked device from your outfit", initialValue: s.integrations.chastity, onChange: async (v) => { s.integrations.chastity = v; await saveState(state); await refreshChastityNote(state); await pushAllContexts(state); } })
     ]
   }));
 
@@ -5306,8 +5379,9 @@ async function renderActiveScreen(): Promise<void> {
   });
 }
 
-async function openQuickModal(params: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] }): Promise<void> {
-  await refreshHostData(true);
+async function openQuickModal(params: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[] }, fresh: boolean = true): Promise<void> {
+  // 1.3.2: only the first open forces a host sync. Before, each tap waited for three host calls.
+  await refreshHostData(fresh);
   _quickModalParams = params;
   clearVuiTrackers("modal");
   const state = await loadState();
@@ -5332,7 +5406,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
     const primaryId = _quickModalPartnerId;
     const phy = ensurePhysiology(state, personaId, primaryId);
     const bp = ensureParticipant(state, personaId, sc, primaryId);
-    const redrawModal = async () => { await openQuickModal(params); };
+    const redrawModal = async () => { await openQuickModal(params, false); };
 
     if (activeContacts.length > 1) {
       content.push(vui.part.row({
@@ -5345,10 +5419,12 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
       }));
     }
 
+    // 1.3.2: the name is its own line. "Name · Arousal" did not fit next to Composure.
+    content.push(vui.part.text({ text: getContactName(primaryId), style: { fontWeight: "bold", fontSize: "0.86em", color: PUI.text, margin: "0 0 2px" } }));
     content.push(vui.part.row({
       style: { gap: "8px", marginBottom: "4px" },
       content: [
-        meterBar(`${getContactName(primaryId)} · Arousal`, phy.arousal, PUI.accent),
+        meterBar("Arousal", phy.arousal, PUI.accent),
         meterBar("Composure", phy.composure, PUI.blue)
       ]
     }));
@@ -5377,7 +5453,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
         await pushAllContexts(state);
         await redrawModal();
       },
-      { accent: PUI.purple }
+      { accent: PUI.purple, hint: PACE_LOCK_HINT }
     ));
 
     content.push(buildLabeledChoiceRow(
@@ -5391,7 +5467,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
         await pushAllContexts(state);
         await redrawModal();
       },
-      { accent: PUI.accent }
+      { accent: PUI.accent, hint: "Hidden: out of sight of others. Open: the other person can see it." }
     ));
 
     content.push(vui.part.text({ text: "Beat nudge", style: { fontSize: "0.73em", color: PUI.textDim, margin: "4px 0 2px" } }));
@@ -5428,9 +5504,11 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
           }
         }),
         vui.part.button({
-          text: "Log climax",
-          style: chipStyle(true, PUI.accent),
+          text: _confirmAction === `qm_climax:${primaryId}` ? "Tap again: log climax" : "Log climax",
+          style: chipStyle(_confirmAction === `qm_climax:${primaryId}`, PUI.accent),
           callback: async () => {
+            // 1.3.2: two taps, as on the Scene screen.
+            if (_confirmAction !== `qm_climax:${primaryId}`) { _confirmAction = `qm_climax:${primaryId}`; await redrawModal(); return; }
             _confirmAction = "";
             triggerClimax(state, personaId, primaryId, sc, nowTs);
             await emitManualClimaxToNeedr(state, personaId, primaryId, sc);
@@ -5469,7 +5547,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
           await saveState(state);
           await announceMutes(state);
           await pushAllContexts(state);
-          await openQuickModal(params);
+          await openQuickModal(params, false);
         }
       }),
       vui.part.button({
@@ -7051,29 +7129,48 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
         ...(adultEntities.length < 2
           ? [vui.part.text({ text: "Need at least two adult characters (18+) to create a shared sensation link.", style: { fontSize: "0.75em", color: PUI.textDim, margin: "0" } })]
           : [
-              buildLabeledChoiceRow(
-                "From",
-                adultEntities.map(e => ({ value: e.id, label: e.label })),
-                _linkDraftFromId,
-                async (v) => { _linkDraftFromId = v; await onRedraw(); },
-                { accent: PUI.purple }
-              ),
-              buildLabeledChoiceRow(
-                "To",
-                adultEntities.map(e => ({ value: e.id, label: e.label })),
-                _linkDraftToId,
-                async (v) => { _linkDraftToId = v; await onRedraw(); },
-                { accent: PUI.blue }
-              ),
+              // 1.3.2: one button per side. The full name list opens only on a tap, one list at a time.
+              ...(["from", "to"] as const).map(side => {
+                const cur = side === "from" ? _linkDraftFromId : _linkDraftToId;
+                const accent = side === "from" ? PUI.purple : PUI.blue;
+                return vui.part.column({
+                  style: { gap: "3px", marginBottom: "4px" },
+                  content: [
+                    vui.part.row({
+                      style: { gap: "6px", alignItems: "center" },
+                      content: [
+                        vui.part.text({ text: side === "from" ? "From" : "To", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0", minWidth: "40px" } }),
+                        vui.part.button({
+                          text: `${cur ? getContactName(cur) : "Choose"} ${_linkPickerOpen === side ? "▴" : "▾"}`,
+                          style: chipStyle(true, accent),
+                          callback: async () => { _linkPickerOpen = _linkPickerOpen === side ? "" : side; await onRedraw(); }
+                        })
+                      ]
+                    }),
+                    ...(_linkPickerOpen === side ? [vui.part.row({
+                      style: { gap: "4px", flexWrap: "wrap" },
+                      content: adultEntities.map(e => vui.part.button({
+                        text: e.label,
+                        style: chipStyle(cur === e.id, accent),
+                        callback: async () => {
+                          if (side === "from") _linkDraftFromId = e.id; else _linkDraftToId = e.id;
+                          _linkPickerOpen = "";
+                          await onRedraw();
+                        }
+                      }))
+                    })] : [])
+                  ]
+                });
+              }),
               buildLabeledChoiceRow(
                 "Direction",
-                [{ value: "one_way", label: "One-way ->" }, { value: "two_way", label: "Two-way <->" }],
+                [{ value: "one_way", label: "One-way →" }, { value: "two_way", label: "Two-way ↔" }],
                 _linkDraftDir,
                 async (v) => { _linkDraftDir = v === "one_way" ? "one_way" : "two_way"; await onRedraw(); },
                 { accent: PUI.accent }
               ),
               vui.part.button({
-                text: canCreate ? `+ Link ${getContactName(_linkDraftFromId)} ${_linkDraftDir === "two_way" ? "<->" : "->"} ${getContactName(_linkDraftToId)}` : "Choose two different characters",
+                text: canCreate ? `+ Link ${getContactName(_linkDraftFromId)} ${_linkDraftDir === "two_way" ? "↔" : "→"} ${getContactName(_linkDraftToId)}` : "Choose two different characters",
                 disabled: !canCreate,
                 style: chipStyle(canCreate, PUI.purple, !canCreate),
                 callback: async () => {
@@ -7089,7 +7186,8 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
                   _confirmAction = "";
                   await saveAndRedraw();
                 }
-              })
+              }),
+              hintText("A new link starts as phantom touch, equal strength, instant, and edge only. Change it in the link below.")
             ])
       ]
     }),
@@ -7113,7 +7211,7 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
         vui.part.row({
           style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
           content: [
-            vui.part.text({ text: `${getContactName(lnk.fromId)} ${lnk.direction === "two_way" ? "<->" : "->"} ${getContactName(lnk.toId)} (${lnk.source})`, style: { fontSize: "0.8em", fontWeight: "bold", color: PUI.text, margin: "0", flex: "1" } }),
+            vui.part.text({ text: `${getContactName(lnk.fromId)} ${lnk.direction === "two_way" ? "↔" : "→"} ${getContactName(lnk.toId)} (${lnk.source})`, style: { fontSize: "0.8em", fontWeight: "bold", color: PUI.text, margin: "0", flex: "1" } }),
             vui.part.button({
               text: _confirmAction === rmKey ? "Tap again: remove" : "Remove ×",
               style: chipStyle(_confirmAction === rmKey, PUI.red),
@@ -7129,9 +7227,17 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
           ]
         }),
         ...conflicts.map(w => buildBanner(`Warning: ${w}`, PUI.amber)),
-        buildLabeledChoiceRow("Direction", [{ value: "one_way", label: "One-way ->" }, { value: "two_way", label: "Two-way <->" }], lnk.direction, async (v) => { lnk.direction = v as any; await saveAndRedraw(); }),
-        buildLabeledChoiceRow("Feel", [{ value: "phantom_touch", label: "Phantom touch" }, { value: "vague_arousal", label: "Vague arousal" }], lnk.feel, async (v) => { lnk.feel = v as any; await saveAndRedraw(); }),
+        buildLabeledChoiceRow("Direction", [{ value: "one_way", label: "One-way →" }, { value: "two_way", label: "Two-way ↔" }], lnk.direction, async (v) => { lnk.direction = v as any; await saveAndRedraw(); }),
+        buildLabeledChoiceRow("Feel", [{ value: "phantom_touch", label: "Phantom touch" }, { value: "vague_arousal", label: "Vague arousal" }], lnk.feel, async (v) => { lnk.feel = v as any; await saveAndRedraw(); }, { hint: FIELD_HINTS.linkFeel }),
         buildLabeledChoiceRow(`Strength (${lnk.strength}x)`, [{ value: "0.5", label: "Dulled 0.5x" }, { value: "1.0", label: "Equal 1x" }, { value: "1.5", label: "Amplified 1.5x" }], strengthStr, async (v) => { lnk.strength = Number(v) || 1.0; await saveAndRedraw(); }),
+        vui.part.text({
+          text: `${typeof lnk.delay === "number" ? `${lnk.delay} min delay` : (lnk.delay === "next_turn" ? "Next turn" : "Instant")} · ${lnk.climaxMode.replace(/_/g, " ")} · ${lnk.transfer}`,
+          style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" }
+        }),
+        vui.part.collapsibleSection({
+          title: "More link options",
+          initialCollapsed: true,
+          content: [
         vui.part.text({ text: `Delay (${typeof lnk.delay === "number" ? `${lnk.delay}m` : (lnk.delay === "next_turn" ? "Next turn" : "Instant")})`, style: { fontSize: "0.73em", color: PUI.textDim, margin: "2px 0 0" } }),
         vui.part.row({
           style: { gap: "4px", flexWrap: "wrap" },
@@ -7146,7 +7252,8 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
           content: [
             vui.part.column({
               style: { flex: "1", margin: "0" },
-              content: [labeledInput({ label: "Custom delay (minutes, 1-720)", fieldKey: `ldelay_${lnk.linkId}`, initialValue: customDelayDraft, placeholder: "e.g. 20", scope, onChange: (v) => { customDelayDraft = v; } })]
+              // 1.3.2: typed text applies on any tap or Enter, not only on Set. Before, it was lost on another tap.
+              content: [labeledInput({ label: "Custom delay (minutes, 1-720)", fieldKey: `ldelay_${lnk.linkId}`, initialValue: customDelayDraft, placeholder: "e.g. 20", scope, onChange: async (v) => { customDelayDraft = v; if (v.trim()) { lnk.delay = normalizeLinkDelay(v); await saveState(state); await pushAllContexts(state); } }, onSubmit: async () => { await saveAndRedraw(); } })]
             }),
             vui.part.button({
               text: "Set",
@@ -7155,25 +7262,21 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
             })
           ]
         }),
-        buildChoiceRow("Anatomy map", VALID_LINK_ANATOMY, lnk.anatomyMap, async (v) => { lnk.anatomyMap = v; await saveAndRedraw(); }),
-        buildChoiceRow("Climax mode", VALID_LINK_CLIMAX, lnk.climaxMode, async (v) => { lnk.climaxMode = v; await saveAndRedraw(); }),
-        vui.part.collapsibleSection({
-          title: "More link options",
-          initialCollapsed: true,
-          content: [
-            buildChoiceRow("Transfer", VALID_LINK_TRANSFER, lnk.transfer, async (v) => { lnk.transfer = v; await saveAndRedraw(); }),
-            buildChoiceRow("Scope", VALID_LINK_SCOPE, lnk.scope, async (v) => { lnk.scope = v; await saveAndRedraw(); }),
+        buildChoiceRow("Climax mode", VALID_LINK_CLIMAX, lnk.climaxMode, async (v) => { lnk.climaxMode = v; await saveAndRedraw(); }, FIELD_HINTS.linkClimax),
+        buildChoiceRow("Anatomy map", VALID_LINK_ANATOMY, lnk.anatomyMap, async (v) => { lnk.anatomyMap = v; await saveAndRedraw(); }, FIELD_HINTS.linkAnatomy),
+            buildChoiceRow("Transfer", VALID_LINK_TRANSFER, lnk.transfer, async (v) => { lnk.transfer = v; await saveAndRedraw(); }, FIELD_HINTS.linkTransfer),
+            buildChoiceRow("Scope", VALID_LINK_SCOPE, lnk.scope, async (v) => { lnk.scope = v; await saveAndRedraw(); }, FIELD_HINTS.linkScope),
             ...(lnk.scope === "custom" ? [
-              labeledInput({ label: "Custom zones (comma separated, max 5)", fieldKey: `lzone_${lnk.linkId}`, initialValue: customZonesDraft, placeholder: "neck, chest, inner thighs", scope, onChange: (v) => { customZonesDraft = v; } }),
+              labeledInput({ label: "Custom zones (comma separated, max 5)", fieldKey: `lzone_${lnk.linkId}`, initialValue: customZonesDraft, placeholder: "neck, chest, inner thighs", scope, onChange: async (v) => { customZonesDraft = v; lnk.scopeZones = splitList(v, 5, false); await saveState(state); await pushAllContexts(state); }, onSubmit: async () => { await saveAndRedraw(); } }),
               vui.part.button({
-                text: "Save zones",
+                text: "Save",
                 style: chipStyle(true, PUI.green),
                 callback: async () => { lnk.scopeZones = splitList(customZonesDraft, 5, false); await saveAndRedraw(); }
               })
             ] : []),
-            buildChoiceRow("Bleed", VALID_LINK_BLEED, lnk.bleed, async (v) => { lnk.bleed = v; await saveAndRedraw(); }),
-            buildChoiceRow("Polarity", VALID_LINK_POLARITY, lnk.polarity, async (v) => { lnk.polarity = v; await saveAndRedraw(); }),
-            buildChoiceRow("Active when", VALID_LINK_WHEN, lnk.activeWhen, async (v) => { lnk.activeWhen = v; await saveAndRedraw(); }),
+            buildChoiceRow("Bleed", VALID_LINK_BLEED, lnk.bleed, async (v) => { lnk.bleed = v; await saveAndRedraw(); }, FIELD_HINTS.linkBleed),
+            buildChoiceRow("Polarity", VALID_LINK_POLARITY, lnk.polarity, async (v) => { lnk.polarity = v; await saveAndRedraw(); }, FIELD_HINTS.linkPolarity),
+            buildChoiceRow("Active when", VALID_LINK_WHEN, lnk.activeWhen, async (v) => { lnk.activeWhen = v; await saveAndRedraw(); }, FIELD_HINTS.linkWhen),
             vui.part.checkboxInput({
               fieldKey: `lres_${lnk.linkId}`,
               label: "Resonance (two-way mutual boost)",
@@ -7187,9 +7290,9 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
               initialValue: lnk.knowsSource !== false,
               onChange: async (b) => { lnk.knowsSource = b; await saveAndRedraw(); }
             }),
-            labeledInput({ label: "Flavor note (max 120 chars)", fieldKey: `lnote_${lnk.linkId}`, initialValue: noteDraft, placeholder: "linked twin rings", scope, onChange: (v) => { noteDraft = v; } }),
+            labeledInput({ label: "Flavor note (max 120 chars)", fieldKey: `lnote_${lnk.linkId}`, initialValue: noteDraft, placeholder: "linked twin rings", scope, onChange: async (v) => { noteDraft = v; lnk.note = v.trim().slice(0, 120); await saveState(state); await pushAllContexts(state); }, onSubmit: async () => { await saveAndRedraw(); } }),
             vui.part.button({
-              text: "Save note",
+              text: "Save",
               style: chipStyle(true, PUI.green),
               callback: async () => { lnk.note = noteDraft.trim().slice(0, 120); await saveAndRedraw(); }
             })
@@ -7233,13 +7336,6 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
     }
   }
   return content;
-}
-
-async function openLinksModal(defaultTargetId: string): Promise<void> {
-  clearVuiTrackers("modal");
-  const state = await loadState();
-  const content = buildLinksContent(state, defaultTargetId, "modal", async () => { await openLinksModal(defaultTargetId); });
-  await extClient.openModal({ modalId: "pulse_links", title: "Shared Sensation Links", size: "medium", replaceExisting: true, content });
 }
 
 // ============================================================================
