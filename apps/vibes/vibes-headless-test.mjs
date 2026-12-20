@@ -1143,4 +1143,92 @@ await test("30. naiphone:vibes:* bus (ready, query, command authorization, stop,
   assert.equal(h.dev("Bus Egg").intensity, 0);
 });
 
+await test("31. Theme safety, Settings public-only integrations, Overstim disabled state, Lock Re-check", async () => {
+  const hLock = createVibesHarness({ adultMap: { __PROTAGONIST__: false } });
+  await hLock.boot();
+  await hLock.open();
+  assert.ok(buttons(hLock.hostState.lastRender.root).some(b => b.text === "Re-check"));
+  assert.equal(hLock.hostState.lastRender.bodyStyle.background, "#111018");
+
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  assert.equal(h.hostState.lastRender.bodyStyle.background, "#111018");
+  await h.action("nav", { screen: "settings" });
+  const setBtns = buttons(h.hostState.lastRender.root);
+  for (const name of ["pulse: on", "dressr: on", "mapr: on", "streamr: on"]) {
+    assert.ok(setBtns.some(b => b.text === name), `Settings must include ${name}`);
+  }
+  const toggles = setBtns.map(b => String(b.text || "")).filter(t => /^[a-z]+: (on|off)$/.test(t));
+  assert.deepEqual(toggles.sort(), ["dressr: on", "mapr: on", "pulse: on", "streamr: on"], "Settings must list only these apps");
+  await h.action("set_toggle", {}, { set_overstim: false });
+  const holdBtns = buttons(h.hostState.lastRender.root).filter(b => b.actionId === "set_hold_mode");
+  assert.ok(holdBtns.length === 2 && holdBtns.every(b => b.disabled === true), "Overstim hold buttons must disable when guard is off");
+
+  await h.action("set_chat_btn", { mode: "modal" });
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  const modalRoot = h.hostState.modals.vibes_quick.content[0];
+  assert.equal(modalRoot.style.background, "#111018", "Quick Modal should wrap content in dark theme-safe container");
+});
+
+await test("32. Live archetype picker, haptic_link config controls, and 2-step delete confirm", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const idA = await h.addToy("Partner Ring", ME, { dev_arch: "ring" }, 0);
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_pick_arch", { archetype: "chastity_vibe" });
+  const formText = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(formText.includes("Hook A outfit sync") && formText.includes("Keyholder"), "Hook A and Keyholder should show before saving new chastity_vibe");
+  await h.action("dev_pick_sync", { deviceId: idA });
+  await h.action("dev_pick_sync_mode", { mode: "haptic_link" });
+  await h.action("dev_pick_sync_str", { strength: 1.5 });
+  await h.action("dev_pick_sync_climax", { mode: "can_climax" });
+  await h.action("dev_save", {}, { dev_name: "Cage Vibe", dev_power_max: 100 });
+  const saved = h.dev("Cage Vibe");
+  assert.equal(saved.archetype, "chastity_vibe");
+  assert.equal(saved.syncConfig.strength, 1.5);
+  assert.equal(saved.syncConfig.climaxMode, "can_climax");
+
+  // 2-step delete confirm
+  await h.action("dev_delete", { deviceId: saved.deviceId });
+  assert.ok(h.dev("Cage Vibe"), "First Delete tap must ask for confirmation");
+  assert.ok(buttons(h.hostState.lastRender.root).some(b => b.text === "Confirm delete?"));
+  await h.action("dev_delete_confirm", { deviceId: saved.deviceId });
+  assert.equal(h.dev("Cage Vibe"), undefined, "Confirm delete must remove the device");
+});
+
+await test("33. Profile case-insensitive save, Auto-Edge controls, and single-preset highlight", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  await h.action("prof_save", {}, { prof_style: "Tease", prof_attitude: "Shy", prof_limits: "pain" });
+  const txtAfter = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txtAfter.includes("Profile saved."), "Profile save should show confirmation banner");
+  const ov = h.getState().profiles.char_mira.overrides;
+  assert.equal(ov.style, "tease");
+  assert.equal(ov.wearAttitude, "shy");
+
+  // Single-preset highlight when powerMax is 60 and intensity is 60
+  const id = await h.addToy("Low Max Egg", "char_mira", { dev_power_max: 60 }, 60);
+  await h.action("nav", { screen: "remote" });
+  const presets = buttons(h.hostState.lastRender.root).filter(b => b.actionId === "dev_preset");
+  const activePresets = presets.filter(b => b.style && b.style.background === "#be185d");
+  assert.equal(activePresets.length, 1, "Only one preset button should highlight at powerMax");
+  assert.equal(activePresets[0].text, "Max");
+
+  // Auto-Edge parameter adjustments
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.action("nav", { screen: "programs" });
+  await h.action("prog_pick_dev", { deviceId: id });
+  await h.action("ae_adj", { deviceId: id, field: "targetEdges", delta: 2 });
+  await h.action("ae_pattern", { deviceId: id, pattern: "pulse" });
+  const ae = h.getState().personas[ME].sessions[id].autoEdge;
+  assert.equal(ae.targetEdges, 5);
+  assert.equal(ae.resumePattern, "pulse");
+});
+
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);
