@@ -45,7 +45,7 @@ If the list is incomplete, close the phone, open the phone again, and open the a
 - UI layouts, screen flows, buttons, inputs, modals, back navigation, and `updateParts` redraws.
 - Strict UI schema checks for duplicate `id` values, numeric keys, and malformed `style` or `content` fields.
 - External app registration and `api.v1.messaging` traffic across separate QuickJS workers.
-- Lorebook data reads (such as `Larkfield.lorebook`), including custom `.lorebook` files.
+- Lorebook data reads (such as `Sampleton.lorebook`), including custom `.lorebook` files.
 - Storage round-trips (`storage`, `storyStorage`, `historyStorage`, and `tempStorage`), Undo/Redo history snapshots, and simulated story-generation hooks.
 - Bridge CSS styling and floating-window frame detection (through the Load Bridge toggle).
 

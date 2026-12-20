@@ -120,7 +120,7 @@ async function createVmHost(QuickJS, opts) {
             if (method === "lorebook.entries") return reply(true, lorebook.entries || []);
             if (method === "lorebook.categories") return reply(true, lorebook.categories || []);
             if (method === "document.sectionIds") return reply(true, [1, 2]);
-            if (method === "document.scan") return reply(true, [{ sectionId: 1, section: { text: "Larkfield test story." } }]);
+            if (method === "document.scan") return reply(true, [{ sectionId: 1, section: { text: "Sampleton test story." } }]);
             if (method === "document.history.mostRecentGenerationNodeId") return reply(true, 1);
             if (method === "editor.selection.get") return reply(true, null);
             if (method === "memory.get" || method === "an.get") return reply(true, "");
@@ -264,7 +264,7 @@ async function main() {
     assert(tFull.header.config.length >= 10, `Expected >=10 config items, got ${tFull.header.config.length}`);
     console.log(`[1] Transpiled NAIPhone.full.naiscript in ${tFull.transpileMs} ms (${tFull.header.config.length} config entries, 0 warnings)`);
 
-    const lorebook = JSON.parse(fs.readFileSync(path.join(ROOT, "Larkfield.lorebook"), "utf8"));
+    const lorebook = JSON.parse(fs.readFileSync(path.join(ROOT, "Sampleton.lorebook"), "utf8"));
     const logs = [];
     const windows = [];
     const registered = new Map();

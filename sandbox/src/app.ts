@@ -436,9 +436,9 @@ async function init() {
     renderStoryArea();
     renderInspector();
 
-    // Auto-load Larkfield.lorebook if available.
-    if (lorebookFiles.includes("Larkfield.lorebook")) {
-        await loadLorebookFromServer("Larkfield.lorebook");
+    // Auto-load Sampleton.lorebook if available.
+    if (lorebookFiles.includes("Sampleton.lorebook")) {
+        await loadLorebookFromServer("Sampleton.lorebook");
     }
 }
 
